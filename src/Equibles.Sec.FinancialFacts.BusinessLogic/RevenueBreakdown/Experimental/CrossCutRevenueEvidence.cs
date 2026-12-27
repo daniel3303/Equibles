@@ -38,6 +38,13 @@ public sealed record CrossCutRevenueEvidence(
             Fact.PeriodStart,
             Fact.FiscalYear,
             ConceptRank
-        );
+        )
+        {
+            IsOperatingSegmentsQualified = Fact.Dimensions?.Any(dimension =>
+                dimension != null
+                && RevenueBreakdownCore.QualifierAxes.Contains(dimension.Axis)
+                && RevenueBreakdownCore.QualifierMembers.Contains(dimension.Member)
+            ),
+        };
     }
 }

@@ -48,8 +48,26 @@ public class ReportedFinancialStatement
     [MaxLength(32)]
     public string AccessionNumber { get; set; }
 
-    /// <summary>Which statement this is, classified from the role title (drives the type tabs).</summary>
+    /// <summary>
+    /// Which statement this is, classified from its lines and then its title (drives the type tabs).
+    /// </summary>
     public ReportedStatementKind Kind { get; set; }
+
+    /// <summary>The classifier version that decided <see cref="Kind"/>; 0 before versions were kept.</summary>
+    public int KindVersion { get; set; }
+
+    /// <summary>
+    /// The kind the filing's titles name, long title included, which is not stored; null until a
+    /// classifier version read the row, when <see cref="Kind"/> still is that kind.
+    /// </summary>
+    public ReportedStatementKind? TitleKind { get; set; }
+
+    /// <summary>
+    /// A statement of part of the company (its parent alone, guarantors, a variable interest
+    /// entity) or a supplement to one. Readers take it only where no statement of the whole company
+    /// has its kind and date (<c>ReportedStatementQueries.OfTheCompany</c>).
+    /// </summary>
+    public bool IsLimitedScope { get; set; }
 
     /// <summary>
     /// The issuer's role URI for the statement (FilingSummary <c>Role</c>), e.g.

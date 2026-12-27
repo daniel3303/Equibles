@@ -18,10 +18,13 @@ namespace Equibles.Sec.FinancialFacts.HostedService;
 /// <see cref="Document.ReportedStatementsParseVersion"/> is below
 /// <see cref="Document.ReportedStatementsParserVersion"/>, so bumping the parser re-derives the
 /// corpus, and again once its issuer's fiscal year end is corrected. Per-document failures are
-/// attempt-capped so one unparseable bundle can't starve the queue.
+/// attempt-capped so one unparseable bundle can't starve the queue. Each cycle ends by classifying
+/// again the statements a changed classifier left behind (<see cref="ReportedStatementKindSweep"/>).
 /// </summary>
 public class ReportedStatementsParseWorker : BaseScraperWorker
 {
+    private const int KindBatchSize = 500;
+
     private readonly ReportedStatementsParseOptions _options;
 
     protected override string WorkerName => "As-reported statements parse";
@@ -142,7 +145,56 @@ public class ReportedStatementsParseWorker : BaseScraperWorker
         SleepInterval = TimeSpan.FromHours(options.Value.SleepIntervalHours);
     }
 
+    // A changed classifier leaves statements to read again; a restart must not wait a full interval for them.
+    protected override async Task<DateTimeOffset?> ReadLastCycleCompletion(
+        CancellationToken stoppingToken
+    )
+    {
+        await using var scope = ScopeFactory.CreateAsyncScope();
+        var sweep = scope.ServiceProvider.GetRequiredService<ReportedStatementKindSweep>();
+        if (await sweep.AnyDue(stoppingToken))
+            return null;
+        return await base.ReadLastCycleCompletion(stoppingToken);
+    }
+
     protected override async Task DoWork(CancellationToken stoppingToken)
+    {
+        await ParseDueBundles(stoppingToken);
+        await ClassifyDueStatements(stoppingToken);
+    }
+
+    private async Task ClassifyDueStatements(CancellationToken stoppingToken)
+    {
+        await using (var scope = ScopeFactory.CreateAsyncScope())
+        {
+            var sweep = scope.ServiceProvider.GetRequiredService<ReportedStatementKindSweep>();
+            if (!await sweep.AnyDue(stoppingToken))
+                return;
+        }
+
+        var (classified, changed) = (0, 0);
+        Guid? last = Guid.Empty;
+        while (last is { } after)
+        {
+            stoppingToken.ThrowIfCancellationRequested();
+            await using var scope = ScopeFactory.CreateAsyncScope();
+            var sweep = scope.ServiceProvider.GetRequiredService<ReportedStatementKindSweep>();
+            (last, var read, var moved) = await sweep.ClassifyNext(
+                after,
+                KindBatchSize,
+                stoppingToken
+            );
+            classified += read;
+            changed += moved;
+        }
+        Logger.LogInformation(
+            "As-reported statement kinds: {Statements} statement(s) classified again, {Changed} changed kind.",
+            classified,
+            changed
+        );
+    }
+
+    private async Task ParseDueBundles(CancellationToken stoppingToken)
     {
         var batchSize = Math.Max(1, _options.BatchSize);
 

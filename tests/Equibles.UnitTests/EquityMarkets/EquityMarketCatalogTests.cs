@@ -1,3 +1,4 @@
+using System.Globalization;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.EquityMarkets.Data.Catalog;
 using Equibles.Integrations.Esma;
@@ -140,6 +141,29 @@ public class EquityMarketCatalogTests
 
         current.IsRegularTradingDay(date).Should().Be(mondayToFriday);
         sundayMarket.IsRegularTradingDay(date).Should().Be(sundayToThursday);
+    }
+
+    [Theory]
+    [InlineData("2021-12-26", true)]
+    [InlineData("2021-12-31", false)]
+    [InlineData("2022-01-02", false)]
+    [InlineData("2022-01-07", true)]
+    public void IsRegularTradingDay_UsesTheWeekThatAppliedOnTheDate(string date, bool expected)
+    {
+        var staged = EquityMarketCatalog.ByMarketIdentifierCode("XDFM");
+        var market = staged with
+        {
+            RegularTradingWeek = EquityTradingWeek.SundayToThursday,
+            RegularTradingWeekChanges =
+            [
+                new EquityTradingWeekChange(
+                    new DateOnly(2022, 1, 1),
+                    EquityTradingWeek.MondayToFriday
+                ),
+            ],
+        };
+
+        market.IsRegularTradingDay(DateOnly.Parse(date)).Should().Be(expected);
     }
 
     [Fact]
@@ -796,20 +820,23 @@ public class EquityMarketCatalogTests
     }
 
     [Theory]
-    [InlineData("vienna", "WBDM", ".VI", "EUR")]
-    [InlineData("athens", "ENAX", ".AT", "EUR")]
-    [InlineData("bucharest", "XBSE", ".RO", "RON")]
-    [InlineData("prague", "XPRM", ".PR", "CZK")]
-    [InlineData("vilnius", "FNLT", ".VS", "EUR")]
-    [InlineData("tallinn", "FNEE", ".TL", "EUR")]
-    [InlineData("riga", "FNLV", ".RG", "EUR")]
-    [InlineData("reykjavik", "FNIS", ".IC", "ISK")]
-    [InlineData("budapest", "XBUD", ".BD", "HUF")]
-    public void RegisterMarkets_ResolveHomeSegmentsButKeepCoverageGated(
+    [InlineData("vienna", "WBDM", ".VI", "EUR", "09:00", "17:30", "17:35")]
+    [InlineData("athens", "ENAX", ".AT", "EUR", "10:30", "17:00", "17:09")]
+    [InlineData("bucharest", "XBSE", ".RO", "RON", "10:00", "17:45", "17:50")]
+    [InlineData("prague", "XPRM", ".PR", "CZK", "09:00", "16:45", "16:55")]
+    [InlineData("vilnius", "FNLT", ".VS", "EUR", "10:00", "15:55", "16:00")]
+    [InlineData("tallinn", "FNEE", ".TL", "EUR", "10:00", "15:55", "16:00")]
+    [InlineData("riga", "FNLV", ".RG", "EUR", "10:00", "15:55", "16:00")]
+    [InlineData("reykjavik", "FNIS", ".IC", "ISK", "09:30", "15:25", "15:30")]
+    [InlineData("budapest", "XBUD", ".BD", "HUF", "09:00", "17:00", "17:15")]
+    public void RegisterMarkets_StateTheirHoursAndStayClosed(
         string code,
         string segment,
         string suffix,
-        string currency
+        string currency,
+        string open,
+        string close,
+        string auctionEnd
     )
     {
         var market = EquityMarketCatalog.ByMarketIdentifierCode(segment);
@@ -818,7 +845,21 @@ public class EquityMarketCatalogTests
         market.IsHomeVenue(segment).Should().BeTrue();
         market.SymbolSuffix.Should().Be(suffix);
         EquityQuotationUnits.Matches(currency, market.Currency, 1m).Should().BeTrue();
-        EquityMarketCatalog.CodesAwaitingPrices.Should().Contain(segment);
+        market.SessionOpen.Should().Be(TimeOnly.Parse(open, CultureInfo.InvariantCulture));
+        market.SessionClose.Should().Be(TimeOnly.Parse(close, CultureInfo.InvariantCulture));
+        market
+            .ClosingAuctionEnd.Should()
+            .Be(TimeOnly.Parse(auctionEnd, CultureInfo.InvariantCulture));
+        market.AwaitsPrices.Should().BeTrue("stated hours never open a market");
+        EquityMarketCatalog.CodesAwaitingPrices.Should().Contain(market.MarketIdentifierCodes);
+    }
+
+    [Fact]
+    public void Prague_UsesTheClosingHoursForTheSessionDate()
+    {
+        var market = EquityMarketCatalog.TryGet("prague");
+        market.CloseOn(new(2026, 12, 30)).Should().Be((new TimeOnly(16, 10), new TimeOnly(16, 15)));
+        market.CloseOn(new(2027, 1, 4)).Should().Be((new TimeOnly(16, 45), new TimeOnly(16, 55)));
     }
 
     // The registered markets already admit the lines that companies of these countries requested on them (a Zurich

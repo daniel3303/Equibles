@@ -32,6 +32,12 @@ public class StatementLine
     public string Label { get; }
 
     /// <summary>
+    /// What the filing itself calls the concept shown, set only where <see cref="Label"/> would misstate its scope.
+    /// Read it through <see cref="EsefLineLabels"/>, which knows the concept behind the fact on screen.
+    /// </summary>
+    public string FiledLabel { get; init; }
+
+    /// <summary>
     /// True for a line whose figure the filer gives outside the statement itself
     /// (<see cref="OffStatementFigures"/>): it is listed after the statement's own lines and never adds to them.
     /// </summary>

@@ -1,3 +1,4 @@
+using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.Search.Abstractions;
 using Microsoft.EntityFrameworkCore;
@@ -29,9 +30,9 @@ public class CommonStockSearchProvider : QueryableSearchProvider<EquityIssuer>
     protected override SearchHit Project(EquityIssuer stock) =>
         new()
         {
-            Title = stock.Presentation.Listing.Ticker,
+            Title = UsEquityDirectory.MainLine(stock).Ticker,
             Subtitle = stock.Name,
             Kind = "Stock",
-            RouteValues = { ["ticker"] = stock.Presentation.Listing.Ticker },
+            RouteValues = { ["ticker"] = UsEquityDirectory.MainLine(stock).Ticker },
         };
 }

@@ -54,7 +54,10 @@ public class NportHolding
     [MaxLength(8)]
     public string Currency { get; set; }
 
-    /// <summary>The holding's value in U.S. dollars.</summary>
+    /// <summary>
+    /// The holding's value in U.S. dollars. A derivative's is its fair value, for a swap or future
+    /// the unrealized gain or loss, never its exposure.
+    /// </summary>
     public decimal ValueUsd { get; set; }
 
     /// <summary>The holding's share of the fund's net assets, as a percentage (can be negative for shorts).</summary>
@@ -82,6 +85,12 @@ public class NportHolding
     /// stored before <see cref="NportFiling.CurrentParserVersion"/> 3 read it.
     /// </summary>
     public decimal? LendingCashCollateralValue { get; set; }
+
+    /// <summary>
+    /// The derivative contract this holding is, in filing order; empty for any other holding and
+    /// on a derivative stored before the parser read the contract section.
+    /// </summary>
+    public virtual List<NportDerivative> Derivatives { get; set; } = [];
 
     /// <summary>
     /// Whether the report marks most of the holding's value as lending collateral. Such a row is

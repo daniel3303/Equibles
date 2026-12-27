@@ -10,6 +10,7 @@ using Equibles.CorporateActions.Data.Models;
 using Equibles.EquiblesApi.BusinessLogic;
 using Equibles.EquiblesApi.Data.Models;
 using Equibles.EquiblesApi.Repositories;
+using Equibles.EquityMarkets.Data.Catalog;
 using Equibles.Errors.BusinessLogic;
 using Equibles.Errors.Data.Models;
 using Equibles.Integrations.EquiblesApi;
@@ -744,9 +745,26 @@ public class EquiblesPriceSyncService : IImporter
         _options
             .WholeMarketCountries.Select(code => code?.Trim().ToUpperInvariant())
             .Where(code => code is { Length: 2 } && code != UnitedStates)
+            .Where(HasSupportedWholeMarket)
             .Distinct()
             .Prepend(UnitedStates)
             .ToList();
+
+    // The subscriber's country cursor walks completed weekdays. Declared venues that need another
+    // settlement rule stay out of it until the country feed carries that rule.
+    private bool HasSupportedWholeMarket(string country)
+    {
+        var date = DateOnly.FromDateTime(Now());
+        var markets = EquityMarketCatalog
+            .All.Where(market => market.CountryCode == country)
+            .ToList();
+        return markets.Count == 0
+            || markets.Any(market =>
+                !market.AwaitsPrices
+                && !market.UseRegularWeekOutsideCalendar
+                && market.WeekOn(date) == EquityTradingWeek.MondayToFriday
+            );
+    }
 
     private async Task<List<EquiblesMarketCursor>> MarketCursors(
         IReadOnlyList<string> markets,
@@ -1265,14 +1283,28 @@ public class EquiblesPriceSyncService : IImporter
         var dividends = served
             .Select(dividend =>
             {
-                // Kinds and the capital part travel together: without readable kinds, or with a capital part outside
-                // the amount, the payment is stored unclassified and never dropped, since its price effect still holds.
+                // Kinds, the capital part and the part in shares travel together: without readable kinds, or with parts
+                // that do not fit the amount or the kinds, the payment is stored unclassified and never dropped, since
+                // its price effect still holds.
                 var kinds =
                     dividend.ReturnOfCapitalPerShare is { } capital
                     && capital >= 0
                     && capital <= dividend.AmountPerShare
+                    && (dividend.InKindPerShare ?? 0m) >= 0
+                    && capital + (dividend.InKindPerShare ?? 0m) <= dividend.AmountPerShare
                         ? CashDividendKindNames.Parse(dividend.Kinds)
                         : CashDividendKinds.None;
+                if (
+                    kinds.HasFlag(CashDividendKinds.DistributionInShares)
+                    != dividend.InKindPerShare > 0
+                )
+                    kinds = CashDividendKinds.None;
+                // An account can establish a payment as all cash before it knows the kinds.
+                var isAllCash =
+                    dividend.InKindPerShare == 0m
+                    && !CashDividendKindNames
+                        .Parse(dividend.Kinds)
+                        .HasFlag(CashDividendKinds.DistributionInShares);
                 return new CapturedDividend
                 {
                     ExDate = dividend.ExDate,
@@ -1284,6 +1316,10 @@ public class EquiblesPriceSyncService : IImporter
                     Kinds = kinds,
                     ReturnOfCapitalPerShare =
                         kinds == CashDividendKinds.None ? null : dividend.ReturnOfCapitalPerShare,
+                    InKindPerShare =
+                        kinds != CashDividendKinds.None ? dividend.InKindPerShare
+                        : isAllCash ? 0m
+                        : null,
                     // Kept as served: the capture drops a payment whose conversion it cannot read, so a converted
                     // amount is never stored as a stated one.
                     Conversion = dividend.ConvertedFrom is { } converted

@@ -304,6 +304,149 @@ public class ChunkReplayServiceTests : ParadeDbMcpTestBase
         (await Chunks(document.Id)).Select(chunk => chunk.Id).Should().Equal(old);
     }
 
+    // The queue claims a document while its chunks are pending and the replay while they are not, each
+    // under the row lock: here the queue comes by in the middle of a replacement.
+    [Fact]
+    public async Task Replay_ChunkQueueRunsDuringAReplacement_GivesTheQueueNothing()
+    {
+        var document = await Seed();
+        bool? queueTookSomething = null;
+        var watch = new AfterChunkRemoval(async () =>
+        {
+            await using var queue = Fixture.CreateDbContext();
+            queueTookSomething = await Queue(queue).ChunkDocumentBatch(CancellationToken.None);
+            (await new DocumentRepository(queue).GetPendingForUpdate(document.Id))
+                .Should()
+                .BeNull();
+        });
+        await using var context = Fixture.CreateDbContext(options =>
+            options.AddInterceptors(watch)
+        );
+
+        var cycle = await Service(context).Replay(Plenty, CancellationToken.None);
+
+        queueTookSomething.Should().BeFalse();
+        cycle.Replaced.Should().Equal(document.Id);
+        (await Chunks(document.Id)).Should().HaveCount(cycle.ChunksWritten);
+    }
+
+    // And here the document returns to the queue while the replay cuts its text, and the queue holds
+    // it, with its new chunks unsaved to others, when the replay comes to write.
+    [Fact]
+    public async Task Replay_ChunkQueueHoldsTheDocument_LeavesItToTheQueue()
+    {
+        var document = await Seed();
+        await using var queue = Fixture.CreateDbContext();
+        await using var held = await queue.Database.BeginTransactionAsync();
+        var reads = 0;
+        _files
+            .GetContent(Arg.Any<File>())
+            .Returns(async _ =>
+            {
+                if (++reads > 1)
+                    return Encoding.UTF8.GetBytes(Text);
+                await using (var writer = Fixture.CreateDbContext())
+                {
+                    await writer
+                        .Set<Chunk>()
+                        .Where(chunk => chunk.DocumentId == document.Id)
+                        .ExecuteDeleteAsync();
+                    await writer
+                        .Set<Document>()
+                        .Where(row => row.Id == document.Id)
+                        .ExecuteUpdateAsync(set =>
+                            set.SetProperty(row => row.ChunkedAt, (DateTime?)null)
+                        );
+                }
+                var claimed = await new DocumentRepository(queue).GetPendingForUpdate(document.Id);
+                await Processor(queue).ProcessDocument(claimed);
+                return Encoding.UTF8.GetBytes(Text);
+            });
+
+        var cycle = await Service().Replay(Plenty, CancellationToken.None);
+        await held.CommitAsync();
+
+        cycle.LeftToOthers.Should().Equal(document.Id);
+        cycle.ChunksWritten.Should().Be(0);
+        (await Chunks(document.Id))
+            .Select(chunk => chunk.Content)
+            .Should()
+            .Equal(Chunker.SplitIntoChunks(Text).Select(passage => passage.Content));
+    }
+
+    // Sections hold positions in the text, which a replay does not change.
+    [Fact]
+    public async Task Replay_DocumentWithFundSections_KeepsThemAndTheyFindTheNewPassages()
+    {
+        const string fund = "S000000001";
+        var document = await Seed();
+        DbContext
+            .Set<DocumentFundSeries>()
+            .Add(
+                new()
+                {
+                    DocumentId = document.Id,
+                    SeriesId = fund,
+                    Name = "Growth Fund",
+                }
+            );
+        DbContext
+            .Set<DocumentFundSection>()
+            .AddRange(
+                new()
+                {
+                    DocumentId = document.Id,
+                    SeriesId = fund,
+                    StartPosition = 0,
+                    EndPosition = 1_000,
+                },
+                new()
+                {
+                    DocumentId = document.Id,
+                    SeriesId = "S000000002",
+                    StartPosition = 1_000,
+                    EndPosition = Text.Length,
+                }
+            );
+        await DbContext.SaveChangesAsync();
+        var before = await Sections();
+
+        var cycle = await Service().Replay(Plenty, CancellationToken.None);
+
+        cycle.Replaced.Should().Equal(document.Id);
+        (await Sections()).Should().HaveCount(2).And.Equal(before);
+        (await DbContext.Set<DocumentFundSeries>().CountAsync()).Should().Be(1);
+        var firstPassage = (await Chunks(document.Id))[0].Id;
+        (
+            await DbContext
+                .Set<DocumentFundSection>()
+                .Where(section => section.SeriesId == fund)
+                .SelectMany(section =>
+                    section.Document.Chunks.Where(chunk =>
+                        section.StartPosition < chunk.EndPosition
+                        && section.EndPosition > chunk.StartPosition
+                    )
+                )
+                .Select(chunk => chunk.Id)
+                .ToListAsync()
+        )
+            .Should()
+            .Contain(firstPassage);
+
+        Task<List<(Guid, string, int, int)>> Sections() =>
+            DbContext
+                .Set<DocumentFundSection>()
+                .AsNoTracking()
+                .OrderBy(section => section.StartPosition)
+                .Select(section => new ValueTuple<Guid, string, int, int>(
+                    section.Id,
+                    section.SeriesId,
+                    section.StartPosition,
+                    section.EndPosition
+                ))
+                .ToListAsync();
+    }
+
     [Fact]
     public async Task Replay_ParkedDocument_IsNeverTaken()
     {
@@ -505,6 +648,16 @@ public class ChunkReplayServiceTests : ParadeDbMcpTestBase
             _logger
         );
     }
+
+    private DocumentManager Queue(EquiblesFinancialDbContext context) =>
+        new(
+            new DocumentRepository(context),
+            new ChunkRepository(context),
+            new BackfillStateRepository(context),
+            Processor(context),
+            Options.Create(_embeddings),
+            NullLogger<DocumentManager>()
+        );
 
     private DocumentProcessor Processor(EquiblesFinancialDbContext context) =>
         new(

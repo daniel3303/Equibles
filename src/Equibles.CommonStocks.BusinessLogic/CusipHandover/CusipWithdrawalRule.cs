@@ -15,7 +15,7 @@ public static class CusipWithdrawalRule
         CusipHandoverEvidence evidence,
         string listedTicker,
         string cusip,
-        CusipHandoverOutcome handover
+        CusipHandoverDecision handover
     )
     {
         var none = new CusipWithdrawalDecision(null);
@@ -78,9 +78,13 @@ public static class CusipWithdrawalRule
                     : CusipWithdrawalProof.InDoubt
             );
 
+        // Without a main number nothing checked whether the two share an issuer number; while a list of
+        // 8-K items is unread the handover may still be proven.
         if (
-            stated.Count > 0
-            || handover == CusipHandoverOutcome.Proven
+            string.IsNullOrWhiteSpace(evidence.MainCusip)
+            || stated.Count > 0
+            || handover.Outcome == CusipHandoverOutcome.Proven
+            || handover.BankruptcyListNeededFrom != null
             || evidence.OldestStoredReportOn <= last
         )
             return none;

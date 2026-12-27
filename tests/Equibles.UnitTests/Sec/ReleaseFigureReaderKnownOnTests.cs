@@ -19,6 +19,22 @@ public class ReleaseFigureReaderKnownOnTests
 {
     private static readonly Guid Issuer = Guid.NewGuid();
 
+    [Fact]
+    public void ForAlias_SameNamedExtensionInAnEarningsRelease_CannotSupplyIssuedShares()
+    {
+        var count = Concept(FactTaxonomy.Custom, "edinet:SingleClassOrdinarySharesIssued");
+        var revenue = Concept(FactTaxonomy.UsGaap, "Revenues");
+        var filed = new DateOnly(2026, 1, 28);
+        ReleaseStatementFigure[] figures =
+        [
+            Figure(count, "shares", 12_810_089m, filed),
+            Figure(revenue, "USD", 1_000m, filed),
+        ];
+
+        Assert.Equal(1_000m, Assert.Single(ReleaseFigureReader.ForAlias(figures, "revenue")).Value);
+        Assert.Empty(ReleaseFigureReader.ForAlias(figures, "shares-issued"));
+    }
+
     // A release corrected by a later one still reads as it was out on the day asked for.
     [Fact]
     public async Task ARelease_CorrectedLater_ReadsAsItWasOut()

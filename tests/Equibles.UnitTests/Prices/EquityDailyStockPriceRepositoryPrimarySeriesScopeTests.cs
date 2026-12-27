@@ -41,6 +41,53 @@ public class EquityDailyStockPriceRepositoryPrimarySeriesScopeTests
         usIssuerLevel.Should().Be(1);
     }
 
+    // The issuer-level read feeds dollar figures, so a company its home listing presents reads its silent US line, never the
+    // home listing's own currency.
+    [Fact]
+    public async Task GetByStock_HomeListingStandsIn_ReadsTheUsLine()
+    {
+        await using var db = NewDb();
+        var (us, venue) = await Seed(db);
+        var home = venue.Presentation.Listing;
+        us.Presentation.PreviousListing = us.Presentation.Listing;
+        us.Presentation.PreviousEquityListingId = us.Presentation.EquityListingId;
+        us.Presentation.Listing = home;
+        us.Presentation.EquityListingId = home.Id;
+
+        var read = await new EquityDailyStockPriceRepository(db)
+            .GetByStock(us)
+            .Select(price => price.SourceTicker)
+            .ToListAsync();
+
+        read.Should().Equal("AAPL");
+    }
+
+    [Fact]
+    public async Task GetPrimarySeries_MovedFromOneUsLineToAnother_LeavesOutTheLineItLeft()
+    {
+        await using var db = NewDb();
+        EquityIssuer moved = EquityIssuerSeed.Create(
+            Ticker: "NEWT",
+            Name: "Moved Inc.",
+            SecondaryTickers: ["OLDT"]
+        );
+        var old = moved
+            .Securities.SelectMany(security => security.Listings)
+            .Single(listing => listing.Ticker == "OLDT");
+        moved.Presentation.PreviousListing = old;
+        db.Add(moved);
+        db.AddRange(Row(moved.Presentation.Listing, Date, "NEWT"), Row(old, Date, "OLDT"));
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        var read = await new EquityDailyStockPriceRepository(db)
+            .GetPrimarySeries()
+            .Select(price => price.SourceTicker)
+            .ToListAsync();
+
+        read.Should().Equal("NEWT");
+    }
+
     // The exact-ticker read names one listing from the loaded graph: the secondary series
     // never falls through to the primary, and a ticker two of the filer's US listings share
     // keeps answering with no series.

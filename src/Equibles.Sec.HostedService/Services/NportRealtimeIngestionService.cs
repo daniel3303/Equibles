@@ -385,7 +385,7 @@ public class NportRealtimeIngestionService
     private async Task<HashSet<string>> LoadTrackedCiks(CancellationToken cancellationToken)
     {
         var rows = await _commonStockRepository
-            .GetCurrentUsDirectory()
+            .GetCurrentUsListedCompanies()
             .Select(c => new { c.Cik, c.SecondaryCiks })
             .ToListAsync(cancellationToken);
 

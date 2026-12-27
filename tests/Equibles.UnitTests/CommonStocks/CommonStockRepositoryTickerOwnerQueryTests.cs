@@ -25,25 +25,24 @@ public class CommonStockRepositoryTickerOwnerQueryTests
 
         sql.Should().Contain("UNION");
         sql.Should().NotContain(" OR ");
-        Regex.Matches(sql, "\"Ticker\" = @listedTicker").Should().HaveCount(2);
+        Regex.Matches(sql, "\"Ticker\" = @listedTicker").Should().HaveCount(4);
     }
 
     // A membership test over each issuer's reference tickers (`IN (SELECT ... WHERE issuer)`)
-    // walked the whole directory per call; the reference branch alone must stay the flat join
-    // that starts from the ticker index.
+    // walked the whole directory per call; each branch, US-presented companies and those a home
+    // listing presents, must stay the flat join that starts from the ticker index.
     [Fact]
-    public void GetUsReferenceTickerOwnerIds_IsOneFlatJoinOnTheListingTicker()
+    public void GetUsReferenceTickerOwnerIds_IsAFlatJoinOnTheListingTickerPerBranch()
     {
         using var context = NewContext();
         var repository = new EquityIssuerRepository(context);
 
         var sql = repository.GetUsReferenceTickerOwnerIds("SPY").ToQueryString();
 
-        sql.Should().NotContain("UNION");
         sql.Should().NotContain(" OR ");
         sql.Should().NotContain(" IN (");
         sql.Should().Contain("\"IsReferenceListed\"");
-        Regex.Matches(sql, "\"Ticker\" = @listedTicker").Should().HaveCount(1);
+        Regex.Matches(sql, "\"Ticker\" = @listedTicker").Should().HaveCount(2);
     }
 
     // One issuer can carry the same US reference ticker on two venues; it is still one owner,

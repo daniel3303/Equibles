@@ -41,6 +41,14 @@ public abstract class EquiblesDbContextBase : DbContext
     {
         base.OnConfiguring(optionsBuilder);
         optionsBuilder.ReplaceService<IModelCacheKeyFactory, ModuleAwareModelCacheKeyFactory>();
+        // Options taken from another context already carry it, and a second one would give this context another service provider
+        // than that context has.
+        if (
+            optionsBuilder
+                .Options.FindExtension<CoreOptionsExtension>()
+                ?.Interceptors?.Contains(QueryMethodExpander.Instance) != true
+        )
+            optionsBuilder.AddInterceptors(QueryMethodExpander.Instance);
     }
 
     protected override void OnModelCreating(ModelBuilder builder)

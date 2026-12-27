@@ -1,33 +1,64 @@
 using System.Collections.Concurrent;
 using System.Net;
+using Equibles.Integrations.Common.RateLimiter;
 using Equibles.Integrations.Sec;
+using Equibles.UnitTests.Integrations;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Time.Testing;
 
 namespace Equibles.UnitTests.Sec;
 
 public class SecEdgarClientBehindOthersTests
 {
-    // The limiter sends five a second and queues the rest at once, so the request made behind the
-    // others is in the middle of a queue that takes three seconds, and must still be sent last.
     [Fact]
-    public async Task GetDocumentFileBytesBehindOthers_WhileOthersWait_IsSentAfterAllOfThem()
+    public async Task GetDocumentFileBytesBehindOthers_YieldsToEarlierAndLaterOrdinaryRequests()
     {
+        var clock = new FakeTimeProvider();
+        var window = TimeSpan.FromSeconds(1);
+        var limiter = new RateLimiter(clock, maxRequests: 1, timeWindow: window);
         var handler = new RecordingHandler();
+        using var http = new HttpClient(handler);
         var client = new SecEdgarClient(
-            new HttpClient(handler),
+            limiter,
+            http,
             NullLogger<SecEdgarClient>.Instance,
             new ConfigurationBuilder().Build()
         );
-        Task<byte[]> Other(int index) => client.GetDocumentFileBytes("1", "0-0-0", $"other{index}");
+        Task<byte[]> Get(string filename) => client.GetDocumentFileBytes("1", "0-0-0", filename);
 
-        var requests = Enumerable.Range(0, 8).Select(Other).ToList();
-        requests.Add(client.GetDocumentFileBytesBehindOthers("1", "0-0-0", "behind"));
-        requests.AddRange(Enumerable.Range(8, 7).Select(Other));
-        await Task.WhenAll(requests);
+        await Get("initial");
+        var earlier = new ManualTaskScheduler();
+        var background = new ManualTaskScheduler();
+        var later = new ManualTaskScheduler();
+        var earlierRead = earlier.Start(() => Get("earlier"));
+        var backgroundRead = background.Start(() =>
+            client.GetDocumentFileBytesBehindOthers("1", "0-0-0", "behind")
+        );
+        var laterRead = later.Start(() => Get("later"));
+        handler.Sent.Should().Equal("initial");
 
-        handler.Sent.Should().HaveCount(16);
-        handler.Sent.Last().Should().Be("behind");
+        // Run the background waiter first when each slot opens. An admitted caller's
+        // continuation can reach the handler after a later admission.
+        clock.Advance(window);
+        background.RunReady();
+        handler.Sent.Should().Equal("initial");
+        earlier.RunReady();
+        later.RunReady();
+        handler.Sent.Should().Equal("initial", "earlier");
+
+        clock.Advance(window);
+        background.RunReady();
+        handler.Sent.Should().Equal("initial", "earlier");
+        later.RunReady();
+        handler.Sent.Should().Equal("initial", "earlier", "later");
+
+        clock.Advance(window);
+        background.RunReady();
+        handler.Sent.Should().Equal("initial", "earlier", "later", "behind");
+        earlierRead.IsCompletedSuccessfully.Should().BeTrue();
+        laterRead.IsCompletedSuccessfully.Should().BeTrue();
+        backgroundRead.IsCompletedSuccessfully.Should().BeTrue();
     }
 
     private sealed class RecordingHandler : HttpMessageHandler

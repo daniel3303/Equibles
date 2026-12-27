@@ -1,3 +1,4 @@
+using Equibles.CommonStocks.Data.Helpers;
 using Equibles.Search.Abstractions;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.Data.Models.Chunks;
@@ -135,13 +136,13 @@ public class SecDocumentSearchProvider : ISearchProvider
         new()
         {
             Title =
-                $"{document.DocumentType.DisplayName} · {document.Issuer.Presentation?.Listing?.Ticker}",
+                $"{document.DocumentType.DisplayName} · {UsEquityDirectory.MainLine(document.Issuer)?.Ticker}",
             Subtitle = document.ReportingDate.ToString("yyyy-MM-dd"),
             Kind = "Filing",
             Date = document.ReportingDate,
             RouteValues =
             {
-                ["ticker"] = document.Issuer.Presentation?.Listing?.Ticker,
+                ["ticker"] = UsEquityDirectory.MainLine(document.Issuer)?.Ticker,
                 ["id"] = document.Id.ToString(),
             },
         };

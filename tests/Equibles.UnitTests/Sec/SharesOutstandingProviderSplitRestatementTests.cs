@@ -161,6 +161,38 @@ public class SharesOutstandingProviderSplitRestatementTests
         shares.Should().Be(634_887_208);
     }
 
+    [Theory]
+    // AstraZeneca's receipt-ratio change: its 20-F counts ordinary shares, which did not change.
+    [InlineData("2", 1_550_907_927, 1_550_907_927)]
+    // Thomson Reuters' consolidation with a cash return: earnings unrestated, shares cancelled.
+    [InlineData("1.015682", 444_962_490, 438_092_326)]
+    public async Task ARatioTheComparativesNeverRestated_MovesTheCountOnlyNearOne(
+        string denominator,
+        long filed,
+        long current
+    )
+    {
+        await using var db = NewDb();
+        EquityIssuer stock = Stock();
+        var concept = CoverPageConcept();
+        db.AddRange(stock, concept);
+        db.Add(Fact(stock, concept, filed, Today.AddDays(-12), Today.AddDays(-17)));
+        var split = Split(
+            stock,
+            Today.AddDays(-4),
+            1m,
+            decimal.Parse(denominator, System.Globalization.CultureInfo.InvariantCulture),
+            "BYND"
+        );
+        split.PerShareEvidence = StockSplitPerShareEvidence.Unmoved;
+        db.Add(split);
+        await db.SaveChangesAsync();
+
+        var shares = await NewProvider(db).GetCurrentSharesOutstanding(stock);
+
+        shares.Should().Be(current);
+    }
+
     [Fact]
     public async Task FactStatedOnTheEffectiveDate_IsAlreadyPostSplit_NotRestated()
     {

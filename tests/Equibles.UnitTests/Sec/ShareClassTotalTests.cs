@@ -59,6 +59,54 @@ public class ShareClassTotalTests
         ShareClassTotal.Of([(ClassA, 600m), (ClassB, 400m), (ClassB, 400m)]).Should().Be(1_000m);
 
     [Fact]
+    public void Of_AMemberProvenNotToBeCommon_IsLeftOut()
+    {
+        HashSet<string> preferred = ["test:PreferredMember"];
+
+        ShareClassTotal
+            .Of([(ClassA, 600m), (ClassB, 400m), ("test:PreferredMember", 50m)], preferred)
+            .Should()
+            .Be(1_000m);
+        ShareClassTotal.Of([("test:PreferredMember", 50m)], preferred).Should().BeNull();
+    }
+
+    // The filer's total holds the preferred shares too, or only the common ones: either way it is a
+    // total, and the common classes are counted once.
+    [Theory]
+    [InlineData(1_050)]
+    [InlineData(1_000)]
+    public void Of_ATotalBesideAMemberLeftOut_CountsTheCommonClassesOnce(int stated) =>
+        ShareClassTotal
+            .Of(
+                [(ClassA, 600m), (ClassB, 400m), ("test:PreferredMember", 50m), (Common, stated)],
+                new HashSet<string> { "test:PreferredMember" }
+            )
+            .Should()
+            .Be(1_000m);
+
+    // The classes of one page are compared with those of another, so a preferred line must not keep the total among them.
+    [Fact]
+    public void Classes_ATotalBesideAMemberLeftOut_AreTheCommonClassesAlone() =>
+        ShareClassTotal
+            .Classes(
+                [(ClassA, 600m), (ClassB, 400m), ("test:PreferredMember", 50m), (Common, 1_000m)],
+                new HashSet<string> { "test:PreferredMember" }
+            )
+            .Should()
+            .Equal((ClassA, 600m), (ClassB, 400m));
+
+    // Beside nothing but a preferred class of the same size, the common stock is no total.
+    [Fact]
+    public void Of_CommonStockEqualToTheMemberLeftOut_IsCounted() =>
+        ShareClassTotal
+            .Of(
+                [(Common, 500m), ("test:PreferredMember", 500m)],
+                new HashSet<string> { "test:PreferredMember" }
+            )
+            .Should()
+            .Be(500m);
+
+    [Fact]
     public void StatesEveryClassAt_ClassDatedElsewhere_IsFalse()
     {
         DateOnly asOf = new(2026, 4, 20),

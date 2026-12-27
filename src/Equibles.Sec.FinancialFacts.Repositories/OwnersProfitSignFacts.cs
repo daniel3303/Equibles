@@ -42,19 +42,17 @@ public static class OwnersProfitSignFacts
         )
             .Where(c => pairs.Contains((c.Taxonomy, c.Tag)))
             .ToList();
-        var ownersIds = concepts
+        var ownersLines = concepts
             .Where(c => OwnersProfitSign.IsOwnersProfit(c.Taxonomy, c.Tag))
-            .Select(c => c.Id)
             .ToList();
         var evidenceConcepts = concepts
             .Where(c => !OwnersProfitSign.IsOwnersProfit(c.Taxonomy, c.Tag))
             .ToDictionary(c => c.Id, c => (c.Taxonomy, c.Tag));
-        if (ownersIds.Count == 0 || evidenceConcepts.Count == 0)
+        if (ownersLines.Count == 0 || evidenceConcepts.Count == 0)
             return unchanged;
 
         var ownersForms = await financialFactRepository
-            .GetConsolidatedByIssuerIds(issuerIds)
-            .Where(f => ownersIds.Contains(f.FinancialConceptId))
+            .GetConsolidatedByIssuerIds(issuerIds, ownersLines)
             .Select(f => new { f.EquityIssuerId, f.Form })
             .Distinct()
             .ToListAsync(cancellationToken);
@@ -66,14 +64,12 @@ public static class OwnersProfitSignFacts
         if (readIssuerIds.Count == 0)
             return unchanged;
 
-        var loadedIds = evidenceConcepts.Keys.Concat(ownersIds).ToList();
         var history = (
             await financialFactRepository
-                .GetConsolidatedByIssuerIds(readIssuerIds)
-                .Where(f => loadedIds.Contains(f.FinancialConceptId))
+                .GetConsolidatedByIssuerIds(readIssuerIds, concepts)
                 .ToListAsync(cancellationToken)
         ).ToLookup(f => f.EquityIssuerId);
-        var ownersIdSet = ownersIds.ToHashSet();
+        var ownersIdSet = ownersLines.Select(c => c.Id).ToHashSet();
         var read = new List<FinancialFact>();
         var negated = new HashSet<FinancialFact>(ReferenceEqualityComparer.Instance);
         var withheld = new HashSet<(DateOnly, DateOnly, string)>();

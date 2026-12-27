@@ -6,6 +6,9 @@ public enum EquityTradingWeek
     SundayToThursday,
 }
 
+// Changes take effect on the stated local date.
+public sealed record EquityTradingWeekChange(DateOnly EffectiveFrom, EquityTradingWeek Week);
+
 public static class EquityTradingWeekExtensions
 {
     public static bool Includes(this EquityTradingWeek week, DayOfWeek day)

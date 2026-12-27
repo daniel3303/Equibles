@@ -11,4 +11,7 @@ public sealed record FiledFactVersion(FinancialFact Fact) : IFiledPeriod
     public DateOnly FiledDate => Fact.FiledDate;
     public int SourceRank =>
         FinancialFactSourcePriority.Rank(Fact.Form, Fact.PeriodStart, Fact.PeriodEnd);
+    public string AccessionNumber => Fact.AccessionNumber;
+    public bool IsOriginalAnnualReport =>
+        FinancialFactSourcePriority.IsOriginalAnnualReport(Fact.Form);
 }

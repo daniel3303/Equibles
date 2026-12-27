@@ -18,7 +18,7 @@ public class SharesOutstandingAsOfReaderPickTests
             new Dictionary<Guid, (string, string)>()
         );
 
-        picked
+        (picked?.Count)
             .Should()
             .Be(new SharesOutstandingAsOf(1_100, new DateOnly(2026, 4, 20), false, false));
     }
@@ -39,7 +39,7 @@ public class SharesOutstandingAsOfReaderPickTests
             }
         );
 
-        picked
+        (picked?.Count)
             .Should()
             .Be(new SharesOutstandingAsOf(1_000, new DateOnly(2026, 4, 20), true, false));
     }
@@ -60,7 +60,7 @@ public class SharesOutstandingAsOfReaderPickTests
             }
         );
 
-        picked
+        (picked?.Count)
             .Should()
             .Be(new SharesOutstandingAsOf(40_600_000, new DateOnly(2026, 4, 20), true, false));
     }
@@ -77,7 +77,7 @@ public class SharesOutstandingAsOfReaderPickTests
             }
         );
 
-        picked
+        (picked?.Count)
             .Should()
             .Be(new SharesOutstandingAsOf(40_600_000, new DateOnly(2026, 4, 20), false, false));
     }
@@ -96,7 +96,9 @@ public class SharesOutstandingAsOfReaderPickTests
             }
         );
 
-        picked.Should().Be(new SharesOutstandingAsOf(900, new DateOnly(2026, 1, 20), false, false));
+        (picked?.Count)
+            .Should()
+            .Be(new SharesOutstandingAsOf(900, new DateOnly(2026, 1, 20), false, false));
     }
 
     [Fact]
@@ -107,7 +109,7 @@ public class SharesOutstandingAsOfReaderPickTests
             new Dictionary<Guid, (string, string)>()
         );
 
-        picked.IsForeignForm.Should().BeTrue();
+        (picked?.Count.IsForeignForm).Should().BeTrue();
     }
 
     [Fact]

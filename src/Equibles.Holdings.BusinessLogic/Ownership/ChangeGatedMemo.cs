@@ -1,4 +1,5 @@
 using System.Globalization;
+using Equibles.Holdings.Data.Models;
 using Microsoft.Extensions.Caching.Memory;
 
 namespace Equibles.Holdings.BusinessLogic.Ownership;
@@ -27,6 +28,15 @@ internal static class ChangeGatedMemo
         }
         return string.Join("/", parts);
     }
+
+    /// <summary>
+    /// The revision of the position triggers the digests were read with, or null when they carry none. A re-enabled
+    /// trigger can have missed writes without moving any journal key, so what rests on the digests names it too.
+    /// </summary>
+    public static string TriggerGeneration(IReadOnlyDictionary<string, long> digests) =>
+        digests?.Keys.FirstOrDefault(key =>
+            key.StartsWith(HolderListChangeKeys.PositionTriggerGeneration, StringComparison.Ordinal)
+        );
 
     public static bool TryGet<T>(IMemoryCache cache, string key, string digest, out T value)
     {
@@ -63,9 +73,15 @@ internal static class ChangeGatedMemo
         if (TryGet<T>(cache, key, digest, out var cached))
             return cached;
         var value = await compute();
-        cache.Set(key, new Entry<T>(digest, value), Lifetime);
+        Set(cache, key, digest, value);
         return value;
     }
+
+    /// <summary>
+    /// Stores <paramref name="value"/> under <paramref name="digest"/> for <see cref="TryGet{T}"/>.
+    /// </summary>
+    public static void Set<T>(IMemoryCache cache, string key, string digest, T value) =>
+        cache.Set(key, new Entry<T>(digest, value), Lifetime);
 
     private sealed record Entry<T>(string Digest, T Value);
 }

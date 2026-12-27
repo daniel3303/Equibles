@@ -28,6 +28,41 @@ public class FinraModuleConfiguration : Equibles.Data.IFinancialModule
             });
         builder.Entity<FinraImportPartition>();
         builder
+            .Entity<FinraDailyListHead>()
+            .HasOne(head => head.Snapshot)
+            .WithMany()
+            .HasForeignKey(head => head.SnapshotId)
+            .OnDelete(DeleteBehavior.Restrict);
+        builder
+            .Entity<FinraDailyListSnapshot>()
+            .HasMany(snapshot => snapshot.Entries)
+            .WithOne()
+            .HasForeignKey(entry => entry.SnapshotId)
+            .OnDelete(DeleteBehavior.Restrict);
+        builder
+            .Entity<FinraDailyListSnapshot>()
+            .HasOne<FinraDailyListSnapshot>()
+            .WithMany()
+            .HasForeignKey(snapshot => snapshot.SupersedesId)
+            .OnDelete(DeleteBehavior.Restrict);
+        builder
+            .Entity<FinraDailyListSnapshot>()
+            .HasIndex(snapshot => new
+            {
+                snapshot.ScopeHash,
+                snapshot.Digest,
+                snapshot.Revision,
+            })
+            .IsUnique()
+            .AreNullsDistinct(false)
+            .HasFilter($"\"State\" = {(int)FinraDailyListState.Complete}");
+        builder
+            .Entity<FinraDailyListEntry>()
+            .HasOne<FinraDailyListEntry>()
+            .WithMany()
+            .HasForeignKey(entry => entry.SupersedesEntryId)
+            .OnDelete(DeleteBehavior.Restrict);
+        builder
             .Entity<OffExchangeVolume>()
             .HasOne(row => row.Listing)
             .WithMany()

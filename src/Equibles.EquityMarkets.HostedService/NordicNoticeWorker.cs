@@ -8,6 +8,7 @@ public class NordicNoticeWorker(
     NordicNoticeCollector collector,
     NordicNoticeArchive archive,
     NordicNoticeApplier applier,
+    NordicNoticeSuccessions successions,
     TimeProvider clock,
     ILogger<NordicNoticeWorker> logger
 ) : BackgroundService
@@ -17,6 +18,7 @@ public class NordicNoticeWorker(
     private static readonly TimeSpan Interval = TimeSpan.FromMinutes(15);
 
     private readonly Dictionary<string, DateOnly> _reportedOn = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, DateOnly> _successionsOn = new(StringComparer.Ordinal);
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -36,6 +38,11 @@ public class NordicNoticeWorker(
                     await Isolate(
                         nasdaq.Slug,
                         token => ApplyAndReport(nasdaq, token),
+                        stoppingToken
+                    );
+                    await Isolate(
+                        $"{nasdaq.Slug} successions",
+                        token => RecordSuccessions(nasdaq, token),
                         stoppingToken
                     );
                 }
@@ -74,6 +81,22 @@ public class NordicNoticeWorker(
             Named(result.Pending),
             unread
         );
+    }
+
+    // Once a day per market: it reads every notice again, and a swap made here records itself as it is written.
+    private async Task RecordSuccessions(NasdaqNordicMarket nasdaq, CancellationToken stoppingToken)
+    {
+        var today = DateOnly.FromDateTime(clock.GetUtcNow().UtcDateTime);
+        if (_successionsOn.TryGetValue(nasdaq.Slug, out var recordedOn) && recordedOn == today)
+            return;
+        var recorded = await successions.Record(nasdaq, stoppingToken);
+        _successionsOn[nasdaq.Slug] = today;
+        if (recorded > 0)
+            logger.LogInformation(
+                "{Market}: {Count} replaced symbols now answer with the line that took over, from exchange notices",
+                nasdaq.Slug,
+                recorded
+            );
     }
 
     private static string Named(IReadOnlyCollection<string> subjects) =>

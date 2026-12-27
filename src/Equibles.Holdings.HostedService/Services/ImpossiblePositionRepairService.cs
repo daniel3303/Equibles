@@ -1,3 +1,4 @@
+using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.Core.AutoWiring;
 using Equibles.CorporateActions.Data;
@@ -145,26 +146,26 @@ public class ImpossiblePositionRepairService
         dbContext
             .Set<EquityIssuer>()
             .Where(cs =>
-                cs.Presentation.Listing.Security.SharesOutstanding > 0
-                && cs.Presentation.Listing.Security.MarketCapitalization > 0
+                UsEquityDirectory.MainLine(cs).Security.SharesOutstanding > 0
+                && UsEquityDirectory.DollarMarketCapitalization(cs) > 0
             )
             .Select(cs => new IssuerAnchor
             {
                 Id = cs.Id,
-                Ticker = cs.Presentation.Listing.Ticker,
+                Ticker = UsEquityDirectory.MainLine(cs).Ticker,
                 SecondaryTickers = cs
                     .Securities.SelectMany(nativeSecurity => nativeSecurity.Listings)
                     .Where(nativeListing =>
                         nativeListing.MarketCountryCode == "US"
                         && (
                             nativeListing.IsDirectoryListed
-                            && nativeListing.Id != cs.Presentation.EquityListingId
+                            && nativeListing.Id != UsEquityDirectory.MainLine(cs).Id
                         )
                     )
                     .Select(nativeListing => nativeListing.Ticker)
                     .ToList(),
-                SharesOutStanding = cs.Presentation.Listing.Security.SharesOutstanding,
-                MarketCapitalization = cs.Presentation.Listing.Security.MarketCapitalization,
+                SharesOutStanding = UsEquityDirectory.MainLine(cs).Security.SharesOutstanding,
+                MarketCapitalization = UsEquityDirectory.DollarMarketCapitalization(cs),
             });
 
     internal static IQueryable<CandidatePosition> BuildCandidateBatchQuery(

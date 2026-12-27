@@ -267,6 +267,47 @@ public class SplitShareCountEvidenceReconcilerTests(ParadeDbFixture fixture)
             .Be(StockSplitShareCountEvidence.Confirmed);
     }
 
+    // Preferred stock keeps its number through a reverse split of the common stock, so counted beside
+    // it the cover pages would contradict a real one.
+    [Fact]
+    public async Task Reconcile_PreferredStockBesideTheCommon_DoesNotHideTheSplit()
+    {
+        var cover = await SeedCoverConcept();
+        var preferredCount = new FinancialConcept
+        {
+            Taxonomy = FactTaxonomy.UsGaap,
+            Tag = "PreferredStockSharesOutstanding",
+        };
+        var issuer = Equibles.TestSupport.EquityIssuerSeed.Create(Ticker: "PREX");
+        DbContext.AddRange(issuer, preferredCount);
+        await DbContext.SaveChangesAsync();
+
+        const string common = "us-gaap:CommonStockMember";
+        const string preferred = "prex:SeriesAMember";
+        var reverse = ListedSplit(issuer, "PREX", new DateOnly(2025, 2, 11), 1m, 10m);
+        DateOnly before = new(2024, 11, 1),
+            after = new(2025, 2, 21);
+        DateOnly filedBefore = new(2024, 11, 7),
+            filedAfter = new(2025, 2, 28);
+        DbContext.AddRange(
+            ClassCount(issuer, cover, before, filedBefore, common, 10_000_000m),
+            ClassCount(issuer, cover, before, filedBefore, preferred, 40_000_000m),
+            ClassCount(issuer, preferredCount, before, filedBefore, preferred, 40_000_000m),
+            ClassCount(issuer, cover, after, filedAfter, common, 1_000_000m),
+            ClassCount(issuer, cover, after, filedAfter, preferred, 40_000_000m),
+            ClassCount(issuer, preferredCount, after, filedAfter, preferred, 40_000_000m),
+            reverse
+        );
+        await DbContext.SaveChangesAsync();
+        DbContext.ChangeTracker.Clear();
+
+        await Reconciler().Reconcile(CancellationToken.None);
+
+        (await Stored(reverse))
+            .ShareCountEvidence.Should()
+            .Be(StockSplitShareCountEvidence.Confirmed);
+    }
+
     [Fact]
     public async Task Reconcile_AFilingThatDatesOneClassElsewhere_IsNoWitness()
     {

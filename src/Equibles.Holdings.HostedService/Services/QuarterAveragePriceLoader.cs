@@ -1,3 +1,4 @@
+using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CorporateActions.Data;
 using Equibles.Data;
@@ -49,7 +50,7 @@ internal static class QuarterAveragePriceLoader
                 listing.Security.EquityIssuerId,
                 listing.Ticker,
                 listing.IsDirectoryListed,
-                IsPresentation = listing.Presentation != null,
+                IsPresentation = UsEquityDirectory.IsMainUsLine(listing),
             })
             .ToListAsync(cancellationToken);
         var primaryTickers = listings

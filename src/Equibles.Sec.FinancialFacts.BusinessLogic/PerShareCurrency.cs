@@ -18,12 +18,13 @@ public static class PerShareCurrency
 
     /// <summary>
     /// The one currency the report's undimensioned money facts carry, or null when they carry none or
-    /// several (a report with a convenience translation states two).
+    /// several (a report with a convenience translation states two). A fact chosen among roundings does
+    /// not count, so filling it never changes the currency of a figure stored before.
     /// </summary>
     public static string ReportCurrency(IEnumerable<ParsedXbrlFact> facts)
     {
         var currencies = facts
-            .Where(f => f.Dimensions.Count == 0 && IsCurrency(f.Unit))
+            .Where(f => f.Dimensions.Count == 0 && !f.ChosenAmongRoundings && IsCurrency(f.Unit))
             .Select(f => f.Unit)
             .Distinct(StringComparer.Ordinal)
             .Take(2)
@@ -116,5 +117,13 @@ public static class PerShareCurrency
             PeriodEnd = fact.PeriodEnd,
             Dimensions = fact.Dimensions,
             Decimals = fact.Decimals,
+            ChosenAmongRoundings = fact.ChosenAmongRoundings,
+            HasRestatedUnit = true,
+            FiledScale = fact.FiledScale,
+            FiledFormat = fact.FiledFormat,
+            FiledFormatIsRegistered = fact.FiledFormatIsRegistered,
+            LoneGroup = fact.LoneGroup,
+            PrintedUnit = fact.PrintedUnit,
+            EarlierReadValue = fact.EarlierReadValue,
         };
 }

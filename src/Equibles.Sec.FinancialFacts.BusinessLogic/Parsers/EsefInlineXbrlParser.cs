@@ -6,24 +6,29 @@ namespace Equibles.Sec.FinancialFacts.BusinessLogic.Parsers;
 // so only this entry point can establish faithful European namespace evidence.
 public static class EsefInlineXbrlParser
 {
-    public static List<ParsedXbrlFact> Parse(string html)
-    {
-        if (!TryParse(html, out var facts))
-            throw new InvalidDataException(
-                "ESEF inline namespace bindings cannot be represented faithfully by the parser."
-            );
-        return facts;
-    }
+    public static List<ParsedXbrlFact> Parse(string html) => ParseEnvelope(html).Facts;
+
+    /// <summary>The report's facts and the figures it states unreadably.</summary>
+    public static InlineXbrlParseResult ParseEnvelope(string html) =>
+        Read(html)
+        ?? throw new InvalidDataException(
+            "ESEF inline namespace bindings cannot be represented faithfully by the parser."
+        );
 
     public static bool TryParse(string html, out List<ParsedXbrlFact> facts)
     {
-        facts = [];
+        var result = Read(html);
+        facts = result?.Facts ?? [];
+        return result != null;
+    }
+
+    private static InlineXbrlParseResult Read(string html)
+    {
         // UTF-8 byte decoders preserve the signature; StringReader expects XML text.
         if (html?.StartsWith('\uFEFF') == true)
             html = html[1..];
         if (string.IsNullOrWhiteSpace(html) || !EsefInlineNamespaces.AreUnambiguous(html))
-            return false;
-        facts = new InlineXbrlParser().Parse(html);
-        return true;
+            return null;
+        return new InlineXbrlParser().ParseEnvelope(html);
     }
 }

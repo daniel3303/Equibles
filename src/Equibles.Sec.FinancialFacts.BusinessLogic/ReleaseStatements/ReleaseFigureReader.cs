@@ -47,16 +47,22 @@ public static class ReleaseFigureReader
             .ToList();
     }
 
+    // A matching QName in an 8-K cannot establish the regulator, single class or statement
+    // date. Keep the same boundary when matching releases and when reading stored matches.
+    internal static IEnumerable<FinancialConceptAliases.ConceptRef> ReleaseConcepts(string alias) =>
+        FinancialConceptAliases.TryResolve(alias, out var concepts)
+            ? concepts.Where(c => !RegulatorBalances.IsReserved(c.Taxonomy, c.Tag))
+            : [];
+
     /// <summary>The alias's figure for each period, newest first; its first tag wins a period.</summary>
     public static List<ReleaseStatementFigure> ForAlias(
         IEnumerable<ReleaseStatementFigure> figures,
         string alias
     )
     {
-        if (!FinancialConceptAliases.TryResolve(alias, out var concepts))
+        var rank = Rank(ReleaseConcepts(alias).ToList());
+        if (rank.Count == 0)
             return [];
-
-        var rank = Rank(concepts);
         return figures
             .Where(figure => rank.ContainsKey(Key(figure)))
             .GroupBy(figure => (figure.PeriodStart, figure.PeriodEnd))

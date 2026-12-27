@@ -102,7 +102,10 @@ public class HoldingsCusipRescanService(
                 source,
                 cusips,
                 minReportDate,
-                cancellationToken
+                cancellationToken,
+                // The replay check compares stored quantities and already treats present but
+                // unparseable VALUE cells as zero.
+                requireNumericFiledValues: false
             );
             var affected = await WithoutSettledFilings(named, cusips, cancellationToken);
             // A filing whose every tracked position waited on the new identity stored nothing:
@@ -174,7 +177,10 @@ public class HoldingsCusipRescanService(
             var now = DateTime.UtcNow;
             var replayWasWaiting =
                 await processed.QueueRescanRealtimeReplay(cancellationToken) == 0;
-            if (!replayWasWaiting && !await IsCatchingUp(cancellationToken))
+            if (
+                !replayWasWaiting
+                && !await IsCatchingUp(requests, processed, sweepStates, cancellationToken)
+            )
                 await processed.StartRescanCatchUp(now, cancellationToken);
             foreach (var request in pending)
                 request.CompletedAt = now;
@@ -194,7 +200,12 @@ public class HoldingsCusipRescanService(
 
     // Whether the sweep still has to reach the day of an earlier batch. Valid only when no replay
     // was waiting: a batch still owed its rewind looks caught up, as the sweep is past its day.
-    private async Task<bool> IsCatchingUp(CancellationToken cancellationToken)
+    internal static async Task<bool> IsCatchingUp(
+        HoldingsCusipRescanRepository requests,
+        ProcessedDataSetRepository processed,
+        RealtimeSweepStateRepository sweepStates,
+        CancellationToken cancellationToken
+    )
     {
         if (await processed.GetRescanCatchUpSince(cancellationToken) is not { } since)
             return false;

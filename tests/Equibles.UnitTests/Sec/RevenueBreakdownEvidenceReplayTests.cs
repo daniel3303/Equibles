@@ -46,7 +46,7 @@ public class RevenueBreakdownEvidenceReplayTests
     );
 
     [Fact]
-    public void Replay_PhilipsAndNokia_PreservesLegacyResultsAndComparesOptInResolution()
+    public void Replay_PhilipsAndNokia_PreservesProjectionAndComparesOptInResolution()
     {
         var fixture = Path.Combine(
             AppContext.BaseDirectory,
@@ -176,11 +176,13 @@ public class RevenueBreakdownEvidenceReplayTests
         }
         else
         {
+            // The bare network-infrastructure amounts equal the three reported components in
+            // both years, so the existing arithmetic proof removes that redundant row.
             AssertLegacySeries(
                 segments,
                 "EUR",
-                [9, 9],
-                ("nok:MobileNetworksMember", 8_154_000_000m, 7_800_000_000m)
+                [8, 8],
+                ("nok:MobileNetworksMember", 8_158_000_000m, 7_806_000_000m)
             );
             AssertLegacySeries(
                 geography,
@@ -200,9 +202,9 @@ public class RevenueBreakdownEvidenceReplayTests
             AssertLegacySeries(
                 margin,
                 "%",
-                [6, 6],
-                ("nok:MobileNetworksMember", 5.5433m, 2.8205m),
-                ("nok:GroupCommonAndOtherMember", -1057.5758m, -2194.1176m)
+                [5, 4],
+                ("nok:MobileNetworksMember", 5.5406m, 2.8183m),
+                ("nok:GroupCommonAndOtherMember", -1292.5926m, null)
             );
         }
 
@@ -524,7 +526,10 @@ public class RevenueBreakdownEvidenceReplayTests
             row.PeriodStart,
             row.FiscalYear,
             rank
-        );
+        )
+        {
+            IsOperatingSegmentsQualified = row.Dimensions.Any(IsOperatingSegments),
+        };
     }
 
     private static CrossCutRevenueRow LegacyCrossCut(
@@ -548,7 +553,10 @@ public class RevenueBreakdownEvidenceReplayTests
             row.PeriodStart,
             row.FiscalYear,
             rank
-        );
+        )
+        {
+            IsOperatingSegmentsQualified = row.Dimensions.Any(IsOperatingSegments),
+        };
     }
 
     private static Dictionary<(DateOnly, string), IReadOnlyList<decimal>> LegacyTotals(

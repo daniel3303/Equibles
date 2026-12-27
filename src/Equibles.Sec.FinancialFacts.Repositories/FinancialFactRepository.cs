@@ -3,6 +3,7 @@ using Equibles.Sec.FinancialFacts.Data;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
 using Equibles.Sec.FinancialFacts.Data.Statements;
+using Microsoft.EntityFrameworkCore;
 
 namespace Equibles.Sec.FinancialFacts.Repositories;
 
@@ -62,6 +63,9 @@ public class FinancialFactRepository : BaseRepository<FinancialFact>
         return _knownOn is { } day ? statements.Where(s => s.FiledDate <= day) : statements;
     }
 
+    internal IQueryable<EsefTaxonomyRead> GetEsefTaxonomyReads() =>
+        DbContext.Set<EsefTaxonomyRead>();
+
     public IQueryable<FinancialFact> GetByIssuerId(Guid issuerId)
     {
         return GetAll().Where(f => f.EquityIssuerId == issuerId);
@@ -88,36 +92,101 @@ public class FinancialFactRepository : BaseRepository<FinancialFact>
         return Withheld(ConsolidatedByIssuerId(issuerId));
     }
 
-    /// <inheritdoc cref="GetConsolidatedByIssuerId"/>
+    /// <inheritdoc cref="GetConsolidatedByIssuerId(Guid)"/>
     public IQueryable<FinancialFact> GetConsolidatedByIssuerIds(IReadOnlyCollection<Guid> issuerIds)
     {
         return Withheld(GetByIssuerIds(issuerIds).Where(f => f.DimensionsKey == ""));
     }
 
-    // The consolidated read gates: an IFRS cost of sales a by-nature statement states, and an
-    // operating income a filing tagged with its own expense total (OperatingIncomeMistag). Each
+    /// <summary>
+    /// The facts <see cref="GetConsolidatedByIssuerId(Guid)"/> holds for <paramref name="lines"/>, with only the checks
+    /// that can withhold one of them. For every reader that names its lines: on prod, planning both checks takes about
+    /// 11 ms a read, many times the read itself. Without a list it reads every line, with an empty one none, and keeps
+    /// both checks.
+    /// </summary>
+    public IQueryable<FinancialFact> GetConsolidatedByIssuerId(
+        Guid issuerId,
+        IReadOnlyCollection<ConceptKey> lines
+    )
+    {
+        return Withheld(ConsolidatedByIssuerId(issuerId), lines);
+    }
+
+    /// <inheritdoc cref="GetConsolidatedByIssuerId(Guid, IReadOnlyCollection{ConceptKey})"/>
+    public IQueryable<FinancialFact> GetConsolidatedByIssuerIds(
+        IReadOnlyCollection<Guid> issuerIds,
+        IReadOnlyCollection<ConceptKey> lines
+    )
+    {
+        return Withheld(GetByIssuerIds(issuerIds).Where(f => f.DimensionsKey == ""), lines);
+    }
+
+    // The consolidated read gates check presentation of IFRS cost of sales, mis-tagged operating
+    // income and source evidence for balances reported to a regulator. Each
     // is a hashed subplan over the issuers' candidate rows. The operating-income verdict is asked
     // only of an operating-income row (a CASE, which Postgres evaluates lazily), so a batch
     // reading P/E never builds it (41 to 45 ms on prod, 44 ms ungated), and a 500-issuer batch
     // reading operating income builds it once (0.15 to 0.19 s, against 44 ms ungated; about 1 ms
-    // for one issuer).
+    // for one issuer). Planning them costs far more, so a read of named lines leaves out a gate
+    // none of its lines concerns. A new gate must name the lines it can withhold here.
     // As a per-row condition instead, the read lost its index-only scan: the P/E batch took 719 ms.
-    private IQueryable<FinancialFact> Withheld(IQueryable<FinancialFact> consolidated)
+    private IQueryable<FinancialFact> Withheld(
+        IQueryable<FinancialFact> consolidated,
+        IReadOnlyCollection<ConceptKey> lines = null
+    )
     {
-        var byNature = ByNatureCostOfSalesIds(consolidated);
-        var incomeIds = OperatingIncomeMistag.IncomeConceptIds(GetConcepts());
-        var mistagged = OperatingIncomeMistag.Ids(consolidated, GetAll(), GetConcepts());
-        // A conditional, not `!A || B`: EF translates that to the OR the query translation test
-        // forbids, and only the CASE is pinned there.
-        return consolidated.Where(f =>
-            !byNature.Contains(f.Id)
-            && (incomeIds.Contains(f.FinancialConceptId) ? !mistagged.Contains(f.Id) : true)
-        );
+        var facts = consolidated;
+        if (lines != null)
+        {
+            var lineIds = lines.Select(line => line.Id).ToList();
+            facts = facts.Where(f => lineIds.Contains(f.FinancialConceptId));
+        }
+        // The gates take every figure of the issuers, never the named lines alone: totals the caller did not ask for
+        // prove an operating income wrong.
+        if (Concerns(lines, IsCostOfSales))
+        {
+            var byNature = ByNatureCostOfSalesIds(consolidated);
+            facts = facts.Where(f => !byNature.Contains(f.Id));
+        }
+        if (Concerns(lines, OperatingIncomeMistag.CanRefuse))
+        {
+            var incomeIds = OperatingIncomeMistag.IncomeConceptIds(GetConcepts());
+            var mistagged = OperatingIncomeMistag.Ids(consolidated, GetAll(), GetConcepts());
+            // A conditional, not `!A || B`: EF translates that to the OR the query translation test
+            // forbids, and only the CASE is pinned there.
+            facts = facts.Where(f =>
+                incomeIds.Contains(f.FinancialConceptId) ? !mistagged.Contains(f.Id) : true
+            );
+        }
+        if (Concerns(lines, RegulatorBalances.IsReserved))
+        {
+            var reserved = RegulatorBalances.ConceptIds(GetConcepts());
+            var admitted = RegulatorBalances.AdmittedIds(consolidated, GetConcepts());
+            facts = facts.Where(f =>
+                reserved.Contains(f.FinancialConceptId) ? admitted.Contains(f.Id) : true
+            );
+        }
+        return facts;
     }
 
-    private IQueryable<Guid> WithheldIds(IQueryable<FinancialFact> consolidated) =>
-        ByNatureCostOfSalesIds(consolidated)
-            .Concat(OperatingIncomeMistag.Ids(consolidated, GetAll(), GetConcepts()));
+    // Without a list, or with an empty one, a gate concerns the read.
+    private static bool Concerns(
+        IReadOnlyCollection<ConceptKey> lines,
+        Func<FactTaxonomy, string, bool> canWithhold
+    ) => lines is not { Count: > 0 } || lines.Any(line => canWithhold(line.Taxonomy, line.Tag));
+
+    private IQueryable<Guid> WithheldIds(IQueryable<FinancialFact> consolidated)
+    {
+        var reserved = RegulatorBalances.ConceptIds(GetConcepts());
+        return ByNatureCostOfSalesIds(consolidated)
+            .Concat(OperatingIncomeMistag.Ids(consolidated, GetAll(), GetConcepts()))
+            .Concat(
+                consolidated
+                    .Where(f => reserved.Contains(f.FinancialConceptId))
+                    .Select(f => f.Id)
+                    .Except(RegulatorBalances.AdmittedIds(consolidated, GetConcepts()))
+            );
+    }
 
     // Sheet dating reads spans, not a cost line, so it skips the cost-of-sales gate and keeps
     // its index-friendly predicate.
@@ -127,7 +196,7 @@ public class FinancialFactRepository : BaseRepository<FinancialFact>
     }
 
     /// <summary>
-    /// The consolidated facts <see cref="GetConsolidatedByIssuerId"/> drops for an issuer, for a
+    /// The consolidated facts <see cref="GetConsolidatedByIssuerId(Guid)"/> drops for an issuer, for a
     /// read that must load every dimension and so cannot start from the gated accessor.
     /// </summary>
     public IQueryable<Guid> GetWithheldConsolidatedIds(Guid issuerId)
@@ -203,8 +272,22 @@ public class FinancialFactRepository : BaseRepository<FinancialFact>
             .Select(c => c.Id);
     }
 
+    // The one line ByNatureCostOfSalesIds can withhold.
+    private static bool IsCostOfSales(FactTaxonomy taxonomy, string tag) =>
+        taxonomy == FactTaxonomy.IfrsFull && tag == IfrsCostOfSalesTag;
+
     protected virtual IQueryable<FinancialConcept> GetConcepts() =>
         DbContext.Set<FinancialConcept>();
+
+    /// <summary>The stored us-gaap concepts of the tags, to name the lines of a read.</summary>
+    internal Task<List<ConceptKey>> ResolveUsGaap(
+        IReadOnlyCollection<string> tags,
+        CancellationToken cancellationToken
+    ) =>
+        GetConcepts()
+            .Where(c => c.Taxonomy == FactTaxonomy.UsGaap && tags.Contains(c.Tag))
+            .Select(c => new ConceptKey(c.Id, c.Taxonomy, c.Tag))
+            .ToListAsync(cancellationToken);
 
     private const string IfrsCostOfSalesTag = "CostOfSales";
 
@@ -225,7 +308,8 @@ public class FinancialFactRepository : BaseRepository<FinancialFact>
     /// The period's own consolidated flow facts that measure the requested granularity, the
     /// spans the flow statements render at (<see cref="StatementLineFacts.MeasuresGranularity"/>
     /// in SQL). Where these end is where the period ends, and the only evidence of it that a
-    /// balance sheet, which has no span of its own, can be dated by.
+    /// balance sheet, which has no span of its own, can be dated by. A half-year is read where it is
+    /// stored: a first half under the second quarter's stamp, a second half as the end of its year.
     /// </summary>
     public IQueryable<FinancialFact> GetMeasuredFlows(
         Guid issuerId,
@@ -234,13 +318,19 @@ public class FinancialFactRepository : BaseRepository<FinancialFact>
         IReadOnlyCollection<Guid> flowConceptIds
     )
     {
+        var (stamp, span) = fiscalPeriod switch
+        {
+            SecFiscalPeriod.H1 => (SecFiscalPeriod.Q2, SecFiscalPeriod.H1),
+            SecFiscalPeriod.H2 => (SecFiscalPeriod.FullYear, SecFiscalPeriod.FullYear),
+            _ => (fiscalPeriod, fiscalPeriod),
+        };
         return ConsolidatedByIssuerId(issuerId)
             .Where(f =>
                 f.FiscalYear == fiscalYear
-                && f.FiscalPeriod == fiscalPeriod
+                && f.FiscalPeriod == stamp
                 && flowConceptIds.Contains(f.FinancialConceptId)
             )
-            .Where(StatementLineFacts.MeasuresGranularityInSql(fiscalPeriod));
+            .Where(StatementLineFacts.MeasuresGranularityInSql(span));
     }
 
     /// <summary>

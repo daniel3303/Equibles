@@ -31,7 +31,15 @@ public static class XbrlMemberRenames
     // is returned exactly as tagged. Breakdown axes carry well under this in practice.
     public const int MaxMembers = 64;
 
-    public static List<DimensionalRevenueRow> Unify(IReadOnlyList<DimensionalRevenueRow> rows)
+    /// <summary>Rewrites every proven spelling of a line to its latest-filed one; other rows stay as tagged.</summary>
+    /// <param name="compareByBasis">
+    /// Compare an external amount only with an external one and an operating-segment amount only with
+    /// an operating-segment one, so a filing that states both still proves or contradicts a pair.
+    /// </param>
+    public static List<DimensionalRevenueRow> Unify(
+        IReadOnlyList<DimensionalRevenueRow> rows,
+        bool compareByBasis = false
+    )
     {
         if (rows == null)
         {
@@ -42,7 +50,7 @@ public static class XbrlMemberRenames
                 g.Key,
                 g.Select(r => r.FiledDate).ToHashSet(),
                 g.GroupBy(r => (r.PeriodStart, r.PeriodEnd, r.Unit))
-                    .ToDictionary(p => p.Key, LatestStatedValue),
+                    .ToDictionary(p => p.Key, p => LatestStatedValues(p, compareByBasis)),
                 g.OrderByDescending(r => r.FiledDate)
                     .ThenByDescending(r => r.PeriodEnd)
                     .ThenBy(r => r.Member, StringComparer.Ordinal)
@@ -121,6 +129,85 @@ public static class XbrlMemberRenames
             .ToList();
     }
 
+    /// <summary>
+    /// Rewrites members to the names another measure's rows were joined under. A segment renamed in revenue
+    /// is renamed in operating income too, unless these rows contradict it: one filing states a
+    /// period under both names, or the two names' amounts for a period differ on the same basis.
+    /// </summary>
+    /// <param name="rows">The rows of this measure, after its own joins.</param>
+    /// <param name="joinedNames">Folded member name to the name the other measure shows it under.</param>
+    public static List<DimensionalRevenueRow> Carry(
+        IReadOnlyList<DimensionalRevenueRow> rows,
+        IReadOnlyDictionary<string, string> joinedNames
+    )
+    {
+        if (joinedNames == null || joinedNames.Count == 0)
+        {
+            return rows.ToList();
+        }
+
+        var contradicted = new HashSet<string>(StringComparer.Ordinal);
+        var lines = rows.GroupBy(row => XbrlMemberNames.Fold(row.Member), StringComparer.Ordinal)
+            .GroupBy(
+                member =>
+                    XbrlMemberNames.Fold(joinedNames.GetValueOrDefault(member.Key, member.Key)),
+                StringComparer.Ordinal
+            )
+            .Select(line =>
+                line.Select(member =>
+                        (
+                            Name: member.Key,
+                            Periods: member.ToLookup(r => (r.PeriodStart, r.PeriodEnd, r.Unit))
+                        )
+                    )
+                    .ToList()
+            );
+        foreach (var members in lines)
+        {
+            for (var i = 0; i < members.Count; i++)
+            {
+                for (var j = i + 1; j < members.Count; j++)
+                {
+                    var (a, b) = (members[i], members[j]);
+                    if (a.Periods.Any(period => Contradict(period, b.Periods[period.Key])))
+                    {
+                        contradicted.Add(a.Name);
+                        contradicted.Add(b.Name);
+                    }
+                }
+            }
+        }
+
+        return rows.Select(row =>
+            {
+                var member = XbrlMemberNames.Fold(row.Member);
+                return
+                    !contradicted.Contains(member) && joinedNames.TryGetValue(member, out var name)
+                    ? row with
+                    {
+                        Member = name,
+                    }
+                    : row;
+            })
+            .ToList();
+    }
+
+    private static bool Contradict(
+        IEnumerable<DimensionalRevenueRow> period,
+        IEnumerable<DimensionalRevenueRow> other
+    )
+    {
+        var others = other.ToList();
+        if (others.Count == 0)
+        {
+            return false;
+        }
+        var filings = others.Select(row => row.FiledDate).ToHashSet();
+        return period.Any(row => filings.Contains(row.FiledDate))
+            || SameBasis(LatestStatedValues(period, true), LatestStatedValues(others, true))
+                .Exists(pair => pair.Value != pair.Other);
+    }
+
     private enum Verdict
     {
         Unproven,
@@ -136,28 +223,63 @@ public static class XbrlMemberRenames
         {
             return Verdict.CoFiled;
         }
-        var matches = 0;
-        foreach (var (period, value) in a.LatestByPeriod)
+        var sameBasisMatches = 0;
+        var crossBasisMatches = 0;
+        var crossBasisDiffers = false;
+        foreach (var (period, stated) in a.LatestByPeriod)
         {
-            if (
-                value == null
-                || !b.LatestByPeriod.TryGetValue(period, out var other)
-                || other == null
-            )
+            if (!b.LatestByPeriod.TryGetValue(period, out var others))
             {
                 continue;
             }
-            if (value != other)
+            var sameBasis = SameBasis(stated, others);
+            if (sameBasis.Exists(pair => pair.Value != pair.Other))
             {
                 return Verdict.Contradicted;
             }
-            if (value > 0m)
+            // A filer can move a line to the other basis while renaming it. With no basis in common, a repeated
+            // amount still speaks for the pair. A different one may only be sales between segments, so it
+            // never contradicts the pair, but a proof that needs such repeated amounts cannot stand beside it.
+            // Two equal bases of one period are still one overlap.
+            if (sameBasis.Count > 0)
             {
-                matches++;
+                if (sameBasis.Exists(pair => pair.Value > 0m))
+                {
+                    sameBasisMatches++;
+                }
+            }
+            else if (stated.Exists(x => x.Value > 0m && others.Exists(y => y.Value == x.Value)))
+            {
+                crossBasisMatches++;
+            }
+            else if (
+                stated.Count > 0
+                && others.Count > 0
+                && !stated.Exists(x => others.Exists(y => y.Value == x.Value))
+            )
+            {
+                crossBasisDiffers = true;
             }
         }
-        return matches >= MinimumOverlappingPeriods ? Verdict.Proven : Verdict.Unproven;
+        var proven =
+            sameBasisMatches >= MinimumOverlappingPeriods
+            || (
+                !crossBasisDiffers
+                && sameBasisMatches + crossBasisMatches >= MinimumOverlappingPeriods
+            );
+        return proven ? Verdict.Proven : Verdict.Unproven;
     }
+
+    // Not a Join: it skips null keys, and an unknown basis compares with an unknown one.
+    private static List<(decimal Value, decimal Other)> SameBasis(
+        List<(bool? Basis, decimal Value)> stated,
+        List<(bool? Basis, decimal Value)> others
+    ) =>
+        stated
+            .SelectMany(x =>
+                others.Where(y => y.Basis == x.Basis).Select(y => (x.Value, Other: y.Value))
+            )
+            .ToList();
 
     private static int Find(int[] parent, int i)
     {
@@ -179,19 +301,22 @@ public static class XbrlMemberRenames
         }
     }
 
-    // The figure a member's latest filing states for one period, or null when that
-    // filing states the period twice with different figures (a segment total tagged
-    // both with and without the consolidation qualifier): such a period is no
-    // evidence either way, which also keeps the verdict independent of row order.
-    private static decimal? LatestStatedValue(IEnumerable<DimensionalRevenueRow> period)
+    // The figures a member's latest filing states for one period, one per basis when bases are compared.
+    // A basis the filing states twice with different figures is left out: it is no evidence either way,
+    // which also keeps the verdict independent of row order.
+    private static List<(bool? Basis, decimal Value)> LatestStatedValues(
+        IEnumerable<DimensionalRevenueRow> period,
+        bool compareByBasis
+    )
     {
         var latest = period.Max(r => r.FiledDate);
-        var values = period
+        return period
             .Where(r => r.FiledDate == latest)
-            .Select(r => r.Value)
-            .Distinct()
+            .GroupBy(r => compareByBasis ? r.IsOperatingSegmentsQualified : null)
+            .Select(basis => (basis.Key, Values: basis.Select(r => r.Value).Distinct().ToList()))
+            .Where(basis => basis.Values.Count == 1)
+            .Select(basis => (basis.Key, basis.Values[0]))
             .ToList();
-        return values.Count == 1 ? values[0] : null;
     }
 
     private sealed record MemberEvidence(
@@ -199,7 +324,7 @@ public static class XbrlMemberRenames
         HashSet<DateOnly> FiledDates,
         Dictionary<
             (DateOnly? PeriodStart, DateOnly PeriodEnd, string Unit),
-            decimal?
+            List<(bool? Basis, decimal Value)>
         > LatestByPeriod,
         DimensionalRevenueRow Latest
     );

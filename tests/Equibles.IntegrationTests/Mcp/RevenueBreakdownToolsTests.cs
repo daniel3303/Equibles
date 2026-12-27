@@ -5,8 +5,10 @@ using Equibles.CommonStocks.Repositories;
 using Equibles.IntegrationTests.Helpers;
 using Equibles.Media.Data.Models;
 using Equibles.Sec.Data.Models;
+using Equibles.Sec.FinancialFacts.BusinessLogic.RevenueBreakdown;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
+using Equibles.Sec.FinancialFacts.Mcp.Helpers;
 using Equibles.Sec.FinancialFacts.Mcp.Tools;
 using Equibles.Sec.FinancialFacts.Repositories;
 using Equibles.Sec.Repositories;
@@ -83,6 +85,83 @@ public class RevenueBreakdownToolsTests : ParadeDbMcpTestBase
         };
         DbContext.Set<FinancialFact>().Add(fact);
         return fact;
+    }
+
+    [Fact]
+    public async Task GetRevenueBreakdown_DualBasisFiling_RendersTheCoreSelection()
+    {
+        // Emera's FY2019 lines from the filing dated 2021-03-31, amounts in millions of CAD.
+        var stock = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Id: Guid.NewGuid(),
+            Ticker: "EMABASIS",
+            Name: "Emera Fixture",
+            Cik: "0009830008"
+        );
+        DbContext.Set<EquityIssuer>().Add(stock);
+        var concept = AddConcept("Revenues");
+        var filed = new DateOnly(2021, 3, 31);
+        const decimal million = 1_000_000m;
+        var axis = RevenueBreakdownCore.SegmentAxes[0];
+        var start = new DateOnly(2019, 1, 1);
+        var end = new DateOnly(2019, 12, 31);
+        var rows = new List<DimensionalRevenueRow>();
+        foreach (
+            var (member, bare, qualified) in new (string, decimal, decimal)[]
+            {
+                ("ema:CanadianElectricUtilitiesMember", 1430m, 1429m),
+                ("ema:FloridaElectricUtilityMember", 2607m, 2596m),
+                ("ema:GasUtilitiesAndInfrastructureMember", 1119m, 1097m),
+                ("ema:OtherElectricUtilitiesMember", 744m, 744m),
+                ("us-gaap:CorporateAndOtherMember", 282m, 245m),
+            }
+        )
+        {
+            AddDimensionalFact(stock, concept, 2019, bare * million, filed, "CAD", (axis, member));
+            AddDimensionalFact(
+                stock,
+                concept,
+                2019,
+                qualified * million,
+                filed,
+                "CAD",
+                (axis, member),
+                (
+                    RevenueBreakdownCore.ConsolidationItemsAxis,
+                    RevenueBreakdownCore.OperatingSegmentsMember
+                )
+            );
+            rows.Add(
+                new(axis, member, end, bare * million, "CAD", filed, start)
+                {
+                    IsOperatingSegmentsQualified = false,
+                }
+            );
+            rows.Add(
+                new(axis, member, end, qualified * million, "CAD", filed, start)
+                {
+                    IsOperatingSegmentsQualified = true,
+                }
+            );
+        }
+        AddDimensionalFact(stock, concept, 2019, 6111m * million, filed, "CAD");
+        await DbContext.SaveChangesAsync();
+        var exact = new RevenueBreakdownTotals([new(start, end, "CAD", 6111m * million, filed, 0)]);
+        var table = RevenueBreakdownCore.BuildAxisSeries(
+            rows,
+            RevenueBreakdownCore.SegmentAxes,
+            1,
+            null,
+            exact
+        );
+        var rendered = await Sut().GetRevenueBreakdown("EMABASIS");
+
+        foreach (var member in table.Members)
+        {
+            Assert.Contains(
+                $"| {member.Label} | {FactMarkdown.Value(member.Values.Single().Value, "CAD")} |",
+                rendered
+            );
+        }
     }
 
     // Issuers like Apple tag operating-segment revenue with the srt:ConsolidationItemsAxis

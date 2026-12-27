@@ -19,6 +19,7 @@ namespace Equibles.EquityMarkets.HostedService.Services.NordicNotices;
 public class NordicNoticeApplier(
     IServiceScopeFactory scopeFactory,
     NordicNoticeArchive archive,
+    NordicNoticeSuccessions successions,
     EquityMarketPassGate gate,
     TimeProvider clock,
     ILogger<NordicNoticeApplier> logger
@@ -219,6 +220,7 @@ public class NordicNoticeApplier(
                         Evidence(claim),
                         cancellationToken
                     );
+                await successions.Record(pass.Nasdaq, claim, cancellationToken);
                 return null;
             }
         }
@@ -352,6 +354,7 @@ public class NordicNoticeApplier(
                 return "its issuer already has another share on the market";
             input.RejoinsWithdrawnLine = true;
             input.ReplacesIsin = stated.FormerIsin;
+            input.ReplacedOn = stated.FormerIsin == null ? null : stated.FirstTradingDay;
             await scope
                 .ServiceProvider.GetRequiredService<EquityDirectoryIdentityImporter>()
                 .ImportListing(input, cancellationToken);

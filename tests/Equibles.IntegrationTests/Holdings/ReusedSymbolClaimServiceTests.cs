@@ -6,9 +6,11 @@ using Equibles.Core.Configuration;
 using Equibles.Core.Contracts;
 using Equibles.Data;
 using Equibles.Holdings.Data.Models;
+using Equibles.Holdings.HostedService;
 using Equibles.Holdings.HostedService.Services;
 using Equibles.Holdings.Repositories;
 using Equibles.IntegrationTests.Helpers;
+using Equibles.IntegrationTests.Worker;
 using Equibles.Prices.Data.Models;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -31,6 +33,7 @@ public class ReusedSymbolClaimServiceTests : IAsyncLifetime
 
     private readonly ParadeDbFixture _fixture;
     private readonly List<EquiblesFinancialDbContext> _contexts = [];
+    private readonly HoldingsRealtimeReplaySignal _signal = new();
     private readonly InstitutionalHolder _holder = new()
     {
         Cik = "0001960144",
@@ -76,6 +79,7 @@ public class ReusedSymbolClaimServiceTests : IAsyncLifetime
         var result = await CreateService().Reconcile(CancellationToken.None);
 
         result.Should().Be(new ReusedSymbolClaimService.Result(1, 1, 3, 0, 0));
+        RecoveryWasRequested().Should().BeFalse();
         (await Cusips("PINC")).Should().Equal("69344A719");
         await using var read = FreshContext();
         (await read.Set<InstitutionalHolding>().Select(holding => holding.Id).ToListAsync())
@@ -140,6 +144,7 @@ public class ReusedSymbolClaimServiceTests : IAsyncLifetime
 
         var result = await new ReusedSymbolClaimService(
             broken,
+            _signal,
             Substitute.For<ILogger<ReusedSymbolClaimService>>()
         ).Reconcile(CancellationToken.None);
 
@@ -197,7 +202,7 @@ public class ReusedSymbolClaimServiceTests : IAsyncLifetime
         await SeedClaim(q32, "FIXX", "438083107", new(2018, 3, 29), new(2024, 3, 27));
         await SeedClaim(q32, "FIXX", "88340G801", new(2026, 8, 20), OpenEnded);
         var logger = Substitute.For<ILogger<ReusedSymbolClaimService>>();
-        var service = new ReusedSymbolClaimService(ScopeFactory(), logger);
+        var service = new ReusedSymbolClaimService(ScopeFactory(), _signal, logger);
 
         await service.Reconcile(CancellationToken.None);
         await service.Reconcile(CancellationToken.None);
@@ -302,6 +307,30 @@ public class ReusedSymbolClaimServiceTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Reconcile_StoppedBeforeItsStepWasRecorded_QueuesTheFilingOnce()
+    {
+        var globalX = await SeedShld();
+        await SeedHolding(globalX, "SHLD", "37960A529", new DateOnly(2025, 3, 31), lines: 2);
+        async Task<HoldingsImportFailure> Queued()
+        {
+            await using var read = FreshContext();
+            return await read.Set<HoldingsImportFailure>().AsNoTracking().SingleAsync();
+        }
+        HoldingsImportFailure queued = null;
+
+        await StoppedStep.RunTwice(
+            _fixture,
+            token => CreateService().Reconcile(token),
+            async () => queued = await Queued()
+        );
+
+        // Queuing a filing again restarts its attempt, which moves the row's times.
+        (await Queued())
+            .Should()
+            .BeEquivalentTo(queued);
+    }
+
+    [Fact]
     public async Task Reconcile_KeptPositionOfSeveralLines_IsReadAgainWhoeverFiledIt()
     {
         var globalX = await SeedShld();
@@ -317,6 +346,7 @@ public class ReusedSymbolClaimServiceTests : IAsyncLifetime
         var result = await CreateService().Reconcile(CancellationToken.None);
 
         result.Should().Be(new ReusedSymbolClaimService.Result(1, 1, 0, Replays: 1, 0));
+        RecoveryWasRequested().Should().BeTrue();
         await using var read = FreshContext();
         (await read.Set<InstitutionalHolding>().CountAsync()).Should().Be(2);
         var failure = await read.Set<HoldingsImportFailure>().SingleAsync();
@@ -584,8 +614,11 @@ public class ReusedSymbolClaimServiceTests : IAsyncLifetime
         return scopeFactory;
     }
 
+    private bool RecoveryWasRequested() =>
+        _signal.WaitForRecoveryAsync(CancellationToken.None).IsCompletedSuccessfully;
+
     private ReusedSymbolClaimService CreateService() =>
-        new(ScopeFactory(), Substitute.For<ILogger<ReusedSymbolClaimService>>());
+        new(ScopeFactory(), _signal, Substitute.For<ILogger<ReusedSymbolClaimService>>());
 
     private HoldingsImportService CreateImporter(EquityIssuer issuer)
     {

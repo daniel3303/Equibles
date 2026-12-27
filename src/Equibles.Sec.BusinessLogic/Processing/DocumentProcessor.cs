@@ -1,7 +1,9 @@
 using System.Text;
+using Equibles.CommonStocks.Data.Helpers;
 using Equibles.Core.AutoWiring;
 using Equibles.Media.BusinessLogic;
 using Equibles.Sec.BusinessLogic.Embeddings;
+using Equibles.Sec.BusinessLogic.FundSections;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.Data.Models.Chunks;
 using Equibles.Sec.Repositories;
@@ -230,6 +232,8 @@ public class DocumentProcessor : IDocumentProcessor
         }
 
         var chunks = AddChunks(document, _chunkingStrategy.SplitIntoChunks(content));
+        // Positions speak of this text, so the funds' sections are found wherever its chunks are cut.
+        DocumentFunds.Locate(document, content);
         StampVersion(document);
         await MarkChunked(document);
         _logger.LogInformation(
@@ -264,7 +268,7 @@ public class DocumentProcessor : IDocumentProcessor
                 // equality against the Chunk ticker btree index (EmbeddingRepository), so the
                 // stored case must be an invariant, not a convention. Mechanical case
                 // normalization only — the symbol itself is authoritative.
-                Ticker = document.Issuer.Presentation?.Listing?.Ticker?.ToUpperInvariant(),
+                Ticker = UsEquityDirectory.MainLine(document.Issuer)?.Ticker?.ToUpperInvariant(),
                 ReportingDate = DateTime.SpecifyKind(
                     document.ReportingDate.ToDateTime(TimeOnly.MinValue),
                     DateTimeKind.Utc

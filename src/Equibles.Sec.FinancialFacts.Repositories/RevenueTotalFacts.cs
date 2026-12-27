@@ -15,9 +15,9 @@ public static class RevenueTotalFacts
 {
     /// <summary>
     /// The verdict over each issuer's whole history, whatever slice of it the caller reads, so a
-    /// one-year statement and the fact series agree. The evidence is loaded only for the filings that
-    /// state two revenue figures for one period, which few issuers have. It says which figure to read; a
-    /// reader that compares figures asks <see cref="LoadComparable"/> instead.
+    /// one-year statement and the fact series agree. The evidence is loaded only for the periods a filing
+    /// states two revenue figures for, which few issuers have, and for the filings beside a proven total. It says which figure to read; a reader that compares figures asks
+    /// <see cref="LoadComparable"/> instead.
     /// </summary>
     /// <param name="optIn">The host's registration; null, for a host without one, proves nothing.</param>
     public static async Task<RevenueTotals> Load(
@@ -26,22 +26,24 @@ public static class RevenueTotalFacts
         FinancialConceptRepository financialConceptRepository,
         IReadOnlyCollection<Guid> issuerIds,
         CancellationToken cancellationToken = default
-    ) =>
-        (
-            await Prove(
-                optIn,
-                financialFactRepository,
-                financialConceptRepository,
-                issuerIds,
-                cancellationToken
-            )
-        )?.Totals
-        ?? RevenueTotals.None;
+    )
+    {
+        var proven = await Prove(
+            optIn,
+            financialFactRepository,
+            financialConceptRepository,
+            issuerIds,
+            cancellationToken
+        );
+        return proven == null
+            ? RevenueTotals.None
+            : await Weigh(proven, forComparison: false, financialFactRepository, cancellationToken);
+    }
 
     /// <summary>
-    /// The same totals with the evidence a comparison takes, off one read of the history. That evidence is
-    /// nearly half the cost of the verdict, so a reader that only shows figures asks <see cref="Load"/>; an
-    /// issuer without a proven total costs nothing more.
+    /// The same totals with the evidence a comparison takes, off one read of the history: every filing's
+    /// sums, not only those beside a proven total, since a figure under any tag can be set against one. A reader that only shows figures asks
+    /// <see cref="Load"/>; an issuer without a proven total costs nothing more.
     /// </summary>
     /// <param name="optIn">The host's registration; null, for a host without one, proves nothing.</param>
     public static async Task<ComparableRevenueTotals> LoadComparable(
@@ -59,33 +61,59 @@ public static class RevenueTotalFacts
             issuerIds,
             cancellationToken
         );
-        if (proven == null)
-            return ComparableRevenueTotals.None;
+        return proven == null
+            ? ComparableRevenueTotals.None
+            : await Weigh(proven, forComparison: true, financialFactRepository, cancellationToken);
+    }
 
-        var totals = proven.Totals;
-        var issuers = totals.Claims.Select(claim => claim.Filing.IssuerId).ToHashSet();
-        var history = proven.History.Where(f => issuers.Contains(f.EquityIssuerId)).ToList();
-        // What the part's tag is in the filings that stay on it. Their statements are always asked: one
-        // that names another total outweighs any other sign that the figure is one.
-        var readings = RevenueTotalProof.PartReadings(totals, history);
-        var restatements = RevenueTotalProof.Restatements(totals, readings, history);
-        var filings = readings.Select(filing => filing.Key).ToList();
-        return RevenueTotalProof.Weigh(
-            totals,
+    /// <summary>
+    /// Revenue aliases always take a total proven inside the selected filing. Only a host opting
+    /// into the broader reading lets another filing replace a figure or supply the proof.
+    /// </summary>
+    /// <param name="held">The issuers' whole filed revenue, from a caller that already read it.</param>
+    public static async Task<ComparableRevenueTotals> LoadAlias(
+        RevenueTotalsOptIn optIn,
+        FinancialFactRepository facts,
+        FinancialConceptRepository concepts,
+        IReadOnlyCollection<Guid> issuerIds,
+        CancellationToken cancellationToken = default,
+        IReadOnlyCollection<FinancialFact> held = null
+    ) =>
+        optIn == null
+            ? (
+                await FiledRevenueTotals.Load(facts, concepts, issuerIds, cancellationToken, held)
+            ).Verdict
+            : await LoadComparable(optIn, facts, concepts, issuerIds, cancellationToken);
+
+    // A statement that names another total outweighs the filing's sums, so it is asked wherever it can.
+    private static async Task<ComparableRevenueTotals> Weigh(
+        Proven proven,
+        bool forComparison,
+        FinancialFactRepository financialFactRepository,
+        CancellationToken cancellationToken
+    )
+    {
+        var readings = RevenueTotalProof.Readings(proven.Totals, proven.History, forComparison);
+        var evidence = await LoadEvidence(
+            financialFactRepository,
+            readings.Select(filing => filing.Key).ToList(),
+            proven.Evidence,
+            cancellationToken
+        );
+        var asked = RevenueTotalProof.StatementsToAsk(
+            proven.Totals,
             readings,
-            restatements,
-            await LoadEvidence(
-                financialFactRepository,
-                filings,
-                proven.EvidenceIds,
-                cancellationToken
-            ),
+            proven.History,
+            evidence,
+            proven.Concepts
+        );
+        return RevenueTotalProof.Weigh(
+            proven.Totals,
+            readings,
+            proven.History,
+            evidence,
             proven.Concepts,
-            await LoadStatements(
-                financialFactRepository,
-                [.. filings, .. restatements.SelectMany(witnesses => witnesses)],
-                cancellationToken
-            )
+            await LoadStatements(financialFactRepository, asked, cancellationToken)
         );
     }
 
@@ -93,7 +121,7 @@ public static class RevenueTotalFacts
         RevenueTotals Totals,
         List<FinancialFact> History,
         Dictionary<Guid, (FactTaxonomy Taxonomy, string Tag)> Concepts,
-        List<Guid> EvidenceIds
+        List<ConceptKey> Evidence
     );
 
     // Null where no total is proven.
@@ -108,14 +136,14 @@ public static class RevenueTotalFacts
         if (optIn == null || issuerIds.Count == 0)
             return null;
 
-        var (concepts, revenueIds, evidenceIds) = await ResolveConcepts(
+        var (concepts, revenueLines, evidenceLines) = await ResolveConcepts(
             financialConceptRepository,
             cancellationToken
         );
         var history = await LoadHistory(
             financialFactRepository,
             issuerIds,
-            revenueIds,
+            revenueLines,
             cancellationToken
         );
         var competing = RevenueTotalProof.Competing(history);
@@ -127,7 +155,7 @@ public static class RevenueTotalFacts
             await LoadEvidence(
                 financialFactRepository,
                 competing.Select(filing => filing.Key).ToList(),
-                evidenceIds,
+                evidenceLines,
                 cancellationToken
             ),
             concepts
@@ -141,16 +169,23 @@ public static class RevenueTotalFacts
                 financialFactRepository,
                 claims.Select(claim => claim.Filing).ToList(),
                 cancellationToken
-            ),
-            history
+            )
         );
-        return totals.Claims.Count == 0 ? null : new Proven(totals, history, concepts, evidenceIds);
+        var issuers = totals.Claims.Select(claim => claim.Filing.IssuerId).ToHashSet();
+        return issuers.Count == 0
+            ? null
+            : new Proven(
+                totals,
+                history.Where(f => issuers.Contains(f.EquityIssuerId)).ToList(),
+                concepts,
+                evidenceLines
+            );
     }
 
-    private static async Task<(
+    internal static async Task<(
         Dictionary<Guid, (FactTaxonomy Taxonomy, string Tag)> Concepts,
-        List<Guid> RevenueIds,
-        List<Guid> EvidenceIds
+        List<ConceptKey> RevenueLines,
+        List<ConceptKey> EvidenceLines
     )> ResolveConcepts(
         FinancialConceptRepository financialConceptRepository,
         CancellationToken cancellationToken
@@ -171,44 +206,42 @@ public static class RevenueTotalFacts
         )
             .Where(c => pairs.Contains((c.Taxonomy, c.Tag)))
             .ToDictionary(c => c.Id, c => (c.Taxonomy, c.Tag));
-        return (
-            concepts,
-            concepts.Where(c => revenuePairs.Contains(c.Value)).Select(c => c.Key).ToList(),
-            concepts.Where(c => evidencePairs.Contains(c.Value)).Select(c => c.Key).ToList()
-        );
+        return (concepts, Lines(revenuePairs), Lines(evidencePairs));
+
+        List<ConceptKey> Lines(HashSet<(FactTaxonomy, string)> wanted) =>
+            concepts
+                .Where(c => wanted.Contains(c.Value))
+                .Select(c => new ConceptKey(c.Key, c.Value.Taxonomy, c.Value.Tag))
+                .ToList();
     }
 
-    private static Task<List<FinancialFact>> LoadHistory(
+    internal static Task<List<FinancialFact>> LoadHistory(
         FinancialFactRepository financialFactRepository,
         IReadOnlyCollection<Guid> issuerIds,
-        IReadOnlyCollection<Guid> revenueIds,
+        IReadOnlyCollection<ConceptKey> revenueLines,
         CancellationToken cancellationToken
     ) =>
         financialFactRepository
-            .GetConsolidatedByIssuerIds(issuerIds)
+            .GetConsolidatedByIssuerIds(issuerIds, revenueLines)
             // Read only: a caller reading many issuers in one scope would otherwise hold every fact tracked.
             .AsNoTracking()
-            .Where(f =>
-                revenueIds.Contains(f.FinancialConceptId) && f.PeriodType == FactPeriodType.Duration
-            )
+            .Where(f => f.PeriodType == FactPeriodType.Duration)
             .ToListAsync(cancellationToken);
 
-    private static Task<List<FinancialFact>> LoadEvidence(
+    internal static Task<List<FinancialFact>> LoadEvidence(
         FinancialFactRepository financialFactRepository,
         IReadOnlyCollection<RevenueFiling> filings,
-        IReadOnlyCollection<Guid> evidenceIds,
+        IReadOnlyCollection<ConceptKey> evidenceLines,
         CancellationToken cancellationToken
     )
     {
         var issuers = filings.Select(filing => filing.IssuerId).Distinct().ToList();
         var accessions = filings.Select(filing => filing.AccessionNumber).Distinct().ToList();
         return financialFactRepository
-            .GetConsolidatedByIssuerIds(issuers)
+            .GetConsolidatedByIssuerIds(issuers, evidenceLines)
             .AsNoTracking()
             .Where(f =>
-                evidenceIds.Contains(f.FinancialConceptId)
-                && f.PeriodType == FactPeriodType.Duration
-                && accessions.Contains(f.AccessionNumber)
+                f.PeriodType == FactPeriodType.Duration && accessions.Contains(f.AccessionNumber)
             )
             .ToListAsync(cancellationToken);
     }
@@ -216,16 +249,21 @@ public static class RevenueTotalFacts
     // The income statements of the filings; a filer without other comprehensive income
     // presents one under that kind too. One filing can cover several registrants, and a statement speaks
     // only for its own.
-    private static async Task<
+    internal static async Task<
         ILookup<(Guid IssuerId, string AccessionNumber), ReportedStatementPayload>
     > LoadStatements(
         FinancialFactRepository financialFactRepository,
         IReadOnlyCollection<RevenueFiling> filings,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        IReadOnlyCollection<FinancialFact> sources = null
     )
     {
         var issuers = filings.Select(filing => filing.IssuerId).Distinct().ToList();
         var accessions = filings.Select(filing => filing.AccessionNumber).Distinct().ToList();
+        var stamps = sources
+            ?.Select(f => (f.EquityIssuerId, f.AccessionNumber, f.FiledDate, f.Form))
+            .ToHashSet();
+        var requireConsolidated = stamps != null;
         var statements = await financialFactRepository
             .GetReportedStatements()
             .Where(s =>
@@ -235,17 +273,26 @@ public static class RevenueTotalFacts
                     || s.Kind == ReportedStatementKind.ComprehensiveIncome
                 )
                 && !s.IsParenthetical
+                && (!requireConsolidated || !s.IsLimitedScope)
                 && accessions.Contains(s.AccessionNumber)
             )
             .Select(s => new
             {
                 s.EquityIssuerId,
                 s.AccessionNumber,
+                s.Form,
+                s.FiledDate,
                 s.Payload,
             })
             .ToListAsync(cancellationToken);
         return statements
-            .Where(s => !string.IsNullOrEmpty(s.Payload))
+            .Where(s =>
+                !string.IsNullOrWhiteSpace(s.Payload)
+                && (
+                    stamps == null
+                    || stamps.Contains((s.EquityIssuerId, s.AccessionNumber, s.FiledDate, s.Form))
+                )
+            )
             .ToLookup(
                 s => (s.EquityIssuerId, s.AccessionNumber),
                 s => JsonSerializer.Deserialize<ReportedStatementPayload>(s.Payload)

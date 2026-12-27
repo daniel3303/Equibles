@@ -1,3 +1,4 @@
+using Equibles.CommonStocks.Data.Extensions;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.Data;
 using Equibles.Data.Extensions;
@@ -26,8 +27,11 @@ public class ShortInterestRepository : BaseRepository<ShortInterest>
         DateOnly date
     ) => GetHistoryByListing(stock, listedTicker).Where(row => row.SettlementDate == date);
 
-    public IQueryable<ShortInterest> GetHistoryByStock(EquityIssuer stock) =>
-        GetAll().Where(row => row.Listing.Presentation.EquityIssuerId == stock.Id);
+    public IQueryable<ShortInterest> GetHistoryByStock(EquityIssuer stock)
+    {
+        var mainLine = DbContext.MainLineId(stock.Id);
+        return GetAll().Where(row => row.EquityListingId == mainLine.FirstOrDefault());
+    }
 
     public virtual IQueryable<ShortInterest> GetHistoryByListing(
         EquityIssuer stock,

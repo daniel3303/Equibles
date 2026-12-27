@@ -62,21 +62,23 @@ public class StocksController : BaseController
 
         if (minMarketCap.HasValue)
             query = query.Where(s =>
-                s.Presentation.Listing.Security.MarketCapitalization >= minMarketCap.Value
+                UsEquityDirectory.DollarMarketCapitalization(s) >= minMarketCap.Value
             );
 
         // The later OrderBy replaces the repository's default Ticker ordering;
         // Ticker is the tie-breaker so paging stays stable on equal market caps.
         query = sort switch
         {
-            StockSort.Name => query.OrderBy(s => s.Name).ThenBy(s => s.Presentation.Listing.Ticker),
+            StockSort.Name => query
+                .OrderBy(s => s.Name)
+                .ThenBy(s => UsEquityDirectory.MainLine(s).Ticker),
             StockSort.MarketCapDescending => query
-                .OrderByDescending(s => s.Presentation.Listing.Security.MarketCapitalization)
-                .ThenBy(s => s.Presentation.Listing.Ticker),
+                .OrderByDescending(s => UsEquityDirectory.DollarMarketCapitalization(s))
+                .ThenBy(s => UsEquityDirectory.MainLine(s).Ticker),
             StockSort.MarketCapAscending => query
-                .OrderBy(s => s.Presentation.Listing.Security.MarketCapitalization)
-                .ThenBy(s => s.Presentation.Listing.Ticker),
-            _ => query.OrderBy(s => s.Presentation.Listing.Ticker),
+                .OrderBy(s => UsEquityDirectory.DollarMarketCapitalization(s))
+                .ThenBy(s => UsEquityDirectory.MainLine(s).Ticker),
+            _ => query.OrderBy(s => UsEquityDirectory.MainLine(s).Ticker),
         };
 
         var totalCount = await query.CountAsync();
@@ -86,11 +88,11 @@ public class StocksController : BaseController
             .Page(page, pageSize)
             .Select(s => new StockListItemViewModel
             {
-                Ticker = s.Presentation.Listing.Ticker,
+                Ticker = UsEquityDirectory.MainLine(s).Ticker,
                 Name = s.Name,
                 Industry = s.Industry != null ? s.Industry.Name : null,
-                MarketCapitalization = s.Presentation.Listing.Security.MarketCapitalization,
-                Cusip = s.Presentation.Listing.Security.Cusip,
+                MarketCapitalization = UsEquityDirectory.DollarMarketCapitalization(s),
+                Cusip = UsEquityDirectory.MainLine(s).Security.Cusip,
             })
             .ToListAsync();
 
@@ -249,7 +251,7 @@ public class StocksController : BaseController
 
         var listedTicker =
             SecondaryTickerPolicy.ResolveListedTicker(stock, ticker)
-            ?? stock.Presentation.Listing.Ticker;
+            ?? UsEquityDirectory.MainLine(stock).Ticker;
         var viewModel = BuildStockViewModel(stock, activeTab, listedTicker);
 
         var since = DateOnly.FromDateTime(DateTime.UtcNow).AddDays(-FilingActivityDays);
@@ -334,7 +336,7 @@ public class StocksController : BaseController
         if (document == null)
             return NotFound();
 
-        var canonicalTicker = document.Issuer.Presentation?.Listing?.Ticker;
+        var canonicalTicker = UsEquityDirectory.MainLine(document.Issuer)?.Ticker;
         if (string.IsNullOrEmpty(canonicalTicker))
             return NotFound();
 

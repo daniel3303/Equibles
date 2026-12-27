@@ -230,11 +230,7 @@ public class WebsiteProbeClient
             );
             var landed = response.RequestMessage?.RequestUri ?? new Uri(url);
             return response.IsSuccessStatusCode
-                && (
-                    !ownSite
-                    || RegistrableDomain.Of(landed.Host.ToLowerInvariant())
-                        == RegistrableDomain.Of(new Uri(url).Host.ToLowerInvariant())
-                );
+                && (!ownSite || RegistrableDomain.Share(landed.Host, new Uri(url).Host));
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {

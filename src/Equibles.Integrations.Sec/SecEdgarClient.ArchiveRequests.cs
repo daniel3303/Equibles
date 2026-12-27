@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Net.Http;
+using Equibles.Integrations.Common.RateLimiter;
 using Equibles.Integrations.Sec.Contracts;
 using Microsoft.Extensions.Configuration;
 
@@ -90,7 +91,7 @@ public partial class SecEdgarClient
             );
             private SecBackgroundAdmission.Slot _slot;
 
-            public async Task Admit(CancellationToken cancellationToken)
+            public async Task Admit(RateLimiter rateLimiter, CancellationToken cancellationToken)
             {
                 Release();
                 RequireListingAllowance(null);
@@ -113,7 +114,7 @@ public partial class SecEdgarClient
                             lane.MaxOutstanding,
                             admission.Token
                         );
-                        await RateLimiter.WaitAsync(urgent: false, admission.Token);
+                        await rateLimiter.WaitAsync(urgent: false, admission.Token);
                         _slot.MarkSent();
                         if (_isListing)
                             Interlocked.Increment(ref lane._listingRequests);

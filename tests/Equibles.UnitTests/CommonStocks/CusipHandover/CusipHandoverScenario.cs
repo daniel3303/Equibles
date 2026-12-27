@@ -121,7 +121,7 @@ internal sealed class CusipHandoverScenario(string mainTicker, string mainCusip)
         CusipHandoverRule.Judge(Evidence(), symbol, cusip);
 
     public CusipWithdrawalDecision Withdraw(string symbol, string cusip) =>
-        CusipWithdrawalRule.Judge(Evidence(), symbol, cusip, Judge(symbol, cusip).Outcome);
+        CusipWithdrawalRule.Judge(Evidence(), symbol, cusip, Judge(symbol, cusip));
 
     public CusipHandoverEvidence Evidence() =>
         new()

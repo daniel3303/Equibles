@@ -109,4 +109,20 @@ public class EquityDailyStockPriceRepositoryQueryTranslationTests
         sql.Should().NotContain("NOT EXISTS");
         sql.Should().NotContain("\"EquitySecurity\"");
     }
+
+    // Without a column of the listing inside the probe, EF numbers every stored bar of every listing and keeps the
+    // first ones: the same rows, after reading years of prices.
+    [Fact]
+    public void GetNewestTraded_SeveralListings_LooksUpEachListingsNewestBars()
+    {
+        using var ctx = CreateContext();
+
+        var sql = new EquityDailyStockPriceRepository(ctx)
+            .GetNewestTraded([Guid.NewGuid(), Guid.NewGuid()], 2, new DateOnly(2026, 1, 2))
+            .ToQueryString();
+
+        sql.Should().Contain("LATERAL");
+        sql.Should().Contain("LIMIT");
+        sql.Should().NotContain("ROW_NUMBER");
+    }
 }

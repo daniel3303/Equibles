@@ -24,16 +24,15 @@ public static class SecondaryListingClaims
     )
     {
         var presentations = await issuerRepository
-            .GetCurrentUsDirectory()
+            .GetCurrentUsMainLines()
             .AsNoTracking()
-            .Where(issuer => issuer.Presentation.Listing.Active)
-            .Select(issuer => new
+            .Select(listing => new
             {
-                issuer.Id,
-                issuer.Presentation.EquityListingId,
-                issuer.Presentation.Listing.Ticker,
+                listing.Security.EquityIssuerId,
+                EquityListingId = listing.Id,
+                listing.Ticker,
             })
-            .ToDictionaryAsync(issuer => issuer.Id, cancellationToken);
+            .ToDictionaryAsync(line => line.EquityIssuerId, cancellationToken);
         var activeUsLines = await listingRepository
             .GetActiveUsListings()
             .AsNoTracking()

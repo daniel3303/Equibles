@@ -1,5 +1,8 @@
 using System.Diagnostics;
+using Equibles.Core.Configuration;
 using Equibles.Holdings.Repositories;
+using Equibles.Holdings.Repositories.Models;
+using Microsoft.Extensions.Options;
 
 namespace Equibles.Holdings.HostedService;
 
@@ -9,15 +12,21 @@ namespace Equibles.Holdings.HostedService;
 /// </summary>
 public class Stock13FQuarterSummaryWorker(
     IServiceScopeFactory scopeFactory,
+    IOptions<WorkerOptions> options,
     ILogger<Stock13FQuarterSummaryWorker> logger
 ) : BackgroundService
 {
+    // The largest round measured: with the largest books it takes about 2.5 seconds, and their rows stay locked as long.
+    private const int MaxBooksPerRound = 24;
+
+    private static readonly TimeSpan Busy = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan Idle = TimeSpan.FromMinutes(1);
+    private static readonly TimeSpan Unavailable = TimeSpan.FromMinutes(5);
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        var busy = TimeSpan.FromSeconds(5);
-        var idle = TimeSpan.FromMinutes(1);
-        var unavailable = TimeSpan.FromMinutes(5);
-        using var timer = new PeriodicTimer(idle);
+        var books = Math.Clamp(options.Value.HoldingsQuarterBooksPerRound, 1, MaxBooksPerRound);
+        using var timer = new PeriodicTimer(Idle);
         bool? supported = null;
         do
         {
@@ -27,7 +36,7 @@ public class Stock13FQuarterSummaryWorker(
                 var started = Stopwatch.GetTimestamp();
                 var batch = await scope
                     .ServiceProvider.GetRequiredService<Stock13FQuarterSummaryRepository>()
-                    .RefreshBatch(stoppingToken);
+                    .RefreshBatch(books, stoppingToken);
                 if (supported != batch.Supported)
                 {
                     supported = batch.Supported;
@@ -39,13 +48,8 @@ public class Stock13FQuarterSummaryWorker(
                         );
                 }
 
-                if (!batch.Supported)
-                {
-                    timer.Period = unavailable;
-                }
-                else if (batch.Published + batch.Oversized + batch.Retired > 0)
-                {
-                    timer.Period = busy;
+                timer.Period = UntilNextRound(batch, books);
+                if (batch.Published + batch.Oversized + batch.Retired > 0)
                     logger.LogInformation(
                         "13F quarter books published {Published}, oversized {Oversized}, retired {Retired}, probes {BooksProbed}, position lines {PositionLines}, duration {ElapsedMs} ms",
                         batch.Published,
@@ -55,18 +59,13 @@ public class Stock13FQuarterSummaryWorker(
                         batch.PositionLines,
                         (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds
                     );
-                }
-                else
-                {
-                    timer.Period = idle;
-                }
             }
             catch (Exception exception)
                 when (exception is not OperationCanceledException
                     || !stoppingToken.IsCancellationRequested
                 )
             {
-                timer.Period = unavailable;
+                timer.Period = Unavailable;
                 logger.LogError(
                     exception,
                     "13F quarter books could not refresh; retrying next batch"
@@ -74,4 +73,10 @@ public class Stock13FQuarterSummaryWorker(
             }
         } while (await timer.WaitForNextTickAsync(stoppingToken));
     }
+
+    // A round with room left has taken every book due, and checking them all again would cost more than it finds.
+    internal static TimeSpan UntilNextRound(Stock13FQuarterSummaryBatch batch, int books) =>
+        !batch.Supported ? Unavailable
+        : batch.BooksProbed >= books || batch.Retired > 0 ? Busy
+        : Idle;
 }

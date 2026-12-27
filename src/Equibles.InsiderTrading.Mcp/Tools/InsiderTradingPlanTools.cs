@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Globalization;
+using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Repositories;
 using Equibles.CommonStocks.Repositories.Extensions;
 using Equibles.Errors.BusinessLogic;
@@ -87,7 +88,7 @@ public class InsiderTradingPlanTools
                 if (toDay is { } latestDay)
                     query = query.Where(p => p.FilingDate <= latestDay);
 
-                var symbol = stock.Presentation.Listing.Ticker;
+                var symbol = UsEquityDirectory.MainLine(stock).Ticker;
                 var totalCount = await query.CountAsync();
                 if (totalCount == 0)
                 {

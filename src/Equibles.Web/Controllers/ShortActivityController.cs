@@ -1,4 +1,5 @@
 using System.Globalization;
+using Equibles.CommonStocks.Data.Helpers;
 using Equibles.Finra.Repositories;
 using Equibles.Web.Controllers.Abstract;
 using Equibles.Web.Extensions;
@@ -70,7 +71,7 @@ public class ShortActivityController : BaseController
             .GetBySettlementDate(selectedDate)
             .Include(s => s.Listing.Security.Issuer)
             // The OSS portal has no ETF shell. Keep its derived stock board primary-only.
-            .Where(s => s.Listing.Presentation != null);
+            .Where(s => UsEquityDirectory.IsMainUsLine(s.Listing));
 
         // Null DaysToCover coalesces to 0 so it sorts last under descending order.
         var ordered = sort switch

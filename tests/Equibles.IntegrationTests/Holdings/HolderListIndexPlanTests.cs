@@ -205,24 +205,11 @@ public class HolderListIndexPlanTests(ParadeDbFixture fixture) : IAsyncLifetime
         principal.ShareType = ShareType.Principal;
         context.AddRange(put, principal);
         await context.SaveChangesAsync();
+        await fixture.SettleForIndexOnlyReadsAsync("InstitutionalHolding", "InstitutionalFiling");
         await using var connection = new NpgsqlConnection(fixture.ConnectionString);
         await connection.OpenAsync();
-        // Testcontainers runs Postgres with synchronous_commit off; the checkpoint flushes the
-        // seed's commit record so VACUUM can mark the pages all-visible for an index-only scan.
-        await using var command = connection.CreateCommand();
-        foreach (
-            var statement in new[]
-            {
-                "CHECKPOINT;",
-                "VACUUM (ANALYZE) \"InstitutionalHolding\";",
-                "VACUUM (ANALYZE) \"InstitutionalFiling\";",
-                "ANALYZE \"InstitutionalHolder\";",
-            }
-        )
-        {
-            command.CommandText = statement;
-            await command.ExecuteNonQueryAsync();
-        }
+        await using var analyze = new NpgsqlCommand("ANALYZE \"InstitutionalHolder\";", connection);
+        await analyze.ExecuteNonQueryAsync();
         return stock.Id;
     }
 

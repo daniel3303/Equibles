@@ -1,11 +1,13 @@
 using System.Data;
 using System.Text;
+using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.Core.Extensions;
 using Equibles.Integrations.Sec;
 using Equibles.Integrations.Sec.Models;
 using Equibles.Media.BusinessLogic;
 using Equibles.Messaging.Contracts.Sec;
+using Equibles.Sec.BusinessLogic.FundSections;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.HostedService.Models;
 using Equibles.Sec.Repositories;
@@ -125,6 +127,7 @@ public class DocumentPersistenceService : IDocumentPersistenceService
             reportedStatements,
             acceptedAt,
             asFiledPdf,
+            submission: null,
             skipAccessionUnderAnyIssuer: false,
             cancellationToken
         );
@@ -144,6 +147,7 @@ public class DocumentPersistenceService : IDocumentPersistenceService
         XbrlCaptureStatus reportedStatements,
         DateTime? acceptedAt,
         byte[] asFiledPdf,
+        string submission,
         bool skipAccessionUnderAnyIssuer,
         CancellationToken cancellationToken
     )
@@ -192,6 +196,7 @@ public class DocumentPersistenceService : IDocumentPersistenceService
             reportedStatements,
             acceptedAt,
             asFiledPdf,
+            submission,
             cancellationToken
         );
         await _documentRepository.SaveChanges();
@@ -204,7 +209,7 @@ public class DocumentPersistenceService : IDocumentPersistenceService
             new DocumentSaved(
                 document.Id,
                 company.Id,
-                company.Presentation?.Listing?.Ticker,
+                UsEquityDirectory.MainLine(company)?.Ticker,
                 documentType.Value,
                 reportingDate,
                 reportingForDate,
@@ -231,6 +236,8 @@ public class DocumentPersistenceService : IDocumentPersistenceService
         XbrlCaptureStatus reportedStatements,
         DateTime? acceptedAt,
         byte[] asFiledPdf,
+        // The filing as EDGAR sent it, whose header names the funds it covers; null for any other source.
+        string submission,
         CancellationToken cancellationToken
     )
     {
@@ -252,6 +259,7 @@ public class DocumentPersistenceService : IDocumentPersistenceService
             NormalizedContentVersion = Document.ContentBuilderVersion(documentType),
             ReportedStatementsStatus = reportedStatements,
         };
+        DocumentFunds.Declare(document, submission);
 
         await ApplyXbrlCapture(document, xbrl ?? XbrlCaptureResult.NotChecked);
         await ApplyAsFiledHtmlCapture(document, asFiledHtml, cancellationToken);
@@ -342,8 +350,10 @@ public class DocumentPersistenceService : IDocumentPersistenceService
         _fileManager.DeleteFile(oldContent);
 
         // Drop the stale chunks (their embeddings cascade at the DB level). Clearing ChunkedAt
-        // above returns the document to the worker's indexed pending queue after commit.
+        // above returns the document to the worker's indexed pending queue after commit. The funds'
+        // sections go with them: their positions are those of the replaced text.
         await DeleteChunks(document.Id, cancellationToken);
+        document.FundSections.Clear();
 
         await _documentRepository.SaveChanges();
         await transaction.CommitAsync(cancellationToken);

@@ -1,3 +1,4 @@
+using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Repositories;
 using Equibles.Holdings.Repositories;
 using Equibles.Holdings.Repositories.Extensions;
@@ -401,7 +402,7 @@ public class HoldingsActivityController : BaseController
             .Select(s => new StockLabel
             {
                 Id = s.Id,
-                Ticker = s.Presentation.Listing.Ticker,
+                Ticker = UsEquityDirectory.MainLine(s).Ticker,
                 Name = s.Name,
             })
             .ToDictionaryAsync(s => s.Id);

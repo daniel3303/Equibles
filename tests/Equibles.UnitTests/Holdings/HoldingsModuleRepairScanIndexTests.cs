@@ -159,8 +159,8 @@ public class HoldingsModuleRepairScanIndexTests
         var sql = ImpossiblePositionRepairService.BuildIssuerAnchorQuery(db).ToQueryString();
 
         sql.Should().Contain("\"EquityIssuer\"");
-        sql.Should().Contain("\"SharesOutstanding\" > 0");
-        sql.Should().Contain("\"MarketCapitalization\" > 0");
+        sql.Should().MatchRegex("\"SharesOutstanding\"\\s+END > 0");
+        sql.Should().MatchRegex("\"MarketCapitalization\"\\s+ELSE 0\\.0\\s+END > 0");
         sql.Should().NotContain("InstitutionalHolding");
     }
 

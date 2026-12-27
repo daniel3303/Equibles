@@ -1,1 +1,11 @@
-<Project Sdk="Microsoft.NET.Sdk"></Project>
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <InternalsVisibleTo Include="Equibles.UnitTests" />
+  </ItemGroup>
+  <ItemGroup>
+    <EmbeddedResource
+      Include="Domains/public_suffix_list.dat"
+      LogicalName="Equibles.Core.Domains.public_suffix_list.dat"
+    />
+  </ItemGroup>
+</Project>

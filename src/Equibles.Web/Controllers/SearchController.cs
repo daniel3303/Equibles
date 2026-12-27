@@ -51,7 +51,7 @@ public class SearchController : BaseController
                 return RedirectToAction(
                     "Show",
                     "Stocks",
-                    new { ticker = stock.Presentation.Listing.Ticker }
+                    new { ticker = UsEquityDirectory.MainLine(stock).Ticker }
                 );
         }
 

@@ -59,6 +59,7 @@ public class CoverPageShareScaleReader(
         );
         if (conceptIds.Count == 0)
             return [];
+        var members = facts.GetDimensionMembers();
         var counts = await facts
             .GetByIssuerId(issuerId)
             .Where(CurrentShareEvidenceDates.Eligible)
@@ -68,55 +69,57 @@ public class CoverPageShareScaleReader(
                 && fact.Value > 0
             )
             .OrderBy(fact => fact.Id)
+            .AsSingleQuery()
             .Select(fact => new
             {
                 fact.AccessionNumber,
                 fact.PeriodEnd,
                 fact.FiledDate,
+                fact.Form,
                 fact.Value,
                 fact.DimensionsKey,
+                Members = members
+                    .Where(member => member.DimensionSetKey == fact.DimensionsKey)
+                    .Select(member => new { member.Axis, member.Member })
+                    .ToList(),
             })
             .ToListAsync(cancellationToken);
-
-        var keys = counts
-            .Select(count => count.DimensionsKey)
-            .Where(key => key != "")
-            .Distinct()
-            .ToList();
-        var members =
-            keys.Count == 0
-                ? []
-                : await facts
-                    .GetDimensionMembers()
-                    .Where(row => keys.Contains(row.DimensionSetKey))
-                    .Select(row => new
-                    {
-                        row.DimensionSetKey,
-                        row.Axis,
-                        row.Member,
-                    })
-                    .ToListAsync(cancellationToken);
-        var membersOf = members.ToLookup(
-            row => row.DimensionSetKey,
-            row => (row.Axis, row.Member),
-            StringComparer.Ordinal
-        );
-        return OnePerFiling(
-            counts.Select(count => new CoverPageCount(
+        var coverPages = counts
+            .Select(count => new CoverPageCount(
                 count.AccessionNumber,
                 count.PeriodEnd,
-                count.FiledDate,
+                new ShareReport(issuerId, count.FiledDate, count.Form),
                 count.Value,
                 count.DimensionsKey,
-                membersOf[count.DimensionsKey].ToList()
+                count.Members.Select(member => (member.Axis, member.Member)).ToList()
             ))
-        );
+            .ToList();
+        return OnePerFiling(coverPages, await ReadNotCommon(coverPages, cancellationToken));
     }
+
+    // The classes among the counts that any of the issuer's reports proves not to be common stock. An older cover page
+    // that still counted one would make the newest look like a collapse.
+    internal async Task<NonCommonShareClasses> ReadNotCommon(
+        IEnumerable<CoverPageCount> counts,
+        CancellationToken cancellationToken
+    ) =>
+        (
+            await new NonCommonShareClassReader(facts, concepts).Read(
+                counts
+                    .Where(count => count.IsShareClass)
+                    .Select(count => new NonCommonShareClassReader.ClassCount(
+                        count.Report,
+                        count.Members[0].Member,
+                        count.Value
+                    )),
+                cancellationToken
+            )
+        ).InEveryReport(DateOnly.MaxValue);
 
     internal sealed record CoverPageCount(
         string AccessionNumber,
         DateOnly AsOf,
-        DateOnly FiledDate,
+        ShareReport Report,
         decimal Value,
         string DimensionsKey,
         IReadOnlyList<(string Axis, string Member)> Members
@@ -129,15 +132,24 @@ public class CoverPageShareScaleReader(
             && SharesOutstandingProvider.ClassOfStockAxes.Contains(Members[0].Axis);
     }
 
-    // The consolidated count, or the sum of the classes the filing states apart.
-    internal static List<FiledShareStatement> OnePerFiling(IEnumerable<CoverPageCount> counts)
+    // The consolidated count, or the sum of the common classes the filing states apart.
+    internal static List<FiledShareStatement> OnePerFiling(
+        IEnumerable<CoverPageCount> counts,
+        NonCommonShareClasses notCommon
+    )
     {
         var covers = new List<FiledShareStatement>();
         foreach (var filing in counts.GroupBy(count => count.AccessionNumber))
         {
+            var left = notCommon.In(filing.First().Report);
             var current = filing
                 .Where(count => count.IsConsolidated || count.IsShareClass)
                 .GroupBy(count => count.AsOf)
+                .Where(group =>
+                    group.Any(count =>
+                        count.IsConsolidated || !left.Contains(count.Members[0].Member)
+                    )
+                )
                 .MaxBy(group => group.Key);
             if (current == null)
                 continue;
@@ -149,14 +161,15 @@ public class CoverPageShareScaleReader(
                         .MinBy(axis =>
                             Array.IndexOf(SharesOutstandingProvider.ClassOfStockAxes, axis.Key)
                         )
-                        .Select(count => (count.Members[0].Member, count.Value))
+                        .Select(count => (count.Members[0].Member, count.Value)),
+                    left
                 );
             if (shares is { } total)
                 covers.Add(
                     new FiledShareStatement(
                         filing.Key,
                         current.Key,
-                        current.Max(count => count.FiledDate),
+                        current.Max(count => count.Report.FiledDate),
                         total
                     )
                 );

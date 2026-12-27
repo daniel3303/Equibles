@@ -1,8 +1,10 @@
+using Equibles.CommonStocks.BusinessLogic.CusipHandover;
 using Equibles.Core.AutoWiring;
 using Equibles.Holdings.BusinessLogic;
 using Equibles.Holdings.BusinessLogic.Intelligence.Benchmarks;
 using Equibles.Holdings.HostedService.Services;
 using Equibles.Holdings.HostedService.Services.Benchmarks;
+using Equibles.Sec.FinancialFacts.BusinessLogic.CusipHandover;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 
@@ -20,8 +22,12 @@ public static class ServiceCollectionExtensions
         services.AutoWireServicesFrom<FundScoringManager>();
 
         services.AddHolderBenchmarks();
+        services.TryAddEnumerable(
+            ServiceDescriptor.Scoped<ICusipConversionGate, HoldingsCusipConversionGate>()
+        );
 
         services.AddHostedService<HoldingsScraperWorker>();
+        services.AddHostedService<CusipArchiveEvidenceWorker>();
         services.AddHostedService<Holdings13FRealtimeWorker>();
         services.AddHostedService<Holdings13DGRealtimeWorker>();
         services.AddHostedService<BeneficialOwnershipDetailSyncWorker>();
@@ -67,6 +73,10 @@ public static class ServiceCollectionExtensions
     public static IServiceCollection AddHoldingsReconciliation(this IServiceCollection services)
     {
         services.AutoWireServicesFrom<HoldingsImportService>();
+        // The withdrawal of another security's number proves it again with these.
+        services.TryAddScoped<CusipHandoverEvidenceLoader>();
+        services.TryAddScoped<CusipHandoverFilingLists>();
+        services.TryAddScoped<CusipWithdrawalProver>();
         return services;
     }
 }

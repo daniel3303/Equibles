@@ -8,10 +8,21 @@ namespace Equibles.Sec.FinancialFacts.Mcp.Helpers;
 /// </summary>
 public static class FactArgs
 {
-    public static bool TryParsePeriod(string value, out SecFiscalPeriod period)
+    /// <param name="halfYears">Whether the tool can answer for a half-year, H1 or H2.</param>
+    public static bool TryParsePeriod(
+        string value,
+        out SecFiscalPeriod period,
+        bool halfYears = false
+    )
     {
         switch (value?.Trim().ToUpperInvariant())
         {
+            case "H1" when halfYears:
+                period = SecFiscalPeriod.H1;
+                return true;
+            case "H2" when halfYears:
+                period = SecFiscalPeriod.H2;
+                return true;
             case "FY":
             case "FULLYEAR":
             case "ANNUAL":

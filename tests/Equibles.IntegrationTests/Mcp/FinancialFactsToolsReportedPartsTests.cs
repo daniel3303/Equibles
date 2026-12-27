@@ -338,4 +338,22 @@ public class FinancialFactsToolsReportedPartsTests : ParadeDbMcpTestBase
         result.Should().Contain("721,000,000");
         result.Should().Contain(Debt.Note);
     }
+
+    // Only the copy filed a week later stores the anchors a sum needs, so a day between the two reads none.
+    [Fact]
+    public async Task GetFinancialStatement_AsOfADayBeforeTheAnchoredCopy_ReadsNoSumOfIt()
+    {
+        await SeedDebt();
+
+        var result = await StatementSut()
+            .GetFinancialStatement(
+                "WKL",
+                statement: "balance",
+                year: 2025,
+                period: "FY",
+                asOf: "2026-03-17"
+            );
+
+        result.Should().Contain("4,058,000,000").And.NotContain("721,000,000");
+    }
 }

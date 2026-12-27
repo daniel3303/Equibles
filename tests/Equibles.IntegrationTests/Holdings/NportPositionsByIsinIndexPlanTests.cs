@@ -212,16 +212,7 @@ public class NportPositionsByIsinIndexPlanTests(ParadeDbFixture fixture) : IAsyn
         {
             await seed.ExecuteNonQueryAsync();
         }
-        // Flush commits so VACUUM marks every page all-visible for index-only scans.
-        await using (var checkpoint = new NpgsqlCommand("CHECKPOINT;", connection))
-            await checkpoint.ExecuteNonQueryAsync();
-        await using (
-            var vacuum = new NpgsqlCommand(
-                "VACUUM (ANALYZE) \"NportHolding\", \"NportFiling\", \"FundSeries\";",
-                connection
-            )
-        )
-            await vacuum.ExecuteNonQueryAsync();
+        await fixture.SettleForIndexOnlyReadsAsync("NportHolding", "NportFiling", "FundSeries");
     }
 
     // Real planner settings — no enable_seqscan = off — so the test proves IX_NportHolding_PositionsByIsin

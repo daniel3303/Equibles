@@ -143,6 +143,7 @@ public sealed partial record CusipClassReading(
             CusipClassSource.Registration => "12b",
             CusipClassSource.Filers => "filers",
             CusipClassSource.SameNumber => "same number",
+            CusipClassSource.OwnershipFilings => "13D/G",
             _ => "both",
         };
         var kind = Disputed

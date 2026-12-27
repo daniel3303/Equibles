@@ -18,17 +18,10 @@ public static class ReportedFiscalPeriodResolver
     private const int QuarterMinDays = FiscalPeriodSpanDays.MinQuarter;
     private const int QuarterMaxDays = FiscalPeriodSpanDays.MaxQuarter;
 
-    // Two quarters, at most one of them long: 24 weeks is 167 days, 28 weeks 195.
-    private const int HalfYearMinDays = 2 * FiscalPeriodSpanDays.MinQuarter;
-    private const int HalfYearMaxDays =
-        FiscalPeriodSpanDays.MinQuarter + FiscalPeriodSpanDays.MaxQuarter;
-
-    // A 36-week cumulative third quarter spans 251 days.
-    private const int NineMonthMinDays = 250;
-
-    // A 41-week cumulative third quarter spans 286 days. Keep the same bounded
-    // tolerance used by the reported-statement lane for non-calendar filers.
-    private const int NineMonthMaxDays = 292;
+    private const int HalfYearMinDays = FiscalPeriodSpanDays.MinHalfYear;
+    private const int HalfYearMaxDays = FiscalPeriodSpanDays.MaxHalfYear;
+    private const int NineMonthMinDays = FiscalPeriodSpanDays.MinNineMonths;
+    private const int NineMonthMaxDays = FiscalPeriodSpanDays.MaxNineMonths;
 
     public static (int Year, SecFiscalPeriod Period)? Resolve(
         DateOnly periodStart,

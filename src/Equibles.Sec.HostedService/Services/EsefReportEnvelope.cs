@@ -1,4 +1,5 @@
 using System.Text;
+using System.Xml;
 using Equibles.Core.Identity;
 using Equibles.Sec.FinancialFacts.BusinessLogic;
 using Equibles.Sec.FinancialFacts.BusinessLogic.Parsers;
@@ -27,14 +28,81 @@ public static class EsefReportEnvelope
     public static byte[] ForRetrieval(byte[] source) =>
         EsefEnvelopeWriter.Compact(source, requireEsef: true, canonicalize: false);
 
-    public static byte[] Build(byte[] source, string lei, DateOnly periodEnd)
+    /// <summary>
+    /// The markup a report's text is read from: its retrieval copy or, past the envelope limit, the
+    /// original itself. A figures copy without layout has lost the styles that hide text, so it is
+    /// never read for this.
+    /// </summary>
+    public static string RetrievalMarkup(byte[] source)
     {
-        var envelope = EsefEnvelopeWriter.Compact(source);
-        if (!EsefAnnualPeriod.IsProvenInline(Encoding.UTF8.GetString(envelope), lei, periodEnd))
-            throw new InvalidDataException(
+        byte[] copy;
+        try
+        {
+            copy = ForRetrieval(source);
+        }
+        catch (InvalidDataException exception) when (IsPastEnvelopeLimit(exception))
+        {
+            return Decode(source);
+        }
+        return Encoding.UTF8.GetString(copy);
+    }
+
+    // The copies are UTF-8 whatever their source stated; the original is what its byte-order mark or
+    // declaration says, which this reader resolves as the figures' reader does. One it does not know
+    // is an XmlException, a refusal.
+    public static string Decode(byte[] source)
+    {
+        using var reader = new XmlTextReader(new MemoryStream(source, writable: false))
+        {
+            DtdProcessing = DtdProcessing.Ignore,
+            XmlResolver = null,
+        };
+        reader.Read();
+        return (
+            reader.Encoding ?? throw new InvalidDataException("Report states no readable encoding.")
+        ).GetString(source);
+    }
+
+    // The ordinary copy where it fits the limit, else one without the page layout. A copy without
+    // layout is no page and no text, so whoever stores it stores the original beside it.
+    private static byte[] FiguresCopy(byte[] source, bool requireEsef)
+    {
+        try
+        {
+            return EsefEnvelopeWriter.Compact(source, requireEsef);
+        }
+        catch (InvalidDataException exception) when (IsPastEnvelopeLimit(exception))
+        {
+            return EsefEnvelopeWriter.Compact(EsefSlimReport.Write(source), requireEsef);
+        }
+    }
+
+    public static byte[] Build(byte[] source, string lei, DateOnly periodEnd) =>
+        Prove(
+            source,
+            html => EsefAnnualPeriod.IsProvenInline(html, lei, periodEnd) ? periodEnd : null
+        ).Envelope;
+
+    /// <summary>The figures copy of an annual report and the year it proves, which the catalogue may misdate.</summary>
+    public static (byte[] Envelope, DateOnly PeriodEnd) Build(
+        byte[] source,
+        string lei,
+        DateOnly cataloguedEnd,
+        DateOnly filingDay
+    ) => Prove(source, html => EsefAnnualPeriod.ProveInline(html, lei, cataloguedEnd, filingDay));
+
+    private static (byte[] Envelope, DateOnly PeriodEnd) Prove(
+        byte[] source,
+        Func<string, DateOnly?> prove
+    )
+    {
+        var envelope = FiguresCopy(source, requireEsef: false);
+        var periodEnd =
+            prove(Encoding.UTF8.GetString(envelope))
+            ?? throw new InvalidDataException(
                 "Issuer report does not prove the registered issuer and annual period."
             );
-        return envelope;
+        return (envelope, periodEnd);
     }
 
     public sealed record DiscoveredReport(
@@ -51,7 +119,7 @@ public static class EsefReportEnvelope
     {
         if (publicationDate == default)
             throw new InvalidDataException("Report requires a publication date.");
-        var envelope = EsefEnvelopeWriter.Compact(source, requireEsef: true);
+        var envelope = FiguresCopy(source, requireEsef: true);
         var facts = new InlineXbrlParser().Parse(Encoding.UTF8.GetString(envelope));
         var consolidated = facts
             .Where(fact => fact.Dimensions.Count == 0 && fact.ConsolidatedLei != null)
@@ -88,9 +156,11 @@ public static class EsefReportEnvelope
             );
         var periodEnd = annual.Max(fact => fact.PeriodEnd);
         if (periodEnd > publicationDate || supported.Any(fact => fact.PeriodEnd > periodEnd))
-            throw new InvalidDataException(
-                "Report has a future or later unsupported annual period."
-            );
+            periodEnd =
+                EsefReportYear.Find(consolidated, identifiers[0], publicationDate)?.End
+                ?? throw new InvalidDataException(
+                    "Report has a future or later unsupported annual period."
+                );
         if (
             !EsefAnnualPeriod.IsProvenInline(
                 Encoding.UTF8.GetString(envelope),

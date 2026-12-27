@@ -28,5 +28,7 @@ public readonly record struct RevenueFiling(
             && filing.Days is > 0 and <= FiscalPeriodSpanDays.MaxAnnual;
     }
 
-    public int Days => End.DayNumber - Start.DayNumber;
+    public RevenuePeriod Period => new(IssuerId, Unit, Start, End);
+
+    public int Days => Period.Days;
 }

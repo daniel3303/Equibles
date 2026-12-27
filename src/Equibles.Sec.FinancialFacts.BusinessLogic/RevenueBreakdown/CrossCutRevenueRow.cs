@@ -21,5 +21,8 @@ public sealed record CrossCutRevenueRow(
     int ConceptRank = 0
 )
 {
+    /// <summary>Whether the reported dimensions carry the operating-segments qualifier, if known.</summary>
+    public bool? IsOperatingSegmentsQualified { get; init; }
+
     public Guid? DocumentId { get; init; }
 }

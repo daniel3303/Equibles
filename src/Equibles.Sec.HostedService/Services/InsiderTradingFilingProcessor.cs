@@ -1,5 +1,6 @@
 using System.Text;
 using System.Xml.Linq;
+using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.CorporateActions.Repositories;
@@ -93,7 +94,7 @@ public class InsiderTradingFilingProcessor : IFilingProcessor
     {
         // Capture IDs from the outer-scope entity to avoid leaking untracked entities into inner scope
         var companyId = companyOutContext.Id;
-        var companyTicker = companyOutContext.Presentation?.Listing?.Ticker;
+        var companyTicker = UsEquityDirectory.MainLine(companyOutContext)?.Ticker;
         var companyCiks = new List<string> { companyOutContext.Cik };
         companyCiks.AddRange(companyOutContext.SecondaryCiks);
 
@@ -346,14 +347,14 @@ public class InsiderTradingFilingProcessor : IFilingProcessor
         await ApplyPriceValidity(
             transactions,
             companyId,
-            companyOutContext.Presentation?.Listing?.Ticker,
+            UsEquityDirectory.MainLine(companyOutContext)?.Ticker,
             companyOutContext
                 .Securities.SelectMany(nativeSecurity => nativeSecurity.Listings)
                 .Where(nativeListing =>
                     nativeListing.MarketCountryCode == "US"
                     && (
                         nativeListing.IsDirectoryListed
-                        && nativeListing.Id != companyOutContext.Presentation?.EquityListingId
+                        && nativeListing.Id != UsEquityDirectory.MainLine(companyOutContext)?.Id
                     )
                 )
                 .Select(nativeListing => nativeListing.Ticker)

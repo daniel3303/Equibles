@@ -10,6 +10,7 @@ using Equibles.Holdings.HostedService.Services;
 using Equibles.Holdings.Repositories;
 using Equibles.Integrations.Sec.Contracts;
 using Equibles.IntegrationTests.Helpers;
+using Equibles.IntegrationTests.Worker;
 using Equibles.Messaging.Contracts.CommonStocks;
 using MassTransit;
 using Microsoft.EntityFrameworkCore;
@@ -189,6 +190,41 @@ public class HoldingsCusipRescanTests(ParadeDbFixture fixture) : IAsyncLifetime
                 ("original", HoldingsImportFailureReason.PendingRecovery),
                 ("later", HoldingsImportFailureReason.StoredReplay),
             ]);
+    }
+
+    [Fact]
+    public async Task Scan_StoppedBeforeItsStepWasRecorded_QueuesFilingsAndReplayOnce()
+    {
+        await Seed();
+        var edgar = Substitute.For<ISecEdgarClient>();
+        edgar.DownloadStream(Arg.Any<string>()).Returns(_ => Source("NEW"));
+        async Task<(List<HoldingsImportFailure>, List<ProcessedDataSet>)> Work()
+        {
+            await using var read = fixture.CreateDbContext();
+            return (
+                await read.Set<HoldingsImportFailure>().AsNoTracking().ToListAsync(),
+                await read.Set<ProcessedDataSet>().AsNoTracking().ToListAsync()
+            );
+        }
+        (List<HoldingsImportFailure> Filings, List<ProcessedDataSet> Markers) left = default;
+
+        await StoppedStep.RunTwice(
+            fixture,
+            async token =>
+            {
+                await using var db = fixture.CreateDbContext();
+                await Service(db, edgar).Scan(Floor, token);
+            },
+            async () => left = await Work()
+        );
+
+        left.Filings.Should().NotBeEmpty();
+        left.Markers.Should()
+            .Contain(row => row.FileName == ProcessedDataSet.RescanRealtimeReplayPendingFileName);
+        var (filings, markers) = await Work();
+        filings.Should().BeEquivalentTo(left.Filings);
+        markers.Should().BeEquivalentTo(left.Markers);
+        await edgar.Received(2).DownloadStream(Arg.Any<string>());
     }
 
     [Fact]
@@ -372,12 +408,15 @@ public class HoldingsCusipRescanTests(ParadeDbFixture fixture) : IAsyncLifetime
     // their sum. A zero row may be recovered from the listing's price, and a total that differs
     // from the filed one was repaired at import or is missing a row.
     [Theory]
-    [InlineData(60, 40, 1)]
-    [InlineData(100, 50, 2)]
-    [InlineData(100, 0, 2)]
+    [InlineData(60, 40, "5000", 1)]
+    [InlineData(60, 40, "invalid", 1)]
+    [InlineData(60, 40, "", 1)]
+    [InlineData(100, 50, "5000", 2)]
+    [InlineData(100, 0, "5000", 2)]
     public async Task FilingWhoseRowsDoNotSumToTheStoredQuantity_IsQueued(
         long first,
         long second,
+        string secondValue,
         int queued
     )
     {
@@ -390,7 +429,8 @@ public class HoldingsCusipRescanTests(ParadeDbFixture fixture) : IAsyncLifetime
                     "30303M102",
                     "ACCESSION_NUMBER\tCUSIP\tSSHPRNAMTTYPE\tPUTCALL\tSSHPRNAMT\tVALUE\n"
                         + "original\t30303M102\tSH\t\t100\t5000\n"
-                        + $"later\t30303M102\tSH\t\t{first}\t5000\nlater\t30303M102\tSH\t\t{second}\t5000\n"
+                        + $"later\t30303M102\tSH\t\t{first}\t5000\n"
+                        + $"later\t30303M102\tSH\t\t{second}\t{secondValue}\n"
                 )
             );
 

@@ -1,0 +1,81 @@
+{
+  "documentInfo": {
+    "documentType": "https://xbrl.org/2021/xbrl-json",
+    "features": {
+      "xbrl:canonicalValues": true
+    },
+    "namespaces": {
+      "emp": "http://www.maureletprom.fr/20241231",
+      "ifrs-full": "https://xbrl.ifrs.org/taxonomy/2022-03-24/ifrs-full",
+      "iso4217": "http://www.xbrl.org/2003/iso4217",
+      "scheme": "http://standards.iso.org/iso/17442",
+      "xbrl": "https://xbrl.org/2021",
+      "xbrli": "http://www.xbrl.org/2003/instance"
+    },
+    "taxonomy": [
+      "http://www.maureletprom.fr/20241231/emp-2024-12-31.xsd"
+    ]
+  },
+  "facts": {
+    "f-130": {
+      "value": "233183000.0",
+      "decimals": -3,
+      "dimensions": {
+        "concept": "ifrs-full:ProfitLossAttributableToOwnersOfParent",
+        "entity": "scheme:969500ZTYI9C1C594X25",
+        "period": "2024-01-01T00:00:00/2025-01-01T00:00:00",
+        "unit": "iso4217:USD"
+      }
+    },
+    "f-131": {
+      "value": "210195000.0",
+      "decimals": -3,
+      "dimensions": {
+        "concept": "ifrs-full:ProfitLossAttributableToOwnersOfParent",
+        "entity": "scheme:969500ZTYI9C1C594X25",
+        "period": "2023-01-01T00:00:00/2024-01-01T00:00:00",
+        "unit": "iso4217:USD"
+      }
+    },
+    "f-134": {
+      "value": "1.17000",
+      "decimals": 2,
+      "dimensions": {
+        "concept": "ifrs-full:BasicEarningsLossPerShare",
+        "entity": "scheme:969500ZTYI9C1C594X25",
+        "period": "2024-01-01T00:00:00/2025-01-01T00:00:00",
+        "unit": "iso4217:USD/xbrli:shares"
+      }
+    },
+    "f-135": {
+      "value": "1.06000",
+      "decimals": 2,
+      "dimensions": {
+        "concept": "ifrs-full:BasicEarningsLossPerShare",
+        "entity": "scheme:969500ZTYI9C1C594X25",
+        "period": "2023-01-01T00:00:00/2024-01-01T00:00:00",
+        "unit": "iso4217:USD/xbrli:shares"
+      }
+    },
+    "f-136": {
+      "value": "1.17000",
+      "decimals": 2,
+      "dimensions": {
+        "concept": "ifrs-full:DilutedEarningsLossPerShare",
+        "entity": "scheme:969500ZTYI9C1C594X25",
+        "period": "2024-01-01T00:00:00/2025-01-01T00:00:00",
+        "unit": "iso4217:USD/xbrli:shares"
+      }
+    },
+    "f-137": {
+      "value": "1.05000",
+      "decimals": 2,
+      "dimensions": {
+        "concept": "ifrs-full:DilutedEarningsLossPerShare",
+        "entity": "scheme:969500ZTYI9C1C594X25",
+        "period": "2023-01-01T00:00:00/2024-01-01T00:00:00",
+        "unit": "iso4217:USD/xbrli:shares"
+      }
+    }
+  }
+}

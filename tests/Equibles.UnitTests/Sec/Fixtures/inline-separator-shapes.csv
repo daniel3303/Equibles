@@ -1,0 +1,654 @@
+format,unit,scale,text,reading,value,declared
+num-dot-decimal,SEK,5,"0,2",declared,200000,200000
+num-dot-decimal,SEK,5,"0,3",declared,300000,300000
+num-dot-decimal,SEK,5,"0,4",declared,400000,400000
+num-dot-decimal,SEK,5,"0,5",declared,500000,500000
+num-dot-decimal,EUR/shares,-2,"0,50",declared,0.5,0.5
+num-dot-decimal,SEK,5,"0,9",declared,900000,900000
+num-dot-decimal,SEK,5,"1 002,2",declared,1002200000,1002200000
+num-dot-decimal,SEK,5,"1 083,5",declared,1083500000,1083500000
+num-dot-decimal,SEK,5,"1 107,1",declared,1107100000,1107100000
+num-dot-decimal,SEK,5,"1 249,6",declared,1249600000,1249600000
+num-dot-decimal,SEK,5,"1 292,1",declared,1292100000,1292100000
+num-dot-decimal,SEK,5,"1 369,0",declared,1369000000,1369000000
+num-dot-decimal,EUR/shares,-1,"1,0",declared,1,1
+num-dot-decimal,EUR,5,"1,0",declared,1000000,1000000
+num-dot-decimal,SEK,5,"1,2",declared,1200000,1200000
+num-dot-decimal,SEK,5,"1,4",declared,1400000,1400000
+num-dot-decimal,SEK,5,"10,0",declared,10000000,10000000
+num-dot-decimal,SEK,5,"10,1",declared,10100000,10100000
+num-dot-decimal,SEK,5,"10,6",declared,10600000,10600000
+num-dot-decimal,SEK,5,"102,7",declared,102700000,102700000
+num-dot-decimal,EUR,-2,"11 834 645,00",declared,11834645,11834645
+num-dot-decimal,SEK,5,"11,0",declared,11000000,11000000
+num-dot-decimal,SEK,5,"111,3",declared,111300000,111300000
+num-dot-decimal,SEK,5,"115,6",declared,115600000,115600000
+num-dot-decimal,SEK,5,"119,4",declared,119400000,119400000
+num-dot-decimal,SEK,5,"12,7",declared,12700000,12700000
+num-dot-decimal,SEK,5,"121,4",declared,121400000,121400000
+num-dot-decimal,SEK,5,"127,4",declared,127400000,127400000
+num-dot-decimal,SEK,5,"14,5",declared,14500000,14500000
+num-dot-decimal,SEK,5,"14,6",declared,14600000,14600000
+num-dot-decimal,SEK,5,"14,8",declared,14800000,14800000
+num-dot-decimal,SEK,5,"142,2",declared,142200000,142200000
+num-dot-decimal,SEK,5,"149,9",declared,149900000,149900000
+num-dot-decimal,SEK,5,"15,8",declared,15800000,15800000
+num-dot-decimal,SEK,5,"15,9",declared,15900000,15900000
+num-dot-decimal,SEK,5,"159,4",declared,159400000,159400000
+num-dot-decimal,SEK,5,"16,9",declared,16900000,16900000
+num-dot-decimal,SEK,5,"162,6",declared,162600000,162600000
+num-dot-decimal,SEK,5,"17,8",declared,17800000,17800000
+num-dot-decimal,SEK,5,"18,7",declared,18700000,18700000
+num-dot-decimal,SEK,5,"18,9",declared,18900000,18900000
+num-dot-decimal,SEK,5,"181 ,0",declared,181000000,181000000
+num-dot-decimal,SEK,5,"182,9",declared,182900000,182900000
+num-dot-decimal,SEK,5,"19,1",declared,19100000,19100000
+num-dot-decimal,SEK,5,"19,4",declared,19400000,19400000
+num-dot-decimal,SEK,5,"19,7",declared,19700000,19700000
+num-dot-decimal,SEK,5,"2,0",declared,2000000,2000000
+num-dot-decimal,SEK,5,"2,3",declared,2300000,2300000
+num-dot-decimal,SEK,5,"2,6",declared,2600000,2600000
+num-dot-decimal,SEK,5,"2,7",declared,2700000,2700000
+num-dot-decimal,SEK,5,"20,6",declared,20600000,20600000
+num-dot-decimal,SEK,5,"20,8",declared,20800000,20800000
+num-dot-decimal,SEK,5,"208,6",declared,208600000,208600000
+num-dot-decimal,SEK,5,"21,2",declared,21200000,21200000
+num-dot-decimal,SEK,5,"215,3",declared,215300000,215300000
+num-dot-decimal,SEK/shares,-2,"22,21",declared,22.21,22.21
+num-dot-decimal,SEK,5,"22,4",declared,22400000,22400000
+num-dot-decimal,SEK,5,"22,9",declared,22900000,22900000
+num-dot-decimal,SEK,5,"222,3",declared,222300000,222300000
+num-dot-decimal,SEK,5,"24,7",declared,24700000,24700000
+num-dot-decimal,SEK,5,"246,5",declared,246500000,246500000
+num-dot-decimal,SEK,5,"259,2",declared,259200000,259200000
+num-dot-decimal,SEK,5,"259,3",declared,259300000,259300000
+num-dot-decimal,SEK,5,"268,5",declared,268500000,268500000
+num-dot-decimal,SEK,5,"27,6",declared,27600000,27600000
+num-dot-decimal,SEK,5,"278,3",declared,278300000,278300000
+num-dot-decimal,SEK,5,"279,5",declared,279500000,279500000
+num-dot-decimal,SEK,5,"286,1",declared,286100000,286100000
+num-dot-decimal,SEK,5,"296,0",declared,296000000,296000000
+num-dot-decimal,NOK/shares,-2,"3,00",declared,3,3
+num-dot-decimal,NOK/shares,-2,"3,75",declared,3.75,3.75
+num-dot-decimal,SEK,5,"30,4",declared,30400000,30400000
+num-dot-decimal,SEK,5,"31,0",declared,31000000,31000000
+num-dot-decimal,SEK/shares,-2,"31,81",declared,31.81,31.81
+num-dot-decimal,SEK,5,"33,2",declared,33200000,33200000
+num-dot-decimal,SEK,5,"33,6",declared,33600000,33600000
+num-dot-decimal,SEK,5,"334,3",declared,334300000,334300000
+num-dot-decimal,SEK,5,"34,4",declared,34400000,34400000
+num-dot-decimal,SEK,5,"342,7",declared,342700000,342700000
+num-dot-decimal,SEK,5,"36,0",declared,36000000,36000000
+num-dot-decimal,SEK/shares,-2,"36,65",declared,36.65,36.65
+num-dot-decimal,SEK,5,"360,0",declared,360000000,360000000
+num-dot-decimal,SEK,5,"370,3",declared,370300000,370300000
+num-dot-decimal,SEK,5,"373,4",declared,373400000,373400000
+num-dot-decimal,EUR,5,"4,0",declared,4000000,4000000
+num-dot-decimal,SEK,5,"4,5",declared,4500000,4500000
+num-dot-decimal,SEK,5,"4,8",declared,4800000,4800000
+num-dot-decimal,SEK,5,"42,0",declared,42000000,42000000
+num-dot-decimal,SEK,5,"429,0",declared,429000000,429000000
+num-dot-decimal,SEK/shares,-2,"45,37",declared,45.37,45.37
+num-dot-decimal,SEK,5,"45,7",declared,45700000,45700000
+num-dot-decimal,SEK,5,"46,2",declared,46200000,46200000
+num-dot-decimal,SEK,5,"469,3",declared,469300000,469300000
+num-dot-decimal,EUR,5,"5,0",declared,5000000,5000000
+num-dot-decimal,SEK,5,"5,6",declared,5600000,5600000
+num-dot-decimal,EUR,5,"5,8",declared,5800000,5800000
+num-dot-decimal,SEK,5,"53,2",declared,53200000,53200000
+num-dot-decimal,SEK,5,"54,1",declared,54100000,54100000
+num-dot-decimal,SEK,5,"584,3",declared,584300000,584300000
+num-dot-decimal,SEK,5,"626,9",declared,626900000,626900000
+num-dot-decimal,SEK,5,"628,7",declared,628700000,628700000
+num-dot-decimal,SEK,5,"652,9",declared,652900000,652900000
+num-dot-decimal,SEK,5,"66,8",declared,66800000,66800000
+num-dot-decimal,SEK,5,"68,4",declared,68400000,68400000
+num-dot-decimal,SEK,5,"68,7",declared,68700000,68700000
+num-dot-decimal,SEK,5,"7,3",declared,7300000,7300000
+num-dot-decimal,SEK,5,"7,5",declared,7500000,7500000
+num-dot-decimal,SEK,5,"7,8",declared,7800000,7800000
+num-dot-decimal,SEK,5,"7,9",declared,7900000,7900000
+num-dot-decimal,SEK,5,"706,2",declared,706200000,706200000
+num-dot-decimal,SEK,5,"72,3",declared,72300000,72300000
+num-dot-decimal,SEK,5,"727,3",declared,727300000,727300000
+num-dot-decimal,SEK,5,"738,2",declared,738200000,738200000
+num-dot-decimal,SEK,5,"76,9",declared,76900000,76900000
+num-dot-decimal,SEK,5,"8,0",declared,8000000,8000000
+num-dot-decimal,SEK,5,"8,1",declared,8100000,8100000
+num-dot-decimal,SEK,5,"8,3",declared,8300000,8300000
+num-dot-decimal,SEK,5,"8,8",declared,8800000,8800000
+num-dot-decimal,SEK,5,"807,7",declared,807700000,807700000
+num-dot-decimal,SEK,5,"854,7",declared,854700000,854700000
+num-dot-decimal,SEK,5,"88,4",declared,88400000,88400000
+num-dot-decimal,SEK,5,"89,0",declared,89000000,89000000
+num-dot-decimal,SEK,5,"9 ,8",declared,9800000,9800000
+num-dot-decimal,SEK,5,"9,1",declared,9100000,9100000
+num-dot-decimal,SEK,5,"94,7",declared,94700000,94700000
+num-dot-decimal,SEK,5,"98 8,7",declared,988700000,988700000
+num-dot-decimal,SEK,5,"988,7",declared,988700000,988700000
+num-dot-decimal,EUR/shares,0,"0 ,20",decimal,0.2,20
+num-comma-decimal,EUR/shares,0,0 . 97,decimal,0.97,97
+num-comma-decimal,EUR/shares,0,0 .7 9,decimal,0.79,79
+num-dot-decimal,EUR/shares,0,"0, 22",decimal,0.22,22
+num-dot-decimal,SEK/shares,,"0, 50",decimal,0.5,50
+num-dot-decimal,AED/shares,0,"0, 50",decimal,0.5,50
+num-dot-decimal,SEK/shares,,"0, 75",decimal,0.75,75
+num-dot-decimal,EUR/shares,,"0,01",decimal,0.01,1
+num-dot-decimal,EUR/shares,0,"0,01",decimal,0.01,1
+num-dot-decimal,EUR/shares,,"0,03",decimal,0.03,3
+num-dot-decimal,EUR/shares,0,"0,03",decimal,0.03,3
+num-dot-decimal,SEK/shares,,"0,04",decimal,0.04,4
+num-dot-decimal,EUR/shares,0,"0,04",decimal,0.04,4
+num-dot-decimal,EUR/shares,0,"0,07",decimal,0.07,7
+num-dot-decimal,SEK/shares,0,"0,08",decimal,0.08,8
+num-dot-decimal,SEK/shares,,"0,09",decimal,0.09,9
+num-dot-decimal,NOK/shares,0,"0,09",decimal,0.09,9
+num-dot-decimal,DKK/shares,0,"0,1",decimal,0.1,1
+num-dot-decimal,NOK/shares,,"0,10",decimal,0.1,10
+num-dot-decimal,NOK/shares,0,"0,10",decimal,0.1,10
+num-dot-decimal,EUR/shares,,"0,11",decimal,0.11,11
+num-dot-decimal,EUR/shares,0,"0,11",decimal,0.11,11
+num-dot-decimal,SEK/shares,,"0,13",decimal,0.13,13
+num-dot-decimal,EUR/shares,0,"0,14",decimal,0.14,14
+num-dot-decimal,EUR/shares,0,"0,16",decimal,0.16,16
+num-dot-decimal,EUR/shares,0,"0,17",decimal,0.17,17
+num-dot-decimal,EUR/shares,0,"0,18",decimal,0.18,18
+num-dot-decimal,EUR/shares,0,"0,19",decimal,0.19,19
+num-dot-decimal,EUR,6,"0,2",decimal,200000,2000000
+num-dot-decimal,EUR/shares,0,"0,2 2",decimal,0.22,22
+num-dot-decimal,SEK/shares,,"0,21",decimal,0.21,21
+num-dot-decimal,EUR/shares,0,"0,22",decimal,0.22,22
+num-dot-decimal,EUR/shares,,"0,23",decimal,0.23,23
+num-dot-decimal,NOK/shares,0,"0,23",decimal,0.23,23
+num-dot-decimal,EUR/shares,,"0,24",decimal,0.24,24
+num-dot-decimal,SEK/shares,,"0,26",decimal,0.26,26
+num-dot-decimal,EUR/shares,0,"0,26",decimal,0.26,26
+num-dot-decimal,NOK/shares,0,"0,28",decimal,0.28,28
+num-dot-decimal,EUR/shares,0,"0,29",decimal,0.29,29
+num-dot-decimal,EUR/shares,,"0,30",decimal,0.3,30
+num-dot-decimal,NOK/shares,0,"0,30",decimal,0.3,30
+num-dot-decimal,EUR/shares,,"0,32",decimal,0.32,32
+num-dot-decimal,SEK/shares,0,"0,32",decimal,0.32,32
+num-dot-decimal,EUR/shares,,"0,33",decimal,0.33,33
+num-dot-decimal,NOK/shares,0,"0,33",decimal,0.33,33
+num-dot-decimal,NOK/shares,0,"0,34",decimal,0.34,34
+num-dot-decimal,EUR/shares,,"0,35",decimal,0.35,35
+num-dot-decimal,NOK/shares,0,"0,35",decimal,0.35,35
+num-dot-decimal,EUR/shares,,"0,37",decimal,0.37,37
+num-dot-decimal,pure,-2,"0,4",decimal,0.004,0.04
+num-dot-decimal,NOK/shares,0,"0,40",decimal,0.4,40
+num-dot-decimal,SEK/shares,,"0,41",decimal,0.41,41
+num-dot-decimal,SEK/shares,0,"0,42",decimal,0.42,42
+num-dot-decimal,NOK/shares,0,"0,43",decimal,0.43,43
+num-dot-decimal,EUR/shares,0,"0,44",decimal,0.44,44
+num-dot-decimal,NOK/shares,0,"0,48",decimal,0.48,48
+num-dot-decimal,EUR/shares,,"0,49",decimal,0.49,49
+num-dot-decimal,EUR/shares,0,"0,49",decimal,0.49,49
+num-dot-decimal,EUR/shares,0,"0,50",decimal,0.5,50
+num-dot-decimal,EUR/shares,0,"0,51",decimal,0.51,51
+num-dot-decimal,EUR/shares,0,"0,52",decimal,0.52,52
+num-dot-decimal,NOK/shares,0,"0,54",decimal,0.54,54
+num-dot-decimal,NOK/shares,0,"0,56",decimal,0.56,56
+num-dot-decimal,EUR/shares,0,"0,57",decimal,0.57,57
+num-dot-decimal,AED/shares,0,"0,6 0",decimal,0.6,60
+num-dot-decimal,NOK/shares,0,"0,60",decimal,0.6,60
+num-dot-decimal,EUR/shares,0,"0,61",decimal,0.61,61
+num-dot-decimal,EUR/shares,0,"0,64",decimal,0.64,64
+num-dot-decimal,EUR/shares,,"0,65",decimal,0.65,65
+num-dot-decimal,NOK/shares,0,"0,65",decimal,0.65,65
+num-dot-decimal,EUR/shares,,"0,66",decimal,0.66,66
+num-dot-decimal,EUR/shares,,"0,67",decimal,0.67,67
+num-dot-decimal,EUR/shares,0,"0,68",decimal,0.68,68
+num-dot-decimal,EUR/shares,0,"0,7 9",decimal,0.79,79
+num-dot-decimal,NOK/shares,0,"0,70",decimal,0.7,70
+num-dot-decimal,EUR/shares,0,"0,71",decimal,0.71,71
+num-dot-decimal,EUR/shares,0,"0,72",decimal,0.72,72
+num-dot-decimal,EUR/shares,0,"0,73",decimal,0.73,73
+num-dot-decimal,EUR/shares,,"0,74",decimal,0.74,74
+num-dot-decimal,EUR/shares,0,"0,74",decimal,0.74,74
+num-dot-decimal,AED/shares,,"0,75",decimal,0.75,75
+num-dot-decimal,SEK/shares,3,"0,78",decimal,780,78000
+num-dot-decimal,EUR/shares,,"0,79",decimal,0.79,79
+num-dot-decimal,EUR/shares,0,"0,81",decimal,0.81,81
+num-dot-decimal,EUR/shares,0,"0,82",decimal,0.82,82
+num-dot-decimal,EUR/shares,,"0,87",decimal,0.87,87
+num-dot-decimal,EUR/shares,,"0,9 5",decimal,0.95,95
+num-dot-decimal,NOK/shares,3,"0,91",decimal,910,91000
+num-dot-decimal,EUR/shares,0,"0,92",decimal,0.92,92
+num-dot-decimal,NOK/shares,3,"0,92",decimal,920,92000
+num-dot-decimal,EUR/shares,0,"0,93",decimal,0.93,93
+num-dot-decimal,SEK/shares,,"0,97",decimal,0.97,97
+num-dot-decimal,EUR/shares,0,"0,97",decimal,0.97,97
+num-comma-decimal,EUR/shares,0,0. 81,decimal,0.81,81
+num-comma-decimal,NOK/shares,,0.01,decimal,0.01,1
+num-comma-decimal,DKK/shares,0,0.02,decimal,0.02,2
+num-comma-decimal,EUR,6,0.1,decimal,100000,1000000
+num-comma-decimal,EUR/shares,0,0.10,decimal,0.1,10
+num-comma-decimal,USD/shares,,0.12,decimal,0.12,12
+num-comma-decimal,EUR/shares,0,0.12,decimal,0.12,12
+num-comma-decimal,EUR/shares,,0.14,decimal,0.14,14
+num-comma-decimal,EUR/shares,0,0.16,decimal,0.16,16
+num-comma-decimal,EUR/shares,0,0.17,decimal,0.17,17
+num-comma-decimal,EUR,6,0.2,decimal,200000,2000000
+num-comma-decimal,EUR/shares,0,0.21,decimal,0.21,21
+num-comma-decimal,EUR/shares,0,0.22,decimal,0.22,22
+num-comma-decimal,EUR/shares,,0.24,decimal,0.24,24
+num-comma-decimal,SEK/shares,0,0.25,decimal,0.25,25
+num-comma-decimal,EUR/shares,,0.26,decimal,0.26,26
+num-comma-decimal,EUR/shares,0,0.29,decimal,0.29,29
+num-comma-decimal,EUR/shares,0,0.3,decimal,0.3,3
+num-comma-decimal,EUR,6,0.3,decimal,300000,3000000
+num-comma-decimal,BRL,9,0.3,decimal,300000000,3000000000
+num-comma-decimal,EUR/shares,,0.32,decimal,0.32,32
+num-comma-decimal,EUR/shares,0,0.32,decimal,0.32,32
+num-comma-decimal,EUR/shares,0,0.44,decimal,0.44,44
+num-comma-decimal,EUR/shares,,0.46,decimal,0.46,46
+num-comma-decimal,SEK/shares,0,0.5,decimal,0.5,5
+num-comma-decimal,EUR,6,0.5,decimal,500000,5000000
+num-comma-decimal,EUR/shares,0,0.51,decimal,0.51,51
+num-comma-decimal,EUR/shares,0,0.54,decimal,0.54,54
+num-comma-decimal,EUR/shares,0,0.56,decimal,0.56,56
+num-comma-decimal,EUR/shares,0,0.57,decimal,0.57,57
+num-comma-decimal,BRL,9,0.6,decimal,600000000,6000000000
+num-comma-decimal,pure,9,0.6,decimal,600000000,6000000000
+num-comma-decimal,EUR/shares,0,0.60,decimal,0.6,60
+num-comma-decimal,EUR/shares,0,0.64,decimal,0.64,64
+num-comma-decimal,EUR,6,0.7,decimal,700000,7000000
+num-comma-decimal,EUR/shares,0,0.70,decimal,0.7,70
+num-comma-decimal,EUR,6,0.8,decimal,800000,8000000
+num-comma-decimal,BRL,9,0.8,decimal,800000000,8000000000
+num-comma-decimal,NOK/shares,0,0.86,decimal,0.86,86
+num-comma-decimal,EUR,6,0.9,decimal,900000,9000000
+num-comma-decimal,USD,9,0.9,decimal,900000000,9000000000
+num-comma-decimal,NOK/shares,,0.90,decimal,0.9,90
+num-comma-decimal,NOK/shares,0,0.95,decimal,0.95,95
+num-dot-decimal,SEK/shares,,"1 ,0 0",decimal,1,100
+num-comma-decimal,EUR/shares,0,1 .00,decimal,1,100
+num-dot-decimal,NOK/shares,,"1 2 ,8 8",decimal,12.88,1288
+num-dot-decimal,SEK/shares,,"1 2 ,9 4",decimal,12.94,1294
+num-dot-decimal,NOK/shares,,"1 4, 18",decimal,14.18,1418
+num-dot-decimal,SEK/shares,,"1,00",decimal,1,100
+num-dot-decimal,EUR,0,"1,05",decimal,1.05,105
+num-dot-decimal,EUR/shares,0,"1,05",decimal,1.05,105
+num-dot-decimal,EUR/shares,0,"1,08",decimal,1.08,108
+num-dot-decimal,USD,9,"1,1",decimal,1100000000,11000000000
+num-dot-decimal,NOK/shares,0,"1,11",decimal,1.11,111
+num-dot-decimal,NOK/shares,0,"1,15",decimal,1.15,115
+num-dot-decimal,EUR/shares,0,"1,16",decimal,1.16,116
+num-dot-decimal,pure,-2,"1,2",decimal,0.012,0.12
+num-dot-decimal,AED/shares,,"1,20",decimal,1.2,120
+num-dot-decimal,SEK/shares,0,"1,20",decimal,1.2,120
+num-dot-decimal,SEK/shares,,"1,21",decimal,1.21,121
+num-dot-decimal,EUR/shares,0,"1,24",decimal,1.24,124
+num-dot-decimal,EUR/shares,,"1,25",decimal,1.25,125
+num-dot-decimal,SEK/shares,0,"1,28",decimal,1.28,128
+num-dot-decimal,EUR/shares,0,"1,3",decimal,1.3,13
+num-dot-decimal,SEK/shares,3,"1,36",decimal,1360,136000
+num-dot-decimal,SEK/shares,,"1,38",decimal,1.38,138
+num-dot-decimal,USD,6,"1,5",decimal,1500000,15000000
+num-dot-decimal,SEK/shares,,"1,6 9",decimal,1.69,169
+num-dot-decimal,SEK/shares,,"1,69",decimal,1.69,169
+num-dot-decimal,SEK/shares,,"1,7 0",decimal,1.7,170
+num-dot-decimal,SEK/shares,,"1,70",decimal,1.7,170
+num-dot-decimal,NOK/shares,3,"1,73",decimal,1730,173000
+num-dot-decimal,EUR/shares,0,"1,75",decimal,1.75,175
+num-dot-decimal,NOK/shares,3,"1,76",decimal,1760,176000
+num-dot-decimal,SEK/shares,,"1,80",decimal,1.8,180
+num-dot-decimal,EUR/shares,0,"1,91",decimal,1.91,191
+num-dot-decimal,SEK/shares,,"1,94",decimal,1.94,194
+num-dot-decimal,EUR/shares,0,"1,96",decimal,1.96,196
+num-dot-decimal,NOK/shares,,"1,99",decimal,1.99,199
+num-comma-decimal,SEK/shares,,1. 6 0,decimal,1.6,160
+num-comma-decimal,BRL,9,1.0,decimal,1000000000,10000000000
+num-comma-decimal,NOK/shares,0,1.00,decimal,1,100
+num-comma-decimal,NOK/shares,,1.09,decimal,1.09,109
+num-comma-decimal,EUR,6,1.1,decimal,1100000,11000000
+num-comma-decimal,BRL,9,1.1,decimal,1100000000,11000000000
+num-comma-decimal,EUR/shares,0,1.17,decimal,1.17,117
+num-comma-decimal,EUR,6,1.2,decimal,1200000,12000000
+num-comma-decimal,SEK/shares,0,1.22,decimal,1.22,122
+num-comma-decimal,EUR/shares,0,1.23,decimal,1.23,123
+num-comma-decimal,EUR,6,1.3,decimal,1300000,13000000
+num-comma-decimal,NOK/shares,0,1.45,decimal,1.45,145
+num-comma-decimal,SEK/shares,0,1.50,decimal,1.5,150
+num-comma-decimal,NOK/shares,0,1.59,decimal,1.59,159
+num-comma-decimal,EUR,6,1.7,decimal,1700000,17000000
+num-comma-decimal,EUR/shares,0,1.70,decimal,1.7,170
+num-comma-decimal,EUR,6,1.8,decimal,1800000,18000000
+num-comma-decimal,NOK/shares,,1.99,decimal,1.99,199
+num-dot-decimal,NOK/shares,,"10, 15",decimal,10.15,1015
+num-dot-decimal,NOK/shares,,"10,41",decimal,10.41,1041
+num-dot-decimal,BRL/shares,,"10,58",decimal,10.58,1058
+num-dot-decimal,SEK/shares,,"10,89",decimal,10.89,1089
+num-comma-decimal,EUR,6,10.1,decimal,10100000,101000000
+num-comma-decimal,EUR,6,10.3,decimal,10300000,103000000
+num-dot-decimal,EUR,0,"11 834 645,00",decimal,11834645,1183464500
+num-dot-decimal,SEK/shares,0,"11, 16",decimal,11.16,1116
+num-dot-decimal,NOK/shares,0,"11,4",decimal,11.4,114
+num-dot-decimal,SEK/shares,3,"11,52",decimal,11520,1152000
+num-dot-decimal,SEK/shares,3,"11,55",decimal,11550,1155000
+num-comma-decimal,EUR,6,11.1,decimal,11100000,111000000
+num-comma-decimal,EUR,6,11.3,decimal,11300000,113000000
+num-comma-decimal,EUR,6,11.5,decimal,11500000,115000000
+num-comma-decimal,EUR,6,11.8,decimal,11800000,118000000
+num-dot-decimal,IDR,6,"12,5",decimal,12500000,125000000
+num-dot-decimal,USD,6,"12,6",decimal,12600000,126000000
+num-comma-decimal,pure,-4,12.2,decimal,0.00122,0.0122
+num-comma-decimal,NOK/shares,0,12.34,decimal,12.34,1234
+num-comma-decimal,BRL,9,12.5,decimal,12500000000,125000000000
+num-comma-decimal,EUR,6,12.7,decimal,12700000,127000000
+num-dot-decimal,USD,,"122,00",decimal,122,12200
+num-dot-decimal,SEK/shares,,"13 , 0 0",decimal,13,1300
+num-dot-decimal,SEK/shares,,"13 ,19",decimal,13.19,1319
+num-comma-decimal,EUR,6,13.8,decimal,13800000,138000000
+num-dot-decimal,EUR,6,"139,5",decimal,139500000,1395000000
+num-dot-decimal,NOK/shares,,"14,00",decimal,14,1400
+num-dot-decimal,NOK/shares,0,"14,01",decimal,14.01,1401
+num-comma-decimal,EUR,6,14.0,decimal,14000000,140000000
+num-comma-decimal,EUR,6,14.3,decimal,14300000,143000000
+num-comma-decimal,EUR,6,14.4,decimal,14400000,144000000
+num-comma-decimal,DKK/shares,0,14.74,decimal,14.74,1474
+num-dot-decimal,SEK/shares,,"15, 00",decimal,15,1500
+num-dot-decimal,DKK/shares,0,"15,0",decimal,15,150
+num-dot-decimal,NOK/shares,0,"15,29",decimal,15.29,1529
+num-dot-decimal,NOK/shares,0,"15,61",decimal,15.61,1561
+num-dot-decimal,NOK/shares,0,"15,88",decimal,15.88,1588
+num-comma-decimal,EUR/shares,0,15.0,decimal,15,150
+num-comma-decimal,DKK/shares,0,15.39,decimal,15.39,1539
+num-comma-decimal,EUR,6,15.5,decimal,15500000,155000000
+num-dot-decimal,NOK/shares,,"16 , 2 7",decimal,16.27,1627
+num-dot-decimal,NOK/shares,0,"16,3",decimal,16.3,163
+num-dot-decimal,NOK/shares,0,"16,30",decimal,16.3,1630
+num-dot-decimal,SEK/shares,0,"16,62",decimal,16.62,1662
+num-dot-decimal,pure,-2,"16,85",decimal,0.1685,16.85
+num-comma-decimal,NOK/shares,,16.33,decimal,16.33,1633
+num-comma-decimal,EUR,6,16.9,decimal,16900000,169000000
+num-dot-decimal,USD,0,"160,00",decimal,160,16000
+num-dot-decimal,NOK,3,"169,8",decimal,169800,1698000
+num-comma-decimal,EUR,6,17.4,decimal,17400000,174000000
+num-dot-decimal,USD,0,"171,67",decimal,171.67,17167
+num-comma-decimal,pure,-4,18.3,decimal,0.00183,0.0183
+num-dot-decimal,NOK,,"19,70",decimal,19.7,1970
+num-dot-decimal,Rate,-2,"19,95",decimal,0.1995,19.95
+num-comma-decimal,EUR,6,19.0,decimal,19000000,190000000
+num-comma-decimal,AED/shares,0,19.97,decimal,19.97,1997
+num-dot-decimal,SEK/shares,,"2 ,9 8",decimal,2.98,298
+num-dot-decimal,SEK/shares,,"2 ,90",decimal,2.9,290
+num-dot-decimal,SEK/shares,,"2 ,98",decimal,2.98,298
+num-dot-decimal,SEK/shares,,"2 6 , 50",decimal,26.5,2650
+num-dot-decimal,shares,,"2 8 7, 4",decimal,287.4,2874
+num-dot-decimal,shares,,"2 8 7, 7",decimal,287.7,2877
+num-dot-decimal,SEK/shares,3,"2,00",decimal,2000,200000
+num-dot-decimal,SEK/shares,,"2,02",decimal,2.02,202
+num-dot-decimal,EUR/shares,0,"2,02",decimal,2.02,202
+num-dot-decimal,pure,-2,"2,15",decimal,0.0215,2.15
+num-dot-decimal,SEK/shares,,"2,21",decimal,2.21,221
+num-dot-decimal,SEK/shares,,"2,39",decimal,2.39,239
+num-dot-decimal,pure,-2,"2,55",decimal,0.0255,2.55
+num-dot-decimal,SEK/shares,,"2,59",decimal,2.59,259
+num-dot-decimal,SEK/shares,3,"2,59",decimal,2590,259000
+num-dot-decimal,SEK/shares,,"2,60",decimal,2.6,260
+num-dot-decimal,SEK/shares,3,"2,60",decimal,2600,260000
+num-dot-decimal,NOK/shares,0,"2,66",decimal,2.66,266
+num-dot-decimal,SEK/shares,,"2,69",decimal,2.69,269
+num-dot-decimal,pure,-2,"2,8",decimal,0.028,0.28
+num-dot-decimal,SEK/shares,,"2,86",decimal,2.86,286
+num-dot-decimal,SEK/shares,,"2,9 0",decimal,2.9,290
+num-comma-decimal,EUR,6,2.0,decimal,2000000,20000000
+num-comma-decimal,EUR,6,2.1,decimal,2100000,21000000
+num-comma-decimal,PEN,9,2.1,decimal,2100000000,21000000000
+num-comma-decimal,EUR/shares,0,2.28,decimal,2.28,228
+num-comma-decimal,EUR/shares,0,2.31,decimal,2.31,231
+num-comma-decimal,NOK/shares,0,2.34,decimal,2.34,234
+num-comma-decimal,NOK/shares,0,2.35,decimal,2.35,235
+num-comma-decimal,EUR,6,2.4,decimal,2400000,24000000
+num-comma-decimal,EUR,6,2.5,decimal,2500000,25000000
+num-comma-decimal,DKK/shares,0,2.69,decimal,2.69,269
+num-comma-decimal,EUR,6,2.7,decimal,2700000,27000000
+num-comma-decimal,NOK/shares,0,2.87,decimal,2.87,287
+num-comma-decimal,EUR,6,2.9,decimal,2900000,29000000
+num-comma-decimal,NOK/shares,0,2.94,decimal,2.94,294
+num-dot-decimal,pure,-2,"20,6",decimal,0.206,2.06
+num-comma-decimal,EUR,6,20.3,decimal,20300000,203000000
+num-comma-decimal,EUR,6,20.4,decimal,20400000,204000000
+num-comma-decimal,EUR,6,20.6,decimal,20600000,206000000
+num-comma-decimal,EUR,6,20.7,decimal,20700000,207000000
+num-dot-decimal,USD,,"207,94",decimal,207.94,20794
+num-dot-decimal,BRL/shares,,"21,69",decimal,21.69,2169
+num-dot-decimal,pure,-2,"22,73",decimal,0.2273,22.73
+num-comma-decimal,BRL,9,23.6,decimal,23600000000,236000000000
+num-comma-decimal,EUR,6,24.3,decimal,24300000,243000000
+num-comma-decimal,DKK/shares,0,24.31,decimal,24.31,2431
+num-comma-decimal,NOK/shares,0,24.4,decimal,24.4,244
+num-comma-decimal,EUR,6,24.8,decimal,24800000,248000000
+num-dot-decimal,SEK/shares,,"26 ,00",decimal,26,2600
+num-comma-decimal,NOK/shares,0,26.8,decimal,26.8,268
+num-comma-decimal,pure,-4,28.6,decimal,0.00286,0.0286
+num-dot-decimal,shares,,"287,4",decimal,287.4,2874
+num-dot-decimal,SEK,6,"29 2, 8",decimal,292800000,2928000000
+num-comma-decimal,GBP/shares,,3 7. 0,decimal,37,370
+num-dot-decimal,SEK/shares,,"3, 0 0",decimal,3,300
+num-dot-decimal,EUR,,"3, 15",decimal,3.15,315
+num-dot-decimal,SEK/shares,,"3,0 0",decimal,3,300
+num-dot-decimal,EUR/shares,0,"3,00",decimal,3,300
+num-dot-decimal,SEK/shares,,"3,02",decimal,3.02,302
+num-dot-decimal,SEK/shares,,"3,10",decimal,3.1,310
+num-dot-decimal,SEK/shares,,"3,15",decimal,3.15,315
+num-dot-decimal,DKK/shares,0,"3,2",decimal,3.2,32
+num-dot-decimal,EUR/shares,0,"3,32",decimal,3.32,332
+num-dot-decimal,SEK/shares,,"3,33",decimal,3.33,333
+num-dot-decimal,SEK/shares,,"3,39",decimal,3.39,339
+num-dot-decimal,SEK/shares,,"3,42",decimal,3.42,342
+num-dot-decimal,EUR/shares,0,"3,45",decimal,3.45,345
+num-dot-decimal,SEK/shares,,"3,46",decimal,3.46,346
+num-dot-decimal,EUR/shares,,"3,55",decimal,3.55,355
+num-dot-decimal,EUR/shares,0,"3,59",decimal,3.59,359
+num-dot-decimal,EUR/shares,0,"3,60",decimal,3.6,360
+num-dot-decimal,SEK/shares,,"3,7",decimal,3.7,37
+num-dot-decimal,NOK/shares,0,"3,74",decimal,3.74,374
+num-dot-decimal,EUR/shares,0,"3,86",decimal,3.86,386
+num-dot-decimal,EUR/shares,0,"3,89",decimal,3.89,389
+num-dot-decimal,EUR/shares,0,"3,95",decimal,3.95,395
+num-comma-decimal,EUR,6,3.0,decimal,3000000,30000000
+num-comma-decimal,EUR,9,3.0,decimal,3000000000,30000000000
+num-comma-decimal,EUR,6,3.1,decimal,3100000,31000000
+num-comma-decimal,EUR,6,3.2,decimal,3200000,32000000
+num-comma-decimal,EUR,6,3.3,decimal,3300000,33000000
+num-comma-decimal,NOK/shares,0,3.44,decimal,3.44,344
+num-comma-decimal,EUR,6,3.5,decimal,3500000,35000000
+num-comma-decimal,EUR,6,3.6,decimal,3600000,36000000
+num-comma-decimal,NOK/shares,0,3.70,decimal,3.7,370
+num-comma-decimal,EUR,6,3.8,decimal,3800000,38000000
+num-comma-decimal,USD,9,3.8,decimal,3800000000,38000000000
+num-comma-decimal,NOK/shares,0,3.80,decimal,3.8,380
+num-comma-decimal,EUR,6,3.9,decimal,3900000,39000000
+num-comma-decimal,NOK/shares,0,3.95,decimal,3.95,395
+num-dot-decimal,SEK,6,"30 1 , 3",decimal,301300000,3013000000
+num-comma-decimal,EUR,6,30.3,decimal,30300000,303000000
+num-dot-decimal,PLN,,"312 031,00",decimal,312031,31203100
+num-comma-decimal,BRL,9,32.8,decimal,32800000000,328000000000
+num-dot-decimal,NOK/shares,,"33,14",decimal,33.14,3314
+num-dot-decimal,USD,6,"33,6",decimal,33600000,336000000
+num-comma-decimal,pure,-4,33.9,decimal,0.00339,0.0339
+num-dot-decimal,USD,6,"35,2",decimal,35200000,352000000
+num-comma-decimal,EUR,6,35.6,decimal,35600000,356000000
+num-comma-decimal,GBP/shares,,36 .5,decimal,36.5,365
+num-dot-decimal,PLN,,"385 223,00",decimal,385223,38522300
+num-dot-decimal,PLN/shares,,"394,24",decimal,394.24,39424
+num-dot-decimal,PLN/shares,,"394,63",decimal,394.63,39463
+num-dot-decimal,EUR/shares,0,"4,00",decimal,4,400
+num-dot-decimal,EUR/shares,0,"4,03",decimal,4.03,403
+num-dot-decimal,EUR/shares,3,"4,04",decimal,4040,404000
+num-dot-decimal,EUR/shares,3,"4,14",decimal,4140,414000
+num-dot-decimal,EUR/shares,0,"4,2",decimal,4.2,42
+num-dot-decimal,pure,-2,"4,40",decimal,0.044,4.4
+num-dot-decimal,EUR/shares,0,"4,50",decimal,4.5,450
+num-dot-decimal,DKK/shares,0,"4,9",decimal,4.9,49
+num-comma-decimal,EUR,6,4.0,decimal,4000000,40000000
+num-comma-decimal,EUR/shares,6,4.07,decimal,4070000,407000000
+num-comma-decimal,EUR,6,4.1,decimal,4100000,41000000
+num-comma-decimal,EUR/shares,6,4.21,decimal,4210000,421000000
+num-comma-decimal,NOK/shares,0,4.42,decimal,4.42,442
+num-comma-decimal,EUR,6,4.5,decimal,4500000,45000000
+num-comma-decimal,EUR,6,4.8,decimal,4800000,48000000
+num-comma-decimal,NOK/shares,0,4.88,decimal,4.88,488
+num-comma-decimal,EUR,6,40.6,decimal,40600000,406000000
+num-comma-decimal,EUR,6,41.2,decimal,41200000,412000000
+num-comma-decimal,DKK/shares,0,41.57,decimal,41.57,4157
+num-comma-decimal,EUR,6,467.2,decimal,467200000,4672000000
+num-comma-decimal,pure,-4,49.9,decimal,0.00499,0.0499
+num-dot-decimal,DKK/shares,0,"5,0",decimal,5,50
+num-dot-decimal,pure,-2,"5,03",decimal,0.0503,5.03
+num-dot-decimal,EUR/shares,0,"5,05",decimal,5.05,505
+num-dot-decimal,EUR/shares,0,"5,07",decimal,5.07,507
+num-dot-decimal,pure,-2,"5,1",decimal,0.051,0.51
+num-dot-decimal,DKK/shares,0,"5,16",decimal,5.16,516
+num-dot-decimal,NOK/shares,,"5,20",decimal,5.2,520
+num-dot-decimal,DKK/shares,0,"5,40",decimal,5.4,540
+num-dot-decimal,SEK/shares,0,"5,46",decimal,5.46,546
+num-dot-decimal,pure,-2,"5,93",decimal,0.0593,5.93
+num-comma-decimal,EUR,6,5.0,decimal,5000000,50000000
+num-comma-decimal,USD,9,5.0,decimal,5000000000,50000000000
+num-comma-decimal,EUR,6,5.1,decimal,5100000,51000000
+num-comma-decimal,shares,6,5.1,decimal,5100000,51000000
+num-comma-decimal,EUR,6,5.2,decimal,5200000,52000000
+num-comma-decimal,EUR,6,5.4,decimal,5400000,54000000
+num-comma-decimal,NOK/shares,,5.40,decimal,5.4,540
+num-comma-decimal,EUR,6,5.5,decimal,5500000,55000000
+num-comma-decimal,EUR,6,5.6,decimal,5600000,56000000
+num-comma-decimal,NOK/shares,,5.92,decimal,5.92,592
+num-comma-decimal,NOK/shares,,5.93,decimal,5.93,593
+num-comma-decimal,USD/shares,,50.3,decimal,50.3,503
+num-comma-decimal,USD/shares,,50.9,decimal,50.9,509
+num-comma-decimal,EUR,6,51.4,decimal,51400000,514000000
+num-dot-decimal,PLN/shares,,"518,25",decimal,518.25,51825
+num-dot-decimal,PLN/shares,,"518,76",decimal,518.76,51876
+num-comma-decimal,EUR,6,52.2,decimal,52200000,522000000
+num-comma-decimal,pure,-4,52.6,decimal,0.00526,0.0526
+num-dot-decimal,EUR,6,"53,3",decimal,53300000,533000000
+num-comma-decimal,EUR,6,589.2,decimal,589200000,5892000000
+num-comma-decimal,EUR,6,59.2,decimal,59200000,592000000
+num-comma-decimal,USD,9,59.3,decimal,59300000000,593000000000
+num-dot-decimal,PLN/shares,,"590,37",decimal,590.37,59037
+num-dot-decimal,PLN/shares,,"590,79",decimal,590.79,59079
+num-comma-decimal,GBP/shares,,6 . 3,decimal,6.3,63
+num-dot-decimal,pure,-2,"6,29",decimal,0.0629,6.29
+num-dot-decimal,EUR/shares,0,"6,3",decimal,6.3,63
+num-dot-decimal,pure,-2,"6,6",decimal,0.066,0.66
+num-comma-decimal,EUR,6,6.0,decimal,6000000,60000000
+num-comma-decimal,EUR,6,6.1,decimal,6100000,61000000
+num-comma-decimal,EUR,6,6.2,decimal,6200000,62000000
+num-comma-decimal,EUR,6,6.4,decimal,6400000,64000000
+num-comma-decimal,EUR,6,6.7,decimal,6700000,67000000
+num-comma-decimal,NOK/shares,0,6.75,decimal,6.75,675
+num-comma-decimal,USD,9,60.9,decimal,60900000000,609000000000
+num-dot-decimal,PLN/shares,,"616,81",decimal,616.81,61681
+num-dot-decimal,PLN/shares,,"617,25",decimal,617.25,61725
+num-comma-decimal,EUR,6,63.5,decimal,63500000,635000000
+num-comma-decimal,USD,9,64.2,decimal,64200000000,642000000000
+num-comma-decimal,EUR,6,66.5,decimal,66500000,665000000
+num-dot-decimal,EUR,6,"67,8",decimal,67800000,678000000
+num-dot-decimal,SEK/shares,,"7 ,50",decimal,7.5,750
+num-dot-decimal,pure,-2,"7,0",decimal,0.07,0.7
+num-dot-decimal,SEK/shares,,"7,00",decimal,7,700
+num-dot-decimal,EUR/shares,,"7,25",decimal,7.25,725
+num-dot-decimal,SEK/shares,,"7,44",decimal,7.44,744
+num-dot-decimal,pure,-2,"7,5",decimal,0.075,0.75
+num-dot-decimal,SEK/shares,,"7,50",decimal,7.5,750
+num-dot-decimal,SEK/shares,0,"7,50",decimal,7.5,750
+num-dot-decimal,NOK/shares,,"7,70",decimal,7.7,770
+num-comma-decimal,EUR/shares,6,7.01,decimal,7010000,701000000
+num-comma-decimal,AED/shares,0,7.10,decimal,7.1,710
+num-comma-decimal,AED/shares,0,7.24,decimal,7.24,724
+num-comma-decimal,EUR/shares,6,7.28,decimal,7280000,728000000
+num-comma-decimal,EUR,6,7.5,decimal,7500000,75000000
+num-comma-decimal,BRL,9,7.5,decimal,7500000000,75000000000
+num-comma-decimal,SEK/shares,,7.54,decimal,7.54,754
+num-comma-decimal,EUR,6,7.8,decimal,7800000,78000000
+num-comma-decimal,EUR/shares,0,7.9,decimal,7.9,79
+num-comma-decimal,BRL,9,7.9,decimal,7900000000,79000000000
+num-comma-decimal,EUR,6,70.1,decimal,70100000,701000000
+num-dot-decimal,PLN,,"73 192,00",decimal,73192,7319200
+num-dot-decimal,pure,-2,"77,27",decimal,0.7727,77.27
+num-comma-decimal,EUR,6,77.8,decimal,77800000,778000000
+num-comma-decimal,USD/shares,,8 .0,decimal,8,80
+num-dot-decimal,NOK/shares,,"8,25",decimal,8.25,825
+num-dot-decimal,SEK/shares,,"8,58",decimal,8.58,858
+num-dot-decimal,NOK/shares,,"8,64",decimal,8.64,864
+num-dot-decimal,SEK/shares,,"8,66",decimal,8.66,866
+num-comma-decimal,EUR,6,8.2,decimal,8200000,82000000
+num-comma-decimal,SEK/shares,,8.26,decimal,8.26,826
+num-comma-decimal,EUR,6,8.9,decimal,8900000,89000000
+num-comma-decimal,EUR,6,80.9,decimal,80900000,809000000
+num-dot-decimal,BRL,6,"834,0",decimal,834000000,8340000000
+num-comma-decimal,EUR,6,84.7,decimal,84700000,847000000
+num-comma-decimal,EUR,6,88.2,decimal,88200000,882000000
+num-comma-decimal,EUR,6,88.4,decimal,88400000,884000000
+num-dot-decimal,PLN,,"883 745,90",decimal,883745.9,88374590
+num-dot-decimal,EUR,0,"9 481 230,64",decimal,9481230.64,948123064
+num-dot-decimal,NOK/shares,,"9, 04",decimal,9.04,904
+num-comma-decimal,NOK/shares,,9.00,decimal,9,900
+num-comma-decimal,EUR,6,9.1,decimal,9100000,91000000
+num-comma-decimal,NOK/shares,,9.30,decimal,9.3,930
+num-comma-decimal,SEK/shares,,9.81,decimal,9.81,981
+num-comma-decimal,EUR,6,90.5,decimal,90500000,905000000
+num-comma-decimal,EUR,6,92.0,decimal,92000000,920000000
+num-comma-decimal,EUR,6,93.3,decimal,93300000,933000000
+num-dot-decimal,pure,-2,"94,9",decimal,0.949,9.49
+num-comma-decimal,EUR,6,94.8,decimal,94800000,948000000
+num-dot-decimal,PLN,,"969 324,85",decimal,969324.85,96932485
+num-dot-decimal,pure,-2,"97,2",decimal,0.972,9.72
+num-dot-decimal,BRL/shares,,"0,00005",decimal,0.00005,5
+num-dot-decimal,EUR/shares,,"0,0271",decimal,0.0271,271
+num-dot-decimal,EUR/shares,,"0,0703",decimal,0.0703,703
+num-dot-decimal,EUR/shares,,"0,2699",decimal,0.2699,2699
+num-dot-decimal,EUR/shares,0,"0,2782",decimal,0.2782,2782
+num-dot-decimal,EUR/shares,,"0,2912",decimal,0.2912,2912
+num-dot-decimal,EUR/shares,0,"0,3128",decimal,0.3128,3128
+num-comma-decimal,EUR/shares,0,0.3128,decimal,0.3128,3128
+num-dot-decimal,EUR/shares,,"1,0423",decimal,1.0423,10423
+num-dot-decimal,EUR/shares,,"1,0748",decimal,1.0748,10748
+num-comma-decimal,EUR/shares,0,1.0468,decimal,1.0468,10468
+num-comma-decimal,EUR/shares,,1.1244,decimal,1.1244,11244
+num-comma-decimal,EUR/shares,0,1.1244,decimal,1.1244,11244
+num-dot-decimal,BRL/shares,0,"2,017362506",decimal,2.017362506,2017362506
+num-dot-decimal,USD,0,"221,9891",none,,2219891
+num-dot-decimal,USD,0,"399,8222",none,,3998222
+num-dot-decimal,shares,0,"1,170,0000",none,,11700000
+num-dot-decimal,MXN,3,"1,229,63",none,,122963000
+num-dot-decimal,CAD,0,"1,555,7973",none,,15557973
+num-dot-decimal,USD,0,"227,500,00",none,,22750000
+num-dot-decimal,SEK,6,"26, 27, 29",none,,262729000000
+num-dot-decimal,shares,,"3,086,17",none,,308617
+num-dot-decimal,shares,,"3,700,00",none,,370000
+num-dot-decimal,MXN,3,"3,785,9303",none,,37859303000
+num-dot-decimal,EquityInstruments,0,"31,578,94",none,,3157894
+num-comma-decimal,EUR,3,32.833 19.903,none,,3283319903000
+num-dot-decimal,CAD,0,"4,047,90",none,,404790
+num-dot-decimal,shares,,"9,9999,990",none,,99999990
+num-dot-decimal,SEK,6,"12, 2 6",none,,1226000000
+num-dot-decimal,SEK,6,"15, 29",none,,1529000000
+num-dot-decimal,SEK,6,"20, 26",none,,2026000000
+num-dot-decimal,SEK,6,"26, 27",none,,2627000000
+num-dot-decimal,SEK,6,"26, 29",none,,2629000000
+num-dot-decimal,shares,0,",241,133",none,,241133
+num-dot-decimal,USD,3,",700",none,,700000
+num-dot-decimal,USD,3,"1,152,",declared,1152000,1152000
+num-dot-decimal,BRL,3,"1,305,",declared,1305000,1305000
+num-dot-decimal,USD,0,"125,049,",declared,125049,125049
+num-dot-decimal,CNY,3,"16,688,",declared,16688000,16688000
+num-dot-decimal,USD,3,"2,233,",declared,2233000,2233000
+num-comma-decimal,pure,0,39.,declared,39,39
+num-dot-decimal,USD,0,"45,000,",declared,45000,45000
+num-dot-decimal,EUR,,"608,",declared,608,608
+num-dot-decimal,MXN,3,"673,022,",declared,673022000,673022000
+num-dot-decimal,USD,,"700,000,",declared,700000,700000
+num-dot-decimal,USD,,"797,823,",declared,797823,797823
+num-dot-decimal,USD,,"9,882,108,",declared,9882108,9882108
+num-dot-decimal,USD,3,"94,000,",declared,94000000,94000000
+numdotdecimal,USD,,"2,027573",declared,2027573,2027573
+numdotdecimal,USD,0,"28,311612",declared,28311612,28311612
+numdotdecimal,USD,,"29,106164",declared,29106164,29106164
+numdotdecimal,USD,,"30,352078",declared,30352078,30352078
+num-dot-decimal,CAD,0,"1,0,700,955",declared,10700955,10700955
+num-dot-decimal,CAD,0,"3,0,102,077",declared,30102077,30102077

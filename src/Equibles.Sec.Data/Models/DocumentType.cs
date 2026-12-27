@@ -19,11 +19,26 @@ public sealed class DocumentType
     /// </summary>
     public bool HiddenFromFilingLists { get; }
 
-    public DocumentType(string value, string displayName = null, bool hiddenFromFilingLists = false)
+    /// <summary>
+    /// When true, the source states no publication date, and <see cref="Document.ReportingDate"/> holds
+    /// the day the file was first stored instead. Such a document is never dated "filed" or "published",
+    /// and it is no new filing on that day. A host that registers such a type hides it from every query
+    /// with the <see cref="Document.FirstSeenFilter"/> query filter, so only a reader that asks for these
+    /// documents by name, and therefore labels them, receives one.
+    /// </summary>
+    public bool DatedByFirstSeen { get; }
+
+    public DocumentType(
+        string value,
+        string displayName = null,
+        bool hiddenFromFilingLists = false,
+        bool datedByFirstSeen = false
+    )
     {
         Value = value;
         DisplayName = displayName ?? value;
         HiddenFromFilingLists = hiddenFromFilingLists;
+        DatedByFirstSeen = datedByFirstSeen;
     }
 
     public static readonly DocumentType TenK = new("TenK", "10-K");
@@ -31,6 +46,10 @@ public sealed class DocumentType
     public static readonly DocumentType EightK = new("EightK", "8-K");
     public static readonly DocumentType TenKa = new("TenKa", "10-K/A");
     public static readonly DocumentType TenQa = new("TenQa", "10-Q/A");
+    public static readonly DocumentType TenKT = new("TenKT", "10-KT");
+    public static readonly DocumentType TenKTa = new("TenKTa", "10-KT/A");
+    public static readonly DocumentType TenQT = new("TenQT", "10-QT");
+    public static readonly DocumentType TenQTa = new("TenQTa", "10-QT/A");
     public static readonly DocumentType EightKa = new("EightKa", "8-K/A");
     public static readonly DocumentType TwentyF = new("TwentyF", "20-F");
     public static readonly DocumentType SixK = new("SixK", "6-K");
@@ -135,7 +154,10 @@ public sealed class DocumentType
         hiddenFromFilingLists: true
     );
 
-    public bool IsEsef() => this == EsefAnnualReport || this == EsefReport;
+    /// <summary>Every type <see cref="IsEsef"/> accepts, for a query to name.</summary>
+    public static readonly IReadOnlyList<DocumentType> Esef = [EsefAnnualReport, EsefReport];
+
+    public bool IsEsef() => Esef.Contains(this);
 
     public static readonly DocumentType Other = new("Other", "Other");
 
@@ -147,6 +169,10 @@ public sealed class DocumentType
         EightK,
         TenKa,
         TenQa,
+        TenKT,
+        TenKTa,
+        TenQT,
+        TenQTa,
         EightKa,
         TwentyF,
         SixK,

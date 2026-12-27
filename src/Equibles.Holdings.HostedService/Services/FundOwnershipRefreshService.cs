@@ -577,7 +577,7 @@ public class FundOwnershipRefreshService
                         listing.Security.EquityIssuerId,
                         listing.Id,
                         listing.Ticker,
-                        listing.Security.Issuer.Presentation.EquityListingId == listing.Id
+                        UsEquityDirectory.MainLine(listing.Security.Issuer).Id == listing.Id
                     ))
                     .ToListAsync(cancellationToken);
         return new FundShareRestater(splits, listings);

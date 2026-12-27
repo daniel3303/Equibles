@@ -1,3 +1,4 @@
+using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.Core.Contracts;
 using Equibles.Data;
@@ -57,7 +58,7 @@ public class StoredStockPriceProvider : IStockPriceProvider
                 .Set<EquityDailyStockPrice>()
                 .Where(p => p.Listing.MarketCountryCode == "US")
                 .Where(p =>
-                    p.Listing.Presentation != null
+                    UsEquityDirectory.IsMainUsLine(p.Listing)
                     || !_dbContext
                         .Set<EquityListing>()
                         .Any(other =>
@@ -69,7 +70,10 @@ public class StoredStockPriceProvider : IStockPriceProvider
                 )
                 .Where(p =>
                     stockIds.Contains(p.Listing.Security.EquityIssuerId)
-                    && (p.Listing.Presentation != null || secondaryTickers.Contains(p.SourceTicker))
+                    && (
+                        UsEquityDirectory.IsMainUsLine(p.Listing)
+                        || secondaryTickers.Contains(p.SourceTicker)
+                    )
                     && p.Date >= minDate
                     && p.Date <= date
                     && p.Volume > 0
@@ -78,7 +82,7 @@ public class StoredStockPriceProvider : IStockPriceProvider
                 {
                     CommonStockId = p.Listing.Security.EquityIssuerId,
                     ListedTicker = p.SourceTicker,
-                    PrimaryTicker = p.Listing.Security.Issuer.Presentation.Listing.Ticker,
+                    PrimaryTicker = UsEquityDirectory.MainLine(p.Listing.Security.Issuer).Ticker,
                     p.Date,
                     p.Close,
                 })

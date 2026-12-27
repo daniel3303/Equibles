@@ -1,5 +1,6 @@
 using Equibles.CommonStocks.BusinessLogic.Directory;
 using Equibles.EquityMarkets.BusinessLogic.Directory;
+using Equibles.EquityMarkets.BusinessLogic.Firds;
 using Equibles.EquityMarkets.Data.Catalog;
 using Equibles.EquityMarkets.Data.Models;
 using Equibles.EquityMarkets.HostedService.Configuration;
@@ -102,6 +103,7 @@ public class EquityMarketDirectoryWorker(
             var market = EquityMarketCatalog.TryGet(row.Code);
             await RunMarket(market, row.DirectoryRefreshRequestedAt, stoppingToken);
             await ReconcilePresentations(market, stoppingToken);
+            await RecordSuccessions(market, stoppingToken);
         }
     }
 
@@ -138,6 +140,37 @@ public class EquityMarketDirectoryWorker(
             logger.LogError(
                 exception,
                 "Presentation reconciliation after the {Market} pass failed; presentations are unchanged",
+                market.Code
+            );
+        }
+    }
+
+    // Reads the lines the pass left withdrawn, so it runs last; a failure here marks nothing failed and the next pass
+    // reads every pair again.
+    private async Task RecordSuccessions(EquityMarket market, CancellationToken stoppingToken)
+    {
+        try
+        {
+            await using var scope = scopeFactory.CreateAsyncScope();
+            var recorded = await scope
+                .ServiceProvider.GetRequiredService<RegisterSuccessionRecorder>()
+                .Record(market, DateTime.UtcNow, stoppingToken);
+            if (recorded > 0)
+                logger.LogInformation(
+                    "{Market}: {Count} replaced symbols now answer with the line that took over, from the register",
+                    market.Code,
+                    recorded
+                );
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception exception)
+        {
+            logger.LogError(
+                exception,
+                "Reading replaced lines from the register after the {Market} pass failed; nothing was recorded",
                 market.Code
             );
         }

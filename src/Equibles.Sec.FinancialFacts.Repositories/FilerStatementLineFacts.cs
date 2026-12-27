@@ -42,8 +42,12 @@ public static class FilerStatementLineFacts
 
         var faces = (
             await reportedStatementRepository
-                .GetByIssuerId(issuerId)
-                .Where(statement => statement.Kind == kind && !statement.IsParenthetical)
+                .GetOfTheCompany()
+                .Where(statement =>
+                    statement.EquityIssuerId == issuerId
+                    && statement.Kind == kind
+                    && !statement.IsParenthetical
+                )
                 .Select(statement => new
                 {
                     statement.Id,
@@ -113,12 +117,24 @@ public static class FilerStatementLineFacts
             return null;
 
         var payload = await reportedStatementRepository
-            .GetPrimaryByPeriodEnd(issuerId, kind, span.End)
-            .Where(statement => knownOn == null || statement.FiledDate <= knownOn)
+            .GetPrimaryByPeriodEnd(issuerId, kind, span.End, knownOn)
             .Select(statement => statement.Payload)
             .FirstOrDefaultAsync(cancellationToken);
         if (string.IsNullOrEmpty(payload))
-            return null;
+            return
+                statementType == FinancialStatementType.IncomeStatement
+                && fiscalPeriod == SecFiscalPeriod.FullYear
+                ? await EsefIncomeLineFacts.Read(
+                    knownFacts,
+                    financialConceptRepository,
+                    issuerId,
+                    lines,
+                    statementFacts,
+                    span,
+                    knownOn,
+                    cancellationToken
+                )
+                : null;
 
         var reported = JsonSerializer.Deserialize<ReportedStatementPayload>(payload);
         var merged = FilerStatementLines.Merge(lines, reported);
@@ -212,9 +228,10 @@ public static class FilerStatementLineFacts
             var ends = spans.Select(period => period.Key.End).Distinct().ToList();
             var statements = (
                 await reportedStatementRepository
-                    .GetByIssuerId(issuerId)
+                    .GetOfTheCompany()
                     .Where(statement =>
-                        statement.Kind == ReportedStatementKind.Income
+                        statement.EquityIssuerId == issuerId
+                        && statement.Kind == ReportedStatementKind.Income
                         && !statement.IsParenthetical
                         && ends.Contains(statement.PrimaryPeriodEnd)
                     )

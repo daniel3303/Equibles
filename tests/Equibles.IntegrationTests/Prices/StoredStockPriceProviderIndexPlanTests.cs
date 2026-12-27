@@ -52,20 +52,7 @@ public class StoredStockPriceProviderIndexPlanTests(ParadeDbFixture fixture) : I
             );
             await db.SaveChangesAsync();
         }
-        await using (var connection = new NpgsqlConnection(fixture.ConnectionString))
-        {
-            await connection.OpenAsync();
-            // Index-only scans need the visibility map a vacuum sets, as on the settled table.
-            // Testcontainers runs Postgres with synchronous_commit off, so the checkpoint flushes
-            // the seed's commit first or VACUUM cannot mark its pages all-visible.
-            await using var checkpoint = new NpgsqlCommand("CHECKPOINT;", connection);
-            await checkpoint.ExecuteNonQueryAsync();
-            await using var vacuum = new NpgsqlCommand(
-                "VACUUM (ANALYZE) \"EquityDailyStockPrice\";",
-                connection
-            );
-            await vacuum.ExecuteNonQueryAsync();
-        }
+        await fixture.SettleForIndexOnlyReadsAsync("EquityDailyStockPrice");
         var capture = new CommandCapture();
         await using var context = fixture.CreateDbContext(options =>
             options.AddInterceptors(capture)

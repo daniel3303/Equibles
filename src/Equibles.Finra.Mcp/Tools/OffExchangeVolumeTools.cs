@@ -120,7 +120,7 @@ public class OffExchangeVolumeTools
                     ? []
                     : ShareCountSplitScope.ForListedSeries(
                         splits,
-                        stock.Presentation.Listing.Ticker,
+                        UsEquityDirectory.MainLine(stock).Ticker,
                         listedTicker
                     );
 

@@ -168,6 +168,101 @@ public class FinancialFactsImportServiceFilingFillSupersessionTests : IAsyncLife
             .BeFalse("the nothing-new skip must not keep a superseded fill");
     }
 
+    // A cover-page share count the filing itself supplied goes only when the API states that filing's count; until
+    // then the API's statements of the same filing leave it, and the import before the read changes nothing.
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task Import_CoverShareCountFill_LeavesExactlyOneRow(
+        bool importedBefore,
+        bool apiStatesTheCount
+    )
+    {
+        var issuer = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Id: Guid.NewGuid(),
+            Ticker: "CHEF",
+            Name: "Chefs' Warehouse",
+            Cik: Cik
+        );
+        var count = new FinancialConcept
+        {
+            Taxonomy = FactTaxonomy.Dei,
+            Tag = "EntityCommonStockSharesOutstanding",
+        };
+        await using (var seed = _fixture.CreateDbContext())
+        {
+            seed.AddRange(issuer, count);
+            await seed.SaveChangesAsync();
+        }
+        var client = Substitute.For<ISecEdgarClient>();
+        var statements = Response(("Revenues", "USD", EmittedAccession, 1_168_613_000m));
+        client.GetCompanyFacts(Cik).Returns(statements);
+        if (importedBefore)
+            await Sut(client).Import(issuer, CancellationToken.None);
+        await using (var seed = _fixture.CreateDbContext())
+        {
+            var fill = Fill(
+                issuer,
+                null,
+                EmittedAccession,
+                DocumentType.TenQ,
+                40_796_083m,
+                "shares"
+            );
+            fill.FinancialConceptId = count.Id;
+            fill.PeriodType = FactPeriodType.Instant;
+            fill.PeriodStart = CoverDay;
+            fill.PeriodEnd = CoverDay;
+            seed.Add(fill);
+            await seed.SaveChangesAsync();
+        }
+        if (apiStatesTheCount)
+            statements.Facts["dei"] = new()
+            {
+                [count.Tag] = new CompanyFactConcept
+                {
+                    Label = count.Tag,
+                    Units = new()
+                    {
+                        ["shares"] =
+                        [
+                            new CompanyFactValue
+                            {
+                                End = CoverDay,
+                                Val = 40_796_083m,
+                                Accn = EmittedAccession,
+                                Fy = 2026,
+                                Fp = "Q2",
+                                Form = "10-Q",
+                                Filed = new DateOnly(2026, 7, 29),
+                            },
+                        ],
+                    },
+                },
+            };
+
+        await Sut(client).Import(issuer, CancellationToken.None);
+        await Sut(client).Import(issuer, CancellationToken.None);
+
+        await using var verify = _fixture.CreateDbContext();
+        var stored = await verify
+            .Set<FinancialFact>()
+            .Where(f => f.EquityIssuerId == issuer.Id && f.FinancialConceptId == count.Id)
+            .SingleAsync();
+        stored.Value.Should().Be(40_796_083m);
+        stored
+            .Source.Should()
+            .Be(
+                apiStatesTheCount
+                    ? FinancialFactSource.CompanyFacts
+                    : FinancialFactSource.FilingXbrl
+            );
+    }
+
+    private static readonly DateOnly CoverDay = new(2026, 7, 24);
+
     private FinancialFactsImportService Sut(ISecEdgarClient client) =>
         new(
             ScopeFactory(),

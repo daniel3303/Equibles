@@ -46,7 +46,22 @@ public sealed record EquityMarket(
 
     public EquityTradingWeek RegularTradingWeek { private get; init; }
 
-    public EquityTradingWeek WeekOn(DateOnly date) => RegularTradingWeek;
+    public IReadOnlyList<EquityTradingWeekChange> RegularTradingWeekChanges { private get; init; } =
+    [];
+
+    public EquityTradingWeek WeekOn(DateOnly date)
+    {
+        var week = RegularTradingWeek;
+        var effective = DateOnly.MinValue;
+        foreach (var change in RegularTradingWeekChanges)
+        {
+            if (change.EffectiveFrom > date || change.EffectiveFrom < effective)
+                continue;
+            week = change.Week;
+            effective = change.EffectiveFrom;
+        }
+        return week;
+    }
 
     // Dated closures and special sessions are applied by the calendar reader.
     public bool IsRegularTradingDay(DateOnly date) => WeekOn(date).Includes(date.DayOfWeek);
@@ -153,13 +168,24 @@ public sealed record EquityMarket(
         : MiddayBreakStart is { } start && MiddayBreakEnd is { } end ? (start, end)
         : null;
 
+    // A prior dated schedule keeps historical bars on the market's clock when its published session changes.
+    public (
+        DateOnly Through,
+        TimeOnly SessionClose,
+        TimeOnly ClosingAuctionEnd
+    )? PreviousClosingHours { get; init; }
+
     // The last continuous print and the closing-auction end on the market's own clock for one trading day.
     public (TimeOnly SessionClose, TimeOnly ClosingAuctionEnd) CloseOn(DateOnly day)
     {
+        var (continuous, auction) =
+            PreviousClosingHours is { } previous && day <= previous.Through
+                ? (previous.SessionClose, previous.ClosingAuctionEnd)
+                : (SessionClose, ClosingAuctionEnd);
         if (CloseTimeZoneId == null)
-            return (SessionClose, ClosingAuctionEnd);
+            return (continuous, auction);
         var shift = DaylightShift(CloseTimeZoneId, day) - DaylightShift(TimeZoneId, day);
-        return (SessionClose.Add(-shift), ClosingAuctionEnd.Add(-shift));
+        return (continuous.Add(-shift), auction.Add(-shift));
     }
 
     private static TimeSpan DaylightShift(string zoneId, DateOnly day)

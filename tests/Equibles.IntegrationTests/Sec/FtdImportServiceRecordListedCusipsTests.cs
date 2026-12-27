@@ -263,6 +263,154 @@ public class FtdImportServiceRecordListedCusipsTests : IAsyncLifetime
     private const string EarlierCusip = "74051N102";
     private const string OwnCusip = "69344A719";
 
+    [Theory]
+    [InlineData(CusipWithdrawalProof.LaterUser, 0)]
+    [InlineData(CusipWithdrawalProof.OwnershipNamesOther, 0)]
+    [InlineData(CusipWithdrawalProof.BeforeFirstReport, 0)]
+    [InlineData(CusipWithdrawalProof.InDoubt, 1)]
+    public async Task RecordListedCusips_PairJudgedAnotherSecuritys_IsNotRecordedAgain(
+        CusipWithdrawalProof proof,
+        int expected
+    )
+    {
+        var checkmate = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "CMPI",
+            Name: "Checkmate Pharmaceuticals, Inc.",
+            Cik: "1651431",
+            Cusip: "162818108",
+            SecondaryTickers: ["CORV"],
+            ReferenceTickers: ["CORV"]
+        );
+        await Save(checkmate, Judged(checkmate.Id, proof));
+
+        var recorded = await InvokeRecordListedCusips(
+            BuildService(),
+            Candidates(checkmate.Id, "CORV", "22026V105")
+        );
+
+        recorded.Should().Be(expected);
+        (await FreshContext().Set<EquityListingCusipEvidence>().CountAsync()).Should().Be(expected);
+    }
+
+    [Theory]
+    [InlineData(CusipWithdrawalProof.BeforeFirstReport, false)]
+    [InlineData(CusipWithdrawalProof.InDoubt, true)]
+    public async Task SeedInactiveCusips_PairJudgedAnotherSecuritys_IsNotRecordedAgain(
+        CusipWithdrawalProof proof,
+        bool expected
+    )
+    {
+        var requestedAt = DateTime.UtcNow.AddMinutes(-2);
+        var delistedOn = new DateOnly(2020, 5, 28);
+        var sweepStartedAt = requestedAt.AddMinutes(1);
+        var checkmate = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "CMPI",
+            Name: "Checkmate Pharmaceuticals, Inc.",
+            Cik: "1651431",
+            Cusip: "162818108"
+        );
+        var listing = new EquityListingRetirementEvidence
+        {
+            EquityIssuerId = checkmate.Id,
+            ListedTicker = "CORV",
+            DelistedOn = delistedOn,
+            HistoricalCusipBackfillRequestedAt = requestedAt,
+            HistoricalCusipBackfillCandidates = ["22026V105"],
+            HistoricalCusipBackfillCandidateOn = delistedOn,
+            HistoricalCusipBackfillSweepStartedAt = sweepStartedAt,
+        };
+        await Save(checkmate, listing, Judged(checkmate.Id, proof));
+        var method = typeof(FtdImportService).GetMethod(
+            "SeedInactiveCusips",
+            BindingFlags.NonPublic | BindingFlags.Instance
+        )!;
+        var matches = new Dictionary<Guid, (string Cusip, DateOnly SettlementDate)>
+        {
+            [listing.Id] = ("22026V105", delistedOn),
+        };
+
+        await (Task<int>)
+            method.Invoke(BuildService(), [matches, sweepStartedAt, CancellationToken.None])!;
+
+        await using var read = FreshContext();
+        (await read.Set<EquityListingCusipEvidence>().AnyAsync()).Should().Be(expected);
+        // Settled, so the next sweep does not offer it again.
+        (await read.Set<EquityListingRetirementEvidence>().SingleAsync())
+            .HistoricalCusipBackfillAmbiguous.Should()
+            .Be(!expected);
+    }
+
+    [Theory]
+    [InlineData("the listed sweep")]
+    [InlineData("the delisted sweep")]
+    public async Task EitherSweep_NumberIsARetiredCusipOfTheMainShare_LeavesItOne(string sweep)
+    {
+        // A claim beside the alias would make the number resolve nowhere.
+        const string former = "22026V105";
+        var requestedAt = DateTime.UtcNow.AddMinutes(-2);
+        var delistedOn = new DateOnly(2020, 5, 28);
+        var sweepStartedAt = requestedAt.AddMinutes(1);
+        var issuer = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "NEW",
+            Name: "Renamed Company",
+            Cik: "42",
+            Cusip: "162818108",
+            SecondaryTickers: ["OLD"],
+            ReferenceTickers: ["OLD"]
+        );
+        var listing = new EquityListingRetirementEvidence
+        {
+            EquityIssuerId = issuer.Id,
+            ListedTicker = "OLD",
+            DelistedOn = delistedOn,
+            HistoricalCusipBackfillRequestedAt = requestedAt,
+            HistoricalCusipBackfillCandidates = [former],
+            HistoricalCusipBackfillCandidateOn = delistedOn,
+            HistoricalCusipBackfillSweepStartedAt = sweepStartedAt,
+        };
+        await Save(
+            issuer,
+            listing,
+            new EquityIssuerCusipAlias { EquityIssuerId = issuer.Id, Cusip = former }
+        );
+
+        if (sweep == "the listed sweep")
+            await InvokeRecordListedCusips(BuildService(), Candidates(issuer.Id, "OLD", former));
+        else
+            await (Task<int>)
+                typeof(FtdImportService)
+                    .GetMethod(
+                        "SeedInactiveCusips",
+                        BindingFlags.NonPublic | BindingFlags.Instance
+                    )!
+                    .Invoke(
+                        BuildService(),
+                        [
+                            new Dictionary<Guid, (string Cusip, DateOnly SettlementDate)>
+                            {
+                                [listing.Id] = (former, delistedOn),
+                            },
+                            sweepStartedAt,
+                            CancellationToken.None,
+                        ]
+                    )!;
+
+        await using var read = FreshContext();
+        (await read.Set<EquityListingCusipEvidence>().AnyAsync()).Should().BeFalse();
+        (await read.Set<EquityIssuerCusipAlias>().SingleAsync()).Cusip.Should().Be(former);
+    }
+
+    private static CusipHandoverVerdict Judged(Guid issuerId, CusipWithdrawalProof proof) =>
+        new()
+        {
+            EquityIssuerId = issuerId,
+            ListedTicker = "CORV",
+            Cusip = "22026V105",
+            Verdict = CusipHandoverOutcome.Undecided,
+            Reason = CusipHandoverReason.NoHandover,
+            WithdrawalProof = proof,
+        };
+
     [Fact]
     public async Task RecordListedCusips_EarlierUserAndTheFundsOwnNumber_RecordsTheOwnAlone()
     {

@@ -1,3 +1,4 @@
+using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Microsoft.EntityFrameworkCore;
@@ -72,8 +73,8 @@ public static class CusipResolution
                 Id = security.Id,
                 EquityIssuerId = security.EquityIssuerId,
                 Cusip = security.Cusip,
-                PrimarySecurityId = (Guid?)security.Issuer.Presentation.Listing.EquitySecurityId,
-                PresentationTicker = security.Issuer.Presentation.Listing.Ticker,
+                PrimarySecurityId = UsEquityDirectory.MainLine(security.Issuer).EquitySecurityId,
+                PresentationTicker = UsEquityDirectory.MainLine(security.Issuer).Ticker,
                 UsTickers = security
                     .Listings.Where(listing => listing.MarketCountryCode == "US")
                     .Select(listing => listing.Ticker)
@@ -101,7 +102,7 @@ public static class CusipResolution
                 EquityIssuerId = l.EquityIssuerId,
                 ListedTicker = l.ListedTicker,
                 Cusip = l.Cusip,
-                PresentationTicker = l.Issuer.Presentation.Listing.Ticker,
+                PresentationTicker = UsEquityDirectory.MainLine(l.Issuer).Ticker,
             })
             .ToListAsync(cancellationToken);
 

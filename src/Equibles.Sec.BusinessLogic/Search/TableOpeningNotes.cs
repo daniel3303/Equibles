@@ -27,6 +27,7 @@ public sealed class TableOpeningNotes(IReadOnlyList<string> lines)
 
     private readonly Dictionary<int, DocumentTable> _tables = [];
     private readonly HashSet<int> _printed = [];
+    private int[] _starts;
 
     /// <summary>
     /// The first line (1-based) of the table that holds the line, when that is another line; null
@@ -40,17 +41,26 @@ public sealed class TableOpeningNotes(IReadOnlyList<string> lines)
     /// <summary>
     /// The note to print above an excerpt of <paramref name="chunk"/>, ending in a line break, or
     /// null when its first line is not inside a table or cannot be found in the document exactly.
+    /// No row that reaches into <paramref name="otherParts"/>, places in the text that are about other funds, is printed.
     /// </summary>
-    public string Above(Chunk chunk, PassageExcerpt excerpt) =>
+    public string Above(
+        Chunk chunk,
+        PassageExcerpt excerpt,
+        IReadOnlyList<(int Start, int End)> otherParts = null
+    ) =>
         Locate(excerpt, chunk.StartLineNumber) is (var index, var cutMidLine)
-            ? Above(index + 1, cutMidLine)
+            ? Above(index + 1, cutMidLine, otherParts)
             : null;
 
     /// <summary>
     /// The note to print above text that starts on the 1-based line, or null when that line is not
     /// inside a table. <paramref name="cutMidLine"/> says the text starts part-way through it.
     /// </summary>
-    public string Above(int lineNumber, bool cutMidLine = false)
+    public string Above(
+        int lineNumber,
+        bool cutMidLine = false,
+        IReadOnlyList<(int Start, int End)> otherParts = null
+    )
     {
         var index = lineNumber - 1;
         if (DocumentTable.FirstRowOf(lines, index) is not { } firstRow)
@@ -61,7 +71,10 @@ public sealed class TableOpeningNotes(IReadOnlyList<string> lines)
         if (!_tables.TryGetValue(firstRow, out var table))
             _tables[firstRow] = table = new DocumentTable(lines, firstRow);
 
-        var (rows, uncertain) = table.RowsAbove(index, cutMidLine);
+        var (above, uncertain) = table.RowsAbove(index, cutMidLine);
+        var rows = otherParts is { Count: > 0 }
+            ? above.Where(row => !ReachesInto(otherParts, row)).ToList()
+            : above;
         var unprinted = rows.Where(_printed.Add).ToList();
 
         var note = new StringBuilder();
@@ -69,6 +82,10 @@ public sealed class TableOpeningNotes(IReadOnlyList<string> lines)
         if (uncertain)
             note.Append(
                 $" Header uncertain: the rows that name its period and columns could not be established, so read from line {firstRow + 1} with ReadDocumentLines."
+            );
+        if (rows.Count < above.Count)
+            note.Append(
+                $" Rows above this text that belong to another fund's part are left out; ReadDocumentLines shows them from line {firstRow + 1}."
             );
         if (unprinted.Count > 0)
             note.Append(
@@ -114,6 +131,19 @@ public sealed class TableOpeningNotes(IReadOnlyList<string> lines)
                 ? $"     … │ [{omitted} left out, up to where the text below starts]"
                 : $"     … │ [{omitted} left out]"
         );
+    }
+
+    private bool ReachesInto(IReadOnlyList<(int Start, int End)> parts, int row)
+    {
+        if (_starts == null)
+        {
+            _starts = new int[lines.Count];
+            for (var i = 1; i < lines.Count; i++)
+                _starts[i] = _starts[i - 1] + lines[i - 1].Length + 1;
+        }
+        var start = _starts[row];
+        var end = start + lines[row].Length;
+        return parts.Any(part => part.Start < end && part.End > start);
     }
 
     private bool HoldsText(int index) => lines[index].Any(char.IsLetterOrDigit);

@@ -74,16 +74,19 @@ public class FinraClient : IFinraClient
     private readonly HttpClient _httpClient;
     private readonly ILogger<FinraClient> _logger;
     private readonly FinraOptions _options;
+    private readonly TimeProvider _clock;
 
     public FinraClient(
         HttpClient httpClient,
         ILogger<FinraClient> logger,
-        IOptions<FinraOptions> options
+        IOptions<FinraOptions> options,
+        TimeProvider clock = null
     )
     {
         _httpClient = httpClient;
         _logger = logger;
         _options = options.Value;
+        _clock = clock ?? TimeProvider.System;
     }
 
     public bool IsConfigured =>
@@ -210,7 +213,7 @@ public class FinraClient : IFinraClient
         _logger.LogDebug("Discovering settlement dates after {Date}", afterDate);
         return DiscoverSettlementDatesInRange(
             afterDate.AddDays(1),
-            DateOnly.FromDateTime(DateTime.UtcNow)
+            DateOnly.FromDateTime(_clock.GetUtcNow().UtcDateTime)
         );
     }
 
@@ -361,38 +364,87 @@ public class FinraClient : IFinraClient
         }
     }
 
+    public Task<FinraDailyListPage> GetOtcDailyListPage(
+        int offset,
+        int limit,
+        CancellationToken cancellationToken = default
+    )
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(offset);
+        ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(limit, MaxPageSize);
+
+        return PostQuery(
+            OtcMarketWeeklyGroup,
+            "otcDailyList",
+            new
+            {
+                offset,
+                limit,
+                sortFields = new[] { FinraDailyListRecord.KeyField },
+            },
+            FinraDailyListPageReader.Read,
+            cancellationToken
+        );
+    }
+
     private async Task<List<T>> PostQuery<T>(string group, string name, object query)
+    {
+        return await PostQuery(
+            group,
+            name,
+            query,
+            async (response, ct) =>
+                JsonConvert.DeserializeObject<List<T>>(await response.Content.ReadAsStringAsync(ct))
+                ?? [],
+            CancellationToken.None
+        );
+    }
+
+    private Task<T> PostQuery<T>(
+        string group,
+        string name,
+        object query,
+        Func<HttpResponseMessage, CancellationToken, Task<T>> read,
+        CancellationToken cancellationToken
+    )
     {
         var url = $"{ApiBaseUrl}/data/group/{group}/name/{name}";
         var json = JsonConvert.SerializeObject(query);
 
-        var responseContent = await SendWithRetry(async token =>
-        {
-            var request = new HttpRequestMessage(HttpMethod.Post, url);
-            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
-            request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
-            request.Content = new StringContent(json, Encoding.UTF8, "application/json");
-            return await _httpClient.SendAsync(request);
-        });
-
-        return JsonConvert.DeserializeObject<List<T>>(responseContent) ?? [];
+        return SendWithRetry(
+            async token =>
+            {
+                using var request = new HttpRequestMessage(HttpMethod.Post, url);
+                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+                request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+                request.Content = new StringContent(json, Encoding.UTF8, "application/json");
+                return await _httpClient.SendAsync(request, cancellationToken);
+            },
+            read,
+            cancellationToken
+        );
     }
 
-    private async Task<string> SendWithRetry(Func<string, Task<HttpResponseMessage>> sendRequest)
+    private async Task<T> SendWithRetry<T>(
+        Func<string, Task<HttpResponseMessage>> sendRequest,
+        Func<HttpResponseMessage, CancellationToken, Task<T>> read,
+        CancellationToken cancellationToken
+    )
     {
-        var token = await GetAccessToken();
+        var token = await GetAccessToken(cancellationToken);
 
         for (var attempt = 0; attempt <= MaxRetries; attempt++)
         {
-            await RateLimiter.WaitAsync();
+            await RateLimiter.WaitAsync(cancellationToken);
 
             using var response = await sendRequest(token);
 
             if (response.StatusCode == HttpStatusCode.Unauthorized)
             {
                 _logger.LogDebug("Token expired, refreshing");
-                await InvalidateToken();
-                token = await GetAccessToken();
+                await InvalidateToken(token, cancellationToken);
+                token = await GetAccessToken(cancellationToken);
                 continue;
             }
 
@@ -405,7 +457,7 @@ public class FinraClient : IFinraClient
                     attempt + 1,
                     MaxRetries
                 );
-                await Task.Delay(delay);
+                await Task.Delay(delay, cancellationToken);
                 continue;
             }
 
@@ -419,12 +471,12 @@ public class FinraClient : IFinraClient
                     attempt + 1,
                     MaxRetries
                 );
-                await Task.Delay(delay);
+                await Task.Delay(delay, cancellationToken);
                 continue;
             }
 
             response.EnsureSuccessStatusCode();
-            return await response.Content.ReadAsStringAsync();
+            return await read(response, cancellationToken);
         }
 
         throw new HttpRequestException("Max retries exceeded for FINRA API request");
@@ -438,12 +490,12 @@ public class FinraClient : IFinraClient
     private static string FormatDate(DateOnly date) =>
         date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
 
-    private async Task<string> GetAccessToken()
+    private async Task<string> GetAccessToken(CancellationToken cancellationToken)
     {
-        await TokenSemaphore.WaitAsync();
+        await TokenSemaphore.WaitAsync(cancellationToken);
         try
         {
-            if (_cachedToken != null && DateTime.UtcNow < _tokenExpiry)
+            if (_cachedToken != null && _clock.GetUtcNow().UtcDateTime < _tokenExpiry)
             {
                 return _cachedToken;
             }
@@ -454,21 +506,20 @@ public class FinraClient : IFinraClient
                 Encoding.UTF8.GetBytes($"{_options.ClientId}:{_options.ClientSecret}")
             );
 
-            var request = new HttpRequestMessage(HttpMethod.Post, TokenEndpoint);
+            using var request = new HttpRequestMessage(HttpMethod.Post, TokenEndpoint);
             request.Headers.Authorization = new AuthenticationHeaderValue("Basic", credentials);
 
-            var response = await _httpClient.SendAsync(request);
+            using var response = await _httpClient.SendAsync(request, cancellationToken);
             response.EnsureSuccessStatusCode();
 
-            var content = await response.Content.ReadAsStringAsync();
+            var content = await response.Content.ReadAsStringAsync(cancellationToken);
             var tokenResponse = JsonConvert.DeserializeObject<FinraTokenResponse>(content);
 
             var accessToken = tokenResponse.AccessToken;
             var expiresIn = tokenResponse.ExpiresIn;
 
-            _cachedToken = accessToken;
-            // Refresh 60 seconds before actual expiry
-            _tokenExpiry = DateTime.UtcNow.AddSeconds(expiresIn - 60);
+            // Refresh 60 seconds before actual expiry.
+            CacheToken(accessToken, _clock.GetUtcNow().UtcDateTime.AddSeconds(expiresIn - 60));
 
             _logger.LogDebug("FINRA access token acquired, expires in {ExpiresIn}s", expiresIn);
             return accessToken;
@@ -479,13 +530,24 @@ public class FinraClient : IFinraClient
         }
     }
 
-    private static async Task InvalidateToken()
+    private static void CacheToken(string token, DateTime expiry)
     {
-        await TokenSemaphore.WaitAsync();
+        _cachedToken = token;
+        _tokenExpiry = expiry;
+    }
+
+    private static async Task InvalidateToken(
+        string rejectedToken,
+        CancellationToken cancellationToken
+    )
+    {
+        await TokenSemaphore.WaitAsync(cancellationToken);
         try
         {
-            _cachedToken = null;
-            _tokenExpiry = DateTime.SpecifyKind(DateTime.MinValue, DateTimeKind.Utc);
+            if (string.Equals(_cachedToken, rejectedToken, StringComparison.Ordinal))
+            {
+                CacheToken(null, DateTime.SpecifyKind(DateTime.MinValue, DateTimeKind.Utc));
+            }
         }
         finally
         {

@@ -1,0 +1,3 @@
+### Added
+
+- Hold documents whose source states no publication date apart from filings. A host can register a document type as `DatedByFirstSeen`: `Document.ReportingDate` is then the day the file was first stored, and the host hides the type from every query with the `Document.FirstSeenFilter` query filter. `ListFilings` leaves such documents out, says how many a filer has, and lists them under a "First seen" column when their type is asked for, ordered and bounded by the period they cover; `SearchDocuments` points there; `ReadDocumentLines` and `SearchDocument` say "first seen" instead of "filed". `ISecDocumentService` gains `includeFirstSeen` and `CountFirstSeen`. No type is registered here, so nothing changes without a host that does.

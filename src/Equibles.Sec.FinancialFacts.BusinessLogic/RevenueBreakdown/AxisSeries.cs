@@ -8,4 +8,9 @@ public sealed record AxisSeries(
     string Unit,
     List<DateOnly> PeriodEnds,
     List<AxisMemberSeries> Members
-);
+)
+{
+    // The member names this axis joined into another one: folded filed name to the name shown.
+    internal IReadOnlyDictionary<string, string> JoinedNames { get; init; } =
+        new Dictionary<string, string>();
+}

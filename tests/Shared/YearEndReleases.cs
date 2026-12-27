@@ -134,4 +134,37 @@ public static class YearEndReleases
         | Basic earnings \(loss\) per share | $ | 0.03 | $ | 0.06 | |
         | Adjusted basic earnings per share | $ | 0.11 | $ | 0.09 | 22.2% |
         """;
+
+    /// <summary>Xponential Fitness, 29 February 2024: revenue by kind, then the total.</summary>
+    public const string XponentialRevenue = """
+        | | Three Months Ended | | | | | | | | | | | |
+        | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+        | | December 31, | | | | | | Years Ended December 31, | | | | | |
+        | | 2023 | | | 2022 | | | 2023 | | | 2022 | | |
+        | Revenue, net: | | | | | | | | | | | | |
+        | Franchise revenue | $ | 39,091 | | $ | 32,158 | | $ | 143,615 | | $ | 115,286 | |
+        | Equipment revenue | | 16,368 | | | 11,531 | | | 56,454 | | | 43,461 | |
+        | Merchandise revenue | | 10,125 | | | 7,973 | | | 34,146 | | | 27,073 | |
+        | Franchise marketing fund revenue | | 7,516 | | | 5,840 | | | 27,292 | | | 20,384 | |
+        | Other service revenue | | 17,095 | | | 13,767 | | | 57,153 | | | 38,750 | |
+        | Total revenue, net | | 90,195 | | | 71,269 | | | 318,660 | | | 244,954 | |
+        | Costs of product revenue | | 17,012 | | | 12,269 | | | 57,979 | | | 47,220 | |
+        | Net income \(loss\) | | \(9,075 | \) | | \(367 | \) | | \(1,713 | \) | | 2,875 | |
+        """;
+
+    /// <summary>Peoples Bancorp, 26 January 2021: a bank that prints no total of its revenue.</summary>
+    public const string PeoplesRevenue = """
+        | | Three Months Ended | | | | | | Year Ended | | | |
+        | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+        | | December 31, | | September 30, | | December 31, | | December 31, | | | |
+        | | 2020 | | 2020 | | 2019 | | 2020 | | 2019 | |
+        | Total interest income | $ | 37,923 | $ | 39,013 | $ | 42,289 | $ | 157,104 | $ | 170,095 |
+        | Total interest expense | 3,615 | | 3,894 | | 7,168 | | 18,181 | | 29,257 | |
+        | Net interest income | 34,308 | | 35,119 | | 35,121 | | 138,923 | | 140,838 | |
+        | Net interest income after provision for credit losses | 41,585 | | 30,391 | | 33,985 | | 112,669 | | 138,334 | |
+        | Other non-interest income | 1,352 | | 534 | | 452 | | 2,745 | | 2,565 | |
+        | Total non-interest income | 16,501 | | 16,770 | | 17,163 | | 63,672 | | 64,274 | |
+        | Total non-interest expense | 33,250 | | 34,315 | | 33,521 | | 133,695 | | 137,250 | |
+        | Net income | $ | 20,573 | $ | 10,210 | $ | 14,860 | $ | 34,767 | $ | 53,695 |
+        """;
 }

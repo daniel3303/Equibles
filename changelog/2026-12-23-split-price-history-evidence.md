@@ -1,0 +1,3 @@
+### Added
+
+- Record whether a listing's stored daily closes run through a captured split on one basis (`StockSplit.PriceHistoryEvidence` with the days it covers): `Continuous`, `Contradicted` or `Unproven`, null while nobody judged them. The database clears it when the split is revised, when its price adjustment is withdrawn and when another split of the listing enters or leaves those days. `CertifiedSplitBasis.WindowOnEvidence` reads a window across a split on that evidence, for a listing of any country and a ratio of any size, and no further back than the evidence reaches. Nothing judges the closes or reads the column yet, so no figure changes.

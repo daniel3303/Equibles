@@ -41,7 +41,7 @@ public class StockBeneficialOwnershipReader
         var today = DateOnly.FromDateTime(_timeProvider.GetUtcNow().UtcDateTime);
         var listedTicker =
             SecondaryTickerPolicy.ResolveListedTicker(stock, requestedTicker)
-            ?? stock.Presentation.Listing.Ticker;
+            ?? UsEquityDirectory.MainLine(stock).Ticker;
         var positions = await _holdingRepository.GetSchedule13DGByListing(
             stock,
             listedTicker,

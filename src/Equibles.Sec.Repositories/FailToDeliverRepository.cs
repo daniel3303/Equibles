@@ -1,3 +1,4 @@
+using Equibles.CommonStocks.Data.Extensions;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.Data;
 using Equibles.Data.Extensions;
@@ -13,8 +14,11 @@ public class FailToDeliverRepository : BaseRepository<FailToDeliver>
     public IQueryable<FailToDeliver> GetByListingId(Guid listingId) =>
         GetAll().Where(row => row.EquityListingId == listingId);
 
-    public IQueryable<FailToDeliver> GetByStock(EquityIssuer stock) =>
-        GetAll().Where(row => row.Listing.Presentation.EquityIssuerId == stock.Id);
+    public IQueryable<FailToDeliver> GetByStock(EquityIssuer stock)
+    {
+        var mainLine = DbContext.MainLineId(stock.Id);
+        return GetAll().Where(row => row.EquityListingId == mainLine.FirstOrDefault());
+    }
 
     public IQueryable<FailToDeliver> GetByListing(EquityIssuer stock, string listedTicker)
     {

@@ -82,7 +82,7 @@ public class HoldingsExportController : BaseController
         var rows = allHolders.Select(h =>
             new[]
             {
-                CsvExportService.FormatText(stock.Presentation.Listing.Ticker),
+                CsvExportService.FormatText(UsEquityDirectory.MainLine(stock).Ticker),
                 CsvExportService.FormatText(stock.Name),
                 CsvExportService.Format(tab.SelectedDate),
                 CsvExportService.FormatText(h.InstitutionalHolder?.Name),
@@ -104,7 +104,7 @@ public class HoldingsExportController : BaseController
         var csv = CsvExportService.BuildCsv(headers, rows);
         return CsvFile(
             csv,
-            $"{stock.Presentation.Listing.Ticker}-13F-{tab.SelectedDate:yyyy-MM-dd}.csv"
+            $"{UsEquityDirectory.MainLine(stock).Ticker}-13F-{tab.SelectedDate:yyyy-MM-dd}.csv"
         );
     }
 
@@ -130,7 +130,7 @@ public class HoldingsExportController : BaseController
             .OrderByDescending(h => h.Value)
             .Select(h => new
             {
-                Ticker = h.Issuer.Presentation.Listing.Ticker,
+                Ticker = UsEquityDirectory.MainLine(h.Issuer).Ticker,
                 Name = h.Issuer.Name,
                 h.Shares,
                 h.Value,
@@ -212,7 +212,7 @@ public class HoldingsExportController : BaseController
             .ToList();
         var stocks = await _stockRepository
             .GetCurrentUsDirectoryByIds(stockIds)
-            .Select(s => new StockLabel(s.Id, s.Presentation.Listing.Ticker, s.Name))
+            .Select(s => new StockLabel(s.Id, UsEquityDirectory.MainLine(s).Ticker, s.Name))
             .ToDictionaryAsync(s => s.Id);
 
         string[] headers =

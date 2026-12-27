@@ -68,6 +68,34 @@ public class FinancialConceptRepositoryTests : ParadeDbMcpTestBase
         _asked.Keys.Should().BeEquivalentTo([(UsGaap, "Revenues")]);
     }
 
+    [Fact]
+    public async Task Describe_AQueryOfConcepts_ReturnsEachWithItsKeyAndWhatAPageShows()
+    {
+        DbContext.Add(
+            new FinancialConcept
+            {
+                Taxonomy = UsGaap,
+                Tag = "Revenues",
+                Label = "Revenues",
+                Description = "Amount of revenue recognized.",
+                Balance = ConceptBalance.Credit,
+            }
+        );
+        await Store((UsGaap, "Equity"), (Ifrs, "Revenue"));
+        var concepts = new FinancialConceptRepository(DbContext);
+
+        var described = await concepts.Describe(concepts.GetMatching([UsGaap], ["Revenues"]));
+
+        var revenue = described.Should().ContainSingle().Subject;
+        (revenue.Label, revenue.Description, revenue.Balance)
+            .Should()
+            .Be(("Revenues", "Amount of revenue recognized.", ConceptBalance.Credit));
+        // The key a lookup by tag gives, so either way of finding a line reads it alike.
+        (await concepts.Resolve([UsGaap], ["Revenues"]))
+            .Should()
+            .Equal(revenue.Key);
+    }
+
     private async Task<(
         List<List<(FactTaxonomy Taxonomy, string Tag)>> Answers,
         int Reads

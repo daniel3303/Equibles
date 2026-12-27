@@ -27,11 +27,14 @@ public class JsonXbrlParser
     // With includeExtensions, consolidated facts of other namespaces are kept too (the filer's own concepts, such as a
     // capex line it tags itself), for the fact store to classify by namespace ownership; the issuer and period gates
     // still judge standard IFRS facts only, so a filer concept never decides whether the report imports.
+    // With chooseAmongRoundings, an IFRS fact stated at several precisions is kept too. A filer concept never is: its
+    // stored value is overwritten on a re-read, so a value chosen now would replace one stored before.
     public List<ParsedXbrlFact> Parse(
         string json,
         string requiredIssuer = null,
         DateOnly? requiredPeriodEnd = null,
-        bool includeExtensions = false
+        bool includeExtensions = false,
+        bool chooseAmongRoundings = false
     )
     {
         using var input = new StringReader(json.TrimStart('\uFEFF'));
@@ -77,6 +80,8 @@ public class JsonXbrlParser
                 && fact.ConsolidatedLei == requiredIssuer
                 && fact.PeriodEnd > indexedPeriodEnd
             )
+            && EsefReportYear.Find(result, requiredIssuer, indexedPeriodEnd)?.End
+                != indexedPeriodEnd
         )
             throw new InvalidDataException(
                 "The structured report contains later issuer periods than the indexed report."
@@ -92,8 +97,10 @@ public class JsonXbrlParser
                     fact.PeriodEnd
                 )
             )
-            .Where(group => group.Select(fact => fact.Value).Distinct().Take(2).Count() == 1)
-            .Select(group => group.OrderByDescending(fact => fact.Decimals).First())
+            .Select(group =>
+                Settle(group.ToList(), chooseAmongRoundings && group.Key.Taxonomy == IfrsPrefix)
+            )
+            .Where(fact => fact != null)
             .ToList();
         if (
             requiredPeriodEnd.HasValue
@@ -107,6 +114,30 @@ public class JsonXbrlParser
                 "The structured report has no conflict-free issuer facts at the indexed period."
             );
         return resolved;
+    }
+
+    private static ParsedXbrlFact Settle(List<ParsedXbrlFact> renderings, bool chooseAmongRoundings)
+    {
+        var unanimous = XbrlDuplicateFacts.Unanimous(renderings, fact => fact);
+        if (unanimous != null || !chooseAmongRoundings)
+            return unanimous;
+        var chosen = XbrlDuplicateFacts.MostPreciseConsistent(renderings, fact => fact);
+        return chosen == null
+            ? null
+            : new ParsedXbrlFact
+            {
+                ConsolidatedLei = chosen.ConsolidatedLei,
+                Taxonomy = chosen.Taxonomy,
+                Tag = chosen.Tag,
+                Namespace = chosen.Namespace,
+                Unit = chosen.Unit,
+                Value = chosen.Value,
+                IsInstant = chosen.IsInstant,
+                PeriodStart = chosen.PeriodStart,
+                PeriodEnd = chosen.PeriodEnd,
+                Decimals = chosen.Decimals,
+                ChosenAmongRoundings = true,
+            };
     }
 
     private static ParsedXbrlFact ParseFact(

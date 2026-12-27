@@ -66,6 +66,7 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<EquityMarketPassGate>();
         services.AddSingleton<NordicNoticeArchive>();
         services.AddSingleton<NordicNoticeCollector>();
+        services.AddSingleton<NordicNoticeSuccessions>();
         services.AddSingleton<NordicNoticeApplier>();
 
         services.AddHostedService<FirdsUniverseWorker>();

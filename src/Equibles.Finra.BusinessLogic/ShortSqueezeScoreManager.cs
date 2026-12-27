@@ -163,9 +163,9 @@ public class ShortSqueezeScoreManager
     /// creatable units cannot be squeezed. Public so tests pin the gate.
     /// </summary>
     public static readonly Expression<Func<EquityIssuer, bool>> SqueezeCandidateListing = s =>
-        !NonEquityListingTypes.Contains(s.Presentation.Listing.Security.RegistrationType)
+        !NonEquityListingTypes.Contains(UsEquityDirectory.MainLine(s).Security.RegistrationType)
         && !(
-            s.Presentation.Listing.Security.RegistrationType == ListedSecurityType.Units
+            UsEquityDirectory.MainLine(s).Security.RegistrationType == ListedSecurityType.Units
             && s.Sic == CommodityTrustSic
         );
 
@@ -228,7 +228,7 @@ public class ShortSqueezeScoreManager
         // FINRA omits days-to-cover.
         var shortInterests = await _shortInterestRepository
             .GetBySettlementDate(settlementDate)
-            .Where(s => s.Listing.Presentation != null)
+            .Where(s => UsEquityDirectory.IsMainUsLine(s.Listing))
             .Select(s => new
             {
                 CommonStockId = s.Listing.Security.EquityIssuerId,
@@ -243,18 +243,19 @@ public class ShortSqueezeScoreManager
 
         var stockIds = shortInterests.Select(s => s.CommonStockId).Distinct().ToList();
         var stocks = await _commonStockRepository
-            .GetCurrentUsDirectory()
+            .GetCurrentUsListedCompanies()
             .Where(s =>
-                stockIds.Contains(s.Id) && s.Presentation.Listing.Security.SharesOutstanding > 0
+                stockIds.Contains(s.Id)
+                && UsEquityDirectory.MainLine(s).Security.SharesOutstanding > 0
             )
             .Where(SqueezeCandidateListing)
             .Where(SecondaryTickerPolicy.PrimaryOperatingCompany)
             .Select(s => new
             {
                 s.Id,
-                Ticker = s.Presentation.Listing.Ticker,
-                SharesOutStanding = s.Presentation.Listing.Security.SharesOutstanding,
-                MarketCapitalization = s.Presentation.Listing.Security.MarketCapitalization,
+                Ticker = UsEquityDirectory.MainLine(s).Ticker,
+                SharesOutStanding = UsEquityDirectory.MainLine(s).Security.SharesOutstanding,
+                MarketCapitalization = UsEquityDirectory.DollarMarketCapitalization(s),
             })
             .ToDictionaryAsync(s => s.Id, cancellationToken);
 
@@ -416,7 +417,7 @@ public class ShortSqueezeScoreManager
                 && v.Date <= settlementDate
                 && stockIds.Contains(v.Listing.Security.EquityIssuerId)
             )
-            .Where(v => v.Listing.Presentation != null)
+            .Where(v => UsEquityDirectory.IsMainUsLine(v.Listing))
             .GroupBy(v => new
             {
                 CommonStockId = v.Listing.Security.EquityIssuerId,
@@ -477,7 +478,7 @@ public class ShortSqueezeScoreManager
                 f.SettlementDate > windowStart
                 && f.SettlementDate <= latestDate
                 && stockIds.Contains(f.Listing.Security.EquityIssuerId)
-                && f.Listing.Presentation != null
+                && UsEquityDirectory.IsMainUsLine(f.Listing)
             )
             .Select(f => new
             {

@@ -8,9 +8,10 @@ using Microsoft.EntityFrameworkCore;
 namespace Equibles.Sec.FinancialFacts.Data.Models;
 
 /// <summary>
-/// A balance-sheet fact refused at ingestion because its own filings prove it impossible
-/// (<see cref="Statements.BalanceSheetEvaluator"/>) or most other filings outvote its filing's scale. One row per
-/// reason. Holds the whole refused fact, so the refusal can be reproduced and, when later evidence lifts every
+/// A fact refused at ingestion: a balance its own filings prove impossible
+/// (<see cref="Statements.BalanceSheetEvaluator"/>) or most other filings outvote the scale of, a European report's
+/// per-share figure stated a thousand or a million times too large (<see cref="Statements.PerShareScaleRule"/>), or one
+/// stored from a text the reader refuses (<see cref="Statements.UnreadableFigureRule"/>). One row per reason. Holds the whole refused fact, so the refusal can be reproduced and, when later evidence lifts every
 /// reason, the fact restored, after the fact itself is gone.
 /// </summary>
 [Index(
@@ -73,7 +74,10 @@ public class FinancialFactRefusal
 
     public FinancialFactSource Source { get; set; }
 
-    /// <summary>The <see cref="Statements.BalanceSheetRule"/> that refused it, by name.</summary>
+    /// <summary>
+    /// The <see cref="Statements.BalanceSheetRule"/>, <see cref="Statements.PerShareScaleRule"/> or
+    /// <see cref="Statements.UnreadableFigureRule"/> that refused it, by name. Each rule's gate reads and lifts its own rows only.
+    /// </summary>
     [Required]
     [MaxLength(64)]
     public string Rule { get; set; }

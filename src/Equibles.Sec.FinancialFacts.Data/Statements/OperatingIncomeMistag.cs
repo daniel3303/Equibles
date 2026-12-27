@@ -138,6 +138,13 @@ public static class OperatingIncomeMistag
     public static IQueryable<Guid> IncomeConceptIds(IQueryable<FinancialConcept> concepts) =>
         ConceptIds(concepts, [OperatingIncomeAlias]);
 
+    /// <summary>
+    /// Whether the verdict can refuse a fact of this concept: the pairs <see cref="IncomeConceptIds"/> reads, so a read
+    /// of other lines need not ask it.
+    /// </summary>
+    public static bool CanRefuse(FactTaxonomy taxonomy, string tag) =>
+        Refs([OperatingIncomeAlias]).Any(r => r.Taxonomy == taxonomy && r.Tag == tag);
+
     // The aliases' concepts as one id query. The aliases name only US GAAP and IFRS concepts, each
     // taxonomy its own branch of a UNION ALL: an OR across taxonomies is what the consolidated
     // read's translation test forbids.
@@ -146,11 +153,7 @@ public static class OperatingIncomeMistag
         IEnumerable<string> aliases
     )
     {
-        var refs = aliases
-            .SelectMany(alias =>
-                FinancialConceptAliases.TryResolve(alias, out var resolved) ? resolved : []
-            )
-            .ToList();
+        var refs = Refs(aliases);
         var usGaap = refs.Where(r => r.Taxonomy == FactTaxonomy.UsGaap).Select(r => r.Tag).ToList();
         var ifrs = refs.Where(r => r.Taxonomy == FactTaxonomy.IfrsFull).Select(r => r.Tag).ToList();
         var usGaapIds = concepts
@@ -164,4 +167,11 @@ public static class OperatingIncomeMistag
                 .Select(c => c.Id)
         );
     }
+
+    private static List<FinancialConceptAliases.ConceptRef> Refs(IEnumerable<string> aliases) =>
+        aliases
+            .SelectMany(alias =>
+                FinancialConceptAliases.TryResolve(alias, out var resolved) ? resolved : []
+            )
+            .ToList();
 }

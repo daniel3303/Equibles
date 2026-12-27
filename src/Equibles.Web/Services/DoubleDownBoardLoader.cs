@@ -1,3 +1,4 @@
+using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Repositories;
 using Equibles.Core.AutoWiring;
 using Equibles.CorporateActions.Data;
@@ -97,7 +98,7 @@ public class DoubleDownBoardLoader
         var primaryTickers = await _commonStockRepository
             .GetCurrentUsDirectoryByIds(splitIssuerIds)
             .AsNoTracking()
-            .Select(stock => new { stock.Id, Ticker = stock.Presentation.Listing.Ticker })
+            .Select(stock => new { stock.Id, Ticker = UsEquityDirectory.MainLine(stock).Ticker })
             .ToDictionaryAsync(stock => stock.Id, stock => stock.Ticker);
         var splitsByIssuer = (
             await _stockSplitRepository

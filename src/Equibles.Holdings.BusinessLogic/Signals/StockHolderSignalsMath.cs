@@ -120,7 +120,7 @@ public static class StockHolderSignalsMath
                 _ when StockHolderSignalsCalculator.CountIsStale(row) =>
                     $"share count stale: the newest cover-page count is dated {row.SharesOutstandingAsOf.Value.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)}, more than two quarters before the quarter end, so shares issued since may be missing",
                 _ when StockHolderSignalsCalculator.HeldBeyondCount(row) =>
-                    "holders exceed shares outstanding: 13F filers report more shares than the cover-page count, which predates an issuance, is misstated, or misses shares lent and reported twice",
+                    "holders exceed shares outstanding: 13F filers report more shares than the reported share count, which predates an issuance, is misstated, or misses shares lent and reported twice",
                 _ => row.SharesOutstanding is > 0 ? null : "no share count is on record",
             };
 }

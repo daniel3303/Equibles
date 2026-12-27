@@ -1,3 +1,4 @@
+using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.Core.AutoWiring;
 using Equibles.Core.Contracts;
@@ -5,6 +6,7 @@ using Equibles.CorporateActions.Data;
 using Equibles.CorporateActions.Data.Models;
 using Equibles.Data;
 using Equibles.Holdings.Data.Models;
+using Equibles.Worker.Steps;
 using Microsoft.EntityFrameworkCore;
 
 namespace Equibles.Holdings.HostedService.Services;
@@ -108,6 +110,8 @@ public class HoldingValueFallbackRepairService
     // of rows in one scope.
     internal const int MaxRowsPerCycle = 50_000;
 
+    internal int ReviseRowsPerPass { get; init; } = MaxRowsPerCycle;
+
     /// <summary>
     /// Minimum in-band rows an accession must show in the batch before any of them is reset —
     /// one or two can be coincidence (a depositary row behind a basis error), three sharing one
@@ -120,13 +124,6 @@ public class HoldingValueFallbackRepairService
     /// thousands-basis VALUE column marks (nearly) the whole filing, never a stray row of it.
     /// </summary>
     internal const decimal CorroborationFraction = 0.8m;
-
-    // Wrap-around frontier for the phase-1 scan. Ids are client-generated Guids, so OrderBy(Id)
-    // is an arbitrary but stable order; without the frontier, >MaxRowsPerCycle permanently
-    // deferred residents would pin the window to the head forever. Process restarts reset it to
-    // the head, which only costs re-examining already-stamped rows' predicate (they no longer
-    // match).
-    private static Guid _reviseFrontier = Guid.Empty;
 
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly IStockPriceProvider _stockPriceProvider;
@@ -143,25 +140,26 @@ public class HoldingValueFallbackRepairService
         _logger = logger;
     }
 
-    public async Task<int> Repair(CancellationToken cancellationToken)
+    public Task<int> Repair(CancellationToken cancellationToken) =>
+        Repair(WorkerStepRun.Unrecorded(), cancellationToken);
+
+    /// <summary>
+    /// Runs every phase even when one fails, then throws so the caller tries again. Phases already
+    /// done in the run's round are skipped: a second revision in one round would examine, and stamp,
+    /// another window.
+    /// </summary>
+    public async Task<int> Repair(WorkerStepRun run, CancellationToken cancellationToken)
     {
-        var principalValues = await RunPhase(
-            "principal-values",
-            RepairPrincipalValues,
-            cancellationToken
-        );
-        var revisedFiled = await RunPhase("revise-filed", ReviseFiledPublishes, cancellationToken);
-        var healedZeros = await RunPhase("stuck-zeros", HealStuckZeros, cancellationToken);
-        var resetImplausible = await RunPhase(
-            "implausible-derivations",
-            ResetImplausibleDerivations,
-            cancellationToken
-        );
-        var markedUnavailable = await RunPhase(
-            "unmarked-zeros",
-            MarkAbandonedZerosUnavailable,
-            cancellationToken
-        );
+        var place = FiledValueRepairPlace.Read(run);
+        var failures = new List<Exception>();
+        Task<int> Phase(string phase, Func<CancellationToken, Task<int>> heal) =>
+            RunPhase(run, place, phase, heal, failures, cancellationToken);
+
+        var principalValues = await Phase("principal-values", RepairPrincipalValues);
+        var revisedFiled = await Phase("revise-filed", token => ReviseFiledPublishes(place, token));
+        var healedZeros = await Phase("stuck-zeros", HealStuckZeros);
+        var resetImplausible = await Phase("implausible-derivations", ResetImplausibleDerivations);
+        var markedUnavailable = await Phase("unmarked-zeros", MarkAbandonedZerosUnavailable);
 
         if (revisedFiled > 0 || healedZeros > 0 || resetImplausible > 0 || markedUnavailable > 0)
         {
@@ -177,6 +175,9 @@ public class HoldingValueFallbackRepairService
                 markedUnavailable
             );
         }
+
+        if (failures.Count > 0)
+            throw new AggregateException("A value fallback repair phase failed.", failures);
 
         return principalValues + revisedFiled + healedZeros + resetImplausible + markedUnavailable;
     }
@@ -247,15 +248,22 @@ public class HoldingValueFallbackRepairService
     }
 
     // One phase's failure must not starve the phases after it; only cancellation propagates.
+    // The place is saved outside the catch, so one that cannot be stored ends the attempt.
     private async Task<int> RunPhase(
+        WorkerStepRun run,
+        FiledValueRepairPlace place,
         string phase,
         Func<CancellationToken, Task<int>> heal,
+        List<Exception> failures,
         CancellationToken cancellationToken
     )
     {
+        if (place.Done.Contains(phase))
+            return 0;
+        int repaired;
         try
         {
-            return await heal(cancellationToken);
+            repaired = await heal(cancellationToken);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -268,8 +276,12 @@ public class HoldingValueFallbackRepairService
                 "Value fallback repair phase {Phase} failed; continuing with the remaining phases",
                 phase
             );
+            failures.Add(exception);
             return 0;
         }
+        place.Done.Add(phase);
+        await run.SavePlace(place.Write());
+        return repaired;
     }
 
     // Exposed for the Npgsql translation and plan pins: Guid.CompareTo is the only way to express
@@ -278,7 +290,8 @@ public class HoldingValueFallbackRepairService
     // IX_InstitutionalHolding_FiledReviseRepair carries this WHERE verbatim.
     internal static IQueryable<InstitutionalHolding> BuildReviseCandidateQuery(
         EquiblesFinancialDbContext dbContext,
-        Guid frontier
+        Guid frontier,
+        int pageSize = MaxRowsPerCycle
     ) =>
         dbContext
             .Set<InstitutionalHolding>()
@@ -296,25 +309,33 @@ public class HoldingValueFallbackRepairService
                 && h.Id.CompareTo(frontier) > 0
             )
             .OrderBy(h => h.Id)
-            .Take(MaxRowsPerCycle);
+            .Take(pageSize);
 
     /// <summary>
     /// Re-examines decision-site filed publishes against the prices available now, resetting to
     /// pending those whose filed figure is on a corroborated thousands basis.
     /// </summary>
-    private async Task<int> ReviseFiledPublishes(CancellationToken cancellationToken)
+    /// <remarks>
+    /// Ids are client-generated Guids, so their order is arbitrary but stable. The saved frontier
+    /// moves one window a round and wraps around: without it, more than
+    /// <see cref="ReviseRowsPerPass"/> rows that stay deferred would pin the scan to its first window.
+    /// </remarks>
+    private async Task<int> ReviseFiledPublishes(
+        FiledValueRepairPlace place,
+        CancellationToken cancellationToken
+    )
     {
         using var scope = _scopeFactory.CreateScope();
         var dbContext = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
         ExtendCommandTimeout(dbContext);
 
-        var rows = await BuildReviseCandidateQuery(dbContext, _reviseFrontier)
+        var rows = await BuildReviseCandidateQuery(dbContext, place.Frontier, ReviseRowsPerPass)
             .ToListAsync(cancellationToken);
-
-        _reviseFrontier = rows.Count == MaxRowsPerCycle ? rows[^1].Id : Guid.Empty;
+        var nextFrontier = rows.Count == ReviseRowsPerPass ? rows[^1].Id : Guid.Empty;
 
         if (rows.Count == 0)
         {
+            place.Frontier = nextFrontier;
             return 0;
         }
 
@@ -337,14 +358,14 @@ public class HoldingValueFallbackRepairService
             .Select(cs => new
             {
                 cs.Id,
-                Ticker = cs.Presentation.Listing.Ticker,
+                Ticker = UsEquityDirectory.MainLine(cs).Ticker,
                 SecondaryTickers = cs
                     .Securities.SelectMany(nativeSecurity => nativeSecurity.Listings)
                     .Where(nativeListing =>
                         nativeListing.MarketCountryCode == "US"
                         && (
                             nativeListing.IsDirectoryListed
-                            && nativeListing.Id != cs.Presentation.EquityListingId
+                            && nativeListing.Id != UsEquityDirectory.MainLine(cs).Id
                         )
                     )
                     .Select(nativeListing => nativeListing.Ticker)
@@ -469,6 +490,8 @@ public class HoldingValueFallbackRepairService
                 cancellationToken
             );
         }
+
+        place.Frontier = nextFrontier;
 
         // A full window with a rising deferred count is the jam signal; without these numbers
         // "drained" and "jammed on permanent residents" read identically in the logs.

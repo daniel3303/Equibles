@@ -77,7 +77,7 @@ public class FundSeriesRefreshService
                 Ticker =
                     f.Issuer == null || f.Issuer.Presentation == null
                         ? null
-                        : f.Issuer.Presentation.Listing.Ticker,
+                        : UsEquityDirectory.MainLine(f.Issuer).Ticker,
                 LatestReportPeriodDate = f.ReportPeriodDate,
                 LatestFilingDate = f.FilingDate,
                 NetAssets = f.NetAssets,

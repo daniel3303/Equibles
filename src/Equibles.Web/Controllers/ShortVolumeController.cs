@@ -1,4 +1,5 @@
 using System.Globalization;
+using Equibles.CommonStocks.Data.Helpers;
 using Equibles.Finra.Repositories;
 using Equibles.Web.Controllers.Abstract;
 using Equibles.Web.Extensions;
@@ -73,7 +74,7 @@ public class ShortVolumeController : BaseController
             .Include(d => d.Listing.Security.Issuer)
             // The OSS portal has no ETF shell. Keep its stock board primary-only so exact
             // exchange-traded rows are neither duplicated nor mislabeled as the registrant.
-            .Where(d => d.Listing.Presentation != null)
+            .Where(d => UsEquityDirectory.IsMainUsLine(d.Listing))
             .Where(d => d.TotalVolume > 0);
 
         var ordered = sort switch

@@ -317,23 +317,25 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
             );
         }
 
+        // The version reads the share counts and the figures that can correct a cover page.
+        const int versionReads = 2;
         var first = await Read();
         first.Answer.Summary.SharesOutstanding.Should().Be(SharesOutstanding);
-        first.FactCommands.Should().BeGreaterThan(1);
+        first.FactCommands.Should().BeGreaterThan(versionReads);
         var repeat = await Read();
         repeat.Answer.Complete.Should().BeFalse();
         repeat.Answer.Summary.SharesOutstanding.Should().Be(SharesOutstanding);
-        repeat.FactCommands.Should().Be(1);
+        repeat.FactCommands.Should().Be(versionReads);
 
         fact.Value = 20_000_000;
         await write.SaveChangesAsync();
         var corrected = await Read();
         corrected.Answer.Summary.SharesOutstanding.Should().Be(20_000_000);
-        corrected.FactCommands.Should().BeGreaterThan(1);
+        corrected.FactCommands.Should().BeGreaterThan(versionReads);
         var after = await Read();
         after.Answer.Complete.Should().BeFalse();
         after.Answer.Summary.SharesOutstanding.Should().Be(20_000_000);
-        after.FactCommands.Should().Be(1);
+        after.FactCommands.Should().Be(versionReads);
         _output.WriteLine(
             $"Financial-fact statements cold/repeat/corrected/repeat: {first.FactCommands}/{repeat.FactCommands}/{corrected.FactCommands}/{after.FactCommands}"
         );
@@ -410,7 +412,7 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
         async Task<Stock13FQuarterSummaryBatch> Batch(string phase)
         {
             var started = Stopwatch.GetTimestamp();
-            var result = await books.RefreshBatch(CancellationToken.None);
+            var result = await books.RefreshBatch(4, CancellationToken.None);
             observations.Add(
                 $"{phase} {Stopwatch.GetElapsedTime(started).TotalMilliseconds:F1} ms: "
                     + $"{result.BooksProbed} probes, {result.PositionLines} lines, {result.Published} published, {result.Oversized} oversized, {result.Retired} retired"
@@ -485,7 +487,7 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
             );
         }
         await db.SaveChangesAsync();
-        await new Stock13FQuarterSummaryRepository(db).RefreshBatch(CancellationToken.None);
+        await new Stock13FQuarterSummaryRepository(db).RefreshBatch(4, CancellationToken.None);
     }
 
     [Theory]
@@ -548,8 +550,8 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
         );
         await write.SaveChangesAsync();
         var snapshots = new Stock13FQuarterSummaryRepository(write);
-        (await snapshots.RefreshBatch(CancellationToken.None)).Published.Should().Be(3);
-        (await snapshots.RefreshBatch(CancellationToken.None)).Published.Should().Be(0);
+        (await snapshots.RefreshBatch(4, CancellationToken.None)).Published.Should().Be(3);
+        (await snapshots.RefreshBatch(4, CancellationToken.None)).Published.Should().Be(0);
 
         var today = openQuarter ? Q2.AddDays(15) : Today;
         var source = await Reader(today: today, withQuarterBooks: false)
@@ -598,14 +600,14 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
         var fallback = await Reader(today: today, withQuarterBooks: true)
             .Read(_nvda, "NVDA", complete: true);
         fallback.Should().BeEquivalentTo(fresh, options => options.WithStrictOrdering());
-        (await snapshots.RefreshBatch(CancellationToken.None)).Published.Should().Be(0);
+        (await snapshots.RefreshBatch(4, CancellationToken.None)).Published.Should().Be(0);
         await write
             .Set<Stock13FQuarterSummary>()
             .Where(s => s.EquityIssuerId == _nvda.Id && s.ReportDate == Q2)
             .ExecuteUpdateAsync(setters =>
                 setters.SetProperty(s => s.AttemptedAt, DateTime.UtcNow.AddMinutes(-3))
             );
-        (await snapshots.RefreshBatch(CancellationToken.None)).Published.Should().Be(1);
+        (await snapshots.RefreshBatch(4, CancellationToken.None)).Published.Should().Be(1);
         var rebuilt = await Reader(today: today, withQuarterBooks: true)
             .Read(_nvda, "NVDA", complete: true);
         rebuilt.Should().BeEquivalentTo(fresh, options => options.WithStrictOrdering());
@@ -1665,6 +1667,35 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
         record.Should().Contain("Reporting persons are not additive");
 
         (await tools.GetAllHolders("NVDA", source: "bogus")).Should().StartWith("Unknown source");
+    }
+
+    [Fact]
+    public async Task Read_AnUnprovenShareCountGivesNoPercentAndSaysWhy()
+    {
+        var shares = Substitute.For<ISharesOutstandingProvider>();
+        shares
+            .GetCurrentSharesOutstanding(Arg.Any<EquityIssuer>(), Arg.Any<CancellationToken>())
+            .Returns((long?)null);
+        shares
+            .GetCurrentSharesEvidence(Arg.Any<EquityIssuer>(), Arg.Any<CancellationToken>())
+            .Returns(
+                new CurrentSharesOutstanding(
+                    0,
+                    Today,
+                    Today,
+                    SharesOutstandingSourceKind.PeriodicCover
+                )
+                {
+                    Unproven = new(ShareCountCorrectionReason.OwnShares, 1_200, 200, Today),
+                }
+            );
+
+        var read = await Reader(shareProvider: shares).Read(_nvda, "NVDA", complete: true);
+
+        read.Summary.SharesOutstanding.Should().BeNull();
+        read.Summary.PercentUnavailableReason.Should()
+            .Be("the issuer's latest report does not state a reliable count of its common shares");
+        read.Rows.Should().OnlyContain(row => row.PercentOutstanding == null);
     }
 
     [Fact]

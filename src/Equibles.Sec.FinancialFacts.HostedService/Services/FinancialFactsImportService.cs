@@ -1,4 +1,5 @@
 using Equibles.CommonStocks.Data.Extensions;
+using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.Core.AutoWiring;
@@ -245,13 +246,11 @@ public class FinancialFactsImportService
             && syncStatus.CalendarEvidenceFingerprint == calendar.Fingerprint
             && lastSeen.HasValue
             && lastSeen.Value >= maxFiled
-            && !await HasSupersededFilingFills(
-                stock,
-                parsed.Select(p => p.Accession).Distinct().ToList(),
-                cancellationToken
-            )
+            && !await HasSupersededFilingFills(stock, parsed, cancellationToken)
         )
         {
+            await RefreshTransitionForms(stock, parsed, cancellationToken);
+
             // Nothing filed since the last successful sync — record the check
             // and skip the (expensive) re-upsert of the full history. Still re-source the share
             // count: an already-ingested cover-page fact may post-date the stale price-feed figure
@@ -351,13 +350,16 @@ public class FinancialFactsImportService
     // ownership percentages (#3575/#2503). Takes the more-recently-filed of the single-class
     // consolidated fact (#3575) and the summed per-class facts (#2503), so a dual-class issuer
     // whose classless series ended years ago is not frozen on a stale consolidated value (#5158).
-    // No-ops when neither is on record or the value is unchanged.
+    // No-ops when neither is on record or the value is unchanged. An unproven count clears the stored one with its cap:
+    // the number that stood before would pass for the company's current count.
     private async Task UpdateSharesOutstanding(
         EquityIssuer stock,
         CancellationToken cancellationToken
     )
     {
-        if (stock.Presentation?.Listing is not { MarketCountryCode: "US", Active: true })
+        // A company whose home listing stands in for its silent US line still files here, and its cover
+        // page counts the ordinary share that listing trades.
+        if (UsEquityDirectory.MainLine(stock) is not { MarketCountryCode: "US", Active: true })
             return;
         // The cover-page count is the common's; it never belongs on a listed note, preferred,
         // warrant or right.
@@ -366,7 +368,13 @@ public class FinancialFactsImportService
         using var scope = _scopeFactory.CreateScope();
         var sharesProvider = scope.ServiceProvider.GetRequiredService<ISharesOutstandingProvider>();
         var shares = await sharesProvider.GetCurrentSharesOutstanding(stock, cancellationToken);
-        if (shares == null)
+        var unproven =
+            shares == null
+                ? (
+                    await sharesProvider.GetCurrentSharesEvidence(stock, cancellationToken)
+                )?.Unproven
+                : null;
+        if (shares == null && unproven == null)
             return;
 
         // A foreign private issuer (20-F/40-F filer) reports its cover-page count in ordinary
@@ -396,11 +404,11 @@ public class FinancialFactsImportService
         EquityIssuerRepository stockRepository =
             scope.ServiceProvider.GetRequiredService<EquityIssuerRepository>();
         EquityIssuer tracked = await stockRepository
-            .GetCurrentUsDirectoryByIds([stock.Id])
-            .FirstOrDefaultAsync(cancellationToken);
+            .GetCurrentUsListedCompanies()
+            .FirstOrDefaultAsync(company => company.Id == stock.Id, cancellationToken);
         if (
             tracked == null
-            || tracked.Presentation.Listing.Security.SharesOutstanding == shares.Value
+            || tracked.Presentation.Listing.Security.SharesOutstanding == (shares ?? 0)
         )
             return;
 
@@ -419,7 +427,7 @@ public class FinancialFactsImportService
         // base confirms it plausible.
         if (
             ShareBasisPlausibility.IsUnitMismatch(
-                shares.Value,
+                shares ?? (long)unproven.CoverShares,
                 tracked.Presentation.Listing.Security.SharesOutstanding
             )
             && ShareBasisPlausibility.ImpliesPlausibleSharePrice(
@@ -431,9 +439,107 @@ public class FinancialFactsImportService
 
         // Never leave a new share count paired with a market cap computed on the old share count;
         // withhold the inconsistent cap until restatement prices the new count on a valid close.
-        tracked.Presentation.Listing.Security.SharesOutstanding = shares.Value;
+        var stored = tracked.Presentation.Listing.Security.SharesOutstanding;
+        tracked.Presentation.Listing.Security.SharesOutstanding = shares ?? 0;
         tracked.Presentation.Listing.Security.MarketCapitalization = 0;
         await stockRepository.SaveChanges();
+        await sharesProvider.LogNewCorrection(
+            _logger,
+            stock,
+            stored,
+            shares ?? 0,
+            cancellationToken
+        );
+    }
+
+    // The filing date stays put when a form becomes recognizable or its document
+    // arrives. Neither event warrants replaying the issuer's history.
+    private async Task RefreshTransitionForms(
+        EquityIssuer stock,
+        List<ParsedFact> parsed,
+        CancellationToken cancellationToken
+    )
+    {
+        var transitions = parsed
+            .Where(p => SecForms.ForEdgarForm(p.Form)?.Family == SecFormFamily.Transition)
+            .ToList();
+        if (transitions.Count == 0)
+            return;
+
+        using var scope = _scopeFactory.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
+        var accessions = transitions.Select(p => p.Accession).Distinct().ToList();
+        var documents = await LoadDocumentsByAccession(stock, cancellationToken, accessions);
+        var conceptIds = await ReadConceptIds(
+            scope.ServiceProvider,
+            parsed.Select(p => (p.Taxonomy, p.Tag)).ToHashSet(),
+            cancellationToken
+        );
+        var incoming = transitions
+            .Select(p => BuildFact(stock, p, conceptIds, documents))
+            .Where(f => f != null)
+            .ToLookup(NaturalKey);
+        var keys = incoming.Select(group => group.Key).ToList();
+        if (keys.Count == 0)
+            return;
+
+        var concepts = keys.Select(k => k.FinancialConceptId).Distinct().ToList();
+        var units = keys.Select(k => k.Unit).Distinct().ToList();
+        var starts = keys.Select(k => k.PeriodStart).Distinct().ToList();
+        var ends = keys.Select(k => k.PeriodEnd).Distinct().ToList();
+        var linked = incoming
+            .Where(group => group.Any(f => f.DocumentId != null))
+            .Select(group => group.Key.AccessionNumber)
+            .Distinct()
+            .ToList();
+        await using var lease = await _refusalGate.Hold(stock.Id, cancellationToken);
+        var stored = await db.Set<FinancialFact>()
+            .Where(f =>
+                f.EquityIssuerId == stock.Id
+                && f.Source == FinancialFactSource.CompanyFacts
+                && f.DimensionsKey == ""
+                && concepts.Contains(f.FinancialConceptId)
+                && units.Contains(f.Unit)
+                && starts.Contains(f.PeriodStart)
+                && ends.Contains(f.PeriodEnd)
+                && accessions.Contains(f.AccessionNumber)
+                && (
+                    f.Form == DocumentType.Other
+                    || (f.DocumentId == null && linked.Contains(f.AccessionNumber))
+                )
+            )
+            .ToListAsync(cancellationToken);
+        static bool CanRefresh(FinancialFact row, FinancialFact fact) =>
+            row.Form == DocumentType.Other
+            || (row.Form == fact.Form && row.DocumentId == null && fact.DocumentId != null);
+        if (!stored.Any(row => incoming[NaturalKey(row)].Any(f => CanRefresh(row, f))))
+            return;
+
+        // A periodic filing, a balance-sheet refusal or a later observation on this
+        // key can disqualify an apparent match. Judge the entire incoming set first.
+        var built = parsed
+            .Select(p => BuildFact(stock, p, conceptIds, documents))
+            .Where(f => f != null)
+            .ToList();
+        var quality = await _refusalGate.JudgeCompanyFacts(
+            stock.Id,
+            built,
+            conceptIds,
+            cancellationToken,
+            recordDecisions: false
+        );
+        var accepted = CollapseToNaturalKey(quality.Accepted.ToList())
+            .Where(f => IsTransition(f.Form))
+            .ToDictionary(NaturalKey);
+        foreach (var row in stored)
+        {
+            if (accepted.TryGetValue(NaturalKey(row), out var fact) && CanRefresh(row, fact))
+            {
+                row.Form = fact.Form;
+                row.DocumentId = fact.DocumentId;
+            }
+        }
+        await db.SaveChangesAsync(cancellationToken);
     }
 
     private async Task PersistFacts(
@@ -490,11 +596,7 @@ public class FinancialFactsImportService
                 _insertBatchSize,
                 items => FlushFacts(items, cancellationToken)
             );
-            await DeleteSupersededFilingFills(
-                stock,
-                parsed.Select(p => p.Accession).Distinct().ToList(),
-                cancellationToken
-            );
+            await DeleteSupersededFilingFills(stock, parsed, cancellationToken);
         }
 
         _logger.LogInformation(
@@ -647,23 +749,25 @@ public class FinancialFactsImportService
             )
             .RunAsync(cancellationToken);
 
-        var conceptRepository =
-            scope.ServiceProvider.GetRequiredService<FinancialConceptRepository>();
-        var taxonomies = pairs.Select(p => p.Taxonomy).Distinct().ToList();
-        var tags = pairs.Select(p => p.Tag).Distinct().ToList();
+        return await ReadConceptIds(scope.ServiceProvider, pairs, cancellationToken);
+    }
 
-        var rows = await conceptRepository
-            .GetMatching(taxonomies, tags)
-            .Select(c => new
-            {
-                c.Taxonomy,
-                c.Tag,
-                c.Id,
-            })
-            .ToListAsync(cancellationToken);
-
-        return rows.Where(r => pairs.Contains((r.Taxonomy, r.Tag)))
-            .ToDictionary(r => (r.Taxonomy, r.Tag), r => r.Id);
+    private static async Task<Dictionary<(FactTaxonomy, string), Guid>> ReadConceptIds(
+        IServiceProvider services,
+        HashSet<(FactTaxonomy Taxonomy, string Tag)> pairs,
+        CancellationToken cancellationToken
+    )
+    {
+        var concepts = await services
+            .GetRequiredService<FinancialConceptRepository>()
+            .Resolve(
+                pairs.Select(p => p.Taxonomy).Distinct().ToList(),
+                pairs.Select(p => p.Tag).Distinct().ToList(),
+                cancellationToken
+            );
+        return concepts
+            .Where(c => pairs.Contains((c.Taxonomy, c.Tag)))
+            .ToDictionary(c => (c.Taxonomy, c.Tag), c => c.Id);
     }
 
     private static (
@@ -704,47 +808,54 @@ public class FinancialFactsImportService
         return (pairs, concepts);
     }
 
-    private async Task<Dictionary<string, FilingDocumentContext>> LoadDocumentsByAccession(
+    private async Task<Dictionary<string, FilingDocumentContext[]>> LoadDocumentsByAccession(
         EquityIssuer stock,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        List<string> accessions = null
     )
     {
         using var scope = _scopeFactory.CreateScope();
-        var documentRepository = scope.ServiceProvider.GetRequiredService<DocumentRepository>();
-
-        var rows = await documentRepository
+        var documents = scope
+            .ServiceProvider.GetRequiredService<DocumentRepository>()
             .GetLiveDocuments()
-            .Where(d => d.EquityIssuerId == stock.Id && d.AccessionNumber != null)
+            .Where(d => d.EquityIssuerId == stock.Id && d.AccessionNumber != null);
+        if (accessions != null)
+            documents = documents.Where(d => accessions.Contains(d.AccessionNumber));
+
+        var rows = await documents
             .Select(d => new
             {
-                d.Id,
                 d.AccessionNumber,
-                d.ReportingForDate,
-                d.DocumentType,
+                Filing = new FilingDocumentContext(d.Id, d.ReportingForDate, d.DocumentType),
             })
             .ToListAsync(cancellationToken);
-
-        var map = new Dictionary<string, FilingDocumentContext>();
-        foreach (var row in rows)
-            map[row.AccessionNumber] = new FilingDocumentContext(
-                row.Id,
-                row.ReportingForDate,
-                row.DocumentType
-            );
-        return map;
+        return rows.GroupBy(row => row.AccessionNumber)
+            .ToDictionary(g => g.Key, g => g.Select(row => row.Filing).ToArray());
     }
+
+    private static bool IsTransition(DocumentType type) =>
+        SecForms.Find(type)?.Family == SecFormFamily.Transition;
 
     private static FinancialFact BuildFact(
         EquityIssuer stock,
         ParsedFact p,
         Dictionary<(FactTaxonomy, string), Guid> conceptIds,
-        Dictionary<string, FilingDocumentContext> documents
+        Dictionary<string, FilingDocumentContext[]> documents
     )
     {
         if (!conceptIds.TryGetValue((p.Taxonomy, p.Tag), out var conceptId))
             return null;
 
-        documents.TryGetValue(p.Accession, out var document);
+        // SEC also reports forms outside the catalog. Keep the existing fallback
+        // for these instead of creating unregistered types from the wire spelling.
+        var form = DocumentType.FromDisplayName(p.Form) ?? DocumentType.Other;
+        // An ordinary report under the same accession cannot supply a transition's link
+        // or reset its fiscal year. An amendment must point to its own form, too.
+        var document = documents
+            .GetValueOrDefault(p.Accession)
+            ?.LastOrDefault(d =>
+                IsTransition(form) ? d.DocumentType == form : !IsTransition(d.DocumentType)
+            );
         var fiscalIdentity = ValidateAgainstFilingDocumentPeriod(stock, p, document);
 
         return new FinancialFact
@@ -759,10 +870,7 @@ public class FinancialFactsImportService
             Value = p.Value,
             FiscalYear = fiscalIdentity.Year,
             FiscalPeriod = fiscalIdentity.Period,
-            // SEC emits many form strings outside the known DocumentTypes
-            // (485BPOS, 424B4, …); fold them into Other rather than
-            // fabricating untracked DocumentType instances.
-            Form = DocumentType.FromDisplayName(p.Form) ?? DocumentType.Other,
+            Form = form,
             FiledDate = p.Filed,
             AccessionNumber = p.Accession,
             Frame = p.Frame,
@@ -932,24 +1040,32 @@ public class FinancialFactsImportService
 
     private async Task<bool> HasSupersededFilingFills(
         EquityIssuer stock,
-        List<string> emittedAccessions,
+        List<ParsedFact> emitted,
         CancellationToken cancellationToken
     )
     {
         using var scope = _scopeFactory.CreateScope();
         var dbContext = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
-        return await PeriodicFilingFills(dbContext, stock, emittedAccessions)
-            .AnyAsync(cancellationToken);
+        return await PeriodicFilingFills(dbContext, stock, emitted).AnyAsync(cancellationToken);
     }
 
     // The consolidated 10-Q/10-K filing-XBRL fills of the issuer on accessions Company Facts
-    // emits. The form list mirrors XbrlFactExtractionService.DomesticPeriodicForms.
+    // emits, and a cover-page share count only where it emits that count: it can carry a filing and
+    // omit its count. The form list mirrors XbrlFactExtractionService.DomesticPeriodicForms.
     private static IQueryable<FinancialFact> PeriodicFilingFills(
         EquiblesFinancialDbContext dbContext,
         EquityIssuer stock,
-        List<string> emittedAccessions
-    ) =>
-        dbContext
+        List<ParsedFact> emitted
+    )
+    {
+        var emittedAccessions = emitted.Select(p => p.Accession).Distinct().ToList();
+        var coverTags = XbrlFactExtractionService.CoverShareCountTags;
+        var emittedCoverAccessions = emitted
+            .Where(p => p.Taxonomy == FactTaxonomy.Dei && coverTags.Contains(p.Tag))
+            .Select(p => p.Accession)
+            .Distinct()
+            .ToList();
+        return dbContext
             .Set<FinancialFact>()
             .Where(f =>
                 f.EquityIssuerId == stock.Id
@@ -963,21 +1079,28 @@ public class FinancialFactsImportService
                     || f.Form == DocumentType.TenKa
                 )
                 && emittedAccessions.Contains(f.AccessionNumber)
+                && (
+                    f.FinancialConcept.Taxonomy != FactTaxonomy.Dei
+                    || !coverTags.Contains(f.FinancialConcept.Tag)
+                    || emittedCoverAccessions.Contains(f.AccessionNumber)
+                )
             );
+    }
 
     // A 10-Q/10-K consolidated fill stands in for Company Facts only until the API carries its
     // accession. The upsert above re-stamped every fill the API re-emitted, so a fill still on an
-    // emitted accession is one the API does not state, and goes. Extension concepts and dimensional
-    // rows never reach the API, and foreign-form fills keep filling what it omits.
+    // emitted accession is one the API does not state, and goes; a cover-page share count goes only
+    // when the API states that filing's count. Extension concepts and dimensional rows never reach
+    // the API, and foreign-form fills keep filling what it omits.
     private async Task DeleteSupersededFilingFills(
         EquityIssuer stock,
-        List<string> emittedAccessions,
+        List<ParsedFact> emitted,
         CancellationToken cancellationToken
     )
     {
         using var scope = _scopeFactory.CreateScope();
         var dbContext = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
-        var deleted = await PeriodicFilingFills(dbContext, stock, emittedAccessions)
+        var deleted = await PeriodicFilingFills(dbContext, stock, emitted)
             .ExecuteDeleteAsync(cancellationToken);
         if (deleted > 0)
             _logger.LogInformation(

@@ -108,8 +108,67 @@ public class XbrlFactExtractionServiceSelectPersistableTests
             .HaveCount(kept ? 1 : 0);
     }
 
+    // The cover page's own share count fills like a statement total, in every yearly release of the SEC's taxonomy,
+    // and nothing else of that taxonomy does: Citigroup's 10-Q for September 2026 states 1,655,204,519 shares.
     [Theory]
-    [InlineData("dei", "http://xbrl.sec.gov/dei/2025")]
+    [InlineData("TenQ", "EntityCommonStockSharesOutstanding", "http://xbrl.sec.gov/dei/2026", true)]
+    [InlineData(
+        "TenKa",
+        "EntityCommonStockSharesOutstanding",
+        "http://xbrl.sec.gov/dei/2018-01-31",
+        true
+    )]
+    [InlineData(
+        "TenQ",
+        "EntityCommonStockSharesOutstanding",
+        "https://example.org/dei/2026",
+        false
+    )]
+    [InlineData("TenQ", "EntityPublicFloat", "http://xbrl.sec.gov/dei/2026", false)]
+    [InlineData(
+        "TwentyF",
+        "EntityCommonStockSharesOutstanding",
+        "http://xbrl.sec.gov/dei/2026",
+        false
+    )]
+    [InlineData(
+        "SixK",
+        "EntityCommonStockSharesOutstanding",
+        "http://xbrl.sec.gov/dei/2026",
+        false
+    )]
+    public void SelectPersistable_CoverPageFact_IsKeptOnlyForADomesticReportsShareCount(
+        string form,
+        string tag,
+        string ns,
+        bool kept
+    )
+    {
+        var fact = new ParsedXbrlFact
+        {
+            Taxonomy = "dei",
+            Tag = tag,
+            Namespace = ns,
+            Unit = "shares",
+            Value = 1_655_204_519m,
+            IsInstant = true,
+            PeriodStart = new DateOnly(2026, 9, 30),
+            PeriodEnd = new DateOnly(2026, 9, 30),
+            ConsolidatedCik = "0000831001",
+        };
+        var document = new Document
+        {
+            DocumentType = DocumentType.FromValue(form),
+            Issuer = new EquityIssuer { Cik = "0000831001" },
+        };
+
+        XbrlFactExtractionService
+            .SelectPersistable([fact], document, periodicFill: true)
+            .Should()
+            .HaveCount(kept ? 1 : 0);
+    }
+
+    [Theory]
     [InlineData("us-gaap", "https://example.org/us-gaap")]
     public void SelectPersistable_DomesticFillOutsideAFinancialTaxonomy_IsDropped(
         string taxonomy,
@@ -119,7 +178,7 @@ public class XbrlFactExtractionServiceSelectPersistableTests
         var fact = new ParsedXbrlFact
         {
             Taxonomy = taxonomy,
-            Tag = "EntityCommonStockSharesOutstanding",
+            Tag = "CommonStockSharesOutstanding",
             Namespace = ns,
             Unit = "shares",
             Value = 40_796_083m,

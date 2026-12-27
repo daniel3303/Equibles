@@ -25,6 +25,7 @@ using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Migrations;
 using Npgsql;
+using NpgsqlTypes;
 using Respawn;
 using Testcontainers.PostgreSql;
 using Xunit;
@@ -44,16 +45,21 @@ namespace Equibles.IntegrationTests.Helpers;
 /// </summary>
 public class ParadeDbFixture : IAsyncLifetime
 {
+    // Autovacuum stays off so background workers neither race ResetAsync's pg_statistic cleanup
+    // nor hold snapshots / async commits that keep VACUUM from marking seeded pages all-visible.
     private readonly PostgreSqlContainer _container = new PostgreSqlBuilder(
         "paradedb/paradedb:0.26.2-pg18"
     )
         .WithDatabase("equibles_integration")
         .WithUsername("postgres")
         .WithPassword("postgres")
+        .WithCommand("-c", "autovacuum=off")
         .Build();
 
     protected virtual string MigrationTarget => null;
     protected virtual bool IncludeLegacyMappings => false;
+    protected virtual IModuleConfiguration HistoricalMappings =>
+        new Equibles.TestSupport.HistoricalSchemaTestMappings();
 
     // Columns a pinned schema predates but the current code filters on in SQL, which an ignored
     // mapping cannot serve.
@@ -200,7 +206,11 @@ public class ParadeDbFixture : IAsyncLifetime
         if (legacyMappings)
             configured = configured.Append(new Equibles.TestSupport.LegacyEquityTestMappings());
         if (pinned)
-            configured = configured.Append(new Equibles.TestSupport.PinnedSchemaTestMappings());
+            configured = configured.Append(
+                pinnedSchema == null
+                    ? HistoricalMappings
+                    : new Equibles.TestSupport.PinnedSchemaTestMappings()
+            );
         return new EquiblesFinancialDbContext(
             optionsBuilder.Options,
             new ModuleConfigurationSet<EquiblesFinancialDbContext>(configured)
@@ -237,5 +247,153 @@ public class ParadeDbFixture : IAsyncLifetime
         )
             await clearStatistics.ExecuteNonQueryAsync();
         InstitutionalHoldingRepository.ResetProcessWideCaches();
+    }
+
+    /// <summary>
+    /// Flushes asynchronous commits and vacuums the given tables so index-only plan tests see
+    /// complete visibility coverage. Fails with server state instead of retrying if any table
+    /// still has pages left unmarked.
+    /// </summary>
+    public async Task SettleForIndexOnlyReadsAsync(params string[] tables)
+    {
+        ArgumentNullException.ThrowIfNull(tables);
+        if (tables.Length == 0)
+            throw new ArgumentException("At least one table name is required.", nameof(tables));
+        foreach (var table in tables)
+        {
+            if (
+                string.IsNullOrWhiteSpace(table)
+                || !table.All(c => char.IsLetterOrDigit(c) || c == '_')
+            )
+                throw new ArgumentException(
+                    $"Invalid PostgreSQL table name '{table}'.",
+                    nameof(tables)
+                );
+        }
+
+        await using var connection = new NpgsqlConnection(ConnectionString);
+        await connection.OpenAsync();
+
+        await FlushEarlierCommitsAsync(connection);
+
+        // Analyze only after every table is vacuumed so pg_statistic writes can't intervene.
+        var quoted = string.Join(", ", tables.Select(table => $"\"{table}\""));
+        await using (
+            var vacuum = new NpgsqlCommand(
+                $"VACUUM (FREEZE, DISABLE_PAGE_SKIPPING) {quoted};",
+                connection
+            )
+        )
+            await vacuum.ExecuteNonQueryAsync();
+
+        await using (var analyze = new NpgsqlCommand($"ANALYZE {quoted};", connection))
+            await analyze.ExecuteNonQueryAsync();
+
+        var visibility = new Dictionary<string, (int Pages, int AllVisible)>(
+            StringComparer.Ordinal
+        );
+        await using (
+            var check = new NpgsqlCommand(
+                """
+                SELECT relname, relpages, relallvisible
+                FROM pg_class
+                WHERE relnamespace = 'public'::regnamespace
+                  AND relname = ANY(@tables)
+                """,
+                connection
+            )
+        )
+        {
+            check.Parameters.AddWithValue("tables", tables);
+            await using var reader = await check.ExecuteReaderAsync();
+            while (await reader.ReadAsync())
+                visibility[reader.GetString(0)] = (reader.GetInt32(1), reader.GetInt32(2));
+        }
+
+        var failures = new List<string>();
+        foreach (var table in tables)
+        {
+            if (!visibility.TryGetValue(table, out var stats))
+                failures.Add($"{table}: missing from pg_class");
+            else if (stats.Pages <= 0 || stats.AllVisible != stats.Pages)
+                failures.Add($"{table}: relpages={stats.Pages}, relallvisible={stats.AllVisible}");
+        }
+
+        if (failures.Count == 0)
+            return;
+
+        string walStatus;
+        await using (
+            var wal = new NpgsqlCommand(
+                "SELECT pg_current_wal_flush_lsn()::text, pg_current_wal_insert_lsn()::text",
+                connection
+            )
+        )
+        await using (var reader = await wal.ExecuteReaderAsync())
+        {
+            walStatus = await reader.ReadAsync()
+                ? $"flush_lsn={reader.GetString(0)}, insert_lsn={reader.GetString(1)}"
+                : "unavailable";
+        }
+
+        var sessions = new List<string>();
+        await using (
+            var activity = new NpgsqlCommand(
+                """
+                SELECT pid,
+                       coalesce(backend_type, ''),
+                       coalesce(state, ''),
+                       coalesce(backend_xid::text, ''),
+                       coalesce(backend_xmin::text, ''),
+                       left(coalesce(query, ''), 120)
+                FROM pg_stat_activity
+                WHERE pid <> pg_backend_pid()
+                ORDER BY pid
+                """,
+                connection
+            )
+        )
+        await using (var reader = await activity.ExecuteReaderAsync())
+        {
+            while (await reader.ReadAsync())
+            {
+                sessions.Add(
+                    $"pid={reader.GetInt32(0)} type={reader.GetString(1)} state={reader.GetString(2)} "
+                        + $"xid={reader.GetString(3)} xmin={reader.GetString(4)} query={reader.GetString(5)}"
+                );
+            }
+        }
+
+        throw new InvalidOperationException(
+            $"Visibility map incomplete after VACUUM ({string.Join("; ", failures)}). "
+                + $"WAL: {walStatus}. Other sessions: {(sessions.Count == 0 ? "none" : string.Join(" | ", sessions))}"
+        );
+    }
+
+    internal static async Task<NpgsqlLogSequenceNumber> FlushEarlierCommitsAsync(
+        NpgsqlConnection connection
+    )
+    {
+        await using (var sync = new NpgsqlCommand("SET synchronous_commit = on;", connection))
+            await sync.ExecuteNonQueryAsync();
+
+        // An unflushed commit even in another database can hold back VACUUM's visibility horizon.
+        // Flushing one WAL message covers all earlier commits without checkpointing the cluster.
+        await using var emit = new NpgsqlCommand(
+            "SELECT pg_catalog.pg_logical_emit_message(false, 'test-settle', ''::text, true);",
+            connection
+        );
+        var emitted = await emit.ExecuteScalarAsync() as NpgsqlLogSequenceNumber?;
+        await using var flush = new NpgsqlCommand(
+            "SELECT pg_catalog.pg_current_wal_flush_lsn();",
+            connection
+        );
+        var flushed = await flush.ExecuteScalarAsync() as NpgsqlLogSequenceNumber?;
+        if (emitted is null || flushed is null || flushed < emitted)
+            throw new InvalidOperationException(
+                $"WAL flush did not reach the settle message: emitted_lsn={emitted?.ToString() ?? "null"}, "
+                    + $"flush_lsn={flushed?.ToString() ?? "null"}."
+            );
+        return flushed.Value;
     }
 }

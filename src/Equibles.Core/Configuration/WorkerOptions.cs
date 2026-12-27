@@ -13,6 +13,12 @@ public class WorkerOptions
     public int HoldingsBulkBatchPauseMilliseconds { get; set; }
 
     /// <summary>
+    /// How many 13F quarter books one refresh round rebuilds. Each round checks every book first, so larger rounds
+    /// clear a mass change in fewer checks; the default keeps a round of the largest books under two seconds.
+    /// </summary>
+    public int HoldingsQuarterBooksPerRound { get; set; } = 12;
+
+    /// <summary>
     /// Pause after each batch the insider filing reprocess commits. A parser-version bump re-reads
     /// every stored filing back to back, so the pause leaves the database room for other writers.
     /// </summary>

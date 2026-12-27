@@ -1,3 +1,4 @@
+using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CorporateActions.Data;
 using Equibles.CorporateActions.Data.Models;
@@ -52,7 +53,7 @@ public sealed class StockOwnershipScope
             ChangeDigests = ChangeDigests,
         };
 
-    public string PrimaryTicker => Stock.Presentation.Listing.Ticker;
+    public string PrimaryTicker => UsEquityDirectory.MainLine(Stock).Ticker;
 
     public bool IsPrimaryListing =>
         string.Equals(ListedTicker, PrimaryTicker, StringComparison.OrdinalIgnoreCase);
@@ -89,7 +90,7 @@ public sealed class StockOwnershipScope
     {
         var ticker = listedTicker ?? PrimaryTicker;
         if (string.Equals(ticker, PrimaryTicker, StringComparison.OrdinalIgnoreCase))
-            return Stock.Presentation.EquityListingId;
+            return UsEquityDirectory.MainLine(Stock).Id;
         return Stock
             .Securities.SelectMany(security => security.Listings)
             .Where(listing =>

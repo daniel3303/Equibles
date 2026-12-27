@@ -9,6 +9,11 @@ public interface IFinraClient
         DateOnly date,
         CancellationToken cancellationToken = default
     );
+    Task<FinraDailyListPage> GetOtcDailyListPage(
+        int offset,
+        int limit,
+        CancellationToken cancellationToken = default
+    );
     Task<List<ShortInterestRecord>> GetShortInterest(DateOnly settlementDate);
     Task<List<ShortInterestRecord>> GetShortInterest(
         DateOnly settlementDate,

@@ -14,6 +14,8 @@ public static class ServiceCollectionExtensions
         services.AutoWireServicesFrom<Equibles.Integrations.Finra.FinraClient>();
         services.TryAddScoped<Equibles.Finra.BusinessLogic.OverTheCounterLineRule>();
 
+        services.TryAddScoped<Equibles.Finra.BusinessLogic.OtcDailyListResolver>();
+        services.TryAddScoped<Equibles.Finra.Repositories.FinraDailyListRepository>();
         services.AddHostedService<FinraScraperWorker>();
 
         return services;

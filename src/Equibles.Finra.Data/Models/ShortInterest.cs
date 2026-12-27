@@ -20,6 +20,7 @@ public class ShortInterest
     public string ListedTicker { get; set; }
 
     public DateOnly SettlementDate { get; set; }
+    public Guid? OtcExtensionId { get; set; }
 
     public long CurrentShortPosition { get; set; }
     public long PreviousShortPosition { get; set; }
