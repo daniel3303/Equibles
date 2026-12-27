@@ -13,17 +13,19 @@ internal sealed class BankFeeLines(
     IReadOnlyCollection<FinancialFact> other
 )
 {
-    private readonly ILookup<(RevenueFiling, DateOnly, string), decimal> _interest = ByFiling(interest);
+    private readonly ILookup<(RevenueFiling, DateOnly, string), decimal> _interest = ByFiling(
+        interest
+    );
     private readonly ILookup<(RevenueFiling, DateOnly, string), decimal> _other = ByFiling(other);
 
     public bool IsLine(FinancialFact fact) =>
-        concepts.GetValueOrDefault(fact.FinancialConceptId) is
-        {
-            Taxonomy: FactTaxonomy.UsGaap,
-            Tag: "RevenueFromContractWithCustomerExcludingAssessedTax"
-                or "RevenueFromContractWithCustomerIncludingAssessedTax"
-                or "RealEstateRevenueNet"
-        };
+        concepts.GetValueOrDefault(fact.FinancialConceptId)
+            is {
+                Taxonomy: FactTaxonomy.UsGaap,
+                Tag: "RevenueFromContractWithCustomerExcludingAssessedTax"
+                    or "RevenueFromContractWithCustomerIncludingAssessedTax"
+                    or "RealEstateRevenueNet"
+            };
 
     /// <summary>
     /// True when some filing states the line for the period inside its own noninterest income, beside its net

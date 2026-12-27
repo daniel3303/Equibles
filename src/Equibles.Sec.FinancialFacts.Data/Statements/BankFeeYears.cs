@@ -32,11 +32,14 @@ public static class BankFeeYears
             return facts;
 
         var sumOf = sums.Where(FiledBankRevenue.IsFiled).ToLookup(Filing, f => f.Value);
-        var expenseOf = interestExpense.Where(FiledBankRevenue.IsFiled).ToLookup(Filing, f => f.Value);
+        var expenseOf = interestExpense
+            .Where(FiledBankRevenue.IsFiled)
+            .ToLookup(Filing, f => f.Value);
         if (filed.Exists(HasItsOwnBasis))
             return facts;
 
-        var years = FlowFactRows.Pick(facts, priority, false, null)
+        var years = FlowFactRows
+            .Pick(facts, priority, false, null)
             .Where(FiledBankRevenue.IsFiled)
             .GroupBy(f => f.FiscalYear)
             .Where(year => year.Any(fees.IsLine))
@@ -81,11 +84,13 @@ public static class BankFeeYears
             && Filing(fact).Days is >= FiscalPeriodSpanDays.MinAnnual
             && sumOf[Filing(fact)].Any()
             && !IsSum(fact)
-            && !sumOf[Filing(fact)].Any(sum =>
-                expenseOf[Filing(fact)].Any(expense =>
-                    FiledBankRevenue.SameWithinRounding(sum + expense, fact.Value)
-                )
-            );
+            && !sumOf[Filing(fact)]
+                .Any(sum =>
+                    expenseOf[Filing(fact)]
+                        .Any(expense =>
+                            FiledBankRevenue.SameWithinRounding(sum + expense, fact.Value)
+                        )
+                );
     }
 
     private static RevenueFiling Filing(FinancialFact fact)

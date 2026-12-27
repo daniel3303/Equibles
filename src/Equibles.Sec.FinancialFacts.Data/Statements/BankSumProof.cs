@@ -59,7 +59,9 @@ public sealed class BankSumProof
 
     /// <summary>Whether a filed net interest figure is interest income before interest expense.</summary>
     public bool HoldsGrossInterest(FinancialFact netInterest) =>
-        _gross.Count > 0 && FiledBankRevenue.IsFiled(netInterest) && _gross.Contains(new(netInterest));
+        _gross.Count > 0
+        && FiledBankRevenue.IsFiled(netInterest)
+        && _gross.Contains(new(netInterest));
 
     public bool Refuses(FinancialFact selected) =>
         Refused.Any(f => RevenuePeriod.Of(f).IsSamePeriodAs(RevenuePeriod.Of(selected)));
@@ -83,7 +85,9 @@ public sealed class BankSumProof
     {
         var evidence = new BankSumEvidence(facts);
         var periods = evidence
-            .Columns.Where(c => evidence.GrossColumns.Contains(c) || c.IsQuarter && IsPair(evidence, c))
+            .Columns.Where(c =>
+                evidence.GrossColumns.Contains(c) || c.IsQuarter && IsPair(evidence, c)
+            )
             .Select(c => c.Period)
             .Distinct()
             .ToList();
@@ -93,7 +97,13 @@ public sealed class BankSumProof
         {
             var (proof, isRefused) = Prove(evidence, period);
             if (isRefused)
-                refused.Add(Stated(evidence, Filings(evidence, period).First(evidence.GrossColumns.Contains), 0m));
+                refused.Add(
+                    Stated(
+                        evidence,
+                        Filings(evidence, period).First(evidence.GrossColumns.Contains),
+                        0m
+                    )
+                );
             else if (
                 proof is { } found
                 && !proven.Exists(p => p.Column.Period.IsSamePeriodAs(found.Column.Period))
@@ -111,7 +121,8 @@ public sealed class BankSumProof
     }
 
     private static bool IsPair(BankSumEvidence evidence, Column column) =>
-        evidence.Amount(column, NetInterest) != null && evidence.Amount(column, Noninterest) != null;
+        evidence.Amount(column, NetInterest) != null
+        && evidence.Amount(column, Noninterest) != null;
 
     private static decimal Sum(BankSumEvidence evidence, Column pair) =>
         evidence.Amount(pair, NetInterest).Value + evidence.Amount(pair, Noninterest).Value;
@@ -121,7 +132,10 @@ public sealed class BankSumProof
         evidence
             .Columns.Where(c =>
                 c.Period.IsSamePeriodAs(period)
-                && (evidence.States(c, NetInterest, Noninterest) || evidence.GrossColumns.Contains(c))
+                && (
+                    evidence.States(c, NetInterest, Noninterest)
+                    || evidence.GrossColumns.Contains(c)
+                )
             )
             .OrderBy(c => c.Rank)
             .ThenByDescending(c => c.Filed)
@@ -155,11 +169,13 @@ public sealed class BankSumProof
             // No filing states a sound pair, so only the wrongly tagged filing's own statement can close on one total.
             return
                 Closed(evidence, filings[gross]) is { } closed
-                && filings[..gross].TrueForAll(c =>
-                    !evidence.States(c, Noninterest)
-                    || evidence.Amount(c, Noninterest) == evidence.Amount(filings[gross], Noninterest)
-                    || Closed(evidence, c) == closed
-                )
+                && filings[..gross]
+                    .TrueForAll(c =>
+                        !evidence.States(c, Noninterest)
+                        || evidence.Amount(c, Noninterest)
+                            == evidence.Amount(filings[gross], Noninterest)
+                        || Closed(evidence, c) == closed
+                    )
                 ? ((filings[gross], closed), false)
                 : (null, true);
 
@@ -202,11 +218,10 @@ public sealed class BankSumProof
     private static decimal? NetOf(BankSumEvidence evidence, Column column)
     {
         var routes = NetInterestRoutes(evidence, column);
-        decimal? net = evidence.States(column, NetInterest)
-            ? evidence.Amount(column, NetInterest)
-            : routes.Count == 2
-                ? routes[0]
-                : null;
+        decimal? net =
+            evidence.States(column, NetInterest) ? evidence.Amount(column, NetInterest)
+            : routes.Count == 2 ? routes[0]
+            : null;
         return routes.Exists(route => route != net) ? null : net;
     }
 
@@ -254,7 +269,8 @@ public sealed class BankSumProof
     private static decimal? PretaxOf(BankSumEvidence evidence, Column column)
     {
         if (evidence.States(column, Pretax))
-            return evidence.States(column, DomesticPretax, ForeignPretax)
+            return
+                evidence.States(column, DomesticPretax, ForeignPretax)
                 && evidence.Amount(column, [.. Pretax, DomesticPretax]) == null
                 ? null
                 : evidence.Amount(column, Pretax);
@@ -272,8 +288,12 @@ public sealed class BankSumProof
             return null;
         string[] lines = [DomesticPretax, Profit, NetInterest, Costs, GrossInterest];
         return
-            lines.All(line => AddsUp(c => evidence.Amount(c, line), evidence.Amount(block.Year, line)))
-            && Provision.Any(line => AddsUp(c => evidence.Amount(c, line), evidence.Amount(block.Year, line)))
+            lines.All(line =>
+                AddsUp(c => evidence.Amount(c, line), evidence.Amount(block.Year, line))
+            )
+            && Provision.Any(line =>
+                AddsUp(c => evidence.Amount(c, line), evidence.Amount(block.Year, line))
+            )
             && AddsUp(c => Split(evidence, c), evidence.Amount(block.Year, Noninterest))
             ? domestic
             : null;
@@ -298,9 +318,7 @@ public sealed class BankSumProof
             && evidence.Amount(c, Noninterest) == evidence.Amount(pair, Noninterest)
             && NetInterestRoutes(evidence, c) is { Count: 2 } routes
             && routes.TrueForAll(route => route == evidence.Amount(c, NetInterest))
-            && evidence.Amount(c, Pretax)
-                + evidence.Amount(c, Costs)
-                + ProvisionOf(evidence, c)
+            && evidence.Amount(c, Pretax) + evidence.Amount(c, Costs) + ProvisionOf(evidence, c)
                 == Sum(evidence, c)
         );
 
@@ -380,7 +398,8 @@ public sealed class BankSumProof
                     )
                     .ToList();
                 if (
-                    lines.Count(line => theirs.Exists(c => evidence.States(c, line))) < MinSharedLines
+                    lines.Count(line => theirs.Exists(c => evidence.States(c, line)))
+                        < MinSharedLines
                     || theirs.Exists(c => lines.Exists(line => Differs(c, line)))
                     || evidence.Columns.Any(c =>
                         c == column.For(c.Period) && c.Period.IsSamePeriodAs(dated)

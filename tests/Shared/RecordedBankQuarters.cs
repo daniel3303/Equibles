@@ -47,7 +47,9 @@ public static class RecordedBankQuarters
             .. rows.Split('\n', StringSplitOptions.RemoveEmptyEntries)
                 .Select(row => row.Split(' ', StringSplitOptions.RemoveEmptyEntries))
                 .SelectMany(cells =>
-                    cells[7..].Select(cell => cell.Split('=')).Select(line => (Tags[line[0]], Fact(cells, line[1])))
+                    cells[7..]
+                        .Select(cell => cell.Split('='))
+                        .Select(line => (Tags[line[0]], Fact(cells, line[1])))
                 ),
         ];
 
@@ -62,9 +64,7 @@ public static class RecordedBankQuarters
             Value = decimal.Parse(thousands) * 1_000m,
             FiscalYear = int.Parse(cells[5]),
             FiscalPeriod =
-                cells[6] == "FY"
-                    ? SecFiscalPeriod.FullYear
-                    : Enum.Parse<SecFiscalPeriod>(cells[6]),
+                cells[6] == "FY" ? SecFiscalPeriod.FullYear : Enum.Parse<SecFiscalPeriod>(cells[6]),
             Form = DocumentType.FromDisplayName(cells[1]),
             FiledDate = DateOnly.Parse(cells[2]),
             AccessionNumber = cells[0],

@@ -27,17 +27,22 @@ public sealed record FiledRevenueTotals(
             return selected;
 
         // A promoted fourth quarter has a new id and fiscal stamp. Match the filed figure itself.
-        var rows = History.Where(f =>
-            RevenueFiling.TryOf(f, out var own)
-            && own == filing
-            && f.Form == selected.Form
-            && f.FiledDate == selected.FiledDate
-        ).ToList();
-        if (!rows.Exists(f =>
-            f.FinancialConceptId == selected.FinancialConceptId && f.Value == selected.Value
-        ))
+        var rows = History
+            .Where(f =>
+                RevenueFiling.TryOf(f, out var own)
+                && own == filing
+                && f.Form == selected.Form
+                && f.FiledDate == selected.FiledDate
+            )
+            .ToList();
+        if (
+            !rows.Exists(f =>
+                f.FinancialConceptId == selected.FinancialConceptId && f.Value == selected.Value
+            )
+        )
             return selected;
-        return Verdict.Read(rows)
+        return Verdict
+                .Read(rows)
                 .FirstOrDefault(f => f.AliasPlaceConceptId == selected.FinancialConceptId)
                 ?.InPlaceOf(selected.FinancialConceptId, selected.FiscalYear, selected.FiscalPeriod)
             ?? selected;
@@ -59,27 +64,42 @@ public sealed record FiledRevenueTotals(
         );
         if (revenueLines.Count < 2)
             return None;
-        var history = held == null
-            ? await RevenueTotalFacts.LoadHistory(facts, issuerIds, revenueLines, cancellationToken)
-            : held.Where(f =>
-                f.PeriodType == FactPeriodType.Duration && revenueLines.Exists(line => line.Id == f.FinancialConceptId)
-            ).ToList();
+        var history =
+            held == null
+                ? await RevenueTotalFacts.LoadHistory(
+                    facts,
+                    issuerIds,
+                    revenueLines,
+                    cancellationToken
+                )
+                : held.Where(f =>
+                        f.PeriodType == FactPeriodType.Duration
+                        && revenueLines.Exists(line => line.Id == f.FinancialConceptId)
+                    )
+                    .ToList();
         // A joint filing has one statement per issuer. An accession with conflicting
         // form or filing date cannot establish which report supplied the arithmetic.
-        var sources = history.Where(f => RevenueFiling.TryOf(f, out _))
+        var sources = history
+            .Where(f => RevenueFiling.TryOf(f, out _))
             .GroupBy(f => (f.EquityIssuerId, f.AccessionNumber))
             .Where(g => g.Select(f => (f.FiledDate, f.Form)).Distinct().Count() == 1)
             .ToDictionary(g => g.Key, g => g.First());
-        var competing = RevenueTotalProof.Competing(history)
+        var competing = RevenueTotalProof
+            .Competing(history)
             .Where(group =>
                 CurrencyUnits.IsCurrency(group.Key.Unit)
                 && !string.IsNullOrWhiteSpace(group.Key.AccessionNumber)
                 && sources.ContainsKey((group.Key.IssuerId, group.Key.AccessionNumber))
                 && group.Select(f => f.Value).Distinct().Count() == 2
                 && group.Select(f => (f.FiscalYear, f.FiscalPeriod)).Distinct().Count() == 1
-                && group.GroupBy(f => f.FinancialConceptId)
+                && group
+                    .GroupBy(f => f.FinancialConceptId)
                     .All(tag => tag.Select(f => f.Value).Distinct().Count() == 1)
-                && FinancialFactSourcePriority.Rank(group.First().Form, group.Key.Start, group.Key.End) == 0
+                && FinancialFactSourcePriority.Rank(
+                    group.First().Form,
+                    group.Key.Start,
+                    group.Key.End
+                ) == 0
             )
             .ToList();
         if (competing.Count == 0)
@@ -87,10 +107,19 @@ public sealed record FiledRevenueTotals(
 
         var issuers = competing.Select(group => group.Key.IssuerId).ToHashSet();
         history.RemoveAll(f => !issuers.Contains(f.EquityIssuerId));
-        var filings = sources.Values.Where(f => issuers.Contains(f.EquityIssuerId))
-            .Select(f => new RevenueFiling(f.EquityIssuerId, f.AccessionNumber, f.Unit, f.PeriodStart, f.PeriodEnd))
+        var filings = sources
+            .Values.Where(f => issuers.Contains(f.EquityIssuerId))
+            .Select(f => new RevenueFiling(
+                f.EquityIssuerId,
+                f.AccessionNumber,
+                f.Unit,
+                f.PeriodStart,
+                f.PeriodEnd
+            ))
             .ToList();
-        var evidence = (await RevenueTotalFacts.LoadEvidence(facts, filings, evidenceLines, cancellationToken))
+        var evidence = (
+            await RevenueTotalFacts.LoadEvidence(facts, filings, evidenceLines, cancellationToken)
+        )
             .Where(f =>
                 RevenueFiling.TryOf(f, out var filing)
                 && sources.TryGetValue((filing.IssuerId, filing.AccessionNumber), out var source)
@@ -98,7 +127,8 @@ public sealed record FiledRevenueTotals(
                 && source.Form == f.Form
             )
             .ToList();
-        var claims = RevenueTotalProof.Claims(competing, evidence, byId)
+        var claims = RevenueTotalProof
+            .Claims(competing, evidence, byId)
             .Where(c => c.Part > 0 && c.Total > c.Part && c.Identities != RevenueIdentities.None)
             .Select(c => c with { NeedsStatement = true })
             .ToList();
@@ -113,10 +143,12 @@ public sealed record FiledRevenueTotals(
             cancellationToken,
             sources.Values
         );
-        var confirmed = claims.Where(c =>
-            statements[(c.Filing.IssuerId, c.Filing.AccessionNumber)]
-                .Any(s => RevenueTotalProof.ShowsBreakdown(s, c, byId[c.TotalConceptId]))
-        ).ToList();
+        var confirmed = claims
+            .Where(c =>
+                statements[(c.Filing.IssuerId, c.Filing.AccessionNumber)]
+                    .Any(s => RevenueTotalProof.ShowsBreakdown(s, c, byId[c.TotalConceptId]))
+            )
+            .ToList();
         var totals = RevenueTotalProof.Settle(confirmed, statements);
         if (totals.Claims.Count == 0)
             return None;

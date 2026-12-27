@@ -55,7 +55,13 @@ public class RevenueTotalProofTests
         bool proven
     )
     {
-        var claim = ClaimFor("0001007587-20-000011", new(2019, 1, 1), new(2019, 3, 31), 13_215_000, 36_376_000);
+        var claim = ClaimFor(
+            "0001007587-20-000011",
+            new(2019, 1, 1),
+            new(2019, 3, 31),
+            13_215_000,
+            36_376_000
+        );
         var statement = Statement(
             claim.Filing.End,
             "3 Months Ended",
@@ -66,7 +72,8 @@ public class RevenueTotalProofTests
         );
         statement.Rows[1].PresentationContext = "ProductOrServiceAxis=ProductMember";
         statement.Rows[2].PresentationContext = context;
-        bool Shows() => RevenueTotalProof.ShowsBreakdown(statement, claim, ConceptsById[claim.TotalConceptId]);
+        bool Shows() =>
+            RevenueTotalProof.ShowsBreakdown(statement, claim, ConceptsById[claim.TotalConceptId]);
 
         Shows().Should().Be(proven);
         statement.Columns[0].Scale = 1;
@@ -112,29 +119,42 @@ public class RevenueTotalProofTests
     )
     {
         var (claim, annual) = Claimed(
-            "0001493152-24-014652", new(2022, 1, 1), new(2022, 12, 31), 34_741, 36_025
+            "0001493152-24-014652",
+            new(2022, 1, 1),
+            new(2022, 12, 31),
+            34_741,
+            36_025
         );
         var original = Filing(
-            "0001493152-23-040518", new(2022, 7, 1), new(2022, 9, 30),
-            (Revenues, 7_988), (GrossProfit, 7_005), (CostOfRevenue, 983)
+            "0001493152-23-040518",
+            new(2022, 7, 1),
+            new(2022, 9, 30),
+            (Revenues, 7_988),
+            (GrossProfit, 7_005),
+            (CostOfRevenue, 983)
         );
         var amendment = Filing(
-            "0001493152-24-014651", new(2022, 7, 1), new(2022, 9, 30),
-            (Revenues, amount), (Contract, other)
+            "0001493152-24-014651",
+            new(2022, 7, 1),
+            new(2022, 9, 30),
+            (Revenues, amount),
+            (Contract, other)
         );
         foreach (var fact in amendment)
             fact.Form = DocumentType.TenQa;
         var totals = new RevenueTotals([claim]);
         var revenue = RevenueOf([.. annual, .. original, .. amendment]);
-        var verdict = RevenueTotalProof.Weigh(
-            totals,
-            RevenueTotalProof.Readings(totals, revenue, forComparison: true),
-            revenue,
-            EvidenceOf(original),
-            ConceptsById,
-            StatementsOf(),
-            confirmUnchangedAmendments: true
-        ).AsOriginallyReported();
+        var verdict = RevenueTotalProof
+            .Weigh(
+                totals,
+                RevenueTotalProof.Readings(totals, revenue, forComparison: true),
+                revenue,
+                EvidenceOf(original),
+                ConceptsById,
+                StatementsOf(),
+                confirmUnchangedAmendments: true
+            )
+            .AsOriginallyReported();
 
         verdict.Comparable(annual[1], amendment[0]).Should().Be(comparable);
     }

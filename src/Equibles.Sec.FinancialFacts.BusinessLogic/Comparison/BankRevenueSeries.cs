@@ -46,7 +46,10 @@ public static class BankRevenueSeries
         var (facts, priority, withheld) = bank.Read(
             revenue,
             lines.ToDictionary(c => c.Id, c => rankByPair[(c.Taxonomy, c.Tag)]),
-            lines.ToDictionary(c => c.Id, c => new FinancialConceptAliases.ConceptRef(c.Taxonomy, c.Tag)),
+            lines.ToDictionary(
+                c => c.Id,
+                c => new FinancialConceptAliases.ConceptRef(c.Taxonomy, c.Tag)
+            ),
             totals
         );
         (facts, withheld) = bank.WithoutContradicted(facts, withheld);

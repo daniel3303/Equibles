@@ -80,7 +80,9 @@ public static class RevenueTotalFacts
         IReadOnlyCollection<FinancialFact> held = null
     ) =>
         optIn == null
-            ? (await FiledRevenueTotals.Load(facts, concepts, issuerIds, cancellationToken, held)).Verdict
+            ? (
+                await FiledRevenueTotals.Load(facts, concepts, issuerIds, cancellationToken, held)
+            ).Verdict
             : await LoadComparable(optIn, facts, concepts, issuerIds, cancellationToken);
 
     // A statement that names another total outweighs the filing's sums, so it is asked wherever it can.
@@ -239,8 +241,7 @@ public static class RevenueTotalFacts
             .GetConsolidatedByIssuerIds(issuers, evidenceLines)
             .AsNoTracking()
             .Where(f =>
-                f.PeriodType == FactPeriodType.Duration
-                && accessions.Contains(f.AccessionNumber)
+                f.PeriodType == FactPeriodType.Duration && accessions.Contains(f.AccessionNumber)
             )
             .ToListAsync(cancellationToken);
     }
@@ -259,7 +260,8 @@ public static class RevenueTotalFacts
     {
         var issuers = filings.Select(filing => filing.IssuerId).Distinct().ToList();
         var accessions = filings.Select(filing => filing.AccessionNumber).Distinct().ToList();
-        var stamps = sources?.Select(f => (f.EquityIssuerId, f.AccessionNumber, f.FiledDate, f.Form))
+        var stamps = sources
+            ?.Select(f => (f.EquityIssuerId, f.AccessionNumber, f.FiledDate, f.Form))
             .ToHashSet();
         var requireConsolidated = stamps != null;
         var statements = await financialFactRepository
@@ -286,7 +288,10 @@ public static class RevenueTotalFacts
         return statements
             .Where(s =>
                 !string.IsNullOrWhiteSpace(s.Payload)
-                && (stamps == null || stamps.Contains((s.EquityIssuerId, s.AccessionNumber, s.FiledDate, s.Form)))
+                && (
+                    stamps == null
+                    || stamps.Contains((s.EquityIssuerId, s.AccessionNumber, s.FiledDate, s.Form))
+                )
             )
             .ToLookup(
                 s => (s.EquityIssuerId, s.AccessionNumber),

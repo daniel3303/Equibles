@@ -417,7 +417,8 @@ public class FinancialFactsToolsBankRevenueTests : ParadeDbMcpTestBase
         {
             if (!concepts.TryGetValue(tag, out var concept))
                 concepts[tag] = concept =
-                    DbContext.Set<FinancialConcept>().Local.SingleOrDefault(c => c.Tag == tag) ?? Concept(tag);
+                    DbContext.Set<FinancialConcept>().Local.SingleOrDefault(c => c.Tag == tag)
+                    ?? Concept(tag);
             fact.EquityIssuerId = stock.Id;
             fact.FinancialConceptId = concept.Id;
             DbContext.Set<FinancialFact>().Add(fact);
@@ -448,43 +449,43 @@ public class FinancialFactsToolsBankRevenueTests : ParadeDbMcpTestBase
         "Q1",
         "$227,868,000",
         """
-        0001193125-17-162835 10-Q 2017-05-08 2017-01-01 2017-03-31 2017 Q1 NII=172752 NONII=55116 IE=21941
-        0000037808-18-000005 10-K 2018-02-28 2017-01-01 2017-03-31 2017 Q1 NII=172752 IE=21941
-        0000037808-18-000012 10-Q 2018-05-10 2017-01-01 2017-03-31 2017 Q1 NII=172752 NONII=55116 IE=21941
-        0000037808-19-000005 10-K 2019-02-26 2017-01-01 2017-03-31 2017 Q1 NII=173000 IE=22000
-        """
+            0001193125-17-162835 10-Q 2017-05-08 2017-01-01 2017-03-31 2017 Q1 NII=172752 NONII=55116 IE=21941
+            0000037808-18-000005 10-K 2018-02-28 2017-01-01 2017-03-31 2017 Q1 NII=172752 IE=21941
+            0000037808-18-000012 10-Q 2018-05-10 2017-01-01 2017-03-31 2017 Q1 NII=172752 NONII=55116 IE=21941
+            0000037808-19-000005 10-K 2019-02-26 2017-01-01 2017-03-31 2017 Q1 NII=173000 IE=22000
+            """
     )]
     [InlineData(
         2014,
         "Q1",
         "$47,007,000",
         """
-        0000719220-14-000005 10-Q 2014-05-07 2014-01-01 2014-03-31 2014 Q1 NII=35591 NONII=11416 IE=3074
-        0000719220-15-000003 10-K 2015-02-23 2014-01-01 2014-03-31 2014 Q1 NONII=11415 IE=3074
-        0000719220-15-000007 10-Q 2015-05-06 2014-01-01 2014-03-31 2014 Q1 NII=35591 NONII=11416 IE=3074
-        0000719220-16-000019 10-K 2016-02-23 2014-01-01 2014-03-31 2014 Q1 NONII=11415 IE=3074
-        """
+            0000719220-14-000005 10-Q 2014-05-07 2014-01-01 2014-03-31 2014 Q1 NII=35591 NONII=11416 IE=3074
+            0000719220-15-000003 10-K 2015-02-23 2014-01-01 2014-03-31 2014 Q1 NONII=11415 IE=3074
+            0000719220-15-000007 10-Q 2015-05-06 2014-01-01 2014-03-31 2014 Q1 NII=35591 NONII=11416 IE=3074
+            0000719220-16-000019 10-K 2016-02-23 2014-01-01 2014-03-31 2014 Q1 NONII=11415 IE=3074
+            """
     )]
     [InlineData(
         2021,
         "Q3",
         "$40,226,000",
         """
-        0001437749-21-025885 10-Q 2021-11-09 2021-07-01 2021-09-30 2021 Q3 NII=31133 NONII=9348 IE=2586
-        0001437749-22-006238 10-K 2022-03-15 2021-07-01 2021-09-30 2021 Q3 NII=31133 IE=2586
-        0001437749-22-026485 10-Q 2022-11-09 2021-07-01 2021-09-30 2021 Q3 NII=30878 NONII=9348 IE=2841
-        0001437749-23-005518 10-K 2023-03-06 2021-07-01 2021-09-30 2021 Q3 NII=30879 IE=2840
-        """
+            0001437749-21-025885 10-Q 2021-11-09 2021-07-01 2021-09-30 2021 Q3 NII=31133 NONII=9348 IE=2586
+            0001437749-22-006238 10-K 2022-03-15 2021-07-01 2021-09-30 2021 Q3 NII=31133 IE=2586
+            0001437749-22-026485 10-Q 2022-11-09 2021-07-01 2021-09-30 2021 Q3 NII=30878 NONII=9348 IE=2841
+            0001437749-23-005518 10-K 2023-03-06 2021-07-01 2021-09-30 2021 Q3 NII=30879 IE=2840
+            """
     )]
     [InlineData(
         2020,
         "Q1",
         null,
         """
-        0001437749-20-009959 10-Q 2020-05-08 2020-01-01 2020-03-31 2020 Q1 NII=25093 NONII=6435 IE=4994
-        0001437749-21-011239 10-Q 2021-05-07 2020-01-01 2020-03-31 2020 Q1 NII=25093 NONII=6435 IE=4994
-        0001437749-23-005518 10-K 2023-03-06 2020-01-01 2020-03-31 2020 Q1 NII=24891 IE=5196
-        """
+            0001437749-20-009959 10-Q 2020-05-08 2020-01-01 2020-03-31 2020 Q1 NII=25093 NONII=6435 IE=4994
+            0001437749-21-011239 10-Q 2021-05-07 2020-01-01 2020-03-31 2020 Q1 NII=25093 NONII=6435 IE=4994
+            0001437749-23-005518 10-K 2023-03-06 2020-01-01 2020-03-31 2020 Q1 NII=24891 IE=5196
+            """
     )]
     public async Task Tools_ALaterReportRepeatsOnePart_OnlyARestatementEmptiesTheQuarter(
         int year,
@@ -537,28 +538,175 @@ public class FinancialFactsToolsBankRevenueTests : ParadeDbMcpTestBase
     // shows it: from the report that proves it on its own lines, or as first filed where the later figure is a slip,
     // another year's column or interest income before interest expense.
     [Theory]
-    [InlineData(nameof(RecordedBankQuarters.Zions), 2011, "Q1", "$557,999,000", "10-K", "2013-02-28")]
-    [InlineData(nameof(RecordedBankQuarters.Zions), 2011, "Q2", "$544,521,000", "10-K", "2013-02-28")]
-    [InlineData(nameof(RecordedBankQuarters.Zions), 2011, "Q3", "$591,637,000", "10-K", "2013-02-28")]
-    [InlineData(nameof(RecordedBankQuarters.Zions), 2011, "Q4", "$560,212,000", "10-K", "2013-02-28")]
-    [InlineData(nameof(RecordedBankQuarters.StBancorp), 2017, "Q1", "$66,874,000", "10-K", "2018-03-01")]
-    [InlineData(nameof(RecordedBankQuarters.StBancorp), 2017, "Q2", "$72,835,000", "10-K", "2018-03-01")]
-    [InlineData(nameof(RecordedBankQuarters.StBancorp), 2017, "Q4", "$70,478,000", "10-K", "2018-03-01")]
+    [InlineData(
+        nameof(RecordedBankQuarters.Zions),
+        2011,
+        "Q1",
+        "$557,999,000",
+        "10-K",
+        "2013-02-28"
+    )]
+    [InlineData(
+        nameof(RecordedBankQuarters.Zions),
+        2011,
+        "Q2",
+        "$544,521,000",
+        "10-K",
+        "2013-02-28"
+    )]
+    [InlineData(
+        nameof(RecordedBankQuarters.Zions),
+        2011,
+        "Q3",
+        "$591,637,000",
+        "10-K",
+        "2013-02-28"
+    )]
+    [InlineData(
+        nameof(RecordedBankQuarters.Zions),
+        2011,
+        "Q4",
+        "$560,212,000",
+        "10-K",
+        "2013-02-28"
+    )]
+    [InlineData(
+        nameof(RecordedBankQuarters.StBancorp),
+        2017,
+        "Q1",
+        "$66,874,000",
+        "10-K",
+        "2018-03-01"
+    )]
+    [InlineData(
+        nameof(RecordedBankQuarters.StBancorp),
+        2017,
+        "Q2",
+        "$72,835,000",
+        "10-K",
+        "2018-03-01"
+    )]
+    [InlineData(
+        nameof(RecordedBankQuarters.StBancorp),
+        2017,
+        "Q4",
+        "$70,478,000",
+        "10-K",
+        "2018-03-01"
+    )]
     [InlineData(nameof(RecordedBankQuarters.Cvb), 2012, "Q2", "$65,252,000", "10-Q", "2012-08-09")]
-    [InlineData(nameof(RecordedBankQuarters.Cvb), 2012, "Q4", "$61,373,000", "Derived", "2014-03-03")]
-    [InlineData(nameof(RecordedBankQuarters.Synovus), 2011, "Q1", "$301,598,000", "10-Q", "2012-05-10")]
-    [InlineData(nameof(RecordedBankQuarters.Synovus), 2011, "Q2", "$298,810,000", "10-Q", "2012-08-09")]
-    [InlineData(nameof(RecordedBankQuarters.Synovus), 2011, "Q3", "$361,995,000", "10-Q", "2012-11-09")]
-    [InlineData(nameof(RecordedBankQuarters.Synovus), 2011, "Q4", "$300,625,000", "Derived", "2014-02-28")]
-    [InlineData(nameof(RecordedBankQuarters.WashingtonFederal), 2010, "Q3", "$104,439,000", "10-Q", "2010-08-06")]
-    [InlineData(nameof(RecordedBankQuarters.WashingtonFederal), 2010, "FY", "$514,889,000", "10-K", "2010-11-16")]
-    [InlineData(nameof(RecordedBankQuarters.WashingtonFederal), 2011, "FY", "$442,872,000", "10-K", "2013-11-26")]
-    [InlineData(nameof(RecordedBankQuarters.WashingtonFederal), 2011, "Q2", "$114,066,000", "10-Q", "2011-05-10")]
-    [InlineData(nameof(RecordedBankQuarters.StBancorpTwoYears), 2012, "Q1", "$46,390,000", "10-K", "2014-02-21")]
-    [InlineData(nameof(RecordedBankQuarters.StBancorpTwoYears), 2012, "Q2", "$46,350,000", "10-K", "2014-02-21")]
-    [InlineData(nameof(RecordedBankQuarters.StBancorpTwoYears), 2012, "Q3", "$48,541,000", "10-K", "2014-02-21")]
-    [InlineData(nameof(RecordedBankQuarters.StBancorpTwoYears), 2012, "Q4", "$45,856,000", "10-K", "2014-02-21")]
-    [InlineData(nameof(RecordedBankQuarters.StBancorpTwoYears), 2013, "Q4", "$46,966,000", "10-K", "2014-02-21")]
+    [InlineData(
+        nameof(RecordedBankQuarters.Cvb),
+        2012,
+        "Q4",
+        "$61,373,000",
+        "Derived",
+        "2014-03-03"
+    )]
+    [InlineData(
+        nameof(RecordedBankQuarters.Synovus),
+        2011,
+        "Q1",
+        "$301,598,000",
+        "10-Q",
+        "2012-05-10"
+    )]
+    [InlineData(
+        nameof(RecordedBankQuarters.Synovus),
+        2011,
+        "Q2",
+        "$298,810,000",
+        "10-Q",
+        "2012-08-09"
+    )]
+    [InlineData(
+        nameof(RecordedBankQuarters.Synovus),
+        2011,
+        "Q3",
+        "$361,995,000",
+        "10-Q",
+        "2012-11-09"
+    )]
+    [InlineData(
+        nameof(RecordedBankQuarters.Synovus),
+        2011,
+        "Q4",
+        "$300,625,000",
+        "Derived",
+        "2014-02-28"
+    )]
+    [InlineData(
+        nameof(RecordedBankQuarters.WashingtonFederal),
+        2010,
+        "Q3",
+        "$104,439,000",
+        "10-Q",
+        "2010-08-06"
+    )]
+    [InlineData(
+        nameof(RecordedBankQuarters.WashingtonFederal),
+        2010,
+        "FY",
+        "$514,889,000",
+        "10-K",
+        "2010-11-16"
+    )]
+    [InlineData(
+        nameof(RecordedBankQuarters.WashingtonFederal),
+        2011,
+        "FY",
+        "$442,872,000",
+        "10-K",
+        "2013-11-26"
+    )]
+    [InlineData(
+        nameof(RecordedBankQuarters.WashingtonFederal),
+        2011,
+        "Q2",
+        "$114,066,000",
+        "10-Q",
+        "2011-05-10"
+    )]
+    [InlineData(
+        nameof(RecordedBankQuarters.StBancorpTwoYears),
+        2012,
+        "Q1",
+        "$46,390,000",
+        "10-K",
+        "2014-02-21"
+    )]
+    [InlineData(
+        nameof(RecordedBankQuarters.StBancorpTwoYears),
+        2012,
+        "Q2",
+        "$46,350,000",
+        "10-K",
+        "2014-02-21"
+    )]
+    [InlineData(
+        nameof(RecordedBankQuarters.StBancorpTwoYears),
+        2012,
+        "Q3",
+        "$48,541,000",
+        "10-K",
+        "2014-02-21"
+    )]
+    [InlineData(
+        nameof(RecordedBankQuarters.StBancorpTwoYears),
+        2012,
+        "Q4",
+        "$45,856,000",
+        "10-K",
+        "2014-02-21"
+    )]
+    [InlineData(
+        nameof(RecordedBankQuarters.StBancorpTwoYears),
+        2013,
+        "Q4",
+        "$46,966,000",
+        "10-K",
+        "2014-02-21"
+    )]
     [InlineData(nameof(RecordedBankQuarters.WilsonBank), 2020, "Q1", null, null, null)]
     public async Task Tools_ALaterReportMovesOnePart_ShowTheSumOnlyWhereItsFilingsProveIt(
         string filings,
@@ -591,7 +739,10 @@ public class FinancialFactsToolsBankRevenueTests : ParadeDbMcpTestBase
             return;
         }
         series.Should().Contain($"| {shown} | USD | {form} | {filed} |");
-        statement.Should().Contain($"| {shown} | USD | Reported |").And.Contain($"| {form} | {filed} |");
+        statement
+            .Should()
+            .Contain($"| {shown} | USD | Reported |")
+            .And.Contain($"| {form} | {filed} |");
         // A comparison reads one period of a company; a fourth quarter only a 10-K proves is not among its facts.
         if (period != "Q4")
             compared.Should().Contain(shown);
@@ -620,12 +771,24 @@ public class FinancialFactsToolsBankRevenueTests : ParadeDbMcpTestBase
             """
         );
 
-        (await Series("WBS", 2018)).Should().Equal(
-            new Dictionary<string, string> { ["FY"] = "$1,189,249,000", ["Q1"] = "$282,915,000" }
-        );
-        (await Series("WBS", 2022)).Should().Equal(
-            new Dictionary<string, string> { ["FY"] = "$2,475,069,000", ["Q1"] = "$498,283,000" }
-        );
+        (await Series("WBS", 2018))
+            .Should()
+            .Equal(
+                new Dictionary<string, string>
+                {
+                    ["FY"] = "$1,189,249,000",
+                    ["Q1"] = "$282,915,000",
+                }
+            );
+        (await Series("WBS", 2022))
+            .Should()
+            .Equal(
+                new Dictionary<string, string>
+                {
+                    ["FY"] = "$2,475,069,000",
+                    ["Q1"] = "$498,283,000",
+                }
+            );
         (await StatementRevenue("WBS", 2018, "FY")).Should().Contain("| $1,189,249,000 |");
         (await StatementRevenue("WBS", 2022, "Q1")).Should().Contain("| $498,283,000 |");
         (await FactsSut().CompareFinancialFact(["WBS"], "revenue", 2018, "FY"))
@@ -683,12 +846,12 @@ public class FinancialFactsToolsBankRevenueTests : ParadeDbMcpTestBase
             """
         );
 
-        (await Series("NRIM", 2018)).Should().Equal(
-            new Dictionary<string, string> { ["FY"] = year, ["Q1"] = quarter }
-        );
-        (await Series("NRIM", 2025)).Should().Equal(
-            new Dictionary<string, string> { ["FY"] = "$255,581,000" }
-        );
+        (await Series("NRIM", 2018))
+            .Should()
+            .Equal(new Dictionary<string, string> { ["FY"] = year, ["Q1"] = quarter });
+        (await Series("NRIM", 2025))
+            .Should()
+            .Equal(new Dictionary<string, string> { ["FY"] = "$255,581,000" });
     }
 
     // A report that states the parts in rand and, as a convenience, in dollars ties the two sums, and the series

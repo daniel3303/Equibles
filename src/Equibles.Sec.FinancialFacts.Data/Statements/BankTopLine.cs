@@ -84,7 +84,10 @@ public static class BankTopLine
         return (FillYears([.. revenue], sums), priority);
     }
 
-    private static List<FinancialFact> FillYears(List<FinancialFact> facts, List<FinancialFact> sums)
+    private static List<FinancialFact> FillYears(
+        List<FinancialFact> facts,
+        List<FinancialFact> sums
+    )
     {
         var years = facts.Where(IsConsolidatedDuration).Select(f => f.FiscalYear).ToHashSet();
         return [.. facts, .. sums.Where(f => !years.Contains(f.FiscalYear))];

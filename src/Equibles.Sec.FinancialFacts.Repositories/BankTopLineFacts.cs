@@ -37,17 +37,15 @@ public static class BankTopLineFacts
 
         /// <summary>Confirm a sum against the component filings behind the series, or by what else they prove.</summary>
         public FinancialFact Confirm(FinancialFact selected) =>
-            selected?.FinancialConceptId != BankTopLine.ConceptId
-                ? selected
-                : Proof.Refuses(selected)
-                    ? null
-                : Proof.For(selected)
-                    ?? FiledBankRevenue.Confirm(
-                        selected,
-                        NetInterestIncome.Concat(NoninterestIncome),
-                        NetInterestIncome.FirstOrDefault()?.FinancialConceptId ?? Guid.Empty,
-                        NoninterestIncome.FirstOrDefault()?.FinancialConceptId ?? Guid.Empty
-                    );
+            selected?.FinancialConceptId != BankTopLine.ConceptId ? selected
+            : Proof.Refuses(selected) ? null
+            : Proof.For(selected)
+                ?? FiledBankRevenue.Confirm(
+                    selected,
+                    NetInterestIncome.Concat(NoninterestIncome),
+                    NetInterestIncome.FirstOrDefault()?.FinancialConceptId ?? Guid.Empty,
+                    NoninterestIncome.FirstOrDefault()?.FinancialConceptId ?? Guid.Empty
+                );
 
         /// <summary>
         /// The revenue series' own selection, shared by every reader of it: the fold, with the sums in the years that
@@ -97,7 +95,9 @@ public static class BankTopLineFacts
         )
         {
             var sums = facts.FindAll(f => f.FinancialConceptId == BankTopLine.ConceptId);
-            var contradicted = sums.GroupBy(f => (f.EquityIssuerId, f.Unit, f.PeriodStart, f.PeriodEnd))
+            var contradicted = sums.GroupBy(f =>
+                    (f.EquityIssuerId, f.Unit, f.PeriodStart, f.PeriodEnd)
+                )
                 .Where(period => Confirm(period.First()) is not { } sum || Proof.For(sum) != null)
                 .SelectMany(period => period)
                 .Where(sum => Proof.For(sum)?.Value != sum.Value)
@@ -116,7 +116,10 @@ public static class BankTopLineFacts
             if (contradicted.Count == 0 && proven.Count == 0 && refused.Count == 0)
                 return (facts, withheld);
             // Only an unproven period leaves an empty place to guard.
-            withheld = withheld.And([.. contradicted.Where(sum => Proof.For(sum) == null), .. refused]);
+            withheld = withheld.And([
+                .. contradicted.Where(sum => Proof.For(sum) == null),
+                .. refused,
+            ]);
             var left = contradicted.ToHashSet<FinancialFact>(ReferenceEqualityComparer.Instance);
             return ([.. facts.Where(f => !left.Contains(f)), .. proven], withheld);
         }

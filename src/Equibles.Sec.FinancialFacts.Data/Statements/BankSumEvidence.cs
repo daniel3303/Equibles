@@ -89,7 +89,9 @@ internal sealed class BankSumEvidence
             .ToDictionary(
                 column => column.Key,
                 column =>
-                    column.GroupBy(f => f.Tag).ToDictionary(tag => tag.Key, tag => tag.Select(f => f.Fact).ToList())
+                    column
+                        .GroupBy(f => f.Tag)
+                        .ToDictionary(tag => tag.Key, tag => tag.Select(f => f.Fact).ToList())
             );
         var proven = Columns.Where(TagsGrossAsNet).ToList();
         // Another filing that tags the very figure for the period tags the same line, with or without the arithmetic.
@@ -126,7 +128,8 @@ internal sealed class BankSumEvidence
         )
             return false;
         var provisions = Facts(column, Provision).ConvertAll(f => f.Value);
-        return provisions.Contains(tagged - expense - after) && !provisions.Contains(tagged - after);
+        return provisions.Contains(tagged - expense - after)
+            && !provisions.Contains(tagged - after);
     }
 
     /// <summary>One filing's statement of one span.</summary>
@@ -141,7 +144,9 @@ internal sealed class BankSumEvidence
             : this(fact.AccessionNumber, fact.FiledDate, fact.Form, RevenuePeriod.Of(fact)) { }
 
         public bool IsQuarter =>
-            Period.Days is >= FiscalPeriodSpanDays.MinQuarter and <= FiscalPeriodSpanDays.MaxQuarter;
+            Period.Days
+                is >= FiscalPeriodSpanDays.MinQuarter
+                    and <= FiscalPeriodSpanDays.MaxQuarter;
 
         public bool IsYear =>
             Period.Days is >= FiscalPeriodSpanDays.MinAnnual and <= FiscalPeriodSpanDays.MaxAnnual;
@@ -161,7 +166,11 @@ internal sealed class BankSumEvidence
     /// <summary>The one amount the column states under any of the tags; null where it states none, or two.</summary>
     public decimal? Amount(Column column, params string[] tags) =>
         _columns.TryGetValue(column, out var lines)
-        && tags.Where(lines.ContainsKey).SelectMany(tag => lines[tag]).Select(f => f.Value).Distinct().ToList()
+        && tags.Where(lines.ContainsKey)
+            .SelectMany(tag => lines[tag])
+            .Select(f => f.Value)
+            .Distinct()
+            .ToList()
             is [var amount]
             ? amount
             : null;
@@ -180,13 +189,16 @@ internal sealed class BankSumEvidence
         var own = Columns
             .Where(c =>
                 c == column.For(c.Period)
-                && (c.Period.IssuerId, c.Period.Unit) == (column.Period.IssuerId, column.Period.Unit)
+                && (c.Period.IssuerId, c.Period.Unit)
+                    == (column.Period.IssuerId, column.Period.Unit)
                 && States(c, NetInterest, Noninterest)
             )
             .OrderBy(c => c.Period.Start)
             .ToList();
         var years = own.FindAll(c =>
-                c.IsYear && c.Period.Start <= column.Period.Start && c.Period.End >= column.Period.End
+                c.IsYear
+                && c.Period.Start <= column.Period.Start
+                && c.Period.End >= column.Period.End
             )
             .ConvertAll(year =>
                 (
@@ -205,7 +217,9 @@ internal sealed class BankSumEvidence
                 && year.Quarters[3].Period.End == year.Year.Period.End
                 && Enumerable
                     .Range(1, 3)
-                    .All(i => year.Quarters[i].Period.Start == year.Quarters[i - 1].Period.End.AddDays(1))
+                    .All(i =>
+                        year.Quarters[i].Period.Start == year.Quarters[i - 1].Period.End.AddDays(1)
+                    )
             );
         return years.Count == 1 ? years[0] : null;
     }

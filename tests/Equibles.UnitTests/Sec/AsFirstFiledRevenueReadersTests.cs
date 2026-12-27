@@ -356,7 +356,9 @@ public sealed class AsFirstFiledRevenueReadersTests : IDisposable
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task Statement_TwoFilingsStateTheParts_OnlyATaggedTotalIsAStatedQuarter(bool tagsTheSum)
+    public async Task Statement_TwoFilingsStateTheParts_OnlyATaggedTotalIsAStatedQuarter(
+        bool tagsTheSum
+    )
     {
         var issuer = Issuer("TWICE");
         _db.Add(_revenue);

@@ -126,13 +126,14 @@ public class BankTopLineFoldTests
         derived.AccessionNumber = null;
         var total = Q1(Revenues, 39.490m);
         var fees = Q1(Noninterest, 8.135m);
-        WithheldBankRevenue Judge() => WithheldBankRevenue.Of(
-            [fee, earlier],
-            RevenuePriority,
-            FeeConcepts,
-            [Q1(NetInterest, 31.355m)],
-            [fees]
-        );
+        WithheldBankRevenue Judge() =>
+            WithheldBankRevenue.Of(
+                [fee, earlier],
+                RevenuePriority,
+                FeeConcepts,
+                [Q1(NetInterest, 31.355m)],
+                [fees]
+            );
 
         var withheld = Judge();
         var rows = withheld.Without([fee, earlier]);
@@ -171,7 +172,12 @@ public class BankTopLineFoldTests
         interest.Form = fees.Form = DocumentType.EightK;
         var selected = BankTopLine.PickForPeriod(null, interest, fees);
 
-        var confirmed = FiledBankRevenue.Confirm(selected, [interest, fees], NetInterest, Noninterest);
+        var confirmed = FiledBankRevenue.Confirm(
+            selected,
+            [interest, fees],
+            NetInterest,
+            Noninterest
+        );
 
         confirmed.Value.Should().Be(39_490_000);
         confirmed.Form.Should().Be(DocumentType.EightK);
@@ -181,7 +187,9 @@ public class BankTopLineFoldTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void Read_TheYearsOnlyLineIsAFee_TakesTheSumUnlessTheYearHasATotalOfItsOwn(bool totalsItsYear)
+    public void Read_TheYearsOnlyLineIsAFee_TakesTheSumUnlessTheYearHasATotalOfItsOwn(
+        bool totalsItsYear
+    )
     {
         var fee = Q1(ContractRevenue, 1.794m);
         var later = Q1(Revenues, 72.160m);
@@ -198,15 +206,12 @@ public class BankTopLineFoldTests
             revenue.Add(year);
         }
         var bank = new BankTopLineFacts.Components(
-            [Q1(NetInterest, 31.355m)], [Q1(Noninterest, 8.135m)], []
+            [Q1(NetInterest, 31.355m)],
+            [Q1(Noninterest, 8.135m)],
+            []
         );
 
-        var (facts, _, _) = bank.Read(
-            revenue,
-            RevenuePriority,
-            FeeConcepts,
-            RevenueTotals.None
-        );
+        var (facts, _, _) = bank.Read(revenue, RevenuePriority, FeeConcepts, RevenueTotals.None);
 
         facts.Should().NotContain(fee).And.Contain(later);
         var quarter = facts.Where(f => f.PeriodEnd == fee.PeriodEnd).Select(f => f.Value);
@@ -234,7 +239,9 @@ public class BankTopLineFoldTests
             BankTopLine.PickForPeriod(null, restated.Net, restated.Fees),
         };
         var bank = new BankTopLineFacts.Components(
-            [first.Net, restated.Net], [first.Fees, restated.Fees], []
+            [first.Net, restated.Net],
+            [first.Fees, restated.Fees],
+            []
         );
 
         List<FinancialFact> Kept() =>
@@ -404,9 +411,7 @@ public class BankTopLineFoldTests
             .OrderBy(f => f.FiscalYear)
             .Select(f => f.Value)
             .Should()
-            .Equal(
-                provesBoth ? [1_055_765_000m, 1_189_249_000m] : [185_945_000m, 200_673_000m]
-            );
+            .Equal(provesBoth ? [1_055_765_000m, 1_189_249_000m] : [185_945_000m, 200_673_000m]);
     }
 
     [Fact]
@@ -423,7 +428,12 @@ public class BankTopLineFoldTests
             fact.FiledDate = fact.FiledDate.AddDays(1);
         }
         FinancialFact Confirm() =>
-            FiledBankRevenue.Confirm(selected, [.. other, interest, fees], NetInterest, Noninterest);
+            FiledBankRevenue.Confirm(
+                selected,
+                [.. other, interest, fees],
+                NetInterest,
+                Noninterest
+            );
 
         Confirm().AccessionNumber.Should().Be(Q1Filing);
         foreach (var fact in other)

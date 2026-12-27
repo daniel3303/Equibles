@@ -25,7 +25,10 @@ public class BankSumProofTests
         List<FinancialFact> Of(string line)
         {
             var id = Guid.NewGuid();
-            var own = facts.Where(f => f.Tag == RecordedBankQuarters.Tags[line]).Select(f => f.Fact).ToList();
+            var own = facts
+                .Where(f => f.Tag == RecordedBankQuarters.Tags[line])
+                .Select(f => f.Fact)
+                .ToList();
             own.ForEach(f => f.FinancialConceptId = id);
             return own;
         }
@@ -47,26 +50,119 @@ public class BankSumProofTests
     [InlineData(nameof(RecordedBankQuarters.Zions), "2011-04-01", 544_521, "0000109380-13-000081")]
     [InlineData(nameof(RecordedBankQuarters.Zions), "2011-07-01", 591_637, "0000109380-13-000081")]
     [InlineData(nameof(RecordedBankQuarters.Zions), "2011-10-01", 560_212, "0000109380-13-000081")]
-    [InlineData(nameof(RecordedBankQuarters.StBancorp), "2017-01-01", 66_874, "0000719220-18-000018")]
-    [InlineData(nameof(RecordedBankQuarters.StBancorp), "2017-04-01", 72_835, "0000719220-18-000018")]
-    [InlineData(nameof(RecordedBankQuarters.StBancorp), "2017-07-01", 71_007, "0000719220-17-000067")]
-    [InlineData(nameof(RecordedBankQuarters.StBancorp), "2017-10-01", 70_478, "0000719220-18-000018")]
+    [InlineData(
+        nameof(RecordedBankQuarters.StBancorp),
+        "2017-01-01",
+        66_874,
+        "0000719220-18-000018"
+    )]
+    [InlineData(
+        nameof(RecordedBankQuarters.StBancorp),
+        "2017-04-01",
+        72_835,
+        "0000719220-18-000018"
+    )]
+    [InlineData(
+        nameof(RecordedBankQuarters.StBancorp),
+        "2017-07-01",
+        71_007,
+        "0000719220-17-000067"
+    )]
+    [InlineData(
+        nameof(RecordedBankQuarters.StBancorp),
+        "2017-10-01",
+        70_478,
+        "0000719220-18-000018"
+    )]
     [InlineData(nameof(RecordedBankQuarters.Cvb), "2012-04-01", 65_252, "0001193125-12-347699")]
     [InlineData(nameof(RecordedBankQuarters.Cvb), "2012-10-01", null, null)]
-    [InlineData(nameof(RecordedBankQuarters.Synovus), "2011-01-01", 301_598, "0001445305-12-001656")]
-    [InlineData(nameof(RecordedBankQuarters.Synovus), "2011-04-01", 298_810, "0001445305-12-002570")]
-    [InlineData(nameof(RecordedBankQuarters.Synovus), "2011-07-01", 361_995, "0001445305-12-003605")]
-    [InlineData(nameof(RecordedBankQuarters.StBancorpTwoYears), "2012-01-01", 46_390, "0001193125-14-063033")]
-    [InlineData(nameof(RecordedBankQuarters.StBancorpTwoYears), "2012-04-01", 46_350, "0001193125-14-063033")]
-    [InlineData(nameof(RecordedBankQuarters.StBancorpTwoYears), "2012-07-01", 48_541, "0001193125-14-063033")]
-    [InlineData(nameof(RecordedBankQuarters.StBancorpTwoYears), "2012-10-01", 45_856, "0001193125-14-063033")]
-    [InlineData(nameof(RecordedBankQuarters.StBancorpTwoYears), "2013-04-01", 47_463, "0001193125-13-313141")]
-    [InlineData(nameof(RecordedBankQuarters.StBancorpTwoYears), "2013-10-01", 46_966, "0001193125-14-063033")]
-    [InlineData(nameof(RecordedBankQuarters.WashingtonFederal), "2010-04-01", 104_439, "0001193125-10-179911")]
-    [InlineData(nameof(RecordedBankQuarters.WashingtonFederal), "2011-01-01", 114_066, "0000936528-11-000005")]
-    [InlineData(nameof(RecordedBankQuarters.WashingtonFederal), "2008-10-01", 392_156, "0001193125-10-261986", true)]
-    [InlineData(nameof(RecordedBankQuarters.WashingtonFederal), "2009-10-01", 514_889, "0001193125-10-261986", true)]
-    [InlineData(nameof(RecordedBankQuarters.WashingtonFederal), "2010-10-01", 442_872, "0000936528-13-000028", true)]
+    [InlineData(
+        nameof(RecordedBankQuarters.Synovus),
+        "2011-01-01",
+        301_598,
+        "0001445305-12-001656"
+    )]
+    [InlineData(
+        nameof(RecordedBankQuarters.Synovus),
+        "2011-04-01",
+        298_810,
+        "0001445305-12-002570"
+    )]
+    [InlineData(
+        nameof(RecordedBankQuarters.Synovus),
+        "2011-07-01",
+        361_995,
+        "0001445305-12-003605"
+    )]
+    [InlineData(
+        nameof(RecordedBankQuarters.StBancorpTwoYears),
+        "2012-01-01",
+        46_390,
+        "0001193125-14-063033"
+    )]
+    [InlineData(
+        nameof(RecordedBankQuarters.StBancorpTwoYears),
+        "2012-04-01",
+        46_350,
+        "0001193125-14-063033"
+    )]
+    [InlineData(
+        nameof(RecordedBankQuarters.StBancorpTwoYears),
+        "2012-07-01",
+        48_541,
+        "0001193125-14-063033"
+    )]
+    [InlineData(
+        nameof(RecordedBankQuarters.StBancorpTwoYears),
+        "2012-10-01",
+        45_856,
+        "0001193125-14-063033"
+    )]
+    [InlineData(
+        nameof(RecordedBankQuarters.StBancorpTwoYears),
+        "2013-04-01",
+        47_463,
+        "0001193125-13-313141"
+    )]
+    [InlineData(
+        nameof(RecordedBankQuarters.StBancorpTwoYears),
+        "2013-10-01",
+        46_966,
+        "0001193125-14-063033"
+    )]
+    [InlineData(
+        nameof(RecordedBankQuarters.WashingtonFederal),
+        "2010-04-01",
+        104_439,
+        "0001193125-10-179911"
+    )]
+    [InlineData(
+        nameof(RecordedBankQuarters.WashingtonFederal),
+        "2011-01-01",
+        114_066,
+        "0000936528-11-000005"
+    )]
+    [InlineData(
+        nameof(RecordedBankQuarters.WashingtonFederal),
+        "2008-10-01",
+        392_156,
+        "0001193125-10-261986",
+        true
+    )]
+    [InlineData(
+        nameof(RecordedBankQuarters.WashingtonFederal),
+        "2009-10-01",
+        514_889,
+        "0001193125-10-261986",
+        true
+    )]
+    [InlineData(
+        nameof(RecordedBankQuarters.WashingtonFederal),
+        "2010-10-01",
+        442_872,
+        "0000936528-13-000028",
+        true
+    )]
     [InlineData(nameof(RecordedBankQuarters.WilsonBank), "2020-01-01", null, null)]
     public void Of_TheFilingsProveTheSum_TakesItFromTheFilingThatDoes(
         string filings,
@@ -88,18 +184,72 @@ public class BankSumProofTests
     public static TheoryData<string, string, string, string, string> Needed =>
         new()
         {
-            { "Zions", "2011-04-01", "0000109380-13-000081", "2011-04-01", "NII* GROSS COST PROV DOMESTIC PROFIT OTHER SALES IMPAIRMENT" },
-            { "Zions", "2011-04-01", "0000109380-13-000081", "2011-07-01", "NII GROSS COST PROV DOMESTIC PROFIT OTHER SALES IMPAIRMENT" },
-            { "Zions", "2011-04-01", "0000109380-13-000081", "2011-01-01/2011-12-31", "NII NONII GROSS COST PROV DOMESTIC TAX PROFIT" },
-            { "StBancorp", "2017-04-01", "0000719220-18-000018", "2017-04-01", "NONII* GROSS IE AFTER COST PROV PRETAX3 GAINS" },
+            {
+                "Zions",
+                "2011-04-01",
+                "0000109380-13-000081",
+                "2011-04-01",
+                "NII* GROSS COST PROV DOMESTIC PROFIT OTHER SALES IMPAIRMENT"
+            },
+            {
+                "Zions",
+                "2011-04-01",
+                "0000109380-13-000081",
+                "2011-07-01",
+                "NII GROSS COST PROV DOMESTIC PROFIT OTHER SALES IMPAIRMENT"
+            },
+            {
+                "Zions",
+                "2011-04-01",
+                "0000109380-13-000081",
+                "2011-01-01/2011-12-31",
+                "NII NONII GROSS COST PROV DOMESTIC TAX PROFIT"
+            },
+            {
+                "StBancorp",
+                "2017-04-01",
+                "0000719220-18-000018",
+                "2017-04-01",
+                "NONII* GROSS IE AFTER COST PROV PRETAX3 GAINS"
+            },
             { "Cvb", "2012-04-01", "0001193125-14-080427", "2012-04-01", "NI" },
             { "Cvb", "2012-04-01", "0001193125-14-080427", "2012-07-01", "NII" },
             { "Cvb", "2012-04-01", "0001193125-14-080427", "2012-01-01/2012-12-31", "NII" },
-            { "Cvb", "2012-04-01", "0001193125-12-347699", "2012-04-01", "GROSS IE AFTER COST PRETAX NI" },
-            { "WashingtonFederal", "2010-04-01", "0000936528-11-000016", "2010-04-01", "IE AFTER PROV" },
-            { "WashingtonFederal", "2010-10-01/", "0000936528-13-000028", "2010-09-30/2011-09-30", "IE AFTER PROV COST PRETAX PROPERTY NONII" },
-            { "StBancorpTwoYears", "2012-07-01", "0001193125-14-063033", "2012-07-01", "IE AFTER PROV COST PRETAX3 GAINS3 NONII*" },
-            { "StBancorpTwoYears", "2012-10-01", "0001193125-14-063033", "2012-10-01", "IE AFTER PROV COST PRETAX3 NONII" },
+            {
+                "Cvb",
+                "2012-04-01",
+                "0001193125-12-347699",
+                "2012-04-01",
+                "GROSS IE AFTER COST PRETAX NI"
+            },
+            {
+                "WashingtonFederal",
+                "2010-04-01",
+                "0000936528-11-000016",
+                "2010-04-01",
+                "IE AFTER PROV"
+            },
+            {
+                "WashingtonFederal",
+                "2010-10-01/",
+                "0000936528-13-000028",
+                "2010-09-30/2011-09-30",
+                "IE AFTER PROV COST PRETAX PROPERTY NONII"
+            },
+            {
+                "StBancorpTwoYears",
+                "2012-07-01",
+                "0001193125-14-063033",
+                "2012-07-01",
+                "IE AFTER PROV COST PRETAX3 GAINS3 NONII*"
+            },
+            {
+                "StBancorpTwoYears",
+                "2012-10-01",
+                "0001193125-14-063033",
+                "2012-10-01",
+                "IE AFTER PROV COST PRETAX3 NONII"
+            },
         };
 
     [Theory]
@@ -140,7 +290,15 @@ public class BankSumProofTests
     {
         foreach (var damage in new[] { "changed", "turned", "doubled" })
             BankSumProof
-                .Of(Damaged(RecordedBankQuarters.Synovus, "0001445305-14-000721", "2011-04-01", line, damage))
+                .Of(
+                    Damaged(
+                        RecordedBankQuarters.Synovus,
+                        "0001445305-14-000721",
+                        "2011-04-01",
+                        line,
+                        damage
+                    )
+                )
                 .Sums.Should()
                 .BeEmpty();
     }
@@ -148,8 +306,11 @@ public class BankSumProofTests
     [Fact]
     public void Of_TheFilingStatesTheOtherYearsQuartersToo_IsNoMisdatedBlock()
     {
-        const string misdated = "0001445305-14-000721 10-K 2014-02-28 2011-01-01 2011-03-31 2011 Q1";
-        var row = RecordedBankQuarters.Synovus.Split('\n').Single(line => line.StartsWith(misdated));
+        const string misdated =
+            "0001445305-14-000721 10-K 2014-02-28 2011-01-01 2011-03-31 2011 Q1";
+        var row = RecordedBankQuarters
+            .Synovus.Split('\n')
+            .Single(line => line.StartsWith(misdated));
 
         BankSumProof
             .Of(
@@ -168,7 +329,12 @@ public class BankSumProofTests
     [Theory]
     [InlineData("GAINS=3617", "GAINS=4617", "COST=36597", "COST=37597")]
     [InlineData("NONII=12648", "NONII=17265", "COST=36597", "COST=37597")]
-    [InlineData("2017-04-01 2017-06-30 2017 Q2 NONII=12648", "2017-03-31 2017-06-30 2017 Q2 NONII=12648", "", "")]
+    [InlineData(
+        "2017-04-01 2017-06-30 2017 Q2 NONII=12648",
+        "2017-03-31 2017-06-30 2017 Q2 NONII=12648",
+        "",
+        ""
+    )]
     public void Of_TheLaterFilingEarnsAnotherTotalOrDatesTheQuarterOtherwise_ProvesNothing(
         string line,
         string restated,
@@ -177,7 +343,9 @@ public class BankSumProofTests
     )
     {
         var rows = RecordedBankQuarters.StBancorp.Split('\n').ToList();
-        var at = rows.FindIndex(row => row.StartsWith("0000719220-18-000018") && row.Contains(" Q2 "));
+        var at = rows.FindIndex(row =>
+            row.StartsWith("0000719220-18-000018") && row.Contains(" Q2 ")
+        );
         rows[at] = rows[at].Replace(line, restated);
         if (other != "")
             rows[at] = rows[at].Replace(other, otherRestated);
@@ -193,9 +361,15 @@ public class BankSumProofTests
     {
         var facts = RecordedBankQuarters.Read(RecordedBankQuarters.Zions);
         var year = facts.Single(f =>
-            f.Tag == RecordedBankQuarters.Tags["DOMESTIC"] && f.Fact.FiscalPeriod == SecFiscalPeriod.FullYear
+            f.Tag == RecordedBankQuarters.Tags["DOMESTIC"]
+            && f.Fact.FiscalPeriod == SecFiscalPeriod.FullYear
         );
-        facts.Add(("IncomeLossFromContinuingOperationsBeforeIncomeTaxesForeign", year.Fact.Restamped(2011, year.Fact.FiscalPeriod)));
+        facts.Add(
+            (
+                "IncomeLossFromContinuingOperationsBeforeIncomeTaxesForeign",
+                year.Fact.Restamped(2011, year.Fact.FiscalPeriod)
+            )
+        );
 
         BankSumProof.Of(facts).Sums.Should().BeEmpty();
     }
@@ -210,7 +384,13 @@ public class BankSumProofTests
     {
         foreach (var damage in new[] { "changed", "turned", "removed", "doubled" })
             Shown(
-                    Damaged(RecordedBankQuarters.StBancorpTwoYears, "0001193125-14-063033", "2012-10-01", line, damage),
+                    Damaged(
+                        RecordedBankQuarters.StBancorpTwoYears,
+                        "0001193125-14-063033",
+                        "2012-10-01",
+                        line,
+                        damage
+                    ),
                     "2012-10-01"
                 )
                 .Should()
@@ -241,15 +421,22 @@ public class BankSumProofTests
     [InlineData("COST=136059", "COST=176109", 442_872)]
     [InlineData("NONII=25933", "NONII=-14117", 402_822)]
     [InlineData("PROPERTY=-40050", "PROPERTY=-40050 GAINS=40050", null)]
-    public void Confirm_PropertyLossesOfAGrossYear_BelongToTheCostsAlone(string line, string changed, int? thousands)
+    public void Confirm_PropertyLossesOfAGrossYear_BelongToTheCostsAlone(
+        string line,
+        string changed,
+        int? thousands
+    )
     {
         var rows = RecordedBankQuarters.WashingtonFederal.Split('\n').ToList();
         var at = rows.FindIndex(row => row.StartsWith("0000936528-13-000028"));
         rows[at] = rows[at].Replace(line, changed);
 
         (
-            Shown(RecordedBankQuarters.Read(string.Join('\n', rows)), "2010-10-01", year: true)?.Value
-            / 1_000m
+            Shown(
+                RecordedBankQuarters.Read(string.Join('\n', rows)),
+                "2010-10-01",
+                year: true
+            )?.Value / 1_000m
         )
             .Should()
             .Be(thousands);
@@ -283,7 +470,11 @@ public class BankSumProofTests
             f.Tag == RecordedBankQuarters.Tags[line]
             && f.Fact.AccessionNumber == accession
             && f.Fact.PeriodStart == dates[0]
-            && (dates.Length > 1 ? f.Fact.PeriodEnd == dates[1] : f.Fact.FiscalPeriod != SecFiscalPeriod.FullYear)
+            && (
+                dates.Length > 1
+                    ? f.Fact.PeriodEnd == dates[1]
+                    : f.Fact.FiscalPeriod != SecFiscalPeriod.FullYear
+            )
         );
         var fact = facts[at].Fact;
         switch (damage)

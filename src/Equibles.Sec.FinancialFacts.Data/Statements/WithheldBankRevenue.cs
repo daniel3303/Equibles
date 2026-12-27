@@ -32,7 +32,8 @@ public sealed class WithheldBankRevenue
             return None;
 
         // A year itself shown as a fee, or tied with one, may share its quarters' basis.
-        var keep = filed.GroupBy(f => (f.EquityIssuerId, f.FiscalYear))
+        var keep = filed
+            .GroupBy(f => (f.EquityIssuerId, f.FiscalYear))
             .Where(year =>
                 FinancialFactSeriesShaper.SelectAnnual(year, priority) is var annual
                 && (annual.EquallyRanked.Any(lines.IsLine) || annual.IsWithheld)
@@ -48,7 +49,9 @@ public sealed class WithheldBankRevenue
                 || span.Any(f => lines.IsLine(f) && keep.Contains((f.EquityIssuerId, f.FiscalYear)))
                 || AnnualTransitionStubs.IsCorroborated(
                     span.First(),
-                    facts.Where(f => f.EquityIssuerId == span.Key.IssuerId && f.Unit == span.Key.Unit)
+                    facts.Where(f =>
+                        f.EquityIssuerId == span.Key.IssuerId && f.Unit == span.Key.Unit
+                    )
                 )
             )
                 continue;
@@ -77,16 +80,21 @@ public sealed class WithheldBankRevenue
     /// <param name="facts">What the series reads, whose years name the fourth quarters.</param>
     public List<FinancialFact> Quarters(List<FinancialFact> facts) =>
         _lines
-            .Where(f => f.PeriodEnd.DayNumber - f.PeriodStart.DayNumber <= FiscalPeriodSpanDays.MaxQuarter)
+            .Where(f =>
+                f.PeriodEnd.DayNumber - f.PeriodStart.DayNumber <= FiscalPeriodSpanDays.MaxQuarter
+            )
             .GroupBy(f => (f.EquityIssuerId, f.Unit))
-            .SelectMany(group => ReportedQuarterPromotion.WithPromotedFourthQuarters([
-                .. facts.Where(f =>
-                    (f.EquityIssuerId, f.Unit) == group.Key
-                    && f.FiscalPeriod == SecFiscalPeriod.FullYear
-                    && f.PeriodEnd.DayNumber - f.PeriodStart.DayNumber >= FiscalPeriodSpanDays.MinAnnual
-                ),
-                .. group,
-            ]))
+            .SelectMany(group =>
+                ReportedQuarterPromotion.WithPromotedFourthQuarters([
+                    .. facts.Where(f =>
+                        (f.EquityIssuerId, f.Unit) == group.Key
+                        && f.FiscalPeriod == SecFiscalPeriod.FullYear
+                        && f.PeriodEnd.DayNumber - f.PeriodStart.DayNumber
+                            >= FiscalPeriodSpanDays.MinAnnual
+                    ),
+                    .. group,
+                ])
+            )
             .Where(f => f.FiscalPeriod != SecFiscalPeriod.FullYear)
             .ToList();
 
@@ -96,13 +104,19 @@ public sealed class WithheldBankRevenue
         if (_lines.Count == 0)
             return rows;
         var quarters = Quarters(facts);
-        return rows.FindAll(row => !quarters.Any(q =>
-            q.EquityIssuerId == row.EquityIssuerId
-            && q.Unit == row.Unit
-            && (
-                (q.PeriodEnd == row.PeriodEnd && StatementQuarterDerivation.IsDerived(row))
-                || (q.FiscalYear == row.FiscalYear && q.FiscalPeriod == row.FiscalPeriod && q.PeriodStart > row.PeriodEnd)
+        return rows.FindAll(row =>
+            !quarters.Any(q =>
+                q.EquityIssuerId == row.EquityIssuerId
+                && q.Unit == row.Unit
+                && (
+                    (q.PeriodEnd == row.PeriodEnd && StatementQuarterDerivation.IsDerived(row))
+                    || (
+                        q.FiscalYear == row.FiscalYear
+                        && q.FiscalPeriod == row.FiscalPeriod
+                        && q.PeriodStart > row.PeriodEnd
+                    )
+                )
             )
-        ));
+        );
     }
 }

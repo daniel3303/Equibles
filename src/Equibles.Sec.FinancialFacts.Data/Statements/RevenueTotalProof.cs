@@ -382,8 +382,8 @@ public static class RevenueTotalProof
         )
             return false;
 
-        var members = statement.Rows
-            .Where(row =>
+        var members = statement
+            .Rows.Where(row =>
                 !row.IsAbstract
                 && row.Taxonomy == line.Taxonomy
                 && row.Concept == line.Concept
@@ -569,15 +569,21 @@ public static class RevenueTotalProof
         // periodic filing independently proves the same amount. No filed row is replaced.
         if (repeated.Count > 0)
         {
-            var versions = filings.SelectMany(g => g)
+            var versions = filings
+                .SelectMany(g => g)
                 .Where(f => FinancialFactSourcePriority.IsInterimPeriodicForm(f.Form))
                 .ToLookup(f => (FigureOf(f).Filing.Period, f.FinancialConceptId));
-            var confirmed = repeated.Where(f =>
-            {
-                var history = versions[(FigureOf(f).Filing.Period, f.FinancialConceptId)];
-                return history.All(v => v.Value == f.Value)
-                    && history.Any(v => v.FiledDate < f.FiledDate && standing.Contains(FigureOf(v)));
-            }).Select(FigureOf).ToList();
+            var confirmed = repeated
+                .Where(f =>
+                {
+                    var history = versions[(FigureOf(f).Filing.Period, f.FinancialConceptId)];
+                    return history.All(v => v.Value == f.Value)
+                        && history.Any(v =>
+                            v.FiledDate < f.FiledDate && standing.Contains(FigureOf(v))
+                        );
+                })
+                .Select(FigureOf)
+                .ToList();
             standing.UnionWith(confirmed);
         }
 

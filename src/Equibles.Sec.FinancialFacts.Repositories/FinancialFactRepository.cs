@@ -1,9 +1,9 @@
-using Microsoft.EntityFrameworkCore;
 using Equibles.Data;
 using Equibles.Sec.FinancialFacts.Data;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
 using Equibles.Sec.FinancialFacts.Data.Statements;
+using Microsoft.EntityFrameworkCore;
 
 namespace Equibles.Sec.FinancialFacts.Repositories;
 

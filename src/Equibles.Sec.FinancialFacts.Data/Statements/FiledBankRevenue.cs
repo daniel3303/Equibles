@@ -33,7 +33,9 @@ public static class FiledBankRevenue
                 && IsFiled(f)
             )
             .GroupBy(f => (f.AccessionNumber, f.FiledDate, f.Form, f.PeriodStart, f.PeriodEnd))
-            .OrderBy(g => FinancialFactSourcePriority.Rank(g.Key.Form, g.Key.PeriodStart, g.Key.PeriodEnd))
+            .OrderBy(g =>
+                FinancialFactSourcePriority.Rank(g.Key.Form, g.Key.PeriodStart, g.Key.PeriodEnd)
+            )
             .ThenByDescending(g => g.Key.FiledDate)
             .ThenByDescending(g => g.Key.AccessionNumber, StringComparer.Ordinal)
             .ThenByDescending(g => (g.Key.PeriodStart, g.Key.PeriodEnd));
@@ -42,8 +44,14 @@ public static class FiledBankRevenue
         decimal? latestOther = null;
         foreach (var filing in filings)
         {
-            var interest = filing.Where(f => f.FinancialConceptId == interestId).DistinctBy(f => f.Value).ToList();
-            var other = filing.Where(f => f.FinancialConceptId == otherId).DistinctBy(f => f.Value).ToList();
+            var interest = filing
+                .Where(f => f.FinancialConceptId == interestId)
+                .DistinctBy(f => f.Value)
+                .ToList();
+            var other = filing
+                .Where(f => f.FinancialConceptId == otherId)
+                .DistinctBy(f => f.Value)
+                .ToList();
             if (interest.Count > 1 || other.Count > 1)
                 return null;
             latestInterest ??= interest.FirstOrDefault()?.Value;

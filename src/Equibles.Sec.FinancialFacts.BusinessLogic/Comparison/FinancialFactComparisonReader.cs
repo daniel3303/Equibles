@@ -115,9 +115,14 @@ public class FinancialFactComparisonReader
         // period compared shows the figure GetFinancialFact shows (RevenueTotalProof). A bank's quarter can
         // differ: one period compared alone shows the sum one filing states for it, as its statement does,
         // where the series leaves it empty beside a year on another basis (WithheldBankRevenue).
-        var filedTotals = foldsRevenue && _revenueTotalsOptIn == null
-            ? await FiledRevenueTotals.Load(_financialFactRepository, _financialConceptRepository, stockIds)
-            : null;
+        var filedTotals =
+            foldsRevenue && _revenueTotalsOptIn == null
+                ? await FiledRevenueTotals.Load(
+                    _financialFactRepository,
+                    _financialConceptRepository,
+                    stockIds
+                )
+                : null;
         var revenueTotals = foldsRevenue
             ? await RevenueTotalFacts.Load(
                 _revenueTotalsOptIn,
@@ -380,7 +385,10 @@ public class FinancialFactComparisonReader
                         priority,
                         units: unitsByIssuer.GetValueOrDefault(g.Key)
                     );
-                    if (selected?.FinancialConceptId != BankTopLine.ConceptId && filedTotals != null)
+                    if (
+                        selected?.FinancialConceptId != BankTopLine.ConceptId
+                        && filedTotals != null
+                    )
                         selected = filedTotals.ForSelection(selected);
                     return (StockId: g.Key, Fact: selected);
                 })
@@ -395,7 +403,9 @@ public class FinancialFactComparisonReader
                 var proofs = await BankTopLineFacts.LoadProofs(_financialFactRepository, banks);
                 foreach (var stockId in banks)
                 {
-                    var parts = facts.Where(f => f.EquityIssuerId == stockId).ToLookup(f => f.FinancialConceptId);
+                    var parts = facts
+                        .Where(f => f.EquityIssuerId == stockId)
+                        .ToLookup(f => f.FinancialConceptId);
                     var bank = new BankTopLineFacts.Components(
                         [.. bankComponentIds.NetInterestIncome.SelectMany(id => parts[id])],
                         [.. bankComponentIds.NoninterestIncome.SelectMany(id => parts[id])],

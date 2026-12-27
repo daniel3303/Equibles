@@ -1268,13 +1268,17 @@ public class FinancialFactsTools
     {
         var labels = quarters
             .OrderByDescending(f => f.PeriodEnd)
-            .Select(f => $"FY{FiscalYearLabel.For(f.FiscalYear, stock)} {f.FiscalPeriod.NameForHumans()}")
+            .Select(f =>
+                $"FY{FiscalYearLabel.For(f.FiscalYear, stock)} {f.FiscalPeriod.NameForHumans()}"
+            )
             .ToList();
         return labels.Count switch
         {
             0 => null,
-            1 => $"No revenue is shown for {labels[0]}: the year and this quarter are reported on different bases.",
-            _ => $"No revenue is shown for {string.Join(", ", labels)}: the year and these quarters are reported on different bases.",
+            1 =>
+                $"No revenue is shown for {labels[0]}: the year and this quarter are reported on different bases.",
+            _ =>
+                $"No revenue is shown for {string.Join(", ", labels)}: the year and these quarters are reported on different bases.",
         };
     }
 

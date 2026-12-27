@@ -62,7 +62,12 @@ public static class FirstFiledRevenueYears
         var ends = new SortedSet<(DateOnly PeriodEnd, string Currency)>();
         foreach (var reading in new[] { ComparableRevenueTotals.None, filed, totals }.Distinct())
         {
-            var (facts, priority, withheld) = bank.Read(revenue, ownPriority, conceptsById, reading);
+            var (facts, priority, withheld) = bank.Read(
+                revenue,
+                ownPriority,
+                conceptsById,
+                reading
+            );
             (facts, withheld) = bank.WithoutContradicted(facts, withheld);
             var series = FlowFactRows.PickWithDerivedQuarters(
                 facts,
