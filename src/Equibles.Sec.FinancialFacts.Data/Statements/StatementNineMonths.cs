@@ -57,10 +57,11 @@ internal static class StatementNineMonths
             || nine.AccessionNumber != third.AccessionNumber
             || nine.FiledDate != third.FiledDate
             || nine.Value != halves[0].Value + third.Value
-            // Figures rounded one by one can miss their total without any report disagreeing.
+            // Figures rounded one by one can miss their total without any report disagreeing. Only the
+            // three compared here say how far they were rounded.
             || Math.Abs(first.Value + second.Value - halves[0].Value)
                 <= 2m
-                    * new[] { first, second, third, nine }.Min(f =>
+                    * new[] { first, second, halves[0] }.Min(f =>
                         GrossProfitMistag.RoundingUnit(f.Value)
                     )
             || nine.Value <= 0m

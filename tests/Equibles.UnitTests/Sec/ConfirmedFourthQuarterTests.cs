@@ -544,6 +544,20 @@ public class ConfirmedFourthQuarterTests
         Statement(facts, "Revenues").Value.Should().Be(315_926m);
     }
 
+    // The first two quarters miss the half by one printed thousand. A third quarter and nine months
+    // stated to the dollar say nothing about how far those three were rounded.
+    [Fact]
+    public void Statement_ThirdQuarterStatedMorePrecisely_KeepsTheRoundingOfTheHalf()
+    {
+        var facts = Sales();
+        foreach (var half in new[] { facts[2], facts[3], facts[5] })
+            half.Value = 28_748_000m;
+        facts[^3].Value = 13_803_123m;
+        facts[^2].Value = 42_551_123m;
+
+        Statement(facts).Value.Should().Be(14_446_877m);
+    }
+
     [Theory]
     [InlineData("one half")]
     [InlineData("conflicting half")]
