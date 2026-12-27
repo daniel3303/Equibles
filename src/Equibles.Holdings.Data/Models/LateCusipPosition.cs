@@ -35,11 +35,20 @@ public class LateCusipPosition
     public bool IsAddition { get; set; }
     public bool IsLate { get; set; }
     public bool SourceComplete { get; set; }
+    public bool Repaired { get; set; }
     public DateTime CheckedAt { get; set; }
     public bool IsApplied { get; set; }
 
     [MaxLength(32)]
     public string SupersededBy { get; set; }
+
+    // A live-only addition can leave no position evidence of its own. Its absence cannot
+    // distinguish a replaced key from a restatement of the entire book.
+    public bool? SupersededByAddition { get; set; }
+
+    [MaxLength(32)]
+    public string DisplacedAccession { get; set; }
+    public DateOnly? DisplacedFilingDate { get; set; }
 
     // Historical stamps, not foreign keys: a collision can retire the series that made the decision.
     public Guid? SeriesId { get; set; }

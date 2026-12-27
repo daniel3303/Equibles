@@ -241,15 +241,18 @@ public class LatePositionService(
                     var revised = (LateCusipPosition)db.Entry(position).CurrentValues.ToObject();
                     evidence.Judge(revised, watch);
                     var companion = companions.GetValueOrDefault((position.AccessionNumber, revised.LiveCusip));
-                    if (companion != null && LatePositionRule.Duplicate(revised, companion))
+                    var companionChanged = false;
+                    if (companion != null)
                     {
-                        revised.Reason = LatePositionReason.Duplicate;
-                        revised.PublishedShares = 0;
-                        revised.PublishedFiledValue = null;
+                        var previous = (companion.InDollars, companion.PublishedFiledValue);
+                        LatePositionRule.Pair(revised, companion);
+                        companionChanged = previous != (companion.InDollars, companion.PublishedFiledValue);
+                        if (!enforce && companionChanged && !companion.IsApplied)
+                            db.Update(companion);
                     }
                     if (!enforce)
                         db.Entry(position).CurrentValues.SetValues(revised);
-                    else if (!position.IsApplied || revised.Reason != position.Reason
+                    else if (companionChanged || !position.IsApplied || revised.Reason != position.Reason
                         || revised.SeriesId != position.SeriesId || revised.LiveCusip != position.LiveCusip
                         || revised.PublishedShares != position.PublishedShares
                         || revised.PublishedFiledValue != position.PublishedFiledValue
@@ -313,6 +316,8 @@ public class LatePositionService(
                 && p.FilingDate <= row.FilingDate)
                 .Select(p => new { p.FilingDate, p.AccessionNumber }))
             .ToListAsync(token);
+        if (row.IsAddition && row.DisplacedAccession != null && row.DisplacedFilingDate is { } displaced)
+            sources.Add(new { FilingDate = displaced, AccessionNumber = row.DisplacedAccession });
         var failures = new HoldingsImportFailureRepository(db);
         foreach (var source in sources.Append(new { row.FilingDate, row.AccessionNumber })
             .Distinct().OrderBy(f => f.FilingDate).ThenBy(f => f.AccessionNumber, StringComparer.Ordinal))

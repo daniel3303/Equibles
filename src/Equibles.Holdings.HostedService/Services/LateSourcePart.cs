@@ -38,7 +38,8 @@ internal sealed record LateSourcePart(
         {
             var parts = JsonSerializer.Deserialize<LateSourcePart[]>(json);
             if (parts.Length == 0 || parts.Any(part =>
-                part.Managers == null || string.IsNullOrEmpty(part.Discretion)
+                part.Value is not > 0 || part.Shares is not > 0
+                || part.Managers == null || string.IsNullOrEmpty(part.Discretion)
                 || part.Sole == null || part.Shared == null || part.None == null))
                 return null;
             return parts.Select(part => JsonSerializer.Serialize(part with { Title = null, Shares = null, Value = null }))

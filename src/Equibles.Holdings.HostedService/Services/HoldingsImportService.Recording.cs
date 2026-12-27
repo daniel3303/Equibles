@@ -83,6 +83,7 @@ public partial class HoldingsImportService
             var batch = Separate(rows, context, recording: true);
             if (batch == null)
                 continue;
+            await RepairSource(accession, rows, batch, context, token);
             var source = batch.Rows[0].Holding;
             await using var transaction = await db.Database.BeginTransactionAsync(token);
             var issuers = new EquityIssuerRepository(db);
@@ -94,11 +95,17 @@ public partial class HoldingsImportService
                 continue;
             var result = await JudgeLate(db, batch, context, [], false, token);
             foreach (var row in result)
-                row.SupersededBy = superseded.GetValueOrDefault(accession);
+                if (superseded.TryGetValue(accession, out var replacement))
+                {
+                    row.SupersededBy = replacement;
+                    row.SupersededByAddition = false;
+                }
             var book = await LatePositionBook.Read(db, context.Submissions[accession].Cik,
                 source.ReportDate, accession, token);
             LatePositionBook.Store(db, book, result, accession, source.FilingDate,
-                IsNewHoldingsAmendment(accession, context), ownerIds.ToHashSet(), false);
+                IsNewHoldingsAmendment(accession, context),
+                result.Where(p => p.PublishedShares > 0 && p.SupersededBy == null)
+                    .Select(p => p.EquityIssuerId).ToHashSet(), false);
             await db.SaveChangesAsync(token);
             await transaction.CommitAsync(token);
             db.ChangeTracker.Clear();

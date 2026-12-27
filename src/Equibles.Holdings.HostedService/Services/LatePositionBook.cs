@@ -18,7 +18,7 @@ internal static class LatePositionBook
         return await db.Set<LateCusipPosition>()
             .Where(p => p.AccessionNumber == accession
                 || ((p.FilerCik == cik || p.FilerCik == padded || p.FilerCik == shortCik)
-                    && p.ReportDate == report && p.SupersededBy == null))
+                    && p.ReportDate == report))
             .ToListAsync(token);
     }
 
@@ -39,11 +39,26 @@ internal static class LatePositionBook
             if (old.AccessionNumber == accession)
             {
                 if (!next.Any(p => p.Cusip == old.Cusip))
+                {
                     old.SupersededBy = accession;
+                    old.SupersededByAddition = null;
+                }
                 continue;
             }
-            if (!Later(old, filed, accession) && (!addition || incoming.Contains(old.EquityIssuerId)))
+            // Only a published addition occupies a key. Losing that contribution reopens
+            // the prior decision for ordered recovery, including when the addition is replayed.
+            if (old.SupersededBy == accession && addition && !incoming.Contains(old.EquityIssuerId))
+            {
+                old.SupersededBy = null;
+                old.SupersededByAddition = null;
+            }
+            if (Later(old, filed, accession))
+                continue;
+            if (!addition || (incoming.Contains(old.EquityIssuerId) && old.SupersededBy == null))
+            {
                 old.SupersededBy = accession;
+                old.SupersededByAddition = addition;
+            }
         }
         foreach (var row in next)
         {
@@ -52,15 +67,23 @@ internal static class LatePositionBook
             if (stored?.IsApplied == true && !applied)
                 continue;
             var replacement = existing.Where(p => Later(p, filed, accession)
-                    && (!p.IsAddition || p.EquityIssuerId == row.EquityIssuerId))
+                    && (!applied || p.IsApplied)
+                    && (!p.IsAddition || (!applied && p.EquityIssuerId == row.EquityIssuerId
+                        && p.PublishedShares > 0 && p.SupersededBy == null)))
                 .OrderByDescending(p => p.FilingDate)
                 .ThenByDescending(p => p.AccessionNumber, StringComparer.Ordinal).FirstOrDefault();
-            row.SupersededBy ??= replacement?.AccessionNumber;
+            if (row.SupersededBy == null && replacement != null)
+            {
+                row.SupersededBy = replacement.AccessionNumber;
+                row.SupersededByAddition = replacement.IsAddition;
+            }
             if (stored == null)
                 db.Add(row);
             else
             {
                 row.Id = stored.Id;
+                row.DisplacedAccession ??= stored.DisplacedAccession;
+                row.DisplacedFilingDate ??= stored.DisplacedFilingDate;
                 db.Entry(stored).CurrentValues.SetValues(row);
             }
         }

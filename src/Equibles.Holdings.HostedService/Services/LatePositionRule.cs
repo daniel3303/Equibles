@@ -114,10 +114,26 @@ internal static class LatePositionRule
         value is > 0 && reference is > 0
         && Math.Abs(value.Value - reference.Value) <= tolerance * reference.Value;
 
-    internal static bool Duplicate(LateCusipPosition old, LateCusipPosition live) =>
-        old.PublishedShares > 0
-        && old.PublishedShares == live.PublishedShares
-        && old.PublishedFiledValue is > 0
-        && old.PublishedFiledValue == live.PublishedFiledValue
-        && LateSourcePart.Agrees(old.SourceLegs, live.SourceLegs);
+    // A companion reported in thousands needs the same dollar safeguard as the old leg.
+    // Agreement between the two raw reports can prove a duplicate even when neither
+    // figure is sufficiently corroborated to publish as a dollar value.
+    internal static void Pair(LateCusipPosition old, LateCusipPosition live)
+    {
+        if (live.Repaired || live.RawShares <= 0 || live.RawValue is not > 0)
+            return;
+        var dollars = live.FilingDate >= FiledValueScale.WholeDollarEffectiveDate;
+        var raw = new LateCusipHolding(live.RawShares, live.RawValue.Value, dollars);
+        live.InDollars = raw.NearestUnit(old.LivePrice).Value;
+        var amount = (raw with { IsInDollars = live.InDollars }).Dollars;
+        live.PublishedFiledValue = (live.InDollars == dollars || live.UnitCorroborated)
+            && amount is > 0 and <= long.MaxValue ? (long)amount : null;
+
+        if (old.PublishedShares <= 0 || old.PublishedShares != live.PublishedShares
+            || old.RawValue is not > 0 || old.InDollars != live.InDollars
+            || old.RawValue != live.RawValue || !LateSourcePart.Agrees(old.SourceLegs, live.SourceLegs))
+            return;
+        old.Reason = LatePositionReason.Duplicate;
+        old.PublishedShares = 0;
+        old.PublishedFiledValue = null;
+    }
 }

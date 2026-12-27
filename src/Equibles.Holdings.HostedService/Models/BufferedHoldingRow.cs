@@ -12,6 +12,9 @@ namespace Equibles.Holdings.HostedService.Models;
 public class BufferedHoldingRow
 {
     internal LateSourcePart Source { get; set; }
+    internal bool IsLateNumber { get; set; }
+    internal bool UnreliableCount { get; set; }
+    internal bool Dropped { get; set; }
     public InstitutionalHolding Holding { get; set; }
     public HoldingManagerEntry ManagerEntry { get; set; }
 

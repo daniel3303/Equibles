@@ -1,12 +1,9 @@
-using System.IO.Compression;
 using System.Text.Json;
-using Equibles.CommonStocks.Data.Helpers;
 using Equibles.Data;
 using Equibles.Holdings.Data.Models;
 using Equibles.Holdings.HostedService.Models;
 using Equibles.Holdings.Repositories;
 using Microsoft.EntityFrameworkCore;
-using static Equibles.Holdings.HostedService.Services.HoldingsParsingHelper;
 
 namespace Equibles.Holdings.HostedService.Services;
 
@@ -20,8 +17,8 @@ public partial class HoldingsImportService
         bool Corroborated
     );
 
-    // Keep both numbers out of every price-based repair. Otherwise a fabricated count could
-    // validate itself against the very same price and a split could move the count twice.
+    // Retain the immutable source parts for both numbers. Their ordinary filing-wide
+    // diagnostics still need all the rows before the old count is set aside.
     private static LateBatch Separate(
         List<BufferedHoldingRow> rows, ImportContext context, bool recording = false
     )
@@ -29,10 +26,17 @@ public partial class HoldingsImportService
         if (context.Watches.Count == 0)
             return null;
         var eligible = rows.Where(row => row.Source != null && LateWatch.Outright(row.Holding)).ToList();
-        var affected = eligible.Where(row =>
-            context.Watches.TryGetValue(row.Holding.Cusip, out var watch)
-            && watch.IssuerId == row.Holding.EquityIssuerId && watch.Late(row.Holding.ReportDate))
-            .Select(row => row.Holding.EquityIssuerId).ToHashSet();
+        var affected = new HashSet<Guid>();
+        foreach (var row in eligible)
+        {
+            var h = row.Holding;
+            if (context.Watches.TryGetValue(h.Cusip, out var watch)
+                && watch.IssuerId == h.EquityIssuerId && watch.Late(h.ReportDate))
+            {
+                row.IsLateNumber = true;
+                affected.Add(h.EquityIssuerId);
+            }
+        }
         var selected = eligible.Where(row => affected.Contains(row.Holding.EquityIssuerId)
             || context.LiveNumbers[(row.Holding.EquityIssuerId, row.Holding.Cusip.ToUpperInvariant())]
                 .Any(w => recording || (w.Live(row.Holding.ReportDate) == row.Holding.Cusip.ToUpperInvariant()
@@ -62,9 +66,27 @@ public partial class HoldingsImportService
         }
         var corroborated = inBand >= HoldingValueFallbackRepairService.MinCorroboratingRows
             && inBand >= HoldingValueFallbackRepairService.CorroborationFraction * priced;
-        rows.RemoveAll(row => LateWatch.Outright(row.Holding)
-            && affected.Contains(row.Holding.EquityIssuerId));
         return new LateBatch(selected, affected, corroborated);
+    }
+
+    private async Task<List<SplitBasisCorrection>> RepairSource(
+        string accession, List<BufferedHoldingRow> rows, LateBatch batch,
+        ImportContext context, CancellationToken token
+    )
+    {
+        var inputs = await LoadSplitBasisInputs(accession, rows, context, token);
+        var corrections = RepairFiling(accession, rows, context, _logger, inputs);
+        if (batch == null || batch.Affected.Count == 0)
+            return corrections;
+
+        // Only the ordinary repairs may correct the live leg. A row they discarded
+        // stays in the source evidence but must never reappear in the merged count.
+        var kept = rows.Where(row => row.Source != null).ToHashSet();
+        foreach (var row in batch.Rows)
+            row.Dropped = !row.IsLateNumber && !kept.Contains(row);
+        rows.RemoveAll(row => LateWatch.Outright(row.Holding)
+            && batch.Affected.Contains(row.Holding.EquityIssuerId));
+        return corrections;
     }
 
     private static LateCusipPosition Describe(
@@ -89,8 +111,9 @@ public partial class HoldingsImportService
             IsAddition = IsNewHoldingsAmendment(accession, context),
             IsApplied = applied,
             RawShares = parts.Sum(part => part.Shares ?? 0),
-            SourceComplete = parts.All(part => part.Shares > 0),
-            RawValue = parts.All(part => part.Value.HasValue) ? parts.Sum(part => part.Value) : null,
+            SourceComplete = parts.All(part => part.Shares > 0) && !rows.Any(part => part.UnreliableCount),
+            RawValue = parts.All(part => part.Value > 0) || parts.All(part => part.Value == 0)
+                ? parts.Sum(part => part.Value) : null,
             InDollars = h.FilingDate >= FiledValueScale.WholeDollarEffectiveDate,
             UnitCorroborated = corroborated,
             SourceLegs = JsonSerializer.Serialize(parts),
@@ -128,23 +151,21 @@ public partial class HoldingsImportService
                 }
                 row.Reason = batch.Affected.Contains(group.Key)
                     ? LatePositionReason.Companion : LatePositionReason.Reference;
-                row.PublishedShares = row.AdjustedShares = row.RawShares;
-                row.PublishedFiledValue = row.RawValue is > 0
-                    && FiledValueScale.ToDollars(row.RawValue.Value, row.FilingDate) <= long.MaxValue
-                    && legs[row.Cusip].All(part => part.Source.Value is > 0)
-                    ? (long)FiledValueScale.ToDollars(row.RawValue.Value, row.FilingDate) : null;
+                var kept = legs[row.Cusip].Where(part => !part.Dropped).ToList();
+                row.PublishedShares = row.AdjustedShares = kept.Sum(part => part.Holding.Shares);
+                row.PublishedFiledValue = kept.Count > 0 && kept.All(part => part.Holding.FiledValue > 0)
+                    ? kept.Sum(part => part.Holding.FiledValue) : null;
+                row.Repaired = kept.Count != legs[row.Cusip].Count
+                    || kept.Any(part => part.Source.Shares != part.Holding.Shares
+                        || (part.Source.Value is > 0 && part.Holding.FiledValue !=
+                            FiledValueScale.ToDollars(part.Source.Value.Value, row.FilingDate)));
             }
             if (!batch.Affected.Contains(group.Key))
                 continue;
             foreach (var row in decisions.Values.Where(p => p.IsLate && p.LiveCusip != null))
             {
-                if (decisions.TryGetValue(row.LiveCusip, out var live)
-                    && !live.IsLate && LatePositionRule.Duplicate(row, live))
-                {
-                    row.Reason = LatePositionReason.Duplicate;
-                    row.PublishedShares = 0;
-                    row.PublishedFiledValue = null;
-                }
+                if (decisions.TryGetValue(row.LiveCusip, out var live) && !live.IsLate)
+                    LatePositionRule.Pair(row, live);
             }
 
             var combined = new Dictionary<string, InstitutionalHolding>();
@@ -159,16 +180,22 @@ public partial class HoldingsImportService
                 long assigned = 0;
                 foreach (var part in legs[row.Cusip])
                 {
+                    if (part.Dropped)
+                        continue;
                     var h = part.Holding;
-                    raw += part.Source.Shares ?? 0;
-                    var through = row.RawShares > 0
-                        ? (long)Math.Round((decimal)raw / row.RawShares * row.PublishedShares,
-                            MidpointRounding.AwayFromZero) : 0;
-                    h.Shares = part.ManagerEntry.Shares = through - assigned;
-                    assigned = through;
+                    if (row.IsLate)
+                    {
+                        raw += part.Source.Shares ?? 0;
+                        var through = (long)Math.Round((decimal)raw / row.RawShares * row.PublishedShares,
+                            MidpointRounding.AwayFromZero);
+                        h.Shares = part.ManagerEntry.Shares = through - assigned;
+                        assigned = through;
+                    }
                     h.Cusip = row.Cusip;
-                    h.FiledValue = incomplete ? null :
-                        part.Source.Value * (row.InDollars ? 1 : 1000);
+                    if (incomplete)
+                        h.FiledValue = null;
+                    else if (!row.Repaired)
+                        h.FiledValue = part.Source.Value * (row.InDollars ? 1 : 1000);
                     Revalue(part, context);
                     row.PublishedValue += h.Value;
                     AddOrMergeHolding(combined, h, part.ManagerEntry);
@@ -185,7 +212,8 @@ public partial class HoldingsImportService
 
     private static async Task PrepareLateReplay(
         EquiblesFinancialDbContext db, Guid holder, DateOnly report, string accession,
-        DateOnly filed, List<Guid> affected, HashSet<Guid> protectedIssuers,
+        DateOnly filed, bool addition, List<Guid> affected,
+        List<LateCusipPosition> book, List<LateCusipPosition> decisions,
         List<InstitutionalHolding> output, Dictionary<string, InstitutionalHolding> identities,
         Dictionary<string, HashSet<string>> source, CancellationToken token
     )
@@ -199,19 +227,50 @@ public partial class HoldingsImportService
             .Select(h => new { h.Id, h.EquityIssuerId, h.Cusip, h.ListedTicker,
                 h.FilingDate, h.AccessionNumber }).ToListAsync(token);
         var remove = new List<Guid>();
+        var protectedIssuers = new HashSet<Guid>();
         foreach (var h in existing)
         {
             if (h.ListedTicker != null && !source.Any(pair =>
                 identities[pair.Key].EquityIssuerId == h.EquityIssuerId
                 && LateWatch.Outright(identities[pair.Key]) && pair.Value.Contains(h.Cusip)))
                 continue;
+            var parts = decisions.Where(p => p.EquityIssuerId == h.EquityIssuerId).ToList();
             if (h.FilingDate > filed || (h.FilingDate == filed
                 && string.CompareOrdinal(h.AccessionNumber, accession) > 0))
+            {
                 protectedIssuers.Add(h.EquityIssuerId);
-            else if (!protectedIssuers.Contains(h.EquityIssuerId)
-                && !output.Any(row => LateWatch.Outright(row) && row.EquityIssuerId == h.EquityIssuerId
-                    && row.Cusip == h.Cusip && row.ListedTicker == h.ListedTicker))
-                remove.Add(h.Id);
+                foreach (var part in parts)
+                {
+                    part.SupersededBy = h.AccessionNumber;
+                    part.SupersededByAddition = true;
+                }
+                continue;
+            }
+            var kept = output.SingleOrDefault(row => LateWatch.Outright(row)
+                && row.EquityIssuerId == h.EquityIssuerId);
+            if (addition && h.AccessionNumber != accession)
+            {
+                if (kept == null)
+                    continue;
+                // Overwriting the last holding can erase the base filing's rollup as well.
+                // Keep its replay coordinates before the upsert loses the accession.
+                foreach (var part in parts)
+                {
+                    part.DisplacedAccession = h.AccessionNumber;
+                    part.DisplacedFilingDate = h.FilingDate;
+                }
+            }
+            if (kept != null && kept.Cusip == h.Cusip && kept.ListedTicker == h.ListedTicker)
+                continue;
+            remove.Add(h.Id);
+            if (addition && kept == null && h.AccessionNumber == accession)
+            {
+                var previous = book.FirstOrDefault(p => p.AccessionNumber == accession
+                    && p.EquityIssuerId == h.EquityIssuerId && p.DisplacedAccession != null);
+                if (previous?.DisplacedFilingDate is { } date)
+                    await new HoldingsImportFailureRepository(db).EnqueueLate(
+                        h.EquityIssuerId, previous.DisplacedAccession, previous.FilerCik, date, token);
+            }
         }
         if (remove.Count > 0)
         {
