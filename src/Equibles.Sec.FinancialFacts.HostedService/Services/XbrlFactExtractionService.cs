@@ -129,7 +129,13 @@ public class XbrlFactExtractionService
     // Version 24: Polish EPS rows can prove cents. Only inline reports still holding an
     // exact hundredfold discrepancy on the affected lines and units need another read.
     // Version 25: judge all periods of a disputed JSON per-share line from the retained report.
-    public const int CurrentVersion = 25;
+    // Version 26: a European report's per-share figure leaves its filed currency on what the page prints or, for
+    // earnings, on the report's own money (PerShareCurrency), and the row an earlier read stored in the currency it
+    // does not take is removed whatever its source.
+    public const int CurrentVersion = 26;
+
+    /// <summary>The version from which a read settles a per-share figure's currency on what the page prints.</summary>
+    public const int PerShareCurrencyVersion = 26;
 
     /// <summary>The first read covering other periods of a disputed JSON line.</summary>
     internal const int JsonPerShareReplayVersion = 25;
@@ -740,8 +746,8 @@ public class XbrlFactExtractionService
             && CoverShareCountTags.Contains(f.FinancialConcept.Tag)
         );
 
-    // The issuer's listing currencies are read only for a report that states a per-share figure in a
-    // currency its money facts never use, which almost no report does.
+    // The store is asked only for a report that states a per-share figure in a currency its money facts never use,
+    // which almost no report does.
     private async Task<(
         List<ParsedXbrlFact> Facts,
         List<ParsedXbrlFact> Superseded
@@ -752,27 +758,23 @@ public class XbrlFactExtractionService
     )
     {
         var currency = PerShareCurrency.ReportCurrency(parsed);
-        if (!PerShareCurrency.HasForeign(parsed, currency))
+        var foreign = PerShareCurrency.Foreign(parsed, currency);
+        if (foreign.Count == 0)
             return (parsed, []);
         using var scope = _scopeFactory.CreateScope();
-        var listings = scope.ServiceProvider.GetRequiredService<EquityListingRepository>();
-        var listingCurrencies = (
-            await listings
-                .GetAll()
-                .Where(l =>
-                    l.Security.EquityIssuerId == document.EquityIssuerId
-                    && l.TradingCurrency != null
-                )
-                .Select(l => l.TradingCurrency)
-                .Distinct()
-                .ToListAsync(cancellationToken)
-        ).ToHashSet(StringComparer.Ordinal);
+        var dbContext = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
+        if (document.XbrlType == XbrlType.JsonXbrl)
+            await PerShareCurrencyEvidence.TakeFromInlineCopy(
+                dbContext,
+                document,
+                foreign,
+                cancellationToken
+            );
         var (facts, superseded) = PerShareCurrency.Correct(
             parsed,
             currency,
-            listingCurrencies,
             await PerShareCurrencyEvidence.OtherReportCurrencies(
-                scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>(),
+                dbContext,
                 document,
                 cancellationToken
             )
@@ -780,7 +782,7 @@ public class XbrlFactExtractionService
         var restated = facts.Count(f => f.HasRestatedUnit);
         if (restated > 0)
             _logger.LogWarning(
-                "Restated {Count} per-share fact(s) of document {DocumentId} ({Accession}) from {Filed} to {Currency}, the report's only money currency.",
+                "Restated {Count} per-share fact(s) of document {DocumentId} ({Accession}) from {Filed}: its only money currency is {Currency}.",
                 restated,
                 document.Id,
                 document.AccessionNumber,
@@ -877,6 +879,62 @@ public class XbrlFactExtractionService
                 )
                 .ExecuteDeleteAsync(cancellationToken);
         }
+        // An xBRL-JSON copy takes its currency from what this report came to, so one that still stores a currency
+        // decided against here is read once more. It is never the one that sends another back.
+        if (document.XbrlType == XbrlType.JsonXbrl)
+            return;
+        var copies = await PerShareCurrencyEvidence
+            .Copies(dbContext, document)
+            .Where(copy =>
+                copy.XbrlType == XbrlType.JsonXbrl && copy.XbrlStatus == XbrlCaptureStatus.Captured
+            )
+            .Select(copy => copy.Id)
+            .ToListAsync(cancellationToken);
+        if (copies.Count == 0)
+            return;
+        var units = keys.Select(key => key.Unit).Distinct().ToList();
+        var copied = await dbContext
+            .Set<FinancialFact>()
+            .Where(f => copies.Contains(f.DocumentId.Value) && units.Contains(f.Unit))
+            .Select(f => new
+            {
+                f.DocumentId,
+                Key = new
+                {
+                    f.FinancialConceptId,
+                    f.Unit,
+                    f.PeriodStart,
+                    f.PeriodEnd,
+                    f.DimensionsKey,
+                },
+            })
+            .ToListAsync(cancellationToken);
+        var reread = copied
+            .Where(f =>
+                keys.Contains(
+                    (
+                        f.Key.FinancialConceptId,
+                        f.Key.Unit,
+                        f.Key.PeriodStart,
+                        f.Key.PeriodEnd,
+                        f.Key.DimensionsKey
+                    )
+                )
+            )
+            .Select(f => f.DocumentId.Value)
+            .Distinct()
+            .ToList();
+        if (reread.Count > 0)
+            await dbContext
+                .Set<Document>()
+                .Where(copy => reread.Contains(copy.Id))
+                .ExecuteUpdateAsync(
+                    setters =>
+                        setters
+                            .SetProperty(copy => copy.XbrlFactsVersion, 0)
+                            .SetProperty(copy => copy.XbrlFactsAttempts, 0),
+                    cancellationToken
+                );
     }
 
     private async Task WithdrawPeriodicFills(

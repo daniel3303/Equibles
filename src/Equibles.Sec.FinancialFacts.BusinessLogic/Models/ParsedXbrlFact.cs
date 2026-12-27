@@ -101,6 +101,13 @@ public class ParsedXbrlFact
     public PrintedPerShareUnit PrintedUnit { get; init; }
 
     /// <summary>
+    /// The ISO codes the page's print of a per-share figure can mean (<c>PrintedPerShareUnitReader</c>). Read only
+    /// for a figure whose unit is not the report's money currency; empty for every other fact and where the page
+    /// prints none.
+    /// </summary>
+    public IReadOnlyCollection<string> PrintedCurrencies { get; set; } = [];
+
+    /// <summary>
     /// What an earlier read made of a text whose decimal separator its declared format does not have (<c>1,16</c>
     /// filed as dot-decimal read 116). Null when the text fits its format. Rows stored by such a read still hold it.
     /// </summary>

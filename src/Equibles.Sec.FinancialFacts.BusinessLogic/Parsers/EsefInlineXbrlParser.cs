@@ -29,6 +29,6 @@ public static class EsefInlineXbrlParser
             html = html[1..];
         if (string.IsNullOrWhiteSpace(html) || !EsefInlineNamespaces.AreUnambiguous(html))
             return null;
-        return new InlineXbrlParser().ParseEnvelope(html);
+        return new InlineXbrlParser().ParseEnvelope(html, readPrintedCurrency: true);
     }
 }

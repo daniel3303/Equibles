@@ -113,7 +113,13 @@ public partial class InlineXbrlParser
     /// One pass over the envelope yielding both the numeric facts and the
     /// cover-page 12(b) listings — the document is DOM-parsed once for both.
     /// </summary>
-    public InlineXbrlParseResult ParseEnvelope(string html)
+    public InlineXbrlParseResult ParseEnvelope(string html) => ParseEnvelope(html, false);
+
+    /// <summary>
+    /// With <paramref name="readPrintedCurrency"/>, per-share figures in a currency the report's money does not use also
+    /// carry the currency the page prints them in.
+    /// </summary>
+    internal InlineXbrlParseResult ParseEnvelope(string html, bool readPrintedCurrency)
     {
         if (string.IsNullOrWhiteSpace(html))
             return new InlineXbrlParseResult();
@@ -128,12 +134,24 @@ public partial class InlineXbrlParser
 
         var facts = new List<ParsedXbrlFact>();
         var unreadable = new List<UnreadableXbrlFigure>();
+        var perShare = new List<(ParsedXbrlFact Fact, IElement Element)>();
         foreach (var element in FindByLocalName(document, NonFractionLocalName))
         {
             if (TryParseFact(element, contexts, units, namespaces, out var fact, out var refused))
+            {
                 facts.Add(fact);
+                if (readPrintedCurrency && PerShareCurrency.Of(fact) != null)
+                    perShare.Add((fact, element));
+            }
             else if (refused != null)
                 unreadable.Add(refused);
+        }
+        if (perShare.Count > 0)
+        {
+            var money = PerShareCurrency.MoneyCurrencies(facts);
+            foreach (var (fact, element) in perShare)
+                if (money.Any(currency => currency != PerShareCurrency.Of(fact)))
+                    fact.PrintedCurrencies = PrintedPerShareUnitReader.ReadCurrency(element);
         }
         var registrants = ReadCoverRegistrants(document, contexts, namespaces);
         return new InlineXbrlParseResult

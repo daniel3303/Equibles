@@ -1,6 +1,5 @@
 using System.Globalization;
 using Equibles.CommonStocks.Data.Models;
-using Equibles.CommonStocks.Repositories;
 using Equibles.Data;
 using Equibles.IntegrationTests.Helpers;
 using Equibles.Media.BusinessLogic;
@@ -28,6 +27,8 @@ public class PerShareCurrencyExtractionTests : ParadeDbMcpTestBase
     private const string Lei = "549300JUGBT2EH17X827";
     private const string Eps = EsefPerShareReport.BasicEps;
     private const string Paid = EsefPerShareReport.Dividend;
+    private const string Proposed =
+        "DividendsProposedOrDeclaredBeforeFinancialStatementsAuthorisedForIssueButNotRecognisedAsDistributionToOwnersPerShare";
 
     private EquityIssuer _issuer;
 
@@ -65,6 +66,112 @@ public class PerShareCurrencyExtractionTests : ParadeDbMcpTestBase
         (await Stored(copy))
             .Should()
             .Equal($"{Eps} 2025 0.79 AED/shares", $"{Eps} 2025 0.79 EUR/shares");
+    }
+
+    // Schouw & Co.'s interim report for the third quarter of 2024 tags its money in euros and prints "Earnings per
+    // share (DKK)". No other report of the issuer is stored.
+    [Fact]
+    public async Task Extract_PagePrintsTheFiledCurrency_KeepsItAndWithdrawsTheEarlierRestatement()
+    {
+        var report = await Seed(
+            2024,
+            await Excerpt("schouw-2024-q3"),
+            lei: "213800V2R9WMMZASKK57",
+            end: new DateOnly(2024, 9, 30)
+        );
+        await Extract(report);
+        var filed = await Stored(report);
+        filed.Should().HaveCount(10).And.OnlyContain(row => row.EndsWith("DKK/shares"));
+        await CopyRowsTo(report, "EUR/shares", FinancialFactSource.FilingXbrl);
+
+        await ExtractTwice(report);
+
+        (await Stored(report)).Should().Equal(filed);
+    }
+
+    // Atalaya Mining's 2024 report is in euros and declares its dividend in US dollars: "a final dividend of US$0.04".
+    [Fact]
+    public async Task Extract_DividendPrintedInAnotherCurrency_StaysInIt()
+    {
+        var report = await Seed(2024, await Excerpt("atalaya-2024"), lei: "549300QNQPXVRXGXOX56");
+        await Extract(report);
+        await CopyRowsTo(report, "EUR/shares", FinancialFactSource.FilingXbrl);
+
+        await ExtractTwice(report);
+
+        (await Stored(report))
+            .Should()
+            .Equal($"{Proposed} 2023 0.04 USD/shares", $"{Proposed} 2024 0.03 USD/shares");
+    }
+
+    // Heijmans' 2025 report prints "€ 2,37" and files it in dirhams, times a million. The scale gate withholds it, so
+    // the row an earlier read stored holds a false amount in a false currency.
+    [Fact]
+    public async Task Extract_FigureWithheldForItsScale_LeavesNoRowInEitherCurrency()
+    {
+        var report = await Seed(2025, await Excerpt("heijmans-2025"), lei: "724500OUE3PCA809DZ79");
+        var json = await Seed(
+            2025,
+            Json("724500OUE3PCA809DZ79", Proposed, 2025, "2370000.0", "AED"),
+            XbrlType.JsonXbrl,
+            "724500OUE3PCA809DZ79"
+        );
+        await StoreConcept(Proposed);
+        foreach (var file in new[] { report, json })
+            await Store(
+                file,
+                Proposed,
+                2025,
+                2_370_000m,
+                "AED/shares",
+                FinancialFactSource.CompanyFacts
+            );
+
+        await ExtractTwice(report);
+        await ExtractTwice(json);
+
+        (await Stored(report)).Should().BeEmpty();
+        // The JSON copy has no page: it follows the file that has one.
+        (await Stored(json))
+            .Should()
+            .BeEmpty();
+        (await DbContext.Set<FinancialFactRefusal>().AsNoTracking().ToListAsync())
+            .Should()
+            .HaveCount(2)
+            .And.OnlyContain(row => row.Unit == "EUR/shares" && row.Value == 2_370_000m);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Extract_JsonCopyOfAPrintedDividend_FollowsItWhicheverIsReadFirst(
+        bool jsonFirst
+    )
+    {
+        var report = await Seed(
+            2025,
+            new EsefPerShareReport()
+                .Money("Revenue", 2025, "6")
+                .Text("Dividend per share, EUR")
+                .PerShare(Paid, 2025, "0,29")
+                .Build(Lei, "EUR", "AED")
+        );
+        var json = await Seed(2025, Json(Lei, Paid, 2025, "0.29", "AED"), XbrlType.JsonXbrl);
+
+        if (jsonFirst)
+        {
+            await Extract(json);
+            (await Stored(json)).Should().Equal($"{Paid} 2025 0.29 AED/shares");
+        }
+        await Extract(report);
+        await DbContext.Entry(json).ReloadAsync();
+        // Only a copy that stores the currency decided against is read again.
+        json.XbrlFactsVersion.Should()
+            .Be(jsonFirst ? 0 : XbrlFactExtractionService.CurrentVersion - 1);
+        await ExtractTwice(json);
+
+        (await Stored(report)).Should().Equal($"{Paid} 2025 0.29 EUR/shares");
+        (await Stored(json)).Should().Equal($"{Paid} 2025 0.29 EUR/shares");
     }
 
     // Ence's 2023 report states two dividends of that year on one line: 0.274 tagged in euros and 0.29 in dirhams. Both
@@ -137,8 +244,7 @@ public class PerShareCurrencyExtractionTests : ParadeDbMcpTestBase
         var service = new XbrlFactExtractionService(
             ServiceScopeSubstitute.Create(
                 (typeof(EquiblesFinancialDbContext), context),
-                (typeof(FinancialConceptRepository), new FinancialConceptRepository(context)),
-                (typeof(EquityListingRepository), new EquityListingRepository(context))
+                (typeof(FinancialConceptRepository), new FinancialConceptRepository(context))
             ),
             new InlineXbrlParser(),
             new StandaloneXbrlParser(),
@@ -199,6 +305,51 @@ public class PerShareCurrencyExtractionTests : ParadeDbMcpTestBase
             FileContent = new Equibles.Media.Data.Models.FileContent { Bytes = bytes },
         };
 
+    private static string Json(string lei, string tag, int year, string value, string currency) =>
+        $$"""
+            {
+              "documentInfo": {
+                "documentType": "https://xbrl.org/2021/xbrl-json",
+                "taxonomy": ["https://xbrl.ifrs.org/taxonomy/2024-03-27/full_ifrs_entry_point.xsd"],
+                "namespaces": {
+                  "ifrs-full": "https://xbrl.ifrs.org/taxonomy/2024-03-27/ifrs-full",
+                  "iso4217": "http://www.xbrl.org/2003/iso4217",
+                  "scheme": "http://standards.iso.org/iso/17442",
+                  "xbrl": "https://xbrl.org/2021",
+                  "xbrli": "http://www.xbrl.org/2003/instance"
+                }
+              },
+              "facts": {
+                "f1": {
+                  "value": "6",
+                  "decimals": 0,
+                  "dimensions": {
+                    "concept": "ifrs-full:Revenue",
+                    "entity": "scheme:{{lei}}",
+                    "period": "{{year}}-01-01T00:00:00/{{year + 1}}-01-01T00:00:00",
+                    "unit": "iso4217:EUR"
+                  }
+                },
+                "f2": {
+                  "value": "{{value}}",
+                  "decimals": 2,
+                  "dimensions": {
+                    "concept": "ifrs-full:{{tag}}",
+                    "entity": "scheme:{{lei}}",
+                    "period": "{{year}}-01-01T00:00:00/{{year + 1}}-01-01T00:00:00",
+                    "unit": "iso4217:{{currency}}/xbrli:shares"
+                  }
+                }
+              }
+            }
+            """;
+
+    private async Task StoreConcept(string tag)
+    {
+        DbContext.Add(new FinancialConcept { Taxonomy = FactTaxonomy.IfrsFull, Tag = tag });
+        await DbContext.SaveChangesAsync();
+    }
+
     private async Task Store(
         Document document,
         string tag,
@@ -230,6 +381,20 @@ public class PerShareCurrencyExtractionTests : ParadeDbMcpTestBase
             }
         );
         await DbContext.SaveChangesAsync();
+    }
+
+    // What the earlier rule stored for these figures: the same amounts under the report's own currency.
+    private async Task CopyRowsTo(Document document, string unit, FinancialFactSource source)
+    {
+        foreach (var fact in await Facts(document).ToListAsync())
+        {
+            fact.Id = Guid.NewGuid();
+            fact.Unit = unit;
+            fact.Source = source;
+            DbContext.Add(fact);
+        }
+        await DbContext.SaveChangesAsync();
+        DbContext.ChangeTracker.Clear();
     }
 
     private IQueryable<FinancialFact> Facts(Document document) =>
