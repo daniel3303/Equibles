@@ -1,12 +1,12 @@
 using System.IO.Compression;
 using System.Text;
+using Equibles.CommonStocks.Data.Models;
 using Equibles.Data;
 using Equibles.Errors.BusinessLogic;
 using Equibles.Integrations.Sec.Contracts;
 using Equibles.IntegrationTests.Helpers;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.HostedService.Services;
-using Equibles.Sec.Repositories;
 using Equibles.Sec.Repositories.Models;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -17,7 +17,7 @@ using Xunit;
 namespace Equibles.IntegrationTests.Sec;
 
 /// <summary>
-/// The N-CEN data set import against Postgres, over real rows sliced from SEC's 2018 Q3 and 2026 Q3
+/// The N-CEN data set import against Postgres, over real rows sliced from SEC's 2018 Q3, 2026 Q1 and 2026 Q3
 /// archives: quarters import oldest first under a per-cycle cap, the ledger skips imported
 /// quarters, a re-posted or re-parsed quarter replaces its rows, and an amendment supersedes the
 /// funds it restates, across quarters too, while a series it omits stays current.
@@ -195,10 +195,14 @@ public class NCenDataSetImportServiceTests : IAsyncLifetime
         (await verify.Set<NCenRegistrantReport>().CountAsync()).Should().Be(6);
     }
 
-    [Fact]
-    public async Task QuarterReadBeforeThePerShareValues_IsReadAgainOnceAndKeepsThem()
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task OlderPerShareParser_ReplaysOnceAndOnlyReturnsTheRequestedSeries(int version)
     {
         const string pioneer = "0000940400-26-026182";
+        var nav = version == 1 ? "12.34" : "12,34";
+        decimal? oldNav = version == 1 ? null : 1234m;
         List(
             "2026q3_ncen.zip",
             Archive(
@@ -206,7 +210,7 @@ public class NCenDataSetImportServiceTests : IAsyncLifetime
                 rewrite: (table, line) =>
                     [
                         table == "FUND_REPORTED_INFO" && line.StartsWith(pioneer)
-                            ? WithPerShareValues(line, nav: "12.34", price: "11.05")
+                            ? WithPerShareValues(line, nav, price: "11.05")
                             : line,
                     ]
             )
@@ -216,13 +220,14 @@ public class NCenDataSetImportServiceTests : IAsyncLifetime
         {
             await older
                 .Set<NCenFundReport>()
+                .Where(fund => fund.AccessionNumber == pioneer)
                 .ExecuteUpdateAsync(set =>
-                    set.SetProperty(fund => fund.NavPerShare, (decimal?)null)
+                    set.SetProperty(fund => fund.NavPerShare, oldNav)
                         .SetProperty(fund => fund.MarketPricePerShare, (decimal?)null)
                 );
             await older
                 .Set<NCenDataSetImport>()
-                .ExecuteUpdateAsync(set => set.SetProperty(row => row.ParserVersion, 1));
+                .ExecuteUpdateAsync(set => set.SetProperty(row => row.ParserVersion, version));
         }
 
         await Sut().ImportPending(4, CancellationToken.None);
@@ -231,21 +236,93 @@ public class NCenDataSetImportServiceTests : IAsyncLifetime
         await _edgar.Received(2).DownloadStream(Folder + "2026q3_ncen.zip");
         await using var verify = _fixture.CreateDbContext();
         (await verify.Set<NCenRegistrantReport>().CountAsync()).Should().Be(6);
-        var values = await new NCenFilingRepository(verify).GetPerShareValues(
-            [pioneer, "0001004726-26-005736", "0000910472-26-011642"],
-            "S000029069"
+        var issuer = new EquityIssuer { Cik = "0001437249" };
+        verify.AddRange(
+            issuer,
+            new FundSeries
+            {
+                EquityIssuerId = issuer.Id,
+                LatestNportFilingId = Guid.NewGuid(),
+                IdentityKey = $"cs:{issuer.Id}:S000029069",
+                SeriesId = "S000029069",
+                Slug = "ls-opportunity-s000029069",
+            },
+            new NCenFiling
+            {
+                EquityIssuerId = issuer.Id,
+                AccessionNumber = "0000910472-26-011642",
+                ReportEndingPeriod = new DateOnly(2026, 5, 31),
+                InvestmentCompanyType = "N-1A",
+            }
         );
+        await verify.SaveChangesAsync();
+        var values = await NCenTestReader
+            .Create(verify)
+            .GetForFund(
+                issuer.Id,
+                "S000029069",
+                [pioneer, "0001004726-26-005736", "0000910472-26-011642"]
+            );
         // The caller's series picks its fund out of a trust; a trust without it answers nothing.
         values
             .Should()
             .BeEquivalentTo(
                 new Dictionary<string, NCenPerShareValues>
                 {
-                    [pioneer] = new(12.34m, 11.05m),
                     ["0000910472-26-011642"] = new(null, null),
                 }
             );
-        values[pioneer].PremiumOrDiscountPercent.Should().Be(-10.45m);
+        var replayed = await verify
+            .Set<NCenFundReport>()
+            .SingleAsync(fund => fund.AccessionNumber == pioneer);
+        replayed.NavPerShare.Should().Be(version == 1 ? 12.34m : null);
+        replayed.MarketPricePerShare.Should().Be(11.05m);
+    }
+
+    [Fact]
+    public async Task QuarterWithFiledPair_MatchesActiveListingAndItsPrimaryReport()
+    {
+        const string accession = "0001410368-26-001022";
+        List("2026q1_ncen.zip", Archive("2026q1"));
+        await Sut().ImportPending(4, CancellationToken.None);
+
+        await using var db = _fixture.CreateDbContext();
+        var owner = Equibles.TestSupport.EquityIssuerSeed.Create(Ticker: "FUND", Cik: "0001379400");
+        owner.Securities.Single().SecurityType = EquitySecurityKind.ClosedEndFund;
+        var retired = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "FUND",
+            Cik: "6789",
+            Active: false
+        );
+        db.AddRange(
+            owner,
+            retired,
+            new NCenFiling
+            {
+                EquityIssuerId = owner.Id,
+                AccessionNumber = accession,
+                ReportEndingPeriod = new DateOnly(2025, 10, 31),
+                InvestmentCompanyType = "N-2",
+            }
+        );
+        await db.SaveChangesAsync();
+        await db.Database.ExecuteSqlInterpolatedAsync(
+            $"""UPDATE "EquityIssuer" SET "SecondaryCiks" = NULL WHERE "Id" = {owner.Id}"""
+        );
+        db.ChangeTracker.Clear();
+        var reader = NCenTestReader.Create(db);
+
+        var values = await reader.GetForListing(owner.Id, "FUND", [accession]);
+
+        values[accession].NavPerShare.Should().Be(10.05m);
+        values[accession].MarketPricePerShare.Should().Be(9.59m);
+        values[accession].PremiumOrDiscountPercent.Should().Be(-4.58m);
+        (await reader.GetForListing(retired.Id, "FUND", [accession])).Should().BeEmpty();
+
+        await db.Set<EquityListing>()
+            .Where(line => line.Security.EquityIssuerId == retired.Id)
+            .ExecuteUpdateAsync(set => set.SetProperty(line => line.Active, true));
+        (await reader.GetForListing(owner.Id, "FUND", [accession])).Should().BeEmpty();
     }
 
     private static string WithPerShareValues(string line, string nav, string price)

@@ -26,8 +26,8 @@ namespace Equibles.Sec.HostedService.Services;
 public class NCenDataSetImportService
 {
     // Raise to re-import every stored quarter after a parser change.
-    // Version 2 reads the net asset value and market price per share.
-    internal const int ParserVersion = 2;
+    // Version 3 rechecks per-share values imported with permissive number grouping.
+    internal const int ParserVersion = 3;
 
     private const int InsertBatchSize = 500;
 
