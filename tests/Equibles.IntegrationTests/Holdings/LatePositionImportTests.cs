@@ -30,7 +30,7 @@ using Xunit.Abstractions;
 namespace Equibles.IntegrationTests.Holdings;
 
 [Collection(ParadeDbCollection.Name)]
-public class LatePositionImportTests(ParadeDbFixture fixture, ITestOutputHelper output) : IAsyncLifetime
+public partial class LatePositionImportTests(ParadeDbFixture fixture, ITestOutputHelper output) : IAsyncLifetime
 {
     private const string Old = "000001100";
     private const string Live = "000009100";
@@ -96,7 +96,7 @@ public class LatePositionImportTests(ParadeDbFixture fixture, ITestOutputHelper 
         var prices = Substitute.For<IStockPriceProvider>();
         prices.GetClosingPrices(Arg.Any<IEnumerable<(Guid, string, DateOnly)>>(), Arg.Any<CancellationToken>())
             .Returns(Task.FromResult(new Dictionary<(Guid, string, DateOnly), decimal>
-                { [(_issuer, null, Report)] = 100 }));
+                { [(_issuer, null, Report)] = 100, [(_other, null, Report)] = 100 }));
         return new HoldingsImportService(_services.GetRequiredService<IServiceScopeFactory>(),
             NullLogger<HoldingsImportService>.Instance,
             Options.Create(new WorkerOptions { EnforceLateCusipPositions = enforce }), prices, _bus);
