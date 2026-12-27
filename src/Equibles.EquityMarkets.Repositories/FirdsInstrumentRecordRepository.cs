@@ -1,7 +1,9 @@
+using System.Data.Common;
 using Equibles.Data;
 using Equibles.EquityMarkets.Data.Catalog;
 using Equibles.EquityMarkets.Data.Models;
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
 
 namespace Equibles.EquityMarkets.Repositories;
 
@@ -302,6 +304,71 @@ public class FirdsInstrumentRecordRepository(EquiblesFinancialDbContext dbContex
     private static string Columns(IEnumerable<FirdsInstrumentColumn> columns, string of = "") =>
         string.Join(", ", columns.Select(column => of + column.Quoted));
 
+    // pg_advisory_lock's first key, naming this lock family; the second is the authority's.
+    private const int LockFamily = 1163282537;
+
+    // The server process that granted the lock this context holds.
+    private int? _lockingSession;
+
+    // Holds the authority's register for this context until disposed, or answers null while another importer holds it. The
+    // lock outlives the transactions on purpose: a retirement goes by the keys one importer read, so no other may store a
+    // later statement between that read and the sweep. The connection stays open, and every write below runs on it.
+    public async Task<IAsyncDisposable> TryHoldRegister(
+        string authority,
+        CancellationToken cancellationToken = default
+    )
+    {
+        await DbContext.Database.OpenConnectionAsync(cancellationToken);
+        try
+        {
+            var granted = await DbContext
+                .Database.SqlQuery<bool>(
+                    $"SELECT pg_try_advisory_lock({LockFamily}, hashtext({authority})) AS \"Value\""
+                )
+                .SingleAsync(cancellationToken);
+            if (granted)
+            {
+                _lockingSession = Session;
+                return new RegisterHold(this, authority);
+            }
+        }
+        catch
+        {
+            await Release(authority);
+            throw;
+        }
+        await DbContext.Database.CloseConnectionAsync();
+        return null;
+    }
+
+    private int Session => ((NpgsqlConnection)DbContext.Database.GetDbConnection()).ProcessID;
+
+    // The pool resets a returned connection only when it is next used, so a lock left on it would outlast the import.
+    private async Task Release(string authority)
+    {
+        _lockingSession = null;
+        try
+        {
+            await DbContext.Database.ExecuteSqlAsync(
+                $"SELECT pg_advisory_unlock({LockFamily}, hashtext({authority}))"
+            );
+        }
+        catch (DbException)
+        {
+            // A session that no longer answers has ended, and its locks with it.
+        }
+        finally
+        {
+            await DbContext.Database.CloseConnectionAsync();
+        }
+    }
+
+    private sealed class RegisterHold(FirdsInstrumentRecordRepository records, string authority)
+        : IAsyncDisposable
+    {
+        public async ValueTask DisposeAsync() => await records.Release(authority);
+    }
+
     // Stores what a register states of each line, one statement per line, and returns how many rows that wrote. A line
     // whose stored row already says the same is not written at all, so its ObservedAt keeps saying since when.
     public Task<int> UpsertRange(
@@ -329,6 +396,7 @@ public class FirdsInstrumentRecordRepository(EquiblesFinancialDbContext dbContex
     // After a complete full set of one CFI category: every live row of that category whose key the set never stated is
     // gone. Another category's rows come from its own full set, so they are never swept here. The keys are what the
     // caller read, never what a stamp on the rows says, and unless all of them reached the database nothing is retired.
+    // An empty set retires the whole category: only the caller knows whether what it read may truly hold nothing.
     // ObservedAt stays: RemovedAt alone dates the end of a line the register simply stopped stating.
     public Task<int> RetireAbsent(
         string authority,
@@ -398,6 +466,11 @@ public class FirdsInstrumentRecordRepository(EquiblesFinancialDbContext dbContex
                     await DbContext.Database.OpenConnectionAsync(token);
                     try
                     {
+                        // A dropped connection reopens as another session, without the lock.
+                        if (_lockingSession is { } locking && locking != Session)
+                            throw new InvalidOperationException(
+                                "The database session holding the register's lock ended; nothing more is written in this pass."
+                            );
                         await using var transaction =
                             await DbContext.Database.BeginTransactionAsync(token);
                         var written = await work(token);

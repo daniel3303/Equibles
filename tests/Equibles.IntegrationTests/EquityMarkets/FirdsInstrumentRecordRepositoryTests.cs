@@ -4,6 +4,7 @@ using Equibles.EquityMarkets.Repositories;
 using Equibles.IntegrationTests.Helpers;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
+using Npgsql;
 
 namespace Equibles.IntegrationTests.EquityMarkets;
 
@@ -130,6 +131,41 @@ public class FirdsInstrumentRecordRepositoryTests(ParadeDbFixture fixture)
             .Should()
             .ThrowAsync<InvalidOperationException>()
             .WithMessage("0 of the 1 lines*no line is retired*");
+        (await Stored()).RemovedAt.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task TryHoldRegister_KeepsOthersOffThatAuthorityUntilReleased()
+    {
+        await using var context = Fixture.CreateDbContext();
+        var other = new FirdsInstrumentRecordRepository(context);
+
+        await using (await Records.TryHoldRegister("ESMA"))
+        {
+            (await other.TryHoldRegister("ESMA")).Should().BeNull();
+            await using var british = await other.TryHoldRegister("FCA");
+            british.Should().NotBeNull();
+        }
+
+        await using var released = await other.TryHoldRegister("ESMA");
+        released.Should().NotBeNull();
+    }
+
+    // The context reopens a dropped connection by itself, as a session that holds no lock.
+    [Fact]
+    public async Task AHolderWhoseSessionEnded_WritesNothingMore()
+    {
+        await Records.UpsertRange([Line(First)]);
+        await using var context = Fixture.CreateDbContext();
+        var holder = new FirdsInstrumentRecordRepository(context);
+        await using var hold = await holder.TryHoldRegister("ESMA");
+        var session = ((NpgsqlConnection)context.Database.GetDbConnection()).ProcessID;
+        await DbContext.Database.ExecuteSqlAsync($"SELECT pg_terminate_backend({session}, 5000)");
+        var retire = () =>
+            holder.RetireAbsent("ESMA", 'E', new HashSet<(string Isin, string Mic)>(), Later);
+
+        await retire.Should().ThrowAsync<Exception>("the connection dropped");
+        await retire.Should().ThrowAsync<InvalidOperationException>().WithMessage("*lock ended*");
         (await Stored()).RemovedAt.Should().BeNull();
     }
 

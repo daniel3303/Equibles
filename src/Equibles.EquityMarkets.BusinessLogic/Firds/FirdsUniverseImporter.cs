@@ -29,6 +29,7 @@ public class FirdsUniverseImporter(
 {
     // Each batch is one short transaction, so an import never holds row locks for a whole file.
     private const int BatchSize = 1_000;
+    private static readonly TimeSpan RegisterHeldDelay = TimeSpan.FromSeconds(1);
     private static readonly TimeSpan StaleDownloadAge = TimeSpan.FromDays(1);
     private static readonly TimeSpan IndexLookback = TimeSpan.FromDays(14);
 
@@ -61,6 +62,8 @@ public class FirdsUniverseImporter(
         using var scope = scopeFactory.CreateScope();
         var runs = scope.ServiceProvider.GetRequiredService<FirdsImportRunRepository>();
         var records = scope.ServiceProvider.GetRequiredService<FirdsInstrumentRecordRepository>();
+        // Taken before anything is read: whatever another importer recorded meanwhile is then never read twice.
+        await using var hold = await HoldRegister(records, index.Authority, cancellationToken);
         var latestFull = new Dictionary<char, DateOnly?>();
         foreach (var category in Categories)
             latestFull[category] = await runs.GetLatestFullPublication(
@@ -202,6 +205,28 @@ public class FirdsUniverseImporter(
         }
     }
 
+    // One importer at a time works on an authority's rows; a second one waits its turn. It asks again instead of waiting
+    // inside PostgreSQL, where one long statement would keep vacuum from every row that died since it began.
+    private async Task<IAsyncDisposable> HoldRegister(
+        FirdsInstrumentRecordRepository records,
+        string authority,
+        CancellationToken cancellationToken
+    )
+    {
+        var hold = await records.TryHoldRegister(authority, cancellationToken);
+        if (hold == null)
+            logger.LogInformation(
+                "Another importer is reading the {Authority} register; this one waits for it",
+                authority
+            );
+        while (hold == null)
+        {
+            await Task.Delay(RegisterHeldDelay, cancellationToken);
+            hold = await records.TryHoldRegister(authority, cancellationToken);
+        }
+        return hold;
+    }
+
     // Every commodity or note an exchange's own committed list names, on each register venue of its market: the only lines
     // whose debt rows are kept. A list that cannot be read names none and forgets the marker, so the next pass reads the
     // rows its deltas would have updated again.
@@ -299,6 +324,12 @@ public class FirdsUniverseImporter(
             var read = await Collect(part);
             parts.Add((part, read, held.Count - before));
         }
+        // A set that states debt but none of the named lines leaves nothing held, and their rows end below: unlike a whole
+        // category, a short list of lines can all leave the register. A set that states no record at all was not read.
+        if (parts.Sum(part => part.Read) == 0)
+            throw new InvalidDataException(
+                $"{index.Authority} full debt set {newest.Key:yyyy-MM-dd} states no record; no line is retired."
+            );
         foreach (
             var delta in files
                 .Where(file =>
@@ -511,6 +542,11 @@ public class FirdsUniverseImporter(
                     cancellationToken,
                     stated: stated
                 )
+            );
+        // No register loses a whole category between two sets: one that states no line of it was misread, or is broken.
+        if (stated.Count == 0)
+            throw new InvalidDataException(
+                $"{index.Authority} full {category} set {parts[0].PublishedOn:yyyy-MM-dd} states no line this stores; no line is retired."
             );
         var removed = await records.RetireAbsent(
             index.Authority,

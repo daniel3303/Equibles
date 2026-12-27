@@ -12,6 +12,7 @@ public partial class FirdsUniverseImporterTests
     private static readonly string Kept = Isin("PT", 1);
     private static readonly string Other = Isin("PT", 2);
     private static readonly string Dropped = Isin("PT", 3);
+    private static readonly string OtherFund = Record(Isin("PT", 4), cfi: "CEOGES", mic: "XETA");
 
     [Fact]
     public async Task AnIdenticalFullSet_RewritesNoRowAndKeepsEveryObservation()
@@ -98,8 +99,8 @@ public partial class FirdsUniverseImporterTests
         {
             var moving = Record(Kept, cfi: cfi, mic: "XETA");
             return cfi.StartsWith('E')
-                ? (Full(Record(Other), moving), FundSet())
-                : (Full(Record(Other)), FundSet(moving));
+                ? (Full(Record(Other), moving), FundSet(OtherFund))
+                : (Full(Record(Other)), FundSet(OtherFund, moving));
         }
         var index = new FakeIndex();
         var (equities, funds) = Sets(from);
@@ -255,6 +256,110 @@ public partial class FirdsUniverseImporterTests
 
         (await RetiredDebt()).Should().BeEquivalentTo([LeveragedIndex, EndedNote]);
         Rewritten(versions, await Versions()).Should().Be(2);
+    }
+
+    // Every part downloads and parses, and none states a line this stores.
+    [Theory]
+    [InlineData('E')]
+    [InlineData('C')]
+    public async Task AFullSetThatAdmitsNoLine_RetiresNothingAndRecordsNoRun(char category)
+    {
+        var index = new FakeIndex();
+        index.AddFull(FirstFull, Full(Record(Kept)));
+        index.AddFundFull(FirstFull, FundSet(OtherFund));
+        await Importer(index).Import(CancellationToken.None);
+        var versions = await Versions();
+        versions.Should().HaveCount(2);
+        var structured = Record(Other, cfi: "EYADFM", mic: "WBDM");
+        if (category == 'E')
+            index.AddFull(SecondFull, Full(structured), Full());
+        else
+            index.AddFundFull(SecondFull, FundSet());
+
+        await Importer(index).Import(CancellationToken.None);
+
+        index
+            .Downloads.Should()
+            .Contain(name => name.Contains($"{category}_{SecondFull:yyyyMMdd}"));
+        Rewritten(versions, await Versions()).Should().Be(0);
+        (await Rows()).Should().HaveCount(2).And.OnlyContain(row => row.RemovedAt == null);
+        (await IsFullSetRecorded(SecondFull)).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task NamedDebt_ASetThatStatesNoneOfTheNamedLinesRetiresThemAll()
+    {
+        var (index, notes) = LondonDebt();
+        await Importer(index, notes).Import(CancellationToken.None);
+        (await Debt()).Should().HaveCount(2).And.OnlyContain(row => row.RemovedAt == null);
+        var set = Fixture("FULINS_D_sample.xml");
+        // Gold is stated on two venues.
+        index.AddDebtFull(SecondFull, Without(Without(Without(set, Gold), Gold), EndedNote));
+
+        await Importer(index, notes).Import(CancellationToken.None);
+
+        (await RetiredDebt()).Should().BeEquivalentTo([Gold, EndedNote]);
+        (await IsFullSetRecorded(SecondFull)).Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task NamedDebt_ASetThatStatesNoRecordAtAllRetiresNothing()
+    {
+        var (index, notes) = LondonDebt();
+        await Importer(index, notes).Import(CancellationToken.None);
+        index.AddDebtFull(SecondFull, EmptyFull(Fixture("FULINS_D_sample.xml")));
+
+        await Importer(index, notes).Import(CancellationToken.None);
+
+        index.Downloads.Should().Contain($"FULINS_D_{SecondFull:yyyyMMdd}_01of01.zip");
+        (await Debt()).Should().HaveCount(2).And.OnlyContain(row => row.RemovedAt == null);
+        (await IsFullSetRecorded(SecondFull)).Should().BeFalse();
+    }
+
+    // The first importer is still reading the newer set when a second one starts, whose index already lists the delta that
+    // adds a line since. Were they to overlap, the first one's sweep would retire that line: its set never stated it.
+    [Fact]
+    public async Task TwoImportsOfOneAuthority_RunOneAfterTheOtherAndRetireNoLineEitherStated()
+    {
+        const string added = "US30609A1097";
+        var earlier = new FakeIndex();
+        earlier.AddFull(FirstFull, Full(Record(Kept), Record(Dropped)));
+        await Importer(earlier).Import(CancellationToken.None);
+        var reading = new TaskCompletionSource();
+        var release = new TaskCompletionSource();
+        var first = new FakeIndex
+        {
+            BeforeDownload = file =>
+            {
+                if (!file.FileName.EndsWith("_02of02.zip"))
+                    return Task.CompletedTask;
+                reading.TrySetResult();
+                return release.Task;
+            },
+        };
+        var second = new FakeIndex();
+        foreach (var index in new[] { first, second })
+            index.AddFull(SecondFull, Full(Record(Kept)), Full(Record(Other)));
+        second.AddDelta(SecondFull.AddDays(1), 1, 1, Fixture("DLTINS_sample.xml"));
+        await using var firstContext = base.Fixture.CreateDbContext();
+        await using var secondContext = base.Fixture.CreateDbContext();
+
+        var firstImport = Importer(first, context: firstContext).Import(CancellationToken.None);
+        await reading.Task.WaitAsync(TimeSpan.FromMinutes(1));
+        var secondImport = Importer(second, context: secondContext).Import(CancellationToken.None);
+        // Time enough for a second importer that does not wait to finish.
+        await Task.WhenAny(secondImport, Task.Delay(TimeSpan.FromSeconds(3)));
+        var readMeanwhile = second.Downloads.ToList();
+        release.SetResult();
+        await Task.WhenAll(firstImport, secondImport).WaitAsync(TimeSpan.FromMinutes(1));
+
+        var rows = await Rows();
+        rows.Where(row => row.RemovedAt != null).Select(row => row.Isin).Should().Equal(Dropped);
+        rows.Select(row => row.Isin).Should().Contain([Kept, Other, added]);
+        readMeanwhile.Should().BeEmpty("the register was held");
+        second
+            .Downloads.Should()
+            .Equal([$"DLTINS_{SecondFull.AddDays(1):yyyyMMdd}_01of01.zip"], "the set was recorded");
     }
 
     private async Task<List<string>> RetiredDebt() =>
