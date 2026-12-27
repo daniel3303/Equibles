@@ -88,6 +88,16 @@ public static class DerivedFourthQuarter
         return result;
     }
 
+    /// <summary>
+    /// Whether the row is a year less the nine months a later filing confirmed
+    /// (<see cref="FourthQuarterReading.ConfirmedNineMonths"/>), not less three quarters.
+    /// </summary>
+    internal static bool IsConfirmed(FinancialFact row) =>
+        row is { FiscalPeriod: SecFiscalPeriod.Q4, AsFirstFiled: false }
+        && row.WorkedOutFrom is [var year, var nineMonths]
+        && nineMonths.PeriodStart == year.PeriodStart
+        && nineMonths.PeriodEnd < row.PeriodStart;
+
     internal static FinancialFact Remainder(
         FinancialFact year,
         DateOnly start,

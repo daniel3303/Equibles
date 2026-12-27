@@ -61,14 +61,15 @@ public class ConfirmedFourthQuarterTests
     private FinancialFact Fourth(
         List<FinancialFact> facts,
         HashSet<FinancialFact> derived,
-        int year = 2024
+        int year = 2024,
+        ComparableRevenueTotals totals = null
     ) =>
         FlowFactRows
             .PickWithDerivedQuarters(
                 facts,
                 new Dictionary<Guid, int> { [_concept] = 0 },
                 false,
-                ComparableRevenueTotals.None,
+                totals ?? ComparableRevenueTotals.None,
                 facts,
                 derived,
                 FirstFiledReleaseChecks.NoStore
@@ -121,6 +122,66 @@ public class ConfirmedFourthQuarterTests
         fourth.Value.Should().Be(reported.Value);
         fourth.AccessionNumber.Should().Be(reported.AccessionNumber);
         derived.Should().NotContain(fourth);
+    }
+
+    // Invented: the quarters first come to 75, and the next year's reports restate them to the filed 70.
+    private List<FinancialFact> Revised(string year = "100000000", string thousands = "000") =>
+        Parse(
+            $"""
+            2024-01-01 2024-03-31 25000{thousands} Q1 2024-05-10 first
+            2024-04-01 2024-06-30 20000{thousands} Q2 2024-08-09 second
+            2024-07-01 2024-09-30 30000{thousands} Q3 2024-11-08 third
+            2024-01-01 2024-09-30 70000{thousands} Q3 2024-11-08 third
+            2024-01-01 2024-12-31 {year} FullYear 2025-02-14 annual
+            2024-01-01 2024-03-31 20000{thousands} Q1 2025-05-09 later-first
+            2024-04-01 2024-06-30 20000{thousands} Q2 2025-08-08 later-second
+            2024-07-01 2024-09-30 30000{thousands} Q3 2025-11-07 later-third
+            2024-01-01 2024-09-30 70000{thousands} Q3 2025-11-07 later-third
+            """
+        );
+
+    // The year is a proven revenue total. Its nine months may be the part another filing tagged alike.
+    [Theory]
+    [InlineData("no claim", 30_000_000)]
+    [InlineData("every figure proven", 30_000_000)]
+    [InlineData("nine months unproven", null)]
+    [InlineData("claims without comparison evidence", null)]
+    public void Statement_YearIsAProvenRevenueTotal_NeedsAComparableNineMonths(
+        string evidence,
+        int? fourth
+    )
+    {
+        var facts = Revised();
+        var figures = facts.ConvertAll(f =>
+        {
+            RevenueFiling.TryOf(f, out var filing).Should().BeTrue();
+            return new RevenueFigure(filing, _concept);
+        });
+        var part = Guid.NewGuid();
+        var claim = new RevenueTotalClaim(
+            figures[4].Filing,
+            part,
+            new HashSet<Guid> { part },
+            _concept,
+            60_000_000m,
+            100_000_000m,
+            RevenueIdentities.CostsAndExpenses,
+            false
+        );
+        RevenueTotals totals = evidence switch
+        {
+            "no claim" => ComparableRevenueTotals.None,
+            "every figure proven" => new ComparableRevenueTotals([claim], figures.ToHashSet()),
+            "nine months unproven" => new ComparableRevenueTotals(
+                [claim],
+                new HashSet<RevenueFigure>()
+            ),
+            _ => new RevenueTotals([claim]),
+        };
+
+        (Statement(facts, "Revenues", [], totals)?.Value).Should().Be(fourth);
+        if (totals is ComparableRevenueTotals comparable)
+            (Fourth(facts, [], totals: comparable)?.Value).Should().Be(fourth);
     }
 
     [Theory]
@@ -258,7 +319,8 @@ public class ConfirmedFourthQuarterTests
     private FinancialFact Statement(
         List<FinancialFact> facts,
         string tag,
-        List<FinancialFact> laterVersions
+        List<FinancialFact> laterVersions,
+        RevenueTotals totals = null
     )
     {
         var lines = FinancialStatementConcepts.For(FinancialStatementType.IncomeStatement);
@@ -275,6 +337,7 @@ public class ConfirmedFourthQuarterTests
                 ids,
                 new HashSet<Guid> { _concept },
                 facts[0].FiscalYear,
+                revenueTotals: totals,
                 laterVersions: laterVersions
             )
             .SingleOrDefault(f => f.FiscalPeriod == SecFiscalPeriod.Q4);
