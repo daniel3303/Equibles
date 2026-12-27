@@ -345,18 +345,16 @@ public class PrintedMoneyScaleTests
     [Fact]
     public void Judge_SeveralScalesUnderOneUnit_RecordsEachSpanAndTheFirstDisagreement()
     {
-        var reading = PrintedMoneyScale.Judge(
-            [
-                Figure(1, 0, true),
-                Figure(1, 3),
-                Figure(1, -6, true),
-                Figure(1, 0),
-                Figure(1, -6),
-                Figure(1, 3, true),
-                Figure(1, -6),
-                Figure(1, 2),
-            ]
-        );
+        var reading = PrintedMoneyScale.Judge([
+            Figure(1, 0, true),
+            Figure(1, 3),
+            Figure(1, -6, true),
+            Figure(1, 0),
+            Figure(1, -6),
+            Figure(1, 3, true),
+            Figure(1, -6),
+            Figure(1, 2),
+        ]);
 
         reading.Contradicting.Should().Be(3);
         reading.ContradictingInstants.Should().Be(1);
@@ -373,16 +371,14 @@ public class PrintedMoneyScaleTests
     public void Judge_LateFactorsAndAgreement_SurviveTruncationInReadingOrder()
     {
         var figures = Enumerable.Range(1, 40).Select(index => Figure(index, 3)).ToList();
-        figures.AddRange(
-            [
-                Figure(41, -9),
-                Figure(42, -6),
-                Figure(43, -3),
-                Figure(44, 6),
-                Figure(45, 9),
-                Figure(46, 0),
-            ]
-        );
+        figures.AddRange([
+            Figure(41, -9),
+            Figure(42, -6),
+            Figure(43, -3),
+            Figure(44, 6),
+            Figure(45, 9),
+            Figure(46, 0),
+        ]);
 
         var evidence = PrintedMoneyScale.Judge(figures).Evidence;
 
@@ -404,9 +400,12 @@ public class PrintedMoneyScaleTests
         var unbound = Figure(1, 3) with { Unit = null };
         var zero = Figure(2, 6) with { Fact = new ParsedXbrlFact { Value = 0 } };
 
-        var reading = PrintedMoneyScale.Judge(
-            [unbound, zero, Figure(3, 3), .. Enumerable.Repeat(unbound, 20)]
-        );
+        var reading = PrintedMoneyScale.Judge([
+            unbound,
+            zero,
+            Figure(3, 3),
+            .. Enumerable.Repeat(unbound, 20),
+        ]);
 
         reading.Reason.Should().Be(PrintedMoneyScaleReason.FewBound);
         reading.Evidence.OccurrenceCount.Should().Be(1);
