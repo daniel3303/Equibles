@@ -28,7 +28,7 @@ internal sealed class ChunkReplayPacer(ChunkReplayOptions options)
     /// </summary>
     public int Allowance(DateTimeOffset now)
     {
-        var perCycle = options.ChunksPerHour * options.IntervalMinutes / 60d;
+        var perCycle = (double)options.ChunksPerHour * options.IntervalMinutes / 60;
         var earned = _refilledAt is { } last
             ? options.ChunksPerHour * (now - last).TotalHours
             : perCycle;
