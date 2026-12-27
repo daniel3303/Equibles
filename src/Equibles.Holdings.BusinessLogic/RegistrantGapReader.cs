@@ -20,7 +20,9 @@ public class RegistrantGapReader(
     CusipCandidateVerdictRepository candidateVerdicts,
     CusipHandoverVerdictRepository recordedVerdicts,
     CusipReorgExchangeEvidenceRepository exchanges,
-    CusipOwnershipFilingReader ownershipFilings,
+    BeneficialOwnershipFilingDetailRepository ownershipFilings,
+    CusipSubjectFilingRepository subjectFilings,
+    CusipSubjectReadRepository subjectReads,
     FailToDeliverCusipSpanRepository spans,
     CusipArchiveFilingRepository archiveFilings,
     InstitutionalHoldingRepository holdings,
@@ -133,7 +135,10 @@ public class RegistrantGapReader(
     )
     {
         var numbers = refused.Select(row => row.Cusip).ToList();
-        var (filings, searched) = await ownershipFilings.Load(
+        var (filings, searched) = await CusipOwnershipFilings.Load(
+            ownershipFilings,
+            subjectFilings,
+            subjectReads,
             numbers,
             refused.ToDictionary(row => row.Cusip, row => row.LastSettledOn),
             cancellationToken

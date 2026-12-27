@@ -21,6 +21,7 @@ using Equibles.Sec.FinancialFacts.Repositories;
 using Equibles.Sec.HostedService.Services;
 using Equibles.Sec.Repositories;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using NSubstitute;
 using NSubstitute.ExceptionExtensions;
@@ -54,7 +55,11 @@ public class CusipOneForOneShadowServiceTests(ParadeDbFixture fixture) : IAsyncL
         Answer();
         var services = new ServiceCollection();
         services.AddLogging();
-        services.AddScoped(_ => fixture.CreateDbContext());
+        services.AddScoped(_ =>
+            fixture.CreateDbContext(options =>
+                options.AddInterceptors(new FailingShadowSaves(() => _isShadowFailing))
+            )
+        );
         services.AddScoped<EquityIssuerRepository>();
         services.AddScoped<EquityIssuerTickerEvidenceRepository>();
         services.AddScoped<FailToDeliverCusipSpanRepository>();
@@ -73,17 +78,13 @@ public class CusipOneForOneShadowServiceTests(ParadeDbFixture fixture) : IAsyncL
         services.AddScoped<RegistrantFilingListReadRepository>();
         services.AddScoped<LateCusipSeriesRepository>();
         services.AddScoped<LateCusipQuarterRepository>();
-        services.AddScoped<CusipOneForOneShadowRepository>(provider => new FailingShadows(
-            provider.GetRequiredService<EquiblesFinancialDbContext>(),
-            () => _isShadowFailing
-        ));
+        services.AddScoped<CusipOneForOneShadowRepository>();
         services.AddScoped<ErrorRepository>();
         services.AddScoped<ErrorManager>();
         services.AddSingleton<ErrorReporter>();
         services.AddScoped<CusipReorgExchangeEvidenceRepository>();
         services.AddScoped<CusipArchiveFilingRepository>();
         services.AddScoped<CusipHandoverEvidenceLoader>();
-        services.AddScoped<CusipOwnershipFilingReader>();
         services.AddScoped<CusipCandidateReader>();
         services.AddScoped<CusipCandidateVerdictService>();
         services.AddScoped<CusipOneForOneShadowService>();
@@ -710,11 +711,17 @@ public class CusipOneForOneShadowServiceTests(ParadeDbFixture fixture) : IAsyncL
             .SingleAsync();
     }
 
-    private sealed class FailingShadows(EquiblesFinancialDbContext context, Func<bool> isFailing)
-        : CusipOneForOneShadowRepository(context)
+    // Not a repository of its own: the hosts under test register every repository they find loaded.
+    private sealed class FailingShadowSaves(Func<bool> isFailing) : SaveChangesInterceptor
     {
-        public override Task SaveChanges() =>
-            isFailing() ? throw new DbUpdateException("down") : base.SaveChanges();
+        public override ValueTask<InterceptionResult<int>> SavingChangesAsync(
+            DbContextEventData eventData,
+            InterceptionResult<int> result,
+            CancellationToken cancellationToken = default
+        ) =>
+            isFailing() && eventData.Context.ChangeTracker.Entries<CusipOneForOneShadow>().Any()
+                ? throw new DbUpdateException("down")
+                : ValueTask.FromResult(result);
     }
 
     private sealed class Clock : TimeProvider

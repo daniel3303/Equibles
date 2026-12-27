@@ -422,19 +422,16 @@ public class CusipCandidateVerdictService(
                 recorded[key] = row.HandoverPath;
         }
 
-        var (filings, searched) = await services
-            .GetRequiredService<CusipOwnershipFilingReader>()
-            .Load(
-                candidates
-                    .Where(row => !row.IsNotCommon)
-                    .Select(row => row.Cusip)
-                    .Distinct()
-                    .ToList(),
-                candidates
-                    .GroupBy(row => row.Cusip)
-                    .ToDictionary(rows => rows.Key, rows => rows.Max(row => row.LastSettledOn)),
-                cancellationToken
-            );
+        var (filings, searched) = await CusipOwnershipFilings.Load(
+            services.GetRequiredService<BeneficialOwnershipFilingDetailRepository>(),
+            services.GetRequiredService<CusipSubjectFilingRepository>(),
+            services.GetRequiredService<CusipSubjectReadRepository>(),
+            candidates.Where(row => !row.IsNotCommon).Select(row => row.Cusip).Distinct().ToList(),
+            candidates
+                .GroupBy(row => row.Cusip)
+                .ToDictionary(rows => rows.Key, rows => rows.Max(row => row.LastSettledOn)),
+            cancellationToken
+        );
         return new UnrecordedVerdictEvidence
         {
             Archive = directory.Archive,

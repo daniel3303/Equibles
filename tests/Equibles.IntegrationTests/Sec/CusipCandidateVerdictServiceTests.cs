@@ -73,7 +73,6 @@ public class CusipCandidateVerdictServiceTests(ParadeDbFixture fixture) : IAsync
         services.AddScoped<CusipOneForOneShadowRepository>();
         services.AddScoped<CusipReorgExchangeEvidenceRepository>();
         services.AddScoped<CusipHandoverEvidenceLoader>();
-        services.AddScoped<CusipOwnershipFilingReader>();
         services.AddScoped<CusipOneForOneShadowService>();
         services.AddScoped<CusipCandidateReader>();
         services.AddScoped<CusipCandidateVerdictService>();

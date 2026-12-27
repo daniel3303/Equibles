@@ -1,18 +1,15 @@
 using Equibles.CommonStocks.BusinessLogic.CusipHandover;
-using Equibles.Core.AutoWiring;
 using Equibles.Holdings.Repositories;
 using Equibles.Sec.Repositories;
 using Microsoft.EntityFrameworkCore;
 
 namespace Equibles.Sec.FinancialFacts.BusinessLogic.CusipHandover;
 
-/// <summary>Reads the Schedule 13D and 13G filings that name a number no record holds.</summary>
-[Service]
-public class CusipOwnershipFilingReader(
-    BeneficialOwnershipFilingDetailRepository ownershipFilings,
-    CusipSubjectFilingRepository subjectFilings,
-    CusipSubjectReadRepository subjectReads
-)
+/// <summary>
+/// Reads the Schedule 13D and 13G filings that name a number no record holds. It takes the
+/// repositories, which every host registers; not every host that reads them scans this assembly.
+/// </summary>
+public static class CusipOwnershipFilings
 {
     /// <summary>
     /// The stored filings and the search hits, each accession once: the stored copy says whom it is
@@ -20,10 +17,13 @@ public class CusipOwnershipFilingReader(
     /// </summary>
     /// <param name="numbers">The numbers whose filings are read.</param>
     /// <param name="lastDays">The last day of each number, which its search has to reach.</param>
-    public async Task<(
+    public static async Task<(
         ILookup<string, OwnershipFiling> Filings,
         IReadOnlySet<string> Searched
     )> Load(
+        BeneficialOwnershipFilingDetailRepository ownershipFilings,
+        CusipSubjectFilingRepository subjectFilings,
+        CusipSubjectReadRepository subjectReads,
         IReadOnlyCollection<string> numbers,
         IReadOnlyDictionary<string, DateOnly> lastDays,
         CancellationToken cancellationToken
