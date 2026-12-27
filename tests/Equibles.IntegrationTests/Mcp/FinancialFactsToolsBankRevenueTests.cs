@@ -10,6 +10,7 @@ using Equibles.Sec.FinancialFacts.Mcp.Tools;
 using Equibles.Sec.FinancialFacts.Repositories;
 using Equibles.Sec.Repositories;
 using Equibles.TestSupport;
+using Microsoft.EntityFrameworkCore;
 
 namespace Equibles.IntegrationTests.Mcp;
 
@@ -415,12 +416,15 @@ public class FinancialFactsToolsBankRevenueTests : ParadeDbMcpTestBase
         foreach (var (tag, fact) in RecordedBankQuarters.Read(rows))
         {
             if (!concepts.TryGetValue(tag, out var concept))
-                concepts[tag] = concept = tag == "Revenues" ? DbContext.Set<FinancialConcept>().Local.Single(c => c.Tag == tag) : Concept(tag);
+                concepts[tag] = concept =
+                    DbContext.Set<FinancialConcept>().Local.SingleOrDefault(c => c.Tag == tag) ?? Concept(tag);
             fact.EquityIssuerId = stock.Id;
             fact.FinancialConceptId = concept.Id;
             DbContext.Set<FinancialFact>().Add(fact);
         }
         await DbContext.SaveChangesAsync();
+        // Without statistics on a freshly filled table the readers' plans can run past the command timeout.
+        await DbContext.Database.ExecuteSqlRawAsync("ANALYZE");
     }
 
     // The rows of one fiscal year, by the period and the figure each shows.
