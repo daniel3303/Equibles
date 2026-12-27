@@ -841,6 +841,47 @@ namespace Equibles.Migrations.Migrations
                     b.ToTable("EquityListingFormerSymbol");
                 });
 
+            modelBuilder.Entity("Equibles.CommonStocks.Data.Models.EquityListingFundSymbolStart", b =>
+                {
+                    b.Property<Guid>("EquityListingId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Ticker")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<DateTime?>("ConfirmedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("ConflictingCollisions")
+                        .HasColumnType("integer");
+
+                    b.Property<DateOnly>("FirstTradedOn")
+                        .HasColumnType("date");
+
+                    b.Property<int>("IdenticalCollisions")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("MovedRows")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTime>("RecordedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateOnly>("StartsOn")
+                        .HasColumnType("date");
+
+                    b.Property<DateOnly?>("WithdrawnFrom")
+                        .HasColumnType("date");
+
+                    b.Property<int>("WithdrawnRows")
+                        .HasColumnType("integer");
+
+                    b.HasKey("EquityListingId", "Ticker");
+
+                    b.ToTable("EquityListingFundSymbolStart");
+                });
+
             modelBuilder.Entity("Equibles.CommonStocks.Data.Models.EquityListingRetirementEvidence", b =>
                 {
                     b.Property<Guid>("Id")
@@ -10940,6 +10981,17 @@ namespace Equibles.Migrations.Migrations
                         .WithMany()
                         .HasForeignKey("EquityListingId")
                         .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Listing");
+                });
+
+            modelBuilder.Entity("Equibles.CommonStocks.Data.Models.EquityListingFundSymbolStart", b =>
+                {
+                    b.HasOne("Equibles.CommonStocks.Data.Models.EquityListing", "Listing")
+                        .WithMany()
+                        .HasForeignKey("EquityListingId")
+                        .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
 
                     b.Navigation("Listing");

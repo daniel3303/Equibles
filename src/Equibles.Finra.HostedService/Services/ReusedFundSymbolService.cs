@@ -110,9 +110,8 @@ public class ReusedFundSymbolService
     /// <returns>The number of fund listings with a recorded start.</returns>
     public async Task<int> Refresh(CancellationToken cancellationToken)
     {
-        var recorded = await RefreshStarts(cancellationToken);
-        await ReconcileRows(cancellationToken);
-        return recorded;
+        await RefreshStarts(cancellationToken);
+        return await ReconcileRows(cancellationToken);
     }
 
     /// <summary>
@@ -153,7 +152,7 @@ public class ReusedFundSymbolService
     private static (Guid EquityListingId, string Ticker) Key(EquityListingFundSymbolStart start) =>
         (start.EquityListingId, start.Ticker);
 
-    private async Task<int> RefreshStarts(CancellationToken cancellationToken)
+    private async Task RefreshStarts(CancellationToken cancellationToken)
     {
         var now = _timeProvider.GetUtcNow().UtcDateTime;
         var found = (
@@ -202,7 +201,6 @@ public class ReusedFundSymbolService
         await _dbContext.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
         _dbContext.ChangeTracker.Clear();
-        return stored.Count + found.Count;
     }
 
     // The dates from the new start, or from the first withdrawn one when the start goes, are the
@@ -247,7 +245,7 @@ public class ReusedFundSymbolService
         return true;
     }
 
-    private async Task ReconcileRows(CancellationToken cancellationToken)
+    private async Task<int> ReconcileRows(CancellationToken cancellationToken)
     {
         var recorded = await _dbContext
             .Set<EquityListingFundSymbolStart>()
@@ -273,7 +271,8 @@ public class ReusedFundSymbolService
             changed++;
             foreach (var counts in datasets)
             {
-                Log(start, counts);
+                if (counts.Early > 0 || counts.Excluded > 0)
+                    Log(start, counts);
                 totals = Sum(totals, counts);
             }
         }
@@ -292,6 +291,7 @@ public class ReusedFundSymbolService
             archiveRead ? 0 : acting,
             recorded - confirmed
         );
+        return recorded;
     }
 
     private async Task<(

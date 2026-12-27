@@ -16,7 +16,7 @@ using NSubstitute;
 namespace Equibles.IntegrationTests.Finra;
 
 /// <summary>A fund under a ticker another company used first, and the rows both are filed.</summary>
-internal static class FundSymbolSeed
+public static class FundSymbolSeed
 {
     public const string Ticker = "FNDX";
     public const string EarlierCusip = "123456109";

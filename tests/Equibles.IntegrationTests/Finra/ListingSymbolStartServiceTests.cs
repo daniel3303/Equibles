@@ -24,6 +24,7 @@ public class ListingSymbolStartServiceTests(ParadeDbFixture fixture) : ParadeDbM
             new ShortInterestRepository(DbContext),
             new OffExchangeVolumeRepository(DbContext),
             new FinraImportPartitionRepository(DbContext),
+            FundSymbolSeed.Service(DbContext, acts: false),
             TimeProvider.System,
             Substitute.For<ILogger<ListingSymbolStartService>>()
         );
