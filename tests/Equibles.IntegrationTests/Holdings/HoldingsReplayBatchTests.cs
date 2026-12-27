@@ -467,6 +467,8 @@ public class HoldingsReplayBatchTests(ParadeDbFixture fixture) : IAsyncLifetime
     public async Task Renew_MovesTheTimeLimit_ButNeverPastSevenDaysFromTheStart()
     {
         var batch = await OpenWithFirstConversion();
+        // PostgreSQL stores only microseconds, so use the same persisted start that Renew reads.
+        var persistedStart = (await GetOpen()).StartedAt;
         var later = new CusipConversionBatchCounts(2, 3, 40_000);
 
         (await Renew(batch.Id, TimeSpan.FromHours(12), later)).Should().BeTrue();
@@ -475,7 +477,7 @@ public class HoldingsReplayBatchTests(ParadeDbFixture fixture) : IAsyncLifetime
         renewed.ExpiresAt.Should().BeCloseTo(DateTime.UtcNow.AddHours(12), TimeSpan.FromMinutes(1));
 
         (await Renew(batch.Id, TimeSpan.FromDays(20), later)).Should().BeTrue();
-        (await GetOpen()).ExpiresAt.Should().Be(batch.StartedAt.AddDays(7));
+        (await GetOpen()).ExpiresAt.Should().Be(persistedStart.AddDays(7));
 
         await PassTimeLimit();
         (await Renew(batch.Id, Limit, later)).Should().BeFalse("an expired batch stays expired");
