@@ -1,0 +1,76 @@
+using Equibles.Sec.Data.Models;
+using Equibles.Sec.FinancialFacts.Data.Enums;
+using Equibles.Sec.FinancialFacts.Data.Statements;
+
+namespace Equibles.Sec.FinancialFacts.BusinessLogic.NotedFigures;
+
+/// <summary>
+/// A figure a filing states that a host does not hold as a fact, because something about it is not confirmed. The
+/// statement and fact tools show it, marked and with the host's note, only where they show nothing else for its
+/// period. It is for reading: nothing is worked out from it, compared with it or ranked by it.
+/// </summary>
+public sealed record NotedFigure
+{
+    public const string DefaultBasis = "Not confirmed";
+    public const string DefaultMarker = "(not confirmed)";
+
+    /// <summary>The concept the filing states it under, one of those the source was asked for.</summary>
+    public required FinancialConceptAliases.ConceptRef Concept { get; init; }
+
+    /// <summary>The first day covered; for a balance its own date, the same as <see cref="PeriodEnd"/>.</summary>
+    public required DateOnly PeriodStart { get; init; }
+
+    public required DateOnly PeriodEnd { get; init; }
+
+    /// <summary>The fiscal year as facts store it, the calendar year it ends in.</summary>
+    public required int FiscalYear { get; init; }
+
+    /// <summary>
+    /// The period it is shown for, whose length the dates must have: a half-year is <see cref="SecFiscalPeriod.H1"/>
+    /// or <see cref="SecFiscalPeriod.H2"/>, and a running total (six months of a company with quarters) has none, so
+    /// the tools leave it out.
+    /// </summary>
+    public required SecFiscalPeriod FiscalPeriod { get; init; }
+
+    public required decimal Value { get; init; }
+
+    public required string Unit { get; init; }
+
+    /// <summary>The form of the filing it comes from.</summary>
+    public required DocumentType Form { get; init; }
+
+    public required DateOnly FiledDate { get; init; }
+
+    public required string AccessionNumber { get; init; }
+
+    /// <summary>The stored filing, when the host has it.</summary>
+    public Guid? DocumentId { get; init; }
+
+    /// <summary>What is not confirmed, for the reader of the answer. A figure cannot be shown without it.</summary>
+    public required string Note
+    {
+        get;
+        init
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(value, nameof(Note));
+            field = value;
+        }
+    }
+
+    /// <summary>A shorter note for the answer's card; null shows <see cref="Note"/>.</summary>
+    public string CardNote { get; init; }
+
+    /// <summary>What a statement's Basis column reads.</summary>
+    public string Basis
+    {
+        get;
+        init => field = string.IsNullOrWhiteSpace(value) ? DefaultBasis : value;
+    } = DefaultBasis;
+
+    /// <summary>The mark beside the value in a history.</summary>
+    public string Marker
+    {
+        get;
+        init => field = string.IsNullOrWhiteSpace(value) ? DefaultMarker : value;
+    } = DefaultMarker;
+}

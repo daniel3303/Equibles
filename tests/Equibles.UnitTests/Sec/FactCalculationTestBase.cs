@@ -9,6 +9,7 @@ using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.BusinessLogic;
 using Equibles.Sec.FinancialFacts.BusinessLogic.AnnualFacts;
 using Equibles.Sec.FinancialFacts.BusinessLogic.Calculations;
+using Equibles.Sec.FinancialFacts.BusinessLogic.NotedFigures;
 using Equibles.Sec.FinancialFacts.BusinessLogic.Splits;
 using Equibles.Sec.FinancialFacts.Data;
 using Equibles.Sec.FinancialFacts.Data.Enums;
@@ -51,7 +52,8 @@ public abstract class FactCalculationTestBase : IDisposable
     protected FinancialFactsTools Facts(
         IAnnualFinancialFactsReader annual = null,
         INetIncomeFactsReader netIncome = null,
-        IFactCalculationReader calculations = null
+        IFactCalculationReader calculations = null,
+        INotedFigureSource noted = null
     ) =>
         new(
             new StatementFactRepository(Db),
@@ -63,13 +65,15 @@ public abstract class FactCalculationTestBase : IDisposable
             new DocumentRepository(Db),
             netIncomeFactsReader: netIncome,
             annualFactsReader: annual,
-            factCalculationReader: calculations
+            factCalculationReader: calculations,
+            notedFigureSource: noted
         );
 
     protected FinancialStatementTools Statements(
         IAnnualFinancialFactsReader annual = null,
         IFactCalculationReader calculations = null,
-        bool readsAnchors = false
+        bool readsAnchors = false,
+        INotedFigureSource noted = null
     ) =>
         new(
             new StatementFactRepository(Db),
@@ -83,7 +87,8 @@ public abstract class FactCalculationTestBase : IDisposable
                 ? new FinancialConceptAnchorRepository(Db)
                 : null,
             annualFactsReader: annual,
-            factCalculationReader: calculations
+            factCalculationReader: calculations,
+            notedFigureSource: noted
         );
 
     protected EquityIssuer Issuer(string ticker)
