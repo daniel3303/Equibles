@@ -4,6 +4,7 @@ using Equibles.CommonStocks.Repositories;
 using Equibles.Data;
 using Equibles.IntegrationTests.Helpers;
 using Equibles.Sec.Data.Models;
+using Equibles.Sec.FinancialFacts.Data.Models;
 using Equibles.Sec.Mcp.Tools;
 using Equibles.Sec.Repositories;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -25,6 +26,7 @@ public class NCenFundOperationsToolTests : IDisposable
             new NCenFilingRepository(_dbContext),
             new EquityIssuerRepository(_dbContext),
             new FundSeriesRepository(_dbContext),
+            NCenTestReader.Create(_dbContext),
             errorManager: null,
             NullLogger<NCenTools>.Instance
         );
@@ -124,6 +126,127 @@ public class NCenFundOperationsToolTests : IDisposable
             .IndexOf("2025-01-15", StringComparison.Ordinal)
             .Should()
             .BeLessThan(result.IndexOf("2023-01-05", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task GetFundNcenReports_PerShareValues_ShowStatedOnesAndNeverAZero()
+    {
+        EquityIssuer stock = SeedStock();
+        var stated = MakeFiling(stock.Id, "stated", new DateOnly(2025, 1, 15));
+        var silent = MakeFiling(stock.Id, "silent", new DateOnly(2024, 1, 15));
+        var unpublished = MakeFiling(stock.Id, "unpublished", new DateOnly(2026, 1, 15));
+        _dbContext.AddRange(stated, silent, unpublished);
+        _dbContext.Add(Registration(stock, "MXF", "Common Shares of Beneficial Interest"));
+        _dbContext.Add(
+            Report(stated, new NCenFundReport { NavPerShare = 20m, MarketPricePerShare = 17m })
+        );
+        _dbContext.Add(Report(silent, new NCenFundReport { NavPerShare = 21.5m }));
+        await _dbContext.SaveChangesAsync();
+
+        var result = await _tools.GetFundNcenReports("MXF");
+
+        result.Should().Contain("| $20.00 | $17.00 | -15.00% |");
+        result.Should().Contain("| $21.50 | not stated | not stated |");
+        result.Should().Contain("| not available | not available | not available |");
+        result.Should().Contain("as stated at the fund's fiscal year end in its annual SEC report");
+    }
+
+    [Fact]
+    public async Task GetFundNcenReports_SecondaryCommonShares_UseTheirOwnRegistration()
+    {
+        var stock = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "PREF",
+            SecondaryTickers: ["FUND-A"],
+            Cik: "65433",
+            Name: "Fund"
+        );
+        var filing = MakeFiling(stock.Id, "stated", new DateOnly(2025, 1, 15));
+        filing.ServiceProviders.Add(
+            new NCenServiceProvider
+            {
+                ProviderType = NCenServiceProviderType.PublicAccountant,
+                Name = "Filed Auditor",
+            }
+        );
+        _dbContext.AddRange(
+            stock,
+            filing,
+            Registration(stock, "PREF", "Preferred Shares"),
+            Registration(stock, "FUNDA", "Common Stock"),
+            Report(filing, new NCenFundReport { NavPerShare = 10.05m, MarketPricePerShare = 9.59m })
+        );
+        await _dbContext.SaveChangesAsync();
+
+        var common = await _tools.GetFundNcenReports("fund.a");
+        var preferred = await _tools.GetFundNcenReports("PREF");
+
+        common.Should().Contain("| $10.05 | $9.59 | -4.58% |");
+        preferred.Should().Contain("| not available | not available | not available |");
+        preferred.Should().Contain("Filed Auditor").And.Contain("811-02409");
+    }
+
+    [Fact]
+    public async Task GetFundNcenReports_IdlessProfile_DoesNotAuthorizeItsPreferredTicker()
+    {
+        var stock = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "FUND",
+            SecondaryTickers: ["PREF"],
+            Cik: "65433",
+            Name: "Fund"
+        );
+        var filing = MakeFiling(stock.Id, "stated", new DateOnly(2025, 1, 15));
+        _dbContext.AddRange(
+            stock,
+            filing,
+            new FundSeries
+            {
+                EquityIssuerId = stock.Id,
+                LatestNportFilingId = Guid.NewGuid(),
+                IdentityKey = $"cs:{stock.Id}",
+                Slug = "profile-65433",
+                SeriesId = "",
+                Ticker = "PREF",
+                ClassTickers = ["PREF"],
+            },
+            Registration(stock, "FUND", "Common Stock"),
+            Registration(stock, "PREF", "Preferred Shares"),
+            Report(filing, new NCenFundReport { NavPerShare = 10m, MarketPricePerShare = 11m })
+        );
+        await _dbContext.SaveChangesAsync();
+
+        var profile = await _tools.GetFundNcenReports("profile-65433");
+        var preferred = await _tools.GetFundNcenReports("PREF");
+
+        profile.Should().Contain("| $10.00 | $11.00 | +10.00% |");
+        preferred.Should().Contain("| not available | not available | not available |");
+    }
+
+    private static IssuerSecurityRegistration Registration(
+        EquityIssuer issuer,
+        string symbol,
+        string title
+    ) =>
+        new()
+        {
+            EquityIssuerId = issuer.Id,
+            TradingSymbol = symbol,
+            Title = title,
+        };
+
+    private static NCenRegistrantReport Report(NCenFiling filing, NCenFundReport fund)
+    {
+        var report = new NCenRegistrantReport
+        {
+            AccessionNumber = filing.AccessionNumber,
+            RegistrantCik = "65433",
+            ReportEndingPeriod = filing.ReportEndingPeriod,
+        };
+        fund.RegistrantReportId = report.Id;
+        fund.RegistrantCik = report.RegistrantCik;
+        fund.AccessionNumber = filing.AccessionNumber;
+        fund.ReportEndingPeriod = filing.ReportEndingPeriod;
+        report.Funds.Add(fund);
+        return report;
     }
 
     [Fact]

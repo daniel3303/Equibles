@@ -61,9 +61,11 @@ public static class FlowFactRows
         IReadOnlyCollection<FinancialFact> filedFacts,
         HashSet<FinancialFact> derived,
         FirstFiledReleaseChecks firstFiled,
+        WithheldBankRevenue withheld = null,
         bool operatingCashFlow = false
     )
     {
+        withheld ??= WithheldBankRevenue.None;
         var filed = new HashSet<FinancialFact>(facts, ReferenceEqualityComparer.Instance);
         var rejectNegative = nonNegative ? conceptPriority.Keys.ToHashSet() : null;
         var withQuarters = facts
@@ -80,8 +82,9 @@ public static class FlowFactRows
             );
             withQuarters = [.. cashFlow.WithoutRefused(withQuarters), .. cashFlow.Replacements];
         }
+        withQuarters = withheld.Filter(withQuarters, facts);
         derived.UnionWith(withQuarters.Where(f => !filed.Contains(f)));
-        var picked = Pick(withQuarters, conceptPriority, false, null);
+        var picked = withheld.Filter(Pick(withQuarters, conceptPriority, false, null), facts);
         var shown = new HashSet<FinancialFact>(picked, ReferenceEqualityComparer.Instance);
         // The figures another one stands for still show that a year was restated, to the reading without the checks
         // as well: that one has to be the figure shown today.
@@ -102,6 +105,7 @@ public static class FlowFactRows
             ),
             removed: removed
         );
+        withFourth = withheld.Filter(withFourth, facts);
         derived.UnionWith(withFourth.Where(f => !shown.Contains(f)));
         return firstFiled == null
             ? withFourth

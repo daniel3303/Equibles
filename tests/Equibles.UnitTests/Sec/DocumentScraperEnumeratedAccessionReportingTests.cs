@@ -115,6 +115,42 @@ public class DocumentScraperEnumeratedAccessionReportingTests
     }
 
     [Fact]
+    public async Task ProcessCompanyDocumentsWithScope_EnumeratesTransitionFormsOnlyWhenRequested()
+    {
+        using var db = NewDbContext();
+        var company = SeedCompany(db);
+        var requested = new List<string>();
+        _secEdgarClient
+            .GetCompanyFilings(
+                company.Cik,
+                Arg.Any<string>(),
+                Arg.Any<DateOnly?>(),
+                Arg.Any<DateOnly?>()
+            )
+            .Returns(call =>
+            {
+                requested.Add(call.ArgAt<string>(1));
+                return new List<FilingData>();
+            });
+
+        var defaults = BuildScraper(db, new DocumentScraperOptions());
+        await InvokeProcess(defaults, company, new ScrapingResult());
+        requested.Should().Contain(["10-K", "10-Q"]);
+        requested.Should().NotIntersectWith(["10-KT", "10-KT/A", "10-QT", "10-QT/A"]);
+
+        requested.Clear();
+        var optedIn = BuildScraper(
+            db,
+            new DocumentScraperOptions
+            {
+                DocumentTypesToSync = [DocumentType.TenQT, DocumentType.TenQTa],
+            }
+        );
+        await InvokeProcess(optedIn, company, new ScrapingResult());
+        requested.Should().Equal("10-QT", "10-QT/A");
+    }
+
+    [Fact]
     public async Task ProcessCompanyDocumentsWithScope_ReportsEnumeratedAccessions_EvenWhenAlreadyIngested()
     {
         using var db = NewDbContext();

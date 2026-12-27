@@ -121,7 +121,20 @@ public static class FilerStatementLineFacts
             .Select(statement => statement.Payload)
             .FirstOrDefaultAsync(cancellationToken);
         if (string.IsNullOrEmpty(payload))
-            return null;
+            return
+                statementType == FinancialStatementType.IncomeStatement
+                && fiscalPeriod == SecFiscalPeriod.FullYear
+                ? await EsefIncomeLineFacts.Read(
+                    knownFacts,
+                    financialConceptRepository,
+                    issuerId,
+                    lines,
+                    statementFacts,
+                    span,
+                    knownOn,
+                    cancellationToken
+                )
+                : null;
 
         var reported = JsonSerializer.Deserialize<ReportedStatementPayload>(payload);
         var merged = FilerStatementLines.Merge(lines, reported);

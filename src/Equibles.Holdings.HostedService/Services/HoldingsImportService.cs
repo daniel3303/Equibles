@@ -148,6 +148,9 @@ public class HoldingsImportService
                 IsComplete: false,
                 HoldingsUntouched: true
             );
+        // Before the dedup and before a restatement deletes the rollup of what it replaces: this
+        // is the only record of when each of them was filed.
+        await RecordFiledSubmissions(context, cancellationToken);
         DeduplicateSubmissions(context);
         var submissionCount = context.Submissions.Count;
         await ParseSummaryPages(context, cancellationToken);
@@ -208,6 +211,33 @@ public class HoldingsImportService
             IsComplete: true,
             InsertedHoldings: holdingsResult.Inserted,
             ConflictedFilings: holdingsResult.ConflictedAccessions
+        );
+    }
+
+    private async Task RecordFiledSubmissions(
+        ImportContext context,
+        CancellationToken cancellationToken
+    )
+    {
+        // Left unnamed: the import skips submissions outside its window, so its rows never prove
+        // that a data set was read whole.
+        var filed = context
+            .Submissions.Values.Select(submission =>
+                Form13FSubmissionReader.Create(
+                    submission,
+                    context.CoverPages.GetValueOrDefault(submission.AccessionNumber)?.AmendmentType,
+                    dataSetFileName: null
+                )
+            )
+            .Where(submission => submission != null)
+            .ToList();
+        if (filed.Count == 0)
+            return;
+        using var scope = _scopeFactory.CreateScope();
+        await Form13FSubmissionWriter.Record(
+            scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>(),
+            filed,
+            cancellationToken
         );
     }
 
@@ -463,6 +493,7 @@ public class HoldingsImportService
         {
             AccessionNumber = accession,
             FilingDate = GetValue(row, "FILING_DATE"),
+            StatedFilingDate = GetValue(row, "STATED_FILING_DATE"),
             PeriodOfReport = periodOfReport,
             FormType = formType,
             Cik = GetValue(row, "CIK")?.TrimStart('0'),

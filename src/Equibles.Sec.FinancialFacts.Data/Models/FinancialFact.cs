@@ -156,6 +156,13 @@ public class FinancialFact
     public bool AsFirstFiled { get; init; }
 
     /// <summary>
+    /// The figure a read-model copy was re-homed from by <see cref="Restamped"/>, null for every stored
+    /// fact. Lets provenance checks follow a sign-corrected figure across promotion or restamping.
+    /// </summary>
+    [NotMapped]
+    internal FinancialFact RestampedFrom { get; private set; }
+
+    /// <summary>
     /// A consolidated copy filed under another fiscal stamp, for read models that re-home a figure;
     /// a copy, never a mutation, since the source rows may be EF-tracked.
     /// </summary>
@@ -176,6 +183,7 @@ public class FinancialFact
             PeriodStart = PeriodStart,
             PeriodEnd = PeriodEnd,
             Value = Value,
+            Decimals = Decimals,
             FiscalYear = fiscalYear,
             FiscalPeriod = fiscalPeriod,
             Form = Form,
@@ -187,6 +195,7 @@ public class FinancialFact
             AliasPlaceConceptId = AliasPlaceConceptId,
             WorkedOutFrom = WorkedOutFrom,
             AsFirstFiled = asFirstFiled,
+            RestampedFrom = this,
         };
 
     /// <summary>

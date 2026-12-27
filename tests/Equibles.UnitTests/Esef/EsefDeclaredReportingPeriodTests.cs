@@ -36,7 +36,7 @@ public class EsefDeclaredReportingPeriodTests
     [InlineData("continued-date", false)]
     [InlineData("transformed-date", false)]
     [InlineData("nil-date", false)]
-    [InlineData("nested-date", false)]
+    [InlineData("nested-date", true)]
     [InlineData("bom", true)]
     public void DeclaredPeriod_RequiresConsistentOwnedDatesWithoutChangingFinancialProof(
         string shape,
@@ -143,8 +143,111 @@ public class EsefDeclaredReportingPeriodTests
         EsefAnnualPeriod.IsProvenInline(html, Lei, End).Should().Be(expected);
     }
 
-    private static string Declaration(string name, string value) =>
-        $"<ix:nonNumeric name=\"gsd:{name}\" contextRef=\"ctx-2\">{value}</ix:nonNumeric>";
+    [Theory]
+    [InlineData("cadeler-2025", "2025-12-31", true)]
+    [InlineData("dantax-2025", "2025-06-30", true)]
+    [InlineData("tivoli-2025", "2025-12-31", true)]
+    [InlineData("pharma-equity-group-2025", "2025-12-31", true)]
+    // Typed one day short, and typed the year before.
+    [InlineData("bioporto-2025", "2025-12-31", false)]
+    [InlineData("agf-2023", "2023-06-30", false)]
+    // A declared quarter whose flows are stated for twelve months.
+    [InlineData("pandora-2021", "2021-12-31", false)]
+    [InlineData("tcm-group-2025", "2025-12-31", false)]
+    public void RecordedDanishReport_IsAnnualOnlyWhenItsFieldsStateTheYear(
+        string report,
+        string periodEnd,
+        bool annual
+    )
+    {
+        var html = File.ReadAllText(Asset(report + "-reporting-period-excerpt.xhtml"));
+        var end = DateOnly.Parse(periodEnd);
+        var facts = EsefInlineXbrlParser.Parse(html);
+        var lei = facts[0].ConsolidatedLei;
+
+        EsefAnnualPeriod.IsProven(facts, lei, end).Should().BeTrue();
+        EsefAnnualPeriod.IsProvenInline(html, lei, end).Should().Be(annual);
+    }
+
+    [Theory]
+    [InlineData("date-day-month-year", "1/1/2025", "31/12/2025", true)]
+    [InlineData("date-month-day-year", "1/1/2025", "12/31/2025", true)]
+    [InlineData("date-month-day-year", "1/1/2025", "31/12/2025", false)]
+    [InlineData("date-day-month-year", "1/1/25", "31/12/25", false)]
+    [InlineData("date-day-month-year", "30/2/2025", "31/12/2025", false)]
+    [InlineData("date-day-monthname-year-da", "1. januar 2025", "31. DEC. 2025", true)]
+    [InlineData("date-day-monthname-year-da", "1. january 2025", "31. december 2025", true)]
+    [InlineData("date-day-monthname-year-da", "1. xyz 2025", "31. december 2025", false)]
+    [InlineData("date-year-month-day", "2025-01-01", "2025-12-31", false)]
+    public void DeclaredDates_AreReadByTheirRegisteredFormat(
+        string format,
+        string start,
+        string end,
+        bool expected
+    )
+    {
+        var declarations =
+            Declaration("ReportingPeriodStartDate", start, $"format=\"any:{format}\"")
+            + Declaration("ReportingPeriodEndDate", end, $"format=\"any:{format}\"");
+
+        Allows(declarations, "http://www.xbrl.org/inlineXBRL/transformation/2022-02-16")
+            .Should()
+            .Be(expected);
+        Allows(declarations, "https://example.org/transformation").Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData("<ix:continuation id=\"a\">-01-01</ix:continuation>", true)]
+    // The parts may stand in any order.
+    [InlineData(
+        "<ix:continuation id=\"b\">-01</ix:continuation><ix:continuation id=\"a\" continuedAt=\"b\">-01</ix:continuation>",
+        true
+    )]
+    [InlineData("<ix:continuation id=\"other\">-01-01</ix:continuation>", false)]
+    [InlineData(
+        "<ix:continuation id=\"a\">-01-01</ix:continuation><ix:continuation id=\"a\">-01-01</ix:continuation>",
+        false
+    )]
+    [InlineData("<ix:continuation id=\"a\" continuedAt=\"a\">-01-01</ix:continuation>", false)]
+    [InlineData(
+        "<ix:continuation id=\"a\" continuedAt=\"b\">-01</ix:continuation><ix:continuation id=\"b\" continuedAt=\"a\">-01</ix:continuation>",
+        false
+    )]
+    [InlineData(
+        "<ix:continuation id=\"a\" continuedAt=\"b\">-</ix:continuation><ix:continuation id=\"b\" continuedAt=\"c\">0</ix:continuation><ix:continuation id=\"c\" continuedAt=\"d\">1</ix:continuation><ix:continuation id=\"d\" continuedAt=\"e\">-</ix:continuation><ix:continuation id=\"e\">01</ix:continuation>",
+        false
+    )]
+    public void ContinuedDate_FollowsAShortChainOnly(string continuations, bool expected) =>
+        Allows(
+                Declaration("ReportingPeriodStartDate", "2025", "continuedAt=\"a\"")
+                    + Declaration("ReportingPeriodEndDate", "2025-12-31")
+                    + continuations
+            )
+            .Should()
+            .Be(expected);
+
+    [Fact]
+    public void DateFieldHoldingALongText_IsNoDate() =>
+        Allows(
+                Declaration("ReportingPeriodStartDate", "2025-01-01" + new string(' ', 400))
+                    + Declaration("ReportingPeriodEndDate", "2025-12-31")
+            )
+            .Should()
+            .BeFalse();
+
+    private static bool Allows(string declarations, string registry = null) =>
+        EsefAnnualPeriod.IsProvenInline(
+            File.ReadAllText(Asset("ennogie-2025-annual-excerpt.xhtml"))
+                .Replace(
+                    "</body>",
+                    $"<div xmlns:any=\"{registry ?? "urn:none"}\">{declarations}</div></body>"
+                ),
+            Lei,
+            End
+        );
+
+    private static string Declaration(string name, string value, string attributes = "") =>
+        $"<ix:nonNumeric {attributes} name=\"gsd:{name}\" contextRef=\"ctx-2\">{value}</ix:nonNumeric>";
 
     private static string Context(string id, string owner) =>
         $"""

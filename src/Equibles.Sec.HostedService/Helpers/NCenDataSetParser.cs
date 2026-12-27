@@ -10,7 +10,8 @@ namespace Equibles.Sec.HostedService.Helpers;
 /// <summary>
 /// Parses SEC's quarterly Form N-CEN data set archive into one report per N-CEN or N-CEN/A accession,
 /// with its funds, advisers, share classes and exchange listings, from the six tables they need.
-/// Every column read is required and every value must parse, so a format change fails loudly.
+/// Every column read is required and every value must parse, so a format change fails loudly. The two
+/// per-share columns are the exception: a data set may lack them, and a bad value is refused alone.
 /// </summary>
 public static partial class NCenDataSetParser
 {
@@ -168,6 +169,8 @@ public static partial class NCenDataSetParser
                     "FUND_REPORTED_INFO"
                 ),
             };
+            fund.NavPerShare = PerShare(funds, row, "NAV_PER_SHARE", fund);
+            fund.MarketPricePerShare = PerShare(funds, row, "MARKET_PRICE_PER_SHARE", fund);
             foreach (var (column, fundType) in FundTypeColumns)
             {
                 if (YesNo(funds.Value(row, column), "FUND_REPORTED_INFO") == true)
@@ -311,6 +314,36 @@ public static partial class NCenDataSetParser
             : throw new InvalidDataException(
                 $"N-CEN data set {table} has an unreadable amount '{value}'."
             );
+    }
+
+    // NumberStyles.Number alone reads a misplaced separator (12,34) as a different amount (1234).
+    [GeneratedRegex(@"\A\+?(?:(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)(?:\.[0-9]+)?|\.[0-9]+)\z")]
+    private static partial Regex PerSharePattern();
+
+    // Filers write 0 where the item does not apply to them, so only a value above zero is a statement.
+    private static decimal? PerShare(
+        NCenTsvTable table,
+        string[] row,
+        string column,
+        NCenFundData fund
+    )
+    {
+        var value = Text(table, row, column);
+        if (value == null)
+            return null;
+        if (
+            PerSharePattern().IsMatch(value)
+            && decimal.TryParse(
+                value,
+                NumberStyles.Number,
+                CultureInfo.InvariantCulture,
+                out var amount
+            )
+            && amount > 0
+        )
+            return amount;
+        fund.RefusedPerShareValues++;
+        return null;
     }
 
     private static int? Integer(string value, string table)

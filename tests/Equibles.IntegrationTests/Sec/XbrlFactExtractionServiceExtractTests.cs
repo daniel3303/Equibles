@@ -7,6 +7,7 @@ using Equibles.Errors.Data.Models;
 using Equibles.IntegrationTests.Helpers;
 using Equibles.Media.BusinessLogic;
 using Equibles.Sec.Data.Models;
+using Equibles.Sec.FinancialFacts.BusinessLogic;
 using Equibles.Sec.FinancialFacts.BusinessLogic.Parsers;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
@@ -334,7 +335,8 @@ public class XbrlFactExtractionServiceExtractTests : ParadeDbMcpTestBase
                     new InlineXbrlParser()
                 )
                 : null,
-            persistenceOptions
+            persistenceOptions,
+            trackingContext: DbContext
         );
     }
 
@@ -568,6 +570,281 @@ public class XbrlFactExtractionServiceExtractTests : ParadeDbMcpTestBase
                 && fact.DimensionsKey == ""
                 && fact.AccessionNumber == Accession
             );
+    }
+
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    public async Task Extract_ImpossibleAnnualDate_KeepsOnlyFiledEvidence(bool json, bool proof)
+    {
+        var document = await SeedEuropeanReport(json, proof);
+        var original = document.XbrlContent.FileContent.Bytes.ToArray();
+        var service = BuildSut();
+        await service.Extract(document, CancellationToken.None);
+        await service.Extract(document, CancellationToken.None);
+
+        await using var verify = Fixture.CreateDbContext();
+        var saved = await verify
+            .Set<Document>()
+            .Include(d => d.XbrlContent)
+                .ThenInclude(file => file.FileContent)
+            .SingleAsync(d => d.Id == document.Id);
+        saved.XbrlContent.FileContent.Bytes.Should().Equal(original);
+        var text = System.Text.Encoding.UTF8.GetString(GzipCompressor.Decompress(original));
+        var lei = document.Issuer.LegalEntityIdentifier;
+        var end = json
+            ? EsefAnnualPeriod.Prove(
+                new JsonXbrlParser().Parse(text),
+                lei,
+                saved.ReportingForDate,
+                saved.ReportingDate
+            )
+            : EsefAnnualPeriod.ProveInline(text, lei, saved.ReportingForDate, saved.ReportingDate);
+        var yearEnd = new DateOnly(2022, 12, 31);
+        end.Should().Be(proof ? yearEnd : null);
+        var facts = await verify
+            .Set<FinancialFact>()
+            .Where(f => f.DocumentId == document.Id)
+            .ToListAsync();
+        facts.Should().HaveCount(json ? 2 : 3);
+        facts.Should().OnlyContain(f => f.PeriodEnd == yearEnd && f.FiscalYear == 2022);
+        facts.Where(f => f.DimensionsKey != "").Should().HaveCount(json ? 0 : 1);
+        (await verify.Set<FinancialFactRefusal>().AnyAsync(r => r.DocumentId == document.Id))
+            .Should()
+            .BeFalse();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Extract_ReopenedDuringRead_RejectsFactsAndLateStamp(bool changePeriod)
+    {
+        var document = await SeedEuropeanReport(false, true);
+        document.XbrlFactsVersion = XbrlFactExtractionService.CurrentVersion - 1;
+        document.XbrlCalendarEvidenceFingerprint = "before";
+        await DbContext.SaveChangesAsync();
+        XbrlFactExtractionService.BeginAttempt(document, "after");
+
+        await using var other = Fixture.CreateDbContext();
+        await using var correction = await other.Database.BeginTransactionAsync();
+        var period = changePeriod ? new DateOnly(2022, 12, 31) : document.ReportingForDate;
+        await other
+            .Set<Document>()
+            .Where(d => d.Id == document.Id)
+            .ExecuteUpdateAsync(setters =>
+                setters
+                    .SetProperty(d => d.ReportingForDate, period)
+                    .SetProperty(d => d.XbrlFactsVersion, 0)
+                    .SetProperty(d => d.XbrlFactsAttempts, 0)
+            );
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var extraction = BuildSut().Extract(document, limit.Token);
+        await correction.CommitAsync(limit.Token);
+        await Assert.ThrowsAsync<DbUpdateConcurrencyException>(() => extraction);
+        (await other.Set<FinancialFact>().AnyAsync(f => f.DocumentId == document.Id))
+            .Should()
+            .BeFalse();
+        (await other.Set<FinancialDimensionSetMember>().AnyAsync()).Should().BeFalse();
+
+        document.XbrlFactsVersion = XbrlFactExtractionService.CurrentVersion;
+        (await EsefExtractionAttempt.TrySave(DbContext, document, limit.Token)).Should().BeFalse();
+        await DbContext.SaveChangesAsync();
+        var saved = await other.Set<Document>().SingleAsync(d => d.Id == document.Id);
+        saved.XbrlFactsVersion.Should().Be(0);
+        saved.XbrlFactsAttempts.Should().Be(0);
+        saved.XbrlCalendarEvidenceFingerprint.Should().Be("before");
+        saved.ReportingForDate.Should().Be(period);
+    }
+
+    [Fact]
+    public async Task TrySave_VersionResetWhileStampWaits_DoesNotMarkReopenedReportComplete()
+    {
+        var document = await SeedEuropeanReport(false, true);
+        document.XbrlFactsVersion = XbrlFactExtractionService.CurrentVersion - 1;
+        await DbContext.SaveChangesAsync();
+        XbrlFactExtractionService.BeginAttempt(document, "new-calendar");
+        await using var reader = Fixture.CreateDbContext();
+        await BuildSut(context: reader).Extract(document, CancellationToken.None);
+        document.XbrlFactsVersion = XbrlFactExtractionService.CurrentVersion;
+
+        await using var other = Fixture.CreateDbContext();
+        await using var correction = await other.Database.BeginTransactionAsync();
+        await other
+            .Set<Document>()
+            .Where(d => d.Id == document.Id)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(d => d.XbrlFactsVersion, 0));
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var pending = EsefExtractionAttempt.TrySave(DbContext, document, limit.Token);
+        await correction.CommitAsync(limit.Token);
+        (await pending).Should().BeFalse();
+        var saved = await other.Set<Document>().SingleAsync(d => d.Id == document.Id);
+        saved.XbrlFactsVersion.Should().Be(0);
+        saved.XbrlCalendarEvidenceFingerprint.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task Extract_MissingBounds_DefersWithoutPublishing()
+    {
+        var document = await SeedEuropeanReport(true, false);
+        document.ReportingForDate = default;
+        document.ReportingDate = default;
+        await DbContext.SaveChangesAsync();
+        await Assert.ThrowsAsync<InvalidDataException>(() =>
+            BuildSut().Extract(document, CancellationToken.None)
+        );
+        (await DbContext.Set<FinancialFact>().AnyAsync()).Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(Document.MaxXbrlFactsAttempts)]
+    public async Task TrySave_OnlyUnchangedReportKeepsAttemptFingerprint(int attempts)
+    {
+        var document = await SeedEuropeanReport(true, true);
+        XbrlFactExtractionService.BeginAttempt(document, "current");
+        document.XbrlFactsAttempts = attempts;
+        (await EsefExtractionAttempt.TrySave(DbContext, document, CancellationToken.None))
+            .Should()
+            .BeTrue();
+        var saved = await DbContext
+            .Set<Document>()
+            .Include(d => d.Issuer)
+            .SingleAsync(d => d.Id == document.Id);
+        saved.XbrlFactsAttempts.Should().Be(attempts);
+        saved.XbrlCalendarEvidenceFingerprint.Should().Be("current");
+        saved.XbrlFactsVersion.Should().Be(0);
+
+        await using var other = Fixture.CreateDbContext();
+        await other
+            .Set<Document>()
+            .Where(d => d.Id == saved.Id)
+            .ExecuteUpdateAsync(setters =>
+                setters.SetProperty(d => d.XbrlContentId, saved.ContentId)
+            );
+        XbrlFactExtractionService.BeginAttempt(saved, "late");
+        saved.XbrlFactsAttempts++;
+        (await EsefExtractionAttempt.TrySave(DbContext, saved, CancellationToken.None))
+            .Should()
+            .BeFalse();
+        var current = await other.Set<Document>().SingleAsync(d => d.Id == saved.Id);
+        current.XbrlFactsAttempts.Should().Be(attempts);
+        current.XbrlCalendarEvidenceFingerprint.Should().Be("current");
+    }
+
+    private async Task<Document> SeedEuropeanReport(bool json, bool proof)
+    {
+        const string lei = "YF0Y5B0IB8SM0ZFG9G81";
+        var flow = proof ? "ProfitLoss" : "Revenue";
+        var envelope = json
+            ? $$$"""
+                {"documentInfo":{"documentType":"https://xbrl.org/2021/xbrl-json","taxonomy":["report.xsd"],
+                  "namespaces":{"ifrs-full":"https://xbrl.ifrs.org/taxonomy/2022/ifrs-full","iso4217":"http://www.xbrl.org/2003/iso4217","lei":"http://standards.iso.org/iso/17442"}},
+                 "facts":{
+                  "a":{"value":"100","dimensions":{"concept":"ifrs-full:Assets","entity":"lei:{{{lei}}}","unit":"iso4217:EUR","period":"2023-01-01T00:00:00"}},
+                  "b":{"value":"10","dimensions":{"concept":"ifrs-full:{{{flow}}}","entity":"lei:{{{lei}}}","unit":"iso4217:EUR","period":"2022-01-01T00:00:00/2023-01-01T00:00:00"}},
+                  "c":{"value":"11","dimensions":{"concept":"ifrs-full:Equity","entity":"lei:{{{lei}}}","unit":"iso4217:EUR","period":"2033-01-01T00:00:00"}}
+                 }}
+                """
+            : (
+                await System.IO.File.ReadAllTextAsync(
+                    Path.Combine(
+                        AppContext.BaseDirectory,
+                        "TestAssets",
+                        "Esef",
+                        "aviva-2025-declared-dividend-excerpt.xhtml"
+                    )
+                )
+            )
+                .Replace("2025-", "2022-")
+                .Replace("2026-03-02", "2032-12-31")
+                .Replace("ifrs-full:ProfitLoss", $"ifrs-full:{flow}")
+                .Replace(
+                    "</ix:resources>",
+                    $"""
+                    <xbrli:context id="cut"><xbrli:entity><xbrli:identifier scheme="http://standards.iso.org/iso/17442">{lei}</xbrli:identifier></xbrli:entity><xbrli:period><xbrli:instant>2022-12-31</xbrli:instant></xbrli:period><xbrli:scenario><xbrldi:explicitMember dimension="ifrs-full:ComponentsOfEquityAxis">ifrs-full:IssuedCapitalMember</xbrldi:explicitMember></xbrli:scenario></xbrli:context>
+                    </ix:resources>
+                    """
+                )
+                .Replace(
+                    "</body>",
+                    """<ix:nonFraction name="ifrs-full:Equity" contextRef="cut" unitRef="u-5" decimals="0">7</ix:nonFraction></body>"""
+                );
+        var document = await SeedDocument(envelope);
+        document.DocumentType = DocumentType.EsefAnnualReport;
+        document.XbrlType = json ? XbrlType.JsonXbrl : XbrlType.InlineIxbrl;
+        document.ReportingForDate = new DateOnly(2032, 12, 31);
+        document.ReportingDate = new DateOnly(2023, 4, 4);
+        document.Issuer.Cik = null;
+        document.Issuer.LegalEntityIdentifier = lei;
+        await DbContext.SaveChangesAsync();
+        return document;
+    }
+
+    // Aviva's FY2025 report dates the dividend its board declared on 2 March 2026. An annual report publishes nothing
+    // later than its year, with or without a dimension; a general one nothing later than its filing day.
+    [Theory]
+    [InlineData("EsefAnnualReport", "2025-12-31", "2026-03-05", new[] { "Assets", "ProfitLoss" })]
+    [InlineData("EsefAnnualReport", "2032-12-31", "2026-03-01", new[] { "Assets", "ProfitLoss" })]
+    [InlineData("EsefReport", "2026-03-02", "2026-03-01", new[] { "Assets", "ProfitLoss" })]
+    [InlineData(
+        "EsefReport",
+        "2026-03-02",
+        "2026-03-05",
+        new[]
+        {
+            "Assets",
+            "DividendsProposedOrDeclaredBeforeFinancialStatementsAuthorisedForIssueButNotRecognisedAsDistributionToOwners",
+            "DividendsProposedOrDeclaredBeforeFinancialStatementsAuthorisedForIssueButNotRecognisedAsDistributionToOwnersPerShare",
+            "Equity",
+            "ProfitLoss",
+        }
+    )]
+    public async Task Extract_EuropeanReportWithLaterFigures_LeavesThemOut(
+        string form,
+        string reportingFor,
+        string filed,
+        string[] expected
+    )
+    {
+        const string lei = "YF0Y5B0IB8SM0ZFG9G81";
+        var html = await System.IO.File.ReadAllTextAsync(
+            Path.Combine(
+                AppContext.BaseDirectory,
+                "TestAssets",
+                "Esef",
+                "aviva-2025-declared-dividend-excerpt.xhtml"
+            )
+        );
+        html = html.Replace(
+                "</ix:resources>",
+                $"""
+                <xbrli:context id="qualified"><xbrli:entity><xbrli:identifier scheme="http://standards.iso.org/iso/17442">{lei}</xbrli:identifier></xbrli:entity><xbrli:period><xbrli:instant>2026-03-02</xbrli:instant></xbrli:period><xbrli:scenario><xbrldi:explicitMember dimension="ifrs-full:ComponentsOfEquityAxis">ifrs-full:IssuedCapitalMember</xbrldi:explicitMember></xbrli:scenario></xbrli:context>
+                </ix:resources>
+                """
+            )
+            .Replace(
+                "</body>",
+                """<ix:nonFraction name="ifrs-full:Equity" contextRef="qualified" unitRef="u-5" decimals="0">7</ix:nonFraction></body>"""
+            );
+        var document = await SeedDocument(html);
+        document.DocumentType = DocumentType.FromValue(form);
+        document.XbrlType = XbrlType.InlineIxbrl;
+        document.ReportingForDate = DateOnly.Parse(reportingFor);
+        document.ReportingDate = DateOnly.Parse(filed);
+        document.Issuer.Cik = null;
+        document.Issuer.LegalEntityIdentifier = lei;
+        await DbContext.SaveChangesAsync();
+
+        await BuildSut().Extract(document, CancellationToken.None);
+
+        var tags = await DbContext
+            .Set<FinancialFact>()
+            .Where(fact => fact.EquityIssuerId == document.EquityIssuerId)
+            .Select(fact => fact.FinancialConcept.Tag)
+            .ToListAsync();
+        tags.Should().BeEquivalentTo(expected);
     }
 
     // Legrand tags its fixed-asset purchases with its own concept from FY2023; the JSON years must land on the same

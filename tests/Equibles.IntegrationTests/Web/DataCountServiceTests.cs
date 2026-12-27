@@ -289,6 +289,36 @@ public class DataCountServiceTests : IDisposable
         result.Should().Be(3);
     }
 
+    // The query filter hides trades with an impossible date, so the exact count must leave them out.
+    [Fact]
+    public async Task GetInsiderTransactionCount_LeavesOutTradesDatedAfterTheirFiling()
+    {
+        EquityIssuer stock = CreateStock();
+        var owner = CreateInsiderOwner();
+        foreach (var transactionYear in new[] { 2025, 2035 })
+        {
+            _dbContext
+                .Set<InsiderTransaction>()
+                .Add(
+                    new InsiderTransaction
+                    {
+                        EquityIssuerId = stock.Id,
+                        InsiderOwnerId = owner.Id,
+                        FilingDate = new DateOnly(2025, 3, 1),
+                        TransactionDate = new DateOnly(transactionYear, 2, 28),
+                        TransactionCode = TransactionCode.Purchase,
+                        SecurityTitle = "Common Stock",
+                        AccessionNumber = $"0001-25-{transactionYear}",
+                    }
+                );
+        }
+        await _dbContext.SaveChangesAsync();
+
+        var result = await _service.GetInsiderTransactionCount();
+
+        result.Should().Be(1);
+    }
+
     // ── GetCongressionalTradeCount ──────────────────────────────────────
 
     [Fact]

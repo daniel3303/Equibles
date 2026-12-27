@@ -22,6 +22,7 @@ public class RagManager : IRagManager
     private readonly IDocumentExcerptLinkBuilder _excerptLinkBuilder;
     private readonly DocumentRepository _documentRepository;
     private readonly IFileManager _fileManager;
+    private readonly FundPassages _fundPassages;
 
     // Each text is one read of the content store, one after the other, so a very wide search stops
     // looking up table openings and says so.
@@ -30,14 +31,16 @@ public class RagManager : IRagManager
     // The link builder is an OPTIONAL dependency by design: the framework registers no
     // implementation, and the DI container falls back to the default (null) when a
     // deployment has not registered a public document viewer to link into. Without the document
-    // repository and file manager, excerpts that start inside a table carry no opening rows.
+    // repository and file manager, excerpts that start inside a table carry no opening rows, and
+    // without the fund passages none names its fund.
     public RagManager(
         HybridChunkSearcher hybridChunkSearcher,
         EquityIssuerRepository commonStockRepository,
         ILogger<RagManager> logger,
         IDocumentExcerptLinkBuilder excerptLinkBuilder = null,
         DocumentRepository documentRepository = null,
-        IFileManager fileManager = null
+        IFileManager fileManager = null,
+        FundPassages fundPassages = null
     )
     {
         _hybridChunkSearcher = hybridChunkSearcher;
@@ -46,6 +49,7 @@ public class RagManager : IRagManager
         _excerptLinkBuilder = excerptLinkBuilder;
         _documentRepository = documentRepository;
         _fileManager = fileManager;
+        _fundPassages = fundPassages;
     }
 
     public async Task<List<Chunk>> SearchRelevantChunks(
@@ -124,9 +128,32 @@ public class RagManager : IRagManager
             )
         ).Chunks;
 
-    public async Task<ChunkSearchOutcome> SearchRelevantChunksByCompanyDetailed(
+    public Task<ChunkSearchOutcome> SearchRelevantChunksByCompanyDetailed(
         string query,
         string ticker,
+        int maxResults = 5,
+        IReadOnlyCollection<DocumentType> documentTypes = null,
+        DateOnly? startDate = null,
+        DateOnly? endDate = null,
+        bool broadenSparseResults = false,
+        SearchMatch match = SearchMatch.Ranked
+    ) =>
+        SearchRelevantChunksByFundDetailed(
+            query,
+            ticker,
+            fundSeriesId: null,
+            maxResults,
+            documentTypes,
+            startDate,
+            endDate,
+            broadenSparseResults,
+            match
+        );
+
+    public async Task<ChunkSearchOutcome> SearchRelevantChunksByFundDetailed(
+        string query,
+        string ticker,
+        string fundSeriesId,
         int maxResults = 5,
         IReadOnlyCollection<DocumentType> documentTypes = null,
         DateOnly? startDate = null,
@@ -144,7 +171,8 @@ public class RagManager : IRagManager
             startDate: startDate,
             endDate: endDate,
             disjunctiveFallback: broadenSparseResults,
-            match: match
+            match: match,
+            fundSeriesId: fundSeriesId
         );
 
         _logger.LogInformation(
@@ -229,6 +257,7 @@ public class RagManager : IRagManager
             c.Document.ReportingDate,
         });
 
+        var funds = _fundPassages == null ? null : await _fundPassages.NameFunds(chunks);
         var canReadTexts = _documentRepository != null && _fileManager != null;
         var textsRead = 0;
         foreach (var group in groupedChunks)
@@ -259,10 +288,12 @@ public class RagManager : IRagManager
                 var content = RenderExcerptContent(excerpt);
                 if (!string.IsNullOrWhiteSpace(content))
                 {
+                    var known = funds?.GetValueOrDefault(chunk.Id);
+                    var fund = known == null ? string.Empty : $" — {known.Label}";
                     context.AppendLine(
                         chunk.StartLineNumber > 0
-                            ? $"**Excerpt {chunk.Index + 1} (line ~{(chunk.StartLineNumber + excerpt.LinesAbove).ToString("N0", CultureInfo.InvariantCulture)}):**"
-                            : $"**Excerpt {chunk.Index + 1}:**"
+                            ? $"**Excerpt {chunk.Index + 1} (line ~{(chunk.StartLineNumber + excerpt.LinesAbove).ToString("N0", CultureInfo.InvariantCulture)}){fund}:**"
+                            : $"**Excerpt {chunk.Index + 1}{fund}:**"
                     );
                     if (canReadTexts && MayStartInTable(excerpt.Text))
                     {
@@ -273,7 +304,9 @@ public class RagManager : IRagManager
                             tableNotes = await ReadTableNotes(group.Key.Id);
                         }
                         context.Append(
-                            textAsked ? tableNotes?.Above(chunk, excerpt) : OpeningNotLookedUp
+                            textAsked
+                                ? tableNotes?.Above(chunk, excerpt, known?.OtherParts)
+                                : OpeningNotLookedUp
                         );
                     }
                     context.AppendLine(content);

@@ -130,6 +130,19 @@ public class ReleaseStatementMatcherTests
     }
 
     [Fact]
+    public void Match_FilerExtensionWithRegulatorQName_CannotSupplyARegulatorBalance()
+    {
+        const string tag = "jppfs_cor:LongTermLoansPayable";
+        _facts.RemoveAll(f => f.Tag == "ctre:TermLoan");
+        AddFact(tag, YearEnd2025, YearEnd2025, 496_404_000m, SecFiscalPeriod.FullYear);
+        AddLine(tag, "Senior unsecured term loan, net");
+
+        var figures = Match(IncomeStatement + "\n\n" + BalanceSheet);
+        Figure(figures, "Assets", Q3End2026, Q3End2026).Value.Should().Be(7_706_317_000m);
+        figures.Should().NotContain(f => f.ConceptId == _concepts[tag]);
+    }
+
+    [Fact]
     public void Match_ExpensePrintedAsNegative_KeepsTheSignOnFile()
     {
         var figures = Match(IncomeStatement);
