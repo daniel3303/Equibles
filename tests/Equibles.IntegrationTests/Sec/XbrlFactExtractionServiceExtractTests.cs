@@ -495,7 +495,10 @@ public class XbrlFactExtractionServiceExtractTests : ParadeDbMcpTestBase
                     .BeTrue();
             }
         );
-        await using var services = Writers(observer, new FailedCommit());
+        await using var services = Writers(
+            observer,
+            new FailedCommit(() => observer.Publications > 0)
+        );
         var service = BuildSut(factory: services.GetRequiredService<IServiceScopeFactory>());
         var error = await Assert.ThrowsAsync<InvalidOperationException>(() =>
             service.Extract(document, CancellationToken.None)
@@ -509,14 +512,18 @@ public class XbrlFactExtractionServiceExtractTests : ParadeDbMcpTestBase
             .BeFalse();
     }
 
-    private sealed class FailedCommit : DbTransactionInterceptor
+    // The cover's evidence commits on its own before the figures are published.
+    private sealed class FailedCommit(Func<bool> published) : DbTransactionInterceptor
     {
         public override ValueTask<InterceptionResult> TransactionCommittingAsync(
             DbTransaction transaction,
             TransactionEventData eventData,
             InterceptionResult result,
             CancellationToken cancellationToken = default
-        ) => throw new InvalidOperationException("Commit refused");
+        ) =>
+            published()
+                ? throw new InvalidOperationException("Commit refused")
+                : ValueTask.FromResult(result);
     }
 
     [Fact]

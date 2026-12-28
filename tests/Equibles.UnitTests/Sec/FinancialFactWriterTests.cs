@@ -8,7 +8,9 @@ public class FinancialFactWriterTests
     // returns a query, as its caller can write through that query without naming the table.
     private static readonly Regex Access = new(
         @"\b(?:Db)?Set\s*<\s*Financial(Fact|Concept)\s*>"
-            + @"|\b(DELETE\s+FROM|UPDATE|INSERT\s+INTO|MERGE\s+INTO|COPY|TRUNCATE(?:\s+TABLE)?)\s+[\\ ""]*Financial(Fact|Concept)\b",
+            + @"|\b(DELETE\s+FROM|UPDATE|INSERT\s+INTO|MERGE\s+INTO|COPY|TRUNCATE(?:\s+TABLE)?)\s+[\\ ""]*Financial(Fact|Concept)\b"
+            // A table name filled in at run time can be either one in a file that names them.
+            + @"|\b(DELETE\s+FROM|INSERT\s+INTO|MERGE\s+INTO|COPY|UPDATE|TRUNCATE(?:\s+TABLE)?)\s+[\\ ""]*\{",
         RegexOptions.IgnoreCase
     );
     private static readonly Regex Mutation = new(
@@ -80,7 +82,8 @@ public class FinancialFactWriterTests
                     "PerShareScaleGate.Write",
                     "PerShareScaleGate.SlotOf",
                     "PerShareScaleGate.Restore",
-                    "EquityIssuerMergeManager.MergeCore",
+                    // Every report figure table of an issuer merge, inside MergeCore's locks.
+                    "EquityReportFigureTables.Withdraw",
                     // Instant balance concepts and their refusal ledger.
                     "BalanceSheetRefusalGate.Load",
                     "BalanceSheetRefusalGate.Apply",
@@ -103,6 +106,8 @@ public class FinancialFactWriterTests
                     "PerShareCurrencyEvidence.OtherReportCurrencies",
                     "PerShareCurrencyEvidence.Figures",
                     "PerShareCurrencyReplay.Due",
+                    "CoverEvidenceReplay.PerShareKeys",
+                    "CoverEvidenceReplay.PerShareConcepts",
                     "PerShareScaleReplay.PerShareConcepts",
                     "PerShareScaleReplay.PerShareFigures",
                     "PerShareScaleReplay.Due",
