@@ -1241,6 +1241,7 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
 
         for (var attempt = 0; attempt <= MaxRetries; attempt++)
         {
+            var waitStarted = System.Diagnostics.Stopwatch.GetTimestamp();
             await (
                 archive?.Admit(_rateLimiter, cancellationToken)
                 ?? _rateLimiter.WaitAsync(urgent: !behindOthers, cancellationToken)
@@ -1251,7 +1252,7 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
             try
             {
                 // A request message is single-use, so each attempt builds its own.
-                var request = new HttpRequestMessage(HttpMethod.Get, url);
+                var request = SecRequestTiming.Get(url, waitStarted);
                 configureRequest?.Invoke(request);
                 response = await _httpClient.SendAsync(
                     request,

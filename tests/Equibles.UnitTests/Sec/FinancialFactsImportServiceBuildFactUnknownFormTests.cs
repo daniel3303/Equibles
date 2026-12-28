@@ -40,7 +40,8 @@ public class FinancialFactsImportServiceBuildFactUnknownFormTests
         {
             [(FactTaxonomy.UsGaap, "Revenues")] = conceptId,
         };
-        var documents = new Dictionary<string, FinancialFactsImportService.FilingDocumentContext>();
+        var documents =
+            new Dictionary<string, FinancialFactsImportService.FilingDocumentContext[]>();
 
         var method = serviceType.GetMethod(
             "BuildFact",

@@ -26,4 +26,4 @@ Use the built-in Status page to confirm scrapers are running, see how much data 
 
 6. To clear the error list once you've fixed the underlying issue, errors disappear automatically as soon as the next successful scraper cycle completes — there's no manual "acknowledge" button.
 
-If the Status page itself doesn't load, the `web` container is down. Run `docker compose ps` to check, and `docker compose logs web` to see why.
+If the Status page itself doesn't load, the `web` container is down. Run `docker compose ps` to check, and `docker compose logs web` to see why. If `web` was created but never started, a database migration failed or is still running: see `docker compose logs migrate`.

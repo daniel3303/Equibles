@@ -69,6 +69,25 @@ public static class EsefReportEnvelope
     {
         try
         {
+            return FiguresCopyAsFiled(source, requireEsef);
+        }
+        catch (InvalidDataException exception) when (EsefRefusal.IsRefusal(exception))
+        {
+            // Two prefixes that differ only by letter case are two prefixes in XML; any other refusal stands.
+            if (EsefCaseOnlyPrefixes.Separate(source, out var clash) is not { } separated)
+            {
+                if (clash != null)
+                    throw clash.ToException();
+                throw;
+            }
+            return FiguresCopyAsFiled(separated, requireEsef);
+        }
+    }
+
+    private static byte[] FiguresCopyAsFiled(byte[] source, bool requireEsef)
+    {
+        try
+        {
             return EsefEnvelopeWriter.Compact(source, requireEsef);
         }
         catch (InvalidDataException exception) when (IsPastEnvelopeLimit(exception))
@@ -97,13 +116,19 @@ public static class EsefReportEnvelope
     )
     {
         var envelope = FiguresCopy(source, requireEsef: false);
+        var html = Encoding.UTF8.GetString(envelope);
         var periodEnd =
-            prove(Encoding.UTF8.GetString(envelope))
-            ?? throw new InvalidDataException(
+            prove(html)
+            ?? throw Unproven(
+                html,
                 "Issuer report does not prove the registered issuer and annual period."
             );
         return (envelope, periodEnd);
     }
+
+    // A report whose names cannot be read proves nothing, so the rule it broke is the reason, not the missing proof.
+    private static InvalidDataException Unproven(string html, string reason) =>
+        EsefInlineXbrlParser.Refusal(html)?.ToException() ?? new InvalidDataException(reason);
 
     public sealed record DiscoveredReport(
         string LegalEntityIdentifier,
@@ -168,7 +193,8 @@ public static class EsefReportEnvelope
                 periodEnd
             )
         )
-            throw new InvalidDataException(
+            throw Unproven(
+                Encoding.UTF8.GetString(envelope),
                 "Report does not prove an unambiguous annual reporting period."
             );
         if (

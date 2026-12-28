@@ -6,14 +6,14 @@ Three host applications compose the shared module assembly into runnable service
 
 The MVC portal for browsing data in a browser.
 
-- Entry: [`Program.cs`](../../src/Equibles.Web/Program.cs) (`public partial class Program`, `Main` → `ConfigureServices` → `Build` → `ApplyMigrationsAsync` → `ConfigurePipeline` → `RunAsync`).
+- Entry: [`Program.cs`](../../src/Equibles.Web/Program.cs) (`public partial class Program`, `Main` → `ConfigureServices` → `Build` → `ApplyMigrationsAsync` → `ConfigurePipeline` → `RunAsync`). With `--migrate` it stops after migrating and exits, without serving; the compose `migrate` service runs it that way.
 - Container: [`Dockerfile`](../../src/Equibles.Web/Dockerfile) — base image `dotnet/aspnet:10.0`, `EXPOSE 8080`. `docker-compose.yml` maps `8080:8080`.
 - Razor + DaisyUI v5 + Tailwind v4 + Vite. Razor runtime compilation is on (`AddRazorRuntimeCompilation()`) so view edits don't require a rebuild in dev.
 - `AddEquiblesSearch()` is wired only here — global search lives in the portal, not the MCP server or worker.
 - `AddDataProtection().PersistKeysToFileSystem(/app/keys)` — the `web-keys` volume in `docker-compose.yml` makes anti-forgery / cookie keys survive container restarts.
 - Auth scheme `EnvAuthHandler` (`src/Equibles.Web/Authentication/EnvAuthHandler.cs`) gates the portal when `AUTH_USERNAME` + `AUTH_PASSWORD` are set; absent settings = open access.
-- Health endpoint `/healthz` is mapped anonymously so the compose health checks (`web` is a dependency of `mcp`) succeed without auth.
-- `ApplyMigrationsAsync` runs `dbContext.Database.MigrateAsync()` with a 1-hour command timeout to absorb index rebuilds on first run.
+- Health endpoint `/healthz` is mapped anonymously so the compose health checks (`web` is a dependency of `worker`) succeed without auth.
+- `ApplyMigrationsAsync` migrates before the host serves, unless `DatabaseMigrations__ApplyOnStartup=false`: then the host only checks, and exits when the database is behind. See [Migrations → Applying migrations](migrations.md#applying-migrations).
 
 ## MCP Server — [`src/Equibles.Mcp.Server`](../../src/Equibles.Mcp.Server)
 
@@ -28,7 +28,7 @@ The MCP transport exposing financial-domain tools to AI assistants.
 - `IApiKeyValidator` resolves to `SimpleApiKeyValidator`, which reads `McpApiKey` from configuration. Empty / unset = auth disabled.
 - Wires `Equibles.Sec.BusinessLogic.Search.RagManager` via `AutoWireServicesFrom<T>` so MCP SEC tools can run semantic search.
 - Requires the `Embedding` config section to be bound to `EmbeddingConfig`; without it, `EmbeddingConfig.Enabled` is false and semantic search no-ops.
-- Does **not** run migrations — the `mcp` compose service depends on `web` being healthy, and `web` owns migration application.
+- Does **not** run migrations — the `mcp` compose service waits for the `migrate` service to succeed. It does not wait for `web`: it registers no messaging, so nothing `web` creates at startup is missing.
 
 ## Worker Host — [`src/Equibles.Worker.Host`](../../src/Equibles.Worker.Host)
 
@@ -62,4 +62,4 @@ Every host runs the same five steps described in [Architecture → Host composit
 4. `AutoWireServicesFrom<T>()` (once per assembly to wire)
 5. Host-specific registrations
 
-`AddMessaging()` is a service registration from `Equibles.Messaging` (an `IServiceCollection` extension), not an `IModuleConfiguration` — so `AddAllModules()` never discovers it. The Web and Worker hosts call `builder.Services.AddMessaging(...)` directly; the MCP host does not. The MassTransit transport tables it relies on are part of the shared migration snapshot (the `AddMassTransitOutbox` migration), applied by the migrating host — `MigrateAsync` runs in the Web host.
+`AddMessaging()` is a service registration from `Equibles.Messaging` (an `IServiceCollection` extension), not an `IModuleConfiguration` — so `AddAllModules()` never discovers it. The Web and Worker hosts call `builder.Services.AddMessaging(...)` directly; the MCP host does not. The MassTransit transport tables it relies on are part of the shared migration snapshot (the `AddMassTransitOutbox` migration), applied with every other migration by the Web host's code, as the compose `migrate` service or at the Web host's start.

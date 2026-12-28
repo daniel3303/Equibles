@@ -56,7 +56,7 @@ public class DepartedFilerYearEndService(
                 issuer.FiscalYearEndDay,
                 NewestAnnualEnd = annualReports
                     .Where(document => document.EquityIssuerId == issuer.Id)
-                    .Max(document => (DateOnly?)document.ReportingForDate),
+                    .Max(document => document.StatedReportingForDate),
             })
             .Where(issuer => issuer.NewestAnnualEnd >= currentSince)
             .ToListAsync(cancellationToken);

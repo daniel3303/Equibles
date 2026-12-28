@@ -529,7 +529,10 @@ public static class StatementLineFacts
         )
             return null;
 
-        var replacement = grossProfit.Restamped(grossProfit.FiscalYear, grossProfit.FiscalPeriod);
+        var replacement = grossProfit.RestampedAsComputed(
+            grossProfit.FiscalYear,
+            grossProfit.FiscalPeriod
+        );
         replacement.Value = derived;
         replacement.Form = null;
         replacement.AccessionNumber = null;
