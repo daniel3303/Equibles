@@ -46,6 +46,14 @@ public static class CommonEquityReferenceRules
             OnCollision = EquityReferenceCollision.KeepSurvivor,
             RecordRemaps = false,
         },
+        // The joined series can have another first price, so any start on it is found and confirmed again.
+        // The fold itself carries what a dropped duplicate still owed.
+        new("EquityListingFundSymbolStart")
+        {
+            OnCollision = EquityReferenceCollision.KeepSurvivor,
+            RecordRemaps = false,
+            SurvivorResets = ["ConfirmedAt"],
+        },
         new("EquityListingFormerSymbol")
         {
             OnCollision = EquityReferenceCollision.KeepSurvivor,
