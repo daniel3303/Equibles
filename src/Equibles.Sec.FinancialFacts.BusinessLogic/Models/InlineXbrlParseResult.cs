@@ -14,6 +14,9 @@ public class InlineXbrlParseResult
     public List<UnreadableXbrlFigure> UnreadableFigures { get; set; } = [];
     public List<ParsedSecurityListing> CoverListings { get; set; } = [];
 
+    /// <summary>Every share count the cover tags, one per context unless a context contradicts itself.</summary>
+    public List<ParsedCoverShareCount> CoverShareCounts { get; set; } = [];
+
     /// <summary>The registrants the cover names.</summary>
     public CoverRegistrantSet CoverRegistrants { get; set; } = new();
     public List<ParsedRegistrantCover> RegistrantCovers { get; set; } = [];

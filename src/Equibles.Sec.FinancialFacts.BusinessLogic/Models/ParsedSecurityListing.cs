@@ -1,3 +1,5 @@
+using Equibles.Sec.FinancialFacts.Data.Enums;
+
 namespace Equibles.Sec.FinancialFacts.BusinessLogic.Models;
 
 /// <summary>
@@ -35,4 +37,10 @@ public class ParsedSecurityListing
     /// no CIK for it: the row belongs to the registrant other than <see cref="FilerCik"/>.
     /// </summary>
     public bool IsSoleCoRegistrantRow { get; set; }
+
+    /// <summary>The context the row was tagged in, with the class and registrant it proves.</summary>
+    public ParsedCoverContext Context { get; set; }
+
+    /// <summary>The fields the row's context states with different values; the row keeps the first of each.</summary>
+    public CoverFieldConflict Conflicts { get; set; }
 }
