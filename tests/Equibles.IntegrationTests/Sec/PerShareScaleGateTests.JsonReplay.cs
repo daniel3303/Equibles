@@ -168,19 +168,40 @@ public partial class PerShareScaleGateTests
         (await JsonDue()).Should().BeEmpty();
     }
 
-    [Fact]
-    public async Task Replay_InlineAttemptedAtVersion24_KeepsItsRemainingAttempts()
+    // New tries come only from a replay that reaches the report: the refusal one takes a report left without any before
+    // version 26, the currency one a report whose stored rows leave its currency in doubt.
+    [Theory]
+    [InlineData(24, Document.MaxXbrlFactsAttempts - 1, false, 1)]
+    [InlineData(25, Document.MaxXbrlFactsAttempts - 1, false, 1)]
+    [InlineData(26, Document.MaxXbrlFactsAttempts - 1, false, 1)]
+    [InlineData(27, Document.MaxXbrlFactsAttempts - 1, false, 1)]
+    [InlineData(26, Document.MaxXbrlFactsAttempts, false, 0)]
+    [InlineData(25, Document.MaxXbrlFactsAttempts, false, Document.MaxXbrlFactsAttempts)]
+    [InlineData(24, Document.MaxXbrlFactsAttempts - 1, true, Document.MaxXbrlFactsAttempts)]
+    [InlineData(26, Document.MaxXbrlFactsAttempts, true, Document.MaxXbrlFactsAttempts)]
+    [InlineData(27, Document.MaxXbrlFactsAttempts - 1, true, 1)]
+    [InlineData(27, Document.MaxXbrlFactsAttempts, true, 0)]
+    public async Task Replay_InlineAttemptedAtVersion24_KeepsItsRemainingAttempts(
+        int attemptVersion,
+        int attempts,
+        bool currencyInDoubt,
+        int reads
+    )
     {
         var right = await Seed(2024, Right().Build(Lei));
         await Stamp(right);
         var larger = await Seed(2025, Scaled().Build(Lei));
         larger.XbrlFactsVersion = 23;
-        larger.XbrlFactsAttemptVersion = 24;
-        larger.XbrlFactsAttempts = Document.MaxXbrlFactsAttempts - 1;
+        larger.XbrlFactsAttemptVersion = attemptVersion;
+        larger.XbrlFactsAttempts = attempts;
         await StoreConcept();
         await Store(right, 2024, -0.0214m, FinancialFactSource.FilingXbrl, unit: "AUD/shares");
         await Store(larger, 2024, -2.14m, FinancialFactSource.FilingXbrl, unit: "AUD/shares");
-        (await Due()).Should().Equal(larger.Id);
+        if (!currencyInDoubt)
+            await SettleCurrency(larger, "AUD");
+        (await CurrencyDue()).Contains(larger.Id).Should().Be(currencyInDoubt && reads > 0);
+        if (attempts < Document.MaxXbrlFactsAttempts)
+            (await Due()).Should().Equal(larger.Id);
 
         var files = Substitute.For<IFileManager>();
         files.GetContent(Arg.Any<File>()).Returns(new byte[] { 1, 2, 3 });
@@ -189,26 +210,38 @@ public partial class PerShareScaleGateTests
         await Worker(reader, files).Run();
         await Worker(reader, files).Run();
 
-        await files.Received(1).GetContent(Arg.Any<File>());
+        await files.Received(reads).GetContent(Arg.Any<File>());
         (await Due()).Should().BeEmpty();
         (await ReadVersion(larger)).Should().Be(23);
     }
 
     [Theory]
-    [InlineData(25, 0, 0)]
-    [InlineData(24, Document.MaxXbrlFactsAttempts, 0)]
-    [InlineData(24, Document.MaxXbrlFactsAttempts - 1, 1)]
+    [InlineData(25, 25, 0, false, 0)]
+    [InlineData(24, 25, Document.MaxXbrlFactsAttempts, false, 0)]
+    [InlineData(24, 25, Document.MaxXbrlFactsAttempts - 1, false, 1)]
+    [InlineData(24, 26, Document.MaxXbrlFactsAttempts - 1, false, 1)]
+    [InlineData(24, 27, Document.MaxXbrlFactsAttempts - 1, false, 1)]
+    [InlineData(25, 25, Document.MaxXbrlFactsAttempts, true, Document.MaxXbrlFactsAttempts)]
+    [InlineData(24, 25, Document.MaxXbrlFactsAttempts - 1, true, Document.MaxXbrlFactsAttempts)]
+    [InlineData(24, 26, Document.MaxXbrlFactsAttempts, true, Document.MaxXbrlFactsAttempts)]
+    [InlineData(24, 27, Document.MaxXbrlFactsAttempts - 1, true, 1)]
+    [InlineData(24, 27, Document.MaxXbrlFactsAttempts, true, 0)]
     public async Task Replay_JsonAttemptedAtVersion25_KeepsItsRemainingAttempts(
         int version,
+        int attemptVersion,
         int attempts,
-        int remaining
+        bool currencyInDoubt,
+        int reads
     )
     {
         var json = await PreviousJsonRead();
         json.XbrlFactsVersion = version;
-        json.XbrlFactsAttemptVersion = 25;
+        json.XbrlFactsAttemptVersion = attemptVersion;
         json.XbrlFactsAttempts = attempts;
         await DbContext.SaveChangesAsync();
+        if (!currencyInDoubt)
+            await SettleCurrency(json, "EUR");
+        (await CurrencyDue()).Contains(json.Id).Should().Be(currencyInDoubt && reads > 0);
         var files = Substitute.For<IFileManager>();
         files.GetContent(Arg.Any<File>()).Returns(new byte[] { 1, 2, 3 });
         await using var reader = Fixture.CreateDbContext();
@@ -216,7 +249,7 @@ public partial class PerShareScaleGateTests
         await Worker(reader, files).Run();
         await Worker(reader, files).Run();
 
-        await files.Received(remaining).GetContent(Arg.Any<File>());
+        await files.Received(reads).GetContent(Arg.Any<File>());
         (await JsonDue()).Should().BeEmpty();
         (await ReadVersion(json)).Should().Be(version);
     }
@@ -256,6 +289,8 @@ public partial class PerShareScaleGateTests
     public async Task Replay_InterruptedJsonRead_DoesNotStampOrSpendAnAttempt(bool cancel)
     {
         var json = await PreviousJsonRead();
+        // Only the disputed line asks for a read.
+        await SettleCurrency(json, "EUR");
         using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         var files = Substitute.For<IFileManager>();
         files
@@ -274,7 +309,8 @@ public partial class PerShareScaleGateTests
                     .ExecuteUpdateAsync(setters =>
                         setters
                             .SetProperty(d => d.XbrlContentId, json.ContentId)
-                            .SetProperty(d => d.XbrlType, XbrlType.InlineIxbrl)
+                            // Not inline: a parked inline report is due again on its own account.
+                            .SetProperty(d => d.XbrlType, XbrlType.StandaloneXbrl)
                     );
                 return ((File)call[0]).FileContent.Bytes;
             });
@@ -348,6 +384,123 @@ public partial class PerShareScaleGateTests
         (await JsonDue()).Should().BeEmpty();
     }
 
+    // Other lanes compare the copies of one report, filed weeks apart in different registers, so one pass has to
+    // settle them all, whatever other reports stand between them.
+    [Fact]
+    public async Task Replay_CopiesOfOneReportInAnotherCurrency_AreAllCleanedInOnePass()
+    {
+        string Envelope(int year) =>
+            new EsefPerShareReport()
+                .Money("Revenue", year, "6")
+                .PerShare(Eps, year, "0,79")
+                .Build(Lei, "EUR", "AED");
+        var reports = new List<Document>
+        {
+            await Seed(2025, Envelope(2025)),
+            await Seed(2024, Envelope(2024)),
+            await Seed(2025, Envelope(2025), edition: 1),
+        };
+        // The other year's report was filed between the two copies.
+        reports[1].ReportingDate = new DateOnly(2026, 6, 30);
+        reports[2].ReportingDate = new DateOnly(2026, 8, 31);
+        await DbContext.SaveChangesAsync();
+        foreach (var report in reports)
+        {
+            await Extract(report);
+            await Store(
+                report,
+                report.ReportingForDate.Year,
+                0.79m,
+                FinancialFactSource.CompanyFacts,
+                unit: "AED/shares"
+            );
+            report.XbrlFactsVersion = XbrlFactExtractionService.PerShareCurrencyVersion - 1;
+        }
+        await DbContext.SaveChangesAsync();
+        await using var reader = Fixture.CreateDbContext();
+
+        await Worker(reader, StoredFiles()).Run();
+
+        foreach (var report in reports)
+        {
+            (await Facts(report)).Should().ContainSingle().Which.Unit.Should().Be("EUR/shares");
+            (await ReadVersion(report)).Should().Be(XbrlFactExtractionService.CurrentVersion);
+        }
+    }
+
+    // Both files fit in one batch and the copy comes first, so it is sent back once the queue is already drained.
+    [Fact]
+    public async Task Replay_JsonCopyReadBeforeItsInlineFileInOneBatch_EndsThePassInTheSameState()
+    {
+        const string dividend = EsefPerShareReport.Dividend;
+        var inline = await Seed(
+            2025,
+            new EsefPerShareReport()
+                .Money("Revenue", 2025, "6")
+                .Text("Dividend per share, EUR")
+                .PerShare(dividend, 2025, "0,29")
+                .Build(Lei, "EUR", "AED")
+        );
+        var json = await Seed(
+            2025,
+            Json(2025, "0.29", profit: 6)
+                .Replace($"ifrs-full:{Eps}", $"ifrs-full:{dividend}")
+                .Replace("iso4217:EUR/xbrli:shares", "iso4217:AED/xbrli:shares"),
+            XbrlType.JsonXbrl
+        );
+        json.ReportingDate = inline.ReportingDate.AddDays(1);
+        await StoreConcept(dividend);
+        foreach (var report in new[] { inline, json })
+        {
+            await Store(
+                report,
+                2025,
+                0.29m,
+                FinancialFactSource.CompanyFacts,
+                dividend,
+                "AED/shares"
+            );
+            report.XbrlFactsVersion = XbrlFactExtractionService.PerShareCurrencyVersion - 1;
+        }
+        await DbContext.SaveChangesAsync();
+        await using var reader = Fixture.CreateDbContext();
+
+        await Worker(reader, StoredFiles(), batchSize: 10).Run();
+
+        foreach (var report in new[] { inline, json })
+        {
+            (await Facts(report, dividend))
+                .Should()
+                .ContainSingle()
+                .Which.Unit.Should()
+                .Be("EUR/shares");
+            (await ReadVersion(report)).Should().Be(XbrlFactExtractionService.CurrentVersion);
+        }
+    }
+
+    // Rows a test has just stored are recent and have no money beside them, which is what the currency replay looks for.
+    // Money in the figure's own currency and rows from before any restatement leave it nothing to ask.
+    private async Task SettleCurrency(Document report, string currency)
+    {
+        await StoreIfMissing("Revenue");
+        await Store(report, 2025, 1m, FinancialFactSource.FilingXbrl, "Revenue", currency);
+        await DbContext
+            .Set<FinancialFact>()
+            .ExecuteUpdateAsync(setters =>
+                setters.SetProperty(
+                    f => f.CreationTime,
+                    new DateTime(2026, 9, 1, 0, 0, 0, DateTimeKind.Utc)
+                )
+            );
+    }
+
+    private Task<List<Guid>> CurrencyDue() =>
+        PerShareCurrencyReplay.Due(
+            DbContext,
+            new DocumentRepository(DbContext).GetLiveDocuments(),
+            CancellationToken.None
+        );
+
     private Task<List<Guid>> JsonDue() =>
         PerShareScaleReplay
             .JsonLines(DbContext, new DocumentRepository(DbContext).GetLiveDocuments())
@@ -361,7 +514,11 @@ public partial class PerShareScaleGateTests
         return files;
     }
 
-    private ReplayWorker Worker(EquiblesFinancialDbContext reader, IFileManager files)
+    private ReplayWorker Worker(
+        EquiblesFinancialDbContext reader,
+        IFileManager files,
+        int batchSize = 1
+    )
     {
         var scope = ServiceScopeSubstitute.Create(
             (typeof(EquiblesFinancialDbContext), reader),
@@ -383,16 +540,17 @@ public partial class PerShareScaleGateTests
                 (typeof(DocumentRepository), new DocumentRepository(DbContext)),
                 (typeof(XbrlFactExtractionService), service),
                 (typeof(BalanceSheetRefusalGate), gate)
-            )
+            ),
+            batchSize
         );
     }
 
-    private sealed class ReplayWorker(IServiceScopeFactory scope)
+    private sealed class ReplayWorker(IServiceScopeFactory scope, int batchSize)
         : XbrlFactsExtractionWorker(
             NullLogger<XbrlFactsExtractionWorker>(),
             scope,
             new ErrorReporter(scope, NullLogger<ErrorReporter>()),
-            Options.Create(new XbrlFactsExtractionOptions { BatchSize = 1 })
+            Options.Create(new XbrlFactsExtractionOptions { BatchSize = batchSize })
         )
     {
         public Task Run(CancellationToken token = default) => DoWork(token);

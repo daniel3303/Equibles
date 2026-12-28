@@ -912,9 +912,14 @@ public class XbrlFactExtractionServiceExtractTests : ParadeDbMcpTestBase
     }
 
     // Wolters Kluwer's FY2025 report tags its EPS as AED per share beside euro statements. The re-read
-    // stores euros and removes the rows an earlier read kept under the filed currency.
-    [Fact]
-    public async Task Extract_EsefPerShareInAnUnusedCurrency_StoresTheReportCurrencyAndDropsTheFiledRows()
+    // stores euros and removes the rows an earlier read kept under the filed currency, also those stored before facts
+    // carried a source, which read as Company Facts.
+    [Theory]
+    [InlineData(FinancialFactSource.CompanyFacts)]
+    [InlineData(FinancialFactSource.FilingXbrl)]
+    public async Task Extract_EsefPerShareInAnUnusedCurrency_StoresTheReportCurrencyAndDropsTheFiledRows(
+        FinancialFactSource source
+    )
     {
         var json = await System.IO.File.ReadAllTextAsync(
             Path.Combine(
@@ -961,7 +966,7 @@ public class XbrlFactExtractionServiceExtractTests : ParadeDbMcpTestBase
                 FiledDate = diluted.FiledDate,
                 AccessionNumber = diluted.AccessionNumber,
                 DimensionsKey = diluted.DimensionsKey,
-                Source = diluted.Source,
+                Source = source,
             }
         );
         await DbContext.SaveChangesAsync();

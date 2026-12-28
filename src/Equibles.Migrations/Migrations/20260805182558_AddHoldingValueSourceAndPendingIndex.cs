@@ -12,20 +12,19 @@ namespace Equibles.Migrations.Migrations
     /// (suppressTransaction) because InstitutionalHolding holds tens of millions of rows and a
     /// plain build takes ACCESS EXCLUSIVE for the whole scan — inside the deploy's migrate gate
     /// that both stalls the release and locks out every holdings read — and IF NOT EXISTS so a
-    /// pre-built index is a no-op. The AddColumn with a default is metadata-only on this
-    /// PostgreSQL version and stays scaffolded.
+    /// pre-built index is a no-op. The column's default is metadata-only on this
+    /// PostgreSQL version.
     /// </summary>
     public partial class AddHoldingValueSourceAndPendingIndex : Migration
     {
         /// <inheritdoc />
         protected override void Up(MigrationBuilder migrationBuilder)
         {
-            migrationBuilder.AddColumn<int>(
-                name: "ValueSource",
-                table: "InstitutionalHolding",
-                type: "integer",
-                nullable: false,
-                defaultValue: 0);
+            // Commits before the concurrent build below, so a retry of an interrupted build meets the column.
+            migrationBuilder.Sql(
+                "ALTER TABLE \"InstitutionalHolding\" "
+                    + "ADD COLUMN IF NOT EXISTS \"ValueSource\" integer NOT NULL DEFAULT 0;"
+            );
 
             // A failed CONCURRENTLY build leaves an INVALID index behind, which IF NOT EXISTS
             // would then treat as "exists" forever — drop such a leftover first (an invalid

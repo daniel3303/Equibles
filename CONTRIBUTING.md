@@ -43,7 +43,7 @@ Thanks for your interest in contributing! This guide covers how to get started, 
    dotnet run --project src/Equibles.Worker.Host    # Background scrapers
    ```
 
-   EF Core migrations run automatically on startup.
+   EF Core migrations run automatically when the web portal starts, so start it first.
 
 5. **Install the pre-commit hooks** (recommended). They run CSharpier, markdownlint, codespell, and a few hygiene checks before every commit:
 

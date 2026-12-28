@@ -56,7 +56,7 @@ From the same `Equibles/` directory, run:
 docker compose up
 ```
 
-The first run takes a few minutes because Docker downloads the ParadeDB database image and builds the three Equibles services. You'll see a wall of build output, then logs from four services scrolling past: `db`, `web`, `mcp`, and `worker`.
+The first run takes a few minutes because Docker downloads the ParadeDB database image and builds the Equibles services. You'll see a wall of build output, then the logs of `db` and of `migrate`, which creates the tables and exits, and then those of `web`, `mcp`, and `worker`.
 
 When you see lines like this, the stack is ready:
 
