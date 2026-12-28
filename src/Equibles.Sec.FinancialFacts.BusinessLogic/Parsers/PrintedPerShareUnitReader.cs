@@ -16,7 +16,7 @@ namespace Equibles.Sec.FinancialFacts.BusinessLogic.Parsers;
 /// line in another unit), running text, a line naming another per-share measure (a dividend, net assets), and a minor
 /// unit on a line that says more than the names of the figure's own line do (Remuneration in cents).
 /// </remarks>
-internal static class PrintedPerShareUnitReader
+internal static partial class PrintedPerShareUnitReader
 {
     private const int MaxTexts = 40;
     private const int MaxNodes = 2000;
