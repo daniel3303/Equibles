@@ -322,6 +322,139 @@ public sealed class NotedFigurePeriodGroupTests : NotedFigureTestBase
         (row.FiscalYear, row.Value).Should().Be((2024, 99_000_000m));
     }
 
+    // The year is told apart by three reports, each under its own label: one ends it on the 30th, one on the 31st, and
+    // the host proves the two days one period under any of the labels.
+    [Theory]
+    [InlineData(2024)]
+    [InlineData(2025)]
+    [InlineData(2026)]
+    public async Task ReportsJoinedOnlyByAnothersGroup_AreOneRowInAnyOrder(int grouped)
+    {
+        YearlyCompany();
+        await Db.SaveChangesAsync();
+        var alone = new[] { 2024, 2025, 2026 }.Where(year => year != grouped).ToList();
+        NotedFigure[] figures =
+        [
+            Noted(NetIncome, 10m, end: "2024-12-30") with
+            {
+                FiscalYear = alone[0],
+            },
+            First("2024-12-30") with
+            {
+                FiscalYear = grouped,
+            },
+            Later("2024-12-31") with
+            {
+                FiscalYear = grouped,
+            },
+            Noted(NetIncome, 13m) with
+            {
+                FiscalYear = alone[1],
+            },
+        ];
+
+        foreach (var original in new[] { false, true })
+        {
+            var rows = await RowsInAnyOrder(figures, original);
+            var expected = grouped == 2024 ? (original ? 100m : 99m) : 10m;
+            rows.Should().Equal((2024, expected * 1_000_000m));
+        }
+    }
+
+    // Each key is sound alone, and both hold the 31st, but the 24th and 7 January are not one period.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GroupsThatOverlapInAChain_JoinNoDistantDays(bool original)
+    {
+        YearlyCompany();
+        await Db.SaveChangesAsync();
+        var far = original ? "2024-12-31" : "2025-01-07";
+        var near = original ? "2025-01-07" : "2024-12-31";
+        NotedFigure[] figures =
+        [
+            First(original ? "2024-12-24" : "2024-12-31"),
+            Later(original ? "2024-12-31" : "2024-12-24"),
+            First(near) with
+            {
+                FiscalYear = 2025,
+                Value = 200m,
+            },
+            Later(far) with
+            {
+                FiscalYear = 2025,
+                Value = 199m,
+            },
+            // On the shared day, so it is a second dating of the first year and no third row.
+            Noted(NetIncome, 13m) with
+            {
+                FiscalYear = 2026,
+            },
+        ];
+
+        (await RowsInAnyOrder(figures, original))
+            .Should()
+            .BeEquivalentTo([
+                (2024, original ? 100_000_000m : 99_000_000m),
+                (2025, original ? 200m : 199m),
+            ]);
+    }
+
+    // The stored figure ends the year a day before the second group begins; the first one holds both days.
+    [Fact]
+    public async Task AFactStoredForAnOverlappingGroupsDay_ComesBeforeBoth()
+    {
+        var issuer = YearlyCompany();
+        Fact(
+            issuer,
+            Concept("ProfitLoss"),
+            55m,
+            "2024-01-01",
+            "2024-12-29",
+            SecFiscalPeriod.FullYear,
+            "2025-02-14",
+            DocumentType.TenK
+        ).FiscalYear = 2027;
+        await Db.SaveChangesAsync();
+        NotedFigure[] figures =
+        [
+            First("2024-12-29"),
+            Later("2024-12-30"),
+            First("2024-12-30") with
+            {
+                FiscalYear = 2025,
+            },
+            Later("2024-12-31") with
+            {
+                FiscalYear = 2025,
+            },
+        ];
+
+        foreach (var order in Orders(figures))
+            (await Statement(new NotedHost(order))).Text.Should().NotContain(Basis);
+        foreach (var original in new[] { false, true })
+            (await RowsInAnyOrder(figures, original)).Should().BeEmpty();
+    }
+
+    // One filing can state both days, and then nothing but the day itself tells them apart.
+    [Fact]
+    public async Task OneFilingWithBothEnds_ShowsTheLaterInAnyOrder()
+    {
+        YearlyCompany();
+        await Db.SaveChangesAsync();
+        NotedFigure[] figures =
+        [
+            First("2024-12-31"),
+            First("2024-12-30") with
+            {
+                Value = 99_000_000m,
+            },
+        ];
+
+        foreach (var order in Orders(figures))
+            await Shows(new NotedHost(order), "$100,000,000", original: "$100,000,000");
+    }
+
     // Only the first filing states the tax, and it ends the year a day before the statement does.
     [Fact]
     public async Task Statement_ALineOnlyTheOtherFilingStates_IsShownWithItsOwnEnd()
@@ -345,6 +478,36 @@ public sealed class NotedFigurePeriodGroupTests : NotedFigureTestBase
             .Text.Should()
             .NotContain("| Income Tax |");
     }
+
+    /// <summary>The noted rows of the history, which must be the same however the host lists its figures.</summary>
+    private async Task<List<(int FiscalYear, decimal Value)>> RowsInAnyOrder(
+        NotedFigure[] figures,
+        bool original
+    )
+    {
+        List<(int, decimal)> first = null;
+        foreach (var order in Orders(figures))
+        {
+            var history = await History(new NotedHost(order), asOriginallyReported: original);
+            var rows = history
+                .Capture.NotedRows.Select(row => (row.FiscalYear, row.Value))
+                .Order()
+                .ToList();
+            first ??= rows;
+            rows.Should()
+                .Equal(first, "listed as {0}", string.Join(", ", order.Select(f => f.Value)));
+        }
+        return first;
+    }
+
+    private static IEnumerable<NotedFigure[]> Orders(NotedFigure[] figures) =>
+        figures.Length < 2
+            ? [figures]
+            : figures.SelectMany(
+                (first, at) =>
+                    Orders([.. figures.Where((_, index) => index != at)])
+                        .Select(rest => (NotedFigure[])[first, .. rest])
+            );
 
     private NotedFigure First(string end) =>
         Noted(NetIncome, 100m, end: end) with

@@ -23,6 +23,10 @@ internal sealed class NotedFigureRows
     // The rows the host proves to be one period dated apart (NotedFigure.PeriodGroup), by each of them.
     private readonly Dictionary<FinancialFact, List<FinancialFact>> _groups;
 
+    // The groups that hold the same dates taken together, each set of dates by one of its own. Such a chain can reach
+    // further than one period does, so two of its rows are one period only where they are near each other too.
+    private readonly Dictionary<(DateOnly Start, DateOnly End), (DateOnly, DateOnly)> _chains = [];
+
     // The first and the last day the period of a row ends on, for the rows that share theirs with a group.
     private readonly Dictionary<FinancialFact, (DateOnly First, DateOnly Last)> _ends;
 
@@ -41,14 +45,22 @@ internal sealed class NotedFigureRows
         foreach (var group in groups)
         foreach (var row in group)
             _groups.Add(row, group);
+        var chains = Chains(groups);
+        foreach (var chain in chains)
+        {
+            var dates = chain.Select(DatesOf).Distinct().ToList();
+            foreach (var each in dates)
+                _chains.Add(each, dates.Min());
+        }
         foreach (var row in figures.Keys)
         {
             // A row without the key that ends on one of the group's days is for the same period, so what fills or
             // states the period on any of them keeps this row out too.
-            var ends = groups
-                .Where(group => group.Exists(other => Measures(other, row)))
-                .SelectMany(group => group)
+            var ends = chains
+                .Where(chain => chain.Exists(other => Measures(other, row)))
+                .SelectMany(chain => chain)
                 .Select(other => other.PeriodEnd)
+                .Where(end => AreNear(end, row.PeriodEnd))
                 .ToList();
             if (ends.Count > 0)
                 _ends.Add(row, (ends.Min(), ends.Max()));
@@ -149,8 +161,31 @@ internal sealed class NotedFigureRows
         return groups;
     }
 
+    private static List<List<FinancialFact>> Chains(
+        IReadOnlyCollection<List<FinancialFact>> groups
+    )
+    {
+        var chains = new List<List<FinancialFact>>();
+        foreach (var group in groups)
+        {
+            var dates = group.Select(DatesOf).ToHashSet();
+            var touching = chains
+                .Where(chain => chain.Exists(row => dates.Contains(DatesOf(row))))
+                .ToList();
+            chains.RemoveAll(touching.Contains);
+            chains.Add([.. touching.SelectMany(chain => chain), .. group]);
+        }
+        return chains;
+    }
+
+    private static (DateOnly Start, DateOnly End) DatesOf(FinancialFact row) =>
+        (row.PeriodStart, row.PeriodEnd);
+
     private static bool AreNear(List<FinancialFact> rows, Func<FinancialFact, DateOnly> day) =>
-        rows.Max(day).DayNumber - rows.Min(day).DayNumber <= NotedFigure.MaxPeriodGroupDays;
+        AreNear(rows.Min(day), rows.Max(day));
+
+    private static bool AreNear(DateOnly one, DateOnly other) =>
+        Math.Abs(one.DayNumber - other.DayNumber) <= NotedFigure.MaxPeriodGroupDays;
 
     public bool IsEmpty => _figures.Count == 0;
 
@@ -213,9 +248,8 @@ internal sealed class NotedFigureRows
         IReadOnlyList<FinancialConceptAliases.ConceptRef> concepts,
         DocumentType form,
         bool earliestFiled
-    )
-    {
-        var periods = _figures
+    ) =>
+        _figures
             .Keys.Where(row =>
                 (form == null || StatementTableForms.Filed(row.Form) == form)
                 && !shown.Any(fact => Fills(fact, row))
@@ -233,31 +267,35 @@ internal sealed class NotedFigureRows
                     earliestFiled
                 )
             )
-            .ToList();
-        // A later report can restate the period under its own label; the earliest label is the period's own.
-        return periods
-            .GroupBy(row => periods.First(other => ShareASpan(other, row)))
-            .Select(span =>
-                span.OrderBy(row => row.FiscalYear).ThenBy(row => row.FiscalPeriod).First()
+            // A later report can restate the period under its own label; the earliest label is the period's own.
+            .GroupBy(row => _chains.GetValueOrDefault(DatesOf(row), DatesOf(row)))
+            .SelectMany(chain =>
+                OnePerPeriod(chain.OrderBy(row => row.FiscalYear).ThenBy(row => row.FiscalPeriod))
             )
             .ToList();
+
+    // The first of the rows that are near each other. Rows with the same dates always are.
+    private static List<FinancialFact> OnePerPeriod(IEnumerable<FinancialFact> rows)
+    {
+        var kept = new List<FinancialFact>();
+        foreach (var row in rows)
+            if (
+                !kept.Exists(other =>
+                    AreNear(other.PeriodStart, row.PeriodStart)
+                    && AreNear(other.PeriodEnd, row.PeriodEnd)
+                )
+            )
+                kept.Add(row);
+        return kept;
     }
 
     // The rows that end on the day, and those of their groups that end near it.
     private IEnumerable<FinancialFact> Dated(IEnumerable<FinancialFact> rows, DateOnly end) =>
-        rows.Where(row => GroupOf(row).Exists(other => other.PeriodEnd == end));
-
-    private List<FinancialFact> GroupOf(FinancialFact row) =>
-        _groups.GetValueOrDefault(row) ?? [row];
-
-    private bool ShareASpan(FinancialFact one, FinancialFact other) =>
-        GroupOf(one)
-            .Exists(row =>
-                GroupOf(other)
-                    .Exists(match =>
-                        (match.PeriodStart, match.PeriodEnd) == (row.PeriodStart, row.PeriodEnd)
-                    )
-            );
+        rows.Where(row =>
+            row.PeriodEnd == end
+            || _groups.TryGetValue(row, out var group)
+                && group.Exists(other => other.PeriodEnd == end)
+        );
 
     /// <summary>Whether a fact shown is a figure for the row's own period, by its dates or by its fiscal label.</summary>
     public bool Fills(FinancialFact fact, FinancialFact row) =>
@@ -307,7 +345,8 @@ internal sealed class NotedFigureRows
             : new FactSplitRestatement(figure.Value, kind, Adjusted: false, Unresolved: false);
 
     // The order stored facts are picked in: a periodic report before any other filing that repeats the figure, then
-    // the line's preferred concept, then the filing's day and its accession.
+    // the line's preferred concept, then the filing's day and its accession. One filing that ends a group's period on
+    // two days is read by the later one.
     private FinancialFact Preferred(
         IEnumerable<FinancialFact> rows,
         IReadOnlyList<FinancialConceptAliases.ConceptRef> concepts,
@@ -329,9 +368,11 @@ internal sealed class NotedFigureRows
                 ? ranked
                     .ThenBy(entry => entry.Row.FiledDate)
                     .ThenBy(entry => entry.Row.AccessionNumber, StringComparer.Ordinal)
+                    .ThenByDescending(entry => entry.Row.PeriodEnd)
                 : ranked
                     .ThenByDescending(entry => entry.Row.FiledDate)
                     .ThenByDescending(entry => entry.Row.AccessionNumber, StringComparer.Ordinal)
+                    .ThenByDescending(entry => entry.Row.PeriodEnd)
         )
             .Select(entry => entry.Row)
             .FirstOrDefault();
