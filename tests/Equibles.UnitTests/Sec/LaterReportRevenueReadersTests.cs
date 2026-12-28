@@ -8,6 +8,7 @@ using Equibles.Data;
 using Equibles.Mcp;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.BusinessLogic.AnnualFacts;
+using Equibles.Sec.FinancialFacts.BusinessLogic.NotedFigures;
 using Equibles.Sec.FinancialFacts.BusinessLogic.Splits;
 using Equibles.Sec.FinancialFacts.Data;
 using Equibles.Sec.FinancialFacts.Data.Enums;
@@ -102,7 +103,7 @@ public sealed class LaterReportRevenueReadersTests : IDisposable
 
     // The same quarter under the opt-in: 120M is the 2023 report's own figure, so it is one first filed. It is
     // marked where the release agrees, or states nothing and the host shows unchecked quarters; the figure stays
-    // either way.
+    // either way, and comes before one the host notes for the quarter.
     [Theory]
     [InlineData(true, 30, false, true)]
     [InlineData(true, 34, false, false)]
@@ -140,7 +141,10 @@ public sealed class LaterReportRevenueReadersTests : IDisposable
         await _db.SaveChangesAsync();
 
         using var captured = McpResultCapture.Begin();
-        await Sut(asFirstFiled: new AsFirstFiledRevenueQuarterOptIn(showsUnchecked))
+        await Sut(
+                asFirstFiled: new AsFirstFiledRevenueQuarterOptIn(showsUnchecked),
+                noted: new NotedRevenueHost(_revenues.Tag, 77m)
+            )
             .GetFinancialFact("SOLD", "revenue");
 
         captured
@@ -328,7 +332,8 @@ public sealed class LaterReportRevenueReadersTests : IDisposable
 
     private FinancialFactsTools Sut(
         IAnnualFinancialFactsReader host = null,
-        AsFirstFiledRevenueQuarterOptIn asFirstFiled = null
+        AsFirstFiledRevenueQuarterOptIn asFirstFiled = null,
+        INotedFigureSource noted = null
     ) =>
         new(
             new StatementFactRepository(_db),
@@ -340,7 +345,8 @@ public sealed class LaterReportRevenueReadersTests : IDisposable
             reportedStatementRepository: new ReportedFinancialStatementRepository(_db),
             annualFactsReader: host,
             asFirstFiledRevenueOptIn: asFirstFiled,
-            statedRevenueRepository: new ReleaseStatedRevenueRepository(_db)
+            statedRevenueRepository: new ReleaseStatedRevenueRepository(_db),
+            notedFigureSource: noted
         );
 
     private sealed class HostReader(bool readsLaterReports, AnnualFactsReading reading = null)

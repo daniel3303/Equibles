@@ -6,6 +6,7 @@ using Equibles.CorporateActions.Repositories;
 using Equibles.Data;
 using Equibles.Mcp;
 using Equibles.Sec.Data.Models;
+using Equibles.Sec.FinancialFacts.BusinessLogic.NotedFigures;
 using Equibles.Sec.FinancialFacts.Data;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
@@ -68,6 +69,45 @@ public sealed class AsFirstFiledRevenueReadersTests : IDisposable
                 (2024, false, ChangeRefusal.FourthQuarterAsFirstFiled),
                 (2023, true, (ChangeRefusal?)null)
             );
+    }
+
+    [Fact]
+    public async Task Series_ConfirmedNineMonths_MarksTheCalculationAndKeepsOriginalReadsFiledOnly()
+    {
+        var issuer = Issuer("CONFIRM");
+        SeedQuarters(issuer, _cost, 2023, share: 0.9m);
+        Year(issuer, _cost, 100m, 2023, "2024-02-14");
+        SeedQuarters(issuer, _cost, 2023, filedYear: 2024);
+        foreach (var filed in new[] { "2023-11-07", "2024-11-12" })
+            Fact(
+                issuer,
+                _cost,
+                70m,
+                "2023-01-01",
+                "2023-09-30",
+                SecFiscalPeriod.Q3,
+                filed,
+                DocumentType.TenQ
+            );
+        await _db.SaveChangesAsync();
+
+        var tool = Facts(optedIn: true);
+        var original = await tool.GetFinancialFact(
+            "CONFIRM",
+            "cost-of-revenue",
+            asOriginallyReported: true
+        );
+        original.Should().Contain("| 2023 | Q3 |").And.NotContain("| 2023 | Q4 |");
+
+        using var captured = McpResultCapture.Begin();
+        await tool.GetFinancialFact("CONFIRM", "cost-of-revenue");
+        var fourth = captured
+            .Get<FinancialFactHistoryCapture>()
+            .Rows.Single(row => row.Period == SecFiscalPeriod.Q4);
+        fourth.Value.Should().Be(30_000_000m);
+        fourth.Derived.Should().BeTrue();
+        fourth.AsFirstFiled.Should().BeFalse();
+        fourth.Filed.Should().Be(new DateOnly(2024, 11, 12));
     }
 
     // Filed figures only, and every other line, read as they did.
@@ -584,6 +624,155 @@ public sealed class AsFirstFiledRevenueReadersTests : IDisposable
                 );
     }
 
+    // The preferred tag's year is restated from 100M to 90M, so its quarter as first filed is 30M. Without the option
+    // the line is the other tag's: its year stands and later filings confirm its nine months of 70M. That row keeps
+    // its figure, its tag and the confirming filing's day whatever the release states, also at the same amount.
+    [Theory]
+    [InlineData(100, null)]
+    [InlineData(100, 30)]
+    [InlineData(100, 44)]
+    [InlineData(101, null)]
+    [InlineData(101, 30)]
+    public async Task Statement_LaterFilingsConfirmTheQuarterShown_KeepsItAndItsDate(
+        int confirmedYear,
+        int? releaseQuarter
+    )
+    {
+        var issuer = Issuer("CONF");
+        SeedQuarters(issuer, _revenue, 2023);
+        Year(issuer, _revenue, 100m, 2023, "2024-02-14");
+        Year(issuer, _revenue, 90m, 2023, "2025-02-14");
+        var other = Concept("RealEstateRevenueNet");
+        SeedQuarters(issuer, other, 2023, share: 0.9m);
+        SeedQuarters(issuer, other, 2023, filedYear: 2024);
+        foreach (var filed in new[] { "2023-11-07", "2024-11-12" })
+            Fact(
+                issuer,
+                other,
+                70m,
+                "2023-01-01",
+                "2023-09-30",
+                SecFiscalPeriod.Q3,
+                filed,
+                DocumentType.TenQ
+            );
+        Year(issuer, other, confirmedYear, 2023, "2024-02-14");
+        if (releaseQuarter is { } quarter)
+        {
+            var release = _db
+                .ChangeTracker.Entries<ReleaseStatedRevenue>()
+                .Select(entry => entry.Entity)
+                .Single(row => row.PeriodEnd == new DateOnly(2023, 12, 31));
+            (release.Unit, release.Quarter, release.Year) = ("USD", quarter, 100m);
+        }
+        await _db.SaveChangesAsync();
+
+        var today = await RevenueLine("CONF", optedIn: false);
+        today
+            .Should()
+            .Match<FinancialFactCaptureRow>(row =>
+                row.Value == (confirmedYear - 70) * 1_000_000m
+                && row.Filed == new DateOnly(2024, 11, 12)
+                && !row.AsFirstFiled
+            );
+        (await RevenueLine("CONF", optedIn: true)).Should().BeEquivalentTo(today);
+        (await Statements(optedIn: true).GetFinancialStatement("CONF", "income", 2023, "Q4"))
+            .Should()
+            .Be(
+                await Statements(optedIn: false)
+                    .GetFinancialStatement("CONF", "income", 2023, "Q4")
+            );
+    }
+
+    // A figure the host holds outside its facts is what both readers show for the quarter without the option, so the
+    // quarter as first filed does not take its place, nor hide the period it alone makes a statement of.
+    [Fact]
+    public async Task BothReaders_AHostNotesTheQuarter_ShowItInsteadOfTheQuarterFirstFiled()
+    {
+        await SeedRestatedYear();
+        var host = new NotedRevenueHost(_revenue.Tag, 77m);
+
+        foreach (var year in new int?[] { 2023, null })
+        {
+            var statement = await Statements(optedIn: false, noted: host)
+                .GetFinancialStatement("MOVE", "income", year, "Q4");
+            statement.Should().Contain("FY2023 Q4").And.Contain("$77,000,000");
+            (
+                await Statements(optedIn: true, noted: host)
+                    .GetFinancialStatement("MOVE", "income", year, "Q4")
+            )
+                .Should()
+                .Be(statement);
+        }
+
+        var history = await Facts(optedIn: false, noted: host).GetFinancialFact("MOVE", "revenue");
+        history.Should().Contain($"$77,000,000 {NotedRevenueHost.Marker}");
+        (await Facts(optedIn: true, noted: host).GetFinancialFact("MOVE", "revenue"))
+            .Should()
+            .Be(history);
+    }
+
+    // A filter that cuts every row still names what is on record, the same with the option as without it.
+    [Fact]
+    public async Task Series_AHostNotesTheQuarterAndTheFormCutsEveryRow_NamesTheSameRecord()
+    {
+        await SeedRestatedYear();
+        var host = new NotedRevenueHost(_revenue.Tag, 77m);
+
+        var without = await Facts(optedIn: false, noted: host)
+            .GetFinancialFact("MOVE", "revenue", form: "20-F");
+
+        without.Should().Contain("Q4");
+        (await Facts(optedIn: true, noted: host).GetFinancialFact("MOVE", "revenue", form: "20-F"))
+            .Should()
+            .Be(without);
+    }
+
+    // The noted figure is another line's, so the quarter is added to the statement that figure makes.
+    [Theory]
+    [InlineData(2023)]
+    [InlineData(null)]
+    public async Task Statement_AHostNotesAnotherLine_AddsTheQuarterBesideIt(int? year)
+    {
+        await SeedRestatedYear();
+        _db.Add(Concept("NetIncomeLoss"));
+        await _db.SaveChangesAsync();
+        var host = new NotedRevenueHost("NetIncomeLoss", 7m);
+
+        (
+            await Statements(optedIn: false, noted: host)
+                .GetFinancialStatement("MOVE", "income", year, "Q4")
+        )
+            .Should()
+            .Contain("FY2023 Q4")
+            .And.Contain("$7,000,000")
+            .And.NotContain("$30,000,000");
+        (
+            await Statements(optedIn: true, noted: host)
+                .GetFinancialStatement("MOVE", "income", year, "Q4")
+        )
+            .Should()
+            .Contain("FY2023 Q4")
+            .And.Contain("$7,000,000")
+            .And.Contain("$30,000,000")
+            .And.Contain("Derived quarter (as first filed)");
+    }
+
+    // A noted figure of another year neither moves nor hides the quarter.
+    [Fact]
+    public async Task Series_AHostNotesAnotherYear_ShowsBoth()
+    {
+        await SeedRestatedYear();
+
+        (
+            await Facts(optedIn: true, noted: new NotedRevenueHost(_revenue.Tag, 77m, 2022))
+                .GetFinancialFact("MOVE", "revenue")
+        )
+            .Should()
+            .Contain(Marked)
+            .And.Contain($"$77,000,000 {NotedRevenueHost.Marker}");
+    }
+
     private async Task<FinancialFactCaptureRow> RevenueLine(
         string ticker,
         bool optedIn,
@@ -690,7 +879,11 @@ public sealed class AsFirstFiledRevenueReadersTests : IDisposable
             }
         );
 
-    private FinancialFactsTools Facts(bool optedIn, bool provenTotals = false) =>
+    private FinancialFactsTools Facts(
+        bool optedIn,
+        bool provenTotals = false,
+        INotedFigureSource noted = null
+    ) =>
         new(
             new StatementFactRepository(_db),
             new FinancialConceptRepository(_db),
@@ -702,10 +895,15 @@ public sealed class AsFirstFiledRevenueReadersTests : IDisposable
                 ? new AsFirstFiledRevenueQuarterOptIn(ShowsUnchecked: true)
                 : null,
             statedRevenueRepository: new ReleaseStatedRevenueRepository(_db),
-            revenueTotalsOptIn: provenTotals ? new RevenueTotalsOptIn() : null
+            revenueTotalsOptIn: provenTotals ? new RevenueTotalsOptIn() : null,
+            notedFigureSource: noted
         );
 
-    private FinancialStatementTools Statements(bool optedIn, bool provenTotals = false) =>
+    private FinancialStatementTools Statements(
+        bool optedIn,
+        bool provenTotals = false,
+        INotedFigureSource noted = null
+    ) =>
         new(
             new StatementFactRepository(_db),
             new FinancialConceptRepository(_db),
@@ -717,7 +915,8 @@ public sealed class AsFirstFiledRevenueReadersTests : IDisposable
                 ? new AsFirstFiledRevenueQuarterOptIn(ShowsUnchecked: true)
                 : null,
             statedRevenueRepository: new ReleaseStatedRevenueRepository(_db),
-            revenueTotalsOptIn: provenTotals ? new RevenueTotalsOptIn() : null
+            revenueTotalsOptIn: provenTotals ? new RevenueTotalsOptIn() : null,
+            notedFigureSource: noted
         );
 
     private EquityIssuer Issuer(string ticker)

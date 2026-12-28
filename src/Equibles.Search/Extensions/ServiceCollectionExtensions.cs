@@ -52,7 +52,9 @@ public static class ServiceCollectionExtensions
                 }
             })
             .Where(type =>
-                type is { IsClass: true, IsAbstract: false }
+                // The container refuses an open generic implementation when the host is built, so one
+                // such type anywhere in a loaded assembly would stop the whole application.
+                type is { IsClass: true, IsAbstract: false, ContainsGenericParameters: false }
                 && typeof(ISearchProvider).IsAssignableFrom(type)
             );
 

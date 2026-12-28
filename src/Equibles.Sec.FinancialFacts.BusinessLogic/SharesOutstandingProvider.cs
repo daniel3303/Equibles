@@ -1180,11 +1180,11 @@ public class SharesOutstandingProvider : ISharesOutstandingProvider
                 .Select(doc => new
                 {
                     doc.ReportingDate,
-                    doc.ReportingForDate,
+                    doc.StatedReportingForDate,
                     doc.Items,
                 })
                 .ToListAsync(cancellationToken)
-        ).Where(doc => HasClosingEventItem(doc.Items)).Select(doc => (FiledDate: doc.ReportingDate, EventDate: Document.StatedPeriod(doc.ReportingForDate))).Where(doc => doc.FiledDate <= today && (doc.EventDate == null || (doc.EventDate <= today && doc.EventDate <= doc.FiledDate))).ToList();
+        ).Where(doc => HasClosingEventItem(doc.Items)).Select(doc => (FiledDate: doc.ReportingDate, EventDate: doc.StatedReportingForDate)).Where(doc => doc.FiledDate <= today && (doc.EventDate == null || (doc.EventDate <= today && doc.EventDate <= doc.FiledDate))).ToList();
 
         if (closingDocs.Count == 0)
             return null;

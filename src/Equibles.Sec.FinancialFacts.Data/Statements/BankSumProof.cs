@@ -459,10 +459,11 @@ public sealed class BankSumProof
     private static FinancialFact Stated(BankSumEvidence evidence, Column column, decimal total)
     {
         var operands = evidence.Facts(column, BankSumEvidence.Tags);
-        var sum = operands[0].Restamped(operands[0].FiscalYear, operands[0].FiscalPeriod);
+        var sum = operands[0].RestampedAsComputed(operands[0].FiscalYear, operands[0].FiscalPeriod);
         sum.FinancialConceptId = BankTopLine.ConceptId;
         sum.Value = total;
         // A total proved by other lines (or a refused period) has no two reported parts.
+        sum.BankParts = null;
         sum.Decimals = null;
         if (
             total > 0m
