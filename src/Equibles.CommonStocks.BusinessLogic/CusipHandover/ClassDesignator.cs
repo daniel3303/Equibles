@@ -71,17 +71,21 @@ internal static partial class ClassDesignator
             .GroupBy(title => title.Designator)
             .MaxBy(group => group.Sum(title => title.Holders))
             ?.Key;
+        // Beside those that name any class, so that holders who write "COM" cannot hide a group's name.
         if (top != null && Holders(named => named == top) >= NamedAtLeast * total)
-            return Holders(named => named != top && named != "") <= OtherwiseAtMost * total
+            return Holders(named => named != top && named != "")
+                <= OtherwiseAtMost * Holders(named => named != "")
                 ? top
                 : null;
         return Holders(named => named != "") <= OtherwiseAtMost * total ? string.Empty : null;
     }
 
-    // Every class word has to lead to one whole class, the same each time, and no letter may stand
-    // beside the shares without one ("Class A and B", "COM -A-"). Whatever is left over is not known.
+    // Every class word has to lead to one whole class, the same each time, and every other word has to be
+    // known to say nothing of it ("Class A and B", "COM -A-", "Series A North Group").
     private static string Read(string folded)
     {
+        var isReceipt = Receipt().IsMatch(folded);
+        folded = ClassTitleWords.WithoutClauses(folded, isReceipt);
         var words = folded.ToUpperInvariant();
         var rest = new StringBuilder(folded);
         var named = new HashSet<string>(StringComparer.Ordinal);
@@ -104,18 +108,12 @@ internal static partial class ClassDesignator
                 return null;
             named.Add(designator);
             for (var index = match.Index; index < match.Index + match.Length; index++)
-                rest[index] = '#';
+                rest[index] = ' ';
         }
-        if (
-            named.Count > 1
-            || LoneLetter()
-                .Matches(rest.ToString())
-                .Any(match => !named.Contains(match.Groups["letter"].Value.ToUpperInvariant()))
-        )
+        if (named.Count > 1)
             return null;
-        return named.Count == 1 ? named.Single()
-            : Qualified().IsMatch(folded) ? null
-            : string.Empty;
+        var single = named.SingleOrDefault() ?? string.Empty;
+        return ClassTitleWords.IsGeneric(rest.ToString(), single, isReceipt) ? single : null;
     }
 
     // One spelling for the dashes, spaces and letters typography varies; null for broken text.
@@ -172,15 +170,6 @@ internal static partial class ClassDesignator
     )]
     private static partial Regex Next();
 
-    // Initials ("U.S.") and "Moody's" are no class, and "A" is one only as a capital at the shares.
-    [GeneratedRegex(
-        @"(?<![\w.'])(?<letter>(?i:[B-Z]|[IVX]{2,5}))(?![\w.'])"
-            + @"|(?<![\w.'])(?<letter>A)(?=[- ]+(?i:SHARES?|SHS?|ORD(?:INARY)?|COM(?:MON)?|STOCK|STK)\b)"
-            + @"|\b(?i:SHARES?|SHS?|STOCK|STK|COM(?:MON)?|ORD(?:INARY)?)[- ]+(?<letter>A)(?![\w.'])",
-        RegexOptions.CultureInvariant
-    )]
-    private static partial Regex LoneLetter();
-
     [GeneratedRegex(
         @"\b(?:preferred|preference|rights?|warrants?)\b",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant
@@ -198,11 +187,4 @@ internal static partial class ClassDesignator
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant
     )]
     private static partial Regex AmericanReceipt();
-
-    // A class that has no letter: "Non-Voting Common Stock", "COM SUB VTG", "Tracking Stock".
-    [GeneratedRegex(
-        @"\bvot(?:ing|e|es)?\b|\bvtg\b|\bnon-?v|\bsubordinate|\btracking\b|\bfounders?\b",
-        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant
-    )]
-    private static partial Regex Qualified();
 }
