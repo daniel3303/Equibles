@@ -40,6 +40,14 @@ internal sealed class CoverEvidenceWriter(EquiblesFinancialDbContext dbContext)
         CancellationToken cancellationToken
     )
     {
+        var evidence = await Find(document, cancellationToken);
+        if (
+            evidence == null
+            && cover.CoverListings.Count == 0
+            && cover.CoverShareCounts.Count == 0
+            && !CoverEvidenceReplay.Forms.Contains(document.DocumentType)
+        )
+            return;
         var issuer =
             await new EquityIssuerRepository(dbContext).Get(document.EquityIssuerId)
             ?? throw new InvalidOperationException("The filing's native issuer is missing.");
@@ -53,15 +61,6 @@ internal sealed class CoverEvidenceWriter(EquiblesFinancialDbContext dbContext)
             .Where(row => IsIssuers(row.Context, issuer))
             .Select(row => row.Row)
             .ToList();
-
-        var evidence = await Find(document, cancellationToken);
-        if (
-            evidence == null
-            && registrations.Count == 0
-            && counts.Count == 0
-            && !CoverEvidenceReplay.Forms.Contains(document.DocumentType)
-        )
-            return;
         evidence ??= Add(document);
 
         // Sets land before the rows that name them, as they do for facts.

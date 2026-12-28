@@ -133,8 +133,8 @@ public class InlineXbrlParserClassCoverTests
             .Select(row => (row.Context.ClassEvidence, row.Context.Dimensions.Single().Member))
             .Should()
             .Equal(
-                (CoverClassEvidence.NotStated, "exch:XNYS"),
-                (CoverClassEvidence.NotStated, "exch:XCHI")
+                (CoverClassEvidence.NotStated, "exch:XCHI"),
+                (CoverClassEvidence.NotStated, "exch:XNYS")
             );
         var bond = cover.CoverListings.Single(row => row.TradingSymbol == "EAI").Context;
         bond.ClassMember.Should().Be("etr:MortgageBonds4875SeriesDueSeptember2066Member");

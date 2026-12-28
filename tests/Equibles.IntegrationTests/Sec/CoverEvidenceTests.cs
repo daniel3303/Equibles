@@ -645,16 +645,19 @@ public class CoverEvidenceTests : ParadeDbMcpTestBase
     private async Task<List<RowVersion>> RowVersions()
     {
         await using var reader = Fixture.CreateDbContext();
-        return await reader
-            .Database.SqlQueryRaw<RowVersion>(
+        var rows = await reader
+            .Database.SqlQueryRaw<string>(
                 """
-                SELECT "Id", xmin::text AS "Version" FROM "IssuerCoverEvidence"
-                UNION ALL SELECT "Id", xmin::text FROM "IssuerCoverRegistration"
-                UNION ALL SELECT "Id", xmin::text FROM "IssuerCoverShareCount"
+                SELECT "Id" || ' ' || xmin AS "Value" FROM "IssuerCoverEvidence"
+                UNION ALL SELECT "Id" || ' ' || xmin FROM "IssuerCoverRegistration"
+                UNION ALL SELECT "Id" || ' ' || xmin FROM "IssuerCoverShareCount"
                 """
             )
-            .OrderBy(row => row.Id)
             .ToListAsync();
+        return rows.Select(row => row.Split(' '))
+            .Select(row => new RowVersion(Guid.Parse(row[0]), row[1]))
+            .OrderBy(row => row.Id)
+            .ToList();
     }
 
     private sealed record RowVersion(Guid Id, string Version);
