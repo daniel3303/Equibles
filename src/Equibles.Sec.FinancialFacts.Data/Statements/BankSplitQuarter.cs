@@ -22,7 +22,8 @@ internal static class BankSplitQuarter
                 || group.Any(c => evidence.States(c, NetInterest))
             )
                 continue;
-            var own = group.OrderByDescending(c => c.Filed)
+            var own = group
+                .OrderByDescending(c => c.Filed)
                 .ThenByDescending(c => c.Accession, StringComparer.Ordinal)
                 .First();
             var nearby = evidence.Columns.Where(c => c.Period.IsSamePeriodAs(own.Period));
@@ -70,9 +71,9 @@ internal static class BankSplitQuarter
 
             if (
                 evidence.GrossColumns.Contains(column)
-                || evidence.Facts(column, Tags).Exists(f =>
-                    !StatementQuarterDerivation.OneBasis(f, witness)
-                )
+                || evidence
+                    .Facts(column, Tags)
+                    .Exists(f => !StatementQuarterDerivation.OneBasis(f, witness))
                 || Disagrees(net, NetInterest)
                 || Disagrees(gross, GrossInterest)
                 || Disagrees(expense, InterestExpense)

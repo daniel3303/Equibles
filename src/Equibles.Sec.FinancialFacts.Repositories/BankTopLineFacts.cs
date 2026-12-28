@@ -161,13 +161,43 @@ public static class BankTopLineFacts
                     && !shown.Contains((quarter.FiscalYear, quarter.FiscalPeriod))
                 )
                 .DistinctBy(quarter => (quarter.FiscalYear, quarter.FiscalPeriod))
-                .Where(quarter =>
-                {
-                    var sum = quarter.Restamped(quarter.FiscalYear, quarter.FiscalPeriod);
-                    sum.FinancialConceptId = BankTopLine.ConceptId;
-                    return Confirm(sum) != null;
-                })
+                .Where(HasConfirmedSum)
                 .ToList();
+        }
+
+        /// <summary>
+        /// The periods the series leaves empty because the filing tags only a fee smaller than one part of the
+        /// bank's revenue (<see cref="BankSumProof.WithholdsFee"/>) and nothing filed proves the total.
+        /// </summary>
+        /// <param name="rows">The series' rows.</param>
+        public List<FinancialFact> PartialOnly(
+            WithheldBankRevenue withheld,
+            List<FinancialFact> facts,
+            IReadOnlyDictionary<Guid, FinancialConceptAliases.ConceptRef> conceptsById,
+            IReadOnlyCollection<FinancialFact> rows
+        )
+        {
+            var shown = rows.Select(row => (row.FiscalYear, row.FiscalPeriod)).ToHashSet();
+            return withheld
+                .Quarters(facts)
+                .Concat(withheld.Years)
+                .Where(period =>
+                    Proof.WithholdsFee(
+                        period,
+                        conceptsById.GetValueOrDefault(period.FinancialConceptId)
+                    )
+                    && !shown.Contains((period.FiscalYear, period.FiscalPeriod))
+                    && !HasConfirmedSum(period)
+                )
+                .DistinctBy(period => (period.FiscalYear, period.FiscalPeriod))
+                .ToList();
+        }
+
+        private bool HasConfirmedSum(FinancialFact period)
+        {
+            var sum = period.Restamped(period.FiscalYear, period.FiscalPeriod);
+            sum.FinancialConceptId = BankTopLine.ConceptId;
+            return Confirm(sum) != null;
         }
 
         /// <summary><see cref="BankTopLine.Fold"/> over the revenue alias's facts of the same history.</summary>

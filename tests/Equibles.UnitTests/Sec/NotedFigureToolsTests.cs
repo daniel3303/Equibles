@@ -230,7 +230,7 @@ public sealed class NotedFigureToolsTests : NotedFigureTestBase
             .Contain("| 2023 | FY | $50,000,000 | USD |")
             .And.Contain($"$70,000,000 {Marker}")
             .And.NotContain("$71,000,000")
-            .And.Contain("— as originally reported:");
+            .And.Contain("— earliest available filings:");
         original.WithoutNoted.Should().Be((await History(null, asOriginallyReported: true)).Text);
         latest
             .Text.Should()

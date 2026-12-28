@@ -151,9 +151,9 @@ public sealed class FactCalculationReadersTests : FactCalculationTestBase
             asOriginallyReported: true
         );
 
-        both.Should().Contain("— as originally reported, except rows marked (calculated):");
+        both.Should().Contain("— earliest available filings, except rows marked (calculated):");
         both.Should().Contain("| 2024 | FY | $55,000,000 (calculated) |");
-        reportedOnly.Should().Contain("— as originally reported:").And.NotContain("alculated");
+        reportedOnly.Should().Contain("— earliest available filings:").And.NotContain("alculated");
     }
 
     // A card keeps two notes and both answers bring more of their own.
@@ -418,7 +418,7 @@ public sealed class FactCalculationReadersTests : FactCalculationTestBase
         var answer = await Facts(calculations: reader)
             .GetFinancialFact("ACME", "net-income", asOriginallyReported: true);
 
-        answer.Should().Contain($"— as originally reported, except rows marked {marks}:");
+        answer.Should().Contain($"— earliest available filings, except rows marked {marks}:");
         answer.Should().Contain("| 2024 | FY | $55,000,000 (estimated) |");
     }
 

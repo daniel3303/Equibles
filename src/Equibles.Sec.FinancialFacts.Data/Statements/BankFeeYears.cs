@@ -55,7 +55,8 @@ public static class BankFeeYears
                 var shownAsFee = annual.EquallyRanked.Any(fees.IsLine);
                 // A verified annual can keep its own interims independently of the fee-only
                 // years. An unrelated year's total cannot settle this year's basis.
-                var supported = annual.Winner is { } total
+                var supported =
+                    annual.Winner is { } total
                     && !shownAsFee
                     && basis.Supports(
                         total,

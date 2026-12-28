@@ -200,6 +200,7 @@ public class FinancialFactComparisonReader
                 }
             }
         }
+        var partialRevenue = new HashSet<Guid>();
         // One fiscal year's pick per company, and the companies whose gross profit that pick proves
         // mis-tagged. A calendar comparison runs it for the two years that can hold the calendar year.
         async Task<(Dictionary<Guid, FinancialFact> Best, HashSet<Guid> Mistagged)> Slice(int year)
@@ -441,9 +442,15 @@ public class FinancialFactComparisonReader
                 .Where(g =>
                     best.TryGetValue(g.Key, out var selected)
                         ? selected.FinancialConceptId == BankTopLine.ConceptId
-                            || BankTopLine.IsFee(conceptsById.GetValueOrDefault(selected.FinancialConceptId))
-                        : g.Any(f => bankComponentIds.NetInterestIncome.Contains(f.FinancialConceptId))
-                            && g.Any(f => bankComponentIds.NoninterestIncome.Contains(f.FinancialConceptId))
+                            || BankTopLine.IsFee(
+                                conceptsById.GetValueOrDefault(selected.FinancialConceptId)
+                            )
+                        : g.Any(f =>
+                            bankComponentIds.NetInterestIncome.Contains(f.FinancialConceptId)
+                        )
+                            && g.Any(f =>
+                                bankComponentIds.NoninterestIncome.Contains(f.FinancialConceptId)
+                            )
                 )
                 .Select(g => g.Key)
                 .ToList();
@@ -460,7 +467,8 @@ public class FinancialFactComparisonReader
                         [.. bankComponentIds.NoninterestIncome.SelectMany(id => parts[id])],
                         []
                     ).With(proofs.GetValueOrDefault(stockId, BankSumProof.None));
-                    var candidate = best.GetValueOrDefault(stockId)
+                    var candidate =
+                        best.GetValueOrDefault(stockId)
                         ?? FinancialFactSeriesShaper.PickBestFact(
                             bank.Proof.Sums.Where(f =>
                                 f.FiscalYear == year && f.FiscalPeriod == period
@@ -468,13 +476,18 @@ public class FinancialFactComparisonReader
                             conceptPriority,
                             units: unitsByIssuer.GetValueOrDefault(stockId)
                         );
-                    var concept = candidate == null
-                        ? null
-                        : conceptsById.GetValueOrDefault(candidate.FinancialConceptId);
+                    var concept =
+                        candidate == null
+                            ? null
+                            : conceptsById.GetValueOrDefault(candidate.FinancialConceptId);
                     if (bank.Confirm(candidate, concept) is { } confirmed)
                         best[stockId] = confirmed;
                     else
+                    {
                         best.Remove(stockId);
+                        if (bank.Proof.WithholdsFee(candidate, concept))
+                            partialRevenue.Add(stockId);
+                    }
                 }
             }
             if (foldsRevenue && period == SecFiscalPeriod.FullYear)
@@ -551,6 +564,7 @@ public class FinancialFactComparisonReader
         return new FinancialFactComparison(bestByStock, mistaggedStockIds, conceptsById)
         {
             Annual = annual,
+            PartialRevenueIssuerIds = partialRevenue,
             Calculations = new FactCalculations(
                 _factCalculationReader,
                 annual,

@@ -45,12 +45,13 @@ public static class BankTopLine
 
     /// <summary>A revenue tag that can be a fee inside noninterest income.</summary>
     public static bool IsFee(FinancialConceptAliases.ConceptRef concept) =>
-        concept is {
-            Taxonomy: FactTaxonomy.UsGaap,
-            Tag: "RevenueFromContractWithCustomerExcludingAssessedTax"
-                or "RevenueFromContractWithCustomerIncludingAssessedTax"
-                or "RealEstateRevenueNet"
-        };
+        concept
+            is {
+                Taxonomy: FactTaxonomy.UsGaap,
+                Tag: "RevenueFromContractWithCustomerExcludingAssessedTax"
+                    or "RevenueFromContractWithCustomerIncludingAssessedTax"
+                    or "RealEstateRevenueNet"
+            };
 
     /// <summary>
     /// The revenue alias's facts with the bank sum folded in, and the pick priority that goes with

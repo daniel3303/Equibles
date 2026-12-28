@@ -22,6 +22,12 @@ public sealed record FinancialFactComparison(
     internal FactCalculations Calculations { get; init; } = FactCalculations.None;
 
     /// <summary>
+    /// The issuers without a figure whose filing tags only a fee that is part of a bank's revenue: revenue is on
+    /// record for them, but no supported total.
+    /// </summary>
+    public IReadOnlySet<Guid> PartialRevenueIssuerIds { get; init; } = new HashSet<Guid>();
+
+    /// <summary>
     /// The figure a host stated that a compared fact was made from, which carries its filed date (null where no one
     /// filing states it) and share basis; null for a stored fact. A reader of the comparison other than the tools
     /// takes provenance from it, never from the fact's own placeholder date.

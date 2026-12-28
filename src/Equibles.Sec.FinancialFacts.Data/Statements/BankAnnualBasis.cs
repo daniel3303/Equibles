@@ -37,9 +37,10 @@ internal sealed class BankAnnualBasis(
 
     private bool BeforeInterest(FinancialFact fact, decimal sum) =>
         fact.Value > sum
-        && _expense[new Column(fact)].Any(f =>
-            f.Value > 0m && FiledBankRevenue.SameWithinRounding(sum + f.Value, fact.Value)
-        );
+        && _expense[new Column(fact)]
+            .Any(f =>
+                f.Value > 0m && FiledBankRevenue.SameWithinRounding(sum + f.Value, fact.Value)
+            );
 
     // A small positive interest expense can itself fit within the rounding allowance.
     private bool Matches(FinancialFact fact) =>
@@ -70,7 +71,8 @@ internal sealed class BankAnnualBasis(
         // other line cannot establish a new split, even if an older pair still adds up.
         bool Unchanged(ILookup<Column, FinancialFact> parts) =>
             Single(parts[new Column(annual)], annual) is { } value
-            && parts.Where(p => p.Key.Period.IsSamePeriodAs(year))
+            && parts
+                .Where(p => p.Key.Period.IsSamePeriodAs(year))
                 .All(p =>
                     p.Key.Period == year
                     && p.All(f => FiledBankRevenue.SameWithinRounding(f.Value, value))

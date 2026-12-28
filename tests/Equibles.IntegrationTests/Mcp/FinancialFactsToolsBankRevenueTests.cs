@@ -2,10 +2,12 @@ using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.CorporateActions.Repositories;
 using Equibles.IntegrationTests.Helpers;
+using Equibles.Mcp;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.BusinessLogic.Comparison;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
+using Equibles.Sec.FinancialFacts.Mcp.Captures;
 using Equibles.Sec.FinancialFacts.Mcp.Tools;
 using Equibles.Sec.FinancialFacts.Repositories;
 using Equibles.Sec.Repositories;
@@ -415,18 +417,17 @@ public class FinancialFactsToolsBankRevenueTests : ParadeDbMcpTestBase
         foreach (var day in new[] { "2015-02-25", "2015-02-26", "2015-03-05", "2015-03-06" })
         {
             var value = day == "2015-03-06" ? "$1,040,600,000" : "$1,040,500,000";
-            var statement = await StatementSut().GetFinancialStatement(
-                "BANK",
-                "income",
-                2014,
-                "Q1",
-                day
-            );
+            var statement = await StatementSut()
+                .GetFinancialStatement("BANK", "income", 2014, "Q1", day);
             statement.Should().Contain($"| Revenue | {value} |");
         }
         var shown = await Series("BANK", 2014);
         shown["FY"].Should().Be("$4,331,200,000");
         shown["Q1"].Should().Be("$1,040,600,000");
+        // The amendment restates the quarter; the earliest filing keeps its own amount and date.
+        (await FactsSut().GetFinancialFact("BANK", "revenue", asOriginallyReported: true))
+            .Should()
+            .Contain("| 2014 | Q1 | $1,040,500,000 | USD | 10-Q | 2014-04-28 |");
         (await FactsSut().CompareFinancialFact(["BANK"], "revenue", 2014, "Q1"))
             .Should()
             .Contain("$1,040,600,000");
@@ -471,6 +472,183 @@ public class FinancialFactsToolsBankRevenueTests : ParadeDbMcpTestBase
         (await FactsSut().CompareFinancialFact(["BANK"], "revenue", 2021, "Q2"))
             .Should()
             .NotContain("$9,758,000");
+    }
+
+    // Banner's 10-Q of 2022-08-04 tags a contract fee as revenue in both quarters and never tags its noninterest income.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task OnlyAFeeIsTagged_EveryAnswerSaysWhyNoRevenueIsShown(bool otherQuarterShown)
+    {
+        const string fees = """
+            0000946673-22-000012 10-Q 2022-08-04 2021-04-01 2021-06-30 2021 Q2 NII=127554 FEE=9758 AFTER=137810 COST=92624
+            0000946673-22-000012 10-Q 2022-08-04 2022-04-01 2022-06-30 2022 Q2 NII=129011 FEE=11000 AFTER=124477 COST=92053
+            """;
+        // A constructed quarter with both lines, so the answer has a table.
+        const string pair =
+            "\n0000000001-23-000001 10-Q 2023-05-04 2023-01-01 2023-03-31 2023 Q1 NII=150000 NONII=20000 AFTER=149000 COST=94000";
+        await SeedRecorded("BANK", otherQuarterShown ? fees + pair : fees);
+
+        foreach (var original in new[] { false, true })
+        {
+            var all = await FactsSut()
+                .GetFinancialFact("BANK", "revenue", asOriginallyReported: original);
+            var one = await FactsSut()
+                .GetFinancialFact(
+                    "BANK",
+                    "revenue",
+                    fromDate: "2021-04-01",
+                    toDate: "2021-12-31",
+                    fiscalPeriod: "Q2",
+                    asOriginallyReported: original
+                );
+
+            all.Should()
+                .Contain(
+                    "No revenue is shown for FY2022 Q2, FY2021 Q2: the filings tag fees that are only part of the bank's revenue"
+                );
+            one.Should()
+                .Contain("No supported 'revenue' total is on record for BANK")
+                .And.Contain("No revenue is shown for FY2021 Q2: the filing tags a fee");
+            foreach (var answer in new[] { all, one })
+                answer
+                    .Should()
+                    .NotContain("tag no 'revenue'")
+                    .And.NotContain("ingested")
+                    .And.NotContain("data found")
+                    .And.NotContain("$9,758,000")
+                    .And.NotContain("$11,000,000");
+            if (otherQuarterShown)
+                all.Should().Contain("| 2023 | Q1 | $170,000,000 |");
+        }
+
+        (await StatementSut().GetFinancialStatement("BANK", "income", 2022, "Q2"))
+            .Should()
+            .Contain("Revenue is left out although the filing tags some")
+            .And.NotContain("| Revenue |");
+        (await FactsSut().CompareFinancialFact(["BANK"], "revenue", 2022, "Q2"))
+            .Should()
+            .Contain("BANK (tags only a fee that is part of its revenue; no supported total)")
+            .And.NotContain("(no data)");
+    }
+
+    // Northern Trust's structured data begins with its 2009 reports, which repeat the quarters of 2008 beside their own.
+    // Its report on the first quarter of 2014 is on record itself.
+    [Fact]
+    public async Task OriginalReading_RecordedFilings_SaysWhichReportStatesEachQuarter()
+    {
+        await SeedRecorded(
+            "BANK",
+            """
+            0001193125-09-162276 10-Q/A 2009-08-03 2008-04-01 2008-06-30 2008 Q2 NII=236100 NONII=845300
+            0001193125-09-218667 10-Q 2009-10-30 2008-07-01 2008-09-30 2008 Q3 NII=253400 NONII=672800
+            0001193125-14-163062 10-Q 2014-04-28 2014-01-01 2014-03-31 2014 Q1 NII=245700 NONII=794800
+            """
+        );
+        await SeedFilings(
+            ("0001193125-09-162276", DocumentType.TenQa, "2009-06-30"),
+            ("0001193125-09-218667", DocumentType.TenQ, "2009-09-30"),
+            ("0001193125-14-163062", DocumentType.TenQ, "2014-03-31")
+        );
+
+        using var scope = McpResultCapture.Begin();
+        var original = await DocumentedFactsSut()
+            .GetFinancialFact("BANK", "revenue", asOriginallyReported: true);
+
+        original
+            .Should()
+            .Contain("— earliest available filings:")
+            .And.Contain(
+                "| 2008 | Q2 | $1,081,400,000 | USD | 10-Q/A | 2009-08-03 | 0001193125-09-162276 | later report (period ended 2009-06-30) |"
+            )
+            .And.Contain(
+                "| 2008 | Q3 | $926,200,000 | USD | 10-Q | 2009-10-30 | 0001193125-09-218667 | later report (period ended 2009-09-30) |"
+            )
+            .And.Contain(
+                "| 2014 | Q1 | $1,040,500,000 | USD | 10-Q | 2014-04-28 | 0001193125-14-163062 | own period |"
+            )
+            .And.Contain("'later report' covers a later period and repeats this one");
+        scope
+            .Get<FinancialFactHistoryCapture>()
+            .Rows.Select(row => row.SourceReport)
+            .Should()
+            .Equal(
+                new SourceReport(SourceReportKind.OwnPeriod, new DateOnly(2014, 3, 31)),
+                new SourceReport(SourceReportKind.LaterReport, new DateOnly(2009, 9, 30)),
+                new SourceReport(SourceReportKind.LaterReport, new DateOnly(2009, 6, 30))
+            );
+        (await DocumentedFactsSut().GetFinancialFact("BANK", "revenue"))
+            .Should()
+            .Contain("$1,081,400,000")
+            .And.NotContain("Source Report")
+            .And.NotContain("earliest available");
+    }
+
+    // Only the period the stored filing says it covers settles which report it is. A late filing date does not.
+    [Theory]
+    [InlineData("10-Q", "2014-04-28", "2014-03-31", "own period")]
+    [InlineData("10-Q", "2016-04-28", "2014-03-31", "own period")]
+    [InlineData("10-Q/A", "2014-05-28", "2014-03-31", "own period, amended")]
+    [InlineData("10-Q", "2015-04-28", "2015-03-31", "later report (period ended 2015-03-31)")]
+    [InlineData("10-Q", "2015-04-28", null, "earliest available")]
+    [InlineData("10-Q", "2014-04-28", "2014-03-29", "earliest available")]
+    [InlineData("10-Q", "2014-04-28", "2014-04-02", "earliest available")]
+    [InlineData("10-Q", "2015-04-28", "no filing", "earliest available")]
+    [InlineData("10-Q", "2015-04-28", "another form", "earliest available")]
+    public async Task OriginalReading_FilingPeriod_AloneDecidesTheSourceReport(
+        string form,
+        string filed,
+        string filingPeriod,
+        string expected
+    )
+    {
+        const string accession = "0000000001-14-000001";
+        await SeedRecorded(
+            "BANK",
+            $"{accession} {form} {filed} 2014-01-01 2014-03-31 2014 Q1 NII=245700 NONII=794800"
+        );
+        if (filingPeriod == "another form")
+            await SeedFilings((accession, DocumentType.TenK, "2014-03-31"));
+        else if (filingPeriod != "no filing")
+            await SeedFilings((accession, DocumentType.FromDisplayName(form), filingPeriod));
+
+        var original = await DocumentedFactsSut()
+            .GetFinancialFact("BANK", "revenue", asOriginallyReported: true);
+
+        original
+            .Should()
+            .Contain($"| $1,040,500,000 | USD | {form} | {filed} | {accession} | {expected} |");
+        if (expected == "own period")
+            original.Should().NotContain("earliest available' means");
+        else
+            original.Should().Contain("earliest available' means");
+    }
+
+    private FinancialFactsTools DocumentedFactsSut() =>
+        new(
+            new StatementFactRepository(DbContext),
+            new FinancialConceptRepository(DbContext),
+            new EquityIssuerRepository(DbContext),
+            new StockSplitRepository(DbContext),
+            ErrorManager,
+            NullLogger<FinancialFactsTools>(),
+            new DocumentRepository(DbContext)
+        );
+
+    // Stored filings of the one seeded bank, found by accession; a null period is a filing that states none.
+    private async Task SeedFilings(
+        params (string Accession, DocumentType Form, string Period)[] filings
+    )
+    {
+        var bank = await DbContext.Set<EquityIssuer>().SingleAsync();
+        foreach (var (accession, form, period) in filings)
+        {
+            var document = FactDocumentSeed.Filing(bank, form, accession);
+            document.AccessionNumber = accession;
+            document.ReportingForDate = period == null ? default : DateOnly.Parse(period);
+            DbContext.Add(document);
+        }
+        await DbContext.SaveChangesAsync();
     }
 
     private async Task SeedRecorded(string ticker, string rows, bool hasRevenueTag = true)

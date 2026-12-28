@@ -69,7 +69,11 @@ public class BankSumProofTests
         var before = facts.FindAll(f => f.Fact.FiledDate < new DateOnly(2013, 3, 13));
         BankSumProof.Of(before).Sums.Should().BeEmpty();
 
-        var shown = BankSumProof.Of(facts.AsEnumerable().Reverse()).Sums.Should().ContainSingle().Which;
+        var shown = BankSumProof
+            .Of(facts.AsEnumerable().Reverse())
+            .Sums.Should()
+            .ContainSingle()
+            .Which;
         shown.Value.Should().Be(17_283_000m);
         shown.AccessionNumber.Should().Be("0000000001-12-000002");
         shown.AsFirstFiled.Should().BeFalse();
@@ -78,7 +82,8 @@ public class BankSumProofTests
     [Fact]
     public void SplitQuarter_EachIndependentLineIsRequiredAtItsExactAmount()
     {
-        var facts = RecordedBankQuarters.Read(RecordedBankQuarters.SplitQuarter)
+        var facts = RecordedBankQuarters
+            .Read(RecordedBankQuarters.SplitQuarter)
             .FindAll(f => f.Fact.FiledDate.Year != 2011);
         BankSumProof.Of(facts).Sums.Should().ContainSingle();
         foreach (var line in facts)

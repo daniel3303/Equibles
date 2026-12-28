@@ -963,6 +963,13 @@ public class FinancialStatementTools
             selected = selected.ConvertAll(row =>
                 BankTopLine.IsRevenue(row.Line.Concepts) ? (row.Line, null, seriesRow) : row
             );
+        // The filing tags a fee for the line, so leaving it out is not the filer's silence.
+        var feeWithheld =
+            bank != null
+            && selected.Exists(row =>
+                BankTopLine.IsRevenue(row.Line.Concepts)
+                && bank.Proof.WithholdsFee(row.Fact, row.Concept)
+            );
         // Independent line picks can also cite a later report that repeats only one part.
         if (bank != null)
             selected = selected.ConvertAll(row =>
@@ -1021,7 +1028,11 @@ public class FinancialStatementTools
             knownOn,
             annual,
             new FactCalculations(_factCalculationReader, annual, []),
-            noted
+            noted,
+            feeWithheld
+                && selected.Exists(row =>
+                    row.Fact == null && BankTopLine.IsRevenue(row.Line.Concepts)
+                )
         );
         // Counts how often half-years are asked for: the tool's own log line names no company.
         if (table != null && selectedPeriod is SecFiscalPeriod.H1 or SecFiscalPeriod.H2)
@@ -1185,7 +1196,8 @@ public class FinancialStatementTools
         DateOnly? knownOn = null,
         AnnualFactRows annual = null,
         FactCalculations calculations = null,
-        NotedFigureRows noted = null
+        NotedFigureRows noted = null,
+        bool revenueIsPartial = false
     )
     {
         noted ??= NotedFigureRows.Empty;
@@ -1398,6 +1410,12 @@ public class FinancialStatementTools
         if (omitted > 0)
             result.AppendLine(
                 "\n_Line items the filer did not report for this period are omitted._"
+            );
+        if (revenueIsPartial)
+            Note(
+                "Revenue is left out although the filing tags some: that is a fee, only part of the bank's revenue, "
+                    + "and the structured figures on record do not support the total.",
+                "Revenue is left out: the filing tags only a fee that is part of it."
             );
 
         if (esefLinesShown)

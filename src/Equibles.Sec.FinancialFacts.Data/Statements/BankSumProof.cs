@@ -128,8 +128,8 @@ public sealed class BankSumProof
         proven.AddRange(BankSplitQuarter.Prove(evidence));
         // Ordinary issuers also report interest. Require the bank's own after-provision
         // line and noninterest costs before treating an unpaired component as bank evidence.
-        var partial = evidence.Columns
-            .Where(c =>
+        var partial = evidence
+            .Columns.Where(c =>
                 evidence.Amount(c, AfterProvision) != null
                 && evidence.Amount(c, Costs) != null
                 && !IsPair(evidence, c)
