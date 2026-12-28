@@ -33,7 +33,7 @@ public sealed record EquityReferenceRule(string Table)
 
     // Rows are figures of filed reports, so the issuer merge judges them as one set with FinancialFact: the same
     // withdrawals, governed range and one-source check, and the fiscal calendar of the figures that move. The table must
-    // have EquityIssuerId (uuid), AccessionNumber and Form (text) and PeriodEnd (date). The merge manager sets
+    // have EquityIssuerId (uuid, not generated), AccessionNumber and Form (text) and PeriodEnd (date). The manager sets
     // RefuseAnyRow on such a rule from whether the figures may follow. A rule for a listing key has no use for it.
     public bool ReportFigures { get; init; }
 

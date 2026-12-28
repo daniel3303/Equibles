@@ -44,17 +44,28 @@ internal sealed class EquityReportFigureTables(
                 );
                 continue;
             }
-            Require(EquityIssuerMergeManager.IssuerColumnSuffix, "uuid", type => type == "uuid");
+            // A generated owner is computed again from the row's other columns, so no merge can move it.
+            Require(
+                EquityIssuerMergeManager.IssuerColumnSuffix,
+                "writable uuid",
+                column => column.Type == "uuid" && !column.Generated
+            );
             Require(AccessionColumn, "text", IsText);
             Require(FormColumn, "text", IsText);
-            Require(PeriodEndColumn, "date", type => type == "date");
+            Require(PeriodEndColumn, "date", column => column.Type == "date");
 
-            void Require(string column, string expected, Func<string, bool> accepts)
+            void Require(
+                string name,
+                string expected,
+                Func<EquityReferenceCatalog.Column, bool> accepts
+            )
             {
-                var type = catalog.ColumnType(table, column);
-                if (type == null || !accepts(type))
+                var column = catalog.Columns.SingleOrDefault(row =>
+                    row.Table == table && row.Name == name
+                );
+                if (column == null || !accepts(column))
                     defects.Add(
-                        $"{table} is declared as a report figure table but has no {expected} column {column}."
+                        $"{table} is declared as a report figure table but has no {expected} column {name}."
                     );
             }
         }
@@ -144,6 +155,11 @@ internal sealed class EquityReportFigureTables(
             .Replace("{", "{{", StringComparison.Ordinal)
             .Replace("}", "}}", StringComparison.Ordinal);
 
-    private static bool IsText(string type) =>
-        type == "text" || type.StartsWith("character varying", StringComparison.Ordinal);
+    // An array carries its element's name as well: character varying(64)[].
+    private static bool IsText(EquityReferenceCatalog.Column column) =>
+        column.Type is "text" or "character varying"
+        || (
+            column.Type.StartsWith("character varying(", StringComparison.Ordinal)
+            && column.Type.EndsWith(')')
+        );
 }

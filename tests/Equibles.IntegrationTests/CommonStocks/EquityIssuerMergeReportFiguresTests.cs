@@ -474,10 +474,149 @@ public class EquityIssuerMergeReportFiguresTests(ParadeDbFixture fixture)
                     row.Security.Issuer.Cik,
                 })
                 .ToListAsync()
-        )
-            .Select(row => $"{row.Id} {row.Active} {row.EquityIssuerId} {row.Cik}")
-            .Order(StringComparer.Ordinal)
-            .ToList();
+        ).Select(row => $"{row.Id} {row.Active} {row.EquityIssuerId} {row.Cik}").Order(StringComparer.Ordinal).ToList();
+    }
+
+    // A re-inserted row computes a generated owner again, so it would stay under the retired id while the report counts
+    // it as moved.
+    [Theory]
+    [InlineData("STORED", true, false)]
+    [InlineData("STORED", true, true)]
+    [InlineData("STORED", false, false)]
+    [InlineData("STORED", false, true)]
+    [InlineData("VIRTUAL", true, false)]
+    [InlineData("VIRTUAL", true, true)]
+    public async Task AGeneratedIssuerColumnRefusesTheMerge(
+        string generation,
+        bool reinsert,
+        bool successorFold
+    )
+    {
+        if (successorFold)
+            await SeedSuccessor();
+        await Figure(_retired, "HOME-1", Later);
+        await Execute(
+            $"""
+            ALTER TABLE {Quoted} RENAME COLUMN "EquityIssuerId" TO "OwnerId";
+            ALTER TABLE {Quoted} ADD COLUMN "EquityIssuerId" uuid GENERATED ALWAYS AS ("OwnerId") {generation};
+            """
+        );
+        var listings = await Listings();
+        var rules = new HostRules(() => [Declared with { Reinsert = reinsert }]);
+
+        foreach (var execute in new[] { true, false })
+        {
+            foreach (var prefixes in new string[][] { [], ["OTHER-"] })
+            {
+                var report = await Manager(rules: rules)
+                    .Merge(Request(execute, prefixes, successorFold: successorFold));
+
+                (await Figures()).Should().Equal("retired HOME-1");
+                (await Issuers())
+                    .Should()
+                    .Be(successorFold ? (true, 12, false) : Untouched, "its figure still names it");
+                (await Listings()).Should().Equal(listings);
+                report.Executed.Should().BeFalse();
+                report.Changes.Should().BeEmpty();
+                report
+                    .Refusals.Should()
+                    .ContainSingle()
+                    .Which.Should()
+                    .Contain(Table)
+                    .And.Contain("EquityIssuerId");
+            }
+        }
+    }
+
+    public static TheoryData<string, string, bool> OtherTypes()
+    {
+        string[] types = ["varchar(64)[]", "varchar[]", "text[]", "char(64)", "jsonb"];
+        var cases = new TheoryData<string, string, bool>();
+        foreach (var column in new[] { "AccessionNumber", "Form" })
+        {
+            foreach (var type in types)
+            {
+                foreach (var successorFold in new[] { false, true })
+                    cases.Add(column, type, successorFold);
+            }
+        }
+        return cases;
+    }
+
+    [Theory]
+    [MemberData(nameof(OtherTypes))]
+    public async Task AColumnThatIsNotScalarTextRefusesTheMerge(
+        string column,
+        string type,
+        bool successorFold
+    )
+    {
+        if (successorFold)
+            await SeedSuccessor();
+        await Figure(_retired, "HOME-1", Later);
+        var convert = type switch
+        {
+            "jsonb" => $"to_jsonb(\"{column}\")",
+            "char(64)" => $"\"{column}\"",
+            _ => $"ARRAY[\"{column}\"]",
+        };
+        await Execute(
+            $"ALTER TABLE {Quoted} ALTER COLUMN \"{column}\" TYPE {type} USING {convert}"
+        );
+        var figures = await Figures();
+        var listings = await Listings();
+
+        foreach (var execute in new[] { true, false })
+        {
+            foreach (var prefixes in new string[][] { [], ["OTHER-"] })
+            {
+                var report = await Manager()
+                    .Merge(Request(execute, prefixes, successorFold: successorFold));
+
+                report
+                    .Refusals.Should()
+                    .ContainSingle()
+                    .Which.Should()
+                    .Contain(Table)
+                    .And.Contain($"no text column {column}");
+                report.Executed.Should().BeFalse();
+                (await Figures()).Should().Equal(figures);
+                (await Listings()).Should().Equal(listings);
+                (await Issuers()).Should().Be(successorFold ? (true, 12, false) : Untouched);
+            }
+        }
+    }
+
+    // Only the owner has to be written; a form the database computes is computed again to the same value.
+    [Theory]
+    [InlineData("text", false)]
+    [InlineData("varchar", false)]
+    [InlineData("varchar(32)", false)]
+    [InlineData("varchar(32)", true)]
+    public async Task ScalarTextAndAGeneratedFormAreJudgedAndMoved(string type, bool successorFold)
+    {
+        if (successorFold)
+            await SeedSuccessor();
+        await Figure(_retired, "HOME-1", Covered);
+        await Figure(_retired, "KEPT-1", Later);
+        await Execute(
+            $"""
+            ALTER TABLE {Quoted} ALTER COLUMN "AccessionNumber" TYPE {type};
+            ALTER TABLE {Quoted} DROP COLUMN "Form";
+            ALTER TABLE {Quoted} ADD COLUMN "Form" {type}
+                GENERATED ALWAYS AS (split_part("AccessionNumber", '-', 1)) STORED;
+            """
+        );
+        var rules = new HostRules(() => [Declared with { Reinsert = true }]);
+
+        var report = await Manager(rules: rules)
+            .Merge(Request(forms: ["HOME"], successorFold: successorFold));
+
+        report.Refusals.Should().BeEmpty();
+        report.Executed.Should().BeTrue();
+        report.Withdrawals.Should().Equal(new EquityFigureWithdrawal(Table, 1));
+        report.Changes.Should().ContainSingle(row => row.Table == Table).Which.Moved.Should().Be(1);
+        (await Figures()).Should().Equal("survivor KEPT-1");
     }
 
     // The financial facts module is optional. A host without it could always fold a successor, which withdraws and

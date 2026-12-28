@@ -69,9 +69,7 @@ public class EquityIssuerMergeManager
         IEnumerable<EquityReferenceRule> rules,
         bool follow
     ) =>
-        new(
-            rules.Select(rule => rule.ReportFigures ? rule with { RefuseAnyRow = !follow } : rule)
-        );
+        new(rules.Select(rule => rule.ReportFigures ? rule with { RefuseAnyRow = !follow } : rule));
 
     /// <summary>Runs the merge; a request that does not execute, or any refusal, rolls everything back.</summary>
     public Task<EquityIssuerMergeReport> Merge(
