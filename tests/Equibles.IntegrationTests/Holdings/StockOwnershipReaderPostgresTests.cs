@@ -3033,12 +3033,8 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
         private int _arrived;
         private int _inFlight;
 
-        public ConcurrentBag<(
-            Type Probe,
-            int Pid,
-            string Snapshot,
-            string Isins
-        )> Seen { get; } = [];
+        public ConcurrentBag<(Type Probe, int Pid, string Snapshot, string Isins)> Seen { get; } =
+        [];
 
         // How many probes must be reading at once before any returns; zero waits for none.
         public int Meeting { get; init; }
