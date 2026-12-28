@@ -2,6 +2,7 @@ using Equibles.CommonStocks.Data.Models;
 using Equibles.Sec.FinancialFacts.BusinessLogic;
 using Equibles.Sec.FinancialFacts.BusinessLogic.Models;
 using Equibles.Sec.FinancialFacts.BusinessLogic.Parsers;
+using Equibles.Sec.FinancialFacts.Data.Enums;
 
 namespace Equibles.UnitTests.Sec;
 
@@ -133,6 +134,84 @@ public class InlineXbrlParserContinuedCoverTests
         listing.TradingSymbol.Should().Be("ACME");
     }
 
+    [Theory]
+    [MemberData(nameof(BrokenChains))]
+    public void The_filings_evidence_never_takes_the_first_part_of_a_broken_title_for_all_of_it(
+        string reason,
+        string title
+    )
+    {
+        var row = Parse(title + Symbol).CoverRegistrations.Should().ContainSingle(reason).Subject;
+
+        row.Conflicts.Should().Be(CoverFieldConflict.Title);
+        row.TradingSymbol.Should().Be("ACME");
+    }
+
+    public static TheoryData<string, string> WholeTitles =>
+        new()
+        {
+            { Title("Common"), "Common" },
+            { Title("Common", "c1") + Fragment("c1", " Units"), "Common Units" },
+            { Title("Common", "c1") + Fragment("c1", "wealth Units"), "Commonwealth Units" },
+            { Title("Common", " c1 ") + Fragment("c1 ", " Units"), "Common Units" },
+            {
+                Fragment("c2", " Interests")
+                    + Title("Common", "c1")
+                    + Fragment("c1", " Units Representing", "c2"),
+                "Common Units Representing Interests"
+            },
+            {
+                Title("Common", "c1") + Fragment("c1", "<ix:exclude> Units</ix:exclude>"),
+                "Common"
+            },
+            { Title("Common<ix:exclude> (see page 2)</ix:exclude>"), "Common" },
+            { Cell(Title("Common") + " Units"), "Common Units" },
+            { Cell(Title("Common", "c1") + Fragment("c1", " ") + " Units"), "Common Units" },
+            { Cell("Class A " + Title("Common") + " Stock"), "Class A Common Stock" },
+            { Cell(Title("Common") + "<sup>(1)</sup>"), "Common" },
+            { Cell(Title("Common") + "<ix:exclude> Units</ix:exclude>"), "Common" },
+        };
+
+    [Theory]
+    [MemberData(nameof(WholeTitles))]
+    public void The_filings_evidence_and_the_latest_title_read_a_title_to_the_same_end(
+        string body,
+        string title
+    )
+    {
+        var cover = Parse(body + Symbol);
+
+        cover.CoverListings.Should().ContainSingle().Which.Title.Should().Be(title);
+        var row = cover.CoverRegistrations.Should().ContainSingle().Subject;
+        row.Title.Should().Be(title);
+        row.Conflicts.Should().Be(CoverFieldConflict.None);
+    }
+
+    // The evidence keeps the line as printed; the latest title needs only what names the security.
+    [Fact]
+    public void The_filings_evidence_keeps_the_untagged_rest_of_a_title_that_names_its_security()
+    {
+        var cover = Parse(Cell(Title("Common Stock") + ", par value $0.01") + Symbol);
+
+        cover.CoverListings.Should().ContainSingle().Which.Title.Should().Be("Common Stock");
+        cover
+            .CoverRegistrations.Should()
+            .ContainSingle()
+            .Which.Title.Should()
+            .Be("Common Stock, par value $0.01");
+    }
+
+    [Fact]
+    public void A_european_report_gives_no_cover_evidence()
+    {
+        var html = DocOpen + Context + Title("Common") + Symbol + "</body></html>";
+
+        var cover = new InlineXbrlParser().ParseEnvelope(html, readPrintedCurrency: true);
+
+        cover.CoverRegistrations.Should().BeEmpty();
+        cover.CoverShareCounts.Should().BeEmpty();
+    }
+
     [Fact]
     public void A_broken_title_leaves_the_covers_other_rows_and_never_takes_their_title()
     {
@@ -226,6 +305,9 @@ public class InlineXbrlParserContinuedCoverTests
 
     private static InlineXbrlParseResult Parse(string body) =>
         new InlineXbrlParser().ParseEnvelope(DocOpen + Context + body + "</body></html>");
+
+    private static string Cell(string content) =>
+        $"<table><tr><td>{content}</td></tr></table>";
 
     private static string Title(string content, string continuedAt = null) =>
         "<ix:nonNumeric name=\"dei:Security12bTitle\" contextRef=\"C\""

@@ -23,8 +23,8 @@ public partial class InlineXbrlParser
 
         private ILookup<string, IElement> FragmentsById =>
             _fragmentsById ??= FindByLocalName(document, ContinuationLocalName)
-                .Where(fragment => !string.IsNullOrEmpty(fragment.GetAttribute("id")))
-                .ToLookup(fragment => fragment.GetAttribute("id"), StringComparer.Ordinal);
+                .Where(fragment => !string.IsNullOrWhiteSpace(fragment.GetAttribute("id")))
+                .ToLookup(fragment => fragment.GetAttribute("id").Trim(), StringComparer.Ordinal);
 
         /// <summary>
         /// The elements holding the fact's text, in order, or null when a reference names no fragment or
@@ -67,7 +67,7 @@ public partial class InlineXbrlParser
 
         // Only an absent attribute ends the chain: a blank one is a reference to nothing.
         private static string ContinuedAt(IElement element) =>
-            element.GetAttribute("continuedAt") ?? element.GetAttribute("continuedat");
+            (element.GetAttribute("continuedAt") ?? element.GetAttribute("continuedat"))?.Trim();
     }
 
     private static string TextWithoutExcluded(IElement element)

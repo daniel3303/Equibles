@@ -163,6 +163,14 @@ public partial class InlineXbrlParser
             }
         }
         var registrants = ReadCoverRegistrants(document, contexts, namespaces, continuations);
+        // A European report, the only kind read for its printed currency, has no SEC cover.
+        var (registrations, shareCounts) = readPrintedCurrency
+            ? ([], [])
+            : CoverEvidenceReader.Read(
+                document,
+                html,
+                title => ReadCoverSecurityTitle(title, continuations, out _, keepTrailingText: true)
+            );
         return new InlineXbrlParseResult
         {
             Facts = facts,
@@ -174,6 +182,8 @@ public partial class InlineXbrlParser
                 registrants,
                 continuations
             ),
+            CoverRegistrations = registrations,
+            CoverShareCounts = shareCounts,
             CoverRegistrants = registrants.ToSet(),
             FiscalYearEnds = ExtractFiscalYearEnds(document, contexts, namespaces, continuations),
             RegistrantCovers = ExtractRegistrantCovers(
@@ -718,11 +728,13 @@ public partial class InlineXbrlParser
     // Leaving the fragment truncated drops the trailing security noun ("Preferred Stock", "Notes")
     // and misclassifies depositary-share and debt listings as Other. A broken continuation chain
     // yields null (with isBroken = true) instead of its first fragment so a cut "Common" never
-    // passes for common shares.
+    // passes for common shares. With keepTrailingText, a title that already names its security also keeps
+    // the untagged rest of its block, such as the par value.
     private static string ReadCoverSecurityTitle(
         IElement titleElement,
         ContinuationReader continuations,
-        out bool isBroken
+        out bool isBroken,
+        bool keepTrailingText = false
     )
     {
         var fragments = continuations.ReadFragments(titleElement);
@@ -738,15 +750,19 @@ public partial class InlineXbrlParser
         if (BareCommonTitle.Is(title))
             title = WithUntaggedWords(titleElement, title);
         else if (!hasContinuation)
-            title = RecoverSameBlockTrailingText(titleElement, title);
+            title = RecoverSameBlockTrailingText(titleElement, title, keepTrailingText);
 
         return hasContinuation ? title : AppendContinuationRows(title, titleElement);
     }
 
     // Recover trailing untagged text inside the same block only when the tagged title still lacks a
-    // complete security phrasing (needs continuation or closes mid-word) and no other inline XBRL
-    // element or superscript footnote shares that block.
-    private static string RecoverSameBlockTrailingText(IElement titleElement, string title)
+    // complete security phrasing (needs continuation or closes mid-word), unless the caller keeps it all,
+    // and no other inline XBRL element or superscript footnote shares that block.
+    private static string RecoverSameBlockTrailingText(
+        IElement titleElement,
+        string title,
+        bool keepTrailingText
+    )
     {
         var block = FindNearestEnclosingBlock(titleElement);
         if (block == null || HasOtherInlineXbrlOrFootnote(block, titleElement))
@@ -760,7 +776,9 @@ public partial class InlineXbrlParser
         )
             return title;
 
-        return TitleNeedsContinuation(title) || ClosesMidWord(blockText, title) ? blockText : title;
+        return keepTrailingText || TitleNeedsContinuation(title) || ClosesMidWord(blockText, title)
+            ? blockText
+            : title;
     }
 
     private static bool ClosesMidWord(string blockText, string title) =>

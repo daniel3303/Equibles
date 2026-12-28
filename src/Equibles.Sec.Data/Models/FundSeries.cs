@@ -118,8 +118,9 @@ public class FundSeries
     public int? ReportedHoldingCount { get; set; }
 
     /// <summary>
-    /// The N-CEN registration type of the fund (e.g. "N-1A" open-end/ETF, "N-2" closed-end), when
-    /// an N-CEN filing is on record. Null for trusts and newly-launched funds with no N-CEN yet.
+    /// The N-CEN registration type of the fund (e.g. "N-1A" open-end/ETF, "N-2" closed-end): the
+    /// tracked stock's own N-CEN when it has one, else the one classification the registrant states
+    /// for all its series in its newest report. Null when neither states one.
     /// </summary>
     [MaxLength(16)]
     public string FundType { get; set; }

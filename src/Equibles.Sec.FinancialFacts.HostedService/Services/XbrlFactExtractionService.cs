@@ -387,51 +387,30 @@ public class XbrlFactExtractionService
     public async Task<int> Extract(Document document, CancellationToken cancellationToken)
     {
         if (document.XbrlStatus != XbrlCaptureStatus.Captured)
+        {
+            await WithdrawCoverEvidence(document, cancellationToken);
             return 0;
-        if (document.XbrlContent == null || string.IsNullOrEmpty(document.AccessionNumber))
+        }
+        if (document.XbrlContent == null)
+        {
+            await WithdrawCoverEvidence(document, cancellationToken);
+            await ClearSkippedTitleProof(document, cancellationToken);
+            return 0;
+        }
+        // The natural key requires an accession; documents without one are
+        // legacy/paper rows the capture path never marks Captured anyway.
+        if (string.IsNullOrEmpty(document.AccessionNumber))
         {
             await ClearSkippedTitleProof(document, cancellationToken);
             return 0;
         }
-        if (document.XbrlUncompressedSize > MaxParseableEnvelopeBytes)
+        var envelope = await ReadEnvelope(document);
+        if (envelope == null)
         {
-            _logger.LogWarning(
-                "Skipping dimensional-fact extraction for document {DocumentId} ({Accession}): "
-                    + "envelope is {Size} bytes, above the {Limit}-byte parse ceiling.",
-                document.Id,
-                document.AccessionNumber,
-                document.XbrlUncompressedSize,
-                MaxParseableEnvelopeBytes
-            );
+            await WithdrawCoverEvidence(document, cancellationToken);
             await ClearSkippedTitleProof(document, cancellationToken);
             return 0;
         }
-
-        var content = GzipCompressor.Decompress(
-            await _fileManager.GetContent(document.XbrlContent)
-        );
-
-        // XbrlUncompressedSize is nullable and populated at capture time, so a row that never
-        // recorded it (legacy/backfilled captures) slips past the pre-decompress check above.
-        // Re-check the actual decompressed length — the authoritative value that size approximates —
-        // before the parse materialises the envelope string (2x) and the DOM (many x) that OOM the
-        // worker on a nine-figure envelope. A skipped document completes its sweep normally, exactly
-        // as the size pre-check does.
-        if (content.LongLength > MaxParseableEnvelopeBytes)
-        {
-            _logger.LogWarning(
-                "Skipping dimensional-fact extraction for document {DocumentId} ({Accession}): "
-                    + "decompressed envelope is {Size} bytes, above the {Limit}-byte parse ceiling.",
-                document.Id,
-                document.AccessionNumber,
-                content.LongLength,
-                MaxParseableEnvelopeBytes
-            );
-            await ClearSkippedTitleProof(document, cancellationToken);
-            return 0;
-        }
-
-        var envelope = Encoding.UTF8.GetString(content);
 
         // Standalone (pre-inline) instances predate the 2019 cover-page
         // taxonomy, so only inline envelopes can carry 12(b) listings.
@@ -439,6 +418,7 @@ public class XbrlFactExtractionService
         List<UnreadableXbrlFigure> unreadable = [];
         if (document.XbrlType == XbrlType.StandaloneXbrl)
         {
+            await WithdrawCoverEvidence(document, cancellationToken);
             parsed = _standaloneParser.Parse(envelope);
         }
         else if (document.XbrlType == XbrlType.JsonXbrl)
@@ -475,6 +455,7 @@ public class XbrlFactExtractionService
                 );
                 await PersistRegistrantCover(document, result.RegistrantCovers, cancellationToken);
                 await PersistCoverNameChange(document, result.CoverNameChanges, cancellationToken);
+                await PersistCoverEvidence(document, result, cancellationToken);
             }
         }
         else
@@ -706,6 +687,92 @@ public class XbrlFactExtractionService
         if (deferredCalendarFacts > 0)
             throw new FiscalCalendarEvidencePendingException(persistedCount, deferredCalendarFacts);
         return persistedCount;
+    }
+
+    // The captured envelope's text, or null when it is above the parse ceiling.
+    private async Task<string> ReadEnvelope(Document document)
+    {
+        if (document.XbrlUncompressedSize > MaxParseableEnvelopeBytes)
+        {
+            _logger.LogWarning(
+                "Skipping dimensional-fact extraction for document {DocumentId} ({Accession}): "
+                    + "envelope is {Size} bytes, above the {Limit}-byte parse ceiling.",
+                document.Id,
+                document.AccessionNumber,
+                document.XbrlUncompressedSize,
+                MaxParseableEnvelopeBytes
+            );
+            return null;
+        }
+
+        var content = GzipCompressor.Decompress(
+            await _fileManager.GetContent(document.XbrlContent)
+        );
+
+        // XbrlUncompressedSize is nullable and populated at capture time, so a row that never
+        // recorded it (legacy/backfilled captures) slips past the pre-decompress check above.
+        // Re-check the actual decompressed length — the authoritative value that size approximates —
+        // before the parse materialises the envelope string (2x) and the DOM (many x) that OOM the
+        // worker on a nine-figure envelope. A skipped document completes its sweep normally, exactly
+        // as the size pre-check does.
+        if (content.LongLength > MaxParseableEnvelopeBytes)
+        {
+            _logger.LogWarning(
+                "Skipping dimensional-fact extraction for document {DocumentId} ({Accession}): "
+                    + "decompressed envelope is {Size} bytes, above the {Limit}-byte parse ceiling.",
+                document.Id,
+                document.AccessionNumber,
+                content.LongLength,
+                MaxParseableEnvelopeBytes
+            );
+            return null;
+        }
+
+        return Encoding.UTF8.GetString(content);
+    }
+
+    /// <summary>
+    /// Reads a stored filing's cover again for its evidence alone (<see cref="IssuerCoverEvidence"/>): no fact, no
+    /// latest-symbol row and no version stamp of the document changes.
+    /// </summary>
+    internal async Task ReadCoverEvidence(Document document, CancellationToken cancellationToken)
+    {
+        var envelope = await ReadEnvelope(document);
+        if (envelope == null)
+        {
+            await WithdrawCoverEvidence(document, cancellationToken);
+            return;
+        }
+        await PersistCoverEvidence(
+            document,
+            _inlineParser.ParseEnvelope(envelope),
+            cancellationToken
+        );
+    }
+
+    internal async Task PersistCoverEvidence(
+        Document document,
+        InlineXbrlParseResult cover,
+        CancellationToken cancellationToken
+    )
+    {
+        using var scope = _scopeFactory.CreateScope();
+        var dbContext = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
+        await new CoverEvidenceWriter(dbContext).Write(document, cover, cancellationToken);
+    }
+
+    // A capture that cannot be read as a cover leaves nothing an earlier one of the filing stated.
+    private async Task WithdrawCoverEvidence(Document document, CancellationToken cancellationToken)
+    {
+        if (document.DocumentType?.IsEsef() == true)
+            return;
+        using var scope = _scopeFactory.CreateScope();
+        var dbContext = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
+        await new CoverEvidenceWriter(dbContext).WithdrawUnreadable(
+            document.Id,
+            document.XbrlContentId,
+            cancellationToken
+        );
     }
 
     private void LogUnreadableFigures(

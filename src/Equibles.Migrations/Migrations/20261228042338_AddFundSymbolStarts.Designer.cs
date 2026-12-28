@@ -14,8 +14,8 @@ using Pgvector;
 namespace Equibles.Migrations.Migrations
 {
     [DbContext(typeof(EquiblesFinancialDbContext))]
-    [Migration("20261228051906_AddRegistrationFullTitleDocument")]
-    partial class AddRegistrationFullTitleDocument
+    [Migration("20261228042338_AddFundSymbolStarts")]
+    partial class AddFundSymbolStarts
     {
         /// <inheritdoc />
         protected override void BuildTargetModel(ModelBuilder modelBuilder)
@@ -842,6 +842,50 @@ namespace Equibles.Migrations.Migrations
                     b.HasKey("EquityListingId", "Ticker");
 
                     b.ToTable("EquityListingFormerSymbol");
+                });
+
+            modelBuilder.Entity("Equibles.CommonStocks.Data.Models.EquityListingFundSymbolStart", b =>
+                {
+                    b.Property<Guid>("EquityListingId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Ticker")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<DateTime?>("ConfirmedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("ConflictingCollisions")
+                        .HasColumnType("integer");
+
+                    b.Property<DateOnly>("FirstTradedOn")
+                        .HasColumnType("date");
+
+                    b.Property<int>("IdenticalCollisions")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("MovedRows")
+                        .HasColumnType("integer");
+
+                    b.Property<DateOnly?>("OwedBefore")
+                        .HasColumnType("date");
+
+                    b.Property<DateTime>("RecordedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateOnly>("StartsOn")
+                        .HasColumnType("date");
+
+                    b.Property<DateOnly?>("WithdrawnFrom")
+                        .HasColumnType("date");
+
+                    b.Property<int>("WithdrawnRows")
+                        .HasColumnType("integer");
+
+                    b.HasKey("EquityListingId", "Ticker");
+
+                    b.ToTable("EquityListingFundSymbolStart");
                 });
 
             modelBuilder.Entity("Equibles.CommonStocks.Data.Models.EquityListingRetirementEvidence", b =>
@@ -3313,6 +3357,16 @@ namespace Equibles.Migrations.Migrations
                         .IsUnique();
 
                     b.ToTable("ShortInterest");
+                });
+
+            modelBuilder.Entity("Equibles.Finra.Data.Models.ShortInterestSettlement", b =>
+                {
+                    b.Property<DateOnly>("SettlementDate")
+                        .HasColumnType("date");
+
+                    b.HasKey("SettlementDate");
+
+                    b.ToTable("ShortInterestSettlement");
                 });
 
             modelBuilder.Entity("Equibles.Fred.Data.Models.FredObservation", b =>
@@ -10444,9 +10498,6 @@ namespace Equibles.Migrations.Migrations
                     b.Property<DateOnly>("FiledDate")
                         .HasColumnType("date");
 
-                    b.Property<Guid?>("FullTitleDocumentId")
-                        .HasColumnType("uuid");
-
                     b.Property<string>("Title")
                         .IsRequired()
                         .HasMaxLength(500)
@@ -10946,6 +10997,17 @@ namespace Equibles.Migrations.Migrations
                         .WithMany()
                         .HasForeignKey("EquityListingId")
                         .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Listing");
+                });
+
+            modelBuilder.Entity("Equibles.CommonStocks.Data.Models.EquityListingFundSymbolStart", b =>
+                {
+                    b.HasOne("Equibles.CommonStocks.Data.Models.EquityListing", "Listing")
+                        .WithMany()
+                        .HasForeignKey("EquityListingId")
+                        .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
 
                     b.Navigation("Listing");

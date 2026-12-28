@@ -21,34 +21,18 @@ namespace Equibles.UnitTests.Sec;
 /// terminal instead of retrying the OOM — while envelopes at or under the
 /// ceiling (and legacy rows with no recorded size) still parse.
 /// </summary>
-public sealed class XbrlFactExtractionServiceOversizedEnvelopeTests : IDisposable
+public class XbrlFactExtractionServiceOversizedEnvelopeTests
 {
-    // Even an empty inline cover checks for stale titles from this accession.
     private sealed class RegistrationModule : IModuleConfiguration
     {
         public void ConfigureEntities(ModelBuilder builder) =>
             builder.Entity<IssuerSecurityRegistration>();
     }
 
-    private readonly ServiceProvider _services;
-
-    public XbrlFactExtractionServiceOversizedEnvelopeTests()
-    {
-        var options = new DbContextOptionsBuilder<EquiblesFinancialDbContext>()
-            .UseInMemoryDatabase(Guid.NewGuid().ToString())
-            .Options;
-        var modules = new IModuleConfiguration[]
-        {
-            new CommonStocksModuleConfiguration(),
-            new RegistrationModule(),
-        };
-        var services = new ServiceCollection();
-        services.AddScoped(_ => new EquiblesFinancialDbContext(options, modules));
-        _services = services.BuildServiceProvider();
-    }
-
-    public void Dispose() => _services.Dispose();
-
+    /// <summary>
+    /// Minimal valid gzipped envelope: parses cleanly to zero facts, so Extract only asks the store for
+    /// titles and cover evidence an earlier capture left, which is none.
+    /// </summary>
     private sealed class RecordingFileManager : IFileManager
     {
         private readonly byte[] _uncompressedContent;
@@ -82,19 +66,39 @@ public sealed class XbrlFactExtractionServiceOversizedEnvelopeTests : IDisposabl
         public void DeleteFile(File file) => throw new NotSupportedException();
     }
 
-    private (XbrlFactExtractionService Service, RecordingFileManager Files) BuildService(
+    private static (XbrlFactExtractionService Service, RecordingFileManager Files) BuildService(
         byte[] uncompressedContent = null
     )
     {
         var files = new RecordingFileManager(uncompressedContent);
         var service = new XbrlFactExtractionService(
-            _services.GetRequiredService<IServiceScopeFactory>(),
+            scopeFactory: EmptyStore(),
             new InlineXbrlParser(),
             new StandaloneXbrlParser(),
             files,
             NullLogger<XbrlFactExtractionService>.Instance
         );
         return (service, files);
+    }
+
+    private static IServiceScopeFactory EmptyStore()
+    {
+        var context = new EquiblesFinancialDbContext(
+            new DbContextOptionsBuilder<EquiblesFinancialDbContext>()
+                .UseInMemoryDatabase(Guid.NewGuid().ToString())
+                .EnableServiceProviderCaching(false)
+                .Options,
+            new IModuleConfiguration[]
+            {
+                new CommonStocksModuleConfiguration(),
+                new FinancialFactsTestModuleConfiguration(),
+                new RegistrationModule(),
+            }
+        );
+        return new ServiceCollection()
+            .AddSingleton(context)
+            .BuildServiceProvider()
+            .GetRequiredService<IServiceScopeFactory>();
     }
 
     private static Document CapturedDocument(long? uncompressedSize) =>
