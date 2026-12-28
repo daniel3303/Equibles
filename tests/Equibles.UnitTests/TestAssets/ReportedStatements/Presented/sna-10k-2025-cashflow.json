@@ -1,0 +1,151 @@
+{
+ "Rows": [
+  {
+   "Label": "Net cash provided by operating activities",
+   "Values": [
+    1081.7,
+    1217.5,
+    1154.2
+   ],
+   "Concept": "NetCashProvidedByUsedInOperatingActivities",
+   "IsTotal": true,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Label": "Investing activities:",
+   "Values": [
+    null,
+    null,
+    null
+   ],
+   "Concept": "NetCashProvidedByUsedInInvestingActivitiesAbstract",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": true,
+   "PresentationContext": null
+  },
+  {
+   "Label": "Additions to finance receivables",
+   "Values": [
+    -913.6,
+    -966.0,
+    -1029.0
+   ],
+   "Concept": "PaymentsToAcquireFinanceReceivables",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Label": "Collections of finance receivables",
+   "Values": [
+    888.9,
+    837.8,
+    833.5
+   ],
+   "Concept": "ProceedsFromSaleAndCollectionOfFinanceReceivables",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Label": "Capital expenditures",
+   "Values": [
+    -76.0,
+    -83.5,
+    -95.0
+   ],
+   "Concept": "PaymentsForCapitalImprovements",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Label": "Acquisitions of businesses, net of cash acquired",
+   "Values": [
+    0.0,
+    0.0,
+    -42.6
+   ],
+   "Concept": "PaymentsToAcquireBusinessesNetOfCashAcquired",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Label": "Disposals of property and equipment",
+   "Values": [
+    20.4,
+    3.1,
+    2.7
+   ],
+   "Concept": "ProceedsFromSaleOfOtherPropertyPlantAndEquipment",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Label": "Other",
+   "Values": [
+    7.2,
+    4.5,
+    -1.4
+   ],
+   "Concept": "PaymentsForProceedsFromOtherInvestingActivities",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Label": "Net cash used by investing activities",
+   "Values": [
+    -73.1,
+    -204.1,
+    -331.8
+   ],
+   "Concept": "NetCashProvidedByUsedInInvestingActivities",
+   "IsTotal": true,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  }
+ ],
+ "Columns": [
+  {
+   "Label": "Jan. 03, 2026",
+   "Scale": 1000000,
+   "Currency": "USD",
+   "Duration": "12 Months Ended",
+   "IsInstant": false,
+   "PeriodEnd": "2026-01-03",
+   "PerShareScale": 1
+  },
+  {
+   "Label": "Dec. 28, 2024",
+   "Scale": 1000000,
+   "Currency": "USD",
+   "Duration": "12 Months Ended",
+   "IsInstant": false,
+   "PeriodEnd": "2024-12-28",
+   "PerShareScale": 1
+  },
+  {
+   "Label": "Dec. 30, 2023",
+   "Scale": 1000000,
+   "Currency": "USD",
+   "Duration": "12 Months Ended",
+   "IsInstant": false,
+   "PeriodEnd": "2023-12-30",
+   "PerShareScale": 1
+  }
+ ],
+ "ScaleNote": "USD ($) $ in Millions"
+}

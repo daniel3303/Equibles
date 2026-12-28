@@ -40,7 +40,7 @@ public class SharesOutstandingProvider : ISharesOutstandingProvider
     // sum across the axis members. Domestic filers use the us-gaap statement axis; IFRS filers
     // (20-F) report the same semantic on the ifrs-full share-capital axes — without them a
     // multi-class IFRS filer's per-class counts are invisible and a stale consolidated fact wins.
-    internal static readonly string[] ClassOfStockAxes =
+    public static readonly string[] ClassOfStockAxes =
     [
         "us-gaap:StatementClassOfStockAxis",
         "ifrs-full:ClassesOfShareCapitalAxis",

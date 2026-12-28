@@ -160,11 +160,22 @@ public partial class InlineXbrlParser
             }
         }
         var registrants = ReadCoverRegistrants(document, contexts, namespaces);
+        Dictionary<string, IElement> continuations = null;
+        // A European report, the only kind read for its printed currency, has no SEC cover.
+        var (registrations, shareCounts) = readPrintedCurrency
+            ? ([], [])
+            : CoverEvidenceReader.Read(
+                document,
+                html,
+                title => ReadCoverSecurityTitle(document, title, ref continuations)
+            );
         return new InlineXbrlParseResult
         {
             Facts = facts,
             UnreadableFigures = unreadable,
             CoverListings = ExtractCoverListings(document, contexts, namespaces, registrants),
+            CoverRegistrations = registrations,
+            CoverShareCounts = shareCounts,
             CoverRegistrants = registrants.ToSet(),
             Registrants = registrants.Filing,
             FiscalYearEnds = ExtractFiscalYearEnds(document, contexts, namespaces),

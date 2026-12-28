@@ -400,6 +400,19 @@ public class EquityIssuerMergeManager
                     $"UPDATE \"EquityListing\" SET \"TradingCurrency\" = {from.TradingCurrency} WHERE \"Id\" = {to.Id}",
                     cancellationToken
                 );
+            // Dates either listing's start kept from it are owed by the one that stays; its duplicate is
+            // dropped below. LEAST and GREATEST pass over a null.
+            await _context.Database.ExecuteSqlInterpolatedAsync(
+                $"""
+                UPDATE "EquityListingFundSymbolStart" AS kept SET
+                    "WithdrawnFrom" = LEAST(kept."WithdrawnFrom", dropped."WithdrawnFrom"),
+                    "OwedBefore" = GREATEST(kept."OwedBefore", dropped."OwedBefore")
+                FROM "EquityListingFundSymbolStart" AS dropped
+                WHERE kept."EquityListingId" = {to.Id} AND dropped."EquityListingId" = {from.Id}
+                  AND dropped."Ticker" = kept."Ticker"
+                """,
+                cancellationToken
+            );
             foreach (var reference in references)
             {
                 await rekeyer.Rekey(reference, from.Id, to.Id, cancellationToken);

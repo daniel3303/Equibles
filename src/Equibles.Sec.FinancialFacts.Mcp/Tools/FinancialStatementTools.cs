@@ -198,7 +198,7 @@ public class FinancialStatementTools
 
     [McpServerTool(Name = "GetFinancialStatement", Title = "Financial Statements", ReadOnly = true)]
     [Description(
-        "Get a company's income statement, balance sheet or cash-flow statement for one fiscal year and period, from SEC Company Facts (structured XBRL) or, outside the US, the issuer's regulatory filings: the standard lines plus those the company states itself, latest restated, for one exact period end. Quarterly income and cash-flow lines cover one discrete quarter; H1 and H2 cover a half-year the company reported. Lines marked 'Derived' are computed: Q2 and Q3 from consecutive year-to-date figures, a requested Q4 from the fiscal year less its first three quarters, a requested H2 from the fiscal year less H1. 'Calculated' lines are computed figures no filing states. Lines without sufficient compatible figures are omitted. A Q4 balance sheet shows reported year-end balances. Adds a newer earnings release's figures as preliminary, or names that 8-K. For segment and geographic revenue use GetRevenueBreakdown; for one line across periods or companies, GetFinancialFact or CompareFinancialFact."
+        "Get a company's income statement, balance sheet or cash-flow statement for one fiscal year and period, from SEC Company Facts (structured XBRL) or, outside the US, the issuer's regulatory filings: the standard lines plus those the company states itself, latest restated, for one exact period end. Quarterly income and cash-flow lines cover one discrete quarter; H1 and H2 cover a half-year the company reported. Lines marked 'Derived' are computed: Q2 and Q3 from consecutive year-to-date figures, a requested Q4 from the fiscal year less its first nine months, a requested H2 from the fiscal year less H1. 'Calculated' lines are computed figures no filing states. Lines without sufficient compatible figures are omitted. A Q4 balance sheet shows reported year-end balances. Adds a newer earnings release's figures as preliminary, or names that 8-K. For segment and geographic revenue use GetRevenueBreakdown; for one line across periods or companies, GetFinancialFact or CompareFinancialFact."
     )]
     public Task<string> GetFinancialStatement(
         [Description(
@@ -754,7 +754,13 @@ public class FinancialStatementTools
                             asFirstFiledConceptIds
                         ),
                     refusedRevenue,
-                    [.. removedRevenue, .. RemovedFrom(priorYear)]
+                    [.. removedRevenue, .. RemovedFrom(priorYear)],
+                    revenueTotals,
+                    // An annual report compares with the two years before it.
+                    [
+                        .. await FlowsStamped(knownFacts, stock, selectedYear + 1, conceptIds),
+                        .. await FlowsStamped(knownFacts, stock, selectedYear + 2, conceptIds),
+                    ]
                 );
             }
         }
