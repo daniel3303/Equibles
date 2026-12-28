@@ -1,4 +1,5 @@
 using Equibles.Sec.Data.Models;
+using Equibles.Sec.FinancialFacts.BusinessLogic.Calculations;
 using Equibles.Sec.FinancialFacts.BusinessLogic.Splits;
 
 namespace Equibles.Sec.FinancialFacts.BusinessLogic.AnnualFacts;
@@ -63,6 +64,12 @@ public sealed record AnnualFact
     public Guid? FinancialConceptId { get; init; }
 
     public AnnualFactFlags Flags { get; init; }
+
+    /// <summary>
+    /// How the host calculated the figure; null for a reported one. It belongs to this figure alone:
+    /// <see cref="InOwnReport"/> carries its own, and the stored fact this one replaces is not asked about.
+    /// </summary>
+    public FactCalculation Calculation { get; init; }
 
     /// <summary>
     /// The year as its own report states it, where this figure is a later annual report's (LaterReportRevenue): a

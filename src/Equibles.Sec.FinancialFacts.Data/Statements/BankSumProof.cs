@@ -485,7 +485,7 @@ public sealed class BankSumProof
     private static FinancialFact Stated(BankSumEvidence evidence, Column column, decimal total)
     {
         var operands = evidence.Facts(column, BankSumEvidence.Tags);
-        var sum = operands[0].Restamped(operands[0].FiscalYear, operands[0].FiscalPeriod);
+        var sum = operands[0].RestampedAsComputed(operands[0].FiscalYear, operands[0].FiscalPeriod);
         sum.FinancialConceptId = BankTopLine.ConceptId;
         sum.Value = total;
         // One report's lines can be stored under several documents; then none is cited.

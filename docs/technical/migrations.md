@@ -1,6 +1,6 @@
 # Migrations and Database
 
-Every entity in the codebase lives in one shared EF Core migrations history at [`src/Equibles.Migrations`](../../src/Equibles.Migrations). Host applications apply migrations on startup; new migrations are produced via `dotnet ef` against a design-time factory that wires every module by hand.
+Every entity in the codebase lives in one shared EF Core migrations history at [`src/Equibles.Migrations`](../../src/Equibles.Migrations). The compose `migrate` service applies them, or the Web host at startup where there is none; new migrations are produced via `dotnet ef` against a design-time factory that wires every module by hand.
 
 ## Project layout
 
@@ -41,15 +41,33 @@ dotnet ef migrations add <Name> \
 
 ## Applying migrations
 
-Hosts call `await dbContext.Database.MigrateAsync()` on startup.
+`DatabaseMigrator` in [`src/Equibles.Web/DatabaseMigrations`](../../src/Equibles.Web/DatabaseMigrations) applies them, in one of two places:
 
-- The Web host owns migration application via `ApplyMigrationsAsync` in [`src/Equibles.Web/Program.cs`](../../src/Equibles.Web/Program.cs).
-- The method creates a scope, resolves `EquiblesFinancialDbContext`, sets `Database.SetCommandTimeout(TimeSpan.FromHours(1))`, and runs `MigrateAsync()`.
-- The 1-hour command timeout absorbs index rebuilds on first run; BM25 + pgvector indexes on multi-million-row tables can take many minutes.
-- The MCP server does **not** run migrations. Its compose service `depends_on: web (condition: service_healthy)`, so by the time MCP starts the Web host has already finished migrating.
-- The Worker host doesn't call `MigrateAsync` on the EF model either; EF tables are still owned by Web.
-- The Worker does run `MassTransit__RunMigration=true` so the MassTransit SQL transport tables apply on first boot.
-- Migrations apply additively. There's no down-migration path in production — `Down` exists in the file but `MigrateAsync` only applies the unapplied `Up` set.
+- **Docker Compose** — the `migrate` service runs the web image with `--migrate`: it migrates, never opens a port, and exits with 0, or with 1 on any failure. `web`, `mcp` and `worker` depend on it with `service_completed_successfully`, which has no time limit, so the length of a migration cannot fail a deployment and a failing migration always does.
+- **Without the compose file** — the Web host migrates before it serves. Its container answers no health probe until then, so a migration longer than the image's 10-minute start period reads as an unhealthy container. Run `dotnet Equibles.Web.dll --migrate` as a step of its own to avoid that.
+
+| Setting | Default | Description |
+|---|---|---|
+| `DatabaseMigrations__ApplyOnStartup` | `true` | Whether the Web host migrates at startup. The compose file sets `false`; the host then only looks for pending migrations and exits with a message naming them when it finds any. |
+| `DatabaseMigrations__CommandTimeoutSeconds` | none with `--migrate`, `3600` at Web startup | How long one statement may run; `0` is no limit. In the compose file it is `MIGRATION_COMMAND_TIMEOUT_SECONDS`. |
+
+What a run does, in order:
+
+- Takes a PostgreSQL advisory lock on a connection of its own and keeps it to the end, so two migrators never run at once. The second waits, then finds nothing pending. EF's own lock on its history table ends with each transaction, and leaves out statements marked `suppressTransaction`.
+- Ends the database sessions of an interrupted migrator. PostgreSQL finishes a running statement after its client is gone, and a retry must not run it a second time beside the first.
+- Refuses a database whose `pg_search` is newer than the image's, naming the image to use.
+- Looks for indexes that a pending migration builds with `Npgsql:CreatedConcurrently` and that already exist, since the migration would fail on the taken name. An invalid one that nobody is building is what an interrupted build leaves behind, and is dropped. One that another session is building, or that is valid, is never dropped: the run stops with a message naming the index and the migration.
+- Applies the pending migrations, logging each as it starts and ends, and then gives new columns their planner statistics.
+
+A lost connection to a server that is starting is retried for a minute. Any other failure ends the run; run it again and it resumes at the first migration not recorded.
+
+- The Worker and MCP hosts never migrate the EF model.
+- The MassTransit transport's schema is not part of the EF migrations. `web` and `worker` create it when they start (`MassTransit__RunMigration=true`), which is why `worker` also waits for `web` to be healthy.
+- Migrations apply additively. There's no down-migration path in production — `Down` exists in the file but only the unapplied `Up` set is ever applied.
+
+### Migrations that can be interrupted
+
+A statement with `suppressTransaction` first commits everything before it in the same migration. When such a statement is interrupted, the migration runs again from its beginning, so what stands before it must accept being repeated (`ADD COLUMN IF NOT EXISTS`, not `AddColumn`), and a raw `CREATE INDEX CONCURRENTLY` must first drop its own invalid leftover.
 
 ## Postgres extensions
 
@@ -88,6 +106,8 @@ Without this, `OptionType=NULL` rows wouldn't conflict with each other, and the 
 
 The snapshot is the source of truth for the entire EF model. New migrations should never edit existing migration files — instead, add a new `<timestamp>_<Name>` migration that adjusts the schema and re-generates the snapshot.
 
+The one exception is an edit that leaves the resulting schema identical and only makes a retry safe: a new migration cannot help there, because the failing one blocks every migration after it, and installs that applied it never run it again. `AddHoldingValueSourceAndPendingIndex` and `AddFinancialFactSource` were edited this way, from `AddColumn` to `ADD COLUMN IF NOT EXISTS` with the same type and default.
+
 `Migrations/EquiblesDbContextModelSnapshot.cs` and `<Name>.Designer.cs` are generated. Hand edits get overwritten on the next `dotnet ef migrations add`.
 
 ## Common errors
@@ -97,6 +117,4 @@ The snapshot is the source of truth for the entire EF model. New migrations shou
 - **"relation does not exist" after adding a new module** — the new module's `Equibles.<Module>.Data` was not added to `Equibles.Migrations.csproj` and `DesignTimeDbContextFactory`.
 - Fix: make both edits, then run `dotnet ef migrations add`.
 - **`CREATE EXTENSION "pg_search" does not exist`** — running against vanilla Postgres instead of ParadeDB. Use the `paradedb/paradedb` Docker image (see `docker-compose.yml`).
-- **Migration timeout on first run** — bump `Database.SetCommandTimeout` higher.
-- The default 1 hour covers the first-run BM25 index build.
-- If you've split a heavy index migration across multiple files, the host applies them sequentially under the same command timeout.
+- **Migration timeout** — only a Web host that migrates at startup has a default limit, one hour for each statement. Raise it with `DatabaseMigrations__CommandTimeoutSeconds` (`0` for none), or run the host with `--migrate` first, which has none.

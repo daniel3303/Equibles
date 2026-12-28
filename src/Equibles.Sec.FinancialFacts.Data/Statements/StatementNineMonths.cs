@@ -50,9 +50,11 @@ internal static class StatementNineMonths
             || halves.Any(f => f.Value != halves[0].Value || f.FiledDate > third.FiledDate)
             || halves[0].Value <= 0m
             || second.PeriodEnd.DayNumber - year.PeriodStart.DayNumber
-                is < FiscalPeriodSpanDays.MinHalfYear or > FiscalPeriodSpanDays.MaxHalfYear
+                is < FiscalPeriodSpanDays.MinHalfYear
+                    or > FiscalPeriodSpanDays.MaxHalfYear
             || third.PeriodEnd.DayNumber - year.PeriodStart.DayNumber
-                is < FiscalPeriodSpanDays.MinNineMonths or > FiscalPeriodSpanDays.MaxNineMonths
+                is < FiscalPeriodSpanDays.MinNineMonths
+                    or > FiscalPeriodSpanDays.MaxNineMonths
             || totalsToDate.MaxBy(f => f.FiledDate) is not { } nine
             || nine.AccessionNumber != third.AccessionNumber
             || nine.FiledDate != third.FiledDate

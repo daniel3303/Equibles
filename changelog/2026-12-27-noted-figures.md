@@ -1,0 +1,3 @@
+### Added
+
+- Let a host show a figure it holds outside its facts because something about it is not confirmed. A host that registers an `INotedFigureSource` has `GetFinancialStatement` and `GetFinancialFact` print each such `NotedFigure` where they show nothing else for its line and period, marked, with its filing and the host's note. Nothing is worked out from it: derived quarters and half-years, changes, sums and `CompareFinancialFact` answer as they do without it, and a stored fact for the period replaces it. In the captures a statement line carries it in `FinancialFactCaptureRow.Noted`, and a history lists it in `NotedRows`, apart from `Rows`. A host without a source reads the same answers as before.

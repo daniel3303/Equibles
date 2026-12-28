@@ -69,8 +69,9 @@ public static class DerivedFourthQuarter
             );
             if (reading == null)
                 continue;
-            List<FinancialFact> sources = reading.FirstFiled is { } first
-                ? [first.Year.Fact, .. first.Subtracted.Select(period => period.Fact)]
+            List<FinancialFact> sources =
+                reading.FirstFiled is { } first
+                    ? [first.Year.Fact, .. first.Subtracted.Select(period => period.Fact)]
                 : reading.ConfirmedNineMonths is { } confirmed ? [reading.Witness, confirmed]
                 : [year, .. rows];
 
