@@ -186,6 +186,50 @@ public class DelayedTradeImportServiceTests
             context.Set<DelayedTradeImportPartition>().Should().ContainSingle();
     }
 
+    // The feed answered both lines before the prints were read. Nothing is written, and the session is settled all the same:
+    // left unmarked, it would be fetched and refused again on every pass.
+    [Fact]
+    public async Task Settle_WhereTheFeedHoldsEverySessionAsTraded_KeepsItsBarsAndMarksTheSession()
+    {
+        var db = new DelayedTradeDbFixture();
+        var session = new DateOnly(2026, 9, 15);
+        var lines = new[]
+        {
+            db.ListingOf(db.SeedListing("PHR", "PTPTC0AM0009")),
+            db.ListingOf(db.SeedListing("EDP", "PTEDP0AM0009")),
+        };
+        db.SeedPrice(lines[0], session, close: 0.0892m, sourceTicker: "PHR", volume: 600_000);
+        db.SeedPrice(lines[1], session, close: 4.62m, sourceTicker: "EDP", volume: 1_400);
+        var service = Service(db);
+        var source = new FixtureSource(TradesFixture.Lisbon());
+
+        var settled = await service.SettleSession(
+            Lisbon,
+            source,
+            rederive: false,
+            SettleNow,
+            CancellationToken.None
+        );
+
+        settled.Outcome.Should().Be(DelayedTradeSettleOutcome.Imported);
+        settled.Partition.MatchedCount.Should().Be(2);
+        settled.Partition.BarsInserted.Should().Be(0);
+        settled.Partition.BarsOverwroteFeedBar.Should().Be(0);
+        lines
+            .Select(line => db.Prices(line.Id).Single())
+            .Select(row => (row.SourceTicker, row.Close, row.Volume))
+            .Should()
+            .Equal(("PHR", 0.0892m, 600_000L), ("EDP", 4.62m, 1_400L));
+        var again = await service.SettleSession(
+            Lisbon,
+            source,
+            rederive: false,
+            SettleNow.AddHours(1),
+            CancellationToken.None
+        );
+        again.Outcome.Should().Be(DelayedTradeSettleOutcome.AlreadyImported);
+    }
+
     private sealed class RecordingSink(bool read = true, bool fail = false)
         : IDelayedTradeSessionSink
     {

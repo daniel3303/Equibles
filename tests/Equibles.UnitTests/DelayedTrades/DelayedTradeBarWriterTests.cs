@@ -1,15 +1,17 @@
 using Equibles.CommonStocks.Data.Models;
 using Equibles.DelayedTrades.BusinessLogic.Bars;
 using Equibles.DelayedTrades.BusinessLogic.Sessions;
+using Equibles.Prices.Data.Models;
 using Equibles.Prices.Data.Prices;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Equibles.UnitTests.DelayedTrades;
 
 /// <summary>
-/// Contract: a settled, valid session bar is inserted as a venue-owned row; a feed row on the same
-/// basis is overwritten exactly and its ownership flips, keeping a rebased adjusted close; a feed row
-/// on another split basis is left to the reconcile; a venue row is re-derived in place and an equal
+/// Contract: a settled, valid session bar is inserted as a venue-owned row; a feed row that traded keeps
+/// its bar, whose close is a published one and not the last trade; a feed row without a trade is filled
+/// on the same basis and its ownership flips, keeping a rebased adjusted close; one on another split
+/// basis is left to the reconcile; a venue row is re-derived in place and an equal
 /// one is untouched; an invalid, unsettled or identity-stale bar never reaches the store.
 /// </summary>
 public class DelayedTradeBarWriterTests
@@ -52,7 +54,7 @@ public class DelayedTradeBarWriterTests
     }
 
     [Fact]
-    public async Task ASameBasisFeedRow_IsOverwrittenAndFlipsOwnership_KeepingARebasedAdjustedClose()
+    public async Task AFeedRowWithoutATrade_IsFilledAndFlipsOwnership_KeepingARebasedAdjustedClose()
     {
         var db = new DelayedTradeDbFixture();
         var issuer = db.SeedListing("PHR", Isin);
@@ -62,7 +64,7 @@ public class DelayedTradeBarWriterTests
             Session,
             close: 0.0892m,
             sourceTicker: "PHR",
-            volume: 600_000,
+            volume: 0,
             adjustedClose: 0.0800m
         );
 
@@ -84,7 +86,7 @@ public class DelayedTradeBarWriterTests
         var db = new DelayedTradeDbFixture();
         var issuer = db.SeedListing("PHR", Isin);
         var listing = db.ListingOf(issuer);
-        db.SeedPrice(listing, Session, close: 0.0892m, sourceTicker: "PHR");
+        db.SeedPrice(listing, Session, close: 0.0892m, sourceTicker: "PHR", volume: 0);
 
         await Writer(db)
             .Write(db.Reference(issuer), Bar(), "EUR", LocalToday, CancellationToken.None);
@@ -98,7 +100,7 @@ public class DelayedTradeBarWriterTests
         var db = new DelayedTradeDbFixture();
         var issuer = db.SeedListing("PHR", Isin);
         var listing = db.ListingOf(issuer);
-        db.SeedPrice(listing, Session, close: 0.89m, sourceTicker: "PHR", volume: 60_000);
+        db.SeedPrice(listing, Session, close: 0.89m, sourceTicker: "PHR", volume: 0);
 
         var outcome = await Writer(db)
             .Write(db.Reference(issuer), Bar(), "EUR", LocalToday, CancellationToken.None);
@@ -107,6 +109,86 @@ public class DelayedTradeBarWriterTests
         var row = db.Prices(listing.Id).Single();
         row.Close.Should().Be(0.89m);
         row.SourceTicker.Should().Be("PHR");
+    }
+
+    // Closing prices the feed published: above the day's trades, among them, and on another split basis. The last trade,
+    // 0.0890, is none of them.
+    [Theory]
+    [InlineData(0.0891, 0.0899, 0.0890, 0.0902)]
+    [InlineData(0.0891, 0.0899, 0.0890, 0.0895)]
+    [InlineData(0.0890, 0.0890, 0.0890, 0.0890)]
+    [InlineData(0.891, 0.899, 0.890, 0.895)]
+    public async Task AFeedRowThatTraded_KeepsItsBarAndItsClosingPrice(
+        double open,
+        double high,
+        double low,
+        double close
+    )
+    {
+        var db = new DelayedTradeDbFixture();
+        var issuer = db.SeedListing("PHR", Isin);
+        var listing = db.ListingOf(issuer);
+        SeedFeedBar(db, listing, open, high, low, close);
+
+        var outcome = await Writer(db)
+            .Write(db.Reference(issuer), Bar(), "EUR", LocalToday, CancellationToken.None);
+
+        outcome.Should().Be(DelayedTradeBarOutcome.KeptFeedBar);
+        var row = db.Prices(listing.Id).Single();
+        (row.Open, row.High, row.Low, row.Close)
+            .Should()
+            .Be(((decimal)open, (decimal)high, (decimal)low, (decimal)close));
+        (row.SourceTicker, row.Volume, row.AdjustedClose).Should().Be(("PHR", 600_000L, 0.0800m));
+    }
+
+    // Volume alone does not make a bar: a close 4% above every trade, and an open below the low.
+    [Theory]
+    [InlineData(0.0860, 0.0860, 0.0855, 0.0896)]
+    [InlineData(0.0880, 0.0899, 0.0890, 0.0890)]
+    public async Task AFeedRowNoSessionCanHave_IsStillReplaced(
+        double open,
+        double high,
+        double low,
+        double close
+    )
+    {
+        var db = new DelayedTradeDbFixture();
+        var issuer = db.SeedListing("PHR", Isin);
+        var listing = db.ListingOf(issuer);
+        SeedFeedBar(db, listing, open, high, low, close);
+
+        var outcome = await Writer(db)
+            .Write(db.Reference(issuer), Bar(), "EUR", LocalToday, CancellationToken.None);
+
+        outcome.Should().Be(DelayedTradeBarOutcome.OverwroteFeedBar);
+        db.Prices(listing.Id).Single().SourceTicker.Should().Be("XLIS:PTPTC0AM0009");
+    }
+
+    private static void SeedFeedBar(
+        DelayedTradeDbFixture db,
+        EquityListing listing,
+        double open,
+        double high,
+        double low,
+        double close
+    )
+    {
+        using var context = db.NewContext();
+        context.Add(
+            new EquityDailyStockPrice
+            {
+                EquityListingId = listing.Id,
+                SourceTicker = "PHR",
+                Date = Session,
+                Open = (decimal)open,
+                High = (decimal)high,
+                Low = (decimal)low,
+                Close = (decimal)close,
+                AdjustedClose = 0.0800m,
+                Volume = 600_000,
+            }
+        );
+        context.SaveChanges();
     }
 
     [Fact]

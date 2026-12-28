@@ -492,6 +492,7 @@ public partial class DelayedTradeImportService(
         var currencyToken = market.Currency;
         var failures = 0;
         var unchanged = 0;
+        var kept = 0;
         foreach (var bar in aggregation.Bars)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -520,6 +521,8 @@ public partial class DelayedTradeImportService(
                 );
                 if (outcome == DelayedTradeBarOutcome.Unchanged)
                     unchanged++;
+                else if (outcome == DelayedTradeBarOutcome.KeptFeedBar)
+                    kept++;
                 else
                     Count(partition, outcome);
             }
@@ -552,11 +555,13 @@ public partial class DelayedTradeImportService(
                 UnreadFiles = unread,
             };
         // A session no bar of which reached the store is not settled: unsettled or skipped bars are counted, never marked.
+        // One the feed already holds as traded needs none, so a kept bar settles it like an unchanged one.
         var landed =
             partition.BarsInserted
             + partition.BarsOverwroteFeedBar
             + partition.BarsRederived
-            + unchanged;
+            + unchanged
+            + kept;
         if (landed == 0)
         {
             var refusal =
@@ -598,13 +603,14 @@ public partial class DelayedTradeImportService(
 
         var marker = await MarkImported(partition, existing, cancellationToken);
         logger.LogInformation(
-            "{Market} settle {Date}: {Prints} prints, {Matched} listings, {Inserted} inserted, {Overwrote} replaced feed bars, {Rederived} re-derived, {Basis} basis skips, {Unmatched} unmatched keys",
+            "{Market} settle {Date}: {Prints} prints, {Matched} listings, {Inserted} inserted, {Overwrote} filled feed rows, {Kept} kept feed bars, {Rederived} re-derived, {Basis} basis skips, {Unmatched} unmatched keys",
             market.Code,
             sessionDate,
             partition.PrintCount,
             partition.MatchedCount,
             partition.BarsInserted,
             partition.BarsOverwroteFeedBar,
+            kept,
             partition.BarsRederived,
             partition.BarsSkippedBasis,
             partition.UnmatchedCount
