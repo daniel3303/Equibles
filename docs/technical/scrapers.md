@@ -187,6 +187,11 @@ The two SEC Financial Facts workers each keep their own ledger.
   - Do not roll the worker back behind version 22 without deleting the `FinancialFactRefusal` rows of `PerShareScaleRule` and `UnreadableFigureRule` first: an older balance-sheet gate takes them for its own, deletes them and stores the withheld values again, and the version stamp keeps the reports from being read anew.
   - Before rolling the worker back from version 23 to 22, delete the `FinancialFactRefusal` rows of `PerShareScaleRule` with a unit proof, which are those whose evidence holds a `beforeUnit` (`("Evidence" ->> 'beforeUnit') IS NOT NULL`), JSON copies included. Version 22 takes such a row for a scale correction that no longer holds and puts the filed value back, and it stops on the fault name `MinorUnit`, which it does not know, when a JSON copy has to follow one. The stored figures stay in the main unit without the rows.
   - `Source` is reliable only for rows written after the column was added: older rows default to `CompanyFacts`, which the gate and the cleanup never misread because both consider only consolidated, non-extension rows on a 10-Q/10-K accession.
+- Each SEC cover the sweep reads also stores its 12(b) registrations and share counts as that filing states them (`IssuerCoverEvidence`, see [Modules](modules.md)).
+  - Reports read before that existed are read again only when `XbrlFactsExtraction__CoverEvidenceReplayPerCycle` is above `0`, up to that many per cycle, newest filed first, after everything else the cycle does. Only 10-K, 10-Q, 20-F and 40-F reports and their amendments are read, and only of companies with a stored earnings-per-share fact on a share-class axis.
+  - The re-read parses the stored envelope, makes no EDGAR request and writes only the evidence. Facts, latest-symbol rows and `Document.XbrlFactsVersion` stay as they are.
+  - `CoverEvidenceWriter.ReaderVersion` is its own version: raise it to read covers again without extracting facts, and leave it alone when `XbrlFactExtractionService.CurrentVersion` rises. A report that fails five times under one reader version waits for the next.
+  - Finding the companies reads the per-share facts of every issuer once per cycle while the replay is on. Set it back to `0` once a cycle logs `cover evidence of 0 of 0`.
 
 ### FTD / FINRA / FRED / CFTC / CBOE — "latest date" cursor
 

@@ -11,4 +11,11 @@ public class XbrlFactsExtractionOptions : ScraperOptions
 {
     /// <summary>Documents processed per drain iteration.</summary>
     public int BatchSize { get; set; } = 100;
+
+    /// <summary>
+    /// Stored reports whose cover is read again each cycle for its share-class evidence
+    /// (<c>CoverEvidenceReplay</c>), newest filed first; 0 reads none. Each one is a whole
+    /// envelope parsed again, so the value bounds the work a cycle adds after the sweep.
+    /// </summary>
+    public int CoverEvidenceReplayPerCycle { get; set; }
 }
