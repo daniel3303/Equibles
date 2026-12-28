@@ -112,11 +112,12 @@ public class FinancialFactsToolsLaterReportRevenueTests(ParadeDbFixture fixture)
     }
 
     // A bank's 2023 report totals 100M, the sum of its two lines, and its quarters state the lines alone at 25M each.
-    // The next annual report presents 2023 at 90M, so nothing of 2023 is left to take the quarters from.
+    // Where the next annual report presents 2023 at 90M, no reader may keep the fourth taken from the 100M. Stated under
+    // the tag alone, the 90M can be a part of revenue and replaces nothing.
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task ALaterReportReplacesTheYearOfABanksSums_NoReaderSubtractsFromTheOldOne(
+    public async Task ALaterReportPresentsTheYearOfABanksSumsAtAnotherFigure_EveryReaderDropsItsFourth(
         bool withStatement
     )
     {
@@ -156,14 +157,21 @@ public class FinancialFactsToolsLaterReportRevenueTests(ParadeDbFixture fixture)
             AddStatement(issuer, 90m);
         await DbContext.SaveChangesAsync();
 
-        var result = await Sut().GetFinancialFact("SOLD", "revenue");
-        result
-            .Should()
-            .Contain($"| 2023 | FY | {(withStatement ? "$90,000,000" : "$100,000,000")} |")
-            .And.NotContain("| 2023 | Q4 |");
-        (await Statements().GetFinancialStatement("SOLD", "income", 2023, "Q4"))
-            .Should()
-            .NotContain("| Revenue |");
+        var history = await Sut().GetFinancialFact("SOLD", "revenue");
+        var statement = await Statements().GetFinancialStatement("SOLD", "income", 2023, "Q4");
+        if (withStatement)
+        {
+            history.Should().Contain("| 2023 | FY | $90,000,000 |").And.NotContain("| 2023 | Q4 |");
+            statement.Should().NotContain("| Revenue |");
+        }
+        else
+        {
+            history
+                .Should()
+                .Contain("| 2023 | FY | $100,000,000 |")
+                .And.Contain("| 2023 | Q4 | $25,000,000 (derived) |");
+            statement.Should().Contain("| Revenue | $25,000,000 |");
+        }
     }
 
     [Fact]

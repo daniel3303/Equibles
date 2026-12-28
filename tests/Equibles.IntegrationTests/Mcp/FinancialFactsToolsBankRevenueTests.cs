@@ -483,9 +483,9 @@ public class FinancialFactsToolsBankRevenueTests : ParadeDbMcpTestBase
         await SeedRecorded(
             "BANK",
             """
-            0000000001-11-000010 10-Q 2011-05-09 2011-01-01 2011-03-31 2011 Q1 NII=13500 NONII=3500
-            0000000001-11-000012 10-Q 2011-11-08 2011-07-01 2011-09-30 2011 Q3 NII=13900 NONII=3600
-            0000000001-12-000001 10-K 2012-03-12 2011-01-01 2011-12-31 2011 FY NII=55000 NONII=14000
+            0000000001-11-000010 10-Q 2011-05-09 2011-01-01 2011-03-31 2011 Q1 NII=13500 NONII=3500 NI=2500
+            0000000001-11-000012 10-Q 2011-11-08 2011-07-01 2011-09-30 2011 Q3 NII=13900 NONII=3600 NI=2700
+            0000000001-12-000001 10-K 2012-03-12 2011-01-01 2011-12-31 2011 FY NII=55000 NONII=14000 NI=10000
 
             """
                 + RecordedBankQuarters.SplitQuarter.Replace(
@@ -532,6 +532,27 @@ public class FinancialFactsToolsBankRevenueTests : ParadeDbMcpTestBase
                 .Should()
                 .Contain(value);
         }
+    }
+
+    // The annual report stamps the comparative quarter into its own fiscal year, where the compared period does not look.
+    [Theory]
+    [InlineData("2011 Q2")]
+    [InlineData("2012 FY")]
+    public async Task SplitQuarter_WhateverStampTheLaterReportCarries_AllReadersShowIt(string stamp)
+    {
+        await SeedRecorded(
+            "BANK",
+            RecordedBankQuarters.SplitQuarter.Replace(
+                "10-K 2013-03-13 2011-04-01 2011-06-30 2011 Q2",
+                $"10-K 2013-03-13 2011-04-01 2011-06-30 {stamp}"
+            )
+        );
+
+        (await Series("BANK", 2011))["Q2"].Should().Be("$17,283,000");
+        (await StatementRevenue("BANK", 2011, "Q2")).Should().Contain("| $17,283,000 |");
+        (await FactsSut().CompareFinancialFact(["BANK"], "revenue", 2011, "Q2"))
+            .Should()
+            .Contain("| $17,283,000 |");
     }
 
     // A quarter two reports prove belongs to the series, so beside a year on another basis no reader shows it.
