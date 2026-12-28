@@ -7,8 +7,12 @@ using Equibles.Sec.FinancialFacts.Data.Statements;
 namespace Equibles.UnitTests.Sec;
 
 /// <summary>A host that holds one figure of a fourth quarter outside its facts.</summary>
-internal sealed class NotedRevenueHost(string tag, decimal millions, int year = 2023)
-    : INotedFigureSource
+internal sealed class NotedRevenueHost(
+    string tag,
+    decimal millions,
+    int year = 2023,
+    DocumentType form = null
+) : INotedFigureSource
 {
     public const string Marker = "(unsettled)";
 
@@ -27,7 +31,7 @@ internal sealed class NotedRevenueHost(string tag, decimal millions, int year = 
                 FiscalPeriod = SecFiscalPeriod.Q4,
                 Value = millions * 1_000_000m,
                 Unit = "USD",
-                Form = DocumentType.TenK,
+                Form = form ?? DocumentType.TenK,
                 FiledDate = new DateOnly(year + 1, 2, 14),
                 AccessionNumber = "noted",
                 Note = "Two pages of the filing give this amount differently.",

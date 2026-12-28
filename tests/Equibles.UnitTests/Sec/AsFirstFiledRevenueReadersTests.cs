@@ -686,10 +686,10 @@ public sealed class AsFirstFiledRevenueReadersTests : IDisposable
             );
     }
 
-    // A figure the host holds outside its facts is what both readers show for the quarter without the option, so the
+    // A figure the host holds outside its facts is what the statement shows for the quarter without the option, so the
     // quarter as first filed does not take its place, nor hide the period it alone makes a statement of.
     [Fact]
-    public async Task BothReaders_AHostNotesTheQuarter_ShowItInsteadOfTheQuarterFirstFiled()
+    public async Task Statement_AHostNotesTheQuarter_ShowsItInsteadOfTheQuarterFirstFiled()
     {
         await SeedRestatedYear();
         var host = new NotedRevenueHost(_revenue.Tag, 77m);
@@ -706,6 +706,13 @@ public sealed class AsFirstFiledRevenueReadersTests : IDisposable
                 .Should()
                 .Be(statement);
         }
+    }
+
+    [Fact]
+    public async Task Series_AHostNotesTheQuarter_ShowsItInsteadOfTheQuarterFirstFiled()
+    {
+        await SeedRestatedYear();
+        var host = new NotedRevenueHost(_revenue.Tag, 77m);
 
         var history = await Facts(optedIn: false, noted: host).GetFinancialFact("MOVE", "revenue");
         history.Should().Contain($"$77,000,000 {NotedRevenueHost.Marker}");
@@ -719,12 +726,12 @@ public sealed class AsFirstFiledRevenueReadersTests : IDisposable
     public async Task Series_AHostNotesTheQuarterAndTheFormCutsEveryRow_NamesTheSameRecord()
     {
         await SeedRestatedYear();
-        var host = new NotedRevenueHost(_revenue.Tag, 77m);
+        var host = new NotedRevenueHost(_revenue.Tag, 77m, form: DocumentType.EightK);
 
         var without = await Facts(optedIn: false, noted: host)
             .GetFinancialFact("MOVE", "revenue", form: "20-F");
 
-        without.Should().Contain("Q4");
+        without.Should().Contain("Q4").And.Contain("8-K");
         (await Facts(optedIn: true, noted: host).GetFinancialFact("MOVE", "revenue", form: "20-F"))
             .Should()
             .Be(without);
