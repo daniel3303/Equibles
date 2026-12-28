@@ -61,6 +61,43 @@ public class FinancialToolsNotedFigureDatesTests(ParadeDbFixture fixture)
         noted.KnownOn.Should().Equal(DateOnly.Parse(BeforeTheFact), DateOnly.Parse(OnItsDay), null);
     }
 
+    // The next report's group is for a year from 11 January, so neither its figure nor a fact stored for its near day
+    // is this statement's.
+    [Theory]
+    [InlineData(null)]
+    [InlineData("NetIncomeLoss")]
+    [InlineData("ProfitLoss")]
+    public async Task Statement_AnotherLabelsGroup_ChangesNothing(string stored)
+    {
+        await Seed(stored, "2025-12-28");
+        var from = new DateOnly(2025, 1, 11);
+        var own = Release() with { Form = DocumentType.TenK, PeriodGroup = null };
+        var noted = new DatedHost(
+            DateOnly.MaxValue,
+            own,
+            Annual() with
+            {
+                FiscalYear = 2026,
+                PeriodStart = from,
+                FiledDate = new DateOnly(2026, 2, 20),
+            },
+            Release() with
+            {
+                FiscalYear = 2026,
+                PeriodStart = from,
+                Concept = new(FactTaxonomy.UsGaap, "IncomeTaxExpenseBenefit"),
+            }
+        );
+
+        foreach (var asOf in new[] { BeforeTheFact, OnItsDay, null })
+            (await Statement(noted, asOf))
+                .Should()
+                .Contain(
+                    "| Net Income | $99,000,000 | USD | Not confirmed | 2025-01-01 | 2025-12-31 |"
+                )
+                .And.NotContain("$100,000,000");
+    }
+
     [Fact]
     public async Task Statement_AHostThatChoosesByTheDay_IsAskedWithIt()
     {

@@ -40,7 +40,9 @@ public sealed record NotedFigure
     /// year and period that carry the same key are that one period, and the tools choose among them by filing, not by
     /// the later end. Each keeps its own dates, which the tools print. Null, the default, joins nothing. A key on a
     /// balance is ignored, and one whose figures lie more than <see cref="MaxPeriodGroupDays"/> days apart is refused
-    /// with a logged warning, which leaves them as they are without it.
+    /// with a logged warning, which leaves them as they are without it. A key proves nothing of another fiscal label's
+    /// period. One filing has one amount for a concept, a label and its dates: of two different ones for dates a group
+    /// holds neither is shown, with a logged warning, since nothing tells which is the filing's.
     /// </summary>
     public string PeriodGroup
     {

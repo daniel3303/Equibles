@@ -456,6 +456,266 @@ public sealed class NotedFigurePeriodGroupTests : NotedFigureTestBase
             await Shows(new NotedHost(order), "$100,000,000", original: "$100,000,000");
     }
 
+    // The other report's group ends on the statement's day by its tax alone, and its own net income ends a day earlier.
+    // It says so of its own period, which starts on another day and is no proof of this one.
+    [Theory]
+    [InlineData(2025, "2024-01-11")]
+    [InlineData(2025, "2024-01-02")]
+    [InlineData(2025, "2024-01-01")]
+    [InlineData(2023, "2024-01-11")]
+    public async Task Statement_AnotherLabelsGroup_GivesNoFigureOfANearDay(int label, string start)
+    {
+        YearlyCompany();
+        await Db.SaveChangesAsync();
+        NotedFigure[] figures =
+        [
+            Noted(NetIncome, 100m),
+            Tax(start, "2024-12-31") with
+            {
+                FiscalYear = label,
+            },
+            Later("2024-12-30") with
+            {
+                FiscalYear = label,
+                PeriodStart = DateOnly.Parse(start),
+            },
+        ];
+
+        foreach (var order in Orders(figures))
+            (await Statement(new NotedHost(order)))
+                .Text.Should()
+                .Contain(StatementRow("$100,000,000", "2024-12-31"))
+                .And.Contain("| Income Tax | $9,000,000 |")
+                .And.NotContain("$99,000,000");
+    }
+
+    // Nor does a figure stored for one of that group's other days take this period's own figure away.
+    [Fact]
+    public async Task Statement_AFactOnAnotherLabelsNearDay_LeavesTheFigure()
+    {
+        var issuer = YearlyCompany();
+        Fact(
+            issuer,
+            NetIncome,
+            55m,
+            "2024-01-11",
+            "2024-12-30",
+            SecFiscalPeriod.FullYear,
+            "2025-02-14",
+            DocumentType.TenK
+        ).FiscalYear = 2025;
+        await Db.SaveChangesAsync();
+        var noted = new NotedHost(
+            Noted(NetIncome, 100m),
+            Tax("2024-01-11", "2024-12-31") with
+            {
+                FiscalYear = 2025,
+            },
+            Later("2024-12-30") with
+            {
+                FiscalYear = 2025,
+                PeriodStart = new DateOnly(2024, 1, 11),
+            }
+        );
+
+        (await Statement(noted))
+            .Text.Should()
+            .Contain(StatementRow("$100,000,000", "2024-12-31"));
+        // The history shows the stored figure for the other label, and this one for its own.
+        (await History(noted))
+            .Capture.NotedRows.Should()
+            .ContainSingle()
+            .Which.Value.Should()
+            .Be(100_000_000m);
+    }
+
+    // A later report's column of exactly the statement's day counts as it does without a key, its near day does not.
+    [Fact]
+    public async Task Statement_AComparativeOfTheExactDay_IsStillChosenByItsFiling()
+    {
+        YearlyCompany();
+        await Db.SaveChangesAsync();
+        var column = Later("2024-12-31") with
+        {
+            FiscalYear = 2025,
+            Value = 98_000_000m,
+        };
+        var near = Later("2024-12-30") with
+        {
+            FiscalYear = 2025,
+            FiledDate = new DateOnly(2025, 6, 1),
+        };
+
+        foreach (var order in Orders([Noted(NetIncome, 100m), column, near]))
+            (await Statement(new NotedHost(order)))
+                .Text.Should()
+                .Contain(StatementRow("$98,000,000", "2024-12-31"));
+    }
+
+    // The year's own group proves the stored figure's day to be this period's, so no report's column fills the line.
+    [Theory]
+    [InlineData("NetIncomeLoss")]
+    [InlineData("ProfitLoss")]
+    public async Task Statement_AFactOnTheYearsOwnNearDay_ComesBeforeAnyColumn(string tag)
+    {
+        var issuer = YearlyCompany();
+        Fact(
+            issuer,
+            tag == "NetIncomeLoss" ? NetIncome : Concept(tag),
+            55m,
+            "2024-01-01",
+            "2024-12-30",
+            SecFiscalPeriod.FullYear,
+            "2025-02-14",
+            DocumentType.TenK
+        ).FiscalYear = 2027;
+        await Db.SaveChangesAsync();
+        var column = Noted(NetIncome, 98m, start: "2024-01-09") with
+        {
+            FiscalYear = 2025,
+            FiledDate = new DateOnly(2025, 6, 1),
+        };
+
+        foreach (var order in Orders([First("2024-12-30"), Later("2024-12-31"), column]))
+            (await Statement(new NotedHost(order))).Text.Should().NotContain(Basis);
+    }
+
+    [Fact]
+    public async Task Statement_AQuartersGroup_GivesTheYearNothing()
+    {
+        YearlyCompany();
+        await Db.SaveChangesAsync();
+        var noted = new NotedHost(
+            Tax("2024-10-01", "2024-12-31") with
+            {
+                FiscalPeriod = SecFiscalPeriod.Q4,
+            },
+            Later("2024-12-30") with
+            {
+                FiscalPeriod = SecFiscalPeriod.Q4,
+                PeriodStart = new DateOnly(2024, 10, 1),
+            }
+        );
+
+        (await Statement(noted)).Text.Should().Be((await Statement(null)).Text);
+        (await Statement(noted, period: "Q4"))
+            .Text.Should()
+            .Contain($"| Net Income | $99,000,000 | USD | {Basis} | 2024-10-01 | 2024-12-30 |");
+    }
+
+    // One filing states the year from 1 and from 2 January. Which of the two is shown decides whether the next
+    // report's year from 9 January is near enough to be the same one, so it cannot be the first one listed.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task OneFilingWithTwoStarts_GivesTheSameRowsInAnyOrder(bool original)
+    {
+        YearlyCompany();
+        await Db.SaveChangesAsync();
+        NotedFigure[] figures =
+        [
+            First("2024-12-30"),
+            First("2024-12-30") with
+            {
+                PeriodStart = new DateOnly(2024, 1, 2),
+                Value = 101_000_000m,
+            },
+            First("2024-12-31") with
+            {
+                Form = DocumentType.EightK,
+                Value = 102_000_000m,
+            },
+            Later("2024-12-30") with
+            {
+                FiscalYear = 2025,
+                PeriodStart = new DateOnly(2024, 1, 2),
+                Form = DocumentType.EightK,
+            },
+            Later("2024-12-31") with
+            {
+                FiscalYear = 2025,
+                PeriodStart = new DateOnly(2024, 1, 9),
+                Value = 98_000_000m,
+            },
+        ];
+
+        (await RowsInAnyOrder(figures, original))
+            .Should()
+            .Equal((2024, 100_000_000m), (2025, 98_000_000m));
+        foreach (var order in Orders(figures))
+            (await Statement(new NotedHost(order))).Text.Should().NotContain("$101,000,000");
+    }
+
+    // The same choice, where the filing with two starts bears no key but has the dates of a group.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AColumnWithTwoStarts_JoinsTheGroupInAnyOrder(bool original)
+    {
+        YearlyCompany();
+        await Db.SaveChangesAsync();
+        var column = Noted(NetIncome, 98m) with { FiscalYear = 2025 };
+        NotedFigure[] figures =
+        [
+            First("2024-12-30"),
+            Later("2024-12-31"),
+            column,
+            column with
+            {
+                PeriodStart = new DateOnly(2024, 1, 9),
+                Value = 97_000_000m,
+            },
+        ];
+
+        (await RowsInAnyOrder(figures, original))
+            .Should()
+            .Equal((2024, original ? 100_000_000m : 99_000_000m));
+    }
+
+    // Nothing the host gives tells which of the two amounts is the filing's, so neither is shown, nor a lesser filing's.
+    [Fact]
+    public async Task OneFilingWithTwoAmountsForTheSameDates_ShowsNeither()
+    {
+        YearlyCompany();
+        await Db.SaveChangesAsync();
+        NotedFigure[] figures =
+        [
+            First("2024-12-31"),
+            First("2024-12-31") with
+            {
+                Value = 101_000_000m,
+            },
+            First("2024-12-30") with
+            {
+                Form = DocumentType.EightK,
+            },
+        ];
+        var warnings = new Warnings<FinancialFactsTools>();
+
+        foreach (var order in Orders(figures))
+        {
+            (await Statement(new NotedHost(order))).Text.Should().NotContain(Basis);
+            (await History(new NotedHost(order))).Text.Should().NotContain(Marker);
+        }
+        await Facts(noted: new NotedHost(figures), logger: warnings)
+            .GetFinancialFact("ACME", "net-income");
+        warnings
+            .Said.Should()
+            .ContainSingle()
+            .Which.Should()
+            .ContainAll("NetIncomeLoss", "ACME-2025-02-14")
+            .And.NotContain(Note);
+
+        // Listed twice with one amount, it is one figure.
+        await Shows(
+            new NotedHost(figures[0], figures[0] with { DocumentId = null }, figures[2]),
+            "$100,000,000",
+            original: "$100,000,000"
+        );
+        // Without a key the first one listed is shown, as before.
+        await Shows(new NotedHost(WithoutKeys(figures)), "$100,000,000", original: "$100,000,000");
+    }
+
     // Only the first filing states the tax, and it ends the year a day before the statement does.
     [Fact]
     public async Task Statement_ALineOnlyTheOtherFilingStates_IsShownWithItsOwnEnd()
@@ -521,6 +781,12 @@ public sealed class NotedFigurePeriodGroupTests : NotedFigureTestBase
         {
             FiledDate = new DateOnly(2025, 3, 1),
             AccessionNumber = "ACME-2025-03-01",
+            PeriodGroup = Key,
+        };
+
+    private static NotedFigure Tax(string start, string end) =>
+        Noted(Concept("IncomeTaxExpenseBenefit"), 9m, start: start, end: end) with
+        {
             PeriodGroup = Key,
         };
 
