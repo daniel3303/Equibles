@@ -59,7 +59,10 @@ public class DailyBarGuardsTests
     )
     {
         DailyBarGuards.IsValidPublishedOhlc(open, high, low, close).Should().Be(expected, bar);
-        DailyBarGuards.IsValidPublishedCandle(open, high, low, close, 100).Should().Be(expected, bar);
+        DailyBarGuards
+            .IsValidPublishedCandle(open, high, low, close, 100)
+            .Should()
+            .Be(expected, bar);
         DailyBarGuards
             .IsValidCandle(open, high, low, close, 100)
             .Should()

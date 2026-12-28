@@ -183,8 +183,12 @@ internal static class SeriesMath
 
     // The close inside a range. A published close can lie just outside the day's traded range, and an oscillator that
     // places the close in a range would leave its bounds, so it counts as at the nearer end.
-    public static decimal CloseWithin(TechnicalIndicatorInput bars, int i, decimal low, decimal high) =>
-        Math.Clamp(bars.Closes[i], low, high);
+    public static decimal CloseWithin(
+        TechnicalIndicatorInput bars,
+        int i,
+        decimal low,
+        decimal high
+    ) => Math.Clamp(bars.Closes[i], low, high);
 
     public static decimal Typical(TechnicalIndicatorInput bars, int i) =>
         (bars.Highs[i] + bars.Lows[i] + bars.Closes[i]) / 3;

@@ -167,14 +167,12 @@ public static class TechnicalIndicatorService
             var range = highestHigh - lowestLow;
             // Flat range = no momentum signal. Conventional convention is %K = 50 (the
             // neutral midpoint) rather than 0 / divide-by-zero / NaN.
+            // A published close can lie just outside the window's traded range; it counts as at the nearer end.
+            var close = Math.Clamp(closes[i], lowestLow, highestHigh);
             var kValue =
                 range == 0
                     ? 50m
-                    // A published close can lie just outside the window's traded range; it counts as at the nearer end.
-                    : Math.Round(
-                        100m * (Math.Clamp(closes[i], lowestLow, highestHigh) - lowestLow) / range,
-                        RoundingDigits
-                    );
+                    : Math.Round(100m * (close - lowestLow) / range, RoundingDigits);
             k.Add(kValue);
         }
 

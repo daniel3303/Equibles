@@ -39,7 +39,12 @@ public static class DailyBarGuards
     // reference price is not always a trade of the day, so that close alone may lie outside the range, by at
     // most MaxPublishedCloseExcess. The bar is kept as stated: the high and low stay the traded extremes and the
     // close is never moved to them. An open outside the range is still refused, as a carried quote is no opening trade.
-    public static bool IsValidPublishedOhlc(decimal open, decimal high, decimal low, decimal close) =>
+    public static bool IsValidPublishedOhlc(
+        decimal open,
+        decimal high,
+        decimal low,
+        decimal close
+    ) =>
         close > 0
         && IsValidOhlc(open, high, low, open)
         && Math.Max(close - high, low - close) <= close * MaxPublishedCloseExcess;

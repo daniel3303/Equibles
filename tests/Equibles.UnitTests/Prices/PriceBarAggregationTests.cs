@@ -312,6 +312,8 @@ public class PriceBarAggregationTests
             )
             .Single();
 
-        (week.Open, week.High, week.Low, week.Close).Should().Be((13.70m, 13.782m, 13.68m, 13.802m));
+        (week.Open, week.High, week.Low, week.Close)
+            .Should()
+            .Be((13.70m, 13.782m, 13.68m, 13.802m));
     }
 }

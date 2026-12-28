@@ -102,7 +102,10 @@ public class StockPriceToolsAdjustedCloseTests : ParadeDbMcpTestBase
     public async Task GetStockPrices_CloseOutsideTheTradedRange_SaysWhy(string interval)
     {
         EquityIssuer stock = await SeedPrices(adjustedOffset: 0m);
-        var last = DbContext.Set<EquityDailyStockPrice>().OrderByDescending(price => price.Date).First();
+        var last = DbContext
+            .Set<EquityDailyStockPrice>()
+            .OrderByDescending(price => price.Date)
+            .First();
         (last.Close, last.AdjustedClose) = (101.5m, 101.5m);
         await DbContext.SaveChangesAsync();
 
@@ -115,7 +118,11 @@ public class StockPriceToolsAdjustedCloseTests : ParadeDbMcpTestBase
             );
 
         result.Should().Contain("| 101.00 | 99.00 | 101.50 |");
-        result.Should().Contain("Close lies outside High and Low on 2025-01-15: it is the exchange's official closing price");
+        result
+            .Should()
+            .Contain(
+                "Close lies outside High and Low on 2025-01-15: it is the exchange's official closing price"
+            );
     }
 
     [Fact]

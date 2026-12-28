@@ -83,12 +83,9 @@ internal static class OscillatorFormulas
         {
             var highest = SeriesMath.Highest(bars.Highs, i, period);
             var lowest = SeriesMath.Lowest(bars.Lows, i, period);
+            var close = SeriesMath.CloseWithin(bars, i, lowest, highest);
             result[i] =
-                highest == lowest
-                    ? -50m
-                    : -100m
-                        * (highest - SeriesMath.CloseWithin(bars, i, lowest, highest))
-                        / (highest - lowest);
+                highest == lowest ? -50m : -100m * (highest - close) / (highest - lowest);
         }
         return SeriesMath.Rounded(result);
     }
@@ -282,12 +279,8 @@ internal static class OscillatorFormulas
         for (var i = 0; i < result.Length; i++)
         {
             var range = bars.Highs[i] - bars.Lows[i];
-            result[i] =
-                range == 0
-                    ? 0m
-                    : (
-                        SeriesMath.CloseWithin(bars, i, bars.Lows[i], bars.Highs[i]) - bars.Opens[i]
-                    ) / range;
+            var close = SeriesMath.CloseWithin(bars, i, bars.Lows[i], bars.Highs[i]);
+            result[i] = range == 0 ? 0m : (close - bars.Opens[i]) / range;
         }
         return SeriesMath.Rounded(result);
     }

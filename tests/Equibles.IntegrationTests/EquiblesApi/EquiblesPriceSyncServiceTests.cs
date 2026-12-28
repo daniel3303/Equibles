@@ -222,7 +222,13 @@ public class EquiblesPriceSyncServiceTests(ParadeDbFixture fixture) : ParadeDbMc
     public async Task A_close_just_outside_the_traded_range_is_stored_as_the_account_states_it()
     {
         var listing = await SeedListing("AAPL");
-        EquiblesDailyBar Recorded(int daysAgo, decimal open, decimal high, decimal low, decimal close) =>
+        EquiblesDailyBar Recorded(
+            int daysAgo,
+            decimal open,
+            decimal high,
+            decimal low,
+            decimal close
+        ) =>
             new()
             {
                 Date = Today.AddDays(-daysAgo),

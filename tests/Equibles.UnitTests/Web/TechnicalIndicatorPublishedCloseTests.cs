@@ -27,7 +27,10 @@ public class TechnicalIndicatorPublishedCloseTests
         double highest
     )
     {
-        var values = Compute(indicator, Sessions).SelectMany(line => line).OfType<decimal>().ToList();
+        var values = Compute(indicator, Sessions)
+            .SelectMany(line => line)
+            .OfType<decimal>()
+            .ToList();
 
         values.Should().NotBeEmpty();
         values.Should().OnlyContain(value => value >= (decimal)lowest && value <= (decimal)highest);
@@ -71,10 +74,19 @@ public class TechnicalIndicatorPublishedCloseTests
     [Theory]
     [InlineData("bop")]
     [InlineData("adl")]
-    public void Compute_CloseBesideASingleTradedPrice_AddsNothing(string indicator) =>
-        Compute(indicator, [new(new DateOnly(2026, 12, 23), 13.782m, 13.782m, 13.782m, 13.802m, 1090)])[0][0]
-            .Should()
-            .Be(0m);
+    public void Compute_CloseBesideASingleTradedPrice_AddsNothing(string indicator)
+    {
+        var day = new Session(
+            new DateOnly(2026, 12, 23),
+            13.782m,
+            13.782m,
+            13.782m,
+            13.802m,
+            1_090
+        );
+
+        Compute(indicator, [day])[0][0].Should().Be(0m);
+    }
 
     private static IReadOnlyList<IReadOnlyList<decimal?>> Compute(
         string indicator,
