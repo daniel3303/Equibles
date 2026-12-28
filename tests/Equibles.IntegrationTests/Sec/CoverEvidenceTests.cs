@@ -1002,9 +1002,7 @@ public class CoverEvidenceTests : ParadeDbMcpTestBase
             .Set<IssuerSecurityRegistration>()
             .Where(row => row.FullTitleDocumentId != null || row.FullTitleXbrlContentId != null)
             .ToListAsync();
-        return rows.Select(row =>
-                (row.FullTitleDocumentId.Value, row.FullTitleXbrlContentId.Value)
-            )
+        return rows.Select(row => (row.FullTitleDocumentId.Value, row.FullTitleXbrlContentId.Value))
             .ToList();
     }
 

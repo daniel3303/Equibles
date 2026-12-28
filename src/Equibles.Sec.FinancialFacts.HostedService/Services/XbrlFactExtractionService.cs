@@ -1723,8 +1723,7 @@ public class XbrlFactExtractionService
                 && (
                     row.FullTitleXbrlContentId == refusedCapture
                     || !covers.Any(cover =>
-                        cover.Id == document.Id
-                        && cover.XbrlContentId == row.FullTitleXbrlContentId
+                        cover.Id == document.Id && cover.XbrlContentId == row.FullTitleXbrlContentId
                     )
                 )
             );
