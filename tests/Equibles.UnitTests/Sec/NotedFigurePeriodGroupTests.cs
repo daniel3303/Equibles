@@ -84,7 +84,10 @@ public sealed class NotedFigurePeriodGroupTests : NotedFigureTestBase
         var release = Later("2024-12-31") with { Form = DocumentType.EightK };
         await Shows(new NotedHost(release, annual), "$100,000,000", original: "$100,000,000");
         // The other tag of the line includes minorities, so the preferred one comes first.
-        var inclusive = Later("2024-12-31") with { Concept = Noted(Concept("ProfitLoss")).Concept };
+        var inclusive = Later("2024-12-31") with
+        {
+            Concept = Noted(Concept("ProfitLoss")).Concept,
+        };
         await Shows(new NotedHost(inclusive, annual), "$100,000,000", original: "$100,000,000");
 
         var both = new NotedHost(release, annual);

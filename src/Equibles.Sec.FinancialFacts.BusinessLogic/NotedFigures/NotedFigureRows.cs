@@ -259,11 +259,7 @@ internal sealed class NotedFigureRows
                     : (default(DateOnly), row.FiscalYear, row.FiscalPeriod)
             )
             .Select(period =>
-                Preferred(
-                    Dated(period, period.Max(row => row.PeriodEnd)),
-                    concepts,
-                    earliestFiled
-                )
+                Preferred(Dated(period, period.Max(row => row.PeriodEnd)), concepts, earliestFiled)
             )
             // A later report can restate the period under its own label; the earliest label is the period's own.
             .GroupBy(row => _chains.GetValueOrDefault(DatesOf(row), DatesOf(row)))

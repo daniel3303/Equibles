@@ -58,9 +58,7 @@ public class FinancialToolsNotedFigureDatesTests(ParadeDbFixture fixture)
             if (replaces)
                 statement.Should().Be(await Statement(null, asOf));
         }
-        noted
-            .KnownOn.Should()
-            .Equal(DateOnly.Parse(BeforeTheFact), DateOnly.Parse(OnItsDay), null);
+        noted.KnownOn.Should().Equal(DateOnly.Parse(BeforeTheFact), DateOnly.Parse(OnItsDay), null);
     }
 
     [Fact]
