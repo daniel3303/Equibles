@@ -162,6 +162,10 @@ public class FinancialFact
     [NotMapped]
     internal FinancialFact RestampedFrom { get; private set; }
 
+    /// <summary>What a bank's top line was added up from; null for every other figure.</summary>
+    [NotMapped]
+    internal Statements.BankSumParts BankParts { get; set; }
+
     /// <summary>
     /// A consolidated copy filed under another fiscal stamp, for read models that re-home a figure;
     /// a copy, never a mutation, since the source rows may be EF-tracked.
@@ -196,6 +200,7 @@ public class FinancialFact
             WorkedOutFrom = WorkedOutFrom,
             AsFirstFiled = asFirstFiled,
             RestampedFrom = this,
+            BankParts = BankParts,
         };
 
     /// <summary>

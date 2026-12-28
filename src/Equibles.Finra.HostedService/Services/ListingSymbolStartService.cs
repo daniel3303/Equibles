@@ -1,5 +1,4 @@
 using System.Linq.Expressions;
-using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.Core.AutoWiring;
@@ -21,35 +20,35 @@ public class ListingSymbolStartService
 {
     public const string EvidenceSource = "sec-cover-page-earlier-holder";
 
-    private readonly EquityListingRepository _listings;
-    private readonly EquityIssuerTickerEvidenceRepository _evidence;
+    private readonly ListingSymbolStartDeriver _deriver;
     private readonly EquityListingSymbolStartRepository _starts;
     private readonly DailyShortVolumeRepository _shortVolumes;
     private readonly ShortInterestRepository _shortInterest;
     private readonly OffExchangeVolumeRepository _offExchangeVolumes;
     private readonly FinraImportPartitionRepository _partitions;
+    private readonly ReusedFundSymbolService _fundSymbols;
     private readonly TimeProvider _timeProvider;
     private readonly ILogger<ListingSymbolStartService> _logger;
 
     public ListingSymbolStartService(
-        EquityListingRepository listings,
-        EquityIssuerTickerEvidenceRepository evidence,
+        ListingSymbolStartDeriver deriver,
         EquityListingSymbolStartRepository starts,
         DailyShortVolumeRepository shortVolumes,
         ShortInterestRepository shortInterest,
         OffExchangeVolumeRepository offExchangeVolumes,
         FinraImportPartitionRepository partitions,
+        ReusedFundSymbolService fundSymbols,
         TimeProvider timeProvider,
         ILogger<ListingSymbolStartService> logger
     )
     {
-        _listings = listings;
-        _evidence = evidence;
+        _deriver = deriver;
         _starts = starts;
         _shortVolumes = shortVolumes;
         _shortInterest = shortInterest;
         _offExchangeVolumes = offExchangeVolumes;
         _partitions = partitions;
+        _fundSymbols = fundSymbols;
         _timeProvider = timeProvider;
         _logger = logger;
     }
@@ -64,133 +63,17 @@ public class ListingSymbolStartService
         var recorded = (
             await _starts.GetBySource(EvidenceSource).ToListAsync(cancellationToken)
         ).ToDictionary(row => (row.EquityListingId, row.Ticker));
-        var claims = (
-            await _evidence
-                .GetAll()
-                .GroupBy(row => new { row.Ticker, row.EquityIssuerId })
-                .Select(group => new
-                {
-                    group.Key.Ticker,
-                    group.Key.EquityIssuerId,
-                    FirstFiled = group.Min(row => row.FiledDate),
-                    LastFiled = group.Max(row => row.FiledDate),
-                })
-                .ToListAsync(cancellationToken)
-        ).ToLookup(row => row.Ticker, StringComparer.Ordinal);
-        var usListings = await _listings
-            .GetAll()
-            .Where(listing => listing.MarketCountryCode == "US")
-            .Select(listing => new
-            {
-                listing.Id,
-                listing.Security.EquityIssuerId,
-                listing.Ticker,
-                listing.Active,
-            })
-            .ToListAsync(cancellationToken);
-        // Evidence keeps only the separator-free symbol, so ABC.U and ABCU read alike. An issuer whose
-        // own lines spell the symbol differently from the candidate, and never like it, stated its
-        // own line, not the candidate's.
-        var spellings = usListings
-            .Where(listing => TickerNormalizer.NormalizeIdentity(listing.Ticker) != null)
-            .ToLookup(
-                listing =>
-                    (listing.EquityIssuerId, TickerNormalizer.NormalizeIdentity(listing.Ticker)),
-                listing => TickerNormalizer.NormalizeDashListed(listing.Ticker)
-            );
-
-        var derived = new Dictionary<(Guid, string), ListingSymbolStartRule.Derivation>();
-        // A withdrawn start on a retired listing waits unchanged until the listing trades again:
-        // the imports map active listings only, so lifting it could never file its rows again.
-        var retiredWithdrawn = usListings
-            .Where(listing => !listing.Active)
-            .Select(listing =>
-                recorded.GetValueOrDefault((listing.Id, listing.Ticker))
-                    is {
-                        WithdrawnFrom: not null,
-                        EarlierHolderFrom: { } from,
-                        EarlierHolderThrough: { } through,
-                    } start
-                    ? (Start: start, Run: new ListingSymbolStartRule.RowRun(from, through))
-                    : default
-            )
-            .Where(entry => entry.Start != null);
-        foreach (var (start, run) in retiredWithdrawn)
-        {
-            derived[(start.EquityListingId, start.Ticker)] = new ListingSymbolStartRule.Derivation(
-                start.StartsOn,
-                run
-            );
-        }
-
-        var candidates = usListings
-            .Where(listing => listing.Active)
-            .Select(listing =>
-            {
-                var symbol = TickerNormalizer.NormalizeIdentity(listing.Ticker) ?? "";
-                var spelled = TickerNormalizer.NormalizeDashListed(listing.Ticker);
-                return (
-                    Listing: listing,
-                    Claims: claims[symbol]
-                        .Where(claim =>
-                            !spellings.Contains((claim.EquityIssuerId, symbol))
-                            || spellings[(claim.EquityIssuerId, symbol)].Contains(spelled)
-                        )
-                        .Select(claim => new ListingSymbolStartRule.SymbolClaim(
-                            claim.EquityIssuerId,
-                            claim.FirstFiled,
-                            claim.LastFiled
-                        ))
-                        .ToList()
-                );
-            })
-            .Where(candidate =>
-                candidate.Claims.Any(claim =>
-                    claim.EquityIssuerId != candidate.Listing.EquityIssuerId
-                )
-            );
-        foreach (var (listing, symbolClaims) in candidates)
-        {
-            // Only the rows filed under the listing's current symbol: a renamed line keeps its
-            // earlier symbol's rows, which say nothing about who held this one.
-            var dates = await _shortVolumes
-                .GetHistoryByListingId(listing.Id)
-                .Where(row => row.ListedTicker == listing.Ticker)
-                .OrderBy(row => row.Date)
-                .Select(row => row.Date)
-                .ToListAsync(cancellationToken);
-            var derivation = recorded.GetValueOrDefault((listing.Id, listing.Ticker))
-                is {
-                    WithdrawnFrom: not null,
-                    EarlierHolderFrom: { } from,
-                    EarlierHolderThrough: { } through,
-                } withdrawn
-                ? ListingSymbolStartRule.Holds(
-                    withdrawn.StartsOn,
-                    new ListingSymbolStartRule.RowRun(from, through),
-                    dates,
-                    listing.EquityIssuerId,
-                    symbolClaims
-                )
-                    ? new ListingSymbolStartRule.Derivation(
-                        withdrawn.StartsOn,
-                        new ListingSymbolStartRule.RowRun(from, through)
-                    )
-                    : null
-                : ListingSymbolStartRule.Derive(dates, listing.EquityIssuerId, symbolClaims);
-            if (derivation is not { } start)
-                continue;
-
-            derived[(listing.Id, listing.Ticker)] = start;
+        var found = await _deriver.Derive(recorded, onlyListingId: null, cancellationToken);
+        foreach (var ((listingId, ticker), start) in found.Where(e => e.Value.EarlierRows != null))
             _logger.LogInformation(
                 "Symbol {Ticker} names listing {ListingId} from {StartsOn}; {Earlier} stored daily short-volume rows under it are dated earlier",
-                listing.Ticker,
-                listing.Id,
-                start.StartsOn,
-                dates.Count(date => date < start.StartsOn)
+                ticker,
+                listingId,
+                start.Derivation.StartsOn,
+                start.EarlierRows
             );
-        }
 
+        var derived = found.ToDictionary(entry => entry.Key, entry => entry.Value.Derivation);
         await Store(derived, recorded.Values, cancellationToken);
         return derived.Count;
     }
@@ -256,7 +139,10 @@ public class ListingSymbolStartService
         }
 
         await _starts.SaveChanges();
-        foreach (var row in held)
+        // A fund's rows from before its start can still move to the company they belong to; withdrawn
+        // here first, they would be lost to it.
+        var waiting = await _fundSymbols.LoadWaiting(cancellationToken);
+        foreach (var row in held.Where(row => !waiting.Contains((row.EquityListingId, row.Ticker))))
             await Withdraw(row, cancellationToken);
         await _starts.SaveChanges();
         await transaction.CommitAsync(cancellationToken);
@@ -288,7 +174,8 @@ public class ListingSymbolStartService
                         row.ListedTicker == start.Ticker && row.SettlementDate < start.StartsOn
                     ),
                 row => row.SettlementDate,
-                cancellationToken
+                cancellationToken,
+                dates => _fundSymbols.RecordSettlements(dates, cancellationToken)
             ),
             await Withdraw(
                 start,
@@ -312,7 +199,8 @@ public class ListingSymbolStartService
         string dataset,
         IQueryable<TRow> rows,
         Expression<Func<TRow, DateOnly>> date,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        Func<IQueryable<DateOnly>, Task> beforeWithdrawal = null
     )
     {
         var dates = rows.Select(date);
@@ -320,6 +208,8 @@ public class ListingSymbolStartService
             return null;
 
         var first = await dates.MinAsync(cancellationToken);
+        if (beforeWithdrawal != null)
+            await beforeWithdrawal(dates);
         var withdrawn = await rows.ExecuteDeleteAsync(cancellationToken);
         _logger.LogInformation(
             "Withdrew {Count} {Dataset} rows filed under {Ticker} on listing {ListingId} before its symbol start {StartsOn}",
@@ -337,32 +227,12 @@ public class ListingSymbolStartService
         if (start.WithdrawnFrom is not { } withdrawnFrom)
             return;
 
-        // Short interest needs none: its import re-fetches every stored date's missing listings.
-        // A weekly partition is keyed by its week's first day, which may fall before the first
-        // withdrawn date; the import reads only the weeks FINRA still publishes.
-        var through = start.StartsOn.AddDays(-1);
-        var reopened = 0;
-        foreach (
-            var (dataset, from) in new[]
-            {
-                (ShortVolumeImportService.Dataset, withdrawnFrom),
-                (OffExchangeVolumeImportService.Dataset, withdrawnFrom.AddDays(-6)),
-            }
-        )
-        {
-            foreach (
-                var prefix in new[]
-                {
-                    FinraImportScope.ListingUniversePrefix,
-                    FinraImportScope.ListingFilterPrefix,
-                }
-            )
-            {
-                reopened += await _partitions
-                    .GetRangeByScopePrefix(dataset, prefix, from, through)
-                    .ExecuteDeleteAsync(cancellationToken);
-            }
-        }
+        var reopened = await SymbolStartPartitions.Reopen(
+            _partitions,
+            withdrawnFrom,
+            start.StartsOn.AddDays(-1),
+            cancellationToken
+        );
         _logger.LogInformation(
             "Symbol start {StartsOn} of {Ticker} on listing {ListingId} lifted; reopened {Count} daily and weekly partitions from {WithdrawnFrom}",
             start.StartsOn,
