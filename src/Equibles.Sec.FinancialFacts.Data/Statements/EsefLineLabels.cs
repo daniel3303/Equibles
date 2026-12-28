@@ -1,4 +1,5 @@
 using System.Text.RegularExpressions;
+using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
 
@@ -63,6 +64,16 @@ public static partial class EsefLineLabels
         );
         return wider == null ? line.Label : line.FiledLabel ?? OfElement(wider);
     }
+
+    /// <summary>The same label for a figure no stored concept holds, by the concept its filing states it under.</summary>
+    public static string For(
+        StatementLine line,
+        DocumentType form,
+        FinancialConceptAliases.ConceptRef concept
+    ) =>
+        form?.IsEsef() == true && IsWiderThanItsLine((concept.Taxonomy, concept.Tag))
+            ? line.FiledLabel ?? OfElement(concept.Tag)
+            : line.Label;
 
     /// <summary>
     /// A concept with no usable label by its element name: an IFRS element's standard label, otherwise the name split

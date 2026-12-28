@@ -202,7 +202,8 @@ public partial class PerShareScaleGateTests
                     .ExecuteUpdateAsync(setters =>
                         setters
                             .SetProperty(d => d.XbrlContentId, json.ContentId)
-                            .SetProperty(d => d.XbrlType, XbrlType.InlineIxbrl)
+                            // Not inline: a parked inline report is due again on its own account.
+                            .SetProperty(d => d.XbrlType, XbrlType.StandaloneXbrl)
                     );
                 return ((File)call[0]).FileContent.Bytes;
             });
