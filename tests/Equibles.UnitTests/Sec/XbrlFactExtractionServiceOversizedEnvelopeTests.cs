@@ -81,7 +81,11 @@ public class XbrlFactExtractionServiceOversizedEnvelopeTests
                 .UseInMemoryDatabase(Guid.NewGuid().ToString())
                 .EnableServiceProviderCaching(false)
                 .Options,
-            [new CommonStocksModuleConfiguration(), new FinancialFactsTestModuleConfiguration()]
+            new IModuleConfiguration[]
+            {
+                new CommonStocksModuleConfiguration(),
+                new FinancialFactsTestModuleConfiguration(),
+            }
         );
         return new ServiceCollection()
             .AddSingleton(context)

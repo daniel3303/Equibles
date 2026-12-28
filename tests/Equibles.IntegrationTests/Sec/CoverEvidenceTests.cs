@@ -282,7 +282,9 @@ public class CoverEvidenceTests : ParadeDbMcpTestBase
 
         // A changed capture replaces the rows, and what it no longer states goes.
         await Read(
-            new InlineXbrlParser().ParseEnvelope(Cover("Series A common stock, restated", ClassA))
+            new InlineXbrlParser().ParseEnvelope(
+                Cover("Series A common stock, restated", ClassA, "0001606745")
+            )
         );
         var evidence = await Stored(document);
         var row = evidence.Registrations.Should().ContainSingle().Subject;
