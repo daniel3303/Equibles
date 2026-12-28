@@ -2207,8 +2207,7 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
         var read = await ReadThrough(services).WaitAsync(HangGuard * 2);
 
         open.Opened.Should().Be(0);
-        open
-            .Attempts.Count.Should()
+        open.Attempts.Count.Should()
             .BeLessThanOrEqualTo(slots.Capacity, "later phases fork no more");
         ShouldHaveReadOnOneConnection(probes);
         slots.Free.Should().Be(slots.Capacity);
