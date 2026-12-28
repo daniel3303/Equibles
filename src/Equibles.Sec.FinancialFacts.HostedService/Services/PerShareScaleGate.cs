@@ -215,7 +215,8 @@ public class PerShareScaleGate
             PerShareScale.OwnProduct(filed, filing, scale),
             witnesses,
             PerShareScale.UnitAsFiled(filed),
-            PerShareScale.OwnRatio(filed, filing)
+            PerShareScale.OwnRatio(filed, filing),
+            filed.HasRestatedUnit
         );
     }
 
@@ -342,7 +343,8 @@ public class PerShareScaleGate
                         Enum.TryParse<PrintedPerShareUnit>(Text(row, "printedUnit"), out var unit)
                             ? unit
                             : PrintedPerShareUnit.None,
-                        Number(row, "ownRatio")
+                        Number(row, "ownRatio"),
+                        Flag(row, "restated")
                     );
                 })
                 .ToList();
@@ -1031,6 +1033,13 @@ public class PerShareScaleGate
             : null;
     }
 
+    private static bool Flag(FinancialFactRefusal row, string name)
+    {
+        using var evidence = JsonDocument.Parse(row.Evidence);
+        return evidence.RootElement.TryGetProperty(name, out var value)
+            && value.ValueKind == JsonValueKind.True;
+    }
+
     private static string Text(FinancialFactRefusal row, string name)
     {
         using var evidence = JsonDocument.Parse(row.Evidence);
@@ -1071,7 +1080,8 @@ public class PerShareScaleGate
         PerShareUnitProof Unit = PerShareUnitProof.None,
         decimal? BeforeUnit = null,
         PrintedPerShareUnit PrintedUnit = PrintedPerShareUnit.None,
-        decimal? OwnRatio = null
+        decimal? OwnRatio = null,
+        bool Restated = false
     )
     {
         public static Refusal Of(
@@ -1094,7 +1104,8 @@ public class PerShareScaleGate
                 verdict.Unit,
                 verdict.Unit == PerShareUnitProof.None ? null : verdict.InFiledUnit,
                 verdict.Candidate.PrintedUnit,
-                verdict.Candidate.OwnRatio
+                verdict.Candidate.OwnRatio,
+                verdict.Candidate.IsRestated
             );
 
         public static Refusal Following(FinancialFact fact, FinancialFactRefusal inline)
@@ -1162,6 +1173,7 @@ public class PerShareScaleGate
                         BeforeUnit,
                         PrintedUnit = PrintedUnit.ToString(),
                         OwnRatio,
+                        Restated,
                         Against = Against.Select(witness => new
                         {
                             witness.Accession,

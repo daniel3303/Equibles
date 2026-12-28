@@ -24,8 +24,8 @@ namespace Equibles.IntegrationTests.Sec;
 /// The unit-tier <c>DocumentManagerTests</c> in <c>Equibles.UnitTests.Sec</c> explicitly
 /// leaves <see cref="DocumentManager.ChunkDocumentBatch"/> uncovered (see its XML doc):
 /// uses a filtered PostgreSQL index over <see cref="Document.ChunkedAt"/>. These tests pin the
-/// production filter and the bounded compatibility drain for rows created before that marker
-/// existed.
+/// production filter and the compatibility drain for rows created before that marker existed,
+/// which looks only at the documents of the current batch.
 /// </summary>
 [Collection(ParadeDbCollection.Name)]
 public class DocumentManagerTests : ParadeDbMcpTestBase
@@ -1396,11 +1396,280 @@ public class DocumentManagerTests : ParadeDbMcpTestBase
         stored.ChunkAttempts.Should().Be(0, "a returning document gets a fresh retry budget");
     }
 
-    private DocumentManager NewChunkingManager() =>
+    // Issue 4913: probing every pending document for chunks kept a large queue from ever being chunked.
+    [Fact]
+    public async Task ChunkDocumentBatch_QueueLargerThanABatchWithoutLegacyRows_DrainsOnlyTheBatchAndChunksInTheFirstCycle()
+    {
+        var pending = await SeedPending(BatchSize + 76, _ => false);
+        var recorder = new ChunkLaneRecorder();
+        await using var workerContext = Fixture.CreateDbContext(options =>
+            options.AddInterceptors(recorder)
+        );
+
+        (await NewChunkingManager(workerContext).ChunkDocumentBatch(CancellationToken.None))
+            .Should()
+            .BeTrue();
+
+        ProcessedIds().Should().Equal(pending.Take(BatchSize), "chunking starts at once");
+        recorder
+            .DrainCandidates.Should()
+            .ContainSingle()
+            .Which.Should()
+            .BeEquivalentTo(
+                pending.Take(BatchSize),
+                "the drain may probe only the documents this cycle would chunk"
+            );
+    }
+
+    [Fact]
+    public async Task ChunkDocumentBatch_MixedBatch_MarksLegacyRowsAndChunksTheRestInOneCycle()
+    {
+        var pending = await SeedPending(6, i => i % 2 == 0);
+        var chunkless = pending.Where((_, i) => i % 2 == 1).ToList();
+        var recorder = new ChunkLaneRecorder();
+        await using var workerContext = Fixture.CreateDbContext(options =>
+            options.AddInterceptors(recorder)
+        );
+        ProcessorChunksInto(workerContext);
+        var sut = NewChunkingManager(workerContext);
+
+        (await sut.ChunkDocumentBatch(CancellationToken.None)).Should().BeTrue();
+
+        (await MarkedIds()).Should().BeEquivalentTo(pending, "one cycle completes both kinds");
+        ProcessedIds().Should().Equal(chunkless);
+        recorder
+            .Claimed.Should()
+            .Equal(chunkless, "a legacy document is marked without loading its text or chunks");
+        (await ChunkCounts()).Should().OnlyContain(count => count == 1);
+        (await sut.ChunkDocumentBatch(CancellationToken.None)).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task ChunkDocumentBatch_AllLegacyBatch_ReportsProgressAndTheNextCycleGoesOn()
+    {
+        var pending = await SeedPending(BatchSize + 1, i => i < BatchSize);
+        await using var workerContext = Fixture.CreateDbContext();
+        ProcessorChunksInto(workerContext);
+        var sut = NewChunkingManager(workerContext);
+
+        (await sut.ChunkDocumentBatch(CancellationToken.None))
+            .Should()
+            .BeTrue("the worker sleeps on false although a document still waits");
+        ProcessedIds().Should().BeEmpty();
+        (await MarkedIds()).Should().BeEquivalentTo(pending.Take(BatchSize));
+
+        (await sut.ChunkDocumentBatch(CancellationToken.None)).Should().BeTrue();
+        ProcessedIds().Should().Equal(pending[^1]);
+        (await sut.ChunkDocumentBatch(CancellationToken.None)).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task ChunkDocumentBatch_NothingPending_IssuesNoDrain()
+    {
+        await SeedPending(2, _ => true);
+        await using (var seed = Fixture.CreateDbContext())
+        {
+            await seed.Set<Document>()
+                .ExecuteUpdateAsync(s => s.SetProperty(d => d.ChunkedAt, DateTime.UtcNow));
+        }
+        var recorder = new ChunkLaneRecorder();
+        await using var workerContext = Fixture.CreateDbContext(options =>
+            options.AddInterceptors(recorder)
+        );
+
+        (await NewChunkingManager(workerContext).ChunkDocumentBatch(CancellationToken.None))
+            .Should()
+            .BeFalse();
+
+        recorder.DrainCandidates.Should().BeEmpty();
+        recorder.Claimed.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task ChunkDocumentBatch_LegacyRowsBeyondTheFirstBatch_AreMarkedOldestFirstOverSuccessiveCycles()
+    {
+        var pending = await SeedPending(2 * BatchSize + 10, i => i >= BatchSize);
+        await using var workerContext = Fixture.CreateDbContext();
+        ProcessorChunksInto(workerContext);
+        var sut = NewChunkingManager(workerContext);
+
+        (await sut.ChunkDocumentBatch(CancellationToken.None)).Should().BeTrue();
+        (await MarkedIds())
+            .Should()
+            .BeEquivalentTo(
+                pending.Take(BatchSize),
+                "legacy rows further back do not hold up the oldest documents"
+            );
+        ProcessedIds().Should().Equal(pending.Take(BatchSize));
+
+        (await sut.ChunkDocumentBatch(CancellationToken.None)).Should().BeTrue();
+        (await MarkedIds()).Should().BeEquivalentTo(pending.Take(2 * BatchSize));
+
+        (await sut.ChunkDocumentBatch(CancellationToken.None)).Should().BeTrue();
+        (await MarkedIds()).Should().BeEquivalentTo(pending);
+
+        (await sut.ChunkDocumentBatch(CancellationToken.None)).Should().BeFalse();
+        ProcessedIds().Should().HaveCount(BatchSize, "no legacy row is chunked again");
+        (await ChunkCounts()).Should().OnlyContain(count => count == 1);
+    }
+
+    [Fact]
+    public async Task ChunkDocumentBatch_LegacyRowLockedElsewhere_IsLeftForALaterCycle()
+    {
+        var pending = await SeedPending(2, i => i == 0);
+        var (legacy, chunkless) = (pending[0], pending[1]);
+        await using var workerContext = Fixture.CreateDbContext();
+        ProcessorChunksInto(workerContext);
+        var sut = NewChunkingManager(workerContext);
+
+        await using (var otherContext = Fixture.CreateDbContext())
+        {
+            await using var otherTransaction = await otherContext.Database.BeginTransactionAsync();
+            await otherContext.Database.ExecuteSqlAsync(
+                $"""SELECT 1 FROM "Document" WHERE "Id" = {legacy} FOR UPDATE"""
+            );
+
+            (await sut.ChunkDocumentBatch(CancellationToken.None)).Should().BeTrue();
+            (await MarkedIds()).Should().Equal(chunkless);
+            (await sut.ChunkDocumentBatch(CancellationToken.None))
+                .Should()
+                .BeFalse("only the locked row is left and nothing can be done for it yet");
+            await otherTransaction.RollbackAsync();
+        }
+
+        (await sut.ChunkDocumentBatch(CancellationToken.None)).Should().BeTrue();
+        (await MarkedIds()).Should().BeEquivalentTo(pending);
+        ProcessedIds().Should().Equal(chunkless);
+        (await ChunkCounts()).Should().OnlyContain(count => count == 1);
+        (await sut.ChunkDocumentBatch(CancellationToken.None)).Should().BeFalse();
+    }
+
+    // The documents of one cycle: DocumentManager's own load size.
+    private const int BatchSize = 1024;
+
+    /// <summary>
+    /// Stores documents without a completion marker, oldest first, and returns their ids in that
+    /// order. Those <paramref name="isLegacy"/> picks already have a chunk.
+    /// </summary>
+    private async Task<List<Guid>> SeedPending(int count, Func<int, bool> isLegacy)
+    {
+        var stock = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Id: Guid.NewGuid(),
+            Ticker: "AAPL",
+            Name: "Apple Inc."
+        );
+        var oldest = DateTime.UtcNow.AddDays(-1);
+        var documents = Enumerable
+            .Range(0, count)
+            .Select(i =>
+            {
+                var file = MakeFile();
+                var document = MakeDocument(stock, file, file.Id, oldest.AddSeconds(i));
+                document.Content = file;
+                return document;
+            })
+            .ToList();
+
+        await using var seed = Fixture.CreateDbContext();
+        seed.Set<EquityIssuer>().Add(stock);
+        seed.Set<Document>().AddRange(documents);
+        seed.Set<Chunk>()
+            .AddRange(
+                documents
+                    .Where((_, i) => isLegacy(i))
+                    .Select(d => MakeChunk(d, "legacy chunk", index: 0, d.CreationTime))
+            );
+        await seed.SaveChangesAsync();
+        return documents.Select(d => d.Id).ToList();
+    }
+
+    private void ProcessorChunksInto(Equibles.Data.EquiblesFinancialDbContext context) =>
+        _processor
+            .ProcessDocument(Arg.Any<Document>(), Arg.Any<CancellationToken>())
+            .Returns(async call =>
+            {
+                var document = call.Arg<Document>();
+                context
+                    .Set<Chunk>()
+                    .Add(MakeChunk(document, "fresh chunk", index: 0, DateTime.UtcNow));
+                document.ChunkedAt = DateTime.UtcNow;
+                await context.SaveChangesAsync();
+            });
+
+    private List<Guid> ProcessedIds() =>
+        _processor
+            .ReceivedCalls()
+            .Where(c => c.GetMethodInfo().Name == nameof(IDocumentProcessor.ProcessDocument))
+            .Select(c => ((Document)c.GetArguments()[0]).Id)
+            .ToList();
+
+    private async Task<List<Guid>> MarkedIds()
+    {
+        await using var verify = Fixture.CreateDbContext();
+        return await verify
+            .Set<Document>()
+            .Where(d => d.ChunkedAt != null)
+            .Select(d => d.Id)
+            .ToListAsync();
+    }
+
+    private async Task<List<int>> ChunkCounts()
+    {
+        await using var verify = Fixture.CreateDbContext();
+        return await verify.Set<Document>().Select(d => d.Chunks.Count).ToListAsync();
+    }
+
+    /// <summary>
+    /// Notes which documents each drain statement may look at (null when the statement names none,
+    /// so that it searches the whole queue) and which documents are locked and loaded to be chunked.
+    /// </summary>
+    private sealed class ChunkLaneRecorder : DbCommandInterceptor
+    {
+        public List<IReadOnlyCollection<Guid>> DrainCandidates { get; } = [];
+        public List<Guid> Claimed { get; } = [];
+
+        public override ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(
+            DbCommand command,
+            CommandEventData eventData,
+            InterceptionResult<int> result,
+            CancellationToken cancellationToken = default
+        )
+        {
+            Record(command);
+            return ValueTask.FromResult(result);
+        }
+
+        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+            DbCommand command,
+            CommandEventData eventData,
+            InterceptionResult<DbDataReader> result,
+            CancellationToken cancellationToken = default
+        )
+        {
+            Record(command);
+            return ValueTask.FromResult(result);
+        }
+
+        private void Record(DbCommand command)
+        {
+            if (!command.CommandText.Contains("SKIP LOCKED", StringComparison.Ordinal))
+                return;
+
+            var values = command.Parameters.Cast<DbParameter>().Select(p => p.Value).ToList();
+            if (command.CommandText.Contains("UPDATE \"Document\"", StringComparison.Ordinal))
+                DrainCandidates.Add(values.OfType<IReadOnlyCollection<Guid>>().SingleOrDefault());
+            else
+                Claimed.Add(values.OfType<Guid>().Single());
+        }
+    }
+
+    private DocumentManager NewChunkingManager() => NewChunkingManager(DbContext);
+
+    private DocumentManager NewChunkingManager(Equibles.Data.EquiblesFinancialDbContext context) =>
         new(
-            new DocumentRepository(DbContext),
-            new ChunkRepository(DbContext),
-            new BackfillStateRepository(DbContext),
+            new DocumentRepository(context),
+            new ChunkRepository(context),
+            new BackfillStateRepository(context),
             _processor,
             Options.Create(new EmbeddingConfig { Enabled = false }),
             NullLogger<DocumentManager>()

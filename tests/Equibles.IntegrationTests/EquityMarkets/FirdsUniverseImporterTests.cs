@@ -1,4 +1,5 @@
 using System.IO.Compression;
+using Equibles.Data;
 using Equibles.EquityMarkets.BusinessLogic.Directory;
 using Equibles.EquityMarkets.BusinessLogic.Firds;
 using Equibles.EquityMarkets.Data.Catalog;
@@ -18,7 +19,8 @@ namespace Equibles.IntegrationTests.EquityMarkets;
 /// A market's home shares are the live shares homed on its venues; Xetra also needs the issuer to have sought one.
 /// </summary>
 [Collection(ParadeDbCollection.Name)]
-public class FirdsUniverseImporterTests(ParadeDbFixture fixture) : ParadeDbMcpTestBase(fixture)
+public partial class FirdsUniverseImporterTests(ParadeDbFixture fixture)
+    : ParadeDbMcpTestBase(fixture)
 {
     // Publication dates must stay inside the importer's initial index lookback.
     private static readonly DateOnly FirstFull = DateOnly
@@ -32,15 +34,22 @@ public class FirdsUniverseImporterTests(ParadeDbFixture fixture) : ParadeDbMcpTe
             Path.Combine(AppContext.BaseDirectory, "TestAssets", "EquityMarkets", "Firds", name)
         );
 
-    private FirdsUniverseImporter Importer(FakeIndex index, NoteList notes = null) =>
+    private FirdsUniverseImporter Importer(
+        FakeIndex index,
+        NoteList notes = null,
+        EquiblesFinancialDbContext context = null
+    ) =>
         new(
             [index],
             notes == null ? [] : [notes],
             ServiceScopeSubstitute.Create(
-                (typeof(FirdsImportRunRepository), new FirdsImportRunRepository(DbContext)),
+                (
+                    typeof(FirdsImportRunRepository),
+                    new FirdsImportRunRepository(context ?? DbContext)
+                ),
                 (
                     typeof(FirdsInstrumentRecordRepository),
-                    new FirdsInstrumentRecordRepository(DbContext)
+                    new FirdsInstrumentRecordRepository(context ?? DbContext)
                 )
             ),
             NullLogger<FirdsUniverseImporter>()
@@ -517,13 +526,11 @@ public class FirdsUniverseImporterTests(ParadeDbFixture fixture) : ParadeDbMcpTe
         (await Rows()).Single(row => row.Isin == FundIsin).RemovedAt.Should().BeNull();
 
         // A newer fund set that no longer states the fund retires it, and only it.
-        index.AddFundFull(SecondFull, EmptyFull(funds));
+        index.AddFundFull(SecondFull, FundSet(OtherFund));
         await Importer(index).Import(CancellationToken.None);
         var rows = await Rows();
         rows.Single(row => row.Isin == FundIsin).RemovedAt.Should().NotBeNull();
-        rows.Where(row => row.Cfi.StartsWith("ES"))
-            .Should()
-            .OnlyContain(row => row.RemovedAt == null);
+        rows.Where(row => row.Isin != FundIsin).Should().OnlyContain(row => row.RemovedAt == null);
     }
 
     [Fact]
@@ -741,7 +748,7 @@ public class FirdsUniverseImporterTests(ParadeDbFixture fixture) : ParadeDbMcpTe
     }
 
     [Fact]
-    public async Task ANewerFullSet_RetiresEveryLineItNoLongerStatesAndRestatesTheOnesItKeeps()
+    public async Task ANewerFullSet_RetiresEveryLineItNoLongerStatesAndLeavesTheOnesItKeeps()
     {
         var full = Fixture("FULINS_E_sample.xml");
         var index = new FakeIndex();
@@ -757,7 +764,8 @@ public class FirdsUniverseImporterTests(ParadeDbFixture fixture) : ParadeDbMcpTe
         rows.Should().HaveCount(10, "retired lines are kept as the delisted-names record");
         var kept = rows.Single(row => row.Isin == "PTSLB0AM0010");
         kept.RemovedAt.Should().BeNull();
-        kept.ObservedAt.Should().BeAfter(before);
+        kept.ObservedAt.Should()
+            .Be(before, "the newer set states the line exactly as it was stored");
         rows.Where(row => row.Isin != "PTSLB0AM0010")
             .Should()
             .AllSatisfy(row => row.RemovedAt.Should().NotBeNull());
@@ -939,6 +947,7 @@ public class FirdsUniverseImporterTests(ParadeDbFixture fixture) : ParadeDbMcpTe
         public List<DateOnly> ListedSince { get; } = [];
 
         public List<string> Broken { get; } = [];
+        public Func<FirdsFile, Task> BeforeDownload { get; init; }
         public string Authority { get; init; } = EsmaFirdsClient.AuthorityCode;
 
         public void AddFull(DateOnly publishedOn, params string[] parts)
@@ -1032,6 +1041,8 @@ public class FirdsUniverseImporterTests(ParadeDbFixture fixture) : ParadeDbMcpTe
         )
         {
             Downloads.Add(file.FileName);
+            if (BeforeDownload != null)
+                await BeforeDownload(file);
             if (Broken.Any(prefix => file.FileName.StartsWith(prefix)))
                 throw new HttpRequestException("The authority did not answer.");
             var zip = _files.Single(entry => entry.File.FileName == file.FileName).Zip;

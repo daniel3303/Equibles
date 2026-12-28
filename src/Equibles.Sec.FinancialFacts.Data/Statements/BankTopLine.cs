@@ -81,11 +81,16 @@ public static class BankTopLine
             var sumYears = sums.Select(f => f.FiscalYear).ToHashSet();
             return ([.. revenue.Where(f => !sumYears.Contains(f.FiscalYear)), .. sums], priority);
         }
-        var revenueYears = revenue
-            .Where(IsConsolidatedDuration)
-            .Select(f => f.FiscalYear)
-            .ToHashSet();
-        return ([.. revenue, .. sums.Where(f => !revenueYears.Contains(f.FiscalYear))], priority);
+        return (FillYears([.. revenue], sums), priority);
+    }
+
+    private static List<FinancialFact> FillYears(
+        List<FinancialFact> facts,
+        List<FinancialFact> sums
+    )
+    {
+        var years = facts.Where(IsConsolidatedDuration).Select(f => f.FiscalYear).ToHashSet();
+        return [.. facts, .. sums.Where(f => !years.Contains(f.FiscalYear))];
     }
 
     /// <summary>
@@ -124,7 +129,7 @@ public static class BankTopLine
         return SumIsTopLine(revenue, sum, samePeriodInterestExpense) ? sum : revenue;
     }
 
-    private static List<FinancialFact> Sums(
+    internal static List<FinancialFact> Sums(
         IReadOnlyCollection<FinancialFact> netInterestIncome,
         IReadOnlyCollection<FinancialFact> noninterestIncome
     )
@@ -204,9 +209,22 @@ public static class BankTopLine
             netInterestIncome.FiledDate >= noninterestIncome.FiledDate
                 ? netInterestIncome
                 : noninterestIncome;
-        var sum = stating.Restamped(netInterestIncome.FiscalYear, netInterestIncome.FiscalPeriod);
+        var sum = stating.RestampedAsComputed(
+            netInterestIncome.FiscalYear,
+            netInterestIncome.FiscalPeriod
+        );
         sum.FinancialConceptId = ConceptId;
         sum.Value = value;
+        // A copy inherits just one component's document. Cite it only when both rows
+        // identify that same report, even outside a reader that confirms the sum.
+        if (
+            netInterestIncome.DocumentId != noninterestIncome.DocumentId
+            || netInterestIncome.EquityIssuerId != noninterestIncome.EquityIssuerId
+            || netInterestIncome.AccessionNumber != noninterestIncome.AccessionNumber
+            || netInterestIncome.Form != noninterestIncome.Form
+            || netInterestIncome.FiledDate != noninterestIncome.FiledDate
+        )
+            sum.DocumentId = null;
         if (
             StatementQuarterDerivation.IsDerived(netInterestIncome)
             || StatementQuarterDerivation.IsDerived(noninterestIncome)

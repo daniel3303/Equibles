@@ -129,10 +129,26 @@ public class XbrlFactExtractionService
     // Version 24: Polish EPS rows can prove cents. Only inline reports still holding an
     // exact hundredfold discrepancy on the affected lines and units need another read.
     // Version 25: judge all periods of a disputed JSON per-share line from the retained report.
-    public const int CurrentVersion = 25;
+    // Version 26: two prefixes of a European report that differ only by letter case are read as two. The replay is
+    // every European inline report an earlier version gave up on (EsefRefusalReplayVersion).
+    // Version 27: a European report's per-share figure leaves its filed currency on what the page prints or, for
+    // earnings, on the report's own money (PerShareCurrency), and the row an earlier read stored in the currency it
+    // does not take is removed whatever its source. The replay is the European reports whose stored rows leave that
+    // currency in doubt (PerShareCurrencyReplay).
+    public const int CurrentVersion = 27;
+
+    /// <summary>The version from which a read settles a per-share figure's currency on what the page prints.</summary>
+    public const int PerShareCurrencyVersion = 27;
 
     /// <summary>The first read covering other periods of a disputed JSON line.</summary>
     internal const int JsonPerShareReplayVersion = 25;
+
+    /// <summary>
+    /// The version of the rules a European inline report is refused by (<see cref="EsefRefusal"/>). A refused report is
+    /// read again only when this rises, so raise it with <see cref="CurrentVersion"/> when a rule or the parser behind
+    /// it starts to read a shape it refused.
+    /// </summary>
+    internal const int EsefRefusalReplayVersion = 26;
 
     /// <summary>Reports below this version still need the original replay, including JSON.</summary>
     internal const int FirstMinorUnitReplayVersion = 23;
@@ -177,6 +193,20 @@ public class XbrlFactExtractionService
         if (document.XbrlFactsAttemptVersion < CurrentVersion)
             document.XbrlFactsAttempts = 0;
         document.XbrlFactsAttemptVersion = CurrentVersion;
+    }
+
+    /// <summary>
+    /// Counts one failed reading. A report its own parser refuses gives the same answer every time, so it stops at the
+    /// limit at once and waits for <see cref="EsefRefusalReplayVersion"/>; any other failure keeps its remaining tries.
+    /// Returns whether the report was refused.
+    /// </summary>
+    public static bool FailAttempt(Document document, Exception exception)
+    {
+        var refused = EsefRefusal.IsRefusal(exception);
+        document.XbrlFactsAttempts = refused
+            ? Document.MaxXbrlFactsAttempts
+            : document.XbrlFactsAttempts + 1;
+        return refused;
     }
 
     /// <summary>The version recent Form 8-K / 8-K/A inline envelopes were last re-read at for cover renames.</summary>
@@ -437,13 +467,6 @@ public class XbrlFactExtractionService
         }
 
         LogUnreadableFigures(document, unreadable);
-        List<ParsedXbrlFact> supersededPerShare = [];
-        if (esef)
-            (parsed, supersededPerShare) = await CorrectPerShareCurrency(
-                document,
-                parsed,
-                cancellationToken
-            );
 
         // Ask whether Company Facts covers the accession only when the filing has a consolidated
         // standard fact it could fill; most documents have none to offer.
@@ -515,7 +538,6 @@ public class XbrlFactExtractionService
                 : await _calendarReader.Read(stock.Id, incomingAnnualPeriods, cancellationToken);
         // A calendar read can open other filings. Finish it before taking the issuer and
         // document locks, then keep both through withdrawals, dimensions and consolidated fills.
-        var figures = esef ? UnreadableFigureGate.Withdrawable(unreadable, parsed) : [];
         var (persisted, deferred) = await writer.Run(
             _refusalGate,
             stock.Id,
@@ -525,18 +547,21 @@ public class XbrlFactExtractionService
                 || persistable.Any(f =>
                     f.DimensionsKey == "" && policy.Includes(f.Taxonomy.ToString(), f.Tag)
                 )
-                || figures.Any(figure =>
-                    TryResolveConcept(figure.Fact, out var taxonomy, out var tag)
-                    && policy.Includes(taxonomy.ToString(), tag)
-                ),
+                // Which of these another figure states anew depends on units settled only under the lock, so all count.
+                || esef
+                    && UnreadableFigureGate
+                        .Withdrawable(unreadable, [])
+                        .Any(figure =>
+                            TryResolveConcept(figure.Fact, out var taxonomy, out var tag)
+                            && policy.Includes(taxonomy.ToString(), tag)
+                        ),
             db =>
                 Publish(
                     document,
                     observePrecision ? precision : [],
                     parsed,
                     persistable,
-                    figures,
-                    supersededPerShare,
+                    unreadable,
                     calendar,
                     periodicFill,
                     db,
@@ -555,8 +580,7 @@ public class XbrlFactExtractionService
         List<PersistableXbrlFact> precision,
         List<ParsedXbrlFact> parsed,
         List<PersistableXbrlFact> persistable,
-        List<UnreadableXbrlFigure> figures,
-        List<ParsedXbrlFact> supersededPerShare,
+        List<UnreadableXbrlFigure> unreadable,
         HistoricalFiscalCalendar calendar,
         bool periodicFill,
         EquiblesFinancialDbContext publication,
@@ -573,8 +597,23 @@ public class XbrlFactExtractionService
                 publication
             )
             : null;
+        List<ParsedXbrlFact> supersededPerShare = [];
+        if (esef)
+        {
+            // The other files of the report decide with this one, so what they stored is read only once none of them
+            // can still be writing. A repeated attempt decides again from the filed figures.
+            (parsed, supersededPerShare) = await CorrectPerShareCurrency(
+                document,
+                parsed,
+                cancellationToken,
+                publication
+            );
+            persistable = CollapseToNaturalKey(SelectPersistable(parsed, document));
+            await QueueJsonCopies(document, supersededPerShare, cancellationToken, publication);
+        }
         if (precision.Count > 0)
             await TakeCoveredTotalsPrecision(document, precision, cancellationToken, publication);
+        var figures = esef ? UnreadableFigureGate.Withdrawable(unreadable, parsed) : [];
         if (figures.Count > 0)
             await _unreadableFigureGate.Withdraw(document, figures, cancellationToken, publication);
         if (persistable.Count == 0)
@@ -692,7 +731,7 @@ public class XbrlFactExtractionService
             );
 
         // The unit is part of the natural key, so the corrected rows land beside the ones an earlier read
-        // stored under the filed currency; those go only once their replacement is stored.
+        // stored in the other currency; those go only once their replacement is stored.
         await RemoveSupersededPerShare(
             document,
             supersededPerShare,
@@ -838,49 +877,67 @@ public class XbrlFactExtractionService
             && CoverShareCountTags.Contains(f.FinancialConcept.Tag)
         );
 
-    // The issuer's listing currencies are read only for a report that states a per-share figure in a
-    // currency its money facts never use, which almost no report does.
+    // The store is asked only for a report that states a per-share figure in a currency its money facts never use,
+    // which almost no report does.
     private async Task<(
         List<ParsedXbrlFact> Facts,
         List<ParsedXbrlFact> Superseded
     )> CorrectPerShareCurrency(
         Document document,
         List<ParsedXbrlFact> parsed,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        EquiblesFinancialDbContext publication
     )
     {
         var currency = PerShareCurrency.ReportCurrency(parsed);
-        if (!PerShareCurrency.HasForeign(parsed, currency))
+        var foreign = PerShareCurrency.Foreign(parsed, currency);
+        if (foreign.Count == 0)
             return (parsed, []);
-        using var scope = _scopeFactory.CreateScope();
-        var listings = scope.ServiceProvider.GetRequiredService<EquityListingRepository>();
-        var listingCurrencies = (
-            await listings
-                .GetAll()
-                .Where(l =>
-                    l.Security.EquityIssuerId == document.EquityIssuerId
-                    && l.TradingCurrency != null
-                )
-                .Select(l => l.TradingCurrency)
-                .Distinct()
-                .ToListAsync(cancellationToken)
-        ).ToHashSet(StringComparer.Ordinal);
-        var (facts, superseded) = PerShareCurrency.Correct(parsed, currency, listingCurrencies);
-        if (superseded.Count > 0)
+        using var scope = FinancialFactPublication.Open(
+            _scopeFactory,
+            publication,
+            out var dbContext
+        );
+        if (document.XbrlType == XbrlType.JsonXbrl)
+            await PerShareCurrencyEvidence.TakeFromInlineCopy(
+                dbContext,
+                document,
+                foreign,
+                cancellationToken
+            );
+        var (facts, superseded) = PerShareCurrency.Correct(
+            parsed,
+            currency,
+            await PerShareCurrencyEvidence.OtherReportCurrencies(
+                dbContext,
+                document,
+                cancellationToken
+            )
+        );
+        var restated = facts.Count(f => f.HasRestatedUnit);
+        if (restated > 0)
             _logger.LogWarning(
-                "Restated {Count} per-share fact(s) of document {DocumentId} ({Accession}) from {Filed} to {Currency}, the report's only money currency.",
-                superseded.Count,
+                "Restated {Count} per-share fact(s) of document {DocumentId} ({Accession}) from {Filed}: its only money currency is {Currency}.",
+                restated,
                 document.Id,
                 document.AccessionNumber,
-                string.Join(",", superseded.Select(f => f.Unit).Distinct(StringComparer.Ordinal)),
+                string.Join(
+                    ",",
+                    superseded
+                        .Where(f => !f.HasRestatedUnit)
+                        .Select(f => f.Unit)
+                        .Distinct(StringComparer.Ordinal)
+                ),
                 currency
             );
         return (facts, superseded);
     }
 
-    // The unit is part of the natural key, so a restated figure lands beside the row an earlier read stored
-    // under the filed currency. That row goes only when this read stored the figure in the report's currency,
-    // whichever instance won the collapse, so a deferred or dropped figure keeps its old row.
+    // The unit is part of the natural key, so a figure lands beside the row an earlier read stored in the currency
+    // this one decided against. That row goes only when this read built the figure, whichever instance won the
+    // collapse, so a deferred or dropped figure keeps its old row, and never when this read states that unit too.
+    // It is found by document and European form, never by source: rows stored before facts carried one are labelled
+    // Company Facts.
     private async Task RemoveSupersededPerShare(
         Document document,
         List<ParsedXbrlFact> superseded,
@@ -894,6 +951,11 @@ public class XbrlFactExtractionService
             return;
         var storedSlots = stored
             .Select(f => (f.FinancialConceptId, f.PeriodStart, f.PeriodEnd, f.DimensionsKey))
+            .ToHashSet();
+        var statedKeys = stored
+            .Select(f =>
+                (f.FinancialConceptId, f.Unit, f.PeriodStart, f.PeriodEnd, f.DimensionsKey)
+            )
             .ToHashSet();
         var keys = superseded
             .Select(original =>
@@ -913,6 +975,7 @@ public class XbrlFactExtractionService
                 && storedSlots.Contains(
                     (key.ConceptId, key.PeriodStart, key.PeriodEnd, key.DimensionsKey)
                 )
+                && !statedKeys.Contains(key)
             )
             .Distinct()
             .ToList();
@@ -925,6 +988,21 @@ public class XbrlFactExtractionService
         );
         foreach (var key in keys)
         {
+            // The ledger first: a refusal left behind could store the row again.
+            await dbContext
+                .Set<FinancialFactRefusal>()
+                .Where(r =>
+                    r.EquityIssuerId == document.EquityIssuerId
+                    && r.FinancialConceptId == key.ConceptId
+                    && r.Unit == key.Unit
+                    && r.PeriodStart == key.PeriodStart
+                    && r.PeriodEnd == key.PeriodEnd
+                    && r.AccessionNumber == document.AccessionNumber
+                    && r.DocumentId == document.Id
+                    && r.DimensionsKey == key.DimensionsKey
+                    && DocumentType.Esef.Contains(r.Form)
+                )
+                .ExecuteDeleteAsync(cancellationToken);
             await dbContext
                 .Set<FinancialFact>()
                 .Where(f =>
@@ -934,11 +1012,69 @@ public class XbrlFactExtractionService
                     && f.PeriodStart == key.PeriodStart
                     && f.PeriodEnd == key.PeriodEnd
                     && f.AccessionNumber == document.AccessionNumber
+                    && f.DocumentId == document.Id
                     && f.DimensionsKey == key.DimensionsKey
-                    && f.Source == FinancialFactSource.FilingXbrl
+                    && DocumentType.Esef.Contains(f.Form)
                 )
                 .ExecuteDeleteAsync(cancellationToken);
         }
+    }
+
+    // An xBRL-JSON copy has no page and takes its currency from what this file came to, so one holding a figure in a
+    // currency decided against here has to be read again. It is sent back before this file's first write: a read stopped
+    // half way then leaves a needless read behind and never a copy nothing selects any more. In a publication the
+    // request commits or rolls back with this file's rows.
+    private async Task QueueJsonCopies(
+        Document document,
+        IReadOnlyCollection<ParsedXbrlFact> superseded,
+        CancellationToken cancellationToken,
+        EquiblesFinancialDbContext publication
+    )
+    {
+        if (superseded.Count == 0 || document.XbrlType == XbrlType.JsonXbrl)
+            return;
+        using var scope = FinancialFactPublication.Open(
+            _scopeFactory,
+            publication,
+            out var dbContext
+        );
+        var copies = await PerShareCurrencyEvidence
+            .Copies(dbContext, document)
+            .Where(copy =>
+                copy.XbrlType == XbrlType.JsonXbrl && copy.XbrlStatus == XbrlCaptureStatus.Captured
+            )
+            .Select(copy => copy.Id)
+            .ToListAsync(cancellationToken);
+        if (copies.Count == 0)
+            return;
+        var figures = superseded
+            .Select(figure =>
+                (PerShareCurrencyEvidence.FigureKey.Of(figure), PerShareCurrency.Of(figure))
+            )
+            .ToHashSet();
+        var holding = (
+            await PerShareCurrencyEvidence.Figures(
+                dbContext,
+                document.EquityIssuerId,
+                copies,
+                cancellationToken
+            )
+        )
+            .Where(row => figures.Contains((row.Key, row.Currency)))
+            .Select(row => row.DocumentId)
+            .Distinct()
+            .ToList();
+        if (holding.Count > 0)
+            await dbContext
+                .Set<Document>()
+                .Where(copy => holding.Contains(copy.Id))
+                .ExecuteUpdateAsync(
+                    setters =>
+                        setters
+                            .SetProperty(copy => copy.XbrlFactsVersion, 0)
+                            .SetProperty(copy => copy.XbrlFactsAttempts, 0),
+                    cancellationToken
+                );
     }
 
     private async Task WithdrawPeriodicFills(
