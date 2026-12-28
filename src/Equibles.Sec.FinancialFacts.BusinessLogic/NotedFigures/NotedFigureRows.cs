@@ -67,10 +67,8 @@ internal sealed class NotedFigureRows
                 endsByDates.Add(dates, (near.Min(), near.Max()));
             }
         }
-        var endsByLabel = new Dictionary<
-            ((int, SecFiscalPeriod), DateOnly),
-            (DateOnly First, DateOnly Last)
-        >();
+        var endsByLabel =
+            new Dictionary<((int, SecFiscalPeriod), DateOnly), (DateOnly First, DateOnly Last)>();
         foreach (var row in _groups.Keys)
         {
             var key = (LabelOf(row), row.PeriodEnd);

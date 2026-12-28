@@ -533,11 +533,7 @@ public sealed class NotedFigurePeriodGroupTests : NotedFigureTestBase
     {
         YearlyCompany();
         await Db.SaveChangesAsync();
-        var column = Later("2024-12-31") with
-        {
-            FiscalYear = 2025,
-            Value = 98_000_000m,
-        };
+        var column = Later("2024-12-31") with { FiscalYear = 2025, Value = 98_000_000m };
         var near = Later("2024-12-30") with
         {
             FiscalYear = 2025,
