@@ -1688,11 +1688,11 @@ public class FinancialFactsTools
         var result = MarkdownTable.Start(
             $"{concept} for {EquityListingSymbol.Display(stock)} ({FactMarkdown.Cell(stock.Name)}) — {basis}:",
             "| Period Start | Period End | FY | Period | Value | Unit | Form | Filed | Accession |"
-                + (asOriginallyReported ? SourceReports.Header : "")
-                + sources.Header,
+                + sources.Header
+                + (asOriginallyReported ? SourceReports.Header : ""),
             "|--------------|------------|---:|--------|------:|------|------|-------|-----------|"
-                + (asOriginallyReported ? SourceReports.Separator : "")
                 + sources.Separator
+                + (asOriginallyReported ? SourceReports.Separator : "")
         );
         var splitAdjusted = false;
         var unresolvedBasis = false;
@@ -1749,12 +1749,13 @@ public class FinancialFactsTools
                     + $"{FactMarkdown.Cell(f.Form?.DisplayName)} | "
                     + $"{annual.FiledDateOf(f):yyyy-MM-dd} | "
                     + $"{FactMarkdown.Cell(f.AccessionNumber)} |"
+                    // Last, so the columns every reading has keep their places.
+                    + sources.Cell(documentId)
                     + (
                         asOriginallyReported
                             ? $" {(report == null ? "" : SourceReports.Cell(report))} |"
                             : ""
-                    )
-                    + sources.Cell(documentId);
+                    );
             }
         );
 
