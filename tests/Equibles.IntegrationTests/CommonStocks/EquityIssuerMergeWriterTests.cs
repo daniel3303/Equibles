@@ -556,8 +556,9 @@ public class EquityIssuerMergeWriterTests(ParadeDbFixture fixture) : ParadeDbMcp
                 context.Add(Concept("Saved"));
                 await context.SaveChangesAsync(token);
                 context.Add(Concept("Tracked"));
-                (await context.Set<EquityIssuer>().SingleAsync(row => row.Id == _survivor, token))
-                    .Website = "https://example.org/writer";
+                (
+                    await context.Set<EquityIssuer>().SingleAsync(row => row.Id == _survivor, token)
+                ).Website = "https://example.org/writer";
             }
         );
         var following = new Writer(
