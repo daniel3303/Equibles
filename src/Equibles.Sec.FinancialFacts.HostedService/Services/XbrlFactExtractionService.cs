@@ -339,6 +339,7 @@ public class XbrlFactExtractionService
     private readonly BalanceSheetRefusalGate _refusalGate;
     private readonly PerShareScaleGate _perShareScaleGate;
     private readonly UnreadableFigureGate _unreadableFigureGate;
+    private readonly CoverWriteGuard _coverWriteGuard;
 
     public XbrlFactExtractionService(
         IServiceScopeFactory scopeFactory,
@@ -356,6 +357,7 @@ public class XbrlFactExtractionService
     {
         _trackingContext = trackingContext;
         _scopeFactory = scopeFactory;
+        _coverWriteGuard = new CoverWriteGuard(scopeFactory, logger);
         _unreadableFigureGate =
             unreadableFigureGate
             ?? new UnreadableFigureGate(scopeFactory, NullLogger<UnreadableFigureGate>.Instance);
@@ -1515,6 +1517,8 @@ public class XbrlFactExtractionService
     /// attribution and sends back the issuer's older filings stating them, and any other copy whose
     /// open rows disagree with the rule under the inputs it read, so the copies and filings settle
     /// on the same rows whatever order they are read in.
+    /// All of it is one write (<see cref="CoverWriteGuard"/>), and none of it happens once the stored
+    /// filing has another capture than the one that was read.
     /// </summary>
     internal async Task PersistCoverListings(
         Document document,
@@ -1541,7 +1545,31 @@ public class XbrlFactExtractionService
             return;
         }
 
-        using var scope = _scopeFactory.CreateScope();
+        await _coverWriteGuard.WriteIfCurrent(
+            document,
+            scope =>
+                WriteCoverListings(
+                    scope,
+                    document,
+                    titled,
+                    untitledSymbols,
+                    coverRegistrants,
+                    cancellationToken
+                ),
+            cancellationToken
+        );
+    }
+
+    private static async Task WriteCoverListings(
+        IServiceScope scope,
+        Document document,
+        List<ParsedSecurityListing> titled,
+        List<string> untitledSymbols,
+        CoverRegistrantSet coverRegistrants,
+        CancellationToken cancellationToken
+    )
+    {
+        var dbContext = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
         var listedRepository =
             scope.ServiceProvider.GetRequiredService<IssuerSecurityRegistrationRepository>();
         var evidenceRepository =
@@ -1602,7 +1630,7 @@ public class XbrlFactExtractionService
             )
             .ToListAsync(cancellationToken);
         listedRepository.Delete(withdrawn);
-        // The withdrawal and both re-arms commit together: had the withdrawal been saved alone, a stop
+        // The withdrawal and both re-arms commit together: had the withdrawal been committed alone, a stop
         // before the re-arm lost the row for good, since a retry finds nothing left to withdraw and so
         // never sends the older statements back.
         await RearmOtherStatements(
@@ -1620,7 +1648,7 @@ public class XbrlFactExtractionService
             carriesFinancialStatements,
             cancellationToken
         );
-        await listedRepository.SaveChanges();
+        await dbContext.SaveChangesAsync(cancellationToken);
         if (incoming.Count == 0)
             return;
 
@@ -1702,7 +1730,7 @@ public class XbrlFactExtractionService
             primaryListing.Security.RegistrationTitle = tickerRow.Title;
         }
 
-        await listedRepository.SaveChanges();
+        await dbContext.SaveChangesAsync(cancellationToken);
     }
 
     // Clears the proof of a title whose capture is gone, can no longer be read as a cover, or was refused on opening.
@@ -1713,29 +1741,41 @@ public class XbrlFactExtractionService
         CancellationToken cancellationToken
     )
     {
-        using var scope = _scopeFactory.CreateScope();
-        var dbContext = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
-        var covers = BareCommonTitle.ReadableCovers(dbContext.Set<Document>());
-        var unproven = new IssuerSecurityRegistrationRepository(dbContext)
-            .GetByIssuerId(document.EquityIssuerId)
-            .Where(row =>
-                row.FullTitleDocumentId == document.Id
-                && (
-                    row.FullTitleXbrlContentId == refusedCapture
-                    || !covers.Any(cover =>
-                        cover.Id == document.Id && cover.XbrlContentId == row.FullTitleXbrlContentId
+        // Keep skips read-only in the usual case. The write tests the stored document again under its lock.
+        using (var scope = _scopeFactory.CreateScope())
+            if (!await Unproven(scope).AnyAsync(cancellationToken))
+                return;
+        await _coverWriteGuard.Write(
+            document,
+            scope =>
+                Unproven(scope)
+                    .ExecuteUpdateAsync(
+                        setters =>
+                            setters
+                                .SetProperty(row => row.FullTitleDocumentId, (Guid?)null)
+                                .SetProperty(row => row.FullTitleXbrlContentId, (Guid?)null),
+                        cancellationToken
+                    ),
+            cancellationToken
+        );
+
+        IQueryable<IssuerSecurityRegistration> Unproven(IServiceScope scope)
+        {
+            var dbContext = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
+            var covers = BareCommonTitle.ReadableCovers(dbContext.Set<Document>());
+            return new IssuerSecurityRegistrationRepository(dbContext)
+                .GetByIssuerId(document.EquityIssuerId)
+                .Where(row =>
+                    row.FullTitleDocumentId == document.Id
+                    && (
+                        row.FullTitleXbrlContentId == refusedCapture
+                        || !covers.Any(cover =>
+                            cover.Id == document.Id
+                            && cover.XbrlContentId == row.FullTitleXbrlContentId
+                        )
                     )
-                )
-            );
-        // Keep skips read-only in the usual case. The update tests the stored document again.
-        if (await unproven.AnyAsync(cancellationToken))
-            await unproven.ExecuteUpdateAsync(
-                setters =>
-                    setters
-                        .SetProperty(row => row.FullTitleDocumentId, (Guid?)null)
-                        .SetProperty(row => row.FullTitleXbrlContentId, (Guid?)null),
-                cancellationToken
-            );
+                );
+        }
     }
 
     // A cover without one whole title is no evidence against the rows stored from it, except those it may have
@@ -1746,29 +1786,44 @@ public class XbrlFactExtractionService
         CancellationToken cancellationToken
     )
     {
-        using var scope = _scopeFactory.CreateScope();
-        var registrations = new IssuerSecurityRegistrationRepository(
-            scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>()
-        );
-        var fromThisFiling = await registrations
-            .GetByIssuerId(document.EquityIssuerId)
-            .Where(row => row.AccessionNumber == document.AccessionNumber)
-            .ToListAsync(cancellationToken);
-        var withdrawn = fromThisFiling
-            .Where(row =>
-                untitledSymbols.Contains(row.TradingSymbol) || BareCommonTitle.Is(row.Title)
-            )
-            .ToList();
-        if (withdrawn.Count == 0)
-            return;
-        registrations.Delete(withdrawn);
-        await RearmOtherStatements(
-            scope,
+        // Most filings carry no cover at all, and those lock nothing.
+        using (var scope = _scopeFactory.CreateScope())
+            if (!await Cut(scope).AnyAsync(cancellationToken))
+                return;
+        await _coverWriteGuard.WriteIfCurrent(
             document,
-            withdrawn.Select(row => row.TradingSymbol).ToList(),
+            async scope =>
+            {
+                var withdrawn = await Cut(scope).ToListAsync(cancellationToken);
+                if (withdrawn.Count == 0)
+                    return;
+                var dbContext =
+                    scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
+                dbContext.RemoveRange(withdrawn);
+                await RearmOtherStatements(
+                    scope,
+                    document,
+                    withdrawn.Select(row => row.TradingSymbol).ToList(),
+                    cancellationToken
+                );
+                await dbContext.SaveChangesAsync(cancellationToken);
+            },
             cancellationToken
         );
-        await registrations.SaveChanges();
+
+        // BareCommonTitle.Is, spelled out for EF.
+        IQueryable<IssuerSecurityRegistration> Cut(IServiceScope scope) =>
+            new IssuerSecurityRegistrationRepository(
+                scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>()
+            )
+                .GetByIssuerId(document.EquityIssuerId)
+                .Where(row =>
+                    row.AccessionNumber == document.AccessionNumber
+                    && (
+                        untitledSymbols.Contains(row.TradingSymbol)
+                        || row.Title.Trim().ToLower() == "common"
+                    )
+                );
     }
 
     /// <summary>
@@ -1854,8 +1909,8 @@ public class XbrlFactExtractionService
     // none from this filing or a later one. Such a copy goes back to the worker, so the copies settle
     // on one owner whatever order they are read in. A copy whose holding already agrees is left
     // alone, so under unchanged inputs each copy goes back at most once, and only open rows count,
-    // since the rule never asks the directory or the file numbers about any other row. It only marks
-    // the copies; the caller saves them with the withdrawal.
+    // since the rule never asks the directory or the file numbers about any other row. The update tests
+    // each copy as it is by then, so one that went further back meanwhile stays there.
     private static async Task RearmDisagreeingCopies(
         IServiceScope scope,
         Document document,
@@ -1880,6 +1935,7 @@ public class XbrlFactExtractionService
                 copy.AccessionNumber == document.AccessionNumber
                 && copy.EquityIssuerId != document.EquityIssuerId
             )
+            .Select(copy => new { copy.Id, copy.EquityIssuerId })
             .ToListAsync(cancellationToken);
         if (copies.Count == 0)
             return;
@@ -1935,17 +1991,39 @@ public class XbrlFactExtractionService
             .Where(issuer => openSymbols.Any(symbol => Disagrees(issuer, symbol)))
             .Select(issuer => issuer.Id)
             .ToHashSet();
-        foreach (
-            var copy in copies.Where(copy =>
-                disagreeing.Contains(copy.EquityIssuerId)
-                && copy.XbrlFactsVersion > CoverRestatementVersion
-            )
-        )
-        {
-            copy.XbrlFactsVersion = CoverRestatementVersion;
-            copy.XbrlFactsAttempts = 0;
-        }
+        var disagreeingCopies = copies
+            .Where(copy => disagreeing.Contains(copy.EquityIssuerId))
+            .Select(copy => copy.Id)
+            .ToList();
+        if (disagreeingCopies.Count == 0)
+            return;
+        await SendBack(
+            new DocumentRepository(db)
+                .GetLiveDocuments()
+                .Where(copy =>
+                    disagreeingCopies.Contains(copy.Id)
+                    && copy.AccessionNumber == document.AccessionNumber
+                    && copy.EquityIssuerId != document.EquityIssuerId
+                ),
+            cancellationToken
+        );
     }
+
+    // The test of the version is part of the update, so a filing another writer sent further back in the meantime keeps
+    // that writer's version and attempts.
+    private static Task<int> SendBack(
+        IQueryable<Document> filings,
+        CancellationToken cancellationToken
+    ) =>
+        filings
+            .Where(filing => filing.XbrlFactsVersion > CoverRestatementVersion)
+            .ExecuteUpdateAsync(
+                setters =>
+                    setters
+                        .SetProperty(filing => filing.XbrlFactsVersion, CoverRestatementVersion)
+                        .SetProperty(filing => filing.XbrlFactsAttempts, 0),
+                cancellationToken
+            );
 
     // SEC's ticker directory keeps dated spans; the CIKs on the latest day each symbol appears are
     // the directory's last word on who holds it, even after the symbol left the file.
@@ -1986,8 +2064,7 @@ public class XbrlFactExtractionService
 
     // A withdrawn row may be the newest of several statements: the issuer's older filings that state the symbol
     // skipped it while the newer row stood. Sending them back through the worker lets the newest remaining
-    // statement take the row, so a replay settles the same rows whichever filing it reads first. It only marks
-    // the filings; the caller saves them with the withdrawal.
+    // statement take the row, so a replay settles the same rows whichever filing it reads first.
     private static async Task RearmOtherStatements(
         IServiceScope scope,
         Document document,
@@ -1997,30 +2074,29 @@ public class XbrlFactExtractionService
     {
         if (symbols.Count == 0)
             return;
-        var sourceIds = await scope
+        var statements = scope
             .ServiceProvider.GetRequiredService<EquityIssuerTickerEvidenceRepository>()
             .GetByTickers(symbols)
             .Where(evidence =>
                 evidence.EquityIssuerId == document.EquityIssuerId
                 && evidence.SourceDocumentId != document.Id
-            )
+            );
+        var sourceIds = await statements
             .Select(evidence => evidence.SourceDocumentId)
             .Distinct()
             .ToListAsync(cancellationToken);
         if (sourceIds.Count == 0)
             return;
         var dbContext = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
-        var statements = await dbContext
-            .Set<Document>()
-            .Where(other =>
-                sourceIds.Contains(other.Id) && other.XbrlFactsVersion > CoverRestatementVersion
-            )
-            .ToListAsync(cancellationToken);
-        foreach (var statement in statements)
-        {
-            statement.XbrlFactsVersion = CoverRestatementVersion;
-            statement.XbrlFactsAttempts = 0;
-        }
+        await SendBack(
+            dbContext
+                .Set<Document>()
+                .Where(other =>
+                    sourceIds.Contains(other.Id)
+                    && statements.Any(evidence => evidence.SourceDocumentId == other.Id)
+                ),
+            cancellationToken
+        );
     }
 
     /// <summary>

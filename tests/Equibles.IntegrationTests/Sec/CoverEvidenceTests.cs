@@ -725,6 +725,58 @@ public class CoverEvidenceTests : ParadeDbMcpTestBase
         (await Stored(document)).Registrations.Single().Title.Should().Be("Common");
     }
 
+    // The old capture was loaded before the recapture and is read after it.
+    [Theory]
+    [InlineData("title")]
+    [InlineData("classification")]
+    [InlineData("proof")]
+    public async Task Extract_LateReadOfAReplacedCapture_ChangesNothing(string part)
+    {
+        var document = await SeedCommon("PLAIN", "0000000101");
+        var late = await Load(document);
+        await Recapture(
+            document,
+            Cover(part == "proof" ? "Common" : "Common Units", null).Replace(">ACME<", ">PLAIN<")
+        );
+        await Extract(document);
+        await Stamp(document);
+
+        await WithService(service => service.Extract(late, CancellationToken.None));
+
+        await using var reader = Fixture.CreateDbContext();
+        if (part == "title")
+            (await LatestRows()).Single().Title.Should().Be("Common Units");
+        else if (part == "classification")
+            (await reader.Set<EquitySecurity>().SingleAsync())
+                .RegistrationType.Should()
+                .Be(ListedSecurityType.Units);
+        else
+            (await ProvenBy()).Should().Equal(document.Id);
+    }
+
+    [Fact]
+    public async Task Extract_LateReadOfABrokenTitle_LeavesTheNewerRow()
+    {
+        var document = await SeedCommon("PLAIN", "0000000101");
+        await Recapture(
+            document,
+            Cover("Common", null)
+                .Replace(">ACME<", ">PLAIN<")
+                .Replace(
+                    "name=\"dei:Security12bTitle\"",
+                    "name=\"dei:Security12bTitle\" continuedAt=\"gone\""
+                )
+        );
+        var late = await Load(document);
+        await Recapture(document, Cover("Common", null).Replace(">ACME<", ">PLAIN<"));
+        await Extract(document);
+        await Stamp(document);
+
+        await WithService(service => service.Extract(late, CancellationToken.None));
+
+        (await ProvenBy()).Should().Equal(document.Id);
+    }
+
     [Theory]
     [InlineData("")]
     [InlineData(null)]
