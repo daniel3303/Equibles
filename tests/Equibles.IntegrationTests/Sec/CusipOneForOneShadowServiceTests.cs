@@ -49,7 +49,9 @@ public class CusipOneForOneShadowServiceTests(ParadeDbFixture fixture) : IAsyncL
     private ServiceProvider _services;
     private Guid _issuerId;
     private Guid _candidateId;
+    private const string Class = "CommonShares||share";
     private bool _isShadowFailing;
+    private bool _isStampFailing;
     private readonly WorkerOptions _worker = new();
 
     public async Task InitializeAsync()
@@ -60,7 +62,10 @@ public class CusipOneForOneShadowServiceTests(ParadeDbFixture fixture) : IAsyncL
         services.AddLogging();
         services.AddScoped(_ =>
             fixture.CreateDbContext(options =>
-                options.AddInterceptors(new FailingShadowSaves(() => _isShadowFailing))
+                options.AddInterceptors(
+                    new FailingSaves<CusipOneForOneShadow>(() => _isShadowFailing),
+                    new FailingSaves<WorkerCycle>(() => _isStampFailing)
+                )
             )
         );
         services.AddScoped<EquityIssuerRepository>();
@@ -83,6 +88,7 @@ public class CusipOneForOneShadowServiceTests(ParadeDbFixture fixture) : IAsyncL
         services.AddScoped<LateCusipQuarterRepository>();
         services.AddScoped<CusipOneForOneShadowRepository>();
         services.AddScoped<ErrorRepository>();
+        services.AddScoped<WorkerCycleRepository>();
         services.AddScoped<ErrorManager>();
         services.AddSingleton<ErrorReporter>();
         services.AddScoped<CusipReorgExchangeEvidenceRepository>();
@@ -127,6 +133,7 @@ public class CusipOneForOneShadowServiceTests(ParadeDbFixture fixture) : IAsyncL
         (row.PredecessorCik, row.PredecessorWitnesses, row.ExitOn)
             .Should()
             .Be(("1000002", 2, Last.AddDays(1)));
+        (row.OldClassKey, row.LastSettledOn).Should().Be((Class, Last));
         (row.CommonFilers, row.SameCount, row.ComparedCusip).Should().Be((20, 10, Main));
         (row.LateSequence, row.LateQuarters).Should().Be((LateCusipSequenceState.Clean, 1));
         (row.BaselineRuleVersion, row.RuleVersion)
@@ -245,6 +252,8 @@ public class CusipOneForOneShadowServiceTests(ParadeDbFixture fixture) : IAsyncL
             .Be((OneForOneTestResult.Unread, OneForOneTestResult.Unread));
         (await Wanted()).Should().BeEmpty();
 
+        (await StampedAt()).Should().BeNull("a list was left for the next pass");
+
         Answer();
         _clock.Now += TimeSpan.FromHours(1);
         await Refresh();
@@ -276,9 +285,12 @@ public class CusipOneForOneShadowServiceTests(ParadeDbFixture fixture) : IAsyncL
                 .Be("CusipEvidence.OneForOneShadow");
         }
 
+        (await StampedAt()).Should().BeNull("the shadow was not judged");
+
         _isShadowFailing = false;
         _clock.Now += TimeSpan.FromDays(1);
         await Refresh();
+        (await StampedAt()).Should().Be(_clock.Now);
 
         (await Shadow()).JudgedAt.Should().Be(_clock.Now.UtcDateTime);
     }
@@ -368,6 +380,8 @@ public class CusipOneForOneShadowServiceTests(ParadeDbFixture fixture) : IAsyncL
     [InlineData("effective date")]
     [InlineData("validation")]
     [InlineData("long excerpt")]
+    [InlineData("class")]
+    [InlineData("last day")]
     public async Task Store_VerifiedReadingIsIncomplete_IsRefused(string missing)
     {
         var reading = Reading(ReorgExchangeStatus.VerifiedOneForOne);
@@ -379,6 +393,10 @@ public class CusipOneForOneShadowServiceTests(ParadeDbFixture fixture) : IAsyncL
             reading.EffectiveDate = null;
         else if (missing == "validation")
             reading.ValidatedAt = null;
+        else if (missing == "class")
+            reading.OldClassKey = null;
+        else if (missing == "last day")
+            reading.LastSettledOn = default;
         else
             reading.Excerpt = new string('a', CusipReorgExchangeEvidence.ExcerptLength + 1);
 
@@ -387,6 +405,23 @@ public class CusipOneForOneShadowServiceTests(ParadeDbFixture fixture) : IAsyncL
         await act.Should().ThrowAsync<DomainValidationException>();
         await using var context = fixture.CreateDbContext();
         (await context.Set<CusipReorgExchangeEvidence>().AnyAsync()).Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData(ReorgExchangeStatus.Unreadable)]
+    [InlineData(ReorgExchangeStatus.Disputed)]
+    public async Task Store_FilingCouldNotBeSettled_NeedsOnlyWhatItWasReadFor(
+        ReorgExchangeStatus status
+    )
+    {
+        var reading = Reading(status);
+        (reading.Excerpt, reading.EffectiveDate, reading.ValidatedAt) = (null, null, null);
+        (await Store(reading)).Status.Should().Be(status);
+
+        // Without it the row could never count against an approval.
+        reading.OldClassKey = null;
+        var act = () => Store(reading);
+        await act.Should().ThrowAsync<DomainValidationException>();
     }
 
     [Fact]
@@ -439,6 +474,219 @@ public class CusipOneForOneShadowServiceTests(ParadeDbFixture fixture) : IAsyncL
 
         (await Shadow()).Outcome.Should().Be(OneForOneOutcome.Admit);
         (await Wanted()).Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData("class")]
+    [InlineData("last day")]
+    public async Task Refresh_TheNumberIsReadDifferentlySinceTheApproval_AsksForItAgain(
+        string change
+    )
+    {
+        await Store(Reading(ReorgExchangeStatus.VerifiedOneForOne));
+        await Refresh();
+        (await Shadow()).Outcome.Should().Be(OneForOneOutcome.Admit);
+        await using (var context = fixture.CreateDbContext())
+        {
+            if (change == "class")
+                (await context.Set<IssuerSecurityRegistration>().SingleAsync()).Title =
+                    "Class A Common Stock";
+            else
+            {
+                var last = Last.AddDays(1);
+                (await context.Set<CusipHandoverCandidate>().SingleAsync()).LastSettledOn = last;
+                (await context.Set<LateCusipSeries>().SingleAsync()).LastSettledOn = last;
+                (
+                    await context.Set<FailToDeliverCusipSpan>().SingleAsync(row => row.Cusip == Old)
+                ).LastSettledOn = last;
+            }
+            await context.SaveChangesAsync();
+        }
+        _clock.Now += TimeSpan.FromDays(1);
+
+        await Refresh();
+
+        var row = await Shadow();
+        (row.Exchange, row.Outcome)
+            .Should()
+            .Be((OneForOneTestResult.Unread, OneForOneOutcome.KeepGap));
+        (await Wanted()).Should().Equal(_candidateId);
+        (await Accessions()).Should().ContainSingle("a stale row stays, and decides nothing");
+
+        var again = Reading(ReorgExchangeStatus.VerifiedOneForOne);
+        (again.OldClassKey, again.LastSettledOn) = (row.OldClassKey, row.LastSettledOn);
+        await Store(again);
+        (await Wanted()).Should().BeEmpty();
+        _clock.Now += TimeSpan.FromDays(1);
+        await Refresh();
+
+        (await Shadow()).Outcome.Should().Be(OneForOneOutcome.Admit);
+        (await Accessions()).Should().ContainSingle();
+    }
+
+    [Fact]
+    public async Task Refresh_ACoverPageNowStatesTheClassFilersGave_KeepsTheApproval()
+    {
+        var registered = new IssuerSecurityRegistration
+        {
+            EquityIssuerId = _issuerId,
+            TradingSymbol = "CO",
+            Title = "Common Stock",
+            AccessionNumber = "0001000001-23-000002",
+            FiledDate = new(2023, 3, 1),
+        };
+        await using (var context = fixture.CreateDbContext())
+        {
+            context.RemoveRange(context.Set<IssuerSecurityRegistration>());
+            foreach (var number in Enumerable.Range(1, 5))
+            {
+                var holder = new InstitutionalHolder { Cik = $"90{number}", Name = "Filer" };
+                context.AddRange(
+                    holder,
+                    new InstitutionalHolding
+                    {
+                        EquityIssuerId = _issuerId,
+                        InstitutionalHolderId = holder.Id,
+                        AccessionNumber = $"0000000090-23-00000{number}",
+                        Cusip = Main,
+                        TitleOfClass = "COM",
+                        ReportDate = OwnFirst,
+                        FilingDate = OwnFirst.AddDays(40),
+                        FilingType = FilingType.Form13F,
+                        Shares = 100,
+                    }
+                );
+            }
+            await context.SaveChangesAsync();
+        }
+        await Store(Reading(ReorgExchangeStatus.VerifiedOneForOne));
+        await Refresh();
+        (await Verdict()).MainClass.Should().Be("common (filers)");
+        (await Shadow()).Outcome.Should().Be(OneForOneOutcome.Admit);
+        await using (var context = fixture.CreateDbContext())
+        {
+            context.Add(registered);
+            await context.SaveChangesAsync();
+        }
+        _clock.Now += TimeSpan.FromDays(1);
+
+        await Refresh();
+
+        (await Verdict()).MainClass.Should().Be("common (12b)");
+        (await Shadow()).Outcome.Should().Be(OneForOneOutcome.Admit);
+        (await Wanted()).Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task Refresh_TheClassIsNotKnownInFull_CountsNothingAndAsksForNothing()
+    {
+        await using (var context = fixture.CreateDbContext())
+        {
+            (await context.Set<IssuerSecurityRegistration>().SingleAsync()).Title =
+                "Non-Voting Common Stock";
+            var row = Reading(ReorgExchangeStatus.VerifiedOneForOne);
+            row.OldClassKey = null;
+            context.Add(row);
+            await context.SaveChangesAsync();
+        }
+
+        await Refresh();
+
+        var shadow = await Shadow();
+        (shadow.OldClassKey, shadow.Exchange).Should().Be((null, OneForOneTestResult.Unread));
+        (await Wanted()).Should().BeEmpty();
+    }
+
+    // The query in the database and the rule in the pass have to say the same of every row.
+    [Theory]
+    [InlineData("nothing", false)]
+    [InlineData("no class", true)]
+    [InlineData("a class with a letter", true)]
+    [InlineData("a receipt", true)]
+    [InlineData("another kind", true)]
+    [InlineData("another day", true)]
+    [InlineData("another registrant", true)]
+    [InlineData("an old reader", true)]
+    public async Task GetEvidenceWanted_AVerifiedRowWasReadForSomethingElse_StillAsks(
+        string change,
+        bool isWanted
+    )
+    {
+        _worker.ReorgExchangeReaderFloor = 1;
+        await using (var context = fixture.CreateDbContext())
+        {
+            var row = Reading(ReorgExchangeStatus.VerifiedOneForOne);
+            row.PredecessorCik = change == "another registrant" ? "1000003" : "1000002";
+            row.OldClassKey = change switch
+            {
+                "no class" => null,
+                "a class with a letter" => "CommonShares|A|share",
+                "a receipt" => "CommonShares||receipt",
+                "another kind" => "PreferredShares||share",
+                _ => Class,
+            };
+            if (change == "another day")
+                row.LastSettledOn = Last.AddDays(-1);
+            else if (change == "an old reader")
+                row.ReaderVersion = 0;
+            context.Add(row);
+            await context.SaveChangesAsync();
+        }
+
+        await Refresh();
+
+        (await Wanted()).Any().Should().Be(isWanted);
+        (await Shadow())
+            .Exchange.Should()
+            .Be(isWanted ? OneForOneTestResult.Unread : OneForOneTestResult.Passed);
+    }
+
+    [Fact]
+    public async Task Refresh_Judged_StampsItsOwnCompletionEvenWhenNothingChanged()
+    {
+        await Refresh();
+        (await StampedAt()).Should().Be(_clock.Now);
+        var written = await Version();
+        _clock.Now += TimeSpan.FromDays(1);
+
+        await Refresh();
+
+        (await StampedAt()).Should().Be(_clock.Now);
+        (await Version()).Should().Be(written);
+
+        var last = _clock.Now;
+        _clock.Now += TimeSpan.FromHours(1);
+        await Refresh();
+        (await StampedAt()).Should().Be(last, "the pass was not due, so nothing was judged");
+    }
+
+    [Fact]
+    public async Task Refresh_TheStampCannotBeStored_KeepsTheShadowAndTheVerdictPass()
+    {
+        _isStampFailing = true;
+
+        await Refresh();
+
+        (await StampedAt()).Should().BeNull();
+        (await Shadow()).JudgedAt.Should().Be(_clock.Now.UtcDateTime);
+        await using (var context = fixture.CreateDbContext())
+        {
+            (
+                await context
+                    .Set<BackfillState>()
+                    .SingleAsync(row => row.Name == CusipCandidateVerdictService.StateName)
+            )
+                .Floor.Should()
+                .Be(_clock.Now.UtcDateTime);
+            (await context.Set<Error>().SingleAsync())
+                .Context.Should()
+                .Be("CusipEvidence.OneForOneShadowStamp");
+        }
+
+        _isStampFailing = false;
+        _clock.Now += TimeSpan.FromDays(1);
+        await Refresh();
+        (await StampedAt()).Should().Be(_clock.Now);
     }
 
     [Fact]
@@ -524,6 +772,9 @@ public class CusipOneForOneShadowServiceTests(ParadeDbFixture fixture) : IAsyncL
     [InlineData("another number")]
     [InlineData("another registrant")]
     [InlineData("the same filing twice")]
+    [InlineData("another class")]
+    [InlineData("another last day")]
+    [InlineData("a malformed class")]
     public async Task ReplaceForPair_OneReadingIsInvalid_ChangesNothing(string fault)
     {
         await Store(Reading(ReorgExchangeStatus.Proposed));
@@ -539,6 +790,12 @@ public class CusipOneForOneShadowServiceTests(ParadeDbFixture fixture) : IAsyncL
             invalid.Cusip = Main;
         else if (fault == "another registrant")
             invalid.PredecessorCik = "1000003";
+        else if (fault == "another class")
+            invalid.OldClassKey = "CommonShares|A|share";
+        else if (fault == "another last day")
+            invalid.LastSettledOn = Last.AddDays(-1);
+        else if (fault == "a malformed class")
+            invalid.OldClassKey = "common (12b)";
         else
             invalid.AccessionNumber = valid.AccessionNumber;
 
@@ -782,6 +1039,8 @@ public class CusipOneForOneShadowServiceTests(ParadeDbFixture fixture) : IAsyncL
             EquityIssuerId = _issuerId,
             Cusip = Old,
             PredecessorCik = OldCik,
+            OldClassKey = Class,
+            LastSettledOn = Last,
             AccessionNumber = "0001000001-22-000009",
             Form = "8-K",
             FiledDate = Last,
@@ -843,6 +1102,11 @@ public class CusipOneForOneShadowServiceTests(ParadeDbFixture fixture) : IAsyncL
             .Be(("0001000001-22-000009", ReorgExchangeStatus.Proposed));
     }
 
+    private async Task<DateTimeOffset?> StampedAt() =>
+        await Scoped<WorkerCycleRepository, DateTimeOffset?>(cycles =>
+            cycles.GetCompletedAt(CusipOneForOneShadowRepository.RefreshCycle)
+        );
+
     private async Task<List<string>> Accessions()
     {
         await using var context = fixture.CreateDbContext();
@@ -897,14 +1161,15 @@ public class CusipOneForOneShadowServiceTests(ParadeDbFixture fixture) : IAsyncL
     }
 
     // Not a repository of its own: the hosts under test register every repository they find loaded.
-    private sealed class FailingShadowSaves(Func<bool> isFailing) : SaveChangesInterceptor
+    private sealed class FailingSaves<T>(Func<bool> isFailing) : SaveChangesInterceptor
+        where T : class
     {
         public override ValueTask<InterceptionResult<int>> SavingChangesAsync(
             DbContextEventData eventData,
             InterceptionResult<int> result,
             CancellationToken cancellationToken = default
         ) =>
-            isFailing() && eventData.Context.ChangeTracker.Entries<CusipOneForOneShadow>().Any()
+            isFailing() && eventData.Context.ChangeTracker.Entries<T>().Any()
                 ? throw new DbUpdateException("down")
                 : ValueTask.FromResult(result);
     }

@@ -26,6 +26,13 @@ public class CusipOneForOneShadow
     /// <summary>The last day of the number, from which every window below is counted.</summary>
     public DateOnly LastSettledOn { get; set; }
 
+    /// <summary>
+    /// The class of the number, in the form a reading of a filing has to repeat; null when it is not
+    /// known in full, so that no reading can count.
+    /// </summary>
+    [MaxLength(CusipReorgExchangeEvidence.ClassKeyLength)]
+    public string OldClassKey { get; set; }
+
     /// <summary>One registrant before the issuer, which enough independent filers name.</summary>
     public OneForOneTestResult Predecessor { get; set; }
 

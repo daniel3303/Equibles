@@ -13,6 +13,7 @@ namespace Equibles.Sec.Data.Models;
 public class CusipReorgExchangeEvidence
 {
     public const int ExcerptLength = 4000;
+    public const int ClassKeyLength = 48;
 
     [DatabaseGenerated(DatabaseGeneratedOption.None)]
     public Guid Id { get; set; } = Guid.NewGuid();
@@ -30,6 +31,16 @@ public class CusipReorgExchangeEvidence
     [Required]
     [MaxLength(16)]
     public string PredecessorCik { get; set; }
+
+    /// <summary>
+    /// The class of the number when the filing was read (<see cref="CusipOneForOneShadow.OldClassKey"/>).
+    /// The reading counts only while the number is still read as that class.
+    /// </summary>
+    [MaxLength(ClassKeyLength)]
+    public string OldClassKey { get; set; }
+
+    /// <summary>The last day of the number when the filing was read, on which it depends as well.</summary>
+    public DateOnly LastSettledOn { get; set; }
 
     [Required]
     [MaxLength(32)]

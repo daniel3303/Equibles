@@ -11,14 +11,14 @@ namespace Equibles.CommonStocks.BusinessLogic.CusipHandover;
 public static class OneForOneContinuityRule
 {
     /// <summary>Raise it with any change that can move a result.</summary>
-    public const int Version = 2;
+    public const int Version = 3;
 
     private const int MinimumCommonFilers = 20;
     private const int WindowDays = CusipHandoverRule.WindowDays;
 
     /// <param name="judged">The number as <see cref="UnrecordedVerdictRule"/> judged it.</param>
     /// <param name="verdicts">Every verdict of the same pass, which say what else is the issuer's.</param>
-    /// <param name="filings">What the filings read for the number state, about any registrant.</param>
+    /// <param name="filings">What the filings read for the number state, whatever they were read for.</param>
     public static OneForOneContinuity Judge(
         UnrecordedVerdictEvidence evidence,
         UnrecordedVerdictCase judged,
@@ -80,9 +80,17 @@ public static class OneForOneContinuityRule
             company,
             verdict
         );
-        // A filing about another registrant's shares says nothing for or against this one's.
+        // A filing read for another registrant, class or last day says nothing for or against this one,
+        // and nothing can be read for a class nobody knows.
+        var oldClass = CusipClassKey.Of(judged.OldClass);
         var stated = filings
-            .Where(filing => company != null && filing.PredecessorCik.TrimStart('0') == company)
+            .Where(filing =>
+                company != null
+                && oldClass != null
+                && filing.PredecessorCik.TrimStart('0') == company
+                && filing.OldClassKey == oldClass
+                && filing.LastSettledOn == last
+            )
             .Select(filing => filing.Status)
             .ToList();
         var verified = stated.Count(status => status == ReorgExchangeStatus.VerifiedOneForOne);
@@ -97,6 +105,7 @@ public static class OneForOneContinuityRule
         return new OneForOneContinuity
         {
             Baseline = verdict,
+            OldClassKey = oldClass,
             Predecessor = isSearched ? Of(other.IsConfirmed) : OneForOneTestResult.Unread,
             Named = other.Named,
             IsStatedByAnother = other.IsStatedByAnother,

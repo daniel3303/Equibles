@@ -8,6 +8,7 @@ using Equibles.CorporateActions.Repositories;
 using Equibles.Data;
 using Equibles.Errors.BusinessLogic;
 using Equibles.Errors.Data.Models;
+using Equibles.Errors.Repositories;
 using Equibles.Holdings.Repositories;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.BusinessLogic.CusipHandover;
@@ -136,7 +137,7 @@ public class CusipCandidateVerdictService(
         await using var scope = scopeFactory.CreateAsyncScope();
         try
         {
-            return await scope
+            var isComplete = await scope
                 .ServiceProvider.GetRequiredService<CusipOneForOneShadowService>()
                 .Refresh(
                     evidence,
@@ -146,6 +147,9 @@ public class CusipCandidateVerdictService(
                     ciks => ReadLists(ciks, lists, cancellationToken),
                     cancellationToken
                 );
+            if (isComplete)
+                await StampOneForOne(cancellationToken);
+            return isComplete;
         }
         catch (Exception exception)
             when (!cancellationToken.IsCancellationRequested
@@ -164,6 +168,30 @@ public class CusipCandidateVerdictService(
                 .ServiceProvider.GetRequiredService<ErrorReporter>()
                 .Report(ErrorSource.FtdScraper, "CusipEvidence.OneForOneShadow", exception);
             return true;
+        }
+    }
+
+    // Whoever reads the shadow waits for this stamp, so one that fails only makes them wait longer: the
+    // shadow and the verdicts stand, and the next pass stamps again.
+    private async Task StampOneForOne(CancellationToken cancellationToken)
+    {
+        await using var scope = scopeFactory.CreateAsyncScope();
+        try
+        {
+            await scope
+                .ServiceProvider.GetRequiredService<WorkerCycleRepository>()
+                .MarkCompleted(
+                    CusipOneForOneShadowRepository.RefreshCycle,
+                    timeProvider.GetUtcNow(),
+                    cancellationToken
+                );
+        }
+        catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            logger.LogError(exception, "CUSIP one-for-one shadow: its completion was not stamped");
+            await scope
+                .ServiceProvider.GetRequiredService<ErrorReporter>()
+                .Report(ErrorSource.FtdScraper, "CusipEvidence.OneForOneShadowStamp", exception);
         }
     }
 

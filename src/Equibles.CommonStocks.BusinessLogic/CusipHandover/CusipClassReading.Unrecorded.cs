@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 
@@ -19,11 +20,12 @@ public sealed partial record CusipClassReading
         IEnumerable<OwnershipClassTitle> ownershipTitles
     )
     {
+        var filers = ownershipTitles.ToList();
         var registered = Registered(evidence, cusip, symbol);
         // Ownership filers name the share inside a unit, which does not make the unit common stock.
         if (registered?.Kind == ListedSecurityType.Units)
             return registered;
-        var owned = OwnedKind(evidence, ownershipTitles);
+        var owned = OwnedKind(evidence, filers);
         if (
             registered != null
             && owned != ListedSecurityType.Unknown
@@ -39,7 +41,26 @@ public sealed partial record CusipClassReading
         if (registered != null)
             return registered;
         if (owned != ListedSecurityType.Unknown)
-            return new(owned, string.Empty, false, CusipClassSource.OwnershipFilings);
+        {
+            var titles = filers
+                .Where(title => KindOf(evidence, title) == owned)
+                .Select(title => title.Title)
+                .ToList();
+            var designators = titles
+                .Select(title => ClassDesignator.OfTitle(title, owned))
+                .Distinct()
+                .ToList();
+            // Filers name the ordinary share where the number is that of the receipt for it.
+            var receipts = titles.Select(ClassDesignator.IsReceipt).Distinct().ToList();
+            var isReceipt = receipts.Count == 1 ? receipts[0] : null;
+            if (isReceipt == false && titles.Any(title => OrdinaryShare().IsMatch(title)))
+                isReceipt = null;
+            return new(owned, string.Empty, false, CusipClassSource.OwnershipFilings)
+            {
+                Designator = designators.Count == 1 ? designators[0] : null,
+                IsDepositary = isReceipt,
+            };
+        }
         var mainSymbol = TickerNormalizer.ArchiveSymbol(evidence.MainTicker);
         if (symbol != mainSymbol)
             return Unread;
@@ -48,6 +69,14 @@ public sealed partial record CusipClassReading
             : Read(evidence, evidence.MainCusip, mainSymbol);
     }
 
+    private static ListedSecurityType KindOf(
+        CusipHandoverEvidence evidence,
+        OwnershipClassTitle title
+    ) =>
+        title.Kind == ListedSecurityType.Units && !IsBundle(evidence, title.Title)
+            ? ListedSecurityType.CommonShares
+            : title.Kind;
+
     // One filer can misname a class; two that agree against fewer do not.
     private static ListedSecurityType OwnedKind(
         CusipHandoverEvidence evidence,
@@ -55,14 +84,7 @@ public sealed partial record CusipClassReading
     )
     {
         var kinds = titles
-            .Select(title =>
-                (
-                    title.FilerCik,
-                    Kind: title.Kind == ListedSecurityType.Units && !IsBundle(evidence, title.Title)
-                        ? ListedSecurityType.CommonShares
-                        : title.Kind
-                )
-            )
+            .Select(title => (title.FilerCik, Kind: KindOf(evidence, title)))
             .Where(entry =>
                 entry.Kind is not (ListedSecurityType.Unknown or ListedSecurityType.Other)
             )
@@ -76,4 +98,7 @@ public sealed partial record CusipClassReading
             ? kinds[0].Kind
             : ListedSecurityType.Unknown;
     }
+
+    [GeneratedRegex(@"\bordinary\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex OrdinaryShare();
 }

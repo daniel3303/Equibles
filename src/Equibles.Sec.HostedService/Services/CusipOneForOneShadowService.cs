@@ -145,12 +145,19 @@ public class CusipOneForOneShadowService(
                 row.EquityIssuerId,
                 row.Cusip,
                 row.PredecessorCik,
+                row.OldClassKey,
+                row.LastSettledOn,
                 row.Status,
             })
             .ToListAsync(cancellationToken);
         return rows.ToLookup(
             row => (row.EquityIssuerId, row.Cusip),
-            row => new ReorgExchangeFiling(row.PredecessorCik, row.Status)
+            row => new ReorgExchangeFiling(
+                row.PredecessorCik,
+                row.OldClassKey,
+                row.LastSettledOn,
+                row.Status
+            )
         );
     }
 
@@ -198,6 +205,7 @@ public class CusipOneForOneShadowService(
         row.BaselineReason = baseline.Reason;
         row.BaselineRuleVersion = UnrecordedVerdictRule.Version;
         row.LastSettledOn = baseline.LastSettledOn;
+        row.OldClassKey = result.OldClassKey;
         row.Predecessor = result.Predecessor;
         row.PredecessorCik = result.Named.Company;
         row.PredecessorWitnesses = result.Named.Witnesses;

@@ -1,0 +1,222 @@
+using Equibles.CommonStocks.BusinessLogic.CusipHandover;
+using Equibles.CommonStocks.Data.Models;
+
+namespace Equibles.UnitTests.CommonStocks.CusipHandover;
+
+public class CusipClassKeyTests
+{
+    private const string Cusip = "000001100";
+
+    // The stored text is compared in the database, so its spelling can never change.
+    [Theory]
+    [InlineData("Common Stock, $0.01 par value", "CommonShares||share")]
+    [InlineData("Class A Common Stock", "CommonShares|A|share")]
+    [InlineData("Common Stock, Series c", "CommonShares|C|share")]
+    [InlineData("Class A-12 Common Stock", "CommonShares|A-12|share")]
+    [InlineData("Class AA Common Stock", "CommonShares|AA|share")]
+    [InlineData("Class II Common Stock", "CommonShares|II|share")]
+    [InlineData("Class A Subordinate Voting Shares", "CommonShares|A|share")]
+    [InlineData("Common Stock and associated preferred stock purchase rights", "CommonShares||share")]
+    // Nobody can tell which class these are, or that they have none.
+    [InlineData("Common Stock and Series A Preferred Stock Purchase Rights", null)]
+    [InlineData("Class A and Class B Common Stock", null)]
+    [InlineData("Class A and B Common Stock", null)]
+    [InlineData("Class A/B Common Stock", null)]
+    [InlineData("Class \"A\" Common Stock", null)]
+    [InlineData("Common Stock of any class", null)]
+    [InlineData("Non-Voting Common Stock", null)]
+    [InlineData("Subordinate Voting Shares", null)]
+    [InlineData("Global Depositary Shares", null)]
+    public void Of_RegisteredTitle_KeepsTheWholeClassOrNothing(string title, string expected)
+    {
+        var key = CusipClassKey.Of(Registered(title));
+
+        key.Should().Be(expected);
+        CusipClassKey.TryRead(key, out var read).Should().Be(expected != null);
+        read?.ToString().Should().Be(expected);
+    }
+
+    [Theory]
+    [InlineData("Class A Common Stock", "A")]
+    [InlineData("shares of Series A common stock, par value $0.01 per share", "A")]
+    [InlineData("Class A-12 Common Stock", "A-12")]
+    [InlineData("Class II Common Stock", "II")]
+    [InlineData("Class\u00a0A Common Stock", "A")]
+    [InlineData("Common Stock", "")]
+    [InlineData("Class A Common Stock and Class B Common Stock", null)]
+    [InlineData("Classes A and B Common Stock", null)]
+    [InlineData("Class A/B Common Stock", null)]
+    [InlineData("Class Alpha Common Stock", null)]
+    [InlineData("Non-Voting Common Stock", null)]
+    [InlineData("", null)]
+    [InlineData(null, null)]
+    public void DesignatorOfTitle_TellsNoneFromUnreadAndNeverShortens(
+        string title,
+        string expected
+    ) => CusipClassKey.DesignatorOfTitle(title).Should().Be(expected);
+
+    [Theory]
+    [InlineData("Common Stock", false)]
+    [InlineData("Ordinary Shares", false)]
+    [InlineData("American Depositary Shares, each representing one Ordinary Share", true)]
+    [InlineData("American Depository Receipts", true)]
+    [InlineData("Ordinary Shares (represented by ADSs)", true)]
+    [InlineData("Global Depositary Receipts", null)]
+    [InlineData("Depositary Shares, each representing one share of Common Stock", null)]
+    [InlineData(" ", null)]
+    [InlineData(null, null)]
+    public void IsReceiptTitle_OnlyFalseRulesAReceiptOut(string title, bool? expected) =>
+        CusipClassKey.IsReceiptTitle(title).Should().Be(expected);
+
+    [Fact]
+    public void Of_DepositaryReceipt_IsNotTheShareItStandsFor()
+    {
+        const string title = "American Depositary Shares, each representing one Class A share";
+
+        CusipClassKey
+            .Of(Registered(title, isAmericanDepositary: true))
+            .Should()
+            .Be("CommonShares|A|receipt");
+    }
+
+    [Theory]
+    [InlineData("COM", "Common Stock")]
+    [InlineData("COM CL A", "Class A Common Stock")]
+    [InlineData("SHS CLASS A", "Class A Ordinary Shares")]
+    public void Of_ClassReadByFilersAndThenRegistered_StaysTheSame(string filed, string title)
+    {
+        var filers = Filed((filed, 20));
+        filers.Source.Should().Be(CusipClassSource.Filers);
+        var registered = Registered(title);
+        registered.Source.Should().Be(CusipClassSource.Registration);
+
+        CusipClassKey.Of(filers).Should().NotBeNull().And.Be(CusipClassKey.Of(registered));
+    }
+
+    [Theory]
+    [InlineData("COM", 18, "COM CL A", 2, "CommonShares||share")]
+    [InlineData("COM", 17, "COM CL A", 3, null)]
+    [InlineData("COM", 10, "COM CL A", 10, "CommonShares|A|share")]
+    [InlineData("COM CL B", 10, "COM CL A", 10, null)]
+    [InlineData("COM CL AA", 20, "COM", 1, "CommonShares|AA|share")]
+    [InlineData("COM NON VTG", 20, "COM", 1, null)]
+    [InlineData("SPONSORED ADS", 20, "COM", 1, "CommonShares||receipt")]
+    [InlineData("SPONSORED ADS", 10, "COM", 10, null)]
+    public void Of_FilersAlone_NeedsThemToAgree(
+        string one,
+        int holders,
+        string other,
+        int otherHolders,
+        string expected
+    ) => CusipClassKey.Of(Filed((one, holders), (other, otherHolders))).Should().Be(expected);
+
+    [Theory]
+    [InlineData("Common Stock", "Common Stock, par value $0.01", "CommonShares||share")]
+    [InlineData("Class A Common Stock", "Class A Common Stock", "CommonShares|A|share")]
+    [InlineData("Class A Common Stock", "Common Stock", null)]
+    [InlineData("Ordinary Shares", "Ordinary Shares", null)]
+    [InlineData("American Depositary Shares", "Ordinary Shares", null)]
+    [InlineData(
+        "American Depositary Shares",
+        "American Depositary Shares",
+        "CommonShares||receipt"
+    )]
+    public void Of_OwnershipFilersAlone_NeverTakesAnUnstatedClassForNone(
+        string one,
+        string other,
+        string expected
+    )
+    {
+        var evidence = new CusipHandoverScenario("MAIN", null).Evidence();
+        OwnershipClassTitle[] titles =
+        [
+            new("1", one, ListedSecurityType.CommonShares),
+            new("2", other, ListedSecurityType.CommonShares),
+        ];
+
+        var reading = CusipClassReading.ReadUnrecorded(evidence, Cusip, "OLD", titles);
+
+        reading.Source.Should().Be(CusipClassSource.OwnershipFilings);
+        CusipClassKey.Of(reading).Should().Be(expected);
+    }
+
+    [Fact]
+    public void Of_UnreadOrDisputed_IsNull()
+    {
+        var known = Registered("Common Stock");
+
+        CusipClassKey.Of(null).Should().BeNull();
+        CusipClassKey.Of(known with { Kind = ListedSecurityType.Unknown }).Should().BeNull();
+        CusipClassKey.Of(known with { Disputed = true }).Should().BeNull();
+        CusipClassKey.Of(known with { Designator = null }).Should().BeNull();
+        CusipClassKey.Of(known with { IsDepositary = null }).Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("common (12b)")]
+    [InlineData("CommonShares")]
+    [InlineData("CommonShares|A")]
+    [InlineData("CommonShares|A|share|")]
+    [InlineData("CommonShares|a|share")]
+    [InlineData("CommonShares|A |share")]
+    [InlineData("CommonShares|OF|share")]
+    [InlineData("CommonShares|A|other")]
+    [InlineData("commonshares|A|share")]
+    [InlineData("1|A|share")]
+    [InlineData("99|A|share")]
+    [InlineData("Unknown||share")]
+    [InlineData("Other||share")]
+    public void TryRead_AnythingOfDoesNotWrite_IsRefused(string key)
+    {
+        CusipClassKey.TryRead(key, out var read).Should().BeFalse();
+        read.Should().BeNull();
+        CusipClassKey.TryReadCommonShareClass(key, out var designator).Should().BeFalse();
+        designator.Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData("CommonShares||share", true, "")]
+    [InlineData("CommonShares|A|share", true, "A")]
+    [InlineData("CommonShares|A-12|share", true, "A-12")]
+    [InlineData("CommonShares||receipt", false, null)]
+    [InlineData("PreferredShares|A|share", false, null)]
+    public void TryReadCommonShareClass_KnownClass_IsGivenForCommonSharesAlone(
+        string key,
+        bool expected,
+        string designator
+    )
+    {
+        CusipClassKey.TryRead(key, out _).Should().BeTrue();
+        CusipClassKey.TryReadCommonShareClass(key, out var read).Should().Be(expected);
+        read.Should().Be(designator);
+    }
+
+    private static CusipClassReading Registered(string title, bool isAmericanDepositary = false) =>
+        CusipClassReading.OfSymbol(
+            new CusipHandoverEvidence
+            {
+                IssuerId = Guid.NewGuid(),
+                MainTicker = "CO",
+                Archive = new CusipSpanArchive([]),
+                Registrations = new Dictionary<string, RegisteredSecurity>
+                {
+                    ["CO"] = new(
+                        "CO",
+                        title,
+                        ListedSecurityType.CommonShares,
+                        isAmericanDepositary,
+                        "1"
+                    ),
+                },
+            },
+            "CO"
+        );
+
+    private static CusipClassReading Filed(params (string Title, int Holders)[] titles) =>
+        CusipClassReading.Read(
+            new CusipHandoverScenario("MAIN", null).Titled(Cusip, titles).Evidence(),
+            Cusip
+        );
+}

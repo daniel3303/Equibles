@@ -1,3 +1,4 @@
+using Equibles.CommonStocks.BusinessLogic.CusipHandover;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.Core.AutoWiring;
 using Equibles.Core.Exceptions;
@@ -73,6 +74,14 @@ public class CusipReorgExchangeEvidenceManager(CusipReorgExchangeEvidenceReposit
                 throw new DomainValidationException(
                     "Every reading names the issuer, the CUSIP and the registrant of its pair."
                 );
+            if (
+                next.Values.Any(other =>
+                    other.Key.OldClass != key.OldClass || other.Key.LastSettledOn != key.LastSettledOn
+                )
+            )
+                throw new DomainValidationException(
+                    "The readings of a pair are made for one class and one last day."
+                );
             if (!next.TryAdd(key.Accession, (reading, key)))
                 throw new DomainValidationException("A pair has one reading for each filing.");
         }
@@ -104,6 +113,12 @@ public class CusipReorgExchangeEvidenceManager(CusipReorgExchangeEvidenceReposit
             throw new DomainValidationException(
                 "A reading names the earlier registrant and its filing's form and date."
             );
+        // Asked of every status: without it a contrary or unreadable filing could never count against
+        // an approval.
+        if (!CusipClassKey.TryRead(reading.OldClassKey, out _) || reading.LastSettledOn == default)
+            throw new DomainValidationException(
+                "A reading names the class and the last day the number had when it was made."
+            );
         if (!Enum.IsDefined(reading.Status))
             throw new DomainValidationException("The status of a reading is not known.");
         // Cut short, a quotation could lose the words that decide.
@@ -122,7 +137,7 @@ public class CusipReorgExchangeEvidenceManager(CusipReorgExchangeEvidenceReposit
             throw new DomainValidationException(
                 "A verified exchange needs its excerpt, its effective date and the time it was validated."
             );
-        return new Key(cusip, cik, accession);
+        return new Key(cusip, cik, accession, reading.OldClassKey, reading.LastSettledOn);
     }
 
     private CusipReorgExchangeEvidence Write(
@@ -141,6 +156,8 @@ public class CusipReorgExchangeEvidenceManager(CusipReorgExchangeEvidenceReposit
                 }
             );
         row.PredecessorCik = key.PredecessorCik;
+        row.OldClassKey = key.OldClass;
+        row.LastSettledOn = key.LastSettledOn;
         row.Form = reading.Form.Trim();
         row.FiledDate = reading.FiledDate;
         row.Excerpt = reading.Excerpt;
@@ -157,5 +174,11 @@ public class CusipReorgExchangeEvidenceManager(CusipReorgExchangeEvidenceReposit
 
     private static string NormalizeCik(string cik) => cik?.Trim().TrimStart('0');
 
-    private sealed record Key(string Cusip, string PredecessorCik, string Accession);
+    private sealed record Key(
+        string Cusip,
+        string PredecessorCik,
+        string Accession,
+        string OldClass,
+        DateOnly LastSettledOn
+    );
 }

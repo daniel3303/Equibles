@@ -7,6 +7,9 @@ public sealed record OneForOneContinuity
 {
     public required UnrecordedVerdict Baseline { get; init; }
 
+    /// <summary>The class of the number (<see cref="CusipClassKey"/>); null when it is not known in full.</summary>
+    public string OldClassKey { get; init; }
+
     public OneForOneTestResult Predecessor { get; init; }
 
     public required NamedPredecessor Named { get; init; }

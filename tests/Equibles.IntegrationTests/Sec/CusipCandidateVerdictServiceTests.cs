@@ -4,6 +4,7 @@ using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.CorporateActions.Repositories;
 using Equibles.Errors.BusinessLogic;
+using Equibles.Errors.Repositories;
 using Equibles.Holdings.Data.Models;
 using Equibles.Holdings.Repositories;
 using Equibles.Integrations.Sec.Contracts;
@@ -68,6 +69,7 @@ public class CusipCandidateVerdictServiceTests(ParadeDbFixture fixture) : IAsync
         services.AddScoped<CusipSubjectReadRepository>();
         services.AddScoped<CusipSubjectFilingRepository>();
         services.AddScoped<RegistrantFilingListReadRepository>();
+        services.AddScoped<WorkerCycleRepository>();
         services.AddScoped<LateCusipSeriesRepository>();
         services.AddScoped<LateCusipQuarterRepository>();
         services.AddScoped<CusipOneForOneShadowRepository>();

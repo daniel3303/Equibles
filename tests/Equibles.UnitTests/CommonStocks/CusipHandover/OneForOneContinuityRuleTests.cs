@@ -39,6 +39,9 @@ public class OneForOneContinuityRuleTests
     private LateCusipSequence _late = new(LateCusipSequenceState.Clean);
     private ReorgExchangeStatus[] _exchanges = [ReorgExchangeStatus.VerifiedOneForOne];
     private string _exchangeCik = OldCik;
+    private string _exchangeClass = "CommonShares|A|share";
+    private DateOnly _exchangeLast = Last;
+    private CusipClassReading _class = Common("A");
 
     [Fact]
     public void Judge_EveryTestPassesAndAFilingStatesTheExchange_WouldAdmit()
@@ -108,6 +111,72 @@ public class OneForOneContinuityRuleTests
         (_exchangeCik, _exchanges) = (cik, [status]);
 
         Judge().Exchange.Should().Be(expected);
+    }
+
+    // An approval, and as well a filing against one, is worth nothing for another share.
+    [Theory]
+    [InlineData("the same", true)]
+    [InlineData("read by filers", true)]
+    [InlineData("another letter", false)]
+    [InlineData("no letter", false)]
+    [InlineData("a receipt", false)]
+    [InlineData("disputed", false)]
+    [InlineData("unread", false)]
+    [InlineData("class not told", false)]
+    [InlineData("no basis", false)]
+    [InlineData("no basis for an unread class", false)]
+    [InlineData("another day", false)]
+    public void Judge_Filing_CountsOnlyForTheClassAndTheLastDayItWasReadFor(
+        string change,
+        bool counts
+    )
+    {
+        if (change == "read by filers")
+            _class = _class with { Source = CusipClassSource.Filers };
+        else if (change == "another letter")
+            _class = Common("B");
+        else if (change == "no letter")
+            _class = Common(string.Empty);
+        else if (change == "a receipt")
+            _class = Common("A", isDepositary: true);
+        else if (change == "unread")
+            _class = _class with { Kind = ListedSecurityType.Unknown };
+        else if (change == "class not told")
+            _class = _class with { Designator = null };
+        else if (change == "no basis")
+            _exchangeClass = null;
+        else if (change == "no basis for an unread class")
+            (_class, _exchangeClass) = (_class with { Designator = null }, null);
+        else if (change == "another day")
+            _exchangeLast = Last.AddDays(-1);
+
+        // A disputed class ends the verdict before the refusal, so the rule is asked directly.
+        var refused = Verdicts(Evidence(), Case()).Single();
+        foreach (var status in Enum.GetValues<ReorgExchangeStatus>())
+        {
+            var judged = Case() with
+            {
+                OldClass = change == "disputed" ? _class with { Disputed = true } : _class,
+            };
+            var result = OneForOneContinuityRule.Judge(
+                Evidence(),
+                judged,
+                refused,
+                [refused],
+                _late,
+                [new ReorgExchangeFiling(_exchangeCik, _exchangeClass, _exchangeLast, status)]
+            );
+
+            result.OldClassKey.Should().Be(CusipClassKey.Of(judged.OldClass));
+            result
+                .Exchange.Should()
+                .Be(
+                    !counts ? OneForOneTestResult.Unread
+                        : status == ReorgExchangeStatus.VerifiedOneForOne
+                            ? OneForOneTestResult.Passed
+                        : OneForOneTestResult.Failed
+                );
+        }
     }
 
     [Fact]
@@ -181,6 +250,8 @@ public class OneForOneContinuityRuleTests
     {
         // Its last day under the symbol is the end of the stretch; a gap over the window breaks it.
         _spans.Add(new(Old, "XX", Last.AddDays(days), Last.AddDays(days)));
+        // The filing was read for the day the stretch really ends on.
+        _exchangeLast = fails ? Last : Last.AddDays(days);
 
         var result = Judge();
 
@@ -362,7 +433,14 @@ public class OneForOneContinuityRuleTests
             verdicts.Single(),
             verdicts,
             _late,
-            _exchanges.Select(status => new ReorgExchangeFiling(_exchangeCik, status)).ToList()
+            _exchanges
+                .Select(status => new ReorgExchangeFiling(
+                    _exchangeCik,
+                    _exchangeClass,
+                    _exchangeLast,
+                    status
+                ))
+                .ToList()
         );
     }
 
@@ -376,12 +454,7 @@ public class OneForOneContinuityRuleTests
             Issuer,
             Old,
             "CO",
-            new(
-                ListedSecurityType.CommonShares,
-                string.Empty,
-                false,
-                CusipClassSource.Registration
-            ),
+            _class,
             IsFollowed: true,
             _holders
         );
@@ -419,6 +492,18 @@ public class OneForOneContinuityRuleTests
             FilingLists = _lists,
         };
     }
+
+    private static CusipClassReading Common(string designator, bool isDepositary = false) =>
+        new(
+            ListedSecurityType.CommonShares,
+            designator,
+            isDepositary,
+            CusipClassSource.Registration
+        )
+        {
+            Designator = designator,
+            IsDepositary = isDepositary,
+        };
 
     private static OwnershipFiling Names(string company, string filer, DateOnly filedOn) =>
         new(filedOn, company, new HashSet<string> { filer }, IsStored: true);
