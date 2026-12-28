@@ -1,6 +1,7 @@
 using Equibles.Data;
 using Equibles.Sec.Data.Models;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 
 namespace Equibles.Sec.Repositories;
 
@@ -22,17 +23,110 @@ public class BackfillStateRepository : BaseRepository<BackfillState>
         );
 
     /// <summary>
-    /// Keeps the earlier of the stored frontier and this one, adding the row when it is missing; safe
-    /// against another process doing the same.
+    /// A transaction on the financial context, for a frontier that must move together with the rows
+    /// that ask for it.
     /// </summary>
+    public Task<IDbContextTransaction> BeginTransaction(CancellationToken cancellationToken) =>
+        DbContext.Database.BeginTransactionAsync(cancellationToken);
+
     public Task LowerFloor(string name, DateTime floor, CancellationToken cancellationToken) =>
-        DbContext.Database.ExecuteSqlInterpolatedAsync(
+        LowerFloors(new Dictionary<string, DateTime> { [name] = floor }, cancellationToken);
+
+    /// <summary>
+    /// Keeps the earlier of each stored frontier and the one given, adding the rows that are missing;
+    /// safe against another process doing the same. Written in name order, so two writers of several
+    /// rows never wait for each other.
+    /// </summary>
+    public Task LowerFloors(
+        IReadOnlyDictionary<string, DateTime> floors,
+        CancellationToken cancellationToken
+    )
+    {
+        if (floors.Count == 0)
+            return Task.CompletedTask;
+        var names = floors.Keys.ToArray();
+        var values = floors.Values.ToArray();
+        return DbContext.Database.ExecuteSqlInterpolatedAsync(
             $"""
-            INSERT INTO "BackfillState" AS state ("Name", "Floor") VALUES ({name}, {floor})
+            INSERT INTO "BackfillState" AS state ("Name", "Floor")
+            SELECT given.name, given.floor
+            FROM unnest({names}::text[], {values}::timestamptz[]) AS given(name, floor)
+            ORDER BY given.name COLLATE "C"
             ON CONFLICT ("Name") DO UPDATE SET "Floor" = LEAST(state."Floor", EXCLUDED."Floor")
             """,
             cancellationToken
         );
+    }
+
+    /// <summary>
+    /// Removes the rows whose frontier is still the one the caller loaded, and names them. A row
+    /// lowered since asks for more than the caller knows, so it stays.
+    /// </summary>
+    public Task<List<string>> TakeUnchanged(
+        IReadOnlyCollection<BackfillState> loaded,
+        CancellationToken cancellationToken
+    )
+    {
+        var names = loaded.Select(state => state.Name).ToArray();
+        var floors = loaded.Select(state => state.Floor).ToArray();
+        return DbContext
+            .Database.SqlQuery<string>(
+                $"""
+                WITH unchanged AS (
+                    SELECT state."Name" FROM "BackfillState" AS state
+                    JOIN unnest({names}::text[], {floors}::timestamptz[]) AS given(name, floor)
+                      ON given.name = state."Name" AND given.floor IS NOT DISTINCT FROM state."Floor"
+                    ORDER BY state."Name" COLLATE "C"
+                    FOR UPDATE OF state
+                )
+                DELETE FROM "BackfillState" AS state USING unchanged
+                WHERE state."Name" = unchanged."Name"
+                RETURNING state."Name" AS "Value"
+                """
+            )
+            .ToListAsync(cancellationToken);
+    }
+
+    /// <summary>
+    /// Moves a sweep back to the frontier, null for the beginning; one already there or earlier stays.
+    /// </summary>
+    public Task MoveBack(string name, DateTime? floor, CancellationToken cancellationToken) =>
+        DbContext.Database.ExecuteSqlInterpolatedAsync(
+            $"""
+            UPDATE "BackfillState" SET "Floor" = {floor}::timestamptz
+            WHERE "Name" = {name} AND "Floor" IS NOT NULL
+              AND ({floor}::timestamptz IS NULL OR "Floor" > {floor}::timestamptz)
+            """,
+            cancellationToken
+        );
+
+    /// <summary>
+    /// Moves a sweep from the frontier the caller loaded, or null when it had no row, to the next.
+    /// False, with nothing written, when the frontier has changed since.
+    /// </summary>
+    public async Task<bool> Advance(
+        string name,
+        BackfillState loaded,
+        DateTime floor,
+        CancellationToken cancellationToken
+    ) =>
+        await (
+            loaded == null
+                ? DbContext.Database.ExecuteSqlInterpolatedAsync(
+                    $"""
+                    INSERT INTO "BackfillState" ("Name", "Floor") VALUES ({name}, {floor})
+                    ON CONFLICT ("Name") DO NOTHING
+                    """,
+                    cancellationToken
+                )
+                : DbContext.Database.ExecuteSqlInterpolatedAsync(
+                    $"""
+                    UPDATE "BackfillState" SET "Floor" = {floor}
+                    WHERE "Name" = {name} AND "Floor" IS NOT DISTINCT FROM {loaded.Floor}::timestamptz
+                    """,
+                    cancellationToken
+                )
+        ) == 1;
 
     /// <summary>
     /// Stores a worker's round over the one the caller loaded. False, with nothing written, when

@@ -696,7 +696,8 @@ public class FtdImportService
     public async Task<bool> BackfillListedRecords(CancellationToken cancellationToken)
     {
         await RewindToSkippedFiles(cancellationToken);
-        var fileNames = await NextSweepFiles(ListedRecordSweepCursorName);
+        var place = await LoadSweepState(ListedRecordSweepCursorName);
+        var fileNames = FilesAfter(place?.Floor);
         if (fileNames == null || fileNames.Count == 0)
             return false;
 
@@ -750,8 +751,13 @@ public class FtdImportService
             }
         }
 
-        if (lastCompletedFile != null)
-            await AdvanceSweepFrontier(ListedRecordSweepCursorName, lastCompletedFile);
+        // Read without a lock, so the place may have been moved back since: it then stands, and the
+        // files from there are read next.
+        if (
+            lastCompletedFile != null
+            && !await AdvanceListedRecordSweep(place, lastCompletedFile, cancellationToken)
+        )
+            return true;
 
         return SweepHasBacklog(fileNames, lastCompletedFile);
     }
@@ -791,10 +797,18 @@ public class FtdImportService
         CancellationToken cancellationToken
     )
     {
+        if (spans.Count == 0)
+            return;
         using var scope = _scopeFactory.CreateScope();
+        // A pass that moves rows on the strength of the spans holds this lock until it commits.
+        await using var transaction = await scope
+            .ServiceProvider.GetRequiredService<EquityIssuerRepository>()
+            .BeginCusipIdentityWrite(cancellationToken);
         await scope
             .ServiceProvider.GetRequiredService<FailToDeliverCusipSpanRepository>()
             .Widen(spans, cancellationToken);
+        if (transaction != null)
+            await transaction.CommitAsync(cancellationToken);
     }
 
     private async Task DateListedCusipClaims(CancellationToken cancellationToken)
@@ -1535,25 +1549,51 @@ public class FtdImportService
 
     // The sweeps run oldest-first from the start of the archive and stop once their
     // frontier passes the newest file — the live import owns everything from there.
-    private async Task<List<string>> NextSweepFiles(string cursorName)
+    private async Task<List<string>> NextSweepFiles(string cursorName) =>
+        FilesAfter((await LoadSweepState(cursorName))?.Floor);
+
+    private async Task<BackfillState> LoadSweepState(string cursorName)
     {
         using var scope = _scopeFactory.CreateScope();
-        var stateRepo = scope.ServiceProvider.GetRequiredService<BackfillStateRepository>();
-        var state = await stateRepo.GetByName(cursorName);
+        return await scope
+            .ServiceProvider.GetRequiredService<BackfillStateRepository>()
+            .GetAll()
+            .AsNoTracking()
+            .FirstOrDefaultAsync(state => state.Name == cursorName);
+    }
 
+    private static List<string> FilesAfter(DateTime? frontier)
+    {
         var all = GetFileNames(OldestAvailableDate);
         var startIndex = 0;
-        if (state?.Floor != null)
+        if (frontier != null)
         {
             // A frontier no current file name matches means the archive naming moved on;
             // sweeping from the start again would re-download years for nothing.
-            var index = all.IndexOf(FileNameOf(state.Floor.Value));
+            var index = all.IndexOf(FileNameOf(frontier.Value));
             if (index < 0)
                 return null;
             startIndex = index + 1;
         }
 
         return all.Skip(startIndex).Take(AliasSweepFilesPerCycle).ToList();
+    }
+
+    private async Task<bool> AdvanceListedRecordSweep(
+        BackfillState place,
+        string lastFileName,
+        CancellationToken cancellationToken
+    )
+    {
+        using var scope = _scopeFactory.CreateScope();
+        return await scope
+            .ServiceProvider.GetRequiredService<BackfillStateRepository>()
+            .Advance(
+                ListedRecordSweepCursorName,
+                place,
+                FrontierOf(lastFileName),
+                cancellationToken
+            );
     }
 
     private async Task AdvanceSweepFrontier(string cursorName, string lastFileName)
@@ -3057,29 +3097,22 @@ public class FtdImportService
             .ToDictionary(group => group.Key, group => group.Single().Id);
     }
 
-    // One row per skipped ticker, holding the oldest file that skipped it.
-    private static async Task RememberSkippedTickers(
+    // One row per skipped ticker, holding the oldest file to read again. The fund pass lowers the same
+    // rows, so neither may write over an earlier file of the other's.
+    private static Task RememberSkippedTickers(
         IServiceScope scope,
         IReadOnlyCollection<string> tickers,
         string fileName,
         CancellationToken cancellationToken
     )
     {
-        var stateRepo = scope.ServiceProvider.GetRequiredService<BackfillStateRepository>();
-        var names = tickers.Select(ticker => SkippedTickerPrefix + ticker).ToList();
-        var known = await stateRepo
-            .GetAll()
-            .Where(state => names.Contains(state.Name))
-            .ToDictionaryAsync(state => state.Name, cancellationToken);
         var file = FrontierOf(fileName);
-        foreach (var name in names)
-        {
-            if (!known.TryGetValue(name, out var state))
-                stateRepo.Add(new BackfillState { Name = name, Floor = file });
-            else if (state.Floor > file)
-                state.Floor = file;
-        }
-        await stateRepo.SaveChanges();
+        return scope
+            .ServiceProvider.GetRequiredService<BackfillStateRepository>()
+            .LowerFloors(
+                tickers.ToDictionary(ticker => SkippedTickerPrefix + ticker, _ => file),
+                cancellationToken
+            );
     }
 
     /// <summary>
@@ -3092,6 +3125,7 @@ public class FtdImportService
         var stateRepo = scope.ServiceProvider.GetRequiredService<BackfillStateRepository>();
         var skipped = await stateRepo
             .GetAll()
+            .AsNoTracking()
             .Where(state => state.Name.StartsWith(SkippedTickerPrefix))
             .ToListAsync(cancellationToken);
         if (skipped.Count == 0)
@@ -3108,20 +3142,27 @@ public class FtdImportService
         if (listedOnce.Count == 0)
             return;
 
-        var oldest = listedOnce.Min(state => state.Floor);
-        var replay = await stateRepo.GetByName(ListedRecordSweepCursorName);
-        if (oldest != null && replay?.Floor >= oldest)
+        // A row lowered while the tickers were looked up is left for the next cycle.
+        await using var transaction = await stateRepo.BeginTransaction(cancellationToken);
+        var taken = (await stateRepo.TakeUnchanged(listedOnce, cancellationToken)).ToHashSet();
+        var oldest = listedOnce.Where(state => taken.Contains(state.Name)).Min(state => state.Floor);
+        if (oldest != null)
         {
             var files = GetFileNames(OldestAvailableDate);
             var index = files.IndexOf(FileNameOf(oldest.Value));
             if (index >= 0)
-                replay.Floor = index == 0 ? null : FrontierOf(files[index - 1]);
+                await stateRepo.MoveBack(
+                    ListedRecordSweepCursorName,
+                    index == 0 ? null : FrontierOf(files[index - 1]),
+                    cancellationToken
+                );
         }
-        stateRepo.Delete(listedOnce);
-        await stateRepo.SaveChanges();
+        await transaction.CommitAsync(cancellationToken);
+        if (taken.Count == 0)
+            return;
         _logger.LogInformation(
             "Listed-record FTD sweep: {Count} skipped ticker(s) now have one US listing; reading the archive again from {File}",
-            listedOnce.Count,
+            taken.Count,
             oldest == null ? null : FileNameOf(oldest.Value)
         );
     }
@@ -3149,15 +3190,21 @@ public class FtdImportService
             return;
         }
 
-        await dbContext
+        var upsert = dbContext
             .Set<FailToDeliver>()
             .UpsertRange(safeItems)
             .On(f => new { f.EquityListingId, f.SettlementDate })
             .WhenMatched(
                 (existing, incoming) =>
                     new FailToDeliver { Quantity = incoming.Quantity, Price = incoming.Price }
-            )
-            .RunAsync();
+            );
+        // Reopened files meet rows stored under a listing's former symbol: another security's figures
+        // must not end up under that name.
+        if (_workerOptions.ReconcileReusedFundSymbols)
+            upsert = upsert.UpdateIf(
+                (existing, incoming) => existing.ListedTicker == incoming.ListedTicker
+            );
+        await upsert.RunAsync();
     }
 
     private async Task<Dictionary<string, Guid>> BuildTickerMap(CancellationToken cancellationToken)
