@@ -95,8 +95,9 @@ public class TechnicalIndicatorPublishedCloseTests
         Last("vortex", sessions).Should().Equal(1m, 1m);
         // Straight there, the shortest way across the window's range: the least choppy reading there is.
         Last("chop", sessions).Should().Equal(0m);
-        // The true range itself still counts from the close as stated.
+        // The true range and ATR still count from the close as stated: nothing on the last day, 0.1 the day before.
         Last("tr", sessions).Should().Equal(0m);
+        Last("atr", sessions).Single().Should().BeApproximately(0.1m * 13 / 14 / 14, 0.0001m);
     }
 
     // The same two days after twenty with a range and no move: 0.9 of the last day against 0.1 on each of the others.
