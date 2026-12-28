@@ -1,5 +1,4 @@
 using Equibles.CommonStocks.Data.Models;
-using Equibles.CommonStocks.Repositories;
 using Equibles.Core.Extensions;
 using Equibles.Data;
 using Equibles.Sec.Data.Models;
@@ -95,11 +94,22 @@ internal sealed class CoverEvidenceWriter(EquiblesFinancialDbContext dbContext)
                     && evidence.XbrlContentId == source.XbrlContentId
                 )
                     return;
+                // Only its CIKs decide; loading the company would bring its securities and listings along.
                 var issuer =
-                    await new EquityIssuerRepository(dbContext).Get(source.EquityIssuerId)
+                    await dbContext
+                        .Set<EquityIssuer>()
+                        .AsNoTracking()
+                        .Where(row => row.Id == source.EquityIssuerId)
+                        .Select(row => new { row.Cik, row.SecondaryCiks })
+                        .SingleOrDefaultAsync(cancellationToken)
                     ?? throw new InvalidOperationException(
                         "The filing's native issuer is missing."
                     );
+                var ciks = new EquityIssuer
+                {
+                    Cik = issuer.Cik,
+                    SecondaryCiks = issuer.SecondaryCiks,
+                };
                 evidence ??= _repository.Add(new IssuerCoverEvidence { DocumentId = document.Id });
                 evidence.XbrlContentId = source.XbrlContentId.Value;
                 evidence.EquityIssuerId = source.EquityIssuerId;
@@ -112,12 +122,12 @@ internal sealed class CoverEvidenceWriter(EquiblesFinancialDbContext dbContext)
                 Replace(
                     evidence.Id,
                     evidence.Registrations,
-                    Own(cover.CoverRegistrations, row => row.Context, Build, issuer)
+                    Own(cover.CoverRegistrations, row => row.Context, Build, ciks)
                 );
                 Replace(
                     evidence.Id,
                     evidence.ShareCounts,
-                    Own(cover.CoverShareCounts, row => row.Context, Build, issuer)
+                    Own(cover.CoverShareCounts, row => row.Context, Build, ciks)
                 );
                 await _repository.SaveChanges();
             },

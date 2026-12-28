@@ -720,7 +720,10 @@ public class CoverEvidenceTests : ParadeDbMcpTestBase
         }
         else
         {
-            stored.XbrlContent = Capture(envelope);
+            // Added by hand: found through the document alone, a file that has its key counts as stored.
+            var capture = Capture(envelope);
+            context.Add(capture);
+            stored.XbrlContent = capture;
             stored.XbrlUncompressedSize = envelope.Length;
         }
         stored.XbrlFactsVersion = 0;

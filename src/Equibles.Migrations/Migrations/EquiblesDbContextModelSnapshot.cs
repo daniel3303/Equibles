@@ -10333,6 +10333,56 @@ namespace Equibles.Migrations.Migrations
                     b.ToTable("FinancialFactsSyncStatus");
                 });
 
+            modelBuilder.Entity("Equibles.Sec.FinancialFacts.Data.Models.IssuerCoverEvidence", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("AccessionNumber")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<int>("AttemptVersion")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTime?>("AttemptedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("Attempts")
+                        .HasColumnType("integer");
+
+                    b.Property<Guid>("DocumentId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("EquityIssuerId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateOnly>("FiledDate")
+                        .HasColumnType("date");
+
+                    b.Property<string>("Form")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<int>("ReaderVersion")
+                        .HasColumnType("integer");
+
+                    b.Property<Guid>("XbrlContentId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("DocumentId")
+                        .IsUnique();
+
+                    b.HasIndex("XbrlContentId");
+
+                    b.HasIndex("EquityIssuerId", "FiledDate");
+
+                    b.ToTable("IssuerCoverEvidence");
+                });
+
             modelBuilder.Entity("Equibles.Sec.FinancialFacts.Data.Models.IssuerCoverNameChange", b =>
                 {
                     b.Property<Guid>("Id")
@@ -10377,6 +10427,160 @@ namespace Equibles.Migrations.Migrations
                     b.HasIndex("EquityIssuerId", "FiledDate");
 
                     b.ToTable("IssuerCoverNameChange");
+                });
+
+            modelBuilder.Entity("Equibles.Sec.FinancialFacts.Data.Models.IssuerCoverRegistration", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("ClassAxis")
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)");
+
+                    b.Property<int>("ClassEvidence")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("ClassMember")
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)");
+
+                    b.Property<int>("Conflicts")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("ContextId")
+                        .HasMaxLength(512)
+                        .HasColumnType("character varying(512)");
+
+                    b.Property<string>("DimensionsKey")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<string>("ExchangeName")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<string>("FiledTradingSymbol")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<string>("FilerCik")
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<Guid>("IssuerCoverEvidenceId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("LegalEntityMember")
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)");
+
+                    b.Property<DateOnly?>("PeriodEnd")
+                        .HasColumnType("date");
+
+                    b.Property<DateOnly?>("PeriodStart")
+                        .HasColumnType("date");
+
+                    b.Property<string>("RegistrantCik")
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<int>("RegistrantEvidence")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("RowNumber")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("Title")
+                        .IsRequired()
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
+
+                    b.Property<string>("TradingSymbol")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("IssuerCoverEvidenceId", "RowNumber")
+                        .IsUnique();
+
+                    b.ToTable("IssuerCoverRegistration");
+                });
+
+            modelBuilder.Entity("Equibles.Sec.FinancialFacts.Data.Models.IssuerCoverShareCount", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateOnly?>("AsOfDate")
+                        .HasColumnType("date");
+
+                    b.Property<string>("ClassAxis")
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)");
+
+                    b.Property<int>("ClassEvidence")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("ClassMember")
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)");
+
+                    b.Property<int>("Conflicts")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("ContextId")
+                        .HasMaxLength(512)
+                        .HasColumnType("character varying(512)");
+
+                    b.Property<int?>("Decimals")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("DimensionsKey")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<string>("FilerCik")
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<Guid>("IssuerCoverEvidenceId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("LegalEntityMember")
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)");
+
+                    b.Property<DateOnly?>("PeriodEnd")
+                        .HasColumnType("date");
+
+                    b.Property<DateOnly?>("PeriodStart")
+                        .HasColumnType("date");
+
+                    b.Property<string>("RegistrantCik")
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<int>("RegistrantEvidence")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("RowNumber")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("Unit")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<decimal?>("Value")
+                        .HasColumnType("numeric");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("IssuerCoverEvidenceId", "RowNumber")
+                        .IsUnique();
+
+                    b.ToTable("IssuerCoverShareCount");
                 });
 
             modelBuilder.Entity("Equibles.Sec.FinancialFacts.Data.Models.IssuerCoverStatement", b =>
@@ -12216,6 +12420,33 @@ namespace Equibles.Migrations.Migrations
                     b.Navigation("Issuer");
                 });
 
+            modelBuilder.Entity("Equibles.Sec.FinancialFacts.Data.Models.IssuerCoverEvidence", b =>
+                {
+                    b.HasOne("Equibles.Sec.Data.Models.Document", "Document")
+                        .WithMany()
+                        .HasForeignKey("DocumentId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("Equibles.CommonStocks.Data.Models.EquityIssuer", "Issuer")
+                        .WithMany()
+                        .HasForeignKey("EquityIssuerId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Equibles.Media.Data.Models.File", "XbrlContent")
+                        .WithMany()
+                        .HasForeignKey("XbrlContentId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Document");
+
+                    b.Navigation("Issuer");
+
+                    b.Navigation("XbrlContent");
+                });
+
             modelBuilder.Entity("Equibles.Sec.FinancialFacts.Data.Models.IssuerCoverNameChange", b =>
                 {
                     b.HasOne("Equibles.Sec.Data.Models.Document", "Document")
@@ -12233,6 +12464,28 @@ namespace Equibles.Migrations.Migrations
                     b.Navigation("Document");
 
                     b.Navigation("Issuer");
+                });
+
+            modelBuilder.Entity("Equibles.Sec.FinancialFacts.Data.Models.IssuerCoverRegistration", b =>
+                {
+                    b.HasOne("Equibles.Sec.FinancialFacts.Data.Models.IssuerCoverEvidence", "Evidence")
+                        .WithMany("Registrations")
+                        .HasForeignKey("IssuerCoverEvidenceId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Evidence");
+                });
+
+            modelBuilder.Entity("Equibles.Sec.FinancialFacts.Data.Models.IssuerCoverShareCount", b =>
+                {
+                    b.HasOne("Equibles.Sec.FinancialFacts.Data.Models.IssuerCoverEvidence", "Evidence")
+                        .WithMany("ShareCounts")
+                        .HasForeignKey("IssuerCoverEvidenceId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Evidence");
                 });
 
             modelBuilder.Entity("Equibles.Sec.FinancialFacts.Data.Models.IssuerCoverStatement", b =>
@@ -12520,6 +12773,13 @@ namespace Equibles.Migrations.Migrations
             modelBuilder.Entity("Equibles.Sec.FinancialFacts.Data.Models.FinancialDimensionSet", b =>
                 {
                     b.Navigation("Members");
+                });
+
+            modelBuilder.Entity("Equibles.Sec.FinancialFacts.Data.Models.IssuerCoverEvidence", b =>
+                {
+                    b.Navigation("Registrations");
+
+                    b.Navigation("ShareCounts");
                 });
 
             modelBuilder.Entity("Equibles.Sec.FinancialFacts.Data.Models.ReleaseStatementRead", b =>
