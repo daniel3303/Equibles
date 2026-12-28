@@ -399,7 +399,9 @@ public partial class PerShareScaleGateTests
         reads.Should().Equal(json.XbrlContentId);
         var version = XbrlFactExtractionService.CurrentVersion;
         // The tries spent before are gone, which only the currency list grants.
-        (await Attempts(json)).Should().Be((version, 0, version));
+        (await Attempts(json))
+            .Should()
+            .Be((version, 0, version));
 
         await worker.Run();
 
