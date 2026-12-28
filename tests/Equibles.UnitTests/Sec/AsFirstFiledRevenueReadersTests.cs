@@ -442,7 +442,8 @@ public sealed class AsFirstFiledRevenueReadersTests : IDisposable
 
     // Its Revenues tag covers half of the total its 2023 report proves. Where the later report proves the restated
     // total too, that one takes the first one's place, so no quarter comes from a figure the readers do not show.
-    // Where it proves nothing, the series keeps the year at the proven total and works the quarter out from it.
+    // Where it proves nothing, the series keeps the year at the proven total and works the quarter out from it, and
+    // the statement compares the figures its quarter comes from, never the restated year it does not come from.
     [Theory]
     [InlineData(true, false, 15)]
     [InlineData(true, true, null)]
