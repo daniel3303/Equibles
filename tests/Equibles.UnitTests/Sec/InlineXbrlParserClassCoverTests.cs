@@ -498,6 +498,13 @@ public class InlineXbrlParserClassCoverTests
     [InlineData("12", "1.5", "INF", "ixt:num-dot-decimal", "shares")]
     [InlineData("12", "", "INF", "ixt:num-dot-decimal", "shares")]
     [InlineData("12", "400", "INF", "ixt:num-dot-decimal", "shares")]
+    [InlineData("12", "-2147483648", "INF", "ixt:num-dot-decimal", "shares")]
+    [InlineData("12", "2147483647", "INF", "ixt:num-dot-decimal", "shares")]
+    [InlineData("12", "-29", "INF", "ixt:num-dot-decimal", "shares")]
+    [InlineData("0.1", "-28", "INF", "ixt:num-dot-decimal", "shares")]
+    [InlineData("1.5", "-28", "INF", "ixt:num-dot-decimal", "shares")]
+    [InlineData("0.00000000000000000000000000001", "0", "INF", "ixt:num-dot-decimal", "shares")]
+    [InlineData("99999999999999999999999999999", "0", "INF", "ixt:num-dot-decimal", "shares")]
     [InlineData("12", "0", "many", "ixt:num-dot-decimal", "shares")]
     [InlineData("12", "0", "INF", "x:num-dot-decimal", "shares")]
     [InlineData("12", "0", "INF", "ixt:date-day-month", "shares")]
@@ -533,6 +540,57 @@ public class InlineXbrlParserClassCoverTests
         count.Value.Should().BeNull();
         count.Conflicts.Should().Be(CoverFieldConflict.ShareCount);
         count.Unit.Should().Be(unit == "shares" ? "shares" : null);
+    }
+
+    [Fact]
+    public void ParseEnvelope_RecordedCoverWithAnImpossibleScale_WithholdsThatCountAlone()
+    {
+        // The recorded report with one attribute changed: the first of its two counts is filed at scale 0.
+        var html = Recorded("ClassCovers", "liberty-tripadvisor-10k-2020.htm.gz");
+        var tag = html.LastIndexOf(
+            "<ix:nonFraction",
+            html.IndexOf(">72,227,256<", StringComparison.Ordinal),
+            StringComparison.Ordinal
+        );
+        var scale = html.IndexOf("scale=\"0\"", tag, StringComparison.Ordinal);
+        html = html[..scale] + "scale=\"-2147483648\"" + html[(scale + "scale=\"0\"".Length)..];
+
+        var cover = new InlineXbrlParser().ParseEnvelope(html);
+
+        cover
+            .CoverShareCounts.Select(count =>
+                (count.Value, count.Context.ClassMember, count.Conflicts)
+            )
+            .Should()
+            .Equal(
+                (null, ClassA, CoverFieldConflict.ShareCount),
+                (2_973_665m, ClassB, CoverFieldConflict.None)
+            );
+        cover
+            .CoverRegistrations.Select(row => (row.TradingSymbol, row.Context.ClassMember))
+            .Should()
+            .Equal(("LTRPA", ClassA), ("LTRPB", ClassB));
+        cover.CoverListings.Should().HaveCount(2);
+    }
+
+    [Fact]
+    public void ParseEnvelope_CountsScaledWithoutLoss_KeepEveryDigit()
+    {
+        decimal? Scaled(string text, string scale) =>
+            Parse(Context("C", ""), Count(text, scale))
+                .CoverShareCounts.Should()
+                .ContainSingle(count => count.Conflicts == CoverFieldConflict.None)
+                .Subject.Value;
+
+        Scaled("225.5", "3").Should().Be(225_500m);
+        Scaled("1,234,567", "-2").Should().Be(12_345.67m);
+        Scaled("0", "-28").Should().Be(0m);
+        Scaled("1", "-28").Should().Be(0.0000000000000000000000000001m);
+        // Neither number fits a decimal before its scale is applied, and both do after it.
+        Scaled("0.00000000000000000000000000001", "28").Should().Be(0.1m);
+        Scaled("12345678901234567890123456789000", "-6")
+            .Should()
+            .Be(12345678901234567890123456.789m);
     }
 
     [Theory]
