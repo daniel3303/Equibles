@@ -124,35 +124,44 @@ public static class StatementFourthQuarter
             var today = WorkToday(conceptId);
             return
                 checks != null
-                && Remainder(conceptId, checks, comparable) is { AsFirstFiled: true } first
+                && FirstFiled(conceptId, checks) is { } first
                 && checks.TakesOver(first, today)
                 ? first
                 : today;
         }
-        FinancialFact Remainder(
-            Guid conceptId,
-            FirstFiledReleaseChecks checks,
-            ComparableRevenueTotals totals
-        ) =>
-            Derive(
-                conceptId,
-                years[conceptId],
-                own,
-                vintages,
-                rejectNegativeConceptIds?.Contains(conceptId) == true,
-                checks,
-                reports,
-                removed,
-                totals
-            );
+        FinancialFact FirstFiled(Guid conceptId, FirstFiledReleaseChecks checks) =>
+            Gather(conceptId, years[conceptId], own, vintages) is { } figures
+                ? DerivedFourthQuarter.AsFirstFiled(
+                    figures.Rows,
+                    rejectNegativeConceptIds?.Contains(conceptId) == true,
+                    figures.Stated,
+                    comparable,
+                    checks,
+                    reports,
+                    removed
+                )
+                : null;
+        FinancialFact Remainder(Guid conceptId, ComparableRevenueTotals totals) =>
+            Gather(conceptId, years[conceptId], own, vintages) is { } figures
+                ? DerivedFourthQuarter
+                    .Append(
+                        figures.Rows,
+                        rejectNegativeConceptIds?.Contains(conceptId) == true,
+                        figures.Stated,
+                        totals,
+                        removed: removed
+                    )
+                    .Skip(figures.Rows.Count)
+                    .SingleOrDefault()
+                : null;
         FinancialFact WorkToday(Guid conceptId)
         {
-            var fourth = Remainder(conceptId, null, comparable);
+            var fourth = Remainder(conceptId, comparable);
             // The nine-month rule weighs its own two figures, so quarters that do not compare with the
             // year refuse the plain remainder, never the rule.
             if (fourth == null && comparable is { Claims.Count: > 0 })
             {
-                var unweighed = Remainder(conceptId, null, null);
+                var unweighed = Remainder(conceptId, null);
                 var proven = unweighed == null ? null : Corrected(unweighed);
                 return ReferenceEquals(proven, unweighed) ? null : proven;
             }
@@ -276,32 +285,6 @@ public static class StatementFourthQuarter
             );
         }
     }
-
-    private static FinancialFact Derive(
-        Guid conceptId,
-        IEnumerable<FinancialFact> yearFacts,
-        List<FinancialFact> own,
-        IReadOnlyCollection<FinancialFact> vintages,
-        bool rejectNegative,
-        FirstFiledReleaseChecks firstFiled,
-        IReadOnlyCollection<FinancialFact> laterReports,
-        IReadOnlyCollection<FinancialFact> removed,
-        ComparableRevenueTotals totals
-    ) =>
-        Gather(conceptId, yearFacts, own, vintages) is { } figures
-            ? DerivedFourthQuarter
-                .Append(
-                    figures.Rows,
-                    rejectNegative,
-                    figures.Stated,
-                    totals,
-                    firstFiled,
-                    laterReports: laterReports,
-                    removed: removed
-                )
-                .Skip(figures.Rows.Count)
-                .SingleOrDefault()
-            : null;
 
     // The first three quarters and the year as shown, in that order, and every version filed of the
     // concept; null where one of the four is missing.
