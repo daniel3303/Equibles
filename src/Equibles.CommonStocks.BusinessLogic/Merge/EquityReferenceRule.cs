@@ -44,7 +44,8 @@ public sealed record EquityReferenceRule(string Table)
     // Rows guarded by insert-time identity triggers are lifted out and re-inserted after the securities move.
     public bool Reinsert { get; init; }
 
-    // Columns a re-inserted row leaves at their default, as an owner change through an update would reset them.
+    // Columns a re-inserted row leaves at their default, as an owner change through an update would reset them. Never the
+    // column that holds the key a merge moves: rows to re-insert without it, or with it generated, refuse the merge.
     public IReadOnlyList<string> ReinsertResets { get; init; } = [];
 
     // Columns the survivor's own rows return to their default when two listings fold, because they were judged on
