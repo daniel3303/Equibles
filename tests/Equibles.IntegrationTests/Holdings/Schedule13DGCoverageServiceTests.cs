@@ -701,6 +701,7 @@ public class Schedule13DGCoverageServiceTests : IAsyncLifetime
                 FiledDate = cover.ReportingDate,
                 AccessionNumber = cover.AccessionNumber,
                 FullTitleDocumentId = cover.Id,
+                FullTitleXbrlContentId = cover.XbrlContentId,
             }
         );
         if (liveAlias)
@@ -785,6 +786,7 @@ public class Schedule13DGCoverageServiceTests : IAsyncLifetime
         (await db.Set<InstitutionalHolding>().AnyAsync()).Should().BeFalse();
 
         row.FullTitleDocumentId = cover.Id;
+        row.FullTitleXbrlContentId = cover.XbrlContentId;
         var earlierCopy = CoverFilingSeed.Create(
             security.EquityIssuerId,
             cover.AccessionNumber,
@@ -839,6 +841,7 @@ public class Schedule13DGCoverageServiceTests : IAsyncLifetime
                     FiledDate = cover.ReportingDate,
                     AccessionNumber = cover.AccessionNumber,
                     FullTitleDocumentId = cover.Id,
+                    FullTitleXbrlContentId = cover.XbrlContentId,
                 }
             );
         }

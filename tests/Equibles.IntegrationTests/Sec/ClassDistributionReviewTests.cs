@@ -178,6 +178,7 @@ public class ClassDistributionReviewTests(ParadeDbFixture fixture) : ParadeDbMcp
             AccessionNumber = cover.AccessionNumber,
             FiledDate = cover.ReportingDate,
             FullTitleDocumentId = proven ? cover.Id : null,
+            FullTitleXbrlContentId = proven ? cover.XbrlContentId : null,
         };
         DbContext.AddRange(cover, row);
         await DbContext.SaveChangesAsync();
@@ -202,6 +203,7 @@ public class ClassDistributionReviewTests(ParadeDbFixture fixture) : ParadeDbMcp
                 FiledDate = cover.ReportingDate,
                 AccessionNumber = cover.AccessionNumber,
                 FullTitleDocumentId = cover.Id,
+                FullTitleXbrlContentId = cover.XbrlContentId,
             }
         );
         await DbContext.SaveChangesAsync();
@@ -214,6 +216,7 @@ public class ClassDistributionReviewTests(ParadeDbFixture fixture) : ParadeDbMcp
         (await DbContext.Set<CashDividendRefusal>().AnyAsync()).Should().BeFalse();
 
         row.FullTitleDocumentId = cover.Id;
+        row.FullTitleXbrlContentId = cover.XbrlContentId;
         await DbContext.SaveChangesAsync();
         await Review().Run(null, default);
         var saved = await Saved();

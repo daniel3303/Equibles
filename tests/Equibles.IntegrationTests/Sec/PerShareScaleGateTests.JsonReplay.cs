@@ -330,6 +330,7 @@ public partial class PerShareScaleGateTests
                 TradingSymbol = "PLAIN",
                 Title = "Common",
                 FullTitleDocumentId = json.Id,
+                FullTitleXbrlContentId = json.XbrlContentId,
                 AccessionNumber = json.AccessionNumber,
                 FiledDate = json.ReportingDate,
             }

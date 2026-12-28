@@ -255,6 +255,7 @@ public class XbrlFactExtractionServiceCoverListingsTests : ParadeDbMcpTestBase
         read.Id.Should().Be(original.Id);
         read.Title.Should().Be(original.Title);
         read.FullTitleDocumentId.Should().Be(document.Id);
+        read.FullTitleXbrlContentId.Should().Be(document.XbrlContentId);
         (await ReloadStock(stock))
             .Presentation.Listing.Security.RegistrationType.Should()
             .Be(ListedSecurityType.CommonShares);
@@ -279,6 +280,7 @@ public class XbrlFactExtractionServiceCoverListingsTests : ParadeDbMcpTestBase
         var replacement = await registrations.AsNoTracking().SingleAsync();
         replacement.Title.Should().Be("Common Units");
         replacement.FullTitleDocumentId.Should().BeNull();
+        replacement.FullTitleXbrlContentId.Should().BeNull();
     }
 
     [Theory]

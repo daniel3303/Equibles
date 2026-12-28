@@ -159,6 +159,7 @@ public class CusipHandoverVerdictServiceTests : IAsyncLifetime
             row.Title = "Common";
             var filing = CoverFilingSeed.Create(_issuerId, row.AccessionNumber, version);
             row.FullTitleDocumentId = read ? filing.Id : null;
+            row.FullTitleXbrlContentId = read ? filing.XbrlContentId : null;
             context.Add(filing);
             await context.SaveChangesAsync();
         }

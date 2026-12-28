@@ -458,6 +458,7 @@ public class EquityIssuerMergeTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
                 FiledDate = filing.ReportingDate,
                 AccessionNumber = filing.AccessionNumber,
                 FullTitleDocumentId = filing.Id,
+                FullTitleXbrlContentId = filing.XbrlContentId,
             }
         );
         var evidence = await Evidence();
@@ -470,6 +471,7 @@ public class EquityIssuerMergeTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
         var row = await DbContext.Set<IssuerSecurityRegistration>().SingleAsync();
         row.EquityIssuerId.Should().Be(survivor.Id);
         row.FullTitleDocumentId.Should().BeNull();
+        row.FullTitleXbrlContentId.Should().BeNull();
     }
 
     [Fact]

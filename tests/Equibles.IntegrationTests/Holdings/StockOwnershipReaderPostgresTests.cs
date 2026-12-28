@@ -286,6 +286,7 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
             TradingSymbol = "NVDAB",
             AccessionNumber = cover.AccessionNumber,
             FullTitleDocumentId = cover.Id,
+            FullTitleXbrlContentId = cover.XbrlContentId,
             FiledDate = cover.ReportingDate,
         };
         DbContext.AddRange(cover, row);

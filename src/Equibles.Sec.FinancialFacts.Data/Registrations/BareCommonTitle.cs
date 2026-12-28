@@ -27,21 +27,43 @@ public static class BareCommonTitle
         && securityTitle.Trim().Equals("Common", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
+    /// The documents whose current capture the extractor can read an SEC cover from.
+    /// </summary>
+    public static IQueryable<Document> ReadableCovers(IQueryable<Document> documents) =>
+        documents.Where(document =>
+            document.XbrlStatus == XbrlCaptureStatus.Captured
+            && document.XbrlContentId != null
+            && (document.XbrlType == null || document.XbrlType == XbrlType.InlineIxbrl)
+            && (
+                document.XbrlUncompressedSize == null
+                || document.XbrlUncompressedSize <= Document.MaxParseableXbrlBytes
+            )
+            && document.AccessionNumber != null
+            && document.AccessionNumber != ""
+            && document.DocumentType != DocumentType.EsefAnnualReport
+            && document.DocumentType != DocumentType.EsefReport
+        );
+
+    /// <summary>
     /// The stored rows with this title whose own filing was read in full. Each row proves the title of its own
-    /// issuer and symbol only. A skipped extraction can advance the version without reading the cover,
-    /// and an older captured copy can still hold a different ending.
+    /// issuer and symbol only, and only while the document still holds the capture it was read from. A skipped
+    /// extraction, or one of a capture since replaced, can advance the version without reading the cover, and an
+    /// older captured copy can still hold a different ending.
     /// </summary>
     public static IQueryable<IssuerSecurityRegistration> ReadInFull(
         IQueryable<IssuerSecurityRegistration> registrations,
         IQueryable<Document> documents
-    ) =>
-        registrations.Where(row =>
+    )
+    {
+        var covers = ReadableCovers(documents);
+        return registrations.Where(row =>
             row.Title.Trim().ToLower() == "common"
             && row.AccessionNumber != null
             && row.FullTitleDocumentId != null
-            && documents.Any(document =>
+            && row.FullTitleXbrlContentId != null
+            && covers.Any(document =>
                 document.Id == row.FullTitleDocumentId
-                && document.AccessionNumber != null
+                && document.XbrlContentId == row.FullTitleXbrlContentId
                 && document.AccessionNumber == row.AccessionNumber
                 && document.EquityIssuerId == row.EquityIssuerId
                 && document.XbrlFactsVersion >= ReadInFullVersion
@@ -54,6 +76,7 @@ public static class BareCommonTitle
                 && document.XbrlFactsVersion < ReadInFullVersion
             )
         );
+    }
 
     /// <summary>
     /// Restamping retains the filed kind even when the only matching line has stopped trading.

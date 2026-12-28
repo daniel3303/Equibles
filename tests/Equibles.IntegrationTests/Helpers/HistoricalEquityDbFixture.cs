@@ -66,6 +66,7 @@ public sealed class HistoricalEquityDbFixture : ParadeDbFixture
         + "\"Symbol\" character varying(32) NOT NULL, \"FirstSettledOn\" date NOT NULL, \"LastSettledOn\" date NOT NULL, "
         + "PRIMARY KEY (\"Cusip\", \"Symbol\"));"
         + "ALTER TABLE \"IssuerSecurityRegistration\" ADD COLUMN \"FullTitleDocumentId\" uuid NULL;"
+        + "ALTER TABLE \"IssuerSecurityRegistration\" ADD COLUMN \"FullTitleXbrlContentId\" uuid NULL;"
         + "ALTER TABLE \"Document\" ADD COLUMN \"TradingPlansAttempts\" integer NOT NULL DEFAULT 0;"
         + "ALTER TABLE \"Document\" ADD COLUMN \"TradingPlansVersion\" integer NOT NULL DEFAULT 0;"
         + "ALTER TABLE \"Document\" ADD COLUMN \"XbrlFactsAttemptVersion\" integer NOT NULL DEFAULT 0;"

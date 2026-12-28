@@ -5,8 +5,15 @@ namespace Equibles.IntegrationTests.Helpers;
 /// <summary>The captured filing behind a stored 12(b) row, read at the given extraction version.</summary>
 public static class CoverFilingSeed
 {
-    public static Document Create(Guid issuerId, string accession, int xbrlFactsVersion) =>
-        new()
+    public static Document Create(Guid issuerId, string accession, int xbrlFactsVersion)
+    {
+        var capture = new Equibles.Media.Data.Models.File
+        {
+            Name = "xbrl-envelope",
+            Extension = "gz",
+            ContentType = "application/gzip",
+        };
+        return new Document
         {
             EquityIssuerId = issuerId,
             Content = new Equibles.Media.Data.Models.File
@@ -21,6 +28,9 @@ public static class CoverFilingSeed
             AccessionNumber = accession,
             XbrlStatus = XbrlCaptureStatus.Captured,
             XbrlType = XbrlType.InlineIxbrl,
+            XbrlContent = capture,
+            XbrlContentId = capture.Id,
             XbrlFactsVersion = xbrlFactsVersion,
         };
+    }
 }

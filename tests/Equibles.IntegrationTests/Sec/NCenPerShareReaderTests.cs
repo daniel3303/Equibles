@@ -383,6 +383,7 @@ public class NCenPerShareReaderTests : IAsyncLifetime
             FiledDate = cover.ReportingDate,
             AccessionNumber = cover.AccessionNumber,
             FullTitleDocumentId = cover.Id,
+            FullTitleXbrlContentId = cover.XbrlContentId,
         };
         _db.AddRange(cover, row);
         return (cover, row);

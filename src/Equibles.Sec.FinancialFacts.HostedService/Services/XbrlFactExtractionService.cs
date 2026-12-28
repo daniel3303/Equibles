@@ -386,29 +386,31 @@ public class XbrlFactExtractionService
     /// </summary>
     public async Task<int> Extract(Document document, CancellationToken cancellationToken)
     {
+        // The document as loaded shows only that there is nothing to read here. What that takes back is decided by
+        // the stored one, which may have another capture by now.
         if (document.XbrlStatus != XbrlCaptureStatus.Captured)
         {
-            await WithdrawCoverEvidence(document, cancellationToken);
+            await WithdrawCoverEvidence(document, null, cancellationToken);
             return 0;
         }
         if (document.XbrlContent == null)
         {
-            await WithdrawCoverEvidence(document, cancellationToken);
-            await ClearSkippedTitleProof(document, cancellationToken);
+            await WithdrawCoverEvidence(document, null, cancellationToken);
+            await ClearSkippedTitleProof(document, null, cancellationToken);
             return 0;
         }
         // The natural key requires an accession; documents without one are
         // legacy/paper rows the capture path never marks Captured anyway.
         if (string.IsNullOrEmpty(document.AccessionNumber))
         {
-            await ClearSkippedTitleProof(document, cancellationToken);
+            await ClearSkippedTitleProof(document, null, cancellationToken);
             return 0;
         }
-        var envelope = await ReadEnvelope(document);
+        var (envelope, refusedCapture) = await ReadEnvelope(document);
         if (envelope == null)
         {
-            await WithdrawCoverEvidence(document, cancellationToken);
-            await ClearSkippedTitleProof(document, cancellationToken);
+            await WithdrawCoverEvidence(document, refusedCapture, cancellationToken);
+            await ClearSkippedTitleProof(document, refusedCapture, cancellationToken);
             return 0;
         }
 
@@ -418,7 +420,7 @@ public class XbrlFactExtractionService
         List<UnreadableXbrlFigure> unreadable = [];
         if (document.XbrlType == XbrlType.StandaloneXbrl)
         {
-            await WithdrawCoverEvidence(document, cancellationToken);
+            await WithdrawCoverEvidence(document, null, cancellationToken);
             parsed = _standaloneParser.Parse(envelope);
         }
         else if (document.XbrlType == XbrlType.JsonXbrl)
@@ -465,7 +467,7 @@ public class XbrlFactExtractionService
 
         var esef = document.DocumentType?.IsEsef() == true;
         if (esef || document.XbrlType == XbrlType.StandaloneXbrl)
-            await ClearSkippedTitleProof(document, cancellationToken);
+            await ClearSkippedTitleProof(document, null, cancellationToken);
         if (esef)
         {
             var cutoff =
@@ -689,8 +691,9 @@ public class XbrlFactExtractionService
         return persistedCount;
     }
 
-    // The captured envelope's text, or null when it is above the parse ceiling.
-    private async Task<string> ReadEnvelope(Document document)
+    // The captured envelope's text, or null when it is above the parse ceiling. Only a capture that was opened is
+    // named as refused: a recorded size can belong to one that has been replaced.
+    private async Task<(string Text, Guid? RefusedCapture)> ReadEnvelope(Document document)
     {
         if (document.XbrlUncompressedSize > MaxParseableEnvelopeBytes)
         {
@@ -702,7 +705,7 @@ public class XbrlFactExtractionService
                 document.XbrlUncompressedSize,
                 MaxParseableEnvelopeBytes
             );
-            return null;
+            return (null, null);
         }
 
         var content = GzipCompressor.Decompress(
@@ -725,10 +728,10 @@ public class XbrlFactExtractionService
                 content.LongLength,
                 MaxParseableEnvelopeBytes
             );
-            return null;
+            return (null, document.XbrlContentId);
         }
 
-        return Encoding.UTF8.GetString(content);
+        return (Encoding.UTF8.GetString(content), null);
     }
 
     /// <summary>
@@ -737,10 +740,10 @@ public class XbrlFactExtractionService
     /// </summary>
     internal async Task ReadCoverEvidence(Document document, CancellationToken cancellationToken)
     {
-        var envelope = await ReadEnvelope(document);
+        var (envelope, refusedCapture) = await ReadEnvelope(document);
         if (envelope == null)
         {
-            await WithdrawCoverEvidence(document, cancellationToken);
+            await WithdrawCoverEvidence(document, refusedCapture, cancellationToken);
             return;
         }
         await PersistCoverEvidence(
@@ -762,7 +765,11 @@ public class XbrlFactExtractionService
     }
 
     // A capture that cannot be read as a cover leaves nothing an earlier one of the filing stated.
-    private async Task WithdrawCoverEvidence(Document document, CancellationToken cancellationToken)
+    private async Task WithdrawCoverEvidence(
+        Document document,
+        Guid? refusedCapture,
+        CancellationToken cancellationToken
+    )
     {
         if (document.DocumentType?.IsEsef() == true)
             return;
@@ -770,7 +777,7 @@ public class XbrlFactExtractionService
         var dbContext = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
         await new CoverEvidenceWriter(dbContext).WithdrawUnreadable(
             document.Id,
-            document.XbrlContentId,
+            refusedCapture,
             cancellationToken
         );
     }
@@ -1666,9 +1673,12 @@ public class XbrlFactExtractionService
             }
 
             row.Title = listing.Title.TruncateToFit(ListingTitleMaxLength);
-            row.FullTitleDocumentId = BareCommonTitle.Is(listing.Title) ? document.Id : null;
+            var provesCommon =
+                BareCommonTitle.Is(listing.Title) && document.XbrlContentId.HasValue;
+            row.FullTitleDocumentId = provesCommon ? document.Id : null;
+            row.FullTitleXbrlContentId = provesCommon ? document.XbrlContentId : null;
             if (symbol == tickerSymbol)
-                readCommonForTicker = row.FullTitleDocumentId.HasValue;
+                readCommonForTicker = provesCommon;
             row.ExchangeName = listing.ExchangeName.TruncateToFit(ListingExchangeMaxLength);
             row.AccessionNumber = document.AccessionNumber;
             row.FiledDate = document.ReportingDate;
@@ -1696,24 +1706,36 @@ public class XbrlFactExtractionService
         await listedRepository.SaveChanges();
     }
 
-    // A reopened document can receive a new version even when its replacement cover was never read.
-    // Keep the registration, but do not revive proof earned by the previous contents of this document.
+    // Clears the proof of a title whose capture is gone, can no longer be read as a cover, or was refused on opening.
+    // BareCommonTitle.ReadInFull already passes over all but the last. The registration itself stays.
     private async Task ClearSkippedTitleProof(
         Document document,
+        Guid? refusedCapture,
         CancellationToken cancellationToken
     )
     {
         using var scope = _scopeFactory.CreateScope();
-        var registrations = new IssuerSecurityRegistrationRepository(
-            scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>()
-        );
-        var proven = registrations
+        var dbContext = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
+        var covers = BareCommonTitle.ReadableCovers(dbContext.Set<Document>());
+        var unproven = new IssuerSecurityRegistrationRepository(dbContext)
             .GetByIssuerId(document.EquityIssuerId)
-            .Where(row => row.FullTitleDocumentId == document.Id);
-        // Keep skips read-only in the usual case. Recheck the document on write in case a newer filing won.
-        if (await proven.AnyAsync(cancellationToken))
-            await proven.ExecuteUpdateAsync(
-                setters => setters.SetProperty(row => row.FullTitleDocumentId, (Guid?)null),
+            .Where(row =>
+                row.FullTitleDocumentId == document.Id
+                && (
+                    row.FullTitleXbrlContentId == refusedCapture
+                    || !covers.Any(cover =>
+                        cover.Id == document.Id
+                        && cover.XbrlContentId == row.FullTitleXbrlContentId
+                    )
+                )
+            );
+        // Keep skips read-only in the usual case. The update tests the stored document again.
+        if (await unproven.AnyAsync(cancellationToken))
+            await unproven.ExecuteUpdateAsync(
+                setters =>
+                    setters
+                        .SetProperty(row => row.FullTitleDocumentId, (Guid?)null)
+                        .SetProperty(row => row.FullTitleXbrlContentId, (Guid?)null),
                 cancellationToken
             );
     }

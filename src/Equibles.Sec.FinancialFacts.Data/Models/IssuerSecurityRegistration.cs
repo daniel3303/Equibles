@@ -52,6 +52,12 @@ public class IssuerSecurityRegistration
     /// </summary>
     public Guid? FullTitleDocumentId { get; set; }
 
+    /// <summary>
+    /// The capture of that document the title was read from, set and cleared with it. A recapture keeps the document
+    /// and its accession, so only this tells the cover that was read from the one that replaced it.
+    /// </summary>
+    public Guid? FullTitleXbrlContentId { get; set; }
+
     /// <summary>Filing date of that filing — newer statements replace older ones.</summary>
     public DateOnly FiledDate { get; set; }
 }

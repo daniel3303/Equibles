@@ -16,6 +16,12 @@ namespace Equibles.Migrations.Migrations
                 table: "IssuerSecurityRegistration",
                 type: "uuid",
                 nullable: true);
+
+            migrationBuilder.AddColumn<Guid>(
+                name: "FullTitleXbrlContentId",
+                table: "IssuerSecurityRegistration",
+                type: "uuid",
+                nullable: true);
         }
 
         /// <inheritdoc />
@@ -23,6 +29,10 @@ namespace Equibles.Migrations.Migrations
         {
             migrationBuilder.DropColumn(
                 name: "FullTitleDocumentId",
+                table: "IssuerSecurityRegistration");
+
+            migrationBuilder.DropColumn(
+                name: "FullTitleXbrlContentId",
                 table: "IssuerSecurityRegistration");
         }
     }

@@ -185,7 +185,10 @@ public static class CommonEquityReferenceRules
         // A collision here means two records disagree about the same filing or listing; an operator decides.
         new("EquityListingRetirementEvidence"),
         // The filing may move too, but its cover was read for the retired issuer.
-        new("IssuerSecurityRegistration") { MoveResets = ["FullTitleDocumentId"] },
+        new("IssuerSecurityRegistration")
+        {
+            MoveResets = ["FullTitleDocumentId", "FullTitleXbrlContentId"],
+        },
         new("InstitutionalHolding"),
         new("StockQuarterlyActivity"),
         new("StockQuarterlyActivityCombined"),

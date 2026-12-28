@@ -218,6 +218,7 @@ public class RegistrationTypeRestampTests : ParadeDbMcpTestBase
             Title = "Common",
             AccessionNumber = filing.AccessionNumber,
             FullTitleDocumentId = filing.Id,
+            FullTitleXbrlContentId = filing.XbrlContentId,
             FiledDate = filing.ReportingDate,
         };
         DbContext.Add(row);

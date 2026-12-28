@@ -14,7 +14,7 @@ using Pgvector;
 namespace Equibles.Migrations.Migrations
 {
     [DbContext(typeof(EquiblesFinancialDbContext))]
-    [Migration("20261228075841_AddRegistrationFullTitleDocument")]
+    [Migration("20261228082337_AddRegistrationFullTitleDocument")]
     partial class AddRegistrationFullTitleDocument
     {
         /// <inheritdoc />
@@ -10703,6 +10703,9 @@ namespace Equibles.Migrations.Migrations
                         .HasColumnType("date");
 
                     b.Property<Guid?>("FullTitleDocumentId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("FullTitleXbrlContentId")
                         .HasColumnType("uuid");
 
                     b.Property<string>("Title")

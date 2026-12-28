@@ -44,7 +44,7 @@ public class DividendToolsTests : ParadeDbMcpTestBase
         EquityIssuer stock,
         string symbol,
         string title = "Common Stock, par value $0.01 per share",
-        Guid? fullTitleDocumentId = null
+        Document fullTitleFiling = null
     )
     {
         DbContext.Add(
@@ -53,7 +53,8 @@ public class DividendToolsTests : ParadeDbMcpTestBase
                 EquityIssuerId = stock.Id,
                 TradingSymbol = symbol,
                 Title = title,
-                FullTitleDocumentId = fullTitleDocumentId,
+                FullTitleDocumentId = fullTitleFiling?.Id,
+                FullTitleXbrlContentId = fullTitleFiling?.XbrlContentId,
                 AccessionNumber = "0000000000-26-000001",
                 FiledDate = DateOnly.FromDateTime(DateTime.UtcNow).AddMonths(-2),
             }
@@ -294,7 +295,7 @@ public class DividendToolsTests : ParadeDbMcpTestBase
         var stock = await SeedStock("BHF", "Brighthouse Financial, Inc.");
         var filing = CoverFilingSeed.Create(stock.Id, "0000000000-26-000001", 29);
         DbContext.Add(filing);
-        await SeedRegistration(stock, "BHF", title, title == "Common" ? filing.Id : null);
+        await SeedRegistration(stock, "BHF", title, title == "Common" ? filing : null);
         await SeedFact(stock, "Revenues", 8_000_000_000m);
         if (preferredOnly)
         {

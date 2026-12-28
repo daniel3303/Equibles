@@ -304,6 +304,8 @@ public class XbrlFactExtractionServiceExtractTests : ParadeDbMcpTestBase
     {
         var issuer = Equibles.TestSupport.EquityIssuerSeed.Create(Ticker: "PLAIN");
         var filing = CoverFilingSeed.Create(issuer.Id, Accession, version);
+        filing.XbrlContent = null;
+        filing.XbrlContentId = null;
         filing.XbrlFactsAttempts = attempts;
         filing.XbrlFactsAttemptVersion = version;
         DbContext.AddRange(

@@ -554,6 +554,7 @@ public class CoverEvidenceTests : ParadeDbMcpTestBase
         await Stamp(document);
 
         (await ProvenBy()).Should().Equal(other.Id);
+        (await Proofs()).Should().BeEquivalentTo([(other.Id, other.XbrlContentId.Value)]);
         (await EvidenceDocuments()).Should().Equal(other.Id);
         (await LatestRows()).Should().HaveCount(2).And.OnlyContain(row => row.Title == "Common");
     }
@@ -603,6 +604,7 @@ public class CoverEvidenceTests : ParadeDbMcpTestBase
                     .Set<IssuerSecurityRegistration>()
                     .ExecuteUpdateAsync(set =>
                         set.SetProperty(row => row.FullTitleDocumentId, (Guid?)null)
+                            .SetProperty(row => row.FullTitleXbrlContentId, (Guid?)null)
                     );
         }
         var loaded = await Load(document);
@@ -612,11 +614,155 @@ public class CoverEvidenceTests : ParadeDbMcpTestBase
         (await Stored(document)).Registrations.Single().Title.Should().Be("Common");
         (await ProvenBy()).Should().Equal(proven ? [document.Id] : []);
 
-        loaded.XbrlUncompressedSize = XbrlFactExtractionService.MaxParseableEnvelopeBytes + 1;
+        await Change(
+            document,
+            stored =>
+                stored.XbrlUncompressedSize =
+                    XbrlFactExtractionService.MaxParseableEnvelopeBytes + 1
+        );
+        loaded = await Load(document);
         await WithService(service => service.ReadCoverEvidence(loaded, CancellationToken.None));
 
         (await EvidenceDocuments()).Should().BeEmpty();
-        (await ProvenBy()).Should().Equal(proven ? [document.Id] : []);
+        (await Proofs())
+            .Should()
+            .BeEquivalentTo(
+                proven
+                    ? [(document.Id, document.XbrlContentId.Value)]
+                    : Array.Empty<(Guid, Guid)>()
+            );
+    }
+
+    // A recapture keeps the document and its accession. Until its cover is read, a version stamp from a late reader of
+    // the old one must not carry the old title over; a read of its own proves the title again.
+    [Theory]
+    [InlineData("Common", true)]
+    [InlineData("Common Units", false)]
+    public async Task Recapture_StampedBeforeItIsRead_IsNotProvenByTheOldCapture(
+        string title,
+        bool provenOnceRead
+    )
+    {
+        var document = await SeedCommon("PLAIN", "0000000101");
+        await Recapture(document, Cover(title, null).Replace(">ACME<", ">PLAIN<"));
+        await Stamp(document);
+
+        (await ProvenBy()).Should().BeEmpty();
+        (await LatestRows()).Single().Title.Should().Be("Common");
+
+        await Extract(document);
+        await Stamp(document);
+
+        var capture = (await Load(document)).XbrlContentId.Value;
+        capture.Should().NotBe(document.XbrlContentId.Value);
+        (await ProvenBy()).Should().Equal(provenOnceRead ? [document.Id] : []);
+        (await Proofs())
+            .Should()
+            .BeEquivalentTo(
+                provenOnceRead ? [(document.Id, capture)] : Array.Empty<(Guid, Guid)>()
+            );
+        (await LatestRows()).Single().Title.Should().Be(title);
+    }
+
+    // What a reader has in memory can be behind the store or was never loaded. Neither says anything about the stored
+    // capture, which still states the title.
+    [Theory]
+    [InlineData("content not loaded")]
+    [InlineData("not captured yet")]
+    [InlineData("another size")]
+    [InlineData("another type")]
+    [InlineData("no accession yet")]
+    public async Task Extract_LoadedDocumentBehindTheStoredOne_TakesNothingBack(string stale)
+    {
+        var document = await SeedCommon("PLAIN", "0000000101");
+        var loaded = await Load(document);
+        switch (stale)
+        {
+            case "content not loaded":
+                loaded.XbrlContent = null;
+                break;
+            case "not captured yet":
+                loaded.XbrlStatus = XbrlCaptureStatus.NotChecked;
+                break;
+            case "another size":
+                loaded.XbrlUncompressedSize =
+                    XbrlFactExtractionService.MaxParseableEnvelopeBytes + 1;
+                break;
+            case "another type":
+                loaded.XbrlType = XbrlType.StandaloneXbrl;
+                loaded.XbrlContent = Capture("<xbrl></xbrl>");
+                break;
+            case "no accession yet":
+                loaded.AccessionNumber = "";
+                break;
+        }
+
+        await WithService(service => service.Extract(loaded, CancellationToken.None));
+
+        (await ProvenBy()).Should().Equal(document.Id);
+        (await Stored(document)).Registrations.Single().Title.Should().Be("Common");
+    }
+
+    // Opening the old file proves that file too large, not the one that replaced it.
+    [Fact]
+    public async Task Extract_ReplacedCaptureProvesOversized_LeavesTheNewerProof()
+    {
+        var size = (int)XbrlFactExtractionService.MaxParseableEnvelopeBytes + 1;
+        var document = await SeedReport(
+            Seed("PLAIN", "0000000101"),
+            "0000000101-26-000001",
+            new DateOnly(2026, 3, 1),
+            DocumentType.EightK,
+            new string(' ', size)
+        );
+        await Change(document, stored => stored.XbrlUncompressedSize = null);
+        var late = await Load(document);
+        await Recapture(document, Cover("Common", null).Replace(">ACME<", ">PLAIN<"));
+        await Extract(document);
+        await Stamp(document);
+
+        await WithService(service => service.Extract(late, CancellationToken.None));
+
+        (await ProvenBy()).Should().Equal(document.Id);
+        (await Stored(document)).Registrations.Single().Title.Should().Be("Common");
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData(null)]
+    public async Task Extract_AccessionLost_ClearsTheTitleProof(string accession)
+    {
+        var document = await SeedCommon("PLAIN", "0000000101");
+        await Change(document, stored => stored.AccessionNumber = accession);
+
+        await Extract(document);
+
+        (await ProvenBy()).Should().BeEmpty();
+        (await Proofs()).Should().BeEmpty();
+        (await LatestRows()).Single().Title.Should().Be("Common");
+    }
+
+    // An earlier reader could keep a title's first words, so its rows stay told apart until their filing is read again,
+    // which the replay does only when it is switched on.
+    [Fact]
+    public async Task Sweep_EvidenceOfTheFirstReader_StaysMarkedUntilItsFilingIsRead()
+    {
+        var document = await SeedCommon("PLAIN", "0000000101");
+        await using (var context = Fixture.CreateDbContext())
+            await context
+                .Set<IssuerCoverEvidence>()
+                .ExecuteUpdateAsync(set =>
+                    set.SetProperty(row => row.ReaderVersion, 1)
+                        .SetProperty(row => row.AttemptVersion, 1)
+                );
+        await SeedClassEarnings(document, ClassA);
+        await Change(document, stored => stored.DocumentType = DocumentType.TenK);
+
+        await Sweep(allowance: new XbrlFactsExtractionOptions().CoverEvidenceReplayPerCycle);
+        (await Stored(document)).ReaderVersion.Should().Be(1);
+
+        await Extract(document);
+        (await Stored(document)).ReaderVersion.Should().Be(2);
     }
 
     [Fact]
@@ -842,6 +988,26 @@ public class CoverEvidenceTests : ParadeDbMcpTestBase
                     XbrlFactExtractionService.CurrentVersion
                 )
             );
+    }
+
+    private async Task Change(Document document, Action<Document> change)
+    {
+        await using var context = Fixture.CreateDbContext();
+        change(await context.Set<Document>().SingleAsync(row => row.Id == document.Id));
+        await context.SaveChangesAsync();
+    }
+
+    private async Task<List<(Guid Document, Guid Capture)>> Proofs()
+    {
+        await using var reader = Fixture.CreateDbContext();
+        var rows = await reader
+            .Set<IssuerSecurityRegistration>()
+            .Where(row => row.FullTitleDocumentId != null || row.FullTitleXbrlContentId != null)
+            .ToListAsync();
+        return rows.Select(row =>
+                (row.FullTitleDocumentId.Value, row.FullTitleXbrlContentId.Value)
+            )
+            .ToList();
     }
 
     private async Task<List<Guid>> ProvenBy()

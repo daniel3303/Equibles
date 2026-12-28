@@ -192,6 +192,7 @@ public class CompanySyncServicePresentationChoiceTests : ParadeDbMcpTestBase
         DbContext.AddRange(Registration(existing.Id, "BEATW", "Warrant"), common);
         var filing = CoverFilingSeed.Create(existing.Id, common.AccessionNumber, version);
         common.FullTitleDocumentId = read ? filing.Id : null;
+        common.FullTitleXbrlContentId = read ? filing.XbrlContentId : null;
         DbContext.Add(filing);
         await DbContext.SaveChangesAsync();
         DbContext.ChangeTracker.Clear();
