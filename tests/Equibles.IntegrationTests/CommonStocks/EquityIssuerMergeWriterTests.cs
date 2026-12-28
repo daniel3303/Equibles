@@ -120,9 +120,11 @@ public class EquityIssuerMergeWriterTests(ParadeDbFixture fixture) : ParadeDbMcp
                 UPDATE "WriterProbeApproval" AS approval SET "Approved" = FALSE
                 WHERE approval."AccessionNumber" = ANY({0}) AND NOT EXISTS (
                     SELECT 1 FROM "WriterProbe""{{0}}Figure" AS figure
-                    WHERE figure."AccessionNumber" = approval."AccessionNumber")
+                    WHERE figure."AccessionNumber" = approval."AccessionNumber"
+                        AND figure."EquityIssuerId" = {1})
                 """,
-                [accessions],
+                // Of the retired issuer still: the step runs before any row changes issuer.
+                [accessions, request.RetiredIssuerId],
                 cancellationToken
             );
             if (then != null)
