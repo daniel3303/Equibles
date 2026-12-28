@@ -66,13 +66,16 @@ public sealed class FirstFiledReleaseChecks
     /// <summary>
     /// Whether a quarter as first filed takes the place of <paramref name="today"/>, the one the reader shows
     /// without it: only where there is none, or to label the same figure. No figure goes blank or changes because
-    /// a host asked for these quarters.
+    /// a host asked for these quarters. One a later filing's nine months prove
+    /// (<see cref="DerivedFourthQuarter.IsConfirmed"/>) keeps its sources and their date even at the same figure: it
+    /// comes from the year shown, not only from the year's own report.
     /// </summary>
     public bool TakesOver(FinancialFact asFirstFiled, FinancialFact today) =>
         _showsAll
         || today == null
         || (today.PeriodEnd, today.Unit, today.Value)
-            == (asFirstFiled.PeriodEnd, asFirstFiled.Unit, asFirstFiled.Value);
+            == (asFirstFiled.PeriodEnd, asFirstFiled.Unit, asFirstFiled.Value)
+            && !DerivedFourthQuarter.IsConfirmed(today);
 
     /// <summary>The outcome for a quarter <see cref="FirstFiledFourthQuarter.Judge"/> reads as first filed.</summary>
     public FirstFiledReleaseOutcome Of(FirstFiledYear<FiledFactVersion> year)

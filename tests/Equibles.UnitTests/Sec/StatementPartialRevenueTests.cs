@@ -7,6 +7,7 @@ using Equibles.CorporateActions.Repositories;
 using Equibles.Data;
 using Equibles.Mcp;
 using Equibles.Sec.Data.Models;
+using Equibles.Sec.FinancialFacts.BusinessLogic.NotedFigures;
 using Equibles.Sec.FinancialFacts.Data;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
@@ -767,6 +768,106 @@ public sealed class StatementPartialRevenueTests : IDisposable
         (line?.Value).Should().Be(keep ? 54_000m : null);
     }
 
+    // Later filings restate the fees' quarters to the nine months first filed and repeat them, which confirms the
+    // fees' fourth quarter. It is still a part of revenue where the filing of its year states the higher total too.
+    [Theory]
+    [InlineData("2022-02-18", null)]
+    [InlineData("2022-02-17", 474_000_000)]
+    public async Task RevenueLine_LaterFilingsConfirmTheOtherTagsQuarter_KeepsItOnlyWithoutAHigherTotal(
+        string totalFiled,
+        int? expected
+    )
+    {
+        await Seed(
+            TotalAndItsFees.Replace("71080000 2022-02-18", "71080000 " + totalFiled)
+                + $"""
+
+                {Contract} 2021-01-01 2021-09-30 1600000 2021-11-09
+                {Contract} 2021-01-01 2021-03-31 520000 2022-05-06
+                {Contract} 2021-04-01 2021-06-30 530000 2022-08-05
+                {Contract} 2021-07-01 2021-09-30 550000 2022-11-08
+                {Contract} 2021-01-01 2021-09-30 1600000 2022-11-08
+                """
+        );
+
+        foreach (var optIn in new[] { null, new AsFirstFiledRevenueQuarterOptIn(true) })
+        {
+            var line = await RevenueLine(optIn);
+            (line?.Value).Should().Be(expected);
+            if (expected != null)
+                line.Filed.Should().Be(new DateOnly(2022, 11, 8));
+        }
+    }
+
+    // The fees leave the line empty, so what else holds its place shows: a figure the host notes, or else, where no
+    // year was asked for, the newest year with a figure. The total as first filed takes neither place.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Statement_ThePartLeavesTheLine_ShowsTheNotedFigureOrTheNewestYearWithOne(
+        bool optedIn
+    )
+    {
+        await Seed(TotalAndItsFees);
+        _db.Add(
+            new FinancialFact
+            {
+                EquityIssuerId = _issuer.Id,
+                FinancialConcept = new FinancialConcept
+                {
+                    Taxonomy = FactTaxonomy.UsGaap,
+                    Tag = "NetIncomeLoss",
+                    Label = "NetIncomeLoss",
+                },
+                Unit = "USD",
+                PeriodType = FactPeriodType.Duration,
+                PeriodStart = new DateOnly(2020, 10, 1),
+                PeriodEnd = new DateOnly(2020, 12, 31),
+                Value = 5_000_000m,
+                FiscalYear = 2020,
+                FiscalPeriod = SecFiscalPeriod.Q4,
+                Form = DocumentType.TenK,
+                FiledDate = new DateOnly(2021, 2, 18),
+                AccessionNumber = "0-2021-02-18",
+                DimensionsKey = "",
+            }
+        );
+        _db.Add(
+            new ReleaseStatedRevenue
+            {
+                EquityIssuerId = _issuer.Id,
+                PeriodEnd = _yearEnd,
+                Version = ReleaseStatedRevenue.CurrentVersion,
+                TextsFingerprint = "none",
+            }
+        );
+        await _db.SaveChangesAsync();
+        var optIn = optedIn ? new AsFirstFiledRevenueQuarterOptIn(ShowsUnchecked: true) : null;
+        var host = new NotedRevenueHost("Revenues", 77m, _yearEnd.Year);
+
+        (await Statement(null, optIn))
+            .Should()
+            .Contain("FY2020 Q4")
+            .And.Contain("_FY2021 Q4 is newer but has no")
+            .And.NotContain("as first filed");
+        foreach (var year in new int?[] { 2021, null })
+            (await Statement(year, optIn, host))
+                .Should()
+                .Contain("FY2021 Q4")
+                .And.Contain("$77,000,000")
+                .And.NotContain("is newer but has no")
+                .And.NotContain("as first filed");
+        var pinned = await Statement(2021, optIn);
+        pinned.Contains("$20,089,000,000").Should().Be(optedIn);
+        pinned.Should().NotContain("$529,000,000");
+    }
+
+    private Task<string> Statement(
+        int? year,
+        AsFirstFiledRevenueQuarterOptIn optIn,
+        INotedFigureSource noted = null
+    ) => Tools(optIn, noted).GetFinancialStatement("PART", "income", year, "Q4");
+
     private static string Without(string filed, string text) =>
         string.Join('\n', filed.Split('\n').Where(row => !row.Contains(text)));
 
@@ -864,7 +965,18 @@ public sealed class StatementPartialRevenueTests : IDisposable
     )
     {
         using var captured = McpResultCapture.Begin();
-        await new FinancialStatementTools(
+        await Tools(optIn)
+            .GetFinancialStatement("PART", "income", _yearEnd.Year, "Q4", asOf: asOf);
+        return captured
+            .Get<FinancialStatementCapture>()
+            ?.Lines.SingleOrDefault(line => line.Concept == concept);
+    }
+
+    private FinancialStatementTools Tools(
+        AsFirstFiledRevenueQuarterOptIn optIn,
+        INotedFigureSource noted = null
+    ) =>
+        new(
             new StatementFactRepository(_db),
             new FinancialConceptRepository(_db),
             new EquityIssuerRepository(_db),
@@ -872,12 +984,9 @@ public sealed class StatementPartialRevenueTests : IDisposable
             null,
             NullLogger<FinancialStatementTools>.Instance,
             asFirstFiledRevenueOptIn: optIn,
-            statedRevenueRepository: new ReleaseStatedRevenueRepository(_db)
-        ).GetFinancialStatement("PART", "income", _yearEnd.Year, "Q4", asOf: asOf);
-        return captured
-            .Get<FinancialStatementCapture>()
-            ?.Lines.SingleOrDefault(line => line.Concept == concept);
-    }
+            statedRevenueRepository: new ReleaseStatedRevenueRepository(_db),
+            notedFigureSource: noted
+        );
 
     private static EquiblesFinancialDbContext NewDb()
     {

@@ -143,7 +143,12 @@ public static class BankTopLine
             .GroupBy(f => (f.AccessionNumber, f.PeriodStart, f.PeriodEnd, f.Unit))
             .Select(g =>
                 noninterestByFiling.TryGetValue(g.Key, out var noninterest)
-                    ? Sum(g.OrderByDescending(f => f.FiledDate).First(), noninterest)
+                    ? Sum(
+                        g.OrderByDescending(f => f.FiledDate).First(),
+                        noninterest,
+                        netInterestIncome,
+                        noninterestIncome
+                    )
                     : null
             )
             .OfType<FinancialFact>()
@@ -198,7 +203,9 @@ public static class BankTopLine
     // A negative or zero sum is no top line; a copy keeps EF-tracked components untouched.
     private static FinancialFact Sum(
         FinancialFact netInterestIncome,
-        FinancialFact noninterestIncome
+        FinancialFact noninterestIncome,
+        IReadOnlyCollection<FinancialFact> netInterestIncomeVersions = null,
+        IReadOnlyCollection<FinancialFact> noninterestIncomeVersions = null
     )
     {
         var value = netInterestIncome.Value + noninterestIncome.Value;
@@ -209,10 +216,19 @@ public static class BankTopLine
             netInterestIncome.FiledDate >= noninterestIncome.FiledDate
                 ? netInterestIncome
                 : noninterestIncome;
-        var sum = stating.Restamped(netInterestIncome.FiscalYear, netInterestIncome.FiscalPeriod);
+        var sum = stating.RestampedAsComputed(
+            netInterestIncome.FiscalYear,
+            netInterestIncome.FiscalPeriod
+        );
         sum.FinancialConceptId = ConceptId;
         sum.Value = value;
-        SetParts(sum, netInterestIncome, noninterestIncome);
+        SetParts(
+            sum,
+            netInterestIncome,
+            noninterestIncome,
+            netInterestIncomeVersions,
+            noninterestIncomeVersions
+        );
         // A copy inherits just one component's document. Cite it only when both rows
         // identify that same report, even outside a reader that confirms the sum.
         if (
@@ -235,14 +251,22 @@ public static class BankTopLine
         return sum;
     }
 
-    // A copy of one component cannot tell how finely the other was reported.
+    // A copy of one component cannot tell what the other is, nor how finely it was reported. Without every filed
+    // version of both lines, the sum confirms nothing (BankSumParts.Confirm).
     internal static void SetParts(
         FinancialFact sum,
         FinancialFact netInterestIncome,
-        FinancialFact noninterestIncome
+        FinancialFact noninterestIncome,
+        IReadOnlyCollection<FinancialFact> netInterestIncomeVersions = null,
+        IReadOnlyCollection<FinancialFact> noninterestIncomeVersions = null
     )
     {
-        sum.BankParts = (netInterestIncome, noninterestIncome);
+        sum.BankParts = new BankSumParts(
+            netInterestIncome,
+            noninterestIncome,
+            netInterestIncomeVersions ?? [],
+            noninterestIncomeVersions ?? []
+        );
         sum.Decimals =
             netInterestIncome.Decimals is { } interest && noninterestIncome.Decimals is { } other
                 ? Math.Min(interest, other)

@@ -175,12 +175,14 @@ public static class FirstFiledFourthQuarter
         var nineMonths = quarters.Subtracted.Sum(period => period.Value);
         if (Math.Sign(original.Value) * Math.Sign(nineMonths) < 0)
             return FirstFiledOutcome.SignsDiffer;
-        return
-            original.Value - nineMonths >= ScaleBreak * quarters.Largest
-            && original.Value != nineMonths
+        return BreaksScale(original.Value - nineMonths, quarters.Largest)
             ? FirstFiledOutcome.ScaleBreak
             : null;
     }
+
+    /// <summary>Whether a fourth quarter is out of scale with <paramref name="largest"/>, the largest size of the first three.</summary>
+    internal static bool BreaksScale(decimal fourth, decimal largest) =>
+        fourth != 0m && fourth >= ScaleBreak * largest;
 
     // The report states the year before under a tag that no earlier filing used for it: then the earlier
     // figure under any tag is the one to compare with, and one that none of them agrees with is a recast.
