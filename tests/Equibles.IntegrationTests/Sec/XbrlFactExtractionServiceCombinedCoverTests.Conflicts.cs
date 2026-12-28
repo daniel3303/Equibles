@@ -732,8 +732,8 @@ public partial class XbrlFactExtractionServiceCombinedCoverTests
             if (Interlocked.Increment(ref _failed) > Faults)
                 return;
             throw Lost ? new NpgsqlException("lost", new IOException("The connection closed."))
-                : SqlState == null ? new InvalidOperationException("Not a conflict.")
-                : new PostgresException("A fault of the test.", "ERROR", "ERROR", SqlState);
+            : SqlState == null ? new InvalidOperationException("Not a conflict.")
+            : new PostgresException("A fault of the test.", "ERROR", "ERROR", SqlState);
         }
 
         private sealed class CommitFaults(Commands commands) : DbTransactionInterceptor
