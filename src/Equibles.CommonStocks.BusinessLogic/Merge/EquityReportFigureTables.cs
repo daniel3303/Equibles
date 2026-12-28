@@ -1,5 +1,7 @@
+using System.Globalization;
 using Equibles.Data;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 
 namespace Equibles.CommonStocks.BusinessLogic.Merge;
 
@@ -72,15 +74,20 @@ internal sealed class EquityReportFigureTables(
         return defects;
     }
 
-    /// <summary>Withdraws the retired rows the request names, each counted once however many prefixes and forms match it.</summary>
-    public async Task Withdraw(
+    /// <summary>
+    /// Withdraws the retired rows the request names, each counted once however many prefixes and forms match it. Returns
+    /// the accessions it deleted when <paramref name="nameAccessions"/> asks for them, and nothing otherwise.
+    /// </summary>
+    public async Task<IReadOnlyList<EquityWithdrawnAccession>> Withdraw(
         EquityIssuerMergeRequest request,
         EquityIssuerMergeReport report,
+        bool nameAccessions,
         CancellationToken cancellationToken
     )
     {
+        var withdrawn = new List<EquityWithdrawnAccession>();
         if (!Withdraws(request))
-            return;
+            return withdrawn;
         // No bound withdraws every period; a bound leaves the later ones to follow the merge.
         var bound = request.SurvivorFiguresGovernThrough == null ? "" : " AND \"PeriodEnd\" <= {3}";
         foreach (var table in _tables)
@@ -98,12 +105,64 @@ internal sealed class EquityReportFigureTables(
             ];
             if (request.SurvivorFiguresGovernThrough is { } through)
                 values.Add(through);
-            var rows = await context.Database.ExecuteSqlRawAsync(sql, values, cancellationToken);
+            int rows;
+            if (nameAccessions)
+            {
+                var accessions = await DeleteByAccession(table, sql, values, cancellationToken);
+                withdrawn.AddRange(accessions);
+                rows = accessions.Sum(accession => accession.Rows);
+            }
+            else
+                rows = await context.Database.ExecuteSqlRawAsync(sql, values, cancellationToken);
             if (rows == 0)
                 continue;
             report.WithdrawnFacts += rows;
             report.Withdrawals.Add(new EquityFigureWithdrawal(table, rows));
         }
+        return withdrawn;
+    }
+
+    // Runs the deletion both paths share and groups what it returned in the database, since one filing holds thousands of
+    // rows. COLLATE "C" keeps apart two accessions that a column's own collation may call equal.
+    private async Task<List<EquityWithdrawnAccession>> DeleteByAccession(
+        string table,
+        string deletion,
+        IReadOnlyList<object> values,
+        CancellationToken cancellationToken
+    )
+    {
+        await using var command = context.Database.GetDbConnection().CreateCommand();
+        command.Transaction = context.Database.CurrentTransaction.GetDbTransaction();
+        command.CommandTimeout = context.Database.GetCommandTimeout() ?? command.CommandTimeout;
+        foreach (var value in values)
+        {
+            var parameter = command.CreateParameter();
+            parameter.ParameterName = "p" + command.Parameters.Count;
+            parameter.Value = value;
+            command.Parameters.Add(parameter);
+        }
+        // The deletion is written for EF, as a format string: filling it also restores a brace in the table's name.
+        var delete = string.Format(
+            CultureInfo.InvariantCulture,
+            deletion,
+            values.Select(object (_, index) => "@p" + index).ToArray()
+        );
+        command.CommandText = $"""
+            WITH deleted AS ({delete} RETURNING "AccessionNumber" COLLATE "C" AS "AccessionNumber")
+            SELECT "AccessionNumber", count(*)::int FROM deleted
+            GROUP BY "AccessionNumber" ORDER BY "AccessionNumber"
+            """;
+        var accessions = new List<EquityWithdrawnAccession>();
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+            accessions.Add(
+                new EquityWithdrawnAccession(
+                    table,
+                    reader.IsDBNull(0) ? null : reader.GetString(0),
+                    reader.GetInt32(1)
+                )
+            );
+        return accessions;
     }
 
     public Task<bool> HoldsAny(Guid issuerId, CancellationToken cancellationToken) =>
