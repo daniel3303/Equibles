@@ -15,6 +15,9 @@ internal static partial class CoverShareCountReader
     // Past the digits a decimal holds, a scale is a typing error.
     private const int MaxScale = 28;
 
+    // The most digits a decimal holds, though not every number of that length.
+    private const int MaxDigits = 29;
+
     /// <summary>
     /// The number and its precision; a null fact when the tag states none, such as "None" in words.
     /// <c>IsValid</c> is false when the tag cannot be read as written.
@@ -52,17 +55,11 @@ internal static partial class CoverShareCountReader
             return (false, null);
         if (
             !TryReadWhole(element.GetAttribute("scale"), out var scale)
-            || Math.Abs(scale) > MaxScale
+            || scale is < -MaxScale or > MaxScale
         )
             return (false, null);
         if (
-            !decimal.TryParse(
-                digits,
-                NumberStyles.AllowDecimalPoint,
-                CultureInfo.InvariantCulture,
-                out var value
-            )
-            || !TryScale(ref value, scale)
+            !TryScale(digits, scale, out var value)
             || !TryReadPrecision(element.GetAttribute("decimals"), out var decimals)
         )
             return (false, null);
@@ -92,20 +89,27 @@ internal static partial class CoverShareCountReader
         return true;
     }
 
-    private static bool TryScale(ref decimal value, int scale)
+    // Moves the decimal point over the digits as printed. A decimal rounds what it cannot hold, down to zero, both when
+    // it is parsed and when it is divided; a number it cannot hold exactly is refused here instead.
+    private static bool TryScale(string digits, int scale, out decimal value)
     {
-        try
-        {
-            for (; scale > 0; scale--)
-                value *= 10m;
-            for (; scale < 0; scale++)
-                value /= 10m;
+        value = 0m;
+        var point = digits.IndexOf('.');
+        var fractionLength = point < 0 ? 0 : digits.Length - point - 1;
+        var significant = digits.Replace(".", "").TrimStart('0');
+        var trimmed = significant.TrimEnd('0');
+        if (trimmed.Length == 0)
             return true;
-        }
-        catch (OverflowException)
-        {
+        // value = trimmed * 10^exponent, with no zero left to move.
+        var exponent = scale - fractionLength + significant.Length - trimmed.Length;
+        if (exponent < -MaxScale || trimmed.Length + Math.Max(exponent, 0) > MaxDigits)
             return false;
-        }
+        var whole = trimmed + new string('0', Math.Max(exponent, 0));
+        if (!decimal.TryParse(whole, NumberStyles.None, CultureInfo.InvariantCulture, out value))
+            return false;
+        var bits = decimal.GetBits(value);
+        value = new decimal(bits[0], bits[1], bits[2], false, (byte)Math.Max(-exponent, 0));
+        return true;
     }
 
     [GeneratedRegex(@"^[0-9]+(\.[0-9]+)?$", RegexOptions.CultureInvariant)]

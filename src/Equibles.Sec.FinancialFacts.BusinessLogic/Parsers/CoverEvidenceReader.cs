@@ -440,9 +440,12 @@ internal sealed partial class CoverEvidenceReader
         }
 
         var registrations = new List<ParsedCoverRegistration>();
-        foreach (var same in ordered.GroupBy(row => SameStatementKey(row.ContextRef)))
+        foreach (
+            var group in ordered
+                .GroupBy(row => SameStatementKey(row.ContextRef))
+                .Select(same => same.ToList())
+        )
         {
-            var group = same.ToList();
             var conflicts = group.Aggregate(
                 CoverFieldConflict.None,
                 (all, row) => all | row.Conflicts
@@ -626,9 +629,12 @@ internal sealed partial class CoverEvidenceReader
             .ToList();
 
         var counts = new List<ParsedCoverShareCount>();
-        foreach (var same in statements.GroupBy(statement => statement.Key))
+        foreach (
+            var group in statements
+                .GroupBy(statement => statement.Key)
+                .Select(same => same.ToList())
+        )
         {
-            var group = same.ToList();
             var numbers = group.Where(statement => statement.Number != null).ToList();
             var isOne =
                 group.All(statement => statement.IsValid)

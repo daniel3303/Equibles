@@ -82,17 +82,18 @@ internal sealed class CoverEvidenceWriter(EquiblesFinancialDbContext dbContext)
             document.Id,
             async source =>
             {
-                if (!source.IsReadable || source.XbrlContentId != document.XbrlContentId)
+                if (
+                    !source.IsReadable
+                    || source.XbrlContentId is not { } capture
+                    || capture != document.XbrlContentId
+                )
                     return;
                 var evidence = await _repository
                     .GetByDocumentId(document.Id)
                     .Include(row => row.Registrations)
                     .Include(row => row.ShareCounts)
                     .SingleOrDefaultAsync(cancellationToken);
-                if (
-                    evidence?.ReaderVersion > ReaderVersion
-                    && evidence.XbrlContentId == source.XbrlContentId
-                )
+                if (evidence?.ReaderVersion > ReaderVersion && evidence.XbrlContentId == capture)
                     return;
                 // Only its CIKs decide; loading the company would bring its securities and listings along.
                 var issuer =
@@ -111,7 +112,7 @@ internal sealed class CoverEvidenceWriter(EquiblesFinancialDbContext dbContext)
                     SecondaryCiks = issuer.SecondaryCiks,
                 };
                 evidence ??= _repository.Add(new IssuerCoverEvidence { DocumentId = document.Id });
-                evidence.XbrlContentId = source.XbrlContentId.Value;
+                evidence.XbrlContentId = capture;
                 evidence.EquityIssuerId = source.EquityIssuerId;
                 evidence.AccessionNumber = source.AccessionNumber;
                 evidence.Form = source.Form;

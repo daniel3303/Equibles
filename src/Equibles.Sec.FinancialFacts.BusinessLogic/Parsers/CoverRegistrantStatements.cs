@@ -25,6 +25,7 @@ internal sealed class CoverRegistrantStatements
     /// <summary>True when a registrant's CIK or file number could not be read, which leaves every registrant open.</summary>
     public bool HasUnreadStatement { get; set; }
 
+    /// <summary>Adds one stated CIK.</summary>
     /// <param name="member">The legal-entity member the fact is qualified by; null for the filer's own.</param>
     /// <param name="cik">The canonical CIK stated; null when the text is not one.</param>
     public void AddCik(XbrlName? member, string cik)
@@ -39,6 +40,7 @@ internal sealed class CoverRegistrantStatements
     public void AddFileNumber(XbrlName? member, string fileNumber) =>
         Of(member).FileNumbers.Add(fileNumber);
 
+    /// <summary>Concludes who the filer is and whether others file with it, once every statement is added.</summary>
     /// <param name="entityCiks">The entities of the cover's contexts, which name the filer when no fact does.</param>
     public void Settle(IReadOnlyCollection<string> entityCiks)
     {
