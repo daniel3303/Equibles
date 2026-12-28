@@ -57,6 +57,7 @@ Each scraper has its own option section. All scraper option binds live in [`src/
 | `FtdScraper` | SEC Fails-To-Deliver worker cadence. |
 | `FinancialFactsScraper` | XBRL fact ingestion cadence. |
 | `FinancialFactsPersistence` | `InsertBatchSize` (default `1000`): rows per `FinancialFact` upsert for both the Company Facts importer and the dimensional-fact extractor. Peak memory scales with it; lower it (e.g. `FinancialFactsPersistence__InsertBatchSize=250`) on memory-constrained hosts. |
+| `XbrlFactsExtraction` | `BatchSize` (default `100`): captured envelopes per batch of the facts sweep. `CoverEvidenceReplayPerCycle` (default `0`, off): stored reports whose cover is read again each cycle for its share-class evidence, see [Scrapers](scrapers.md). |
 | `EquiblesPriceSync` | Price sync cadence from the Equibles account (`SleepIntervalHours`). |
 | `CftcScraper` | CFTC COT worker cadence + contract subset. |
 | `CboeScraper` | CBOE worker cadence. |

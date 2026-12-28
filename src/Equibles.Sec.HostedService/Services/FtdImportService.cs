@@ -696,7 +696,8 @@ public class FtdImportService
     public async Task<bool> BackfillListedRecords(CancellationToken cancellationToken)
     {
         await RewindToSkippedFiles(cancellationToken);
-        var fileNames = await NextSweepFiles(ListedRecordSweepCursorName);
+        var place = await LoadSweepState(ListedRecordSweepCursorName);
+        var fileNames = FilesAfter(place?.Floor);
         if (fileNames == null || fileNames.Count == 0)
             return false;
 
@@ -750,8 +751,13 @@ public class FtdImportService
             }
         }
 
-        if (lastCompletedFile != null)
-            await AdvanceSweepFrontier(ListedRecordSweepCursorName, lastCompletedFile);
+        // Read without a lock, so the place may have been moved back since: it then stands, and the
+        // files from there are read next.
+        if (
+            lastCompletedFile != null
+            && !await AdvanceListedRecordSweep(place, lastCompletedFile, cancellationToken)
+        )
+            return true;
 
         return SweepHasBacklog(fileNames, lastCompletedFile);
     }
@@ -791,10 +797,18 @@ public class FtdImportService
         CancellationToken cancellationToken
     )
     {
+        if (spans.Count == 0)
+            return;
         using var scope = _scopeFactory.CreateScope();
+        // A pass that moves rows on the strength of the spans holds this lock until it commits.
+        await using var transaction = await scope
+            .ServiceProvider.GetRequiredService<EquityIssuerRepository>()
+            .BeginCusipIdentityWrite(cancellationToken);
         await scope
             .ServiceProvider.GetRequiredService<FailToDeliverCusipSpanRepository>()
             .Widen(spans, cancellationToken);
+        if (transaction != null)
+            await transaction.CommitAsync(cancellationToken);
     }
 
     private async Task DateListedCusipClaims(CancellationToken cancellationToken)
@@ -1535,25 +1549,51 @@ public class FtdImportService
 
     // The sweeps run oldest-first from the start of the archive and stop once their
     // frontier passes the newest file — the live import owns everything from there.
-    private async Task<List<string>> NextSweepFiles(string cursorName)
+    private async Task<List<string>> NextSweepFiles(string cursorName) =>
+        FilesAfter((await LoadSweepState(cursorName))?.Floor);
+
+    private async Task<BackfillState> LoadSweepState(string cursorName)
     {
         using var scope = _scopeFactory.CreateScope();
-        var stateRepo = scope.ServiceProvider.GetRequiredService<BackfillStateRepository>();
-        var state = await stateRepo.GetByName(cursorName);
+        return await scope
+            .ServiceProvider.GetRequiredService<BackfillStateRepository>()
+            .GetAll()
+            .AsNoTracking()
+            .FirstOrDefaultAsync(state => state.Name == cursorName);
+    }
 
+    private static List<string> FilesAfter(DateTime? frontier)
+    {
         var all = GetFileNames(OldestAvailableDate);
         var startIndex = 0;
-        if (state?.Floor != null)
+        if (frontier != null)
         {
             // A frontier no current file name matches means the archive naming moved on;
             // sweeping from the start again would re-download years for nothing.
-            var index = all.IndexOf(FileNameOf(state.Floor.Value));
+            var index = all.IndexOf(FileNameOf(frontier.Value));
             if (index < 0)
                 return null;
             startIndex = index + 1;
         }
 
         return all.Skip(startIndex).Take(AliasSweepFilesPerCycle).ToList();
+    }
+
+    private async Task<bool> AdvanceListedRecordSweep(
+        BackfillState place,
+        string lastFileName,
+        CancellationToken cancellationToken
+    )
+    {
+        using var scope = _scopeFactory.CreateScope();
+        return await scope
+            .ServiceProvider.GetRequiredService<BackfillStateRepository>()
+            .Advance(
+                ListedRecordSweepCursorName,
+                place,
+                FrontierOf(lastFileName),
+                cancellationToken
+            );
     }
 
     private async Task AdvanceSweepFrontier(string cursorName, string lastFileName)
@@ -1571,37 +1611,12 @@ public class FtdImportService
         await stateRepo.SaveChanges();
     }
 
-    // The frontier is stored as the swept file's own timestamp so the cursor round-trips
-    // through BackfillState's DateTime column: the month at midnight, plus a day for the
-    // second-half ("b") file so the two halves of one month stay ordered.
-    internal static DateTime FrontierOf(string fileName)
-    {
-        var yearMonth = fileName["cnsfails".Length..];
-        var month = DateTime.ParseExact(
-            yearMonth[..6],
-            "yyyyMM",
-            CultureInfo.InvariantCulture,
-            DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal
-        );
-        return yearMonth[6] == 'b' ? month.AddDays(1) : month;
-    }
+    internal static DateTime FrontierOf(string fileName) => FailsArchive.FrontierOf(fileName);
 
-    internal static string FileNameOf(DateTime frontier)
-    {
-        var half = frontier.Day > 1 ? "b" : "a";
-        return $"cnsfails{frontier:yyyyMM}{half}.zip";
-    }
+    internal static string FileNameOf(DateTime frontier) => FailsArchive.FileNameOf(frontier);
 
-    /// <summary>
-    /// Whether a sweep whose frontier is <paramref name="frontier"/> read the whole archive: only
-    /// files the SEC may not have published yet are left. A frontier no file name matches says nothing.
-    /// </summary>
-    internal static bool IsArchiveReadThrough(DateTime frontier)
-    {
-        var fileNames = GetFileNames(OldestAvailableDate);
-        var index = fileNames.IndexOf(FileNameOf(frontier));
-        return index >= 0 && fileNames.Skip(index + 1).All(IsRecentFtdFile);
-    }
+    internal static bool IsArchiveReadThrough(DateTime frontier) =>
+        FailsArchive.IsReadThrough(frontier);
 
     internal static bool SweepHasBacklog(IReadOnlyList<string> requested, string lastCompleted) =>
         requested.Count == AliasSweepFilesPerCycle
@@ -1613,13 +1628,13 @@ public class FtdImportService
 
     internal const string ListedCusipSweepCursorName = "Ftd.ListedCusipSweepV3";
 
-    internal const string ListedCusipSettlementCursorName = "Ftd.ListedCusipSettlementSweep";
+    internal const string ListedCusipSettlementCursorName = FailsArchive.SettlementSweepCursorName;
 
     // V2 replays the archive once more for secondary directory lines (second share classes,
     // preferreds), which the listed map first admitted after V1 completed.
     internal const string ListedRecordSweepCursorName = "Ftd.ListedRecordSweepV2";
 
-    private const string SkippedTickerPrefix = "Ftd.SkippedTicker:";
+    private const string SkippedTickerPrefix = FailsArchive.SkippedTickerPrefix;
 
     // Twelve fortnightly files ≈ six months per bounded cycle. The worker requests a
     // short continuation while a full batch remains, yielding between bursts instead of
@@ -2986,6 +3001,11 @@ public class FtdImportService
         using var scope = _scopeFactory.CreateScope();
         var mappings = await SingleUsListings(scope, tickerMap.Values, cancellationToken);
         var grouped = new Dictionary<(Guid ListingId, DateOnly Date), FailToDeliver>();
+        // The archive goes back years before a fund listed under its symbol: those rows belong to the
+        // symbol's earlier user, and only the sweeps that date its numbers read them.
+        var fundStarts = await scope
+            .ServiceProvider.GetRequiredService<TickerMapService>()
+            .LoadFundSymbolStarts(cancellationToken);
 
         var strippedAliases = BuildListedStrippedAliases(tickerMap.Keys, exactOnlyTickers);
         // A ticker can map to an issuer that has no single native US listing - the directory lists it
@@ -3010,6 +3030,18 @@ public class FtdImportService
                 skippedRecords++;
                 continue;
             }
+
+            if (
+                !fundStarts.Admits(
+                    new EquityListingReference(
+                        listingId,
+                        listing.CommonStockId,
+                        listing.ListedTicker
+                    ),
+                    record.SettlementDate
+                )
+            )
+                continue;
 
             var key = (listingId, record.SettlementDate);
             grouped[key] = new FailToDeliver
@@ -3065,29 +3097,22 @@ public class FtdImportService
             .ToDictionary(group => group.Key, group => group.Single().Id);
     }
 
-    // One row per skipped ticker, holding the oldest file that skipped it.
-    private static async Task RememberSkippedTickers(
+    // One row per skipped ticker, holding the oldest file to read again. The fund pass lowers the same
+    // rows, so neither may write over an earlier file of the other's.
+    private static Task RememberSkippedTickers(
         IServiceScope scope,
         IReadOnlyCollection<string> tickers,
         string fileName,
         CancellationToken cancellationToken
     )
     {
-        var stateRepo = scope.ServiceProvider.GetRequiredService<BackfillStateRepository>();
-        var names = tickers.Select(ticker => SkippedTickerPrefix + ticker).ToList();
-        var known = await stateRepo
-            .GetAll()
-            .Where(state => names.Contains(state.Name))
-            .ToDictionaryAsync(state => state.Name, cancellationToken);
         var file = FrontierOf(fileName);
-        foreach (var name in names)
-        {
-            if (!known.TryGetValue(name, out var state))
-                stateRepo.Add(new BackfillState { Name = name, Floor = file });
-            else if (state.Floor > file)
-                state.Floor = file;
-        }
-        await stateRepo.SaveChanges();
+        return scope
+            .ServiceProvider.GetRequiredService<BackfillStateRepository>()
+            .LowerFloors(
+                tickers.ToDictionary(ticker => SkippedTickerPrefix + ticker, _ => file),
+                cancellationToken
+            );
     }
 
     /// <summary>
@@ -3100,6 +3125,7 @@ public class FtdImportService
         var stateRepo = scope.ServiceProvider.GetRequiredService<BackfillStateRepository>();
         var skipped = await stateRepo
             .GetAll()
+            .AsNoTracking()
             .Where(state => state.Name.StartsWith(SkippedTickerPrefix))
             .ToListAsync(cancellationToken);
         if (skipped.Count == 0)
@@ -3116,21 +3142,27 @@ public class FtdImportService
         if (listedOnce.Count == 0)
             return;
 
-        var oldest = listedOnce.Min(state => state.Floor);
-        var replay = await stateRepo.GetByName(ListedRecordSweepCursorName);
-        if (oldest != null && replay?.Floor >= oldest)
-        {
-            var files = GetFileNames(OldestAvailableDate);
-            var index = files.IndexOf(FileNameOf(oldest.Value));
-            if (index >= 0)
-                replay.Floor = index == 0 ? null : FrontierOf(files[index - 1]);
-        }
-        stateRepo.Delete(listedOnce);
-        await stateRepo.SaveChanges();
+        // A row lowered while the tickers were looked up is left for the next cycle.
+        await using var transaction = await stateRepo.BeginTransaction(cancellationToken);
+        var taken = (await stateRepo.TakeUnchanged(listedOnce, cancellationToken)).ToHashSet();
+        if (taken.Count == 0)
+            return;
+        // The first file to read again. A row that names no file of the archive says nothing about how
+        // far back to go, so the whole archive is read.
+        var files = GetFileNames(OldestAvailableDate);
+        var first = listedOnce
+            .Where(state => taken.Contains(state.Name))
+            .Min(state => state.Floor == null ? -1 : files.IndexOf(FileNameOf(state.Floor.Value)));
+        await stateRepo.Restart(
+            ListedRecordSweepCursorName,
+            first <= 0 ? null : FrontierOf(files[first - 1]),
+            cancellationToken
+        );
+        await transaction.CommitAsync(cancellationToken);
         _logger.LogInformation(
             "Listed-record FTD sweep: {Count} skipped ticker(s) now have one US listing; reading the archive again from {File}",
-            listedOnce.Count,
-            oldest == null ? null : FileNameOf(oldest.Value)
+            taken.Count,
+            files[Math.Max(first, 0)]
         );
     }
 
@@ -3157,15 +3189,21 @@ public class FtdImportService
             return;
         }
 
-        await dbContext
+        var upsert = dbContext
             .Set<FailToDeliver>()
             .UpsertRange(safeItems)
             .On(f => new { f.EquityListingId, f.SettlementDate })
             .WhenMatched(
                 (existing, incoming) =>
                     new FailToDeliver { Quantity = incoming.Quantity, Price = incoming.Price }
-            )
-            .RunAsync();
+            );
+        // Reopened files meet rows stored under a listing's former symbol: another security's figures
+        // must not end up under that name.
+        if (_workerOptions.ReconcileReusedFundSymbols)
+            upsert = upsert.UpdateIf(
+                (existing, incoming) => existing.ListedTicker == incoming.ListedTicker
+            );
+        await upsert.RunAsync();
     }
 
     private async Task<Dictionary<string, Guid>> BuildTickerMap(CancellationToken cancellationToken)
@@ -3286,9 +3324,7 @@ public class FtdImportService
         };
     }
 
-    // Oldest FTD file available on SEC EDGAR is cnsfails201706b.zip (second half of June 2017).
-    // Some individual files within the range may 404 (handled gracefully above).
-    private static readonly DateOnly OldestAvailableDate = new(2017, 6, 1);
+    private static readonly DateOnly OldestAvailableDate = FailsArchive.OldestFileDate;
 
     /// <summary>
     /// Replays the prior calendar month so late identity corrections can be applied from
@@ -3313,37 +3349,11 @@ public class FtdImportService
         return recheckStart < minimumMonth ? minimumMonth : recheckStart;
     }
 
-    /// <summary>
-    /// Generates FTD file names from a start date to now.
-    /// Format: cnsfails{YYYYMM}{a|b}.zip (a = first half, b = second half)
-    /// </summary>
     internal static List<string> GetFileNames(DateOnly startDate) =>
-        GetFileNames(startDate, DateOnly.FromDateTime(DateTime.UtcNow));
+        FailsArchive.GetFileNames(startDate);
 
-    private static List<string> GetFileNames(DateOnly startDate, DateOnly asOf)
-    {
-        var fileNames = new List<string>();
-
-        if (startDate < OldestAvailableDate)
-            startDate = OldestAvailableDate;
-
-        var current = new DateOnly(startDate.Year, startDate.Month, 1);
-
-        while (current <= asOf)
-        {
-            var yearMonth = current.ToString("yyyyMM", CultureInfo.InvariantCulture);
-
-            // The 'a' file for June 2017 doesn't exist — only 'b' is available
-            if (current != OldestAvailableDate)
-                fileNames.Add($"cnsfails{yearMonth}a.zip");
-
-            fileNames.Add($"cnsfails{yearMonth}b.zip");
-
-            current = current.AddMonths(1);
-        }
-
-        return fileNames;
-    }
+    private static List<string> GetFileNames(DateOnly startDate, DateOnly asOf) =>
+        FailsArchive.GetFileNames(startDate, asOf);
 
     /// <summary>
     /// Returns only archive months that were already outside the SEC's 45-day publication
@@ -3363,24 +3373,5 @@ public class FtdImportService
             .ToList();
     }
 
-    /// <summary>
-    /// Returns true if the FTD file is for a month within the last 2 months (404 is expected — SEC has 45 days to publish).
-    /// </summary>
-    internal static bool IsRecentFtdFile(string fileName)
-    {
-        // Format: cnsfails{YYYYMM}{a|b}.zip — "cnsfails" is 8 chars
-        if (
-            fileName.Length >= 17
-            && int.TryParse(fileName.AsSpan(8, 4), out var year)
-            && year is >= 1 and <= 9999
-            && int.TryParse(fileName.AsSpan(12, 2), out var month)
-            && month is >= 1 and <= 12
-        )
-        {
-            var fileMonth = new DateOnly(year, month, 1);
-            var twoMonthsAgo = DateOnly.FromDateTime(DateTime.UtcNow).AddMonths(-2);
-            return fileMonth >= twoMonthsAgo;
-        }
-        return false;
-    }
+    internal static bool IsRecentFtdFile(string fileName) => FailsArchive.IsRecentFile(fileName);
 }

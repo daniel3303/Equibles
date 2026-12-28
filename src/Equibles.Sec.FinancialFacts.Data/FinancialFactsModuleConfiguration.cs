@@ -215,5 +215,32 @@ public class FinancialFactsModuleConfiguration : Equibles.Data.IFinancialModule
                 .OnDelete(DeleteBehavior.Cascade);
             b.Property(e => e.Form).HasConversion(docTypeConversion);
         });
+
+        builder.Entity<IssuerCoverEvidence>(b =>
+        {
+            b.HasOne(row => row.Issuer)
+                .WithMany()
+                .HasForeignKey(row => row.EquityIssuerId)
+                .OnDelete(DeleteBehavior.Restrict);
+            // Derived from the filing alone, so it goes with the filing.
+            b.HasOne(row => row.Document)
+                .WithMany()
+                .HasForeignKey(row => row.DocumentId)
+                .OnDelete(DeleteBehavior.Cascade);
+            // A recapture deletes the file it replaces in the save that replaces it.
+            b.HasOne(row => row.XbrlContent)
+                .WithMany()
+                .HasForeignKey(row => row.XbrlContentId)
+                .OnDelete(DeleteBehavior.Cascade);
+            b.HasMany(row => row.Registrations)
+                .WithOne(row => row.Evidence)
+                .HasForeignKey(row => row.IssuerCoverEvidenceId)
+                .OnDelete(DeleteBehavior.Cascade);
+            b.HasMany(row => row.ShareCounts)
+                .WithOne(row => row.Evidence)
+                .HasForeignKey(row => row.IssuerCoverEvidenceId)
+                .OnDelete(DeleteBehavior.Cascade);
+            b.Property(e => e.Form).HasConversion(docTypeConversion);
+        });
     }
 }

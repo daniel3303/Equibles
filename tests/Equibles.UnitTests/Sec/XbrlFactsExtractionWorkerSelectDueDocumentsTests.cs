@@ -707,6 +707,59 @@ public class XbrlFactsExtractionWorkerSelectDueDocumentsTests
         report.XbrlFactsVersion.Should().Be(version);
     }
 
+    // Without the currency list only a European report with some tries spent before that replay waits. Each other row is
+    // a report whose tries are renewed, untouched or gone whatever the list says, or that the list never names.
+    [Theory]
+    [InlineData("EsefAnnualReport", XbrlType.JsonXbrl, 24, 4, 25, "known", true)]
+    [InlineData("EsefReport", XbrlType.JsonXbrl, 24, 1, 26, "known", true)]
+    [InlineData("EsefAnnualReport", XbrlType.InlineIxbrl, 23, 4, 24, "known", true)]
+    [InlineData("EsefAnnualReport", null, 23, 4, 26, "known", true)]
+    [InlineData("EsefAnnualReport", XbrlType.JsonXbrl, 24, 4, 25, null, false)]
+    [InlineData("EsefAnnualReport", XbrlType.JsonXbrl, 24, 4, 25, "changed", false)]
+    [InlineData("EsefAnnualReport", XbrlType.JsonXbrl, 23, 4, 24, "known", false)]
+    [InlineData("EsefAnnualReport", XbrlType.InlineIxbrl, 22, 4, 23, "known", false)]
+    [InlineData("EsefAnnualReport", XbrlType.JsonXbrl, 24, 0, 25, "known", false)]
+    [InlineData("EsefAnnualReport", XbrlType.InlineIxbrl, 23, 5, 25, "known", false)]
+    [InlineData("EsefAnnualReport", XbrlType.JsonXbrl, 24, 4, 27, "known", false)]
+    [InlineData("EsefAnnualReport", XbrlType.JsonXbrl, 27, 4, 26, "known", false)]
+    [InlineData("TenK", XbrlType.InlineIxbrl, 24, 4, 25, "known", false)]
+    [InlineData("TwentyF", XbrlType.InlineIxbrl, 18, 4, 25, "known", false)]
+    public void WithoutUnknownAllowance_OnlyAPartlySpentEuropeanReport_Waits(
+        string form,
+        XbrlType? type,
+        int version,
+        int attempts,
+        int attemptVersion,
+        string calendar,
+        bool waits
+    )
+    {
+        var document = Filing(version, form, "2026-03-31");
+        document.XbrlType = type;
+        document.XbrlFactsAttempts = attempts;
+        document.XbrlFactsAttemptVersion = attemptVersion;
+        document.XbrlCalendarEvidenceFingerprint = "known";
+        var checkpoint = new FinancialFactsSyncStatus
+        {
+            EquityIssuerId = IssuerId,
+            CalendarEvidenceFingerprint = calendar,
+        };
+
+        XbrlFactsExtractionWorker
+            .WithoutUnknownAllowance(
+                new[] { document }.AsQueryable(),
+                new[] { checkpoint }.AsQueryable()
+            )
+            .Any()
+            .Should()
+            .Be(!waits);
+
+        // What waits is exactly what a reading would not give new tries for unless the list says so.
+        XbrlFactExtractionService.BeginAttempt(document, calendar);
+        if (waits)
+            document.XbrlFactsAttempts.Should().Be(attempts);
+    }
+
     [Fact]
     public void BeginAttempt_GivesAnEarlierVersionsStopOneNewBudget()
     {

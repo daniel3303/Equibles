@@ -143,7 +143,12 @@ public static class BankTopLine
             .GroupBy(f => (f.AccessionNumber, f.PeriodStart, f.PeriodEnd, f.Unit))
             .Select(g =>
                 noninterestByFiling.TryGetValue(g.Key, out var noninterest)
-                    ? Sum(g.OrderByDescending(f => f.FiledDate).First(), noninterest)
+                    ? Sum(
+                        g.OrderByDescending(f => f.FiledDate).First(),
+                        noninterest,
+                        netInterestIncome,
+                        noninterestIncome
+                    )
                     : null
             )
             .OfType<FinancialFact>()
@@ -198,7 +203,9 @@ public static class BankTopLine
     // A negative or zero sum is no top line; a copy keeps EF-tracked components untouched.
     private static FinancialFact Sum(
         FinancialFact netInterestIncome,
-        FinancialFact noninterestIncome
+        FinancialFact noninterestIncome,
+        IReadOnlyCollection<FinancialFact> netInterestIncomeVersions = null,
+        IReadOnlyCollection<FinancialFact> noninterestIncomeVersions = null
     )
     {
         var value = netInterestIncome.Value + noninterestIncome.Value;
@@ -215,6 +222,12 @@ public static class BankTopLine
         );
         sum.FinancialConceptId = ConceptId;
         sum.Value = value;
+        sum.BankParts = new BankSumParts(
+            netInterestIncome,
+            noninterestIncome,
+            netInterestIncomeVersions ?? [],
+            noninterestIncomeVersions ?? []
+        );
         // A copy inherits just one component's document. Cite it only when both rows
         // identify that same report, even outside a reader that confirms the sum.
         if (
