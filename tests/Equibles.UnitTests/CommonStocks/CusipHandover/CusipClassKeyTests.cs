@@ -7,6 +7,36 @@ public class CusipClassKeyTests
 {
     private const string Cusip = "000001100";
 
+    public static TheoryData<string, string> ClassBTitles
+    {
+        get
+        {
+            string[] filed =
+            [
+                "CL B",
+                "CL B NON VTG",
+                "CLASS B NON-VOTING",
+                "CL B NON-VOTING",
+                "CLASS B FOUNDER",
+                "CL B FOUNDERS SHS",
+            ];
+            string[] registered =
+            [
+                "Class B Common Stock",
+                "Class B Non-Voting Common Stock",
+                "Non-Voting Class B Common Stock",
+                "Class B Nonvoting Common Stock, $0.01 par value",
+                "Class B Founder Shares",
+                "Class B Founder's Common Stock",
+            ];
+            var pairs = new TheoryData<string, string>();
+            foreach (var one in filed)
+            foreach (var other in registered)
+                pairs.Add(one, other);
+            return pairs;
+        }
+    }
+
     // The stored text is compared in the database, so its spelling can never change.
     [Theory]
     [InlineData("Common Stock, $0.01 par value", "CommonShares||share")]
@@ -324,6 +354,52 @@ public class CusipClassKeyTests
         registered.Source.Should().Be(CusipClassSource.Registration);
 
         CusipClassKey.Of(filers).Should().NotBeNull().And.Be(CusipClassKey.Of(registered));
+    }
+
+    // A letter names the class whole: what else a title says of its votes or its holders is the same share.
+    [Theory]
+    [MemberData(nameof(ClassBTitles))]
+    public void Of_OneLetterWithAndWithoutItsModifier_IsOneClassWhoeverStatesIt(
+        string filed,
+        string title
+    )
+    {
+        var filers = Filed((filed, 20));
+        var registered = Registered(title);
+
+        (filers.Source, registered.Source)
+            .Should()
+            .Be((CusipClassSource.Filers, CusipClassSource.Registration));
+        CusipClassKey.Of(filers).Should().Be("CommonShares|B|share");
+        CusipClassKey.Of(registered).Should().Be("CommonShares|B|share");
+    }
+
+    [Fact]
+    public void Of_FilersMixTheModifierAndTheLetterAlone_IsOneClass() =>
+        CusipClassKey
+            .Of(Filed(("CL B", 8), ("CL B NON VTG", 7), ("CLASS B FOUNDER", 5)))
+            .Should()
+            .Be("CommonShares|B|share");
+
+    [Theory]
+    [InlineData("CL A NON VTG", "Class A Non-Voting Common Stock", "CommonShares|A|share")]
+    [InlineData("CL B-12 NON VTG", "Class B-12 Non-Voting Common Stock", "CommonShares|B-12|share")]
+    [InlineData("SPON ADS CL B", "American Depositary Shares, Class B", "CommonShares|B|receipt")]
+    [InlineData("COM NON VTG", "Non-Voting Common Stock", null)]
+    [InlineData("COM FOUNDER", "Founder Shares", null)]
+    [InlineData("CL A&B NON VTG", "Class A and Class B Non-Voting Common Stock", null)]
+    [InlineData("CL B TRACKING", "Class B Tracking Stock", null)]
+    [InlineData("CL B NON VTG NTH", "Class B Non-Voting North Group Common Stock", null)]
+    public void Of_AnotherShareBesideTheModifier_IsNeverPlainClassB(
+        string filed,
+        string title,
+        string expected
+    )
+    {
+        var isReceipt = title.StartsWith("American", StringComparison.Ordinal);
+
+        CusipClassKey.Of(Filed((filed, 20))).Should().Be(expected);
+        CusipClassKey.Of(Registered(title, isReceipt)).Should().Be(expected);
     }
 
     [Theory]
