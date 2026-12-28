@@ -49,7 +49,11 @@ public class EquityIssuerMergeManager
         _mergeGuards = mergeGuards ?? [];
     }
 
-    public EquityReferencePolicy Policy() => IssuerPolicy(figuresFollow: false);
+    public EquityReferencePolicy Policy() =>
+        RuleFigures(
+            CommonEquityReferenceRules.All.Concat(_rules.SelectMany(source => source.Rules)),
+            follow: false
+        );
 
     public EquityReferencePolicy ListingPolicy() =>
         new(
@@ -61,13 +65,12 @@ public class EquityIssuerMergeManager
     // Figures follow the merge where they stay the company's one source: a successor's come from the same SEC
     // source as the predecessor's, and a survivor holding none takes the retired issuer's. The rule itself stays: a
     // table without a foreign key moves only under one.
-    private EquityReferencePolicy IssuerPolicy(bool figuresFollow) =>
+    private static EquityReferencePolicy RuleFigures(
+        IEnumerable<EquityReferenceRule> rules,
+        bool follow
+    ) =>
         new(
-            CommonEquityReferenceRules
-                .All.Concat(_rules.SelectMany(source => source.Rules))
-                .Select(rule =>
-                    rule.ReportFigures ? rule with { RefuseAnyRow = !figuresFollow } : rule
-                )
+            rules.Select(rule => rule.ReportFigures ? rule with { RefuseAnyRow = !follow } : rule)
         );
 
     /// <summary>Runs the merge; a request that does not execute, or any refusal, rolls everything back.</summary>
@@ -162,20 +165,19 @@ public class EquityIssuerMergeManager
         if (!report.IsClean)
             return;
 
-        var figures = new EquityReportFigureTables(_context, Policy());
+        // One read of the host's rules and of the schema serves the whole issuer pass, so what moves the rows is what
+        // was checked.
+        var policy = Policy();
+        var catalog = await EquityReferenceRekeyer.LoadCatalog(
+            _context.Database,
+            cancellationToken
+        );
+        var figures = new EquityReportFigureTables(_context, policy, catalog);
+        report.Refusals.AddRange(figures.Defects(request));
+        if (!report.IsClean)
+            return;
         var through = request.SurvivorFiguresGovernThrough;
-        // A fold that withdraws nothing moves every figure as it stands, so it reads none of the tables.
-        if (
-            !request.SuccessorFold
-            || request.WithdrawnFactPrefixes.Count > 0
-            || request.WithdrawnFactForms.Count > 0
-        )
-        {
-            report.Refusals.AddRange(await figures.Defects(cancellationToken));
-            if (!report.IsClean)
-                return;
-            await figures.Withdraw(request, report, cancellationToken);
-        }
+        await figures.Withdraw(request, report, cancellationToken);
 
         // The governed range keeps one source: a retired figure the withdrawals did not name would follow into it.
         if (
@@ -203,13 +205,9 @@ public class EquityIssuerMergeManager
             $"DELETE FROM \"EquityIssuerPresentation\" WHERE \"EquityIssuerId\" = {retiredId}",
             cancellationToken
         );
-        var policy = IssuerPolicy(figuresFollow);
-        var rekeyer = await EquityReferenceRekeyer.Create(
-            _context.Database,
-            policy,
-            report,
-            cancellationToken
-        );
+        if (figuresFollow)
+            policy = RuleFigures(policy.Rules, follow: true);
+        var rekeyer = EquityReferenceRekeyer.Create(_context.Database, catalog, policy, report);
         // Trigger-guarded rows are lifted out before the securities move, then re-inserted under the survivor.
         var references = rekeyer
             .IssuerReferences(IssuerTable, IssuerKey, IssuerColumnSuffix)

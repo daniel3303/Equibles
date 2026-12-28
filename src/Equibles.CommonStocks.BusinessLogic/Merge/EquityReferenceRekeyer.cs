@@ -43,15 +43,29 @@ public sealed class EquityReferenceRekeyer
         EquityReferencePolicy policy,
         EquityIssuerMergeReport report,
         CancellationToken cancellationToken
-    )
-    {
-        var transaction =
-            database.CurrentTransaction?.GetDbTransaction()
-            ?? throw new InvalidOperationException("Rekeying requires the caller's transaction.");
-        var connection = database.GetDbConnection();
-        var catalog = await EquityReferenceCatalog.Load(connection, transaction, cancellationToken);
-        return new EquityReferenceRekeyer(connection, transaction, catalog, policy, report);
-    }
+    ) => Create(database, await LoadCatalog(database, cancellationToken), policy, report);
+
+    /// <summary>For a caller that already read the schema in this transaction (<see cref="LoadCatalog"/>).</summary>
+    internal static EquityReferenceRekeyer Create(
+        DatabaseFacade database,
+        EquityReferenceCatalog catalog,
+        EquityReferencePolicy policy,
+        EquityIssuerMergeReport report
+    ) => new(database.GetDbConnection(), Transaction(database), catalog, policy, report);
+
+    internal static Task<EquityReferenceCatalog> LoadCatalog(
+        DatabaseFacade database,
+        CancellationToken cancellationToken
+    ) =>
+        EquityReferenceCatalog.Load(
+            database.GetDbConnection(),
+            Transaction(database),
+            cancellationToken
+        );
+
+    private static DbTransaction Transaction(DatabaseFacade database) =>
+        database.CurrentTransaction?.GetDbTransaction()
+        ?? throw new InvalidOperationException("Rekeying requires the caller's transaction.");
 
     /// <summary>Every column that holds an issuer key: foreign keys plus same-suffixed uuid columns.</summary>
     public IReadOnlyList<EquityColumnReference> IssuerReferences(

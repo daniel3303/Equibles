@@ -1,6 +1,5 @@
 using Equibles.Data;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.Storage;
 
 namespace Equibles.CommonStocks.BusinessLogic.Merge;
 
@@ -10,9 +9,11 @@ namespace Equibles.CommonStocks.BusinessLogic.Merge;
 /// </summary>
 internal sealed class EquityReportFigureTables(
     EquiblesFinancialDbContext context,
-    EquityReferencePolicy policy
+    EquityReferencePolicy policy,
+    EquityReferenceCatalog catalog
 )
 {
+    private const string FinancialFactTable = "FinancialFact";
     private const string AccessionColumn = "AccessionNumber";
     private const string FormColumn = "Form";
     private const string PeriodEndColumn = "PeriodEnd";
@@ -23,19 +24,21 @@ internal sealed class EquityReportFigureTables(
         .Order(StringComparer.Ordinal)
         .ToList();
 
-    /// <summary>Why a declared table cannot be judged; no statement names a table before this found none.</summary>
-    public async Task<IReadOnlyList<string>> Defects(CancellationToken cancellationToken)
+    /// <summary>
+    /// Why a declared table cannot be judged. Every merge asks, also one that withdraws nothing: rows whose issuer column
+    /// the merge cannot follow would stay under the retired id. No statement names a table before this found none.
+    /// </summary>
+    public IReadOnlyList<string> Defects(EquityIssuerMergeRequest request)
     {
-        var catalog = await EquityReferenceCatalog.Load(
-            context.Database.GetDbConnection(),
-            context.Database.CurrentTransaction.GetDbTransaction(),
-            cancellationToken
-        );
         var defects = new List<string>();
         foreach (var table in _tables)
         {
             if (catalog.Columns.All(column => column.Table != table))
             {
+                // A host without the financial facts module has no such table. Its successor folds read none of its
+                // figures unless they withdraw some.
+                if (table == FinancialFactTable && request.SuccessorFold && !Withdraws(request))
+                    continue;
                 defects.Add(
                     $"{table} is declared as a report figure table but no such table exists."
                 );
@@ -65,7 +68,7 @@ internal sealed class EquityReportFigureTables(
         CancellationToken cancellationToken
     )
     {
-        if (request.WithdrawnFactPrefixes.Count == 0 && request.WithdrawnFactForms.Count == 0)
+        if (!Withdraws(request))
             return;
         // No bound withdraws every period; a bound leaves the later ones to follow the merge.
         var bound = request.SurvivorFiguresGovernThrough == null ? "" : " AND \"PeriodEnd\" <= {3}";
@@ -130,6 +133,9 @@ internal sealed class EquityReportFigureTables(
         }
         return false;
     }
+
+    private static bool Withdraws(EquityIssuerMergeRequest request) =>
+        request.WithdrawnFactPrefixes.Count > 0 || request.WithdrawnFactForms.Count > 0;
 
     // EF reads a raw statement as a format string, so a brace in a name is doubled as well.
     private static string Sql(string table) =>

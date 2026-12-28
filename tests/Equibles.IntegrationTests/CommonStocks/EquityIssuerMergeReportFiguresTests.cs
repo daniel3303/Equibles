@@ -73,18 +73,21 @@ public class EquityIssuerMergeReportFiguresTests(ParadeDbFixture fixture)
 
     private EquityIssuerMergeManager Manager(
         IEquityIssuerMergeGuard guard = null,
-        EquityReferenceRule rule = null
+        IEquityReferenceRules rules = null
     ) =>
         new(
             DbContext,
             new EquityIssuerRepository(DbContext),
-            [new HostRules(rule ?? new EquityReferenceRule(Table) { ReportFigures = true })],
+            [rules ?? new HostRules(() => [Declared])],
             mergeGuards: guard == null ? null : [guard]
         );
 
-    private sealed class HostRules(EquityReferenceRule rule) : IEquityReferenceRules
+    private static readonly EquityReferenceRule Declared = new(Table) { ReportFigures = true };
+
+    // Asks for the rules again at every read, as a host that builds them on demand does.
+    private sealed class HostRules(Func<EquityReferenceRule[]> rules) : IEquityReferenceRules
     {
-        public IEnumerable<EquityReferenceRule> Rules { get; } = [rule];
+        public IEnumerable<EquityReferenceRule> Rules => rules();
     }
 
     private sealed class Guard(
@@ -148,15 +151,15 @@ public class EquityIssuerMergeReportFiguresTests(ParadeDbFixture fixture)
         await using var connection = new NpgsqlConnection(Fixture.ConnectionString);
         await connection.OpenAsync();
         await using var command = new NpgsqlCommand(
-            $"SELECT \"EquityIssuerId\", \"AccessionNumber\", \"Value\" FROM {Quoted}",
+            $"SELECT \"EquityIssuerId\"::text, \"Value\", to_jsonb(row) ->> 'AccessionNumber' FROM {Quoted} AS row",
             connection
         );
         var rows = new List<string>();
         await using var reader = await command.ExecuteReaderAsync();
         while (await reader.ReadAsync())
         {
-            reader.GetDecimal(2).Should().Be(7m, "a merge never changes a figure");
-            rows.Add($"{Owner(reader.GetGuid(0))} {reader.GetString(1)}");
+            reader.GetDecimal(1).Should().Be(7m, "a merge never changes a figure");
+            rows.Add($"{Owner(Guid.Parse(reader.GetString(0)))} {reader.GetValue(2)}");
         }
         rows.Sort(StringComparer.Ordinal);
         return rows;
@@ -369,8 +372,8 @@ public class EquityIssuerMergeReportFiguresTests(ParadeDbFixture fixture)
         (await Issuers()).Should().Be(Untouched);
     }
 
-    [Fact]
-    public async Task ASuccessorFoldMovesTheSecondTablesFiguresBesideTheSurvivorsOwn()
+    // The survivor becomes the predecessor registrant, and the retired issuer the shell that lists its ticker now.
+    private async Task SeedSuccessor()
     {
         var successor = Equibles.TestSupport.EquityIssuerSeed.Create(
             Ticker: "NEW",
@@ -387,6 +390,12 @@ public class EquityIssuerMergeReportFiguresTests(ParadeDbFixture fixture)
             _survivor
         );
         _retired = successor.Id;
+    }
+
+    [Fact]
+    public async Task ASuccessorFoldMovesTheSecondTablesFiguresBesideTheSurvivorsOwn()
+    {
+        await SeedSuccessor();
         await Fact(_survivor, "PREDECESSOR-1", Covered);
         await Figure(_survivor, "PREDECESSOR-2", Covered);
         await Figure(_retired, "SUCCESSOR-1", Later);
@@ -400,40 +409,149 @@ public class EquityIssuerMergeReportFiguresTests(ParadeDbFixture fixture)
         (await Issuers()).Should().Be((false, 12, true), "a fold keeps the survivor's calendar");
     }
 
+    // Judged on every route: a fold that withdraws nothing would leave rows it cannot find under the retired id.
     [Theory]
-    [InlineData("table")]
-    [InlineData("Form")]
-    [InlineData("PeriodEnd")]
-    [InlineData("EquityIssuerId")]
-    public async Task ADeclaredTableThatCannotBeCheckedRefusesTheMerge(string missing)
+    [InlineData("table", false)]
+    [InlineData("EquityIssuerId", false)]
+    [InlineData("AccessionNumber", false)]
+    [InlineData("Form", false)]
+    [InlineData("PeriodEnd", false)]
+    [InlineData("table", true)]
+    [InlineData("EquityIssuerId", true)]
+    [InlineData("AccessionNumber", true)]
+    [InlineData("Form", true)]
+    [InlineData("PeriodEnd", true)]
+    public async Task ADeclaredTableThatCannotBeCheckedRefusesTheMerge(
+        string missing,
+        bool successorFold
+    )
     {
+        if (successorFold)
+            await SeedSuccessor();
+        await Figure(_retired, "HOME-1", Later);
         await Execute(
             missing switch
             {
                 "table" => $"DROP TABLE {Quoted}",
-                "Form" => $"ALTER TABLE {Quoted} DROP COLUMN \"Form\"",
+                "AccessionNumber" or "Form" => $"ALTER TABLE {Quoted} DROP COLUMN \"{missing}\"",
                 _ => $"ALTER TABLE {Quoted} ALTER COLUMN \"{missing}\" TYPE text",
             }
         );
+        var before = missing == "table" ? null : await Figures();
+        var listings = await Listings();
 
-        var report = await Manager().Merge(Request());
+        foreach (var execute in new[] { false, true })
+        {
+            var report = await Manager().Merge(Request(execute, successorFold: successorFold));
 
-        report
-            .Refusals.Should()
-            .ContainSingle()
-            .Which.Should()
-            .Contain(Table)
-            .And.Contain(missing);
-        (await Issuers()).Should().Be(Untouched);
+            report
+                .Refusals.Should()
+                .ContainSingle()
+                .Which.Should()
+                .Contain(Table)
+                .And.Contain(missing);
+            report.Executed.Should().BeFalse();
+            if (before != null)
+                (await Figures()).Should().Equal(before);
+            (await Listings()).Should().Equal(listings);
+            (await Issuers())
+                .Should()
+                .Be(successorFold ? (true, 12, false) : Untouched, "nothing is folded or audited");
+        }
+    }
+
+    private async Task<List<string>> Listings()
+    {
+        await using var context = Fixture.CreateDbContext();
+        return (
+            await context
+                .Set<EquityListing>()
+                .Select(row => new
+                {
+                    row.Id,
+                    row.Active,
+                    row.Security.EquityIssuerId,
+                    row.Security.Issuer.Cik,
+                })
+                .ToListAsync()
+        )
+            .Select(row => $"{row.Id} {row.Active} {row.EquityIssuerId} {row.Cik}")
+            .Order(StringComparer.Ordinal)
+            .ToList();
+    }
+
+    // The financial facts module is optional. A host without it could always fold a successor, which withdraws and
+    // compares no figure, and its other merges always refused.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AHostWithoutFinancialFactsStillFoldsASuccessor(bool successorFold)
+    {
+        if (successorFold)
+            await SeedSuccessor();
+        await Execute(
+            "CREATE SCHEMA merge_probe_hidden; ALTER TABLE \"FinancialFact\" SET SCHEMA merge_probe_hidden"
+        );
+        try
+        {
+            var report = await Manager(rules: new HostRules(() => []))
+                .Merge(Request(successorFold: successorFold));
+
+            report.Executed.Should().Be(successorFold);
+            if (successorFold)
+                report.Refusals.Should().BeEmpty();
+            else
+                report.Refusals.Should().ContainSingle().Which.Should().Contain(FactTable);
+            (await Issuers()).RetiredExists.Should().Be(!successorFold);
+        }
+        finally
+        {
+            await Execute(
+                "ALTER TABLE merge_probe_hidden.\"FinancialFact\" SET SCHEMA public; DROP SCHEMA merge_probe_hidden"
+            );
+        }
+    }
+
+    // The rules that were checked are the rules that move the rows, whatever the host answers after the guard.
+    [Theory]
+    [InlineData("skipped", false)]
+    [InlineData("dropped", false)]
+    [InlineData("undeclared", false)]
+    [InlineData("skipped", true)]
+    [InlineData("dropped", true)]
+    [InlineData("undeclared", true)]
+    public async Task AMergeReadsTheHostsRulesOnce(string second, bool successorFold)
+    {
+        if (successorFold)
+            await SeedSuccessor();
+        await Figure(_retired, "HOME-1", Later);
+        var reads = 0;
+        var rules = new HostRules(() =>
+            reads++ == 0
+                ? [Declared]
+                : second switch
+                {
+                    "skipped" => [],
+                    "dropped" => [new EquityReferenceRule(Table) { DropRetired = true }],
+                    _ => [new EquityReferenceRule(Table) { RefuseAnyRow = true }],
+                }
+        );
+
+        var report = await Manager(rules: rules).Merge(Request(successorFold: successorFold));
+
+        report.Refusals.Should().BeEmpty();
+        report.Executed.Should().BeTrue();
+        reads.Should().Be(1);
+        (await Figures()).Should().Equal("survivor HOME-1");
     }
 
     [Fact]
     public async Task ARuleCannotBothJudgeFiguresAndDropThem()
     {
         await Figure(_retired, "HOME-1", Later);
-        var rule = new EquityReferenceRule(Table) { ReportFigures = true, DropRetired = true };
+        var rules = new HostRules(() => [Declared with { DropRetired = true }]);
 
-        var merge = () => Manager(rule: rule).Merge(Request());
+        var merge = () => Manager(rules: rules).Merge(Request());
 
         await merge.Should().ThrowAsync<InvalidOperationException>().WithMessage($"*{Table}*");
         (await Figures()).Should().Equal("retired HOME-1");
