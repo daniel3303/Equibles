@@ -185,38 +185,6 @@ public class StoredRevenueEvidenceLoader
                 .ToListAsync(cancellationToken)
         ).GroupBy(d => d.DimensionSetKey).ToDictionary(g => g.Key, g => (IReadOnlyList<ParsedXbrlDimension>)g.OrderBy(d => d.Axis, StringComparer.Ordinal).Select(d => new ParsedXbrlDimension { Axis = d.Axis, Member = d.Member }).ToArray());
 
-        if (improvementIds.Count > 0)
-        {
-            bool IsImprovement(FinancialFact fact) =>
-                improvementIds.ContainsKey(fact.FinancialConceptId);
-            bool IsSegmentCut(FinancialFact fact) =>
-                dimensionsByKey
-                    .GetValueOrDefault(fact.DimensionsKey)
-                    ?.Any(d => axes.Contains(d.Axis)) == true;
-            bool IsQualified(FinancialFact fact) =>
-                dimensionsByKey[fact.DimensionsKey].Any(d => qualifierMembers.Contains(d.Member));
-            // The segment groups the alias's own tags form keep their span alone, in any unit: beside them a total on
-            // another tag would read as theirs on another basis. No other alias fact forms such a group.
-            var aliasGroupSpans = dimensional
-                .Where(f => !IsImprovement(f) && IsSegmentCut(f) && IsQualified(f))
-                .Select(f => (f.AccessionNumber, f.PeriodStart, f.PeriodEnd))
-                .ToHashSet();
-            // Only a segment cut of the tag has a use for its total.
-            var cutSpans = dimensional
-                .Where(f =>
-                    IsImprovement(f)
-                    && IsSegmentCut(f)
-                    && !aliasGroupSpans.Contains((f.AccessionNumber, f.PeriodStart, f.PeriodEnd))
-                )
-                .Select(FilingSpan.Of)
-                .ToHashSet();
-            presentedSpans.IntersectWith(cutSpans);
-            bool IsAdmitted(FinancialFact fact) =>
-                !IsImprovement(fact) || presentedSpans.Contains(FilingSpan.Of(fact));
-            dimensional = dimensional.Where(IsAdmitted).ToList();
-            consolidated = consolidated.Where(IsAdmitted).ToList();
-        }
-
         var direct = new List<DimensionalRevenueEvidence>();
         var crossCuts = new List<CrossCutRevenueEvidence>();
         var reconcilingLines = new List<StoredReconcilingLine>();
@@ -255,18 +223,54 @@ public class StoredRevenueEvidenceLoader
                 parents.Add(new RevenueParentEvidence(evidence, RevenueParentScope.ScopedSubtotal));
         }
 
+        if (improvementIds.Count > 0)
+        {
+            var improvementNames = improvementIds.Keys.Select(id => concepts[id].Name).ToHashSet();
+            bool IsImprovement(RevenueFactEvidence fact) => improvementNames.Contains(fact.Concept);
+            // The resolver never compares the two tags, but a caller can read a parent by its filing and dates alone.
+            // So where the alias's own tags form a segment group, in any unit, no total on another tag joins it.
+            var aliasGroupSpans = direct
+                .Where(d =>
+                    !IsImprovement(d.Fact) && RevenueBreakdownResolver.JoinsSignedGroup(d, measure)
+                )
+                .Select(d => (d.Fact.AccessionNumber, d.Fact.PeriodStart, d.Fact.PeriodEnd))
+                .ToHashSet();
+            // Only a segment cut of the tag has a use for its total.
+            var cutSpans = direct
+                .Select(d => d.Fact)
+                .Concat(crossCuts.Select(c => c.Fact))
+                .Concat(reconcilingLines.Select(l => l.Fact))
+                .Where(f =>
+                    IsImprovement(f)
+                    && f.Dimensions!.Any(d => axes.Contains(d.Axis))
+                    && !aliasGroupSpans.Contains((f.AccessionNumber, f.PeriodStart, f.PeriodEnd))
+                )
+                .Select(FilingSpan.Of)
+                .ToHashSet();
+            presentedSpans.IntersectWith(cutSpans);
+            bool IsRefused(RevenueFactEvidence fact) =>
+                IsImprovement(fact) && !presentedSpans.Contains(FilingSpan.Of(fact));
+            direct.RemoveAll(d => IsRefused(d.Fact));
+            crossCuts.RemoveAll(c => IsRefused(c.Fact));
+            parents.RemoveAll(p => IsRefused(p.Fact));
+            reconcilingLines.RemoveAll(l => IsRefused(l.Fact));
+        }
+
         return new(direct, crossCuts, parents, reconcilingLines);
     }
 
     // The filing, span and unit a figure is stated for.
     private readonly record struct FilingSpan(
-        string AccessionNumber,
-        DateOnly PeriodStart,
+        string? AccessionNumber,
+        DateOnly? PeriodStart,
         DateOnly PeriodEnd,
-        string Unit
+        string? Unit
     )
     {
         public static FilingSpan Of(FinancialFact fact) =>
+            new(fact.AccessionNumber, fact.PeriodStart, fact.PeriodEnd, fact.Unit);
+
+        public static FilingSpan Of(RevenueFactEvidence fact) =>
             new(fact.AccessionNumber, fact.PeriodStart, fact.PeriodEnd, fact.Unit);
     }
 

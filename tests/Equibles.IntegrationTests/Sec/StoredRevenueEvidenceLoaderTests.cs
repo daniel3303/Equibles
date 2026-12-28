@@ -427,6 +427,8 @@ public class StoredRevenueEvidenceLoaderTests(ParadeDbFixture fixture)
     [InlineData("alias total in another filing")]
     [InlineData("alias quarter ending with the half-year")]
     [InlineData("alias segments of the same period")]
+    [InlineData("alias segments of the same period in euros")]
+    [InlineData("alias segments of the same period on the IFRS axes")]
     [InlineData("no segment cut of the tag")]
     public async Task Load_CapitalImprovementsThatProveNothing_StayOut(string because)
     {
@@ -468,6 +470,16 @@ public class StoredRevenueEvidenceLoaderTests(ParadeDbFixture fixture)
             "alias segments of the same period" =>
             [
                 ImprovementCut(filing, purchases, 40_000_000m, Segment("Alpha"), Qualifier),
+            ],
+            "alias segments of the same period in euros" =>
+            [
+                InEuros(
+                    ImprovementCut(filing, purchases, 40_000_000m, Segment("Alpha"), Qualifier)
+                ),
+            ],
+            "alias segments of the same period on the IFRS axes" =>
+            [
+                ImprovementCut(filing, purchases, 40_000_000m, IfrsSegment, IfrsQualifier),
             ],
             _ => [],
         };
@@ -587,6 +599,13 @@ public class StoredRevenueEvidenceLoaderTests(ParadeDbFixture fixture)
     [InlineData("segments without the qualifier")]
     [InlineData("acquisition")]
     [InlineData("segments of an older year")]
+    [InlineData("operating segments on the segment axis")]
+    [InlineData("US segment with the IFRS qualifier")]
+    [InlineData("IFRS segment with the US qualifier")]
+    [InlineData("segment with both qualifiers")]
+    [InlineData("two segments")]
+    [InlineData("US and IFRS segments")]
+    [InlineData("corporate line of a segment")]
     public async Task ResolveSigned_AliasFactsThatFormNoGroupOfThePeriod_KeepTheImprovementsGroup(
         string beside
     )
@@ -596,6 +615,8 @@ public class StoredRevenueEvidenceLoaderTests(ParadeDbFixture fixture)
         DbContext.Add(purchases);
         await DbContext.SaveChangesAsync();
         (string, string) corporate = (ConsolidationAxis, "us-gaap:CorporateNonSegmentMember");
+        FinancialFact Beside(params (string, string)[] dimensions) =>
+            ImprovementCut(filing, purchases, 60_000_000m, dimensions);
         FinancialFact[] alias = beside switch
         {
             "corporate line of an older year" =>
@@ -610,6 +631,16 @@ public class StoredRevenueEvidenceLoaderTests(ParadeDbFixture fixture)
             [
                 ImprovementCut(filing, purchases, 60_000_000m, Segment("Alpha")),
             ],
+            "operating segments on the segment axis" =>
+            [
+                Beside((SegmentAxis, "us-gaap:OperatingSegmentsMember")),
+            ],
+            "US segment with the IFRS qualifier" => [Beside(Segment("Alpha"), IfrsQualifier)],
+            "IFRS segment with the US qualifier" => [Beside(IfrsSegment, Qualifier)],
+            "segment with both qualifiers" => [Beside(Segment("Alpha"), Qualifier, IfrsQualifier)],
+            "two segments" => [Beside(Segment("Alpha"), Segment("Beta"), Qualifier)],
+            "US and IFRS segments" => [Beside(Segment("Alpha"), IfrsSegment, Qualifier)],
+            "corporate line of a segment" => [Beside(Segment("Alpha"), corporate, IfrsQualifier)],
             "acquisition" =>
             [
                 ImprovementCut(
@@ -728,6 +759,21 @@ public class StoredRevenueEvidenceLoaderTests(ParadeDbFixture fixture)
             .Parents.Single(p => p.Scope == RevenueParentScope.Consolidated)
             .Fact.Value.Should()
             .Be(-76_000_000m);
+    }
+
+    private static readonly (string, string) IfrsSegment = (
+        "ifrs-full:SegmentsAxis",
+        "acme:AlphaMember"
+    );
+    private static readonly (string, string) IfrsQualifier = (
+        "ifrs-full:SegmentConsolidationItemsAxis",
+        "ifrs-full:OperatingSegmentsMember"
+    );
+
+    private static FinancialFact InEuros(FinancialFact fact)
+    {
+        fact.Unit = "EUR";
+        return fact;
     }
 
     private const RevenueBreakdownMeasure Capex = RevenueBreakdownMeasure.CapitalExpenditures;

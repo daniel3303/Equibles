@@ -128,7 +128,9 @@ even from another filing. A column of that statement must also state the figure 
 for its length: a quarter or a euro figure of the same amount is not the year in dollars the column
 shows. "12 Months Ended" covers a 52- or 53-week year, a column that counts weeks only that count,
 and a column that fits two spans proves neither. The filing must cut the tag by segment for the
-span, and must not state operating segments under the alias's tags for the same dates.
+span. If the alias's own tags form a segment group for the same filing and dates, that group stands
+alone. A corporate line, a cross-cut or a segment without its axis's own operating-segments
+qualifier forms no group, so it keeps nothing out.
 
 These facts keep their own concept, ID, sign and precision, so they resolve only with each other.
 A segment tagged as property purchases never matches a total tagged as capital improvements.
