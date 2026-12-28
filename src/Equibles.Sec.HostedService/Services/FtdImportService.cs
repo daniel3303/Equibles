@@ -3145,7 +3145,9 @@ public class FtdImportService
         // A row lowered while the tickers were looked up is left for the next cycle.
         await using var transaction = await stateRepo.BeginTransaction(cancellationToken);
         var taken = (await stateRepo.TakeUnchanged(listedOnce, cancellationToken)).ToHashSet();
-        var oldest = listedOnce.Where(state => taken.Contains(state.Name)).Min(state => state.Floor);
+        var oldest = listedOnce
+            .Where(state => taken.Contains(state.Name))
+            .Min(state => state.Floor);
         if (oldest != null)
         {
             var files = GetFileNames(OldestAvailableDate);

@@ -85,9 +85,7 @@ internal sealed class EarlySymbolRows<TRow>(
         var waiting = plan.Destination.IsUndecided
             ? early
             : covered
-                .Where(row =>
-                    !taken.ContainsKey(row.Date) && plan.Destination.Waits(LastDay(row))
-                )
+                .Where(row => !taken.ContainsKey(row.Date) && plan.Destination.Waits(LastDay(row)))
                 .ToList();
         var collided = covered.Where(row => taken.ContainsKey(row.Date)).Except(waiting).ToList();
         var moved = covered

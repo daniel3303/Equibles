@@ -558,7 +558,8 @@ public class EquityIssuerSuccessorFoldTests(ParadeDbFixture fixture) : ParadeDbM
         DbContext.ChangeTracker.Clear();
     }
 
-    private static DateOnly? Kept(int? day) => day is { } value ? new DateOnly(2024, 6, value) : null;
+    private static DateOnly? Kept(int? day) =>
+        day is { } value ? new DateOnly(2024, 6, value) : null;
 
     private Task<EquityListingFundSymbolStart> FundStart(Guid listing) =>
         DbContext
@@ -641,7 +642,9 @@ public class EquityIssuerSuccessorFoldTests(ParadeDbFixture fixture) : ParadeDbM
         }
         await RefreshFundStarts(acts: true);
 
-        (await FundStart(pair.PredecessorListing)).Should().BeNull("its price history is not whole");
+        (await FundStart(pair.PredecessorListing))
+            .Should()
+            .BeNull("its price history is not whole");
         (
             await DbContext
                 .Set<FinraImportPartition>()

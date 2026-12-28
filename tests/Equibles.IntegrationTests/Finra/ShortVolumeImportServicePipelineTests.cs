@@ -299,9 +299,7 @@ public class ShortVolumeImportServicePipelineTests : ParadeDbMcpTestBase
         await BuildService(finraClient).Import(CancellationToken.None);
         DbContext.ChangeTracker.Clear();
 
-        await FundSymbolSeed
-            .SymbolStarts(DbContext, acts: false)
-            .Refresh(CancellationToken.None);
+        await FundSymbolSeed.SymbolStarts(DbContext, acts: false).Refresh(CancellationToken.None);
         DbContext.ChangeTracker.Clear();
         await BuildService(finraClient).Import(CancellationToken.None);
 

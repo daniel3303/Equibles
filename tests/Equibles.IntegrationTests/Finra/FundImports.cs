@@ -155,9 +155,7 @@ internal static class FundImports
     )
     {
         var client = Substitute.For<IFinraClient>();
-        client
-            .GetShortInterestSettlementDates()
-            .Returns(_ => settlements.Keys.Order().ToList());
+        client.GetShortInterestSettlementDates().Returns(_ => settlements.Keys.Order().ToList());
         client
             .GetShortInterestSettlementDatesAfter(Arg.Any<DateOnly>())
             .Returns(call =>
@@ -177,14 +175,14 @@ internal static class FundImports
             failOnceOn?.Remove(date) == true
                 ? throw new HttpRequestException("Unavailable")
                 : settlements
-                .GetValueOrDefault(date, [])
-                .Where(symbol => symbols == null || symbols.Contains(symbol))
-                .Select(symbol => new ShortInterestRecord
-                {
-                    Symbol = symbol,
-                    CurrentShortPosition = 5,
-                })
-                .ToList();
+                    .GetValueOrDefault(date, [])
+                    .Where(symbol => symbols == null || symbols.Contains(symbol))
+                    .Select(symbol => new ShortInterestRecord
+                    {
+                        Symbol = symbol,
+                        CurrentShortPosition = 5,
+                    })
+                    .ToList();
         client
             .GetShortInterest(Arg.Any<DateOnly>())
             .Returns(call => Records(call.Arg<DateOnly>(), null));

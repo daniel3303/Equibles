@@ -119,7 +119,9 @@ public class ReusedFundSymbolDestinationTests(ParadeDbFixture fixture)
             .ReceivedCalls()
             .Select(call => call.GetArguments().ElementAtOrDefault(2)?.ToString() ?? "")
             .Should()
-            .Contain(line => line.Contains("(would do)") && line.Contains("2 early rows, 1 moved, 1 withdrawn"));
+            .Contain(line =>
+                line.Contains("(would do)") && line.Contains("2 early rows, 1 moved, 1 withdrawn")
+            );
 
         await Run();
 
@@ -182,9 +184,7 @@ public class ReusedFundSymbolDestinationTests(ParadeDbFixture fixture)
             }
         );
 
-        await using (
-            var db = Fixture.CreateDbContext(builder => builder.AddInterceptors(before))
-        )
+        await using (var db = Fixture.CreateDbContext(builder => builder.AddInterceptors(before)))
             await Service(db).Refresh(CancellationToken.None);
 
         before.Ran.Should().BeTrue();

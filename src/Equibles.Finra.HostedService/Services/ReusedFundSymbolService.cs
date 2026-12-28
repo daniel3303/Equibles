@@ -598,10 +598,7 @@ public class ReusedFundSymbolService
             else
                 undecidedBefore = Later(Later(undecidedBefore, row?.StartsOn), supported);
         }
-        return new DestinationStarts(
-            AdmitsFrom: admitsFrom,
-            UndecidedBefore: undecidedBefore
-        );
+        return new DestinationStarts(AdmitsFrom: admitsFrom, UndecidedBefore: undecidedBefore);
     }
 
     private static DateOnly? Later(DateOnly? left, DateOnly? right) =>

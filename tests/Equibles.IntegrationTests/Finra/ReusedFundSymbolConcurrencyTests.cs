@@ -68,9 +68,7 @@ public class ReusedFundSymbolConcurrencyTests(ParadeDbFixture fixture)
             }
         );
 
-        await using (
-            var db = Fixture.CreateDbContext(builder => builder.AddInterceptors(before))
-        )
+        await using (var db = Fixture.CreateDbContext(builder => builder.AddInterceptors(before)))
             await Service(db).Refresh(CancellationToken.None);
         await sweep;
 
