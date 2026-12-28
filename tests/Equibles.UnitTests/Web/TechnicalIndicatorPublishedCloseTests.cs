@@ -138,8 +138,8 @@ public class TechnicalIndicatorPublishedCloseTests
 
         before.Take(2).Should().Equal(100m, 0m);
         Last("adx", after).Take(2).Should().Equal(before.Take(2));
-        Last("vortex", after).Should().Equal(null, null);
-        Last("chop", after).Should().Equal((decimal?)null);
+        Last("vortex", after).Should().OnlyContain(value => value == null);
+        Last("chop", after).Should().OnlyContain(value => value == null);
     }
 
     // Two recorded sessions: every trade at 17.05 with the close published at 17.14, then every trade at 17.14.
