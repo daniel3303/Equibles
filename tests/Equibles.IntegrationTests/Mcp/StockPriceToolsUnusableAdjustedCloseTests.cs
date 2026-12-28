@@ -7,6 +7,7 @@ using Equibles.Prices.Mcp.Captures;
 using Equibles.Prices.Mcp.Tools;
 using Equibles.Prices.Repositories;
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
 using Xunit;
 
 namespace Equibles.IntegrationTests.Mcp;
@@ -146,6 +147,8 @@ public class StockPriceToolsUnusableAdjustedCloseTests : ParadeDbMcpTestBase
             .GetByListing(ListingId(_broken))
             .Where(price => price.Date <= new DateOnly(2026, 5, 8))
             .ExecuteUpdateAsync(set => set.SetProperty(p => p.AdjustedClose, p => p.Close - 1m));
+        // The bulk write goes past the tracker, which would answer with the rows as seeded.
+        DbContext.ChangeTracker.Clear();
 
         var answer = await Sut().GetStockPrices("BROK", "2026-03-01", "2026-03-31");
 
@@ -173,16 +176,20 @@ public class StockPriceToolsUnusableAdjustedCloseTests : ParadeDbMcpTestBase
             """,
             ids[1]
         );
-        var plan = await DbContext
-            .Database.SqlQueryRaw<string>(
-                "EXPLAIN "
-                    + Prices
-                        .GetUnusableAdjustedCloses()
-                        .Where(price => price.EquityListingId == Guid.Empty)
-                        .Select(price => price.Date)
-                        .ToQueryString()
-            )
-            .ToListAsync();
+        // Single, since the context's split mode would end the text with a sentence that is no SQL.
+        var sql = Prices
+            .GetUnusableAdjustedCloses()
+            .Where(price => price.EquityListingId == Guid.Empty)
+            .AsSingleQuery()
+            .Select(price => price.Date)
+            .ToQueryString();
+        await using var connection = new NpgsqlConnection(Fixture.ConnectionString);
+        await connection.OpenAsync();
+        await using var explain = new NpgsqlCommand("EXPLAIN " + sql, connection);
+        await using var reader = await explain.ExecuteReaderAsync();
+        var plan = new List<string>();
+        while (await reader.ReadAsync())
+            plan.Add(reader.GetString(0));
         string.Join('\n', plan).Should().Contain("IX_EquityDailyStockPrice_UnusableAdjustedClose");
     }
 
