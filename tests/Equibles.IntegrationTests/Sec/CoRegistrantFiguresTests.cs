@@ -13,12 +13,16 @@ using Equibles.Sec.FinancialFacts.BusinessLogic.Parsers;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
 using Equibles.Sec.FinancialFacts.Data.Statements;
+using Equibles.Sec.FinancialFacts.HostedService;
+using Equibles.Sec.FinancialFacts.HostedService.Configuration;
 using Equibles.Sec.FinancialFacts.HostedService.Services;
 using Equibles.Sec.FinancialFacts.Repositories;
 using Equibles.Sec.Repositories;
+using Equibles.TestSupport;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using NSubstitute;
 using Xunit;
 using File = Equibles.Media.Data.Models.File;
@@ -102,6 +106,56 @@ public class CoRegistrantFiguresTests(ParadeDbFixture fixture) : IAsyncLifetime
             );
         (await FilesAsCoRegistrant(subsidiary)).Should().BeTrue();
         (await FilesAsCoRegistrant(parent)).Should().BeNull();
+    }
+
+    // One pass over what three replays owe: both copies of a shared filing, a European report whose per-share currency
+    // is in doubt, and one also parked by the older refusal rules. Each is read once whatever it is due for.
+    [Fact]
+    public async Task Sweep_SharedFilingBesideEuropeanReplays_ReadsEachDueDocumentOnce()
+    {
+        var (parent, subsidiary) = await SeedCompanies();
+        var parentCopy = await SeedCopy(parent);
+        var subsidiaryCopy = await SeedCopy(subsidiary);
+        await SetAttempts(parentCopy, 27, 3, 27);
+        await SetAttempts(subsidiaryCopy, 27, Document.MaxXbrlFactsAttempts, 27);
+        var currency = await SeedEuropean("549300JUGBT2EH17X827", "AED/shares");
+        await SetAttempts(currency, 26, 3, 26);
+        var both = await SeedEuropean("724500OUE3PCA809DZ79", "AED/shares");
+        await SetAttempts(both, 23, Document.MaxXbrlFactsAttempts, 25);
+        var unrelated = await SeedEuropean("213800V2R9WMMZASKK57", null);
+        await SetAttempts(unrelated, 27, 3, 27);
+        var completed = await SeedEuropean("549300QNQPXVRXGXOX56", "AED/shares");
+        await SetAttempts(completed, 28, 0, 28);
+        var unshared = await SeedCopy(subsidiary, accession: "0000201533-26-000009");
+        await SetAttempts(unshared, 27, 3, 27);
+        var reads = new List<Guid>();
+
+        await Sweep(reads);
+        await Sweep(reads);
+
+        await using var db = fixture.CreateDbContext();
+        var documents = await db.Set<Document>().ToDictionaryAsync(row => row.Id);
+        Guid[] due = [parentCopy, subsidiaryCopy, currency, both];
+        reads.Should().BeEquivalentTo(due.Select(id => documents[id].XbrlContentId.Value));
+        foreach (var id in due)
+            (documents[id].XbrlFactsVersion, documents[id].XbrlFactsAttempts).Should().Be((28, 0));
+        foreach (var id in new[] { unrelated, unshared })
+            (
+                documents[id].XbrlFactsVersion,
+                documents[id].XbrlFactsAttempts,
+                documents[id].XbrlFactsAttemptVersion
+            )
+                .Should()
+                .Be((27, 3, 27));
+        (await Assets(subsidiary)).Should().Equal((OwnAssets, FinancialFactSource.FilingXbrl));
+        var units = await db.Set<FinancialFact>()
+            .Where(fact =>
+                (fact.DocumentId == currency || fact.DocumentId == both)
+                && fact.FinancialConcept.Tag == EsefPerShareReport.BasicEps
+            )
+            .Select(fact => fact.Unit)
+            .ToListAsync();
+        units.Should().Equal("EUR/shares", "EUR/shares");
     }
 
     [Fact]
@@ -345,7 +399,146 @@ public class CoRegistrantFiguresTests(ParadeDbFixture fixture) : IAsyncLifetime
         return (parent.Id, subsidiary.Id);
     }
 
-    private async Task<Guid> SeedCopy(Guid issuerId, DateOnly? reportDate = null)
+    private async Task SetAttempts(Guid documentId, int version, int attempts, int attemptVersion)
+    {
+        await using var db = fixture.CreateDbContext();
+        await db.Set<Document>()
+            .Where(row => row.Id == documentId)
+            .ExecuteUpdateAsync(setters =>
+                setters
+                    .SetProperty(row => row.XbrlFactsVersion, version)
+                    .SetProperty(row => row.XbrlFactsAttempts, attempts)
+                    .SetProperty(row => row.XbrlFactsAttemptVersion, attemptVersion)
+            );
+    }
+
+    // A European report in euros that tags its earnings per share in dirhams, and the row an earlier read stored of it.
+    private async Task<Guid> SeedEuropean(string lei, string storedUnit)
+    {
+        var envelope = System.Text.Encoding.UTF8.GetBytes(
+            new EsefPerShareReport()
+                .Money("Revenue", 2025, "6")
+                .PerShare(EsefPerShareReport.BasicEps, 2025, "0,79")
+                .Build(lei, "EUR", "AED")
+        );
+        var document = new Document
+        {
+            Issuer = new EquityIssuer
+            {
+                Name = lei,
+                LegalEntityIdentifier = lei,
+                FiscalYearEndMonth = 12,
+                FiscalYearEndDay = 31,
+            },
+            Content = Stored("report", [0x20]),
+            DocumentType = DocumentType.EsefAnnualReport,
+            ReportingForDate = new(2025, 12, 31),
+            ReportingDate = new(2026, 3, 31),
+            AccessionNumber = $"{lei}-20251231-00",
+            XbrlStatus = XbrlCaptureStatus.Captured,
+            XbrlType = XbrlType.InlineIxbrl,
+            XbrlContent = Stored("xbrl-envelope", GzipCompressor.Compress(envelope)),
+            XbrlUncompressedSize = envelope.Length,
+        };
+        await using var db = fixture.CreateDbContext();
+        db.Add(document);
+        if (storedUnit != null)
+        {
+            var concept =
+                await db.Set<FinancialConcept>()
+                    .FirstOrDefaultAsync(row => row.Tag == EsefPerShareReport.BasicEps)
+                ?? new FinancialConcept
+                {
+                    Taxonomy = FactTaxonomy.IfrsFull,
+                    Tag = EsefPerShareReport.BasicEps,
+                };
+            db.Add(
+                new FinancialFact
+                {
+                    EquityIssuerId = document.Issuer.Id,
+                    FinancialConcept = concept,
+                    Document = document,
+                    Unit = storedUnit,
+                    PeriodType = FactPeriodType.Duration,
+                    PeriodStart = new(2025, 1, 1),
+                    PeriodEnd = new(2025, 12, 31),
+                    Value = 0.79m,
+                    FiscalYear = 2025,
+                    FiscalPeriod = SecFiscalPeriod.FullYear,
+                    Form = document.DocumentType,
+                    FiledDate = document.ReportingDate,
+                    AccessionNumber = document.AccessionNumber,
+                    DimensionsKey = "",
+                }
+            );
+        }
+        await db.SaveChangesAsync();
+        return document.Id;
+    }
+
+    // The worker as it runs: a scope of its own a batch, and the extraction in scopes of its own.
+    private async Task Sweep(List<Guid> reads)
+    {
+        var files = Substitute.For<IFileManager>();
+        files
+            .GetContent(Arg.Any<File>())
+            .Returns(call =>
+            {
+                reads.Add(((File)call[0]).Id);
+                return ((File)call[0]).FileContent.Bytes;
+            });
+        var scopes = Substitute.For<IServiceScopeFactory>();
+        scopes
+            .CreateScope()
+            .Returns(_ =>
+            {
+                var db = fixture.CreateDbContext();
+                _contexts.Add(db);
+                var data = Scopes();
+                return ServiceScopeSubstitute
+                    .Create(
+                        (typeof(EquiblesFinancialDbContext), db),
+                        (typeof(DocumentRepository), new DocumentRepository(db)),
+                        (
+                            typeof(BalanceSheetRefusalGate),
+                            new BalanceSheetRefusalGate(
+                                data,
+                                Substitute.For<ILogger<BalanceSheetRefusalGate>>()
+                            )
+                        ),
+                        (
+                            typeof(XbrlFactExtractionService),
+                            new XbrlFactExtractionService(
+                                data,
+                                new InlineXbrlParser(),
+                                new StandaloneXbrlParser(),
+                                files,
+                                Substitute.For<ILogger<XbrlFactExtractionService>>(),
+                                trackingContext: db
+                            )
+                        )
+                    )
+                    .CreateScope();
+            });
+        await new SweepWorker(scopes).Run();
+    }
+
+    private sealed class SweepWorker(IServiceScopeFactory scopes)
+        : XbrlFactsExtractionWorker(
+            Substitute.For<ILogger<XbrlFactsExtractionWorker>>(),
+            scopes,
+            new ErrorReporter(scopes, Substitute.For<ILogger<ErrorReporter>>()),
+            Options.Create(new XbrlFactsExtractionOptions { BatchSize = 2 })
+        )
+    {
+        public Task Run() => DoWork(CancellationToken.None);
+    }
+
+    private async Task<Guid> SeedCopy(
+        Guid issuerId,
+        DateOnly? reportDate = null,
+        string accession = Accession
+    )
     {
         var envelope = await System.IO.File.ReadAllBytesAsync(
             Path.Combine("TestAssets", "Sec", "CombinedCovers", "cms-10q-2026-09-30.htm.gz")
@@ -357,7 +550,7 @@ public class CoRegistrantFiguresTests(ParadeDbFixture fixture) : IAsyncLifetime
             DocumentType = DocumentType.TenQ,
             ReportingDate = Filed,
             ReportingForDate = reportDate ?? ReportDate,
-            AccessionNumber = Accession,
+            AccessionNumber = accession,
             XbrlStatus = XbrlCaptureStatus.Captured,
             XbrlType = XbrlType.InlineIxbrl,
             XbrlContent = Stored("xbrl-envelope", envelope),

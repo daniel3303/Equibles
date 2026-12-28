@@ -4,6 +4,7 @@ using Equibles.Sec.FinancialFacts.BusinessLogic;
 using Equibles.Sec.FinancialFacts.BusinessLogic.Models;
 using Equibles.Sec.FinancialFacts.BusinessLogic.Parsers;
 using Equibles.Sec.FinancialFacts.Data.Enums;
+using Equibles.TestSupport;
 
 namespace Equibles.UnitTests.Sec;
 
@@ -69,6 +70,50 @@ public class RegistrantOwnershipTests
             .Should()
             .OnlyContain(fact => fact.ConsolidatedCik == ConsumersEnergy);
         RegistrantOwnership.StatesBalanceSheet(own, CmsReportDate).Should().BeTrue();
+    }
+
+    // Taking the member off changes whose the figure is and nothing the filing says of it, the currency its page
+    // prints included. A page in cents, tagged in dirhams beside euro money, fills that evidence.
+    [Fact]
+    public void OwnFigures_FigureWithPrintedUnitEvidence_KeepsEverythingButItsMember()
+    {
+        const string member = "own:SubsidiaryMember";
+        var envelope = new EsefPerShareReport()
+            .Money("Revenue", 2024, "6")
+            .PerShare(EsefPerShareReport.BasicEps, 2025, "40")
+            .Build("549300JUGBT2EH17X827", "EUR", "AED")
+            .Replace("<html ", "<html xmlns:own=\"https://own.example\" "
+                + "xmlns:dei=\"http://xbrl.sec.gov/dei/2025\" xmlns:xbrldi=\"http://xbrl.org/2006/xbrldi\" ")
+            .Replace("40</ix:nonFraction>", "40</ix:nonFraction> cents per share");
+        var context = envelope.IndexOf("<xbrli:context id=\"y2025\">", StringComparison.Ordinal);
+        envelope = envelope[..context]
+            + envelope[context..].Replace(
+                "</xbrli:entity>",
+                "<xbrli:segment><xbrldi:explicitMember dimension=\"dei:LegalEntityAxis\">"
+                    + $"{member}</xbrldi:explicitMember></xbrli:segment></xbrli:entity>"
+            );
+        var filed = EsefInlineXbrlParser
+            .Parse(envelope)
+            .Single(fact => fact.Tag == EsefPerShareReport.BasicEps);
+        filed.PrintedCurrencies.Should().Contain("EUR");
+        filed.PrintsMinorUnit.Should().BeTrue();
+
+        var own = RegistrantOwnership
+            .OwnFigures([filed], member, ConsumersEnergy)
+            .Should()
+            .ContainSingle()
+            .Which;
+
+        own.PrintedCurrencies.Should().Equal(filed.PrintedCurrencies);
+        own.PrintsMinorUnit.Should().BeTrue();
+        own.Dimensions.Should().BeEmpty();
+        own.ConsolidatedCik.Should().Be(ConsumersEnergy);
+        own.Should()
+            .BeEquivalentTo(
+                filed,
+                options =>
+                    options.Excluding(fact => fact.Dimensions).Excluding(fact => fact.ConsolidatedCik)
+            );
     }
 
     [Fact]

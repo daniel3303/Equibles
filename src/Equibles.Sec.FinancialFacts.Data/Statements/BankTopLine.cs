@@ -209,7 +209,10 @@ public static class BankTopLine
             netInterestIncome.FiledDate >= noninterestIncome.FiledDate
                 ? netInterestIncome
                 : noninterestIncome;
-        var sum = stating.Restamped(netInterestIncome.FiscalYear, netInterestIncome.FiscalPeriod);
+        var sum = stating.RestampedAsComputed(
+            netInterestIncome.FiscalYear,
+            netInterestIncome.FiscalPeriod
+        );
         sum.FinancialConceptId = ConceptId;
         sum.Value = value;
         // A copy inherits just one component's document. Cite it only when both rows
