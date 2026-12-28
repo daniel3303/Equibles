@@ -824,12 +824,17 @@ public class FinancialStatementTools
         // Anchored, every fact left ends on one day.
         var periodEnd = facts.Count > 0 ? facts[0].PeriodEnd : notedEnd.Value;
         // A fact stored for the line and period comes before a noted figure even where the statement shows none, because
-        // it is stamped with another period or a rule left it out.
+        // it is stamped with another period or a rule left it out, and on whichever day the host's figures date the period.
+        var (firstEnd, lastEnd) = noted.EndsAround(periodEnd);
         var stored = noted.IsEmpty
             ? []
             : await knownFacts
                 .GetConsolidatedByIssuerId(stock.Id)
-                .Where(f => f.PeriodEnd == periodEnd && conceptIds.Contains(f.FinancialConceptId))
+                .Where(f =>
+                    f.PeriodEnd >= firstEnd
+                    && f.PeriodEnd <= lastEnd
+                    && conceptIds.Contains(f.FinancialConceptId)
+                )
                 .ToListAsync();
         FinancialFact NotedFor(StatementLine line) =>
             noted.For(line, selectedPeriod, periodEnd) is { } figure

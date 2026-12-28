@@ -14,6 +14,9 @@ public sealed record NotedFigure
     public const string DefaultBasis = "Not confirmed";
     public const string DefaultMarker = "(not confirmed)";
 
+    /// <summary>How many days apart the figures of one <see cref="PeriodGroup"/> may start, and may end.</summary>
+    public const int MaxPeriodGroupDays = 7;
+
     /// <summary>The concept the filing states it under, one of those the source was asked for.</summary>
     public required FinancialConceptAliases.ConceptRef Concept { get; init; }
 
@@ -31,6 +34,19 @@ public sealed record NotedFigure
     /// figure whose dates do not fit it is left out with a logged warning, since its cell cannot be known.
     /// </summary>
     public required SecFiscalPeriod FiscalPeriod { get; init; }
+
+    /// <summary>
+    /// The host's proof that filings date one flow period slightly apart (30 and 31 December): figures of one fiscal
+    /// year and period that carry the same key are that one period, and the tools choose among them by filing, not by
+    /// the later end. Each keeps its own dates, which the tools print. Null, the default, joins nothing. A key on a
+    /// balance is ignored, and one whose figures lie more than <see cref="MaxPeriodGroupDays"/> days apart is refused
+    /// with a logged warning, which leaves them as they are without it.
+    /// </summary>
+    public string PeriodGroup
+    {
+        get;
+        init => field = string.IsNullOrWhiteSpace(value) ? null : value;
+    }
 
     /// <summary>The figure as the host wants it read: printed unchanged unless <see cref="ShareBasisDate"/> is set.</summary>
     public required decimal Value { get; init; }

@@ -20,20 +20,51 @@ internal sealed class NotedFigureRows
     private readonly bool _areBalances;
     private readonly Dictionary<FinancialFact, NotedFigure> _figures;
 
-    private NotedFigureRows(bool areBalances, Dictionary<FinancialFact, NotedFigure> figures)
+    // The rows the host proves to be one period dated apart (NotedFigure.PeriodGroup), by each of them.
+    private readonly Dictionary<FinancialFact, List<FinancialFact>> _groups;
+
+    // The first and the last day the period of a row ends on, for the rows that share theirs with a group.
+    private readonly Dictionary<FinancialFact, (DateOnly First, DateOnly Last)> _ends;
+
+    private NotedFigureRows(
+        bool areBalances,
+        Dictionary<FinancialFact, NotedFigure> figures,
+        IReadOnlyCollection<List<FinancialFact>> groups
+    )
     {
         _areBalances = areBalances;
         _figures = figures;
+        _groups = new(ReferenceEqualityComparer.Instance);
+        _ends = new(ReferenceEqualityComparer.Instance);
+        if (groups.Count == 0)
+            return;
+        foreach (var group in groups)
+        foreach (var row in group)
+            _groups.Add(row, group);
+        foreach (var row in figures.Keys)
+        {
+            // A row without the key that ends on one of the group's days is for the same period, so what fills or
+            // states the period on any of them keeps this row out too.
+            var ends = groups
+                .Where(group => group.Exists(other => Measures(other, row)))
+                .SelectMany(group => group)
+                .Select(other => other.PeriodEnd)
+                .ToList();
+            if (ends.Count > 0)
+                _ends.Add(row, (ends.Min(), ends.Max()));
+        }
     }
 
-    public static NotedFigureRows Empty { get; } = new(false, []);
+    public static NotedFigureRows Empty { get; } = new(false, [], []);
 
     /// <summary>
     /// The source's figures under the concepts. One whose dates do not measure its period has no cell of its own: it is
     /// left out with a warning, so that the host learns of a figure it chose to show and nobody sees.
     /// </summary>
     /// <param name="areBalances">Whether the concepts are dated balances; the others are flows over a period.</param>
-    /// <param name="knownOn">Keeps the figures filed by that day.</param>
+    /// <param name="knownOn">
+    /// The day the answer is given as of. The source is told it before it chooses, and what it gives is still held to it.
+    /// </param>
     public static async Task<NotedFigureRows> Read(
         INotedFigureSource source,
         EquityIssuer issuer,
@@ -51,7 +82,8 @@ internal sealed class NotedFigureRows
         var figures = new Dictionary<FinancialFact, NotedFigure>(
             ReferenceEqualityComparer.Instance
         );
-        foreach (var figure in await source.Read(issuer, asked, cancellationToken) ?? [])
+        var context = new NotedFigureReadContext { KnownOn = knownOn };
+        foreach (var figure in await source.Read(issuer, asked, context, cancellationToken) ?? [])
         {
             if (
                 !keys.Contains((figure.Concept.Taxonomy, figure.Concept.Tag))
@@ -76,8 +108,49 @@ internal sealed class NotedFigureRows
                     figure.FiscalYear
                 );
         }
-        return new NotedFigureRows(areBalances, figures);
+        return new NotedFigureRows(
+            areBalances,
+            figures,
+            areBalances ? [] : Groups(figures, logger)
+        );
     }
+
+    // Judged on every figure read, before a form or a line narrows them, so that every reading joins the same ones.
+    private static List<List<FinancialFact>> Groups(
+        Dictionary<FinancialFact, NotedFigure> figures,
+        ILogger logger
+    )
+    {
+        var groups = new List<List<FinancialFact>>();
+        foreach (
+            var group in figures
+                .Where(entry => entry.Value.PeriodGroup != null)
+                .GroupBy(
+                    entry =>
+                        (entry.Key.FiscalYear, entry.Key.FiscalPeriod, entry.Value.PeriodGroup),
+                    entry => entry.Key
+                )
+        )
+        {
+            var rows = group.ToList();
+            if (AreNear(rows, row => row.PeriodStart) && AreNear(rows, row => row.PeriodEnd))
+                groups.Add(rows);
+            else
+                logger.LogWarning(
+                    "Did not join the noted figures of {FiscalPeriod} of {FiscalYear} under one period group: they start from {FirstStart} to {LastStart} and end from {FirstEnd} to {LastEnd}",
+                    group.Key.FiscalPeriod,
+                    group.Key.FiscalYear,
+                    rows.Min(row => row.PeriodStart),
+                    rows.Max(row => row.PeriodStart),
+                    rows.Min(row => row.PeriodEnd),
+                    rows.Max(row => row.PeriodEnd)
+                );
+        }
+        return groups;
+    }
+
+    private static bool AreNear(List<FinancialFact> rows, Func<FinancialFact, DateOnly> day) =>
+        rows.Max(day).DayNumber - rows.Min(day).DayNumber <= NotedFigure.MaxPeriodGroupDays;
 
     public bool IsEmpty => _figures.Count == 0;
 
@@ -96,8 +169,20 @@ internal sealed class NotedFigureRows
             .Max(row => (DateOnly?)row.PeriodEnd);
 
     /// <summary>
-    /// The row for one statement line, in the period of that length ending on <paramref name="periodEnd"/>; null
-    /// where there is none.
+    /// The first and the last day that a period ending on <paramref name="periodEnd"/> is dated by its figures; that
+    /// day alone where the host joins no other to it.
+    /// </summary>
+    public (DateOnly First, DateOnly Last) EndsAround(DateOnly periodEnd)
+    {
+        var ends = Dated(_figures.Keys, periodEnd).Select(EndsOf).ToList();
+        return ends.Count == 0
+            ? (periodEnd, periodEnd)
+            : (ends.Min(row => row.First), ends.Max(row => row.Last));
+    }
+
+    /// <summary>
+    /// The row for one statement line, in the period of that length ending on <paramref name="periodEnd"/> or dated
+    /// so by another figure of its group; null where there is none.
     /// </summary>
     public FinancialFact For(
         StatementLine line,
@@ -105,17 +190,17 @@ internal sealed class NotedFigureRows
         DateOnly periodEnd
     ) =>
         Preferred(
-            _figures.Keys.Where(row =>
-                row.PeriodEnd == periodEnd
-                && (_areBalances || StatementLineFacts.MeasuresGranularity(row, fiscalPeriod))
-            ),
+            Dated(_figures.Keys, periodEnd)
+                .Where(row =>
+                    _areBalances || StatementLineFacts.MeasuresGranularity(row, fiscalPeriod)
+                ),
             line.Concepts,
             earliestFiled: false
         );
 
     /// <summary>
     /// One row for each period no other figure is for: a flow has one a fiscal period, ending on the latest day stated
-    /// for it, and a balance one a date, as the stored rows have.
+    /// for it or on another day of the same group, and a balance one a date, as the stored rows have.
     /// </summary>
     /// <param name="shown">Every row the reading shows, before any cut by date or number.</param>
     /// <param name="stored">Every fact stored for the line, shown or not.</param>
@@ -128,8 +213,9 @@ internal sealed class NotedFigureRows
         IReadOnlyList<FinancialConceptAliases.ConceptRef> concepts,
         DocumentType form,
         bool earliestFiled
-    ) =>
-        _figures
+    )
+    {
+        var periods = _figures
             .Keys.Where(row =>
                 (form == null || StatementTableForms.Filed(row.Form) == form)
                 && !shown.Any(fact => Fills(fact, row))
@@ -141,20 +227,37 @@ internal sealed class NotedFigureRows
                     : (default(DateOnly), row.FiscalYear, row.FiscalPeriod)
             )
             .Select(period =>
-            {
-                var end = period.Max(row => row.PeriodEnd);
-                return Preferred(
-                    period.Where(row => row.PeriodEnd == end),
+                Preferred(
+                    Dated(period, period.Max(row => row.PeriodEnd)),
                     concepts,
                     earliestFiled
-                );
-            })
-            // A later report can restate the period under its own label; the earliest label is the period's own.
-            .GroupBy(row => (row.PeriodStart, row.PeriodEnd))
+                )
+            )
+            .ToList();
+        // A later report can restate the period under its own label; the earliest label is the period's own.
+        return periods
+            .GroupBy(row => periods.First(other => ShareASpan(other, row)))
             .Select(span =>
                 span.OrderBy(row => row.FiscalYear).ThenBy(row => row.FiscalPeriod).First()
             )
             .ToList();
+    }
+
+    // The rows that end on the day, and those of their groups that end near it.
+    private IEnumerable<FinancialFact> Dated(IEnumerable<FinancialFact> rows, DateOnly end) =>
+        rows.Where(row => GroupOf(row).Exists(other => other.PeriodEnd == end));
+
+    private List<FinancialFact> GroupOf(FinancialFact row) =>
+        _groups.GetValueOrDefault(row) ?? [row];
+
+    private bool ShareASpan(FinancialFact one, FinancialFact other) =>
+        GroupOf(one)
+            .Exists(row =>
+                GroupOf(other)
+                    .Exists(match =>
+                        (match.PeriodStart, match.PeriodEnd) == (row.PeriodStart, row.PeriodEnd)
+                    )
+            );
 
     /// <summary>Whether a fact shown is a figure for the row's own period, by its dates or by its fiscal label.</summary>
     public bool Fills(FinancialFact fact, FinancialFact row) =>
@@ -165,8 +268,13 @@ internal sealed class NotedFigureRows
 
     // A stored fact is judged by its dates alone: a report files its earlier columns under its own label too.
     private bool Measures(FinancialFact fact, FinancialFact row) =>
-        fact.PeriodEnd == row.PeriodEnd
+        EndsOf(row) is var (first, last)
+        && fact.PeriodEnd >= first
+        && fact.PeriodEnd <= last
         && (_areBalances || StatementLineFacts.MeasuresGranularity(fact, row.FiscalPeriod));
+
+    private (DateOnly First, DateOnly Last) EndsOf(FinancialFact row) =>
+        _ends.TryGetValue(row, out var ends) ? ends : (row.PeriodEnd, row.PeriodEnd);
 
     /// <summary>Whether a fact stored for the line, shown or not, is a figure for the row's own period.</summary>
     public bool IsStored(
