@@ -627,9 +627,7 @@ public class CoverEvidenceTests : ParadeDbMcpTestBase
         (await Proofs())
             .Should()
             .BeEquivalentTo(
-                proven
-                    ? [(document.Id, document.XbrlContentId.Value)]
-                    : Array.Empty<(Guid, Guid)>()
+                proven ? [(document.Id, document.XbrlContentId.Value)] : Array.Empty<(Guid, Guid)>()
             );
     }
 

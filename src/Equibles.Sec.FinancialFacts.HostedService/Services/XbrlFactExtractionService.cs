@@ -1673,8 +1673,7 @@ public class XbrlFactExtractionService
             }
 
             row.Title = listing.Title.TruncateToFit(ListingTitleMaxLength);
-            var provesCommon =
-                BareCommonTitle.Is(listing.Title) && document.XbrlContentId.HasValue;
+            var provesCommon = BareCommonTitle.Is(listing.Title) && document.XbrlContentId.HasValue;
             row.FullTitleDocumentId = provesCommon ? document.Id : null;
             row.FullTitleXbrlContentId = provesCommon ? document.XbrlContentId : null;
             if (symbol == tickerSymbol)
