@@ -2058,7 +2058,7 @@ public class StockPriceTools
                 : $"{string.Join(", ", dates.TakeLast(maxDates))} and {dates.Count - maxDates} earlier";
         result.AppendLine();
         result.AppendLine(
-            $"_Close lies outside High and Low on {named}: it is the exchange's official closing price, which a closing auction or closing quote can set just beyond the prices traded. High and Low are the traded prices._"
+            $"_Close lies outside High and Low on {named}: it is the published closing price, which a closing auction or closing quote can set just beyond the prices traded. High and Low are the traded prices._"
         );
     }
 

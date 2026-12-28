@@ -121,7 +121,7 @@ public class StockPriceToolsAdjustedCloseTests : ParadeDbMcpTestBase
         result
             .Should()
             .Contain(
-                "Close lies outside High and Low on 2025-01-15: it is the exchange's official closing price"
+                "Close lies outside High and Low on 2025-01-15: it is the published closing price"
             );
     }
 
