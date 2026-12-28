@@ -29,6 +29,10 @@ public class ListingSymbolStartDeriver
         _shortVolumes = shortVolumes;
     }
 
+    /// <summary>
+    /// One supported start, with the rows it would keep from the listing: a cover page names an earlier
+    /// holder of the symbol, and only the stored rows show when that holder's trading ended.
+    /// </summary>
     /// <param name="Derivation">The start and the earlier holder's run it rests on.</param>
     /// <param name="EarlierRows">
     /// The stored daily rows under the symbol dated before it, or null when they were not read.
@@ -38,6 +42,11 @@ public class ListingSymbolStartDeriver
         int? EarlierRows
     );
 
+    /// <summary>
+    /// The starts that cover pages and stored rows support together now. Neither is enough alone: a
+    /// cover page shows who stated the symbol but not the last day it traded as theirs, and a gap in the
+    /// rows does not say whose they were.
+    /// </summary>
     /// <param name="recorded">The stored starts of <see cref="ListingSymbolStartService.EvidenceSource"/>.</param>
     /// <param name="onlyListingId">The listing to derive for, or null for all.</param>
     public async Task<Dictionary<(Guid ListingId, string Ticker), DerivedStart>> Derive(

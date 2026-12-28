@@ -15,12 +15,13 @@ public class ShortInterestSettlementRepository : BaseRepository<ShortInterestSet
         if (dates.Count == 0)
             return Task.CompletedTask;
         var values = dates.Distinct().Order().ToArray();
-        return DbContext.Database.ExecuteSqlInterpolatedAsync(
-            $"""
+        return DbContext.Database.ExecuteSqlRawAsync(
+            """
             INSERT INTO "ShortInterestSettlement" ("SettlementDate")
-            SELECT given.date FROM unnest({values}::date[]) AS given(date) ORDER BY given.date
+            SELECT given.date FROM unnest({0}::date[]) AS given(date) ORDER BY given.date
             ON CONFLICT ("SettlementDate") DO NOTHING
             """,
+            [values],
             cancellationToken
         );
     }

@@ -46,14 +46,15 @@ public class BackfillStateRepository : BaseRepository<BackfillState>
             return Task.CompletedTask;
         var names = floors.Keys.ToArray();
         var values = floors.Values.ToArray();
-        return DbContext.Database.ExecuteSqlInterpolatedAsync(
-            $"""
+        return DbContext.Database.ExecuteSqlRawAsync(
+            """
             INSERT INTO "BackfillState" AS state ("Name", "Floor")
             SELECT given.name, given.floor
-            FROM unnest({names}::text[], {values}::timestamptz[]) AS given(name, floor)
+            FROM unnest({0}::text[], {1}::timestamptz[]) AS given(name, floor)
             ORDER BY given.name COLLATE "C"
             ON CONFLICT ("Name") DO UPDATE SET "Floor" = LEAST(state."Floor", EXCLUDED."Floor")
             """,
+            [names, values],
             cancellationToken
         );
     }
@@ -70,11 +71,11 @@ public class BackfillStateRepository : BaseRepository<BackfillState>
         var names = loaded.Select(state => state.Name).ToArray();
         var floors = loaded.Select(state => state.Floor).ToArray();
         return DbContext
-            .Database.SqlQuery<string>(
-                $"""
+            .Database.SqlQueryRaw<string>(
+                """
                 WITH unchanged AS (
                     SELECT state."Name" FROM "BackfillState" AS state
-                    JOIN unnest({names}::text[], {floors}::timestamptz[]) AS given(name, floor)
+                    JOIN unnest({0}::text[], {1}::timestamptz[]) AS given(name, floor)
                       ON given.name = state."Name" AND given.floor IS NOT DISTINCT FROM state."Floor"
                     ORDER BY state."Name" COLLATE "C"
                     FOR UPDATE OF state
@@ -82,7 +83,9 @@ public class BackfillStateRepository : BaseRepository<BackfillState>
                 DELETE FROM "BackfillState" AS state USING unchanged
                 WHERE state."Name" = unchanged."Name"
                 RETURNING state."Name" AS "Value"
-                """
+                """,
+                names,
+                floors
             )
             .ToListAsync(cancellationToken);
     }
