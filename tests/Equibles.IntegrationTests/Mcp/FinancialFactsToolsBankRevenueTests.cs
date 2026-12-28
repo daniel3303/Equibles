@@ -474,6 +474,127 @@ public class FinancialFactsToolsBankRevenueTests : ParadeDbMcpTestBase
             .NotContain("$9,758,000");
     }
 
+    // The quarter needs the annual report of 2013-03-13, and the year's fourth needs the quarter.
+    [Theory]
+    [InlineData("2011 Q2")]
+    [InlineData("2012 FY")]
+    public async Task SplitQuarter_EveryReaderCarriesTheDayItBecameKnown(string stamp)
+    {
+        await SeedRecorded(
+            "BANK",
+            """
+            0000000001-11-000010 10-Q 2011-05-09 2011-01-01 2011-03-31 2011 Q1 NII=13500 NONII=3500
+            0000000001-11-000012 10-Q 2011-11-08 2011-07-01 2011-09-30 2011 Q3 NII=13900 NONII=3600
+            0000000001-12-000001 10-K 2012-03-12 2011-01-01 2011-12-31 2011 FY NII=55000 NONII=14000
+
+            """
+                + RecordedBankQuarters.SplitQuarter.Replace(
+                    "10-K 2013-03-13 2011-04-01 2011-06-30 2011 Q2",
+                    $"10-K 2013-03-13 2011-04-01 2011-06-30 {stamp}"
+                )
+        );
+        const string source = "| 10-K | 2013-03-13 |";
+
+        using var scope = McpResultCapture.Begin();
+        var history = await FactsSut().GetFinancialFact("BANK", "revenue");
+        history
+            .Should()
+            .Contain($"| 2011 | Q2 | $17,283,000 | USD {source} 0000000001-13-000003 |")
+            .And.Contain("| 2011 | Q4 | $17,217,000 (derived) | USD |  | 2013-03-13 |");
+        scope
+            .Get<FinancialFactHistoryCapture>()
+            .Rows.Where(row => row.Period is SecFiscalPeriod.Q2 or SecFiscalPeriod.Q4)
+            .Select(row => row.Filed)
+            .Should()
+            .Equal(new DateOnly(2013, 3, 13), new DateOnly(2013, 3, 13));
+        (await FactsSut().CompareFinancialFact(["BANK"], "revenue", 2011, "Q2"))
+            .Should()
+            .Contain("| $17,283,000 |")
+            .And.Contain(source);
+        (await StatementRevenue("BANK", 2011, "Q2"))
+            .Should()
+            .Contain("| $17,283,000 |")
+            .And.Contain(source);
+        (await StatementRevenue("BANK", 2011, "Q4"))
+            .Should()
+            .Contain("| $17,217,000 |")
+            .And.Contain("| 2013-03-13 |");
+        foreach (var (period, value) in new[] { ("Q2", "$17,283,000"), ("Q4", "$17,217,000") })
+        {
+            foreach (var day in new[] { "2012-08-07", "2013-03-12" })
+                (await StatementSut().GetFinancialStatement("BANK", "income", 2011, period, day))
+                    .Should()
+                    .NotContain(value);
+            (
+                await StatementSut()
+                    .GetFinancialStatement("BANK", "income", 2011, period, "2013-03-13")
+            )
+                .Should()
+                .Contain(value);
+        }
+    }
+
+    // A quarter two reports prove belongs to the series, so beside a year on another basis no reader shows it.
+    [Theory]
+    [InlineData("2011 Q2")]
+    [InlineData("2012 FY")]
+    public async Task SplitQuarter_BesideAYearOnAnotherBasis_AllReadersAgree(string stamp)
+    {
+        await SeedRecorded(
+            "BANK",
+            "0000000001-12-000001 10-K 2012-03-12 2011-01-01 2011-12-31 2011 FY REV=90000\n"
+                + RecordedBankQuarters.SplitQuarter.Replace(
+                    "10-K 2013-03-13 2011-04-01 2011-06-30 2011 Q2",
+                    $"10-K 2013-03-13 2011-04-01 2011-06-30 {stamp}"
+                )
+        );
+
+        (await Series("BANK", 2011)).Keys.Should().Equal("FY");
+        (await FactsSut().CompareFinancialFact(["BANK"], "revenue", 2011, "Q2"))
+            .Should()
+            .NotContain("$17,283,000");
+        (await StatementSut().GetFinancialStatement("BANK", "income", 2011, "Q2"))
+            .Should()
+            .NotContain("$17,283,000");
+    }
+
+    // The first report tags the fee alone. The later one repeats it beside the lines that show it is a part.
+    [Fact]
+    public async Task AnEarlierFilingTagsTheFeeAlone_NoReaderFallsBackToIt()
+    {
+        await SeedRecorded(
+            "BANK",
+            """
+            0000000001-21-000001 10-Q 2021-08-05 2021-04-01 2021-06-30 2021 Q2 FEE=9758
+            0000000001-22-000001 10-Q 2022-08-04 2021-04-01 2021-06-30 2021 Q2 NII=127554 FEE=9758 AFTER=137810 COST=92624
+            """
+        );
+
+        foreach (var original in new[] { false, true })
+            (await FactsSut().GetFinancialFact("BANK", "revenue", asOriginallyReported: original))
+                .Should()
+                .NotContain("$9,758,000")
+                .And.Contain("No revenue is shown for FY2021 Q2");
+        (await FactsSut().CompareFinancialFact(["BANK"], "revenue", 2021, "Q2"))
+            .Should()
+            .NotContain("$9,758,000");
+        ((await StatementRevenue("BANK", 2021, "Q2")) ?? "").Should().NotContain("$");
+    }
+
+    [Fact]
+    public async Task OnlyAWithheldFeeOnAnotherForm_TheAnswerDoesNotDenyIt()
+    {
+        await SeedRecorded(
+            "BANK",
+            "0000946673-22-000012 10-Q 2022-08-04 2021-04-01 2021-06-30 2021 Q2 NII=127554 FEE=9758 AFTER=137810 COST=92624"
+        );
+
+        (await FactsSut().GetFinancialFact("BANK", "revenue", form: "10-K"))
+            .Should()
+            .NotContain("tag no 'revenue'")
+            .And.Contain("No revenue is shown for FY2021 Q2: the filing tags a fee");
+    }
+
     // Banner's 10-Q of 2022-08-04 tags a contract fee as revenue in both quarters and never tags its noninterest income.
     [Theory]
     [InlineData(false)]

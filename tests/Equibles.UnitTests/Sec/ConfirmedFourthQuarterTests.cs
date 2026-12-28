@@ -382,6 +382,60 @@ public class ConfirmedFourthQuarterTests
         kept.Contains(fourth).Should().Be(rows == 5);
     }
 
+    // Quarters added up from a bank's two lines stand beside a total only as long as the total is their sum.
+    [Theory]
+    [InlineData(100_000_000, true)]
+    [InlineData(90_000_000, false)]
+    public void WithoutReplacedYears_AFourthFromABanksSums_StaysOnlyBesideItsOwnYear(
+        int shown,
+        bool stays
+    )
+    {
+        var total = Revised()[4];
+        FinancialFact Row(SecFiscalPeriod period, int firstMonth, int lastMonth, decimal value) =>
+            new()
+            {
+                EquityIssuerId = total.EquityIssuerId,
+                FinancialConceptId = BankTopLine.ConceptId,
+                Unit = total.Unit,
+                PeriodType = FactPeriodType.Duration,
+                PeriodStart = new DateOnly(total.PeriodEnd.Year, firstMonth, 1),
+                PeriodEnd = new DateOnly(total.PeriodEnd.Year, lastMonth, 1)
+                    .AddMonths(1)
+                    .AddDays(-1),
+                Value = value,
+                FiscalYear = total.FiscalYear,
+                FiscalPeriod = period,
+            };
+        List<FinancialFact> quarters =
+        [
+            Row(SecFiscalPeriod.Q1, 1, 3, 25_000_000),
+            Row(SecFiscalPeriod.Q2, 4, 6, 25_000_000),
+            Row(SecFiscalPeriod.Q3, 7, 9, 25_000_000),
+        ];
+        var fourth = new FinancialFact
+        {
+            EquityIssuerId = total.EquityIssuerId,
+            FinancialConceptId = total.FinancialConceptId,
+            Unit = total.Unit,
+            PeriodType = FactPeriodType.Duration,
+            PeriodStart = new DateOnly(total.PeriodEnd.Year, 10, 1),
+            PeriodEnd = total.PeriodEnd,
+            Value = total.Value - 75_000_000,
+            FiscalYear = total.FiscalYear,
+            FiscalPeriod = SecFiscalPeriod.Q4,
+            WorkedOutFrom = [total, .. quarters],
+        };
+        var year = total.Restamped(total.FiscalYear, SecFiscalPeriod.FullYear);
+        year.Value = shown;
+
+        DerivedFourthQuarter
+            .WithoutReplacedYears([year, .. quarters, fourth])
+            .Contains(fourth)
+            .Should()
+            .Be(stays);
+    }
+
     [Theory]
     [InlineData("changed year")]
     [InlineData("conflicting total")]
