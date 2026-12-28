@@ -1,0 +1,143 @@
+using Equibles.Data;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
+
+namespace Equibles.CommonStocks.BusinessLogic.Merge;
+
+/// <summary>
+/// The tables whose rules declare report figures (<see cref="EquityReferenceRule.ReportFigures"/>), judged as one set
+/// inside the merge's transaction: what is withdrawn, what stays in a governed range and who holds a figure at all.
+/// </summary>
+internal sealed class EquityReportFigureTables(
+    EquiblesFinancialDbContext context,
+    EquityReferencePolicy policy
+)
+{
+    private const string AccessionColumn = "AccessionNumber";
+    private const string FormColumn = "Form";
+    private const string PeriodEndColumn = "PeriodEnd";
+
+    private readonly IReadOnlyList<string> _tables = policy
+        .Rules.Where(rule => rule.ReportFigures)
+        .Select(rule => rule.Table)
+        .Order(StringComparer.Ordinal)
+        .ToList();
+
+    /// <summary>Why a declared table cannot be judged; no statement names a table before this found none.</summary>
+    public async Task<IReadOnlyList<string>> Defects(CancellationToken cancellationToken)
+    {
+        var catalog = await EquityReferenceCatalog.Load(
+            context.Database.GetDbConnection(),
+            context.Database.CurrentTransaction.GetDbTransaction(),
+            cancellationToken
+        );
+        var defects = new List<string>();
+        foreach (var table in _tables)
+        {
+            if (catalog.Columns.All(column => column.Table != table))
+            {
+                defects.Add(
+                    $"{table} is declared as a report figure table but no such table exists."
+                );
+                continue;
+            }
+            Require(EquityIssuerMergeManager.IssuerColumnSuffix, "uuid", type => type == "uuid");
+            Require(AccessionColumn, "text", IsText);
+            Require(FormColumn, "text", IsText);
+            Require(PeriodEndColumn, "date", type => type == "date");
+
+            void Require(string column, string expected, Func<string, bool> accepts)
+            {
+                var type = catalog.ColumnType(table, column);
+                if (type == null || !accepts(type))
+                    defects.Add(
+                        $"{table} is declared as a report figure table but has no {expected} column {column}."
+                    );
+            }
+        }
+        return defects;
+    }
+
+    /// <summary>Withdraws the retired rows the request names, each counted once however many prefixes and forms match it.</summary>
+    public async Task Withdraw(
+        EquityIssuerMergeRequest request,
+        EquityIssuerMergeReport report,
+        CancellationToken cancellationToken
+    )
+    {
+        if (request.WithdrawnFactPrefixes.Count == 0 && request.WithdrawnFactForms.Count == 0)
+            return;
+        // No bound withdraws every period; a bound leaves the later ones to follow the merge.
+        var bound = request.SurvivorFiguresGovernThrough == null ? "" : " AND \"PeriodEnd\" <= {3}";
+        foreach (var table in _tables)
+        {
+            var sql =
+                $"DELETE FROM {Sql(table)} WHERE \"EquityIssuerId\" = {{0}}"
+                + " AND (EXISTS (SELECT 1 FROM unnest({1}) AS named(prefix) WHERE starts_with(\"AccessionNumber\", named.prefix))"
+                + " OR \"Form\" = ANY({2}))"
+                + bound;
+            List<object> values =
+            [
+                request.RetiredIssuerId,
+                request.WithdrawnFactPrefixes.ToArray(),
+                request.WithdrawnFactForms.ToArray(),
+            ];
+            if (request.SurvivorFiguresGovernThrough is { } through)
+                values.Add(through);
+            var rows = await context.Database.ExecuteSqlRawAsync(sql, values, cancellationToken);
+            if (rows == 0)
+                continue;
+            report.WithdrawnFacts += rows;
+            report.Withdrawals.Add(new EquityFigureWithdrawal(table, rows));
+        }
+    }
+
+    public Task<bool> HoldsAny(Guid issuerId, CancellationToken cancellationToken) =>
+        AnyTable("\"EquityIssuerId\" = {0}", [issuerId], cancellationToken);
+
+    /// <summary>Whether a figure of the range is left; an undated one cannot be shown to lie after it.</summary>
+    public Task<bool> HoldsAnyThrough(
+        Guid issuerId,
+        DateOnly through,
+        CancellationToken cancellationToken
+    ) =>
+        AnyTable(
+            "\"EquityIssuerId\" = {0} AND (\"PeriodEnd\" <= {1} OR \"PeriodEnd\" IS NULL)",
+            [issuerId, through],
+            cancellationToken
+        );
+
+    public bool AnyMoved(EquityIssuerMergeReport report) =>
+        report.Changes.Any(change =>
+            change.Moved > 0
+            && change.Column == EquityIssuerMergeManager.IssuerColumnSuffix
+            && _tables.Contains(change.Table, StringComparer.Ordinal)
+        );
+
+    private async Task<bool> AnyTable(
+        string condition,
+        object[] values,
+        CancellationToken cancellationToken
+    )
+    {
+        foreach (var table in _tables)
+        {
+            var sql = $"SELECT EXISTS (SELECT 1 FROM {Sql(table)} WHERE {condition}) AS \"Value\"";
+            if (
+                await context.Database.SqlQueryRaw<bool>(sql, values).SingleAsync(cancellationToken)
+            )
+                return true;
+        }
+        return false;
+    }
+
+    // EF reads a raw statement as a format string, so a brace in a name is doubled as well.
+    private static string Sql(string table) =>
+        EquityReferenceRekeyer
+            .Quote(table)
+            .Replace("{", "{{", StringComparison.Ordinal)
+            .Replace("}", "}}", StringComparison.Ordinal);
+
+    private static bool IsText(string type) =>
+        type == "text" || type.StartsWith("character varying", StringComparison.Ordinal);
+}

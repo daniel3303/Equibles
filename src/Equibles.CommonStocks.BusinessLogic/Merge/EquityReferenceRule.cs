@@ -31,6 +31,12 @@ public sealed record EquityReferenceRule(string Table)
     // Rows that must never follow a merge, such as issuer-scoped prices observed on another venue.
     public bool RefuseAnyRow { get; init; }
 
+    // Rows are figures of filed reports, so the issuer merge judges them as one set with FinancialFact: the same
+    // withdrawals, governed range and one-source check, and the fiscal calendar of the figures that move. The table must
+    // have EquityIssuerId (uuid), AccessionNumber and Form (text) and PeriodEnd (date). The merge manager sets
+    // RefuseAnyRow on such a rule from whether the figures may follow. A rule for a listing key has no use for it.
+    public bool ReportFigures { get; init; }
+
     // Rows derived from tables that follow the merge: the retired issuer's are dropped, never moved, and their builder
     // derives the survivor's again.
     public bool DropRetired { get; init; }
@@ -71,6 +77,11 @@ public sealed class EquityReferencePolicy
         _rules = new Dictionary<string, EquityReferenceRule>(StringComparer.Ordinal);
         foreach (var rule in rules)
         {
+            // Dropped before any other check, report figures would leave a merge unjudged and uncounted.
+            if (rule.ReportFigures && rule.DropRetired)
+                throw new InvalidOperationException(
+                    $"The merge rule for table {rule.Table} declares report figures and drops them."
+                );
             if (!_rules.TryAdd(rule.Table, rule))
                 throw new InvalidOperationException($"Two merge rules name table {rule.Table}.");
         }
