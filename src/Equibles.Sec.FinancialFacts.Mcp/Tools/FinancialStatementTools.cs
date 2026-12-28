@@ -1060,8 +1060,7 @@ public class FinancialStatementTools
             !pinned
             && addsRevenue
             && selected.TrueForAll(row =>
-                row.Fact is { AsFirstFiled: true }
-                || row.Fact == null && NotedFor(row.Line) == null
+                row.Fact is { AsFirstFiled: true } || row.Fact == null && NotedFor(row.Line) == null
             )
         )
             selected = [];

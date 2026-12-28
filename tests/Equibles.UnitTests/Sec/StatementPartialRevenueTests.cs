@@ -965,8 +965,7 @@ public sealed class StatementPartialRevenueTests : IDisposable
     )
     {
         using var captured = McpResultCapture.Begin();
-        await Tools(optIn)
-            .GetFinancialStatement("PART", "income", _yearEnd.Year, "Q4", asOf: asOf);
+        await Tools(optIn).GetFinancialStatement("PART", "income", _yearEnd.Year, "Q4", asOf: asOf);
         return captured
             .Get<FinancialStatementCapture>()
             ?.Lines.SingleOrDefault(line => line.Concept == concept);
