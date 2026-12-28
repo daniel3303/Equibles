@@ -1,0 +1,43 @@
+using Equibles.Sec.Data.Models;
+
+namespace Equibles.Sec.FinancialFacts.Data.Statements;
+
+/// <summary>
+/// One stored income statement of the whole company with the filing it was read from, as
+/// <see cref="BankStatedTotals"/> judges it. What the statement says of its filing and what the filing's own document
+/// says stay apart, since both have to agree.
+/// </summary>
+public sealed record PublishedIncomeStatement(
+    Guid EquityIssuerId,
+    string AccessionNumber,
+    DocumentType Form,
+    DateOnly FiledDate,
+    DateOnly PrimaryPeriodEnd,
+    string Title,
+    string Currency,
+    long Scale,
+    PublishedIncomeStatement.SourceFiling Filing,
+    ReportedStatementPayload Payload
+)
+{
+    /// <summary>The filing's document, as the filings themselves are stored.</summary>
+    public sealed record SourceFiling(
+        Guid DocumentId,
+        Guid EquityIssuerId,
+        string AccessionNumber,
+        DocumentType Form,
+        DateOnly FiledDate,
+        DateOnly PeriodEnd
+    );
+
+    /// <summary>Whether the statement is the consolidated one of a quarterly or annual report, dated as its document is.</summary>
+    internal bool IsOfItsReport =>
+        (Form == DocumentType.TenQ || Form == DocumentType.TenK)
+        && Title?.Contains("consolidated", StringComparison.OrdinalIgnoreCase) == true
+        && !string.IsNullOrEmpty(AccessionNumber)
+        && Filing.EquityIssuerId == EquityIssuerId
+        && Filing.AccessionNumber == AccessionNumber
+        && Filing.Form == Form
+        && Filing.FiledDate == FiledDate
+        && Filing.PeriodEnd == PrimaryPeriodEnd;
+}

@@ -457,7 +457,12 @@ public class FinancialFactsTools
                     if (!asOriginallyReported && formFilter == null)
                         (facts, withheld) = bank.WithoutContradicted(facts, withheld);
                 }
-                if (noOwnConcepts && noted.IsEmpty && facts.Count == 0)
+                if (
+                    noOwnConcepts
+                    && noted.IsEmpty
+                    && facts.Count == 0
+                    && (bank == null || BankStatedCandidates.Of([bank.Proof], _ => true).IsEmpty)
+                )
                     return NothingIngested();
                 // The operating-expenses and total-costs lines continue through a filer's
                 // operating costs where its history proves them one line (OperatingCostsContinuation).
@@ -637,6 +642,28 @@ public class FinancialFactsTools
                     );
                 var halfYears = HalfYearRows(picked, asOriginallyReported, formFilter);
                 derived.UnionWith(halfYears.Where(f => f.WorkedOutFrom != null));
+                // A bank's total only its own statement names fills what is still missing, after every figure is
+                // worked out: none follows from it (BankStatedTotals).
+                List<FinancialFact> finished = [.. picked, .. halfYears];
+                var bankTotals =
+                    bank == null
+                        ? BankStatedTotals.None
+                        : await BankStatedTotalFacts.Load(
+                            _financialFactRepository,
+                            [bank.Proof],
+                            filedFacts,
+                            conceptsById,
+                            // A host that states annual figures its own way answers for every year.
+                            figure =>
+                                (
+                                    statedAnnual == null
+                                    || figure.FiscalPeriod != SecFiscalPeriod.FullYear
+                                ) && BankStatedTotals.IsMissing(figure, finished)
+                        );
+                picked = bankTotals.Fill(picked, asOriginallyReported, formFilter);
+                var latestStated = picked
+                    .Where(BankStatedTotals.IsStated)
+                    .Max(f => (DateOnly?)f.PeriodEnd);
                 // Every row is chosen and worked out by here. The noted rows keep to a list of their own, which only
                 // the table and its notes read. A stored fact comes first even where this reading shows none for its
                 // period, because a form filter or a rule left it out.
@@ -665,6 +692,11 @@ public class FinancialFactsTools
                         : facts.Count == 0
                             ? null
                             : facts.Max(f => f.PeriodEnd);
+                if (
+                    latestStated is { } statedEnd
+                    && (aliasLatestPeriodEnd == null || statedEnd > aliasLatestPeriodEnd)
+                )
+                    aliasLatestPeriodEnd = statedEnd;
                 // A noted row is on record, so it moves the end of what the note calls missing.
                 if (
                     notedRows.Max(f => (DateOnly?)f.PeriodEnd) is { } notedEnd
@@ -797,7 +829,11 @@ public class FinancialFactsTools
                             firstFiled,
                             withheld
                         );
-                        onRecord = [.. onRecord, .. HalfYearRows(onRecord, false, null)];
+                        onRecord =
+                        [
+                            .. bankTotals.Fill(onRecord),
+                            .. HalfYearRows(onRecord, false, null),
+                        ];
                     }
                     onRecord =
                     [
@@ -824,7 +860,8 @@ public class FinancialFactsTools
                             filedFacts.Count > 0
                                 || facts.Count > 0
                                 || statedAnnual?.Count > 0
-                                || !noted.IsEmpty,
+                                || !noted.IsEmpty
+                                || onRecord.Exists(BankStatedTotals.IsStated),
                             onRecord,
                             formFilter != null,
                             companyLatestPeriodEnd
