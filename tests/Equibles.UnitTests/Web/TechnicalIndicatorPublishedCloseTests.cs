@@ -106,8 +106,7 @@ public class TechnicalIndicatorPublishedCloseTests
     [InlineData(-1)]
     public void Compute_MoveToAPublishedCloseAfterTheWarmUp_IsNotDropped(int direction)
     {
-        var quiet =
-            direction > 0 ? (99.9m, 100m, 99.9m, 99.9m) : (100.1m, 100.1m, 100m, 100.1m);
+        var quiet = direction > 0 ? (99.9m, 100m, 99.9m, 99.9m) : (100.1m, 100.1m, 100m, 100.1m);
         var sessions = Days(
             Enumerable
                 .Repeat(quiet, 20)

@@ -84,8 +84,7 @@ internal static class OscillatorFormulas
             var highest = SeriesMath.Highest(bars.Highs, i, period);
             var lowest = SeriesMath.Lowest(bars.Lows, i, period);
             var close = SeriesMath.CloseWithin(bars, i, lowest, highest);
-            result[i] =
-                highest == lowest ? -50m : -100m * (highest - close) / (highest - lowest);
+            result[i] = highest == lowest ? -50m : -100m * (highest - close) / (highest - lowest);
         }
         return SeriesMath.Rounded(result);
     }

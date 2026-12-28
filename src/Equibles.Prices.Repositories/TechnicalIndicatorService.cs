@@ -170,9 +170,7 @@ public static class TechnicalIndicatorService
             // A published close can lie just outside the window's traded range; it counts as at the nearer end.
             var close = Math.Clamp(closes[i], lowestLow, highestHigh);
             var kValue =
-                range == 0
-                    ? 50m
-                    : Math.Round(100m * (close - lowestLow) / range, RoundingDigits);
+                range == 0 ? 50m : Math.Round(100m * (close - lowestLow) / range, RoundingDigits);
             k.Add(kValue);
         }
 
