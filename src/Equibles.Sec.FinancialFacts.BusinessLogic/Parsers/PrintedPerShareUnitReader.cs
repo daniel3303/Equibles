@@ -228,7 +228,7 @@ internal static partial class PrintedPerShareUnitReader
         return false;
     }
 
-    private static bool Hidden(IElement element) =>
+    internal static bool Hidden(IElement element) =>
         IsUnprinted(element)
         || IsNamed(element, "ix:hidden")
         || IsNamed(element, "ix:exclude")
@@ -294,12 +294,12 @@ internal static partial class PrintedPerShareUnitReader
         }
     }
 
-    private static bool IsFact(INode node) => IsNamed(node, FactName);
+    internal static bool IsFact(INode node) => IsNamed(node, FactName);
 
     private static bool IsUnprinted(INode node) =>
         IsNamed(node, "ix:header") || Unprinted.Any(name => IsNamed(node, name));
 
-    private static bool IsNamed(INode node, string name) =>
+    internal static bool IsNamed(INode node, string name) =>
         node is IElement element
         && string.Equals(element.LocalName, name, StringComparison.OrdinalIgnoreCase);
 

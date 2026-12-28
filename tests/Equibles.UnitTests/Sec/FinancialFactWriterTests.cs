@@ -108,6 +108,8 @@ public class FinancialFactWriterTests
                     "PerShareCurrencyReplay.Due",
                     "CoverEvidenceReplay.PerShareKeys",
                     "CoverEvidenceReplay.PerShareConcepts",
+                    "PrintedMoneyScaleCheckRepository.GetTotalAssetsConcepts",
+                    "PrintedMoneyScaleCheckRepository.GetTotalAssets",
                     "PerShareScaleReplay.PerShareConcepts",
                     "PerShareScaleReplay.PerShareFigures",
                     "PerShareScaleReplay.Due",
