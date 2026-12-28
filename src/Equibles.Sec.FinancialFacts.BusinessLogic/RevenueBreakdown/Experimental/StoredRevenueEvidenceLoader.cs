@@ -1,5 +1,6 @@
 #nullable enable
 
+using System.Text.Json;
 using Equibles.Core.AutoWiring;
 using Equibles.Sec.FinancialFacts.BusinessLogic.Models;
 using Equibles.Sec.FinancialFacts.Data.Enums;
@@ -188,19 +189,24 @@ public class StoredRevenueEvidenceLoader
         {
             bool IsImprovement(FinancialFact fact) =>
                 improvementIds.ContainsKey(fact.FinancialConceptId);
-            // Only a segment cut of the tag has a use for its total, and a filing that cuts the
-            // alias's own lines keeps them alone, so a total on another tag never stands beside them.
-            var aliasCutFilings = dimensional
-                .Where(f => !IsImprovement(f))
-                .Select(f => f.AccessionNumber)
+            bool IsSegmentCut(FinancialFact fact) =>
+                dimensionsByKey
+                    .GetValueOrDefault(fact.DimensionsKey)
+                    ?.Any(d => axes.Contains(d.Axis)) == true;
+            bool IsQualified(FinancialFact fact) =>
+                dimensionsByKey[fact.DimensionsKey].Any(d => qualifierMembers.Contains(d.Member));
+            // The segment groups the alias's own tags form keep their span alone, in any unit: beside them a total on
+            // another tag would read as theirs on another basis. No other alias fact forms such a group.
+            var aliasGroupSpans = dimensional
+                .Where(f => !IsImprovement(f) && IsSegmentCut(f) && IsQualified(f))
+                .Select(f => (f.AccessionNumber, f.PeriodStart, f.PeriodEnd))
                 .ToHashSet();
+            // Only a segment cut of the tag has a use for its total.
             var cutSpans = dimensional
                 .Where(f =>
                     IsImprovement(f)
-                    && !aliasCutFilings.Contains(f.AccessionNumber)
-                    && dimensionsByKey
-                        .GetValueOrDefault(f.DimensionsKey)
-                        ?.Any(d => axes.Contains(d.Axis)) == true
+                    && IsSegmentCut(f)
+                    && !aliasGroupSpans.Contains((f.AccessionNumber, f.PeriodStart, f.PeriodEnd))
                 )
                 .Select(FilingSpan.Of)
                 .ToHashSet();
@@ -264,8 +270,9 @@ public class StoredRevenueEvidenceLoader
             new(fact.AccessionNumber, fact.PeriodStart, fact.PeriodEnd, fact.Unit);
     }
 
-    // The capital improvements tag's stored concept, and the spans the statements' own stand-in proves it for. The
-    // stand-in is a copy without its fact's id or sign, so it only names the spans: the evidence is the stored facts.
+    // The capital improvements tag's stored concept, and the spans the statements' own stand-in proves it for, each
+    // stated by a column of its filing's statement. The stand-in is a copy without its fact's id or sign, so it only
+    // names the spans: the evidence is the stored facts.
     private async Task<(
         Dictionary<Guid, string> Concepts,
         HashSet<FilingSpan> Spans
@@ -283,15 +290,37 @@ public class StoredRevenueEvidenceLoader
         );
         if (history.StandIns.Count == 0)
             return (new Dictionary<Guid, string>(), []);
+        var tag = standIn.Presented.Tags.Single();
+        var byFiling = history.StandIns.ToLookup(f => f.AccessionNumber);
+        var accessions = byFiling.Select(g => g.Key).ToList();
+        var statements = await _financialFactRepository
+            .GetReportedStatements()
+            .OfTheCompany()
+            .Where(s =>
+                s.EquityIssuerId == issuerId
+                && s.Kind == standIn.Presented.Kind
+                && !s.IsParenthetical
+                && accessions.Contains(s.AccessionNumber)
+            )
+            .Select(s => new { s.AccessionNumber, s.Payload })
+            .ToListAsync(cancellationToken);
+        var spans = statements
+            .Where(s => !string.IsNullOrEmpty(s.Payload))
+            .SelectMany(s =>
+                StatementColumnProof.StatedIn(
+                    JsonSerializer.Deserialize<ReportedStatementPayload>(s.Payload)!,
+                    tag,
+                    [.. byFiling[s.AccessionNumber]]
+                )
+            )
+            .Select(FilingSpan.Of)
+            .ToHashSet();
         var concepts = await _financialConceptRepository.Resolve(
             [FactTaxonomy.UsGaap],
-            standIn.Presented.Tags.ToList(),
+            [tag],
             cancellationToken
         );
-        return (
-            concepts.ToDictionary(c => c.Id, c => c.Tag),
-            history.StandIns.Select(FilingSpan.Of).ToHashSet()
-        );
+        return (concepts.ToDictionary(c => c.Id, c => c.Tag), spans);
     }
 
     private static RevenueFactEvidence ToEvidence(

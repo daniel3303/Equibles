@@ -426,7 +426,7 @@ public class StoredRevenueEvidenceLoaderTests(ParadeDbFixture fixture)
     [InlineData("alias total in the same filing")]
     [InlineData("alias total in another filing")]
     [InlineData("alias quarter ending with the half-year")]
-    [InlineData("alias segments in the same filing")]
+    [InlineData("alias segments of the same period")]
     [InlineData("no segment cut of the tag")]
     public async Task Load_CapitalImprovementsThatProveNothing_StayOut(string because)
     {
@@ -465,7 +465,7 @@ public class StoredRevenueEvidenceLoaderTests(ParadeDbFixture fixture)
             [
                 Fact(filing, purchases, new(2025, 10, 1), SnapOnEnd, 20_000_000m, -5),
             ],
-            "alias segments in the same filing" =>
+            "alias segments of the same period" =>
             [
                 ImprovementCut(filing, purchases, 40_000_000m, Segment("Alpha"), Qualifier),
             ],
@@ -480,6 +480,183 @@ public class StoredRevenueEvidenceLoaderTests(ParadeDbFixture fixture)
             .Select(f => f.InputId)
             .Should()
             .BeEquivalentTo(alias.Select(f => f.Id.ToString()));
+    }
+
+    // The statement shows 76.0M for twelve months in dollars. A figure of that amount on another span, currency,
+    // period type or filing is not the one it shows, alone or beside it.
+    [Theory]
+    [InlineData("three months", true)]
+    [InlineData("three months", false)]
+    [InlineData("nine months", true)]
+    [InlineData("a year in euros", true)]
+    [InlineData("a year in euros", false)]
+    [InlineData("an instant", true)]
+    [InlineData("a filing without a statement", true)]
+    public async Task ResolveSigned_TheShownAmountOnAnotherBasis_StaysOut(
+        string basis,
+        bool besideTheYear
+    )
+    {
+        var (issuer, filing) = await SeedImprovements();
+        var improvements = DbContext.Set<FinancialConcept>().Local.Single();
+        var year = DbContext.ChangeTracker.Entries<FinancialFact>().Select(e => e.Entity).ToList();
+        var other = Filing(issuer, DocumentType.TenK, AnnualAccession, new(2026, 3, 1));
+        DbContext.Add(other);
+        await DbContext.SaveChangesAsync();
+        foreach (var source in year)
+        {
+            var copy = source.Restamped(source.FiscalYear, source.FiscalPeriod);
+            copy.FinancialConceptId = improvements.Id;
+            switch (basis)
+            {
+                case "three months":
+                    copy.PeriodStart = new(2025, 9, 28);
+                    break;
+                case "nine months":
+                    copy.PeriodStart = new(2025, 3, 30);
+                    break;
+                case "a year in euros":
+                    copy.Unit = "EUR";
+                    break;
+                case "an instant":
+                    copy.PeriodType = FactPeriodType.Instant;
+                    copy.PeriodStart = copy.PeriodEnd;
+                    break;
+                default:
+                    copy.AccessionNumber = other.AccessionNumber;
+                    copy.DocumentId = other.Id;
+                    copy.FiledDate = other.ReportingDate;
+                    break;
+            }
+            DbContext.Add(copy);
+        }
+        if (!besideTheYear)
+            DbContext.RemoveRange(year);
+        await Save();
+
+        var evidence = await Loader().Load(issuer.Id, Capex);
+        var resolution = await Loader().ResolveSigned(issuer.Id, Capex);
+
+        AllFacts(evidence)
+            .Select(f => f.InputId)
+            .Should()
+            .BeEquivalentTo(besideTheYear ? year.Select(f => f.Id.ToString()) : []);
+        resolution.Groups.Should().HaveCount(besideTheYear ? 1 : 0);
+    }
+
+    // One column cannot name two spans: 53 weeks and a calendar year ending the same day both fit "12 Months Ended".
+    [Fact]
+    public async Task Load_TwoSpansThatFitTheStatementsColumn_StayOut()
+    {
+        var (issuer, filing) = await SeedImprovements();
+        var improvements = DbContext.Set<FinancialConcept>().Local.Single();
+        var other = Fact(filing, improvements, new(2025, 1, 4), SnapOnEnd, 76_000_000m, -5);
+        DbContext.Add(other);
+        await Save();
+
+        var evidence = await Loader().Load(issuer.Id, Capex);
+
+        AllFacts(evidence).Should().BeEmpty();
+    }
+
+    // The same filing stored under another company, whose own statement was not captured.
+    [Fact]
+    public async Task Load_AnotherIssuersCopyOfTheFiling_StaysOut()
+    {
+        var (issuer, _) = await SeedImprovements();
+        var other = EquityIssuerSeed.Create(Id: Guid.NewGuid(), Ticker: "SUBS");
+        DbContext.Add(other);
+        await DbContext.SaveChangesAsync();
+        foreach (var fact in DbContext.Set<FinancialFact>().Local.ToList())
+        {
+            var copy = fact.Restamped(fact.FiscalYear, fact.FiscalPeriod);
+            copy.EquityIssuerId = other.Id;
+            copy.DocumentId = null;
+            DbContext.Add(copy);
+        }
+        await Save();
+
+        AllFacts(await Loader().Load(other.Id, Capex)).Should().BeEmpty();
+        AllFacts(await Loader().Load(issuer.Id, Capex)).Should().NotBeEmpty();
+    }
+
+    // Alias facts in the filing that form no segment group of the period leave the tag's own group as it is.
+    [Theory]
+    [InlineData("corporate line of an older year")]
+    [InlineData("corporate line of the same year")]
+    [InlineData("segments without the qualifier")]
+    [InlineData("acquisition")]
+    [InlineData("segments of an older year")]
+    public async Task ResolveSigned_AliasFactsThatFormNoGroupOfThePeriod_KeepTheImprovementsGroup(
+        string beside
+    )
+    {
+        var (issuer, filing) = await SeedImprovements();
+        var purchases = Concept("PaymentsToAcquirePropertyPlantAndEquipment");
+        DbContext.Add(purchases);
+        await DbContext.SaveChangesAsync();
+        (string, string) corporate = (ConsolidationAxis, "us-gaap:CorporateNonSegmentMember");
+        FinancialFact[] alias = beside switch
+        {
+            "corporate line of an older year" =>
+            [
+                Cut(filing, purchases, 4_300_000m, -5, corporate),
+            ],
+            "corporate line of the same year" =>
+            [
+                ImprovementCut(filing, purchases, 4_300_000m, corporate),
+            ],
+            "segments without the qualifier" =>
+            [
+                ImprovementCut(filing, purchases, 60_000_000m, Segment("Alpha")),
+            ],
+            "acquisition" =>
+            [
+                ImprovementCut(
+                    filing,
+                    purchases,
+                    60_000_000m,
+                    ("us-gaap:BusinessAcquisitionAxis", "acme:AlphaMember")
+                ),
+            ],
+            _ =>
+            [
+                Cut(filing, purchases, 100_000_000m, -5, Qualifier),
+                Cut(filing, purchases, 60_000_000m, -5, Segment("Alpha"), Qualifier),
+                Cut(filing, purchases, 40_000_000m, -5, Segment("Beta"), Qualifier),
+            ],
+        };
+        DbContext.AddRange(alias);
+        await Save();
+
+        var evidence = await Loader().Load(issuer.Id, Capex);
+        var resolution = await Loader().ResolveSigned(issuer.Id, Capex);
+
+        resolution
+            .Groups.Single(g => g.SubtotalEvidence[0].Fact.PeriodEnd == SnapOnEnd)
+            .UnallocatedAmount.Should()
+            .Be(2_500_000m);
+        // The alias's facts load as before; only a member on an axis the measure never reads stays out.
+        var aliasIds = alias.Select(f => f.Id.ToString()).ToHashSet();
+        AllFacts(evidence)
+            .Count(f => aliasIds.Contains(f.InputId))
+            .Should()
+            .Be(beside == "acquisition" ? 0 : alias.Length);
+        // An older group still has no total of its own span, on any tag.
+        foreach (var older in resolution.Groups.Where(g => g.UnallocatedAmount == null))
+        {
+            var subtotal = older.SubtotalEvidence[0].Fact;
+            older
+                .ComparisonDiagnostic.Should()
+                .Be(RevenueResolutionReason.MissingMatchingConsolidated);
+            evidence
+                .Parents.Should()
+                .NotContain(p =>
+                    p.Scope == RevenueParentScope.Consolidated
+                    && p.Fact.PeriodEnd == subtotal.PeriodEnd
+                );
+        }
+        resolution.Groups.Should().HaveCount(beside == "segments of an older year" ? 2 : 1);
     }
 
     // The tag's segments never move a year another filing states under the alias's own lines.
