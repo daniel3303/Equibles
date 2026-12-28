@@ -4,6 +4,9 @@ using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.CorporateActions.Data.Models;
 using Equibles.Data;
+using Equibles.Finra.Data.Models;
+using Equibles.Finra.HostedService.Services;
+using Equibles.IntegrationTests.Finra;
 using Equibles.IntegrationTests.Helpers;
 using Equibles.Prices.Data.Models;
 using Equibles.Sec.Data.Models;
@@ -534,6 +537,132 @@ public class EquityIssuerSuccessorFoldTests(ParadeDbFixture fixture) : ParadeDbM
         (await DbContext.Set<EquityListing>().AnyAsync(row => row.Id == pair.ShellListing))
             .Should()
             .BeFalse();
+    }
+
+    // What each listing's start kept from it: from, before, and nothing when null.
+    private async Task SeedFundStart(Guid listing, int startDay, int? from, int? before)
+    {
+        DbContext.Add(
+            new EquityListingFundSymbolStart
+            {
+                EquityListingId = listing,
+                Ticker = Ticker,
+                FirstTradedOn = new DateOnly(2024, 6, startDay).AddDays(30),
+                StartsOn = new DateOnly(2024, 6, startDay),
+                ConfirmedAt = DateTime.UtcNow,
+                WithdrawnFrom = Kept(from),
+                OwedBefore = Kept(before),
+            }
+        );
+        await DbContext.SaveChangesAsync();
+        DbContext.ChangeTracker.Clear();
+    }
+
+    private static DateOnly? Kept(int? day) =>
+        day is { } value ? new DateOnly(2024, 6, value) : null;
+
+    private Task<EquityListingFundSymbolStart> FundStart(Guid listing) =>
+        DbContext
+            .Set<EquityListingFundSymbolStart>()
+            .AsNoTracking()
+            .SingleOrDefaultAsync(row => row.EquityListingId == listing);
+
+    private async Task RefreshFundStarts(bool acts)
+    {
+        await using var db = Fixture.CreateDbContext();
+        await FundSymbolSeed.Service(db, acts).Refresh(CancellationToken.None);
+    }
+
+    [Theory]
+    [InlineData(10, 20, 5, 15, 5, 20)] // overlapping
+    [InlineData(1, 3, 10, 12, 1, 12)] // apart
+    [InlineData(null, 20, 5, 15, 5, 20)]
+    [InlineData(10, 20, null, null, 10, 20)]
+    [InlineData(null, null, null, null, null, null)]
+    public async Task BothListingsHoldAFundStart_TheSurvivorOwesWhatEitherKept(
+        int? retiredFrom,
+        int? retiredBefore,
+        int? survivorFrom,
+        int? survivorBefore,
+        int? from,
+        int? before
+    )
+    {
+        var pair = await SeedSplitPair();
+        await SeedFundStart(pair.ShellListing, 20, retiredFrom, retiredBefore);
+        await SeedFundStart(pair.PredecessorListing, 15, survivorFrom, survivorBefore);
+
+        (await Manager().Merge(Request(pair, execute: false))).Refusals.Should().BeEmpty();
+        var untouched = await FundStart(pair.PredecessorListing);
+        untouched.ConfirmedAt.Should().NotBeNull();
+        untouched.WithdrawnFrom.Should().Be(Kept(survivorFrom));
+        untouched.OwedBefore.Should().Be(Kept(survivorBefore));
+
+        (await Manager().Merge(Request(pair))).Executed.Should().BeTrue();
+
+        DbContext.ChangeTracker.Clear();
+        (await DbContext.Set<EquityListingFundSymbolStart>().CountAsync()).Should().Be(1);
+        var kept = await FundStart(pair.PredecessorListing);
+        kept.ConfirmedAt.Should().BeNull("the joined series has another first price");
+        kept.WithdrawnFrom.Should().Be(Kept(from));
+        kept.OwedBefore.Should().Be(Kept(before));
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    public async Task OneListingHoldsAFundStart_ItIsUnconfirmedAndPaysWhatItOwes(
+        bool onTheRetired,
+        bool offFirst
+    )
+    {
+        var pair = await SeedSplitPair();
+        await SeedFundStart(onTheRetired ? pair.ShellListing : pair.PredecessorListing, 20, 10, 20);
+        (await Manager().Merge(Request(pair))).Executed.Should().BeTrue();
+        DbContext.ChangeTracker.Clear();
+        var moved = await FundStart(pair.PredecessorListing);
+        moved.ConfirmedAt.Should().BeNull();
+        moved.OwedBefore.Should().Be(Kept(20));
+        foreach (var day in new[] { 9, 10, 19, 20 })
+            DbContext.Add(
+                new FinraImportPartition
+                {
+                    Dataset = ShortVolumeImportService.Dataset,
+                    ScopeKey = FinraImportScope.ListingUniversePrefix + "test",
+                    PartitionDate = new DateOnly(2024, 6, day),
+                }
+            );
+        await DbContext.SaveChangesAsync();
+
+        if (offFirst)
+        {
+            await RefreshFundStarts(acts: false);
+            (await DbContext.Set<FinraImportPartition>().CountAsync()).Should().Be(4);
+        }
+        await RefreshFundStarts(acts: true);
+
+        (await FundStart(pair.PredecessorListing))
+            .Should()
+            .BeNull("its price history is not whole");
+        (
+            await DbContext
+                .Set<FinraImportPartition>()
+                .OrderBy(row => row.PartitionDate)
+                .Select(row => row.PartitionDate.Day)
+                .ToListAsync()
+        )
+            .Should()
+            .Equal(9, 20);
+        (
+            await DbContext
+                .Set<BackfillState>()
+                .Where(state => state.Name == "Ftd.SkippedTicker:" + Ticker)
+                .Select(state => state.Floor)
+                .ToListAsync()
+        )
+            .Should()
+            .Equal(new DateTime(2024, 6, 1, 0, 0, 0, DateTimeKind.Utc));
     }
 
     [Fact]

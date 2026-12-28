@@ -216,6 +216,48 @@ public class EquiblesPriceSyncServiceTests(ParadeDbFixture fixture) : ParadeDbMc
         stored.Should().OnlyContain(price => price.SourceTicker == "AAPL");
     }
 
+    // A recorded bar whose exchange closing price lies just above every price traded that day is stored as stated; one
+    // whose open lies outside the range, or whose close lies far beyond it, is still left out.
+    [Fact]
+    public async Task A_close_just_outside_the_traded_range_is_stored_as_the_account_states_it()
+    {
+        var listing = await SeedListing("AAPL");
+        EquiblesDailyBar Recorded(
+            int daysAgo,
+            decimal open,
+            decimal high,
+            decimal low,
+            decimal close
+        ) =>
+            new()
+            {
+                Date = Today.AddDays(-daysAgo),
+                Open = open,
+                High = high,
+                Low = low,
+                Close = close,
+                AdjustedClose = close,
+                Volume = 1_090,
+            };
+        _api.Bars["AAPL"] =
+        [
+            Recorded(5, 13.70m, 13.75m, 13.68m, 13.74m),
+            Recorded(4, 13.782m, 13.782m, 13.782m, 13.802m),
+            Recorded(3, 3.49m, 3.49m, 3.49m, 3.88m),
+            Recorded(2, 2.65m, 2.605m, 2.505m, 2.56m),
+        ];
+
+        await Import("AAPL");
+
+        (await Stored(listing))
+            .Select(price => (price.Date, price.Open, price.High, price.Low, price.Close))
+            .Should()
+            .Equal(
+                (Today.AddDays(-5), 13.70m, 13.75m, 13.68m, 13.74m),
+                (Today.AddDays(-4), 13.782m, 13.782m, 13.782m, 13.802m)
+            );
+    }
+
     // The account restates history for a split it has applied; the install replaces its series with the restated one
     // and marks the split applied to its stored prices.
     [Fact]
