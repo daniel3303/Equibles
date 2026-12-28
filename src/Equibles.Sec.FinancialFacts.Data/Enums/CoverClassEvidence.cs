@@ -6,18 +6,15 @@ namespace Equibles.Sec.FinancialFacts.Data.Enums;
 /// </summary>
 public enum CoverClassEvidence
 {
-    /// <summary>The context is missing, defined more than once, or qualified in a way that was not read.</summary>
+    /// <summary>The context is missing, defined more than once, not valid, or qualified in a way that was not read.</summary>
     Unresolved = 0,
 
-    /// <summary>The context was read and names no share class.</summary>
+    /// <summary>The context was read whole and names no share class.</summary>
     NotStated = 1,
 
-    /// <summary>The context names exactly one share class.</summary>
+    /// <summary>The context was read whole and names exactly one share class.</summary>
     Stated = 2,
 
     /// <summary>The context names several share classes.</summary>
     Ambiguous = 3,
-
-    /// <summary>The row is plain text on the cover and has no context of its own.</summary>
-    UntaggedRow = 4,
 }

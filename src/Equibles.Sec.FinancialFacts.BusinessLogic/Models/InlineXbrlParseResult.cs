@@ -17,7 +17,7 @@ public class InlineXbrlParseResult
     /// <summary>The 12(b) registrations the cover tags, with what each one's context proves.</summary>
     public List<ParsedCoverRegistration> CoverRegistrations { get; set; } = [];
 
-    /// <summary>Every share count the cover tags, one per context unless a context contradicts itself.</summary>
+    /// <summary>Every share count the cover tags, one per statement unless a statement contradicts itself.</summary>
     public List<ParsedCoverShareCount> CoverShareCounts { get; set; } = [];
 
     /// <summary>The registrants the cover names.</summary>

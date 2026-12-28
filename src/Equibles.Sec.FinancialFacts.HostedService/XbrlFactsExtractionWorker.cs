@@ -183,90 +183,29 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
             );
     }
 
-    // Last, so new filings and fact replays never wait for it. Selection is by the evidence itself, never by
+    // Last, so new filings and fact replays never wait for it. It goes by the evidence itself, never by
     // XbrlFactsVersion, so it neither triggers nor hides another replay.
     private async Task ReplayCoverEvidence(CancellationToken stoppingToken)
     {
         if (_options.CoverEvidenceReplayPerCycle <= 0)
             return;
-        var read = 0;
-        Guid? current = null;
         try
         {
-            List<Guid> due;
-            await using (var scope = ScopeFactory.CreateAsyncScope())
-                due = await CoverEvidenceReplay.Due(
-                    scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>(),
-                    scope
-                        .ServiceProvider.GetRequiredService<DocumentRepository>()
-                        .GetLiveDocuments(),
-                    _options.CoverEvidenceReplayPerCycle,
-                    stoppingToken
-                );
-            foreach (var documentId in due)
-            {
-                stoppingToken.ThrowIfCancellationRequested();
-                current = documentId;
-                if (await ReadCoverEvidence(documentId, stoppingToken))
-                    read++;
-            }
-            Logger.LogInformation(
-                "XBRL facts extraction cycle: cover evidence of {Read} of {Due} stored report(s) read.",
-                read,
-                due.Count
+            await new CoverEvidenceReplay(ScopeFactory, Logger, ErrorReporter, ErrorSource).Run(
+                _options.CoverEvidenceReplayPerCycle,
+                stoppingToken
             );
         }
         catch (Exception ex)
             when (ex is not OperationCanceledException || !stoppingToken.IsCancellationRequested)
         {
-            Logger.LogWarning(ex, "Cover evidence replay stopped; will retry next cycle.");
+            Logger.LogWarning(ex, "Cover evidence replay stopped; will go on next cycle.");
             await ErrorReporter.Report(
                 ErrorSource,
                 "XbrlFactsExtraction.CoverEvidenceReplay",
                 ex,
-                current == null ? string.Empty : $"documentId: {current}"
+                string.Empty
             );
-        }
-    }
-
-    // One scope per document, so a failed reading leaves nothing tracked for the next one's save.
-    private async Task<bool> ReadCoverEvidence(Guid documentId, CancellationToken stoppingToken)
-    {
-        await using var scope = ScopeFactory.CreateAsyncScope();
-        var document = await scope
-            .ServiceProvider.GetRequiredService<DocumentRepository>()
-            .GetAll()
-            .Include(d => d.XbrlContent)
-            .FirstOrDefaultAsync(d => d.Id == documentId, stoppingToken);
-        if (document == null)
-            return false;
-        try
-        {
-            await scope
-                .ServiceProvider.GetRequiredService<XbrlFactExtractionService>()
-                .ReadCoverEvidence(document, stoppingToken);
-            return true;
-        }
-        catch (Exception ex)
-            when (ex is not OperationCanceledException || !stoppingToken.IsCancellationRequested)
-        {
-            Logger.LogWarning(
-                ex,
-                "Reading cover evidence failed for document {DocumentId} ({Accession}).",
-                document.Id,
-                document.AccessionNumber
-            );
-            await ErrorReporter.Report(
-                ErrorSource,
-                "XbrlFactsExtraction.CoverEvidence",
-                ex,
-                $"documentId: {document.Id}, accession: {document.AccessionNumber}"
-            );
-            await using var failure = ScopeFactory.CreateAsyncScope();
-            await new CoverEvidenceWriter(
-                failure.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>()
-            ).RecordFailure(document, stoppingToken);
-            return false;
         }
     }
 

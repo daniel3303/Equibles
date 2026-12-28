@@ -9,9 +9,12 @@ public class ParsedCoverShareCount
 
     /// <summary>Null when the count is tagged but states no readable number, such as a co-registrant's "None".</summary>
     public decimal? Value { get; init; }
+
+    /// <summary>"shares" when the unit is proven to be shares; null otherwise, and then no value is kept.</summary>
     public string Unit { get; init; }
     public int? Decimals { get; init; }
 
-    /// <summary><see cref="CoverFieldConflict.ShareCount"/> on every value of a context that states several.</summary>
+    /// <summary><see cref="CoverFieldConflict.ShareCount"/> on every value of a statement made twice with different values, and on one
+    /// whose number, unit, scale or format is not valid.</summary>
     public CoverFieldConflict Conflicts { get; init; }
 }

@@ -361,14 +361,20 @@ public class XbrlFactExtractionService
     public async Task<int> Extract(Document document, CancellationToken cancellationToken)
     {
         if (document.XbrlStatus != XbrlCaptureStatus.Captured || document.XbrlContent == null)
+        {
+            await WithdrawCoverEvidence(document, cancellationToken);
             return 0;
+        }
         // The natural key requires an accession; documents without one are
         // legacy/paper rows the capture path never marks Captured anyway.
         if (string.IsNullOrEmpty(document.AccessionNumber))
             return 0;
         var envelope = await ReadEnvelope(document);
         if (envelope == null)
+        {
+            await WithdrawCoverEvidence(document, cancellationToken);
             return 0;
+        }
 
         // Standalone (pre-inline) instances predate the 2019 cover-page
         // taxonomy, so only inline envelopes can carry 12(b) listings.
@@ -376,6 +382,7 @@ public class XbrlFactExtractionService
         List<UnreadableXbrlFigure> unreadable = [];
         if (document.XbrlType == XbrlType.StandaloneXbrl)
         {
+            await WithdrawCoverEvidence(document, cancellationToken);
             parsed = _standaloneParser.Parse(envelope);
         }
         else if (document.XbrlType == XbrlType.JsonXbrl)
@@ -692,9 +699,12 @@ public class XbrlFactExtractionService
     /// </summary>
     internal async Task ReadCoverEvidence(Document document, CancellationToken cancellationToken)
     {
-        var envelope =
-            await ReadEnvelope(document)
-            ?? throw new InvalidDataException("The envelope is above the parse ceiling.");
+        var envelope = await ReadEnvelope(document);
+        if (envelope == null)
+        {
+            await WithdrawCoverEvidence(document, cancellationToken);
+            return;
+        }
         await PersistCoverEvidence(
             document,
             _inlineParser.ParseEnvelope(envelope),
@@ -711,6 +721,20 @@ public class XbrlFactExtractionService
         using var scope = _scopeFactory.CreateScope();
         var dbContext = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
         await new CoverEvidenceWriter(dbContext).Write(document, cover, cancellationToken);
+    }
+
+    // A capture that cannot be read as a cover leaves nothing an earlier one of the filing stated.
+    private async Task WithdrawCoverEvidence(Document document, CancellationToken cancellationToken)
+    {
+        if (document.DocumentType?.IsEsef() == true)
+            return;
+        using var scope = _scopeFactory.CreateScope();
+        var dbContext = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
+        await new CoverEvidenceWriter(dbContext).WithdrawUnreadable(
+            document.Id,
+            document.XbrlContentId,
+            cancellationToken
+        );
     }
 
     private void LogUnreadableFigures(

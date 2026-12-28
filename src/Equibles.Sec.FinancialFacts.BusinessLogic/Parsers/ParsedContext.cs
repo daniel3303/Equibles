@@ -15,9 +15,5 @@ internal record struct ParsedContext(
     // CIK. It sits beside the CIK rather than generalising it, so the SEC path is byte-identical.
     string ConsolidatedLei = null,
     // The SEC-scheme entity CIK of any context, dimensioned or not; ConsolidatedCik is set only unqualified.
-    string FilerCik = null,
-    // Joined exhibits can define one ID twice, so nothing the ID resolves to is one fact's own context.
-    bool IsRepeated = false,
-    // A segment or scenario holding anything but explicit members, such as a typed member, is not all in Dimensions.
-    bool HasUnreadQualifier = false
+    string FilerCik = null
 );

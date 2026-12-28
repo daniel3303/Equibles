@@ -21,7 +21,7 @@ public abstract class IssuerCoverStatementRow
     /// <summary>The statement's place on the whole cover, from 1; a combined filing's copies share the numbering.</summary>
     public int RowNumber { get; set; }
 
-    /// <summary>The filed <c>contextRef</c>; null for a row printed without tags.</summary>
+    /// <summary>The filed <c>contextRef</c>.</summary>
     [MaxLength(ContextIdMaxLength)]
     public string ContextId { get; set; }
 
@@ -31,7 +31,7 @@ public abstract class IssuerCoverStatementRow
 
     /// <summary>
     /// The key of the context's whole <see cref="FinancialDimensionSet"/>, as on a <see cref="FinancialFact"/>: empty
-    /// for an unqualified context, null when the context could not be read.
+    /// for an unqualified context, null when the context could not be read whole.
     /// </summary>
     [MaxLength(64)]
     public string DimensionsKey { get; set; }
@@ -65,6 +65,6 @@ public abstract class IssuerCoverStatementRow
     [MaxLength(QNameMaxLength)]
     public string LegalEntityMember { get; set; }
 
-    /// <summary>The fields the context states with different values. A field named here is no proof.</summary>
+    /// <summary>The fields stated with different values or by an invalid tag. A field named here is no proof.</summary>
     public CoverFieldConflict Conflicts { get; set; }
 }

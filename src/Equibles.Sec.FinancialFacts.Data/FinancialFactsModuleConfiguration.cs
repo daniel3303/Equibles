@@ -224,6 +224,11 @@ public class FinancialFactsModuleConfiguration : Equibles.Data.IFinancialModule
                 .WithMany()
                 .HasForeignKey(row => row.DocumentId)
                 .OnDelete(DeleteBehavior.Cascade);
+            // A recapture deletes the file it replaces in the save that replaces it.
+            b.HasOne(row => row.XbrlContent)
+                .WithMany()
+                .HasForeignKey(row => row.XbrlContentId)
+                .OnDelete(DeleteBehavior.Cascade);
             b.HasMany(row => row.Registrations)
                 .WithOne(row => row.Evidence)
                 .HasForeignKey(row => row.IssuerCoverEvidenceId)

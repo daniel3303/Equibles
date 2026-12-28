@@ -3,6 +3,7 @@ using System.ComponentModel.DataAnnotations.Schema;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.Sec.Data.Models;
 using Microsoft.EntityFrameworkCore;
+using File = Equibles.Media.Data.Models.File;
 
 namespace Equibles.Sec.FinancialFacts.Data.Models;
 
@@ -15,6 +16,7 @@ namespace Equibles.Sec.FinancialFacts.Data.Models;
 /// </summary>
 [Index(nameof(EquityIssuerId), nameof(FiledDate))]
 [Index(nameof(DocumentId), IsUnique = true)]
+[Index(nameof(XbrlContentId))]
 public class IssuerCoverEvidence
 {
     [DatabaseGenerated(DatabaseGeneratedOption.None)]
@@ -26,6 +28,13 @@ public class IssuerCoverEvidence
     /// <summary>The filing the statements were read from; every row is derived from it.</summary>
     public Guid DocumentId { get; set; }
     public virtual Document Document { get; set; }
+
+    /// <summary>
+    /// The capture the rows were read from. A capture is never changed, only replaced or removed with its file, and
+    /// the row goes with that file: evidence never outlives what it was read from.
+    /// </summary>
+    public Guid XbrlContentId { get; set; }
+    public virtual File XbrlContent { get; set; }
 
     [Required]
     [MaxLength(32)]
@@ -43,9 +52,13 @@ public class IssuerCoverEvidence
     /// </summary>
     public int ReaderVersion { get; set; }
 
-    /// <summary>Failed readings by <see cref="AttemptVersion"/> since the last one that succeeded.</summary>
+    /// <summary>
+    /// Replays of <see cref="AttemptVersion"/> begun and not finished. One is counted before the filing is opened, so
+    /// a filing that stops the process spends its tries too.
+    /// </summary>
     public int Attempts { get; set; }
     public int AttemptVersion { get; set; }
+    public DateTime? AttemptedAt { get; set; }
 
     public virtual List<IssuerCoverRegistration> Registrations { get; set; } = [];
     public virtual List<IssuerCoverShareCount> ShareCounts { get; set; } = [];

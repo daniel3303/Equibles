@@ -1,6 +1,9 @@
 namespace Equibles.Sec.FinancialFacts.Data.Enums;
 
-/// <summary>The fields one XBRL context of a cover page states with different values, so no value of theirs is proof.</summary>
+/// <summary>
+/// The fields of a cover statement that are no proof: contexts that say the same thing state them with different
+/// values, or the tag is not valid XBRL.
+/// </summary>
 [Flags]
 public enum CoverFieldConflict
 {

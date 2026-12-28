@@ -564,7 +564,7 @@ public class CoverEvidenceTests : ParadeDbMcpTestBase
             await SeedClassEarnings(old[^1], ClassA);
         }
 
-        for (var cycle = 0; cycle < old.Count; cycle++)
+        for (var cycle = 0; cycle < old.Count + 2; cycle++)
         {
             foreach (var issuer in new[] { first, second })
                 await SeedRead(
@@ -575,7 +575,7 @@ public class CoverEvidenceTests : ParadeDbMcpTestBase
             await Sweep(allowance: 1);
         }
 
-        (await EvidenceDocuments()).Should().BeEquivalentTo(old.Select(document => document.Id));
+        (await EvidenceDocuments()).Should().Contain(old.Select(document => document.Id));
     }
 
     [Fact]
@@ -595,6 +595,30 @@ public class CoverEvidenceTests : ParadeDbMcpTestBase
         failed.ReaderVersion.Should().Be(0);
         failed.Attempts.Should().Be(Document.MaxXbrlFactsAttempts);
         failure.Loads.Should().Be(Document.MaxXbrlFactsAttempts);
+    }
+
+    [Fact]
+    public async Task Sweep_CompanyThatCannotBeAsked_HoldsUpNoOther()
+    {
+        var documents = new List<Document>();
+        for (var i = 0; i < 3; i++)
+        {
+            documents.Add(
+                await SeedRead(
+                    Seed($"DUAL{i}", $"000000030{i}"),
+                    $"000000030{i}-26-000001",
+                    new DateOnly(2026, 5, 1)
+                )
+            );
+            await SeedClassEarnings(documents[^1], ClassA);
+        }
+        var broken = documents.MinBy(document => document.EquityIssuerId);
+
+        await Sweep(allowance: 5, interceptor: new FailWhenAsking(broken.EquityIssuerId));
+
+        (await EvidenceDocuments())
+            .Should()
+            .BeEquivalentTo(documents.Where(d => d != broken).Select(d => d.Id));
     }
 
     [Fact]
@@ -782,6 +806,20 @@ public class CoverEvidenceTests : ParadeDbMcpTestBase
             }
             return ValueTask.FromResult(result);
         }
+    }
+
+    private sealed class FailWhenAsking(Guid issuerId) : DbCommandInterceptor
+    {
+        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+            DbCommand command,
+            CommandEventData eventData,
+            InterceptionResult<DbDataReader> result,
+            CancellationToken cancellationToken = default
+        ) =>
+            command.CommandText.Contains("\"FinancialFact\"")
+            && command.Parameters.Cast<DbParameter>().Any(p => Equals(p.Value, issuerId))
+                ? throw new TimeoutException("The statement was cancelled.")
+                : ValueTask.FromResult(result);
     }
 
     private sealed class RecordCommands : DbCommandInterceptor

@@ -7,7 +7,6 @@ using Equibles.CommonStocks.Data.Models;
 using Equibles.Core.AutoWiring;
 using Equibles.Core.Documents;
 using Equibles.Sec.FinancialFacts.BusinessLogic.Models;
-using Equibles.Sec.FinancialFacts.Data.Enums;
 
 namespace Equibles.Sec.FinancialFacts.BusinessLogic.Parsers;
 
@@ -61,7 +60,6 @@ public partial class InlineXbrlParser
     private const string EntityShellCompanyName = "EntityShellCompany";
     private const string EntityCentralIndexKeyName = "EntityCentralIndexKey";
     private const string EntityRegistrantName = "EntityRegistrantName";
-    private const string EntityCommonStockName = "EntityCommonStockSharesOutstanding";
     private const string EntityFormerName = "EntityInformationFormerLegalOrRegisteredName";
     private const string HiddenLocalName = "ix:hidden";
     private const string HiddenDisplayCssProperty = "-sec-ix-hidden";
@@ -136,12 +134,9 @@ public partial class InlineXbrlParser
 
         var facts = new List<ParsedXbrlFact>();
         var unreadable = new List<UnreadableXbrlFigure>();
-        var coverCounts = new List<IElement>();
         var perShare = new List<(ParsedXbrlFact Fact, IElement Element)>();
         foreach (var element in FindByLocalName(document, NonFractionLocalName))
         {
-            if (IsCoverShareCount(element, namespaces))
-                coverCounts.Add(element);
             if (TryParseFact(element, contexts, units, namespaces, out var fact, out var refused))
             {
                 facts.Add(fact);
@@ -165,34 +160,27 @@ public partial class InlineXbrlParser
             }
         }
         var registrants = ReadCoverRegistrants(document, contexts, namespaces);
-        var result = new InlineXbrlParseResult
+        Dictionary<string, IElement> continuations = null;
+        // A European report, the only kind read for its printed currency, has no SEC cover.
+        var (registrations, shareCounts) = readPrintedCurrency
+            ? ([], [])
+            : CoverEvidenceReader.Read(
+                document,
+                html,
+                title => ReadCoverSecurityTitle(document, title, ref continuations)
+            );
+        return new InlineXbrlParseResult
         {
             Facts = facts,
             UnreadableFigures = unreadable,
             CoverListings = ExtractCoverListings(document, contexts, namespaces, registrants),
-            CoverShareCounts = ReadCoverShareCounts(
-                coverCounts,
-                contexts,
-                units,
-                namespaces,
-                registrants
-            ),
+            CoverRegistrations = registrations,
+            CoverShareCounts = shareCounts,
             CoverRegistrants = registrants.ToSet(),
             FiscalYearEnds = ExtractFiscalYearEnds(document, contexts, namespaces),
             RegistrantCovers = ExtractRegistrantCovers(document, contexts, namespaces),
             CoverNameChanges = ExtractCoverNameChanges(document, contexts, namespaces),
         };
-        result.CoverRegistrations = result
-            .CoverListings.Select(listing => new ParsedCoverRegistration
-            {
-                Context = listing.Context,
-                Title = listing.Title,
-                TradingSymbol = listing.TradingSymbol,
-                ExchangeName = listing.ExchangeName,
-                Conflicts = listing.Conflicts,
-            })
-            .ToList();
-        return result;
     }
 
     /// <summary>
@@ -477,35 +465,6 @@ public partial class InlineXbrlParser
             && IsSecDeiNamespace(namespaces.GetValueOrDefault(parts[0]));
     }
 
-    // The axes SharesOutstandingProvider reads as share classes, by namespace: a prefix is the filer's choice.
-    private static bool IsClassOfStockAxis(string axis, Dictionary<string, string> namespaces)
-    {
-        var parts = (axis ?? "").Split(':');
-        if (
-            parts.Length != 2
-            || !Uri.TryCreate(
-                namespaces.GetValueOrDefault(parts[0]),
-                UriKind.Absolute,
-                out var taxonomy
-            )
-        )
-            return false;
-        return parts[1] switch
-        {
-            "StatementClassOfStockAxis" => taxonomy.Host == "fasb.org"
-                && taxonomy.AbsolutePath.StartsWith("/us-gaap/", StringComparison.Ordinal),
-            "ClassesOfShareCapitalAxis" or "ClassesOfOrdinarySharesAxis" => taxonomy.Host
-                == "xbrl.ifrs.org",
-            _ => false,
-        };
-    }
-
-    private static bool IsDeclaredName(string name, Dictionary<string, string> namespaces)
-    {
-        var parts = name.Split(':');
-        return parts.Length == 2 && parts[1].Length > 0 && namespaces.ContainsKey(parts[0]);
-    }
-
     private static bool IsSecDeiNamespace(string namespaceValue) =>
         Uri.TryCreate(namespaceValue, UriKind.Absolute, out var namespaceUri)
         && namespaceUri.Host == "xbrl.sec.gov"
@@ -691,15 +650,7 @@ public partial class InlineXbrlParser
                 || (isSymbol && listing?.TradingSymbol != null)
                 || (isExchange && listing?.ExchangeName != null)
             )
-            {
-                listing.Conflicts |= CompareRepeat(
-                    listing,
-                    isTitle ? titleElements[listing] : null,
-                    element,
-                    isSymbol
-                );
                 continue;
-            }
 
             var text = isTitle
                 ? ReadCoverSecurityTitle(document, element, ref continuations)
@@ -709,10 +660,7 @@ public partial class InlineXbrlParser
 
             if (listing == null)
             {
-                listing = new ParsedSecurityListing
-                {
-                    Context = ReadCoverContext(contextRef, contexts, namespaces, registrants),
-                };
+                listing = new ParsedSecurityListing();
                 if (contexts.TryGetValue(contextRef, out var context))
                     NameRegistrant(listing, context, namespaces, registrants);
                 byContext[contextRef] = listing;
@@ -741,37 +689,6 @@ public partial class InlineXbrlParser
         listings.AddRange(untaggedShares);
         return listings;
     }
-
-    // A context repeats its facts wherever the page shows them again. One that states another value for a field holds
-    // several securities or a mistake; the first rendering keeps the field, and the disagreement is kept beside it.
-    private static CoverFieldConflict CompareRepeat(
-        ParsedSecurityListing listing,
-        IElement titleElement,
-        IElement repeat,
-        bool isSymbol
-    )
-    {
-        var text = CollapseWhitespace(repeat.TextContent);
-        if (text == null)
-            return CoverFieldConflict.None;
-        if (titleElement != null)
-            return SameText(CollapseWhitespace(titleElement.TextContent), text)
-                ? CoverFieldConflict.None
-                : CoverFieldConflict.Title;
-        if (isSymbol)
-            return
-                SameText(listing.TradingSymbol, text)
-                || TickerNormalizer.NormalizeIdentity(listing.TradingSymbol) is { } symbol
-                    && symbol == TickerNormalizer.NormalizeIdentity(text)
-                ? CoverFieldConflict.None
-                : CoverFieldConflict.TradingSymbol;
-        return SameText(listing.ExchangeName, text)
-            ? CoverFieldConflict.None
-            : CoverFieldConflict.ExchangeName;
-    }
-
-    private static bool SameText(string first, string second) =>
-        string.Equals(first, second, StringComparison.OrdinalIgnoreCase);
 
     // Filers split long 12(b) titles across ix:continuation chains, leave the tail outside
     // </ix:nonNumeric> in the same block, or wrap the remainder onto untagged table rows below.
@@ -1090,13 +1007,6 @@ public partial class InlineXbrlParser
                 RegistrantCik = right.RegistrantCik,
                 IsCoRegistrantRow = right.IsCoRegistrantRow,
                 IsSoleCoRegistrantRow = right.IsSoleCoRegistrantRow,
-                Context = new ParsedCoverContext
-                {
-                    FilerCik = right.Context.FilerCik,
-                    RegistrantEvidence = right.Context.RegistrantEvidence,
-                    RegistrantCik = right.Context.RegistrantCik,
-                    ClassEvidence = CoverClassEvidence.UntaggedRow,
-                },
             };
     }
 
@@ -1127,146 +1037,6 @@ public partial class InlineXbrlParser
             && registrants.Members.Contains(member)
         )
             listing.IsSoleCoRegistrantRow = true;
-    }
-
-    /// <summary>
-    /// What one cover statement's context proves by itself. A combined cover leaves its 12(b) rows open unless a
-    /// legal-entity member names their registrant (<see cref="NameRegistrant"/>); a share count on the unqualified
-    /// context is the reporting entity's own.
-    /// </summary>
-    private static ParsedCoverContext ReadCoverContext(
-        string contextRef,
-        Dictionary<string, ParsedContext> contexts,
-        Dictionary<string, string> namespaces,
-        CoverRegistrants registrants,
-        bool isShareCount = false
-    )
-    {
-        if (!contexts.TryGetValue(contextRef, out var context) || context.IsRepeated)
-            return new ParsedCoverContext { ContextId = contextRef };
-
-        var owner = new ParsedSecurityListing();
-        NameRegistrant(owner, context, namespaces, registrants);
-        var registrantCik =
-            owner.RegistrantCik
-            ?? (isShareCount ? CikNormalizer.Canonicalize(context.ConsolidatedCik) : null);
-        var classes = context
-            .Dimensions.Where(dimension => IsClassOfStockAxis(dimension.Axis, namespaces))
-            .ToList();
-        var evidence = classes.Count switch
-        {
-            0 => context.HasUnreadQualifier
-                ? CoverClassEvidence.Unresolved
-                : CoverClassEvidence.NotStated,
-            1 => IsDeclaredName(classes[0].Member, namespaces)
-                ? CoverClassEvidence.Stated
-                : CoverClassEvidence.Unresolved,
-            _ => CoverClassEvidence.Ambiguous,
-        };
-        var stated = evidence == CoverClassEvidence.Stated ? classes[0] : null;
-        return new ParsedCoverContext
-        {
-            ContextId = contextRef,
-            PeriodStart = context.Start,
-            PeriodEnd = context.End,
-            IsInstant = context.IsInstant,
-            Dimensions = context.Dimensions,
-            FilerCik = context.FilerCik,
-            LegalEntityMember = context
-                .Dimensions.FirstOrDefault(dimension =>
-                    IsLegalEntityAxis(dimension.Axis, namespaces)
-                )
-                ?.Member,
-            RegistrantEvidence =
-                registrantCik != null ? CoverRegistrantEvidence.Stated
-                : owner.IsSoleCoRegistrantRow ? CoverRegistrantEvidence.SoleCoRegistrant
-                : CoverRegistrantEvidence.Unresolved,
-            RegistrantCik = registrantCik,
-            ClassEvidence = evidence,
-            ClassAxis = stated?.Axis,
-            ClassMember = stated?.Member,
-        };
-    }
-
-    private static bool IsCoverShareCount(IElement element, Dictionary<string, string> namespaces)
-    {
-        var parts = (element.GetAttribute("name") ?? "").Split(':');
-        return parts.Length == 2
-            && parts[1] == EntityCommonStockName
-            && IsSecDeiNamespace(namespaces.GetValueOrDefault(parts[0]));
-    }
-
-    /// <summary>
-    /// The cover's share counts, one per context and unit. Renderings a single amount explains are one count, as they
-    /// are for every fact (<see cref="XbrlDuplicateFacts"/>); otherwise each value stays and is marked, since only
-    /// document order could choose between them.
-    /// </summary>
-    private static List<ParsedCoverShareCount> ReadCoverShareCounts(
-        List<IElement> elements,
-        Dictionary<string, ParsedContext> contexts,
-        Dictionary<string, string> units,
-        Dictionary<string, string> namespaces,
-        CoverRegistrants registrants
-    )
-    {
-        var counts = new List<ParsedCoverShareCount>();
-        var renderings = elements
-            .Select(element =>
-                (
-                    ContextRef: element.GetAttribute("contextRef")
-                        ?? element.GetAttribute("contextref"),
-                    Unit: units.GetValueOrDefault(
-                        element.GetAttribute("unitRef") ?? element.GetAttribute("unitref") ?? ""
-                    ),
-                    Element: element
-                )
-            )
-            .Where(rendering => !string.IsNullOrEmpty(rendering.ContextRef));
-        foreach (var group in renderings.GroupBy(r => (r.ContextRef, r.Unit)))
-        {
-            var context = ReadCoverContext(
-                group.Key.ContextRef,
-                contexts,
-                namespaces,
-                registrants,
-                isShareCount: true
-            );
-            var facts = group
-                .Select(rendering => ReadShareCount(rendering.Element, rendering.Unit))
-                .ToList();
-            var agreed = facts.Contains(null)
-                ? null
-                : XbrlDuplicateFacts.MostPreciseConsistent(facts, fact => fact);
-            var values = agreed != null ? [agreed] : facts.DistinctBy(fact => fact?.Value).ToList();
-            counts.AddRange(
-                values.Select(fact => new ParsedCoverShareCount
-                {
-                    Context = context,
-                    Value = fact?.Value,
-                    Unit = group.Key.Unit,
-                    Decimals = fact?.Decimals,
-                    Conflicts =
-                        values.Count > 1 ? CoverFieldConflict.ShareCount : CoverFieldConflict.None,
-                })
-            );
-        }
-        return counts;
-    }
-
-    private static ParsedXbrlFact ReadShareCount(IElement element, string unit)
-    {
-        var nil = element.GetAttribute("xsi:nil") ?? element.GetAttribute("nil");
-        if (
-            nil == "1"
-            || string.Equals(nil, "true", StringComparison.OrdinalIgnoreCase)
-            || !TryDecodeValue(element, unit, out var value, out _, out _, out _)
-        )
-            return null;
-        return new ParsedXbrlFact
-        {
-            Value = value,
-            Decimals = XbrlValueParser.ParseDecimals(element.GetAttribute("decimals")),
-        };
     }
 
     /// <summary>
@@ -1450,11 +1220,9 @@ public partial class InlineXbrlParser
             var entity = FindFirstChildByLocalName(contextElement, "xbrli:entity");
             var identifier =
                 entity == null ? null : FindFirstChildByLocalName(entity, "xbrli:identifier");
-            var qualifiers = FindByLocalName(contextElement, "xbrli:segment")
-                .Concat(FindByLocalName(contextElement, "xbrli:scenario"))
-                .ToList();
-            var unqualified = qualifiers.Count == 0;
-            var isRepeated = contexts.ContainsKey(id);
+            var unqualified =
+                !FindByLocalName(contextElement, "xbrli:segment").Any()
+                && !FindByLocalName(contextElement, "xbrli:scenario").Any();
             var scheme = identifier?.GetAttribute("scheme");
             var cik =
                 unqualified && scheme == "http://www.sec.gov/CIK"
@@ -1468,23 +1236,13 @@ public partial class InlineXbrlParser
             var filerCik =
                 scheme == "http://www.sec.gov/CIK" ? identifier.TextContent?.Trim() : null;
             // Repeated IDs across concatenated exhibits cannot prove one source context.
-            if (isRepeated)
+            if (contexts.ContainsKey(id))
             {
                 cik = null;
                 lei = null;
                 filerCik = null;
             }
-            contexts[id] = new ParsedContext(
-                isInstant,
-                start,
-                end,
-                dimensions,
-                cik,
-                lei,
-                filerCik,
-                isRepeated,
-                qualifiers.SelectMany(qualifier => qualifier.Children).Count() != dimensions.Count
-            );
+            contexts[id] = new ParsedContext(isInstant, start, end, dimensions, cik, lei, filerCik);
         }
 
         return contexts;

@@ -111,12 +111,14 @@ public sealed class HistoricalEquityDbFixture : ParadeDbFixture
                 "Id" uuid PRIMARY KEY,
                 "EquityIssuerId" uuid NOT NULL REFERENCES "EquityIssuer" ("Id"),
                 "DocumentId" uuid UNIQUE NOT NULL REFERENCES "Document" ("Id") ON DELETE CASCADE,
+                "XbrlContentId" uuid NOT NULL REFERENCES "File" ("Id") ON DELETE CASCADE,
                 "AccessionNumber" character varying(32) NOT NULL,
                 "Form" text NOT NULL,
                 "FiledDate" date NOT NULL,
                 "ReaderVersion" integer NOT NULL,
                 "Attempts" integer NOT NULL,
-                "AttemptVersion" integer NOT NULL
+                "AttemptVersion" integer NOT NULL,
+                "AttemptedAt" timestamp with time zone NULL
             );
             CREATE TABLE "IssuerCoverRegistration" (
                 "Id" uuid PRIMARY KEY,

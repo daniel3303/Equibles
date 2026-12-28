@@ -1,4 +1,5 @@
 using System.ComponentModel.DataAnnotations;
+using Equibles.Sec.FinancialFacts.Data.Enums;
 using Microsoft.EntityFrameworkCore;
 
 namespace Equibles.Sec.FinancialFacts.Data.Models;
@@ -13,9 +14,12 @@ public class IssuerCoverShareCount : IssuerCoverStatementRow
 {
     public virtual IssuerCoverEvidence Evidence { get; set; }
 
-    /// <summary>Null when the count is tagged but states no readable number.</summary>
+    /// <summary>
+    /// Null when the tag states no number, or, with <see cref="CoverFieldConflict.ShareCount"/>, none that is valid.
+    /// </summary>
     public decimal? Value { get; set; }
 
+    /// <summary>"shares" when the unit is proven to be <c>xbrli:shares</c>; null otherwise.</summary>
     [MaxLength(32)]
     public string Unit { get; set; }
 
