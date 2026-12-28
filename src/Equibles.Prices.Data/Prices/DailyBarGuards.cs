@@ -15,8 +15,15 @@ public static class DailyBarGuards
     // resettle out of the OTC tail. One tick stays orders of magnitude below any split ratio.
     public const decimal SameBasisCloseTickHeadroom = 0.0001m;
 
-    // A quartet is storable only when every price is positive and the high and low bracket the
-    // open and close; anything else is an impossible candle, whatever the source.
+    // The furthest a published close may lie outside the day's traded range, as a share of that close.
+    // Of 4,508 recorded bars with a close or an open outside the range, it admits 3,872. The exchange's own close was
+    // read for 625 of those: 623 equal it and two are a cent off. Beyond it 36 of 37 were still the exchange's close
+    // and one was a bad print, so a wider limit needs other evidence than the bar itself. This constant is that limit's
+    // only home.
+    public const decimal MaxPublishedCloseExcess = 0.01m;
+
+    // A candle built from trades: every price is positive and the high and low bracket the open and close.
+    // Anything else is impossible, as the close is itself one of the trades.
     public static bool IsValidOhlc(decimal open, decimal high, decimal low, decimal close) =>
         open > 0
         && high > 0
@@ -28,6 +35,29 @@ public static class DailyBarGuards
         && low <= close
         && high >= low;
 
+    // A candle whose close is the one the exchange published. A closing auction, a closing quote or a
+    // reference price is not always a trade of the day, so that close alone may lie outside the range, by at
+    // most MaxPublishedCloseExcess. The bar is kept as stated: the high and low stay the traded extremes and the
+    // close is never moved to them. An open outside the range is still refused, as a carried quote is no opening trade.
+    public static bool IsValidPublishedOhlc(
+        decimal open,
+        decimal high,
+        decimal low,
+        decimal close
+    ) =>
+        close > 0
+        && IsValidOhlc(open, high, low, open)
+        && Math.Max(close - high, low - close) <= close * MaxPublishedCloseExcess;
+
+    // IsValidCandle with the close read as IsValidPublishedOhlc reads it.
+    public static bool IsValidPublishedCandle(
+        decimal open,
+        decimal high,
+        decimal low,
+        decimal close,
+        long volume
+    ) => IsValidPublishedOhlc(open, high, low, close) && FitsStore(open, high, low, close, volume);
+
     // A full candle also has to fit the stored precision and carry a non-negative volume.
     public static bool IsValidCandle(
         decimal open,
@@ -35,9 +65,16 @@ public static class DailyBarGuards
         decimal low,
         decimal close,
         long volume
+    ) => IsValidOhlc(open, high, low, close) && FitsStore(open, high, low, close, volume);
+
+    private static bool FitsStore(
+        decimal open,
+        decimal high,
+        decimal low,
+        decimal close,
+        long volume
     ) =>
-        IsValidOhlc(open, high, low, close)
-        && volume >= 0
+        volume >= 0
         && !ExceedsPriceRange(open)
         && !ExceedsPriceRange(high)
         && !ExceedsPriceRange(low)

@@ -32,22 +32,31 @@ public class EquityIssuerMergeManager
     private readonly EquityIssuerRepository _issuers;
     private readonly IEnumerable<IEquityReferenceRules> _rules;
     private readonly IEnumerable<IEquityListingFoldGuard> _foldGuards;
+    private readonly IEnumerable<IEquityIssuerMergeGuard> _mergeGuards;
+    private readonly IReadOnlyList<IEquityIssuerMergeWriter> _mergeWriters;
 
     public EquityIssuerMergeManager(
         EquiblesFinancialDbContext context,
         EquityIssuerRepository issuers,
         IEnumerable<IEquityReferenceRules> rules,
-        IEnumerable<IEquityListingFoldGuard> foldGuards = null
+        IEnumerable<IEquityListingFoldGuard> foldGuards = null,
+        IEnumerable<IEquityIssuerMergeGuard> mergeGuards = null,
+        IEnumerable<IEquityIssuerMergeWriter> mergeWriters = null
     )
     {
         _context = context;
         _issuers = issuers;
         _rules = rules;
         _foldGuards = foldGuards ?? [];
+        _mergeGuards = mergeGuards ?? [];
+        _mergeWriters = mergeWriters?.ToList() ?? [];
     }
 
     public EquityReferencePolicy Policy() =>
-        new(CommonEquityReferenceRules.All.Concat(_rules.SelectMany(source => source.Rules)));
+        RuleFigures(
+            CommonEquityReferenceRules.All.Concat(_rules.SelectMany(source => source.Rules)),
+            follow: false
+        );
 
     public EquityReferencePolicy ListingPolicy() =>
         new(
@@ -57,9 +66,13 @@ public class EquityIssuerMergeManager
         );
 
     // Figures follow the merge where they stay the company's one source: a successor's come from the same SEC
-    // source as the predecessor's, and a survivor holding none takes the retired issuer's.
-    private EquityReferencePolicy FiguresFollowPolicy() =>
-        new(Policy().Rules.Where(rule => rule.Table != "FinancialFact"));
+    // source as the predecessor's, and a survivor holding none takes the retired issuer's. The rule itself stays: a
+    // table without a foreign key moves only under one.
+    private static EquityReferencePolicy RuleFigures(
+        IEnumerable<EquityReferenceRule> rules,
+        bool follow
+    ) =>
+        new(rules.Select(rule => rule.ReportFigures ? rule with { RefuseAnyRow = !follow } : rule));
 
     /// <summary>Runs the merge; a request that does not execute, or any refusal, rolls everything back.</summary>
     public Task<EquityIssuerMergeReport> Merge(
@@ -153,47 +166,29 @@ public class EquityIssuerMergeManager
         if (!report.IsClean)
             return;
 
-        // The presentation trigger rejects a security move while the retired presentation selects it.
-        await _context.Database.ExecuteSqlInterpolatedAsync(
-            $"DELETE FROM \"EquityIssuerPresentation\" WHERE \"EquityIssuerId\" = {retiredId}",
+        // One read of the host's rules and of the schema serves the whole issuer pass, so what moves the rows is what
+        // was checked.
+        var policy = Policy();
+        var catalog = await EquityReferenceRekeyer.LoadCatalog(
+            _context.Database,
             cancellationToken
         );
-        // No bound withdraws every period; a bound leaves the later ones to follow the merge.
+        var figures = new EquityReportFigureTables(_context, policy, catalog);
+        report.Refusals.AddRange(figures.Defects(request));
+        if (!report.IsClean)
+            return;
         var through = request.SurvivorFiguresGovernThrough;
-        foreach (var prefix in request.WithdrawnFactPrefixes.Distinct(StringComparer.Ordinal))
-        {
-            report.WithdrawnFacts += through is { } bound
-                ? await _context.Database.ExecuteSqlInterpolatedAsync(
-                    $"DELETE FROM \"FinancialFact\" WHERE \"EquityIssuerId\" = {retiredId} AND starts_with(\"AccessionNumber\", {prefix}) AND \"PeriodEnd\" <= {bound}",
-                    cancellationToken
-                )
-                : await _context.Database.ExecuteSqlInterpolatedAsync(
-                    $"DELETE FROM \"FinancialFact\" WHERE \"EquityIssuerId\" = {retiredId} AND starts_with(\"AccessionNumber\", {prefix})",
-                    cancellationToken
-                );
-        }
-
-        foreach (var form in request.WithdrawnFactForms.Distinct(StringComparer.Ordinal))
-        {
-            report.WithdrawnFacts += through is { } bound
-                ? await _context.Database.ExecuteSqlInterpolatedAsync(
-                    $"DELETE FROM \"FinancialFact\" WHERE \"EquityIssuerId\" = {retiredId} AND \"Form\" = {form} AND \"PeriodEnd\" <= {bound}",
-                    cancellationToken
-                )
-                : await _context.Database.ExecuteSqlInterpolatedAsync(
-                    $"DELETE FROM \"FinancialFact\" WHERE \"EquityIssuerId\" = {retiredId} AND \"Form\" = {form}",
-                    cancellationToken
-                );
-        }
+        var withdrawn = await figures.Withdraw(
+            request,
+            report,
+            nameAccessions: _mergeWriters.Count > 0,
+            cancellationToken
+        );
 
         // The governed range keeps one source: a retired figure the withdrawals did not name would follow into it.
         if (
             through is { } governed
-            && await _context
-                .Database.SqlQuery<bool>(
-                    $"""SELECT EXISTS (SELECT 1 FROM "FinancialFact" WHERE "EquityIssuerId" = {retiredId} AND "PeriodEnd" <= {governed}) AS "Value" """
-                )
-                .SingleAsync(cancellationToken)
+            && await figures.HoldsAnyThrough(retiredId, governed, cancellationToken)
         )
         {
             report.Refusals.Add(
@@ -201,24 +196,26 @@ public class EquityIssuerMergeManager
             );
             return;
         }
+        await AskGuards(request, report, cancellationToken);
+        if (!report.IsClean)
+            return;
+        if (withdrawn.Count > 0)
+            await RunWriters(request, withdrawn, cancellationToken);
 
         // Checked after the withdrawals: figures left on both sides are two governing sources, which refuse,
         // unless the survivor's govern only the periods before the retired issuer's.
         var figuresFollow =
             request.SuccessorFold
             || through != null
-            || !await _context
-                .Database.SqlQuery<bool>(
-                    $"""SELECT EXISTS (SELECT 1 FROM "FinancialFact" WHERE "EquityIssuerId" = {survivorId}) AS "Value" """
-                )
-                .SingleAsync(cancellationToken);
-        var policy = figuresFollow ? FiguresFollowPolicy() : Policy();
-        var rekeyer = await EquityReferenceRekeyer.Create(
-            _context.Database,
-            policy,
-            report,
+            || !await figures.HoldsAny(survivorId, cancellationToken);
+        // The presentation trigger rejects a security move while the retired presentation selects it.
+        await _context.Database.ExecuteSqlInterpolatedAsync(
+            $"DELETE FROM \"EquityIssuerPresentation\" WHERE \"EquityIssuerId\" = {retiredId}",
             cancellationToken
         );
+        if (figuresFollow)
+            policy = RuleFigures(policy.Rules, follow: true);
+        var rekeyer = EquityReferenceRekeyer.Create(_context.Database, catalog, policy, report);
         // Trigger-guarded rows are lifted out before the securities move, then re-inserted under the survivor.
         var references = rekeyer
             .IssuerReferences(IssuerTable, IssuerKey, IssuerColumnSuffix)
@@ -268,11 +265,58 @@ public class EquityIssuerMergeManager
         if (
             !request.SuccessorFold
             && (request.SurvivorFiguresGovernThrough == null || survivor.FiscalYearEndMonth == null)
-            && report.Changes.Any(change => change.Table == "FinancialFact" && change.Moved > 0)
+            && figures.AnyMoved(report)
         )
             await AdoptFiscalCalendar(survivor, retired, cancellationToken);
         if (request.SuccessorFold)
             await AdoptRegistrant(survivor, retired, cancellationToken);
+    }
+
+    private async Task AskGuards(
+        EquityIssuerMergeRequest request,
+        EquityIssuerMergeReport report,
+        CancellationToken cancellationToken
+    )
+    {
+        foreach (var guard in _mergeGuards)
+        {
+            try
+            {
+                report.Refusals.AddRange(
+                    await guard.Refusals(
+                        _context,
+                        request,
+                        report.WithdrawnFacts,
+                        cancellationToken
+                    )
+                );
+            }
+            finally
+            {
+                // The merge saves its audit row through this context, and must save nothing a guard tracked.
+                _context.ChangeTracker.Clear();
+            }
+        }
+    }
+
+    private async Task RunWriters(
+        EquityIssuerMergeRequest request,
+        IReadOnlyList<EquityWithdrawnAccession> withdrawn,
+        CancellationToken cancellationToken
+    )
+    {
+        foreach (var writer in _mergeWriters)
+        {
+            try
+            {
+                await writer.Write(_context, request, withdrawn, cancellationToken);
+            }
+            finally
+            {
+                // As after a guard: the audit row's save must not carry what a writer left unsaved.
+                _context.ChangeTracker.Clear();
+            }
+        }
     }
 
     // Asked while MergeCore holds both issuer locks, so a writer that takes its issuer's lock cannot change what a guard reads.
@@ -400,6 +444,19 @@ public class EquityIssuerMergeManager
                     $"UPDATE \"EquityListing\" SET \"TradingCurrency\" = {from.TradingCurrency} WHERE \"Id\" = {to.Id}",
                     cancellationToken
                 );
+            // Dates either listing's start kept from it are owed by the one that stays; its duplicate is
+            // dropped below. LEAST and GREATEST pass over a null.
+            await _context.Database.ExecuteSqlInterpolatedAsync(
+                $"""
+                UPDATE "EquityListingFundSymbolStart" AS kept SET
+                    "WithdrawnFrom" = LEAST(kept."WithdrawnFrom", dropped."WithdrawnFrom"),
+                    "OwedBefore" = GREATEST(kept."OwedBefore", dropped."OwedBefore")
+                FROM "EquityListingFundSymbolStart" AS dropped
+                WHERE kept."EquityListingId" = {to.Id} AND dropped."EquityListingId" = {from.Id}
+                  AND dropped."Ticker" = kept."Ticker"
+                """,
+                cancellationToken
+            );
             foreach (var reference in references)
             {
                 await rekeyer.Rekey(reference, from.Id, to.Id, cancellationToken);
