@@ -518,9 +518,7 @@ public sealed class NotedFigurePeriodGroupTests : NotedFigureTestBase
             }
         );
 
-        (await Statement(noted))
-            .Text.Should()
-            .Contain(StatementRow("$100,000,000", "2024-12-31"));
+        (await Statement(noted)).Text.Should().Contain(StatementRow("$100,000,000", "2024-12-31"));
         // The history shows the stored figure for the other label, and this one for its own.
         (await History(noted))
             .Capture.NotedRows.Should()

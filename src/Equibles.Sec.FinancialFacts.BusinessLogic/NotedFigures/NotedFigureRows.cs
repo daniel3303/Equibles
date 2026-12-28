@@ -7,6 +7,7 @@ using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
 using Equibles.Sec.FinancialFacts.Data.Statements;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Equibles.Sec.FinancialFacts.BusinessLogic.NotedFigures;
 
@@ -47,33 +48,48 @@ internal sealed class NotedFigureRows
         if (groups.Count == 0)
             return;
         foreach (var group in groups)
-        foreach (var row in group)
-            _groups.Add(row, group);
-        var chains = Chains(groups);
-        foreach (var chain in chains)
         {
-            var dates = chain.Select(DatesOf).Distinct().ToList();
-            foreach (var each in dates)
-                _chains.Add(each, dates.Min());
+            foreach (var row in group)
+                _groups.Add(row, group);
+        }
+        // Many figures share their dates, so the ends near them are measured once for each start and end of a chain.
+        var endsByDates = new Dictionary<(DateOnly, DateOnly), (DateOnly First, DateOnly Last)>();
+        foreach (var chain in Chains(groups).Select(rows => rows.Select(DatesOf).ToHashSet()))
+        {
+            var first = chain.Min();
+            foreach (var dates in chain)
+            {
+                var near = chain
+                    .Where(other => AreNear(other, dates))
+                    .Select(other => other.End)
+                    .ToList();
+                _chains.Add(dates, first);
+                endsByDates.Add(dates, (near.Min(), near.Max()));
+            }
+        }
+        var endsByLabel = new Dictionary<
+            ((int, SecFiscalPeriod), DateOnly),
+            (DateOnly First, DateOnly Last)
+        >();
+        foreach (var row in _groups.Keys)
+        {
+            var key = (LabelOf(row), row.PeriodEnd);
+            var ends = endsByDates[DatesOf(row)];
+            endsByLabel[key] = endsByLabel.TryGetValue(key, out var others)
+                ? Joined(ends, others)
+                : ends;
         }
         foreach (var row in figures.Keys)
         {
             // A row without the key is for a group's period where it has its dates, or its label and one of its ends.
             // What fills or states the period on any of the group's days then keeps this row out too. The end alone
             // proves nothing: another label's group can be for a period that starts on another day.
-            var ends = chains
-                .SelectMany(chain =>
-                    chain
-                        .Where(other =>
-                            DatesOf(other) == DatesOf(row)
-                            || other.PeriodEnd == row.PeriodEnd && LabelOf(other) == LabelOf(row)
-                        )
-                        .SelectMany(other => chain.Where(near => AreNear(near, other)))
-                )
-                .Select(other => other.PeriodEnd)
-                .ToList();
-            if (ends.Count > 0)
-                _ends.Add(row, (ends.Min(), ends.Max()));
+            var hasDates = endsByDates.TryGetValue(DatesOf(row), out var ofDates);
+            var hasLabel = endsByLabel.TryGetValue((LabelOf(row), row.PeriodEnd), out var ofLabel);
+            if (hasDates && hasLabel)
+                _ends.Add(row, Joined(ofDates, ofLabel));
+            else if (hasDates || hasLabel)
+                _ends.Add(row, hasDates ? ofDates : ofLabel);
         }
         foreach (
             var stated in figures
@@ -105,7 +121,7 @@ internal sealed class NotedFigureRows
         }
     }
 
-    public static NotedFigureRows Empty { get; } = new(false, [], [], null);
+    public static NotedFigureRows Empty { get; } = new(false, [], [], NullLogger.Instance);
 
     /// <summary>
     /// The source's figures under the concepts. One whose dates do not measure its period has no cell of its own: it is
@@ -221,14 +237,25 @@ internal sealed class NotedFigureRows
     private static (int FiscalYear, SecFiscalPeriod FiscalPeriod) LabelOf(FinancialFact row) =>
         (row.FiscalYear, row.FiscalPeriod);
 
+    private static (DateOnly First, DateOnly Last) Joined(
+        (DateOnly First, DateOnly Last) one,
+        (DateOnly First, DateOnly Last) other
+    ) =>
+        (
+            one.First < other.First ? one.First : other.First,
+            one.Last > other.Last ? one.Last : other.Last
+        );
+
     // Whether a group holds the row's dates, with the key or without it.
     private bool IsOfAGroup(FinancialFact row) => _chains.ContainsKey(DatesOf(row));
 
     private static bool AreNear(List<FinancialFact> rows, Func<FinancialFact, DateOnly> day) =>
         AreNear(rows.Min(day), rows.Max(day));
 
-    private static bool AreNear(FinancialFact one, FinancialFact other) =>
-        AreNear(one.PeriodStart, other.PeriodStart) && AreNear(one.PeriodEnd, other.PeriodEnd);
+    private static bool AreNear(
+        (DateOnly Start, DateOnly End) one,
+        (DateOnly Start, DateOnly End) other
+    ) => AreNear(one.Start, other.Start) && AreNear(one.End, other.End);
 
     private static bool AreNear(DateOnly one, DateOnly other) =>
         Math.Abs(one.DayNumber - other.DayNumber) <= NotedFigure.MaxPeriodGroupDays;
@@ -328,9 +355,11 @@ internal sealed class NotedFigureRows
     private static List<FinancialFact> OnePerPeriod(IEnumerable<FinancialFact> rows)
     {
         var kept = new List<FinancialFact>();
-        foreach (var row in rows)
-            if (!kept.Exists(other => AreNear(other, row)))
-                kept.Add(row);
+        // Asked of one row at a time, so each is compared with the rows kept before it.
+        bool IsAnotherPeriod(FinancialFact row) =>
+            !kept.Exists(other => AreNear(DatesOf(other), DatesOf(row)));
+        foreach (var row in rows.Where(IsAnotherPeriod))
+            kept.Add(row);
         return kept;
     }
 
