@@ -167,7 +167,12 @@ public partial class XbrlFactExtractionServiceCombinedCoverTests
     )
     {
         var (issuer, document, older) = await SeedRestatement();
-        var commands = new Commands { FailOn = on, SqlState = sqlState, Faults = faults };
+        var commands = new Commands
+        {
+            FailOn = on,
+            SqlState = sqlState,
+            Faults = faults,
+        };
 
         await Write(document, commands);
 
