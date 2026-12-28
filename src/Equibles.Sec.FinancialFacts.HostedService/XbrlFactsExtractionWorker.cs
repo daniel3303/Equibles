@@ -237,6 +237,9 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
                     json,
                     _perShareCurrencyReplay
                 );
+            // Null means the scan failed, not that it found nothing.
+            if (_perShareCurrencyReplay == null)
+                due = WithoutUnknownAllowance(due, checkpoints);
             var batch = await due.OrderByDescending(d => d.ReportingDate)
                 .Take(batchSize)
                 .ToListAsync(stoppingToken);
@@ -344,6 +347,38 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
                 onlySentBack = true;
         }
     }
+
+    // A report with some tries spent may be owed new ones by the currency replay. Read without knowing, it could spend
+    // its last one, and the stamp of that read would then hide what the replay owed it for good. So it waits, unchanged,
+    // for a scan that succeeds. One whose tries BeginAttempt renews anyway does not: a changed calendar (compared as
+    // there) or a version its last attempt came before (XbrlFactExtractionService.AllowanceVersion, spelled out for EF).
+    internal static IQueryable<Document> WithoutUnknownAllowance(
+        IQueryable<Document> due,
+        IQueryable<FinancialFactsSyncStatus> checkpoints
+    ) =>
+        due.Where(d =>
+            !(
+                (
+                    d.DocumentType == DocumentType.EsefAnnualReport
+                    || d.DocumentType == DocumentType.EsefReport
+                )
+                && d.XbrlFactsAttempts > 0
+                && d.XbrlFactsAttempts < Document.MaxXbrlFactsAttempts
+                && d.XbrlFactsVersion < XbrlFactExtractionService.PerShareCurrencyVersion
+                && d.XbrlFactsAttemptVersion < XbrlFactExtractionService.PerShareCurrencyVersion
+                && d.XbrlFactsAttemptVersion >= XbrlFactExtractionService.TargetedReplayFloor
+                && d.XbrlFactsAttemptVersion
+                    >= (
+                        d.XbrlType == XbrlType.JsonXbrl
+                            ? XbrlFactExtractionService.JsonPerShareReplayVersion
+                            : XbrlFactExtractionService.MinorUnitReplayVersion
+                    )
+                && checkpoints
+                    .Where(s => s.EquityIssuerId == d.EquityIssuerId)
+                    .Select(s => s.CalendarEvidenceFingerprint)
+                    .FirstOrDefault() == d.XbrlCalendarEvidenceFingerprint
+            )
+        );
 
     // Below TargetedReplayFloor everything reruns. Between the floor and CurrentVersion two kinds
     // rerun: 10-Q/10-K filings filed since TargetedReplayFiledSince or newer than their issuer's
