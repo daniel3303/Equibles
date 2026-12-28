@@ -286,12 +286,16 @@ public class XbrlFactExtractionServiceExtractTests : ParadeDbMcpTestBase
     }
 
     [Theory]
-    [InlineData(24, 0, 27)]
+    [InlineData(24, 0, 29)]
     [InlineData(24, Document.MaxXbrlFactsAttempts, 24)]
-    [InlineData(25, 0, 27)]
+    [InlineData(25, 0, 29)]
     [InlineData(25, Document.MaxXbrlFactsAttempts, 25)]
-    [InlineData(26, 0, 27)]
+    [InlineData(26, 0, 29)]
     [InlineData(26, Document.MaxXbrlFactsAttempts, 26)]
+    [InlineData(27, 0, 29)]
+    [InlineData(27, Document.MaxXbrlFactsAttempts, 27)]
+    [InlineData(28, 0, 29)]
+    [InlineData(28, Document.MaxXbrlFactsAttempts, 28)]
     public async Task Worker_MissingCover_CannotProveCommonEvenWithATerminalStamp(
         int version,
         int attempts,
@@ -955,9 +959,14 @@ public class XbrlFactExtractionServiceExtractTests : ParadeDbMcpTestBase
     }
 
     // Wolters Kluwer's FY2025 report tags its EPS as AED per share beside euro statements. The re-read
-    // stores euros and removes the rows an earlier read kept under the filed currency.
-    [Fact]
-    public async Task Extract_EsefPerShareInAnUnusedCurrency_StoresTheReportCurrencyAndDropsTheFiledRows()
+    // stores euros and removes the rows an earlier read kept under the filed currency, also those stored before facts
+    // carried a source, which read as Company Facts.
+    [Theory]
+    [InlineData(FinancialFactSource.CompanyFacts)]
+    [InlineData(FinancialFactSource.FilingXbrl)]
+    public async Task Extract_EsefPerShareInAnUnusedCurrency_StoresTheReportCurrencyAndDropsTheFiledRows(
+        FinancialFactSource source
+    )
     {
         var json = await System.IO.File.ReadAllTextAsync(
             Path.Combine(
@@ -1004,7 +1013,7 @@ public class XbrlFactExtractionServiceExtractTests : ParadeDbMcpTestBase
                 FiledDate = diluted.FiledDate,
                 AccessionNumber = diluted.AccessionNumber,
                 DimensionsKey = diluted.DimensionsKey,
-                Source = diluted.Source,
+                Source = source,
             }
         );
         await DbContext.SaveChangesAsync();

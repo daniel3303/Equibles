@@ -213,12 +213,12 @@ public class NCenPerShareReaderTests : IAsyncLifetime
         security.RegistrationType = ListedSecurityType.Other;
         security.RegistrationTitle = "Common";
         var (cover, _) = BareRegistration("FUND");
-        cover.XbrlFactsVersion = 26;
+        cover.XbrlFactsVersion = 28;
         await _db.SaveChangesAsync();
 
         (await RegistrationTypeRestamp.Apply(_db)).Should().Be(0);
         await AssertListing(false);
-        cover.XbrlFactsVersion = 27;
+        cover.XbrlFactsVersion = 29;
         await _db.SaveChangesAsync();
         await AssertListing(false);
         (await RegistrationTypeRestamp.Apply(_db)).Should().Be(1);
@@ -226,7 +226,7 @@ public class NCenPerShareReaderTests : IAsyncLifetime
         var matches = await BareCommonTitle.MatchSecurities(_db, [_owner.Id], default);
         matches[(_owner.Id, security.Id)].Should().Be(BareCommonTitleMatch.Active);
 
-        cover.XbrlFactsVersion = 26;
+        cover.XbrlFactsVersion = 28;
         await _db.SaveChangesAsync();
         await AssertListing(false);
         (await _reader.GetForFund(_owner.Id, "first-profile", ["annual"]))
@@ -321,7 +321,7 @@ public class NCenPerShareReaderTests : IAsyncLifetime
         sibling.RegistrationTitle = "Common";
         sibling.RegistrationType = ListedSecurityType.Other;
         var (cover, _) = BareRegistration("SIB");
-        cover.XbrlFactsVersion = 26;
+        cover.XbrlFactsVersion = 28;
         await _db.SaveChangesAsync();
 
         await AssertListing(basis != "bare");
@@ -329,7 +329,7 @@ public class NCenPerShareReaderTests : IAsyncLifetime
         await _db.SaveChangesAsync();
         await AssertListing(basis != "bare");
 
-        cover.XbrlFactsVersion = 27;
+        cover.XbrlFactsVersion = 29;
         await _db.SaveChangesAsync();
         await AssertListing(false);
 
@@ -374,7 +374,7 @@ public class NCenPerShareReaderTests : IAsyncLifetime
 
     private (Document Cover, IssuerSecurityRegistration Row) BareRegistration(string symbol)
     {
-        var cover = CoverFilingSeed.Create(_owner.Id, $"cover-{symbol}", 27);
+        var cover = CoverFilingSeed.Create(_owner.Id, $"cover-{symbol}", 29);
         var row = new IssuerSecurityRegistration
         {
             EquityIssuerId = _owner.Id,

@@ -131,6 +131,47 @@ public class XbrlFactsExtractionWorkerDueSelectionPostgresTests : ParadeDbMcpTes
             .BeEquivalentTo([annual.Id, interim.Id, esef.Id, esefInterim.Id]);
     }
 
+    // A European inline report without tries left is due once this version's refusal rules replace the ones that parked
+    // it, and stays due while this version's own tries last. Any other parked document, and one these rules parked, stay
+    // out.
+    [Fact]
+    public async Task SelectDueDocuments_ReportAnEarlierRefusalRuleParked_IsDueOnce()
+    {
+        var annual = await SeedCapturedFiling("ANNUAL", "0000000003-26-000001");
+        var interim = await SeedCapturedFiling("INTERIM", "0000000004-26-000001");
+        var current = await SeedCapturedFiling("CURRENT", "0000000005-26-000001");
+        var json = await SeedCapturedFiling("JSON", "0000000006-26-000001");
+        var domestic = await SeedCapturedFiling("DOMESTIC", "0000000007-26-000001");
+        var retried = await SeedCapturedFiling("RETRIED", "0000000008-26-000001");
+        foreach (var document in new[] { annual, interim, current, json, domestic, retried })
+        {
+            document.DocumentType = DocumentType.EsefAnnualReport;
+            document.XbrlType = XbrlType.InlineIxbrl;
+            document.XbrlFactsVersion = XbrlFactExtractionService.EsefRefusalReplayVersion - 1;
+            document.XbrlFactsAttempts = Document.MaxXbrlFactsAttempts;
+            document.XbrlFactsAttemptVersion =
+                XbrlFactExtractionService.EsefRefusalReplayVersion - 1;
+        }
+        interim.DocumentType = DocumentType.EsefReport;
+        current.XbrlFactsAttemptVersion = XbrlFactExtractionService.EsefRefusalReplayVersion;
+        retried.XbrlFactsAttempts = 1;
+        retried.XbrlFactsAttemptVersion = XbrlFactExtractionService.EsefRefusalReplayVersion;
+        json.XbrlType = XbrlType.JsonXbrl;
+        domestic.DocumentType = DocumentType.TwentyF;
+        await DbContext.SaveChangesAsync();
+
+        var due = XbrlFactsExtractionWorker.SelectDueDocuments(
+            new DocumentRepository(DbContext),
+            DbContext.Set<FinancialFactsSyncStatus>(),
+            DbContext.Set<IssuerSecurityRegistration>(),
+            DbContext.Set<FinancialFact>()
+        );
+
+        (await due.Select(d => d.Id).ToListAsync())
+            .Should()
+            .BeEquivalentTo([annual.Id, interim.Id, retried.Id]);
+    }
+
     // Every European inline report is due once more after the precision replay, a JSON one only from the list.
     [Fact]
     public async Task SelectDueDocuments_EuropeanInlineReports_AreDueOnce()
@@ -218,9 +259,15 @@ public class XbrlFactsExtractionWorkerDueSelectionPostgresTests : ParadeDbMcpTes
     [InlineData(26, 0, false, true, false)]
     [InlineData(26, Document.MaxXbrlFactsAttempts - 1, true, true, false)]
     [InlineData(26, Document.MaxXbrlFactsAttempts, true, false, false)]
-    [InlineData(27, 0, false, false, false)]
-    [InlineData(27, 0, true, false, true)]
-    [InlineData(28, 0, true, false, true)]
+    [InlineData(27, 0, false, true, false)]
+    [InlineData(27, Document.MaxXbrlFactsAttempts - 1, true, true, false)]
+    [InlineData(27, Document.MaxXbrlFactsAttempts, true, false, false)]
+    [InlineData(28, 0, false, true, false)]
+    [InlineData(28, Document.MaxXbrlFactsAttempts - 1, true, true, false)]
+    [InlineData(28, Document.MaxXbrlFactsAttempts, true, false, false)]
+    [InlineData(29, 0, false, false, false)]
+    [InlineData(29, 0, true, false, true)]
+    [InlineData(30, 0, true, false, true)]
     public async Task SelectDueDocuments_StoredCommonTitle_RequiresAFullReadForProof(
         int version,
         int attempts,
@@ -270,8 +317,8 @@ public class XbrlFactsExtractionWorkerDueSelectionPostgresTests : ParadeDbMcpTes
     )
     {
         var filing = await SeedCapturedFiling("PLAIN", "0000000011-26-000001");
-        filing.XbrlFactsVersion = 27;
-        var copy = CoverFilingSeed.Create(filing.EquityIssuerId, filing.AccessionNumber, 27);
+        filing.XbrlFactsVersion = 29;
+        var copy = CoverFilingSeed.Create(filing.EquityIssuerId, filing.AccessionNumber, 29);
         DbContext.Add(copy);
         var row = new IssuerSecurityRegistration
         {

@@ -14,8 +14,8 @@ using Pgvector;
 namespace Equibles.Migrations.Migrations
 {
     [DbContext(typeof(EquiblesFinancialDbContext))]
-    [Migration("20261227095040_AddRegistrationFullTitleDocument")]
-    partial class AddRegistrationFullTitleDocument
+    [Migration("20261227164719_AddDocumentStatedPeriod")]
+    partial class AddDocumentStatedPeriod
     {
         /// <inheritdoc />
         protected override void BuildTargetModel(ModelBuilder modelBuilder)
@@ -7700,6 +7700,11 @@ namespace Equibles.Migrations.Migrations
                         .HasMaxLength(2000)
                         .HasColumnType("character varying(2000)");
 
+                    b.Property<DateOnly?>("StatedReportingForDate")
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("date")
+                        .HasComputedColumnSql("NULLIF(\"ReportingForDate\", '-infinity'::date)", true);
+
                     b.Property<int>("TradingPlansAttempts")
                         .HasColumnType("integer");
 
@@ -10438,9 +10443,6 @@ namespace Equibles.Migrations.Migrations
 
                     b.Property<DateOnly>("FiledDate")
                         .HasColumnType("date");
-
-                    b.Property<Guid?>("FullTitleDocumentId")
-                        .HasColumnType("uuid");
 
                     b.Property<string>("Title")
                         .IsRequired()

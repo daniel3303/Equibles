@@ -168,7 +168,7 @@ public class ClassDistributionReviewTests(ParadeDbFixture fixture) : ParadeDbMcp
         var cover = CoverFilingSeed.Create(
             line.Security.EquityIssuerId,
             "0000887733-07-000001",
-            27
+            29
         );
         var row = new IssuerSecurityRegistration
         {

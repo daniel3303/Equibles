@@ -1,4 +1,5 @@
 using Equibles.Data;
+using Equibles.Sec.Data.Models;
 using Equibles.TestSupport;
 using Xunit;
 
@@ -31,6 +32,7 @@ public sealed class HistoricalEquityDbFixture : ParadeDbFixture
     // every insider trade insert; AddCrowdfundingOfferingsAndMarketWideFormD's FormDFiling columns are written by every
     // Form D insert; AddEquityIssuerPreviousPresentation's column is read by every US ticker lookup;
     // AddInsiderTradingPlans' Document columns are written by every document insert;
+    // AddDocumentStatedPeriod's column is read back by every document insert and update;
     // AddReportedStatementKindVersion's columns are written by every statement insert.
     // Current XBRL cover extraction records the document that proved a title and checks SecArchiveDocument for copies.
     // Every 13F import records its filings in Form13FSubmission (AddForm13FSubmission).
@@ -66,6 +68,8 @@ public sealed class HistoricalEquityDbFixture : ParadeDbFixture
         + "ALTER TABLE \"Document\" ADD COLUMN \"TradingPlansAttempts\" integer NOT NULL DEFAULT 0;"
         + "ALTER TABLE \"Document\" ADD COLUMN \"TradingPlansVersion\" integer NOT NULL DEFAULT 0;"
         + "ALTER TABLE \"Document\" ADD COLUMN \"XbrlFactsAttemptVersion\" integer NOT NULL DEFAULT 0;"
+        + "ALTER TABLE \"Document\" ADD COLUMN \"StatedReportingForDate\" date "
+        + $"GENERATED ALWAYS AS ({Document.StatedPeriodSql}) VIRTUAL;"
         + "ALTER TABLE \"FinancialFact\" ADD COLUMN \"Decimals\" integer NULL;"
         + "ALTER TABLE \"FinancialFact\" ADD COLUMN \"Source\" integer NOT NULL DEFAULT 0;"
         + "ALTER TABLE \"ReportedFinancialStatement\" ADD COLUMN \"KindVersion\" integer NOT NULL DEFAULT 0;"

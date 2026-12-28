@@ -70,6 +70,45 @@ public sealed class AsFirstFiledRevenueReadersTests : IDisposable
             );
     }
 
+    [Fact]
+    public async Task Series_ConfirmedNineMonths_MarksTheCalculationAndKeepsOriginalReadsFiledOnly()
+    {
+        var issuer = Issuer("CONFIRM");
+        SeedQuarters(issuer, _cost, 2023, share: 0.9m);
+        Year(issuer, _cost, 100m, 2023, "2024-02-14");
+        SeedQuarters(issuer, _cost, 2023, filedYear: 2024);
+        foreach (var filed in new[] { "2023-11-07", "2024-11-12" })
+            Fact(
+                issuer,
+                _cost,
+                70m,
+                "2023-01-01",
+                "2023-09-30",
+                SecFiscalPeriod.Q3,
+                filed,
+                DocumentType.TenQ
+            );
+        await _db.SaveChangesAsync();
+
+        var tool = Facts(optedIn: true);
+        var original = await tool.GetFinancialFact(
+            "CONFIRM",
+            "cost-of-revenue",
+            asOriginallyReported: true
+        );
+        original.Should().Contain("| 2023 | Q3 |").And.NotContain("| 2023 | Q4 |");
+
+        using var captured = McpResultCapture.Begin();
+        await tool.GetFinancialFact("CONFIRM", "cost-of-revenue");
+        var fourth = captured
+            .Get<FinancialFactHistoryCapture>()
+            .Rows.Single(row => row.Period == SecFiscalPeriod.Q4);
+        fourth.Value.Should().Be(30_000_000m);
+        fourth.Derived.Should().BeTrue();
+        fourth.AsFirstFiled.Should().BeFalse();
+        fourth.Filed.Should().Be(new DateOnly(2024, 11, 12));
+    }
+
     // Filed figures only, and every other line, read as they did.
     [Theory]
     [InlineData("revenue", true, null)]
@@ -351,12 +390,14 @@ public sealed class AsFirstFiledRevenueReadersTests : IDisposable
     }
 
     // The report states the fourth quarter's interest income and its amendment the other income, so no one filing
-    // gives the series their sum: it works the quarter out as first filed, and the stated one stays. So does a
-    // Revenues tag that states the same sum, which the bank's later fee slice keeps out of the series.
+    // gives their sum: the statement reads the quarter the series works out as first filed. A Revenues tag that
+    // states the sum itself stays, though the bank's later fee slice keeps it out of the series.
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task Statement_TwoFilingsStateTheParts_KeepsTheStatedQuarter(bool tagsTheSum)
+    public async Task Statement_TwoFilingsStateTheParts_OnlyATaggedTotalIsAStatedQuarter(
+        bool tagsTheSum
+    )
     {
         var issuer = Issuer("TWICE");
         _db.Add(_revenue);
@@ -391,9 +432,9 @@ public sealed class AsFirstFiledRevenueReadersTests : IDisposable
         await _db.SaveChangesAsync();
 
         (await Facts(optedIn: true).GetFinancialFact("TWICE", "revenue")).Should().Contain(Marked);
-        (await RevenueLine("TWICE", optedIn: true))
-            .Should()
-            .Match<FinancialFactCaptureRow>(row => row.Value == 28_000_000m && !row.AsFirstFiled);
+        var line = await RevenueLine("TWICE", optedIn: true);
+        line.Value.Should().Be(tagsTheSum ? 28_000_000m : 30_000_000m);
+        line.AsFirstFiled.Should().Be(!tagsTheSum);
     }
 
     // Parts that are worked out themselves state no quarter, so they do not displace the revenue line.

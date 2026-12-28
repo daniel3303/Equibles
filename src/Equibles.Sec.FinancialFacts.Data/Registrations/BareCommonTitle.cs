@@ -16,7 +16,7 @@ public static class BareCommonTitle
     /// The first extraction version that reads a cover title to its end. Keep this threshold fixed as the
     /// extractor advances: earlier reads could store just "Common" from "Common Units".
     /// </summary>
-    public const int ReadInFullVersion = 27;
+    public const int ReadInFullVersion = 29;
 
     /// <summary>
     /// True when the whole title is that word, in any case. "Class A Common" or "Common (…)" leaves open what

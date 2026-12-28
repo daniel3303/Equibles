@@ -259,7 +259,7 @@ public class XbrlFactExtractionServiceCoverListingsTests : ParadeDbMcpTestBase
             .Presentation.Listing.Security.RegistrationType.Should()
             .Be(ListedSecurityType.CommonShares);
         (await proven.AnyAsync()).Should().BeFalse();
-        document.XbrlFactsVersion = 27;
+        document.XbrlFactsVersion = 29;
         await DbContext.SaveChangesAsync();
         (await proven.SingleAsync()).Id.Should().Be(original.Id);
 
@@ -380,7 +380,7 @@ public class XbrlFactExtractionServiceCoverListingsTests : ParadeDbMcpTestBase
             .Presentation.Listing.Security.RegistrationType.Should()
             .Be(ListedSecurityType.Other);
 
-        document.XbrlFactsVersion = 27;
+        document.XbrlFactsVersion = 29;
         await DbContext.SaveChangesAsync(CancellationToken.None);
         await ExtractAndStamp(other);
         (await ReloadStock(stock))

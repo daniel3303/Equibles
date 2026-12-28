@@ -422,7 +422,7 @@ public class RagSearchTools
 
     [McpServerTool(Name = "ListFilings", Title = "List Filings", ReadOnly = true)]
     [Description(
-        "List stored SEC filings, transcripts, and, for a listing outside the US (MIC:TICKER), any filing register covered for it, newest first. Omit ticker for a market-wide feed. Stored rows carry company identity, document IDs, types, filing and reporting dates, SEC item numbers, line counts, EDGAR accession numbers and acceptance times (UTC), summaries when available, and page links; pass a stored document ID to SearchDocument or ReadDocumentLines. Register rows outside the US (narrowed by query or regime) carry filing dates, categories, titles and page links without searchable text. Hidden document types stay excluded unless requested."
+        "List stored SEC filings, transcripts, and, for a listing outside the US (MIC:TICKER), any filing register covered for it, newest first. Omit ticker for a market-wide feed. Stored rows carry company identity, document IDs, types, filing and reporting dates (Reporting For is — when the filing states no period), SEC item numbers, line counts, EDGAR accession numbers and acceptance times (UTC), summaries when available, and page links; pass a stored document ID to SearchDocument or ReadDocumentLines. Register rows outside the US (narrowed by query or regime) carry filing dates, categories, titles and page links without searchable text. Hidden document types stay excluded unless requested."
     )]
     public Task<string> ListFilings(
         [Description(

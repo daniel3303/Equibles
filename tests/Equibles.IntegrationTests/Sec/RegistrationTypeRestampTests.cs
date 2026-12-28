@@ -164,9 +164,9 @@ public class RegistrationTypeRestampTests : ParadeDbMcpTestBase
                 Active = false,
             }
         );
-        SeedCommonCover(issuer, "FIRST", 27);
-        SeedCommonCover(issuer, "SECOND", 27);
-        SeedCommonCover(issuer, "UNREAD", 26);
+        SeedCommonCover(issuer, "FIRST", 29);
+        SeedCommonCover(issuer, "SECOND", 29);
+        SeedCommonCover(issuer, "UNREAD", 28);
         await DbContext.SaveChangesAsync();
 
         var matches = await BareCommonTitle.MatchSecurities(DbContext, [issuer.Id], default);
@@ -185,6 +185,8 @@ public class RegistrationTypeRestampTests : ParadeDbMcpTestBase
     [InlineData(24)]
     [InlineData(25)]
     [InlineData(26)]
+    [InlineData(27)]
+    [InlineData(28)]
     public async Task Apply_AnotherCopyOfTheFilingNotReadInFull_KeepsTheStoredKind(int version)
     {
         var issuer = Equibles.TestSupport.EquityIssuerSeed.Create(
@@ -194,7 +196,7 @@ public class RegistrationTypeRestampTests : ParadeDbMcpTestBase
             ListedSecurityTitle: "Common"
         );
         DbContext.Add(issuer);
-        SeedCommonCover(issuer, "TWICE", 27);
+        SeedCommonCover(issuer, "TWICE", 29);
         DbContext.Add(CoverFilingSeed.Create(issuer.Id, "5-TWICE", version));
         await DbContext.SaveChangesAsync();
 

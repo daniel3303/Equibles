@@ -162,6 +162,10 @@ public class FinancialFact
     [NotMapped]
     internal FinancialFact RestampedFrom { get; private set; }
 
+    /// <summary>What a bank's top line was added up from; null for every other figure.</summary>
+    [NotMapped]
+    internal Statements.BankSumParts BankParts { get; set; }
+
     /// <summary>
     /// A consolidated copy filed under another fiscal stamp, for read models that re-home a figure;
     /// a copy, never a mutation, since the source rows may be EF-tracked.
@@ -196,6 +200,7 @@ public class FinancialFact
             WorkedOutFrom = WorkedOutFrom,
             AsFirstFiled = asFirstFiled,
             RestampedFrom = this,
+            BankParts = BankParts,
         };
 
     /// <summary>
@@ -210,5 +215,45 @@ public class FinancialFact
         copy.CreationTime = CreationTime;
         copy.AliasPlaceConceptId = conceptId;
         return copy;
+    }
+
+    /// <summary>
+    /// Whether arithmetic over several figures gave this read-model copy its amount, as a sum of parts. Such a copy
+    /// starts from one of them, so an equal amount (a part beside a zero) never shows that it is that figure.
+    /// </summary>
+    [NotMapped]
+    internal bool HoldsComputedAmount { get; private set; }
+
+    /// <summary>
+    /// A <see cref="Restamped"/> copy to hold an amount worked out from several figures, which the caller sets. Use
+    /// <see cref="Restamped"/> only where the copy still shows the figure it is made from, a proven sign included.
+    /// </summary>
+    public FinancialFact RestampedAsComputed(int fiscalYear, SecFiscalPeriod fiscalPeriod)
+    {
+        var copy = Restamped(fiscalYear, fiscalPeriod);
+        copy.HoldsComputedAmount = true;
+        return copy;
+    }
+
+    /// <summary>
+    /// The figure this read-model copy shows, followed through the copies it was made from to the stored one, or to
+    /// the first that <paramref name="isFinal"/> accepts; the fact itself where it is no copy. Null where a copy on
+    /// the way holds a computed amount: no one figure states it.
+    /// </summary>
+    public FinancialFact Unmodified(Func<FinancialFact, bool> isFinal)
+    {
+        var fact = this;
+        while (!isFinal(fact))
+        {
+            if (fact.HoldsComputedAmount)
+                return null;
+            if (fact.RestampedFrom is not { } origin)
+                return fact;
+            // A copy given another amount without being marked is no more that figure than a sum is.
+            if (Math.Abs(origin.Value) != Math.Abs(fact.Value))
+                return null;
+            fact = origin;
+        }
+        return fact;
     }
 }

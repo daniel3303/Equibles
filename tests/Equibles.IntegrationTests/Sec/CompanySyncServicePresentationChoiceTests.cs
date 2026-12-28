@@ -168,11 +168,13 @@ public class CompanySyncServicePresentationChoiceTests : ParadeDbMcpTestBase
 
     // The sibling filed as "Common" wins as the common share only once its filing was read in full.
     [Theory]
-    [InlineData(27, true, "BEAT")]
-    [InlineData(27, false, "BEATX")]
+    [InlineData(29, true, "BEAT")]
+    [InlineData(29, false, "BEATX")]
     [InlineData(24, true, "BEATX")]
     [InlineData(25, true, "BEATX")]
     [InlineData(26, true, "BEATX")]
+    [InlineData(27, true, "BEATX")]
+    [InlineData(28, true, "BEATX")]
     public async Task FiledWarrantPresentation_CommonTitle_CountsOnlyWhenReadInFull(
         int version,
         bool read,

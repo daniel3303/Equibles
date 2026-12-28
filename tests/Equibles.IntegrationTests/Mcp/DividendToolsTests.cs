@@ -292,7 +292,7 @@ public class DividendToolsTests : ParadeDbMcpTestBase
     )
     {
         var stock = await SeedStock("BHF", "Brighthouse Financial, Inc.");
-        var filing = CoverFilingSeed.Create(stock.Id, "0000000000-26-000001", 27);
+        var filing = CoverFilingSeed.Create(stock.Id, "0000000000-26-000001", 29);
         DbContext.Add(filing);
         await SeedRegistration(stock, "BHF", title, title == "Common" ? filing.Id : null);
         await SeedFact(stock, "Revenues", 8_000_000_000m);
@@ -346,7 +346,7 @@ public class DividendToolsTests : ParadeDbMcpTestBase
         var stock = await SeedStock("BHF", "Brighthouse Financial, Inc.", "BHFAP");
         await SeedRegistration(stock, "BHF");
         if (title == "Common")
-            DbContext.Add(CoverFilingSeed.Create(stock.Id, "0000000000-26-000001", 27));
+            DbContext.Add(CoverFilingSeed.Create(stock.Id, "0000000000-26-000001", 29));
         if (title != null)
             await SeedRegistration(stock, "BHFAP", title);
         await SeedFact(stock, "Revenues", 8_000_000_000m);
