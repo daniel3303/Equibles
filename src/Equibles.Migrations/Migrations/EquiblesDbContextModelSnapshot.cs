@@ -7043,6 +7043,10 @@ namespace Equibles.Migrations.Migrations
 
                     NpgsqlIndexBuilderExtensions.IncludeProperties(b.HasIndex("EquityListingId", "Date"), new[] { "Close", "Volume", "SourceTicker" });
 
+                    b.HasIndex(new[] { "EquityListingId", "Date" }, "IX_EquityDailyStockPrice_UnusableAdjustedClose")
+                        .HasFilter("\"AdjustedClose\" <= 0 AND \"Close\" > 0")
+                        .HasAnnotation("Npgsql:CreatedConcurrently", true);
+
                     b.ToTable("EquityDailyStockPrice");
                 });
 

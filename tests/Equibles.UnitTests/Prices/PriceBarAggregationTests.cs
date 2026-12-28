@@ -93,6 +93,36 @@ public class PriceBarAggregationTests
         bars[1].Partial.Should().BeTrue("the window ends on the Monday of an open week");
     }
 
+    // A bucket follows its last session: the month that opened before the boundary keeps the close it ended on.
+    [Fact]
+    public void Monthly_WithABoundary_WithholdsOnlyBucketsEndingOnOrBeforeIt()
+    {
+        var daily = new[]
+        {
+            Bar(new DateOnly(2026, 10, 30), 10m, 11m, 9m, 10.5m, 100),
+            Bar(new DateOnly(2026, 11, 3), 10m, 11m, 9m, 10.5m, 100),
+            Bar(new DateOnly(2026, 11, 20), 10m, 11m, 9m, 10.5m, 100),
+        };
+
+        List<decimal?> AdjustedCloses(AdjustedCloseBoundary? boundary) =>
+            PriceBarAggregation
+                .Aggregate(
+                    daily,
+                    PriceBarInterval.Monthly,
+                    new DateOnly(2026, 10, 1),
+                    new DateOnly(2026, 11, 30),
+                    Settled,
+                    boundary
+                )
+                .Select(bar => bar.AdjustedClose)
+                .ToList();
+
+        AdjustedCloses(new AdjustedCloseBoundary(new DateOnly(2026, 11, 3)))
+            .Should()
+            .Equal(null, 9.5m);
+        AdjustedCloses(null).Should().Equal(9.5m, 9.5m);
+    }
+
     [Fact]
     public void Weekly_IsoWeekSpanningNewYearIsOneBucket()
     {
