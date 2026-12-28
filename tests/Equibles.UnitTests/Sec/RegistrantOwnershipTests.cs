@@ -82,11 +82,15 @@ public class RegistrantOwnershipTests
             .Money("Revenue", 2024, "6")
             .PerShare(EsefPerShareReport.BasicEps, 2025, "40")
             .Build("549300JUGBT2EH17X827", "EUR", "AED")
-            .Replace("<html ", "<html xmlns:own=\"https://own.example\" "
-                + "xmlns:dei=\"http://xbrl.sec.gov/dei/2025\" xmlns:xbrldi=\"http://xbrl.org/2006/xbrldi\" ")
+            .Replace(
+                "<html ",
+                "<html xmlns:own=\"https://own.example\" "
+                    + "xmlns:dei=\"http://xbrl.sec.gov/dei/2025\" xmlns:xbrldi=\"http://xbrl.org/2006/xbrldi\" "
+            )
             .Replace("40</ix:nonFraction>", "40</ix:nonFraction> cents per share");
         var context = envelope.IndexOf("<xbrli:context id=\"y2025\">", StringComparison.Ordinal);
-        envelope = envelope[..context]
+        envelope =
+            envelope[..context]
             + envelope[context..].Replace(
                 "</xbrli:entity>",
                 "<xbrli:segment><xbrldi:explicitMember dimension=\"dei:LegalEntityAxis\">"
@@ -112,7 +116,9 @@ public class RegistrantOwnershipTests
             .BeEquivalentTo(
                 filed,
                 options =>
-                    options.Excluding(fact => fact.Dimensions).Excluding(fact => fact.ConsolidatedCik)
+                    options
+                        .Excluding(fact => fact.Dimensions)
+                        .Excluding(fact => fact.ConsolidatedCik)
             );
     }
 
