@@ -161,9 +161,7 @@ internal sealed class NotedFigureRows
         return groups;
     }
 
-    private static List<List<FinancialFact>> Chains(
-        IReadOnlyCollection<List<FinancialFact>> groups
-    )
+    private static List<List<FinancialFact>> Chains(IReadOnlyCollection<List<FinancialFact>> groups)
     {
         var chains = new List<List<FinancialFact>>();
         foreach (var group in groups)

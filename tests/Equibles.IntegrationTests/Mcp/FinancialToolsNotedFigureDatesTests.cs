@@ -46,7 +46,9 @@ public class FinancialToolsNotedFigureDatesTests(ParadeDbFixture fixture)
 
         (await Statement(noted, BeforeTheFact))
             .Should()
-            .Contain("| Net Income | $100,000,000 | USD | Not confirmed | 2025-01-01 | 2025-12-28 |")
+            .Contain(
+                "| Net Income | $100,000,000 | USD | Not confirmed | 2025-01-01 | 2025-12-28 |"
+            )
             .And.NotContain("$99,000,000");
         foreach (var asOf in new[] { OnItsDay, null })
         {
@@ -89,7 +91,9 @@ public class FinancialToolsNotedFigureDatesTests(ParadeDbFixture fixture)
 
         (await Statement(noted, "2026-02-19"))
             .Should()
-            .Contain("| Net Income | $99,000,000 | USD | Not confirmed | 2025-01-01 | 2025-12-31 |");
+            .Contain(
+                "| Net Income | $99,000,000 | USD | Not confirmed | 2025-01-01 | 2025-12-31 |"
+            );
         (await Statement(noted, "2026-02-20")).Should().Contain("$100,000,000");
     }
 

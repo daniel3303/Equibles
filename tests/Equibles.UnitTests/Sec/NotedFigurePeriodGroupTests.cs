@@ -29,9 +29,7 @@ public sealed class NotedFigurePeriodGroupTests : NotedFigureTestBase
         statement.Text.Should().Contain(StatementRow("$99,000,000", laterEnd));
         statement.Text.Should().NotContain("$100,000,000");
         var line = statement.Capture.Lines.Single(l => l.Fact.Noted != null);
-        (line.Fact.Value, line.Fact.PeriodEnd)
-            .Should()
-            .Be((99_000_000m, DateOnly.Parse(laterEnd)));
+        (line.Fact.Value, line.Fact.PeriodEnd).Should().Be((99_000_000m, DateOnly.Parse(laterEnd)));
         statement
             .Capture.Lines.Where(l => l != line)
             .Should()
@@ -540,7 +538,9 @@ public sealed class NotedFigurePeriodGroupTests : NotedFigureTestBase
 
     private async Task Shows(INotedFigureSource noted, string latest, string original)
     {
-        (await Statement(noted)).Text.Should().Contain($"| Net Income | {latest} | USD | {Basis} |");
+        (await Statement(noted))
+            .Text.Should()
+            .Contain($"| Net Income | {latest} | USD | {Basis} |");
         foreach (var (reading, value) in new[] { (false, latest), (true, original) })
         {
             var history = await History(noted, asOriginallyReported: reading);
