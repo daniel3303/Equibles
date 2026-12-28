@@ -47,16 +47,7 @@ public static class DerivedFourthQuarter
                 continue;
             List<FinancialFact> versions = [.. stated ?? [], .. rows, year];
             FinancialFact Read(FirstFiledReleaseChecks checks) =>
-                Fourth(
-                    year,
-                    rows,
-                    versions,
-                    rejectNegative,
-                    checks,
-                    laterReports,
-                    removed,
-                    totals
-                );
+                Fourth(year, rows, versions, rejectNegative, checks, laterReports, removed, totals);
             var quarter = Read(null);
             if (
                 firstFiled != null

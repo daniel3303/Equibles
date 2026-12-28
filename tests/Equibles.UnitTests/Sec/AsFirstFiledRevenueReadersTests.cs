@@ -680,8 +680,7 @@ public sealed class AsFirstFiledRevenueReadersTests : IDisposable
         (await Statements(optedIn: true).GetFinancialStatement("CONF", "income", 2023, "Q4"))
             .Should()
             .Be(
-                await Statements(optedIn: false)
-                    .GetFinancialStatement("CONF", "income", 2023, "Q4")
+                await Statements(optedIn: false).GetFinancialStatement("CONF", "income", 2023, "Q4")
             );
     }
 
