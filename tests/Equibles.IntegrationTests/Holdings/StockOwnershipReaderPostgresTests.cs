@@ -2151,10 +2151,7 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
 
                 clock.Advance(TimeSpan.FromMilliseconds(1));
                 attempts.Should().OnlyContain(token => token.IsCancellationRequested);
-                await Reach(
-                    () => slots.Free == slots.Capacity,
-                    "every late fork returns its slot"
-                );
+                await Reach(() => slots.Free == slots.Capacity, "every late fork returns its slot");
             },
         };
         await using var services = PartsServices(
