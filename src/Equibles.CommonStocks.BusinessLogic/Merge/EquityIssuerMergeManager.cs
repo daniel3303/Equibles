@@ -33,13 +33,15 @@ public class EquityIssuerMergeManager
     private readonly IEnumerable<IEquityReferenceRules> _rules;
     private readonly IEnumerable<IEquityListingFoldGuard> _foldGuards;
     private readonly IEnumerable<IEquityIssuerMergeGuard> _mergeGuards;
+    private readonly IReadOnlyList<IEquityIssuerMergeWriter> _mergeWriters;
 
     public EquityIssuerMergeManager(
         EquiblesFinancialDbContext context,
         EquityIssuerRepository issuers,
         IEnumerable<IEquityReferenceRules> rules,
         IEnumerable<IEquityListingFoldGuard> foldGuards = null,
-        IEnumerable<IEquityIssuerMergeGuard> mergeGuards = null
+        IEnumerable<IEquityIssuerMergeGuard> mergeGuards = null,
+        IEnumerable<IEquityIssuerMergeWriter> mergeWriters = null
     )
     {
         _context = context;
@@ -47,6 +49,7 @@ public class EquityIssuerMergeManager
         _rules = rules;
         _foldGuards = foldGuards ?? [];
         _mergeGuards = mergeGuards ?? [];
+        _mergeWriters = mergeWriters?.ToList() ?? [];
     }
 
     public EquityReferencePolicy Policy() =>
@@ -175,7 +178,12 @@ public class EquityIssuerMergeManager
         if (!report.IsClean)
             return;
         var through = request.SurvivorFiguresGovernThrough;
-        await figures.Withdraw(request, report, cancellationToken);
+        var withdrawn = await figures.Withdraw(
+            request,
+            report,
+            nameAccessions: _mergeWriters.Count > 0,
+            cancellationToken
+        );
 
         // The governed range keeps one source: a retired figure the withdrawals did not name would follow into it.
         if (
@@ -191,6 +199,8 @@ public class EquityIssuerMergeManager
         await AskGuards(request, report, cancellationToken);
         if (!report.IsClean)
             return;
+        if (withdrawn.Count > 0)
+            await RunWriters(request, withdrawn, cancellationToken);
 
         // Checked after the withdrawals: figures left on both sides are two governing sources, which refuse,
         // unless the survivor's govern only the periods before the retired issuer's.
@@ -284,6 +294,26 @@ public class EquityIssuerMergeManager
             finally
             {
                 // The merge saves its audit row through this context, and must save nothing a guard tracked.
+                _context.ChangeTracker.Clear();
+            }
+        }
+    }
+
+    private async Task RunWriters(
+        EquityIssuerMergeRequest request,
+        IReadOnlyList<EquityWithdrawnAccession> withdrawn,
+        CancellationToken cancellationToken
+    )
+    {
+        foreach (var writer in _mergeWriters)
+        {
+            try
+            {
+                await writer.Write(_context, request, withdrawn, cancellationToken);
+            }
+            finally
+            {
+                // As after a guard: the audit row's save must not carry what a writer left unsaved.
                 _context.ChangeTracker.Clear();
             }
         }
