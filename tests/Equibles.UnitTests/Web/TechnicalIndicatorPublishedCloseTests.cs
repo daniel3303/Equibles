@@ -191,14 +191,17 @@ public class TechnicalIndicatorPublishedCloseTests
     private static List<Session> Days(
         IEnumerable<(decimal Open, decimal High, decimal Low, decimal Close)> days
     ) =>
-        days.Select((day, i) => new Session(
-                new DateOnly(2026, 1, 1).AddDays(i),
-                day.Open,
-                day.High,
-                day.Low,
-                day.Close,
-                100
-            ))
+        days.Select(
+                (day, i) =>
+                    new Session(
+                        new DateOnly(2026, 1, 1).AddDays(i),
+                        day.Open,
+                        day.High,
+                        day.Low,
+                        day.Close,
+                        100
+                    )
+            )
             .ToList();
 
     private static List<decimal?> Last(string indicator, IReadOnlyList<Session> sessions) =>
