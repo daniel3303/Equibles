@@ -5,11 +5,24 @@ using Microsoft.EntityFrameworkCore;
 
 namespace Equibles.Sec.Repositories;
 
-/// <summary>Reads the recorded fund starts that may act, for the imports' guard and the pass alike.</summary>
+/// <summary>Reads the recorded fund starts, for the imports' guard and the pass alike.</summary>
 public static class FundSymbolStarts
 {
-    /// <summary>The starts a later refresh confirmed and no number's settlement dates contradict.</summary>
+    /// <summary>
+    /// The standing starts an enabled refresh has recorded as owing the dates they refuse. One confirmed
+    /// while the setting was off refuses nothing until then: no record would return its dates.
+    /// </summary>
     public static async Task<List<EquityListingFundSymbolStart>> LoadActing(
+        DbContext dbContext,
+        CancellationToken cancellationToken
+    ) => (await LoadStanding(dbContext, cancellationToken)).Where(IsRecorded).ToList();
+
+    /// <summary>Whether the dates before the start are recorded as owed, so it may refuse them.</summary>
+    public static bool IsRecorded(EquityListingFundSymbolStart start) =>
+        start.OwedBefore == start.StartsOn;
+
+    /// <summary>The starts a later refresh confirmed and no number's settlement dates contradict.</summary>
+    public static async Task<List<EquityListingFundSymbolStart>> LoadStanding(
         DbContext dbContext,
         CancellationToken cancellationToken
     )

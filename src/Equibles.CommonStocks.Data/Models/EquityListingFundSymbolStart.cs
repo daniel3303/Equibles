@@ -29,18 +29,15 @@ public class EquityListingFundSymbolStart
     // Null until a later refresh found the same first trading day; nothing acts on the start before.
     public DateTime? ConfirmedAt { get; set; }
 
-    // When the start first guarded the imports and could take rows: set once, while
-    // WorkerOptions.ReconcileReusedFundSymbols is on, on a confirmed start nothing contradicts. Only a
-    // start that acted owes dates back. Cleared when FirstTradedOn changes.
-    public DateTime? ActingSince { get; set; }
+    // The day after the last date the listing's starts, this one or an earlier value of it, kept from
+    // the fund and still owe it; null until one first acted. It outlives a changed first price, since
+    // the dates an earlier value refused are owed whatever replaces it. The start guards the imports
+    // and takes rows only while this equals StartsOn, so no date is refused that is not recorded here.
+    public DateOnly? OwedBefore { get; set; }
 
-    // The first date whose rows were moved or withdrawn, only ever earlier, so a start that moves
-    // earlier or goes can have the dates after it read again.
+    // The first date whose rows were moved or withdrawn, only ever earlier, so the dates from it can be
+    // read again when the start goes.
     public DateOnly? WithdrawnFrom { get; set; }
-
-    // The first date reopened because a number's settlement dates contradict this start, only ever
-    // earlier, so each stretch is read again once. Cleared when FirstTradedOn changes.
-    public DateOnly? ReturnedFrom { get; set; }
 
     // The rows the last pass that changed any moved to the earlier company, withdrew, and dropped
     // because the earlier company already had one for the date, with the same or other figures.

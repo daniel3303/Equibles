@@ -84,7 +84,7 @@ public class ReusedFundSymbolServiceTests(ParadeDbFixture fixture) : ParadeDbMcp
         recorded.FirstTradedOn.Should().Be(FirstTradedOn);
         recorded.StartsOn.Should().Be(StartsOn);
         recorded.ConfirmedAt.Should().BeNull();
-        recorded.ActingSince.Should().BeNull();
+        recorded.OwedBefore.Should().BeNull();
 
         await Run();
 
@@ -98,7 +98,7 @@ public class ReusedFundSymbolServiceTests(ParadeDbFixture fixture) : ParadeDbMcp
             ]);
         var acted = await Start();
         acted.ConfirmedAt.Should().NotBeNull();
-        acted.ActingSince.Should().NotBeNull();
+        acted.OwedBefore.Should().Be(StartsOn);
         acted.WithdrawnFrom.Should().Be(InSpan);
         acted.MovedRows.Should().Be(2);
         acted.WithdrawnRows.Should().Be(1);
@@ -264,8 +264,7 @@ public class ReusedFundSymbolServiceTests(ParadeDbFixture fixture) : ParadeDbMcp
         (await Fingerprint(DbContext)).Should().Be(before);
         var start = await Start();
         start.ConfirmedAt.Should().NotBeNull();
-        start.ActingSince.Should().BeNull();
-        start.ReturnedFrom.Should().BeNull();
+        start.OwedBefore.Should().BeNull();
     }
 
     [Theory]
@@ -293,7 +292,7 @@ public class ReusedFundSymbolServiceTests(ParadeDbFixture fixture) : ParadeDbMcp
         var moved = await Start();
         moved.FirstTradedOn.Should().Be(firstTradedOn);
         moved.StartsOn.Should().Be(startsOn);
-        moved.ActingSince.Should().BeNull();
+        moved.OwedBefore.Should().BeNull();
 
         var logger = Substitute.For<ILogger<ReusedFundSymbolService>>();
         await using (var db = Fixture.CreateDbContext())
@@ -404,7 +403,7 @@ public class ReusedFundSymbolServiceTests(ParadeDbFixture fixture) : ParadeDbMcp
             .Should()
             .HaveCount(3, "an unconfirmed fund start still has rows to move");
 
-        // Confirmed, but the pass that should have acted failed.
+        // Confirmed, but no enabled refresh has recorded it or acted on it yet.
         await DbContext
             .Set<EquityListingFundSymbolStart>()
             .ExecuteUpdateAsync(set => set.SetProperty(row => row.ConfirmedAt, DateTime.UtcNow));
@@ -417,6 +416,26 @@ public class ReusedFundSymbolServiceTests(ParadeDbFixture fixture) : ParadeDbMcp
         (await Rows(DbContext, Table.DailyShortVolume))
             .Should()
             .BeEquivalentTo([(_earlier.Id, Ticker, InSpan, 7L), (_fund.Id, Ticker, OwnDate, 10L)]);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SymbolStarts_ContradictedFundStart_WithdrawAsWithoutIt(bool acted)
+    {
+        await Seed();
+        if (acted)
+            await Run(times: 2);
+        Settled(DbContext, StartsOn.AddDays(-90), StartsOn, "987654109");
+        await SeedCoverPageStart();
+        await Run(times: 2);
+        (await Start()).OwedBefore.Should().NotBe(StartsOn);
+
+        await RefreshSymbolStarts(acts: true);
+
+        (await Rows(DbContext, Table.DailyShortVolume))
+            .Should()
+            .Equal((_fund.Id, Ticker, OwnDate, 10L));
     }
 
     [Fact]
@@ -461,26 +480,34 @@ public class ReusedFundSymbolServiceTests(ParadeDbFixture fixture) : ParadeDbMcp
     }
 
     [Fact]
-    public async Task SettingOff_StartWithDatesToReopen_KeepsItsValueUntilTheyCanBe()
+    public async Task SettingOff_StartThatActedChanges_PreviewsTheNewValueAndKeepsWhatItOwes()
     {
         await Seed();
         Row(DbContext, Table.DailyShortVolume, _fund.Id, InSpan);
         await Save();
         await Run(times: 2);
-        var acted = await Start();
-        Price(DbContext, _fund.Id, new DateOnly(2018, 1, 2));
+        // A date the old start covered and the new one does too, filed again while the setting is off.
+        Row(DbContext, Table.DailyShortVolume, _fund.Id, InSpan.AddDays(1));
+        Price(DbContext, _fund.Id, new DateOnly(2023, 1, 31));
         await Save();
         var before = await Fingerprint(DbContext);
 
-        await Run(acts: false, times: 2);
+        await Run(acts: false);
+        var logger = Substitute.For<ILogger<ReusedFundSymbolService>>();
+        await using (var db = Fixture.CreateDbContext())
+            await Service(db, acts: false, logger).Refresh(CancellationToken.None);
 
-        (await Start())
-            .Should()
-            .BeEquivalentTo(acted, options => options.Excluding(row => row.Listing));
         (await Fingerprint(DbContext)).Should().Be(before);
-
-        await Run();
-        (await Start()).FirstTradedOn.Should().Be(new DateOnly(2018, 1, 2));
+        var start = await Start();
+        start.StartsOn.Should().Be(new DateOnly(2023, 1, 1));
+        start.OwedBefore.Should().Be(StartsOn);
+        start.WithdrawnFrom.Should().Be(InSpan);
+        Logged(logger)
+            .Should()
+            .Contain(line =>
+                line.Contains("before 01/01/2023 (would do)")
+                && line.Contains("daily short-volume: 1 early rows, 1 moved")
+            );
     }
 
     [Fact]
@@ -500,10 +527,8 @@ public class ReusedFundSymbolServiceTests(ParadeDbFixture fixture) : ParadeDbMcp
 
         (await Partitions()).Should().Equal(InSpan, InSpan, partitions[2], partitions[2]);
         (await ReplayFrom()).Should().Be(new DateTime(2023, 1, 1, 0, 0, 0, DateTimeKind.Utc));
-        (await Start()).ActingSince.Should().BeNull();
+        (await Start()).OwedBefore.Should().Be(new DateOnly(2023, 1, 1));
 
-        // Confirmed, so it acts again and owes its dates when it goes.
-        await Run();
         await DbContext
             .Set<EquityListing>()
             .Where(listing => listing.Id == _fund.Id)
@@ -558,14 +583,16 @@ public class ReusedFundSymbolServiceTests(ParadeDbFixture fixture) : ParadeDbMcp
         await Run(acts: false, times: 2);
 
         (await Fingerprint(DbContext)).Should().Be(before);
-        (await Start()).ReturnedFrom.Should().BeNull("nothing is reopened with the setting off");
+        (await Start())
+            .OwedBefore.Should()
+            .Be(StartsOn, "nothing is reopened with the setting off");
 
         await Run();
 
         (await Partitions()).Should().Equal(early, early, own, own);
         (await ReplayFrom()).Should().Be(new DateTime(2024, 1, 1, 0, 0, 0, DateTimeKind.Utc));
         var returned = await Start();
-        returned.ReturnedFrom.Should().Be(new DateOnly(2024, 1, 1));
+        returned.OwedBefore.Should().Be(new DateOnly(2024, 1, 1));
         (await Rows(DbContext, Table.DailyShortVolume))
             .Should()
             .OnlyContain(row => row.Listing == _earlier.Id, "a moved row stays where it is");
@@ -585,14 +612,7 @@ public class ReusedFundSymbolServiceTests(ParadeDbFixture fixture) : ParadeDbMcp
         await Run();
 
         (await Partitions()).Should().Equal(later, later, own, own);
-        (await Start()).ReturnedFrom.Should().Be(new DateOnly(2023, 9, 15));
-
-        Price(DbContext, _fund.Id, FirstTradedOn.AddDays(-3));
-        await Save();
-        await Run();
-        var changed = await Start();
-        changed.ReturnedFrom.Should().BeNull("another start returns its own dates");
-        changed.ActingSince.Should().BeNull();
+        (await Start()).OwedBefore.Should().Be(new DateOnly(2023, 9, 15));
     }
 
     [Fact]

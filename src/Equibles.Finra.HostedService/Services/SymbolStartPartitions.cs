@@ -8,6 +8,7 @@ namespace Equibles.Finra.HostedService.Services;
 /// </summary>
 internal static class SymbolStartPartitions
 {
+    /// <summary>Drops the complete markers of every daily and weekly file of the dates.</summary>
     /// <returns>The number of daily and weekly partitions the next imports read again.</returns>
     public static async Task<int> Reopen(
         FinraImportPartitionRepository partitions,

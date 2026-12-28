@@ -14,7 +14,7 @@ using Pgvector;
 namespace Equibles.Migrations.Migrations
 {
     [DbContext(typeof(EquiblesFinancialDbContext))]
-    [Migration("20261227232153_AddFundSymbolStarts")]
+    [Migration("20261228025643_AddFundSymbolStarts")]
     partial class AddFundSymbolStarts
     {
         /// <inheritdoc />
@@ -853,9 +853,6 @@ namespace Equibles.Migrations.Migrations
                         .HasMaxLength(32)
                         .HasColumnType("character varying(32)");
 
-                    b.Property<DateTime?>("ActingSince")
-                        .HasColumnType("timestamp with time zone");
-
                     b.Property<DateTime?>("ConfirmedAt")
                         .HasColumnType("timestamp with time zone");
 
@@ -871,11 +868,11 @@ namespace Equibles.Migrations.Migrations
                     b.Property<int>("MovedRows")
                         .HasColumnType("integer");
 
+                    b.Property<DateOnly?>("OwedBefore")
+                        .HasColumnType("date");
+
                     b.Property<DateTime>("RecordedAt")
                         .HasColumnType("timestamp with time zone");
-
-                    b.Property<DateOnly?>("ReturnedFrom")
-                        .HasColumnType("date");
 
                     b.Property<DateOnly>("StartsOn")
                         .HasColumnType("date");

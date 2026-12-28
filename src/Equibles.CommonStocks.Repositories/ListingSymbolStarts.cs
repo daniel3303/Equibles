@@ -14,6 +14,7 @@ public sealed class ListingSymbolStarts
 
     private readonly Dictionary<Guid, (string Ticker, DateOnly StartsOn)[]> _starts;
 
+    /// <summary>Merges both kinds of start; a date must satisfy every one a listing has.</summary>
     /// <param name="starts">Starts resting on another issuer's cover pages.</param>
     /// <param name="fundStarts">Starts resting on a fund listing's own first trading day.</param>
     public ListingSymbolStarts(

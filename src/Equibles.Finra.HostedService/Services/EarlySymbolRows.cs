@@ -8,6 +8,7 @@ using Microsoft.EntityFrameworkCore;
 
 namespace Equibles.Finra.HostedService.Services;
 
+/// <summary>One of the four tables, read and written by the columns they share.</summary>
 /// <param name="dateColumn">The column a row is dated by.</param>
 /// <param name="daysCovered">How many days from its date a row covers.</param>
 /// <param name="sameFigures">Whether two rows of one date state the same figures.</param>
@@ -103,15 +104,16 @@ internal sealed class EarlySymbolRows<TRow>(
             return counts;
 
         if (moved.Count > 0)
+        {
+            if (plan.TargetListingId is not { } targetListingId)
+                throw new InvalidOperationException("Rows can move only to a proven listing.");
             await ByIds(moved)
                 .ExecuteUpdateAsync(
                     set =>
-                        set.SetProperty(
-                            row => EF.Property<Guid>(row, ListingId),
-                            plan.TargetListingId.Value
-                        ),
+                        set.SetProperty(row => EF.Property<Guid>(row, ListingId), targetListingId),
                     cancellationToken
                 );
+        }
         var removed = early.Except(moved).ToList();
         if (removed.Count > 0)
             await ByIds(removed).ExecuteDeleteAsync(cancellationToken);

@@ -45,7 +45,11 @@ public class ReusedFundSymbolImportTests(ParadeDbFixture fixture) : ParadeDbMcpT
     private EquityListing _fund;
 
     // Confirmed, with the fund's own price as far after the start as the grace.
-    private async Task SeedFund(DateOnly startsOn, DateOnly? withdrawnFrom = null)
+    private async Task SeedFund(
+        DateOnly startsOn,
+        DateOnly? withdrawnFrom = null,
+        bool acting = true
+    )
     {
         _fund = Fund(DbContext, startsOn.AddDays(FundSymbolStartRule.GraceDays));
         ArchiveRead(DbContext);
@@ -57,7 +61,7 @@ public class ReusedFundSymbolImportTests(ParadeDbFixture fixture) : ParadeDbMcpT
                 FirstTradedOn = startsOn.AddDays(FundSymbolStartRule.GraceDays),
                 StartsOn = startsOn,
                 ConfirmedAt = DateTime.UtcNow,
-                ActingSince = DateTime.UtcNow,
+                OwedBefore = acting ? startsOn : null,
                 WithdrawnFrom = withdrawnFrom,
             }
         );
@@ -414,6 +418,7 @@ public class ReusedFundSymbolImportTests(ParadeDbFixture fixture) : ParadeDbMcpT
                 FirstTradedOn = startsOn.AddDays(30),
                 StartsOn = startsOn,
                 ConfirmedAt = DateTime.UtcNow,
+                OwedBefore = startsOn,
             }
         );
         await DbContext.SaveChangesAsync();
@@ -441,6 +446,25 @@ public class ReusedFundSymbolImportTests(ParadeDbFixture fixture) : ParadeDbMcpT
             .Should()
             .Contain(OwnCusip);
         (await Filed(Table.FailToDeliver)).Should().Equal(startsOn);
+    }
+
+    [Fact]
+    public async Task EveryImport_StartConfirmedWhileOffAndNotRefreshedSince_RefusesNoDate()
+    {
+        // The setting is on, but no refresh has recorded that the start guards anything: a date refused
+        // now could never be returned.
+        var month = new DateOnly(Today.Year, Today.Month, 1).AddMonths(-4);
+        var startsOn = month.AddDays(20);
+        var from = month.AddDays(1);
+        await SeedFund(startsOn, acting: false);
+        await ReplayedThrough(month.AddDays(-1));
+
+        await ImportEverything(from, [(from, OwnCusip), (startsOn, OwnCusip)], from, startsOn);
+
+        (await Filed(Table.DailyShortVolume)).Should().Equal(TradingDays(from));
+        (await Filed(Table.ShortInterest)).Should().Equal(from, startsOn);
+        (await Filed(Table.OffExchangeVolume)).Should().Contain(WeekStart(from));
+        (await Filed(Table.FailToDeliver)).Should().Equal(from, startsOn);
     }
 
     // withdrawnDay: the day of the month the first withdrawn row had. The new start is on the tenth.

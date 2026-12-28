@@ -119,8 +119,9 @@ public class ReusedFundSymbolService
 
     /// <summary>
     /// The fund starts whose earlier rows may still move, so no other rule may withdraw them first:
-    /// unconfirmed, waiting for the fails archive, or left by a pass that failed. None while the
-    /// setting is off.
+    /// unconfirmed, waiting for the fails archive, not acting yet, or left by a pass that failed. A
+    /// contradicted start is none: its rows never move, and waiting for it would never end. None while
+    /// the setting is off.
     /// </summary>
     public async Task<IReadOnlySet<(Guid EquityListingId, string Ticker)>> LoadWaiting(
         CancellationToken cancellationToken
@@ -147,7 +148,7 @@ public class ReusedFundSymbolService
             .ToHashSet();
         if (archiveRead)
             waiting.UnionWith(
-                (await LoadActingWithEarlyRows(cancellationToken)).WithEarlyRows.Select(Key)
+                (await LoadStandingWithEarlyRows(cancellationToken)).WithEarlyRows.Select(Key)
             );
         return waiting;
     }
@@ -169,37 +170,28 @@ public class ReusedFundSymbolService
         var stored = await _dbContext
             .Set<EquityListingFundSymbolStart>()
             .ToListAsync(cancellationToken);
-        var lifted = new HashSet<EquityListingFundSymbolStart>();
+        var kept = new List<EquityListingFundSymbolStart>();
         foreach (var start in stored)
         {
             if (!found.Remove(Key(start), out var firstTradedOn))
             {
-                lifted.Add(start);
-                if (await ReturnDates(start, null, cancellationToken))
-                    _dbContext.Remove(start);
+                await Lift(start, cancellationToken);
                 continue;
             }
+            kept.Add(start);
             if (start.FirstTradedOn == firstTradedOn)
             {
                 start.ConfirmedAt ??= now;
                 continue;
             }
-            var startsOn = FundSymbolStartRule.StartsOn(firstTradedOn);
-            if (!await ReturnDates(start, startsOn, cancellationToken))
-                continue;
+            // OwedBefore and WithdrawnFrom stay: what the old value kept from the fund is still owed.
             start.FirstTradedOn = firstTradedOn;
-            start.StartsOn = startsOn;
+            start.StartsOn = FundSymbolStartRule.StartsOn(firstTradedOn);
             start.RecordedAt = now;
             start.ConfirmedAt = null;
-            start.ActingSince = null;
-            start.ReturnedFrom = null;
         }
         if (_acts)
-            await ActOrReturnContradictedDates(
-                [.. stored.Where(start => start.ConfirmedAt != null && !lifted.Contains(start))],
-                now,
-                cancellationToken
-            );
+            await SettleOwedDates(kept, cancellationToken);
         foreach (var ((listingId, ticker), firstTradedOn) in found)
             _dbContext.Add(
                 new EquityListingFundSymbolStart
@@ -216,76 +208,70 @@ public class ReusedFundSymbolService
         _dbContext.ChangeTracker.Clear();
     }
 
-    // Dates that are the fund's own again sit under complete import markers. Only a start that acted
-    // owes any: no other refused a date or withdrew a row. One that moves earlier returns every date
-    // between the two, since the imports refused them all. One that goes returns those from the first
-    // withdrawn one: dates only the guard refused, which never had a stored row, stay unread. Rows
-    // already moved stay where they are.
-    // False while the setting is off and there are dates to reopen: the start then keeps its old value
-    // until it can be done, since the old value alone says which dates those are.
-    private async Task<bool> ReturnDates(
-        EquityListingFundSymbolStart start,
-        DateOnly? newStartsOn,
+    // Dates that are the fund's own again sit under complete import markers, so each is reopened as
+    // soon as no start covers it, confirmed or not. A contradicted start covers only what comes before
+    // the contradicting numbers. Every start is settled on every refresh, since its value may have
+    // changed while the setting was off. Rows already moved stay where they are.
+    private async Task SettleOwedDates(
+        IReadOnlyCollection<EquityListingFundSymbolStart> starts,
         CancellationToken cancellationToken
     )
     {
-        if (
-            start.ActingSince == null
-            || (newStartsOn ?? start.WithdrawnFrom) is not { } from
-            || from >= start.StartsOn
-        )
-            return true;
-        if (!_acts)
-            return false;
-
-        await Reopen(start, from, start.StartsOn.AddDays(-1), cancellationToken);
-        return true;
+        var spans = await FundSymbolStarts.LoadSpans(_dbContext, starts, cancellationToken);
+        foreach (var start in starts)
+        {
+            var contradictedFrom =
+                start.ConfirmedAt == null
+                    ? null
+                    : FundSymbolStartRule.ContradictedFrom(
+                        start.StartsOn,
+                        spans[TickerNormalizer.ArchiveSymbol(start.Ticker)]
+                    );
+            var coveredBefore = contradictedFrom ?? start.StartsOn;
+            if (start.OwedBefore is { } owedBefore && coveredBefore < owedBefore)
+            {
+                await Reopen(start, coveredBefore, owedBefore, cancellationToken);
+                start.OwedBefore = coveredBefore;
+            }
+            // Only a start that may act extends the record: one still unconfirmed or contradicted
+            // refuses no date.
+            if (start.ConfirmedAt != null && contradictedFrom == null)
+                start.OwedBefore = start.StartsOn;
+        }
     }
 
-    // Marks the starts that act from now on. One contradicted after it acted stops guarding, so the
-    // dates the contradicting numbers settled on are read again: once, and once more for the further
-    // stretch alone when an earlier span appears.
-    private async Task ActOrReturnContradictedDates(
-        IReadOnlyCollection<EquityListingFundSymbolStart> confirmed,
-        DateTime now,
-        CancellationToken cancellationToken
-    )
+    // A listing that stopped qualifying gets back the dates from the first withdrawn one: dates only the
+    // guard refused, which never had a stored row, stay unread. While the setting is off nothing may be
+    // reopened, so a start that owes dates stays, unconfirmed: it can then refuse none before it pays.
+    private async Task Lift(EquityListingFundSymbolStart start, CancellationToken cancellationToken)
     {
-        var spans = await FundSymbolStarts.LoadSpans(_dbContext, confirmed, cancellationToken);
-        foreach (var start in confirmed)
+        if (
+            start.WithdrawnFrom is { } withdrawnFrom
+            && start.OwedBefore is { } owedBefore
+            && withdrawnFrom < owedBefore
+        )
         {
-            var from = FundSymbolStartRule.ContradictedFrom(
-                start.StartsOn,
-                spans[TickerNormalizer.ArchiveSymbol(start.Ticker)]
-            );
-            if (from is not { } first)
+            if (!_acts)
             {
-                start.ActingSince ??= now;
-                continue;
+                start.ConfirmedAt = null;
+                return;
             }
-            if (start.ActingSince == null || start.ReturnedFrom <= first)
-                continue;
-            await Reopen(
-                start,
-                first,
-                (start.ReturnedFrom ?? start.StartsOn).AddDays(-1),
-                cancellationToken
-            );
-            start.ReturnedFrom = first;
+            await Reopen(start, withdrawnFrom, owedBefore, cancellationToken);
         }
+        _dbContext.Remove(start);
     }
 
     private async Task Reopen(
         EquityListingFundSymbolStart start,
         DateOnly from,
-        DateOnly through,
+        DateOnly before,
         CancellationToken cancellationToken
     )
     {
         var reopened = await SymbolStartPartitions.Reopen(
             _partitions,
             from,
-            through,
+            before.AddDays(-1),
             cancellationToken
         );
         await _backfillStates.LowerFloor(
@@ -294,13 +280,13 @@ public class ReusedFundSymbolService
             cancellationToken
         );
         _logger.LogInformation(
-            "Fund start {StartsOn} of {Ticker} on listing {ListingId} moved, lifted or is contradicted; reopened {Count} daily and weekly partitions from {From} through {Through} and the fails archive from the first",
+            "Fund start {StartsOn} of {Ticker} on listing {ListingId} moved, lifted or is contradicted; reopened {Count} daily and weekly partitions from {From} to before {Before} and the fails archive from the first",
             start.StartsOn,
             start.Ticker,
             start.EquityListingId,
             reopened,
             from,
-            through
+            before
         );
     }
 
@@ -312,7 +298,7 @@ public class ReusedFundSymbolService
         var confirmed = await _dbContext
             .Set<EquityListingFundSymbolStart>()
             .CountAsync(start => start.ConfirmedAt != null, cancellationToken);
-        var (acting, withEarlyRows) = await LoadActingWithEarlyRows(cancellationToken);
+        var (standing, withEarlyRows) = await LoadStandingWithEarlyRows(cancellationToken);
         var archiveRead = await FailsArchive.IsSettlementSweepComplete(
             _dbContext,
             cancellationToken
@@ -322,6 +308,7 @@ public class ReusedFundSymbolService
         foreach (var start in archiveRead ? withEarlyRows : [])
         {
             cancellationToken.ThrowIfCancellationRequested();
+            // A preview shows what a start would do, so it needs no record of owed dates.
             var datasets = _acts
                 ? await Act(start, cancellationToken)
                 : await Preview(start, cancellationToken);
@@ -346,23 +333,23 @@ public class ReusedFundSymbolService
             totals.ConflictingCollisions,
             totals.Excluded,
             totals.MovableByHullOnly,
-            confirmed - acting,
-            archiveRead ? 0 : acting,
+            confirmed - standing,
+            archiveRead ? 0 : standing,
             recorded - confirmed
         );
         return recorded;
     }
 
     private async Task<(
-        int Acting,
+        int Standing,
         List<EquityListingFundSymbolStart> WithEarlyRows
-    )> LoadActingWithEarlyRows(CancellationToken cancellationToken)
+    )> LoadStandingWithEarlyRows(CancellationToken cancellationToken)
     {
-        var acting = await FundSymbolStarts.LoadActing(_dbContext, cancellationToken);
+        var standing = await FundSymbolStarts.LoadStanding(_dbContext, cancellationToken);
         var early = new HashSet<(Guid, string)>();
         foreach (var dataset in _datasets)
             early.UnionWith(await dataset.WithEarlyRows(cancellationToken));
-        return (acting.Count, acting.Where(start => early.Contains(Key(start))).ToList());
+        return (standing.Count, standing.Where(start => early.Contains(Key(start))).ToList());
     }
 
     private async Task<List<EarlySymbolRowCounts>> Preview(
@@ -382,7 +369,11 @@ public class ReusedFundSymbolService
         CancellationToken cancellationToken
     )
     {
-        if (await Plan(start, cancellationToken) is not { } expected)
+        // A row taken before its date is recorded as owed could not be returned.
+        if (
+            !FundSymbolStarts.IsRecorded(start)
+            || await Plan(start, cancellationToken) is not { } expected
+        )
             return [];
         await using var transaction = await _issuers.BeginDirectoryIdentityHold(cancellationToken);
         await _issuers.BeginCusipIdentityWrite(cancellationToken);
@@ -401,6 +392,7 @@ public class ReusedFundSymbolService
             );
         if (
             current == null
+            || !FundSymbolStarts.IsRecorded(current)
             || !await FailsArchive.IsSettlementSweepComplete(_dbContext, cancellationToken)
             || await Plan(current, cancellationToken) is not { } plan
             || plan.FundIssuerId != expected.FundIssuerId
