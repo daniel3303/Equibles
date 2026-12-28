@@ -96,12 +96,12 @@ public class PrintedMoneyScaleCheckRepository : BaseRepository<PrintedMoneyScale
                 document.ReportingDate,
                 PerShare = false,
                 Attempts = checks.Any(check =>
-                        check.DocumentId == document.Id
-                        && check.RuleVersion >= ruleVersion
-                        && check.XbrlContentId == document.XbrlContentId
-                    )
-                        ? 1
-                        : 0,
+                    check.DocumentId == document.Id
+                    && check.RuleVersion >= ruleVersion
+                    && check.XbrlContentId == document.XbrlContentId
+                )
+                    ? 1
+                    : 0,
             });
         if (perShareVersion is { } version)
         {
@@ -112,11 +112,10 @@ public class PrintedMoneyScaleCheckRepository : BaseRepository<PrintedMoneyScale
                     ContentId = check.XbrlContentId,
                     check.Document.ReportingDate,
                     PerShare = true,
-                    Attempts =
-                        check.PerShareContentId == check.XbrlContentId
-                        && check.PerShareVersion == version
-                            ? check.PerShareAttempts
-                            : 0,
+                    Attempts = check.PerShareContentId == check.XbrlContentId
+                    && check.PerShareVersion == version
+                        ? check.PerShareAttempts
+                        : 0,
                 });
             pending = pending.Concat(shares);
         }

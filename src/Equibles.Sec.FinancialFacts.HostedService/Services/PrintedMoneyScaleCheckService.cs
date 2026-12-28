@@ -304,9 +304,10 @@ public class PrintedMoneyScaleCheckService
             result.PerShareNotJudged++;
             return;
         }
-        var payload = reading == null
-            ? JsonSerializer.Serialize(new { Status = reason.ToString() }, ObservationFormat)
-            : JsonSerializer.Serialize(reading, ObservationFormat);
+        var payload =
+            reading == null
+                ? JsonSerializer.Serialize(new { Status = reason.ToString() }, ObservationFormat)
+                : JsonSerializer.Serialize(reading, ObservationFormat);
 
         // A correction to the issuer identifier can change which facts qualify without changing either id.
         // Re-evaluate the live claim and the identity used to read the report in the completing update.

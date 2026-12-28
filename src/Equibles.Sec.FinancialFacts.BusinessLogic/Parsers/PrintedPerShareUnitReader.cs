@@ -27,8 +27,7 @@ internal static partial class PrintedPerShareUnitReader
     private static readonly string[] Unprinted = ["style", "script", "title"];
 
     private const string Minor = "(?<unit>(?:US )?(?:pence|cents?))";
-    private const string Main =
-        @"(?<unit>US\$|£|€|\$|euros?\b|pounds?\b|dollars?\b|CURRENCY\b)";
+    private const string Main = @"(?<unit>US\$|£|€|\$|euros?\b|pounds?\b|dollars?\b|CURRENCY\b)";
 
     // A lone letter that opens a line is a list or footnote mark, "(p) Prior year", unless it is the whole line. The
     // letter c is never read: it marks more lists than cents.
