@@ -126,9 +126,10 @@ Bumping to `Information` is useful for diagnosing slow scraper cycles; `Debug` i
 | Service | Image | Ports | Role |
 |---|---|---|---|
 | `db` | `paradedb/paradedb:0.26.3-pg18` (override with `PARADEDB_IMAGE`) | `5432:5432` | Postgres + pgvector + pg_search. Required. |
-| `web` | built from `src/Equibles.Web/Dockerfile` | `8080:8080` | Web portal. Owns migration application. |
-| `mcp` | built from `src/Equibles.Mcp.Server/Dockerfile` | `8081:8080` | MCP transport at `/mcp`. Depends on `web` being healthy. |
-| `worker` | built from `src/Equibles.Worker.Host/Dockerfile` | — | Background scrapers. Depends on `web` being healthy. |
+| `migrate` | built from `src/Equibles.Web/Dockerfile` | — | Applies pending migrations and exits (`--migrate`). Everything below waits for it to succeed. |
+| `web` | built from `src/Equibles.Web/Dockerfile` | `8080:8080` | Web portal. Refuses to start on a database that is behind its code. |
+| `mcp` | built from `src/Equibles.Mcp.Server/Dockerfile` | `8081:8080` | MCP transport at `/mcp`. |
+| `worker` | built from `src/Equibles.Worker.Host/Dockerfile` | — | Background scrapers. Also waits for `web` to be healthy, because `web` creates the message transport's schema at startup. |
 | `embedding` (embedding override) | `ollama/ollama:latest` | `11434:11434` | Ollama for embeddings. |
 | `embedding-pull` (embedding override) | `ollama/ollama:latest` | — | Pulls the Qwen3-Embedding-0.6B model once and exits. |
 | `cloakbrowser` (stealth override) | digest-pinned `cloakhq/cloakbrowser` | internal only | Optional stealth browser reached by the existing worker. |
@@ -148,9 +149,11 @@ git pull
 docker compose up -d --build --remove-orphans
 ```
 
-- Migrations apply automatically on `web` startup via `MigrateAsync()`. See [Migrations](migrations.md) for details.
+- Compose removes the previous `web`, `mcp` and `worker` containers, runs the `migrate` service for as long as its migrations take, and starts the new ones once it has succeeded. A failing migration makes the command fail and leaves them stopped. See [Migrations](migrations.md#applying-migrations) for details.
+- To keep the previous version serving meanwhile, run `docker compose build` and `docker compose run --rm migrate` before `docker compose up -d --remove-orphans`. The old code then runs against the changing schema, which is safe for the data but can put errors in its logs and pages. See the [upgrade guide](../guide/how-to-upgrade.md).
+- `docker compose up -d --no-deps web` skips the migrate service, so `web` checks for itself and exits when migrations are pending.
 - Include any optional `-f docker-compose.<capability>.yml` arguments in upgrade commands so `--remove-orphans` preserves those services.
-- A 1-hour command timeout absorbs first-run index rebuilds; BM25 / pgvector indexes can take minutes.
+- BM25 / pgvector indexes can take minutes, a backfill of a large table more than an hour. No statement has a time limit unless you set `MIGRATION_COMMAND_TIMEOUT_SECONDS`.
 - Read [`CHANGELOG.md`](../../CHANGELOG.md) before a major version bump — breaking changes (rare) get a callout there.
 - The Web portal's update banner (when `CHECK_FOR_UPDATES=true`) tells you when a newer release is available.
 
@@ -178,7 +181,8 @@ A `docker compose down` keeps these volumes. `docker compose down -v` deletes th
 
 - **Status dashboard** at `~/Status` on the Web host — recent worker errors, per-domain row counts, version banner.
 - The dashboard reads from the `Error` table that every scraper writes to via `ErrorReporter` (see [Scrapers → Error reporting](scrapers.md#error-reporting)).
-- **Health check** at `~/healthz` on the Web host — anonymous; Compose uses it as `web`'s health probe.
+- **Health check** at `~/healthz` on the Web host — anonymous; Compose uses it as `web`'s health probe. The start period is one minute in `docker-compose.yml`, where `web` never migrates, and ten in the image, for installs where it does.
+- **Migration progress** — `docker compose logs -f migrate` names each migration as it starts and ends.
 - **Container logs** — `docker compose logs -f <service>`. Logs honor `MINIMUM_LOG_LEVEL`.
 - **Postgres metrics** — standard Postgres tooling (`pg_stat_*` views) against the `db` service.
 
@@ -190,7 +194,9 @@ A `docker compose down` keeps these volumes. `docker compose down -v` deletes th
 
 ## Common operational issues
 
-- **Migration takes a long time on first boot** — expected; BM25 + pgvector indexes build during the first `MigrateAsync`. Don't kill the `web` container; the 1-hour command timeout is intentional.
+- **Migration takes a long time on first boot** — expected; BM25 + pgvector indexes build during the first run of the `migrate` service. `docker compose logs -f migrate` names the migration it is in; let it finish.
+- **`migrate` exited with an error** — nothing else was started. Read `docker compose logs migrate`, fix the cause and run `docker compose up -d` again: it resumes at the migration that failed.
+- **`web` exits saying the database is behind this build** — it was started without the `migrate` service, or `migrate` was not rebuilt with it. Run `docker compose up -d --build`.
 - **MCP returns 401** — `MCP_API_KEY` is set but the client isn't sending `Authorization: Bearer <key>`. To open access, unset `MCP_API_KEY` and `docker compose up -d`.
 - **No data in the portal after `docker compose up`** — scrapers take minutes to hours for the initial backfill, longer the further back `Worker__MinSyncDate` goes.
 - Watch the Status page for progress; data starts showing up as soon as the first cycle of each scraper writes a row.

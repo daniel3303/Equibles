@@ -1,3 +1,4 @@
+using Equibles.Core.Contracts;
 using Equibles.Sec.HostedService.Services;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -34,6 +35,7 @@ public class FundSeriesRefreshWorker : BackgroundService
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        WorkerLane.Enter(GetType());
         if (StartupDelay > TimeSpan.Zero)
         {
             try

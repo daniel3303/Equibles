@@ -93,7 +93,7 @@ public class SecDocumentService : ISecDocumentService
                         CompanyName = d.Issuer.Name,
                         DocumentType = d.DocumentType,
                         ReportingDate = d.ReportingDate,
-                        ReportingForDate = d.ReportingForDate,
+                        ReportingForDate = d.StatedReportingForDate,
                         LineCount = d.LineCount,
                         Items = d.Items,
                         AccessionNumber = d.AccessionNumber,
@@ -115,7 +115,6 @@ public class SecDocumentService : ISecDocumentService
                 .ToList();
             foreach (var document in documents)
             {
-                document.ReportingForDate = Document.StatedPeriod(document.ReportingForDate.Value);
                 if (!SecForms.IsEdgar(document.DocumentType))
                     document.AccessionNumber = null;
             }

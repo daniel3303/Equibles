@@ -27,8 +27,9 @@ public class FirdsUniverseImporter(
     ILogger<FirdsUniverseImporter> logger
 ) : IImporter
 {
-    // Npgsql binds at most 65,535 parameters per statement and every row binds fifteen, so a batch stays well below.
+    // Each batch is one short transaction, so an import never holds row locks for a whole file.
     private const int BatchSize = 1_000;
+    private static readonly TimeSpan RegisterHeldDelay = TimeSpan.FromSeconds(1);
     private static readonly TimeSpan StaleDownloadAge = TimeSpan.FromDays(1);
     private static readonly TimeSpan IndexLookback = TimeSpan.FromDays(14);
 
@@ -61,6 +62,8 @@ public class FirdsUniverseImporter(
         using var scope = scopeFactory.CreateScope();
         var runs = scope.ServiceProvider.GetRequiredService<FirdsImportRunRepository>();
         var records = scope.ServiceProvider.GetRequiredService<FirdsInstrumentRecordRepository>();
+        // Taken before anything is read: whatever another importer recorded meanwhile is then never read twice.
+        await using var hold = await HoldRegister(records, index.Authority, cancellationToken);
         var latestFull = new Dictionary<char, DateOnly?>();
         foreach (var category in Categories)
             latestFull[category] = await runs.GetLatestFullPublication(
@@ -202,6 +205,28 @@ public class FirdsUniverseImporter(
         }
     }
 
+    // One importer at a time works on an authority's rows; a second one waits its turn. It asks again instead of waiting
+    // inside PostgreSQL, where one long statement would keep vacuum from every row that died since it began.
+    private async Task<IAsyncDisposable> HoldRegister(
+        FirdsInstrumentRecordRepository records,
+        string authority,
+        CancellationToken cancellationToken
+    )
+    {
+        var hold = await records.TryHoldRegister(authority, cancellationToken);
+        if (hold == null)
+            logger.LogInformation(
+                "Another importer is reading the {Authority} register; this one waits for it",
+                authority
+            );
+        while (hold == null)
+        {
+            await Task.Delay(RegisterHeldDelay, cancellationToken);
+            hold = await records.TryHoldRegister(authority, cancellationToken);
+        }
+        return hold;
+    }
+
     // Every commodity or note an exchange's own committed list names, on each register venue of its market: the only lines
     // whose debt rows are kept. A list that cannot be read names none and forgets the marker, so the next pass reads the
     // rows its deltas would have updated again.
@@ -274,7 +299,6 @@ public class FirdsUniverseImporter(
         }
         if (listRead && newest.Key == latest)
             return latest;
-        var startedAt = DateTime.UtcNow;
         var held = new Dictionary<(string Isin, string Mic), FirdsInstrumentRecord>();
         async Task<int> Collect(FirdsFile file)
         {
@@ -300,6 +324,12 @@ public class FirdsUniverseImporter(
             var read = await Collect(part);
             parts.Add((part, read, held.Count - before));
         }
+        // A set that states debt but none of the named lines leaves nothing held, and their rows end below: unlike a whole
+        // category, a short list of lines can all leave the register. A set that states no record at all was not read.
+        if (parts.Sum(part => part.Read) == 0)
+            throw new InvalidDataException(
+                $"{index.Authority} full debt set {newest.Key:yyyy-MM-dd} states no record; no line is retired."
+            );
         foreach (
             var delta in files
                 .Where(file =>
@@ -314,10 +344,10 @@ public class FirdsUniverseImporter(
         }
         foreach (var batch in held.Values.Chunk(BatchSize))
             await records.UpsertRange(batch, cancellationToken);
-        var removed = await records.MarkRemovedBefore(
+        var removed = await records.RetireAbsent(
             index.Authority,
             Debt,
-            startedAt,
+            held.Keys.ToHashSet(),
             DateTime.UtcNow,
             cancellationToken
         );
@@ -499,7 +529,8 @@ public class FirdsUniverseImporter(
         CancellationToken cancellationToken
     )
     {
-        var startedAt = DateTime.UtcNow;
+        // Every key the set states, across all its parts: a part that fails ends the read here, before any line is retired.
+        var stated = new HashSet<(string Isin, string Mic)>();
         var imported = new List<FirdsImportRun>();
         foreach (var part in parts.OrderBy(part => part.FileName))
             imported.Add(
@@ -508,13 +539,19 @@ public class FirdsUniverseImporter(
                     records,
                     part,
                     record => record.Cfi[0] == category,
-                    cancellationToken
+                    cancellationToken,
+                    stated: stated
                 )
             );
-        var removed = await records.MarkRemovedBefore(
+        // No register loses a whole category between two sets: one that states no line of it was misread, or is broken.
+        if (stated.Count == 0)
+            throw new InvalidDataException(
+                $"{index.Authority} full {category} set {parts[0].PublishedOn:yyyy-MM-dd} states no line this stores; no line is retired."
+            );
+        var removed = await records.RetireAbsent(
             index.Authority,
             category,
-            startedAt,
+            stated,
             DateTime.UtcNow,
             cancellationToken
         );
@@ -539,12 +576,14 @@ public class FirdsUniverseImporter(
         FirdsFile file,
         Func<FirdsRecord, bool> admits,
         CancellationToken cancellationToken,
-        IReadOnlySet<(string Isin, string Mic)> namedDebt = null
+        IReadOnlySet<(string Isin, string Mic)> namedDebt = null,
+        HashSet<(string Isin, string Mic)> stated = null
     )
     {
         var observedAt = DateTime.UtcNow;
         var read = 0;
         var stored = 0;
+        var written = 0;
         var batch = new Dictionary<(string Isin, string Mic), FirdsInstrumentRecord>();
         await foreach (var record in ReadRecords(index, file, cancellationToken))
         {
@@ -554,25 +593,27 @@ public class FirdsUniverseImporter(
                 || record.Cfi[0] == Debt && namedDebt?.Contains((record.Isin, record.Mic)) == true;
             if (!stores || !admits(record))
                 continue;
+            stated?.Add((record.Isin, record.Mic));
             batch[(record.Isin, record.Mic)] = Map(index.Authority, record, observedAt);
             if (batch.Count >= BatchSize)
             {
-                await records.UpsertRange(batch.Values, cancellationToken);
+                written += await records.UpsertRange(batch.Values, cancellationToken);
                 stored += batch.Count;
                 batch.Clear();
             }
         }
         if (batch.Count > 0)
         {
-            await records.UpsertRange(batch.Values, cancellationToken);
+            written += await records.UpsertRange(batch.Values, cancellationToken);
             stored += batch.Count;
         }
         logger.LogInformation(
-            "{Authority} {FileName}: {Read} records read, {Stored} rows stored",
+            "{Authority} {FileName}: {Read} records read, {Stored} rows stored, {Written} of them new or changed",
             index.Authority,
             file.FileName,
             read,
-            stored
+            stored,
+            written
         );
         return Run(index.Authority, file, read, stored);
     }

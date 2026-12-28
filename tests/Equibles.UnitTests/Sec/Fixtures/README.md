@@ -123,3 +123,9 @@ Recorded 2026-12-24 UTC from 4,371 stored inline reports (European annual report
 | File | Source | SHA-256 |
 |---|---|---|
 | `inline-separator-shapes.csv` | The printed text, format, scale and unit of each tagged number; readings checked against the same figure in other filings of the company or on the page around it | `64b5a66ec4b1d165b42f489e672dbd064aa85ae7ab2db37d8439ee11a5fb9242` |
+
+The three USD observations in the transition report filed on 2026-02-26, wrapped in the Company Facts envelope with their reported intervals, values and fiscal stamps intact.
+
+| File | Source | SHA-256 |
+|---|---|---|
+| `companyfacts-transition-net-income.json` | `https://data.sec.gov/api/xbrl/companyconcept/CIK0000929351/us-gaap/NetIncomeLoss.json`, accession `0000929351-26-000011` | `747ea6138ee34f00a363f5975805bce40fe3e48ee12b6994a1ef3653b8a4172d` |

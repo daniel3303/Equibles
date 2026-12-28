@@ -41,6 +41,25 @@ public class EsefLineLabelsTests
             .Be("Revenue");
     }
 
+    // A figure no stored concept holds is named by the concept its filing states it under.
+    [Theory]
+    [InlineData("RevenueAndOperatingIncome", true, "Revenue and other operating income")]
+    [InlineData("RevenueAndOperatingIncome", false, "Revenue")]
+    [InlineData("Revenue", true, "Revenue")]
+    public void For_AFigureWithNoStoredConcept_IsNamedAsAFactIs(
+        string tag,
+        bool isEsef,
+        string expected
+    ) =>
+        EsefLineLabels
+            .For(
+                Line(null),
+                isEsef ? DocumentType.EsefAnnualReport : DocumentType.TwentyF,
+                new FinancialConceptAliases.ConceptRef(FactTaxonomy.IfrsFull, tag)
+            )
+            .Should()
+            .Be(expected);
+
     [Theory]
     [InlineData("RevenueFromSaleOfGoods", "Revenue from sale of goods")]
     [InlineData("edp:ProvisionsExpenses", "Provisions expenses")]

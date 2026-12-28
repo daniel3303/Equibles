@@ -21,10 +21,9 @@ internal sealed class FactDocuments
         if (documents == null)
             return Empty;
 
-        // A sum can inherit the filing of just one component when the component is restamped.
+        // BankTopLine keeps a document only when both components identify it.
         var candidates = rows.Where(f =>
                 f?.Form != null
-                && f.FinancialConceptId != BankTopLine.ConceptId
                 && !DepreciationTotal.IsSum(f)
                 && AnchoredStandIns.Of(f)?.ReadsParts != true
             )
@@ -48,6 +47,7 @@ internal sealed class FactDocuments
                 d.Id,
                 d.EquityIssuerId,
                 d.DocumentType,
+                d.AccessionNumber,
             })
             .ToDictionaryAsync(d => d.Id);
 
@@ -58,6 +58,11 @@ internal sealed class FactDocuments
                     readable.TryGetValue(c.DocumentId, out var document)
                     && document.EquityIssuerId == c.Fact.EquityIssuerId
                     && document.DocumentType == StatementTableForms.Filed(c.Fact.Form)
+                    && (
+                        c.Fact.FinancialConceptId != BankTopLine.ConceptId
+                        || !string.IsNullOrWhiteSpace(c.Fact.AccessionNumber)
+                            && document.AccessionNumber == c.Fact.AccessionNumber
+                    )
                 )
                 .Select(c => c.Fact)
         );

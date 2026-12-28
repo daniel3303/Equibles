@@ -49,10 +49,18 @@ public class XbrlFactsExtractionWorkerSelectDueDocumentsTests
         Due(report, picked).Should().BeFalse();
     }
 
+    // Above it, a refused report would be read at every sweep and never reach the version that settles it.
+    [Fact]
+    public void EsefRefusalReplayVersion_IsNeverAheadOfTheCurrentVersion() =>
+        XbrlFactExtractionService
+            .EsefRefusalReplayVersion.Should()
+            .BeLessThanOrEqualTo(XbrlFactExtractionService.CurrentVersion);
+
     // A report an earlier version gave up on is tried again, and leaves the queue at this version's own limit.
     [Theory]
     [InlineData(XbrlFactExtractionService.PerShareScaleReplayVersion - 1, true)]
-    [InlineData(XbrlFactExtractionService.PerShareScaleReplayVersion, false)]
+    [InlineData(XbrlFactExtractionService.EsefRefusalReplayVersion - 1, true)]
+    [InlineData(XbrlFactExtractionService.EsefRefusalReplayVersion, false)]
     public void SelectDueDocuments_EuropeanReportThatKeepsFailing_StopsAtItsOwnLimit(
         int attemptVersion,
         bool due
@@ -72,9 +80,13 @@ public class XbrlFactsExtractionWorkerSelectDueDocumentsTests
 
     [Theory]
     [InlineData(XbrlType.InlineIxbrl, 23, true, true)]
-    [InlineData(XbrlType.InlineIxbrl, 23, false, false)]
+    [InlineData(
+        XbrlType.InlineIxbrl,
+        XbrlFactExtractionService.EsefRefusalReplayVersion,
+        true,
+        false
+    )]
     [InlineData(XbrlType.JsonXbrl, 23, true, false)]
-    [InlineData(XbrlType.InlineIxbrl, 24, true, false)]
     public void SelectDueDocuments_MinorUnitReplay_OnlyTheListedInlineReportGetsFreshAttempts(
         XbrlType type,
         int attemptVersion,

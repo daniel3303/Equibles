@@ -20,7 +20,7 @@ services:
     # version wrote. Keep this equal to the pg_search in the tag you deploy.
     #
     # A database created by a newer image keeps that image: set PARADEDB_IMAGE in .env to
-    # the tag the web service names when it stops at startup.
+    # the tag the migrate service names when it stops.
     image: ${PARADEDB_IMAGE:-paradedb/paradedb:0.26.3-pg18}
     ports:
       - "5432:5432"
@@ -54,7 +54,29 @@ services:
       MinimumLogLevel: ${MINIMUM_LOG_LEVEL:-Warning}
       Worker__MinSyncDate: ${Worker__MinSyncDate:-}
     depends_on:
-      web:
+      migrate:
+        condition: service_completed_successfully
+
+  # Brings the database up to the schema of the code being started, then exits. The other
+  # services wait for it to succeed, a wait Compose puts no limit on, so a migration may take
+  # hours without looking like a failed deployment; one that does fail stops the deployment here.
+  # Follow it with `docker compose logs -f migrate`.
+  migrate:
+    build:
+      context: .
+      dockerfile: src/Equibles.Web/Dockerfile
+    command: ["--migrate"]
+    restart: "no"
+    # The image's probe asks for the portal, which this service never starts.
+    healthcheck:
+      disable: true
+    environment:
+      ConnectionStrings__DefaultConnection: "Host=db;Database=equibles;Username=postgres;Password=postgres"
+      ConnectionStrings__TransportConnection: "Host=db;Database=equibles;Username=postgres;Password=postgres"
+      # Seconds one migration statement may run; 0 is no limit.
+      DatabaseMigrations__CommandTimeoutSeconds: ${MIGRATION_COMMAND_TIMEOUT_SECONDS:-0}
+    depends_on:
+      db:
         condition: service_healthy
 
   web:
@@ -67,6 +89,8 @@ services:
       <<: *embedding-environment
       ConnectionStrings__DefaultConnection: "Host=db;Database=equibles;Username=postgres;Password=postgres"
       ConnectionStrings__TransportConnection: "Host=db;Database=equibles;Username=postgres;Password=postgres"
+      # The migrate service migrates. Web only checks, and stops when the database is behind its code.
+      DatabaseMigrations__ApplyOnStartup: "false"
       # Web boots before worker (worker depends on web). Without this flag the
       # bus has no schema to connect to, fails its health check, and /healthz
       # never goes ready — leaving worker stuck on `web: service_healthy`.
@@ -88,9 +112,15 @@ services:
       Worker__MinSyncDate: ${Worker__MinSyncDate:-}
     volumes:
       - web-keys:/app/keys
+    # The probe itself comes from the image, whose start period also covers installs where web
+    # migrates. Here it only covers the start of the portal.
+    healthcheck:
+      start_period: 1m
     depends_on:
       db:
         condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
 
   worker:
     build:
@@ -107,6 +137,9 @@ services:
       Sec__ContactEmail: ${SEC_CONTACT_EMAIL}
       MinimumLogLevel: ${MINIMUM_LOG_LEVEL:-Warning}
     depends_on:
+      migrate:
+        condition: service_completed_successfully
+      # Web creates the message transport's schema when it starts, and is healthy once its bus runs.
       web:
         condition: service_healthy
 

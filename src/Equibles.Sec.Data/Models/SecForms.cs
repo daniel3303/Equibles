@@ -16,6 +16,7 @@ public enum SecFormFamily
     Ownership,
     Offering,
     Fund,
+    Transition,
 }
 
 /// <summary>An SEC form the platform recognizes. Its EDGAR form string is the type's display name.</summary>
@@ -52,6 +53,22 @@ public static class SecForms
         new(DocumentType.TenKa, SecFormFamily.Periodic, DocumentType.TenK),
         new(DocumentType.TenQ, SecFormFamily.Periodic),
         new(DocumentType.TenQa, SecFormFamily.Periodic, DocumentType.TenQ),
+        // A transition report names the source of a fact without establishing a regular
+        // year or quarter. Company Facts carries it even when no document is requested.
+        new(DocumentType.TenKT, SecFormFamily.Transition, SyncedByDefault: false),
+        new(
+            DocumentType.TenKTa,
+            SecFormFamily.Transition,
+            DocumentType.TenKT,
+            SyncedByDefault: false
+        ),
+        new(DocumentType.TenQT, SecFormFamily.Transition, SyncedByDefault: false),
+        new(
+            DocumentType.TenQTa,
+            SecFormFamily.Transition,
+            DocumentType.TenQT,
+            SyncedByDefault: false
+        ),
         new(DocumentType.TwentyF, SecFormFamily.Periodic),
         new(DocumentType.TwentyFa, SecFormFamily.Periodic, DocumentType.TwentyF),
         new(DocumentType.FortyF, SecFormFamily.Periodic),
