@@ -32,12 +32,28 @@ public static class EsefInlineXbrlParser
     public static PrintedMoneyScaleReading JudgePrintedMoneyScale(
         string html,
         CancellationToken cancellationToken
+    ) => new InlineXbrlParser().JudgePrintedMoneyScale(CheckedMarkup(html), cancellationToken);
+
+    public static PrintedPerShareReading ObservePerShare(
+        string html,
+        string issuerLei,
+        CancellationToken cancellationToken
     )
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return new InlineXbrlParser().ObservePerShare(
+            CheckedMarkup(html),
+            issuerLei,
+            cancellationToken
+        );
+    }
+
+    private static string CheckedMarkup(string html)
     {
         html = Readable(html, out var refusal);
         if (refusal != null)
             throw refusal.ToException();
-        return new InlineXbrlParser().JudgePrintedMoneyScale(html, cancellationToken);
+        return html;
     }
 
     /// <summary>

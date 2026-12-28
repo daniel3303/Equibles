@@ -57,6 +57,9 @@ internal sealed class PrintedMoneyUnitReader
         "TWD",
         "BMD",
     ];
+
+    internal static bool IsDollar(string currency) => Dollars.Contains(currency);
+
     private static readonly string[] Crowns = ["DKK", "SEK", "NOK", "ISK"];
 
     // Codes a second, untagged currency is headed with. Its statement ends the one before it.

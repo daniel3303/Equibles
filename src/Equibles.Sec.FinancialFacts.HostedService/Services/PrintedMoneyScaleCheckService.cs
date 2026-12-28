@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using Equibles.Core.AutoWiring;
 using Equibles.Data;
@@ -33,6 +34,11 @@ public class PrintedMoneyScaleCheckService
     private static readonly JsonSerializerOptions ExampleFormat = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+    };
+
+    private static readonly JsonSerializerOptions ObservationFormat = new(ExampleFormat)
+    {
+        Converters = { new JsonStringEnumConverter() },
     };
 
     private readonly EquiblesFinancialDbContext _dbContext;
@@ -121,16 +127,24 @@ public class PrintedMoneyScaleCheckService
         var result = new PrintedMoneyScaleCheckResult();
         if (_options.BatchSize <= 0)
             return result;
-        var documentIds = await _checkRepository
-            .GetOrderedPending(PrintedMoneyScale.Version, first)
+        var batch = await _checkRepository
+            .GetOrderedPending(
+                PrintedMoneyScale.Version,
+                first,
+                _options.PerShareEnabled ? PrintedPerShareReading.Version : null
+            )
             .Take(_options.BatchSize)
-            .Select(document => document.Id)
             .ToListAsync(cancellationToken);
-        result.Selected = documentIds.Count;
-        foreach (var documentId in documentIds)
+        result.Selected = batch.Count;
+        foreach (var work in batch)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            switch (await Check(documentId, cancellationToken))
+            if (work.PerShareAttempt != null)
+            {
+                await ObservePerShare(work, result, cancellationToken);
+                continue;
+            }
+            switch (await Check(work.DocumentId, cancellationToken))
             {
                 case null:
                     break;
@@ -167,11 +181,7 @@ public class PrintedMoneyScaleCheckService
     )
     {
         // Untracked: the files of a batch must not stay in memory through the change tracker.
-        var document = await _documentRepository
-            .GetAll()
-            .AsNoTracking()
-            .Include(row => row.XbrlContent)
-                .ThenInclude(file => file.FileContent)
+        var document = await StoredReports()
             .SingleOrDefaultAsync(row => row.Id == documentId, cancellationToken);
         if (document?.XbrlContent == null || document.XbrlContentId is not { } contentId)
             return null;
@@ -206,7 +216,18 @@ public class PrintedMoneyScaleCheckService
             check.Attempts++;
             NotJudged(check, PrintedMoneyScaleReason.Unreadable);
             await _checkRepository.SaveChanges();
-            await Judge(check, document, cancellationToken);
+            var (reading, reason) = await ReadReport(
+                document,
+                EsefInlineXbrlParser.JudgePrintedMoneyScale,
+                cancellationToken
+            );
+            if (reason is { } failure)
+                NotJudged(check, failure);
+            else
+            {
+                Record(check, reading);
+                check.Attempts = 0;
+            }
         }
 
         await _checkRepository.SaveChanges();
@@ -214,57 +235,150 @@ public class PrintedMoneyScaleCheckService
         return check.Verdict;
     }
 
-    private async Task Judge(
-        PrintedMoneyScaleCheck check,
-        Document document,
-        CancellationToken cancellationToken
+    // The attempt number is a compare-and-swap token within one rule and content. Increment before touching
+    // storage, so a process lost on the fifth read cannot keep a report at the front of the queue.
+    internal async Task<bool> ClaimPerShare(PrintedScaleWork work, CancellationToken token)
+    {
+        const int Version = PrintedPerShareReading.Version;
+        var attempt = work.PerShareAttempt.Value;
+        var claimed = await _checkRepository
+            .PendingPerShare(PrintedMoneyScale.Version, Version)
+            .Where(check =>
+                check.DocumentId == work.DocumentId
+                && check.XbrlContentId == work.ContentId
+                && (
+                    check.PerShareVersion == Version && check.PerShareContentId == work.ContentId
+                        ? check.PerShareAttempts
+                        : 0
+                )
+                    == attempt - 1
+            )
+            .ExecuteUpdateAsync(
+                setters =>
+                    setters
+                        .SetProperty(check => check.PerShareVersion, Version)
+                        .SetProperty(check => check.PerShareContentId, work.ContentId)
+                        .SetProperty(check => check.PerShareAttempts, attempt)
+                        .SetProperty(check => check.PerShare, (string)null),
+                token
+            );
+        return claimed == 1;
+    }
+
+    private async Task ObservePerShare(
+        PrintedScaleWork work,
+        PrintedMoneyScaleCheckResult result,
+        CancellationToken token
     )
     {
+        if (!await ClaimPerShare(work, token))
+            return;
+
+        var claim = _checkRepository
+            .ReadableMoney(PrintedMoneyScale.Version)
+            .Where(check =>
+                check.DocumentId == work.DocumentId
+                && check.XbrlContentId == work.ContentId
+                && check.PerShareContentId == work.ContentId
+                && check.PerShareVersion == PrintedPerShareReading.Version
+                && check.PerShareAttempts == work.PerShareAttempt
+                && check.PerShare == null
+            );
+        var document = await StoredReports()
+            .Include(row => row.Issuer)
+            .SingleOrDefaultAsync(
+                row => row.Id == work.DocumentId && claim.Any(check => check.DocumentId == row.Id),
+                token
+            );
+        if (document?.XbrlContent == null)
+            return;
+
+        var issuerLei = document.Issuer.LegalEntityIdentifier;
+        var (reading, reason) = await ReadReport(
+            document,
+            (html, cancellation) =>
+                EsefInlineXbrlParser.ObservePerShare(html, issuerLei, cancellation),
+            token
+        );
+        if (reason == PrintedMoneyScaleReason.Unreadable)
+        {
+            result.PerShareNotJudged++;
+            return;
+        }
+        var payload =
+            reading == null
+                ? JsonSerializer.Serialize(new { Status = reason.ToString() }, ObservationFormat)
+                : JsonSerializer.Serialize(reading, ObservationFormat);
+
+        // A correction to the issuer identifier can change which facts qualify without changing either id.
+        // Re-evaluate the live claim and the identity used to read the report in the completing update.
+        var finished = await claim
+            .Where(check =>
+                check.Document.EquityIssuerId == document.EquityIssuerId
+                && check.Document.Issuer.LegalEntityIdentifier == issuerLei
+            )
+            .ExecuteUpdateAsync(
+                setters =>
+                    setters
+                        .SetProperty(check => check.PerShare, payload)
+                        .SetProperty(check => check.PerShareAttempts, 0),
+                token
+            );
+        if (finished == 0)
+            return;
+        if (reading == null)
+            result.PerShareNotJudged++;
+        else
+            result.PerShareObserved++;
+    }
+
+    private IQueryable<Document> StoredReports() =>
+        _documentRepository
+            .GetAll()
+            .AsNoTracking()
+            .Include(row => row.XbrlContent)
+                .ThenInclude(file => file.FileContent);
+
+    private async Task<(T Reading, PrintedMoneyScaleReason? Reason)> ReadReport<T>(
+        Document document,
+        Func<string, CancellationToken, T> read,
+        CancellationToken token
+    )
+        where T : class
+    {
+        if (document.XbrlUncompressedSize > XbrlFactExtractionService.MaxParseableEnvelopeBytes)
+            return (null, PrintedMoneyScaleReason.TooLarge);
+
         try
         {
             var stored = await _fileManager.GetContent(document.XbrlContent);
+            token.ThrowIfCancellationRequested();
             if (stored is not { Length: > 0 })
                 throw new InvalidDataException("The stored report is empty.");
             var content = GzipCompressor.Decompress(stored);
-            // The recorded size can be missing, and only this one is certain.
             if (content.LongLength > XbrlFactExtractionService.MaxParseableEnvelopeBytes)
-            {
-                NotJudged(check, PrintedMoneyScaleReason.TooLarge);
-                return;
-            }
-            // The clock starts once the report is in memory: a slow file store says nothing about the report.
+                return (null, PrintedMoneyScaleReason.TooLarge);
+
+            // The clock starts once the report is in memory. A slow store says nothing about the report.
             using var limit = new CancellationTokenSource(
                 TimeSpan.FromSeconds(_options.MaxSecondsPerReport),
                 _timeProvider
             );
-            using var either = CancellationTokenSource.CreateLinkedTokenSource(
-                limit.Token,
-                cancellationToken
-            );
-            Record(
-                check,
-                EsefInlineXbrlParser.JudgePrintedMoneyScale(
-                    Encoding.UTF8.GetString(content),
-                    either.Token
-                )
-            );
-            check.Attempts = 0;
+            using var either = CancellationTokenSource.CreateLinkedTokenSource(limit.Token, token);
+            return (read(Encoding.UTF8.GetString(content), either.Token), null);
         }
-        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+        catch (Exception ex) when (!token.IsCancellationRequested)
         {
-            NotJudged(
-                check,
-                ex is OperationCanceledException or RegexMatchTimeoutException
-                    ? PrintedMoneyScaleReason.TimedOut
-                    : PrintedMoneyScaleReason.Unreadable
-            );
+            var reason = ex is OperationCanceledException or RegexMatchTimeoutException
+                ? PrintedMoneyScaleReason.TimedOut
+                : PrintedMoneyScaleReason.Unreadable;
             _logger.LogWarning(
                 ex,
-                "Printed money scale check could not judge document {DocumentId} ({Reason}, try {Attempt}).",
+                "Printed figure check could not read document {DocumentId} ({Reason}).",
                 document.Id,
-                check.Reason,
-                check.Attempts
+                reason
             );
+            return (null, reason);
         }
     }
 

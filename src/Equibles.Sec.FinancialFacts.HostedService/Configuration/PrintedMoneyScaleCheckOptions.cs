@@ -8,6 +8,9 @@ public class PrintedMoneyScaleCheckOptions
 {
     public bool Enabled { get; set; } = true;
 
+    /// <summary>Also observe printed per-share figures in reports the money check has read.</summary>
+    public bool PerShareEnabled { get; set; }
+
     /// <summary>The reports judged in one batch, one at a time.</summary>
     public int BatchSize { get; set; } = 20;
 

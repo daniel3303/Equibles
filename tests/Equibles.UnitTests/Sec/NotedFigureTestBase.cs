@@ -7,6 +7,7 @@ using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
 using Equibles.Sec.FinancialFacts.Data.Statements;
 using Equibles.Sec.FinancialFacts.Mcp.Captures;
+using Microsoft.Extensions.Logging;
 
 namespace Equibles.UnitTests.Sec;
 
@@ -120,6 +121,29 @@ public abstract class NotedFigureTestBase : FactCalculationTestBase
         {
             Asked++;
             return Task.FromResult<IReadOnlyCollection<NotedFigure>>(figures);
+        }
+    }
+
+    /// <summary>Keeps the warnings a tool logs.</summary>
+    protected sealed class Warnings<T> : ILogger<T>
+    {
+        public List<string> Said { get; } = [];
+
+        public IDisposable BeginScope<TState>(TState state)
+            where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(
+            LogLevel logLevel,
+            EventId eventId,
+            TState state,
+            Exception exception,
+            Func<TState, Exception, string> formatter
+        )
+        {
+            if (logLevel == LogLevel.Warning)
+                Said.Add(formatter(state, exception));
         }
     }
 

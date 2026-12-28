@@ -76,15 +76,17 @@ public class PrintedMoneyScaleCheckWorker : BaseScraperWorker
 
         // A deletion after selection says nothing about the backlog. A batch with no progress can mean the file
         // store is down, so wait the long interval before spending more attempts.
-        if (result.Selected >= _options.BatchSize && result.Judged > 0)
+        if (result.Selected >= _options.BatchSize && result.Judged + result.PerShareObserved > 0)
             RequestImmediateContinuation();
 
         var totals = await service.Totals(stoppingToken);
         Logger.LogInformation(
-            "Printed money scale check cycle complete. Judged: {Judged}, Contradicted: {Contradicted}, NotJudged: {NotJudged}. Recorded at rule version {Version}: {TotalAgrees} agree, {TotalContradicted} contradicted, {TotalMixed} mixed, {TotalSilent} silent, {TotalNotJudged} not judged.",
+            "Printed money scale check cycle complete. Judged: {Judged}, Contradicted: {Contradicted}, NotJudged: {NotJudged}. Per-share reads: {PerShareObserved}, not judged: {PerShareNotJudged}. Recorded at rule version {Version}: {TotalAgrees} agree, {TotalContradicted} contradicted, {TotalMixed} mixed, {TotalSilent} silent, {TotalNotJudged} not judged.",
             result.Judged,
             result.Contradicted,
             result.NotJudged,
+            result.PerShareObserved,
+            result.PerShareNotJudged,
             PrintedMoneyScale.Version,
             totals.GetValueOrDefault(PrintedMoneyScaleVerdict.Agrees),
             totals.GetValueOrDefault(PrintedMoneyScaleVerdict.Contradicted),
