@@ -33,6 +33,11 @@ public class EsefRefusalExtractionTests : ParadeDbMcpTestBase
     private const string Issuer = "https://issuer.example";
     private const string CaseOnly =
         $"xmlns:ref=\"http://www.xbrl.org/2006/ref\" xmlns:REF=\"{Issuer}\"";
+    private const string DirhamEarnings = """
+        <xbrli:unit id="aed"><xbrli:divide><xbrli:unitNumerator><xbrli:measure>iso4217:AED</xbrli:measure></xbrli:unitNumerator>
+          <xbrli:unitDenominator><xbrli:measure>xbrli:shares</xbrli:measure></xbrli:unitDenominator></xbrli:divide></xbrli:unit>
+        <ix:nonFraction name="ifrs-full:BasicEarningsLossPerShare" contextRef="year" unitRef="aed" decimals="2">0.79</ix:nonFraction>
+        """;
     private const string NeverDeclared = "xmlns:other=\"https://issuer.example\"";
 
     public EsefRefusalExtractionTests(ParadeDbFixture fixture)
@@ -61,7 +66,7 @@ public class EsefRefusalExtractionTests : ParadeDbMcpTestBase
         var document = await Seed(CaseOnly);
         document.XbrlFactsVersion = 8;
         document.XbrlFactsAttempts = Document.MaxXbrlFactsAttempts;
-        document.XbrlFactsAttemptVersion = XbrlFactExtractionService.CurrentVersion - 1;
+        document.XbrlFactsAttemptVersion = XbrlFactExtractionService.EsefRefusalReplayVersion - 1;
         await DbContext.SaveChangesAsync();
 
         await Sweep(Files());
@@ -92,7 +97,7 @@ public class EsefRefusalExtractionTests : ParadeDbMcpTestBase
         var document = await Seed(NeverDeclared);
         document.XbrlFactsAttempts = Document.MaxXbrlFactsAttempts;
         document.XbrlFactsVersion = 8;
-        document.XbrlFactsAttemptVersion = XbrlFactExtractionService.CurrentVersion - 1;
+        document.XbrlFactsAttemptVersion = XbrlFactExtractionService.EsefRefusalReplayVersion - 1;
         await DbContext.SaveChangesAsync();
 
         await Sweep(Files());
@@ -176,11 +181,101 @@ public class EsefRefusalExtractionTests : ParadeDbMcpTestBase
         (await Stored(document)).XbrlFactsAttempts.Should().Be(Document.MaxXbrlFactsAttempts);
     }
 
+    // The rows an earlier version stored in a currency the report never uses. Both selections name the report, so one
+    // reading has to settle what each of them owes it.
+    [Fact]
+    public async Task Sweep_RefusedReportAlsoDueForItsPerShareCurrency_GetsBothInOneReading()
+    {
+        var document = await Seed(CaseOnly, DirhamEarnings);
+        await StoreDirhamEarnings(document);
+        document.XbrlFactsVersion = XbrlFactExtractionService.EsefRefusalReplayVersion - 3;
+        document.XbrlFactsAttempts = Document.MaxXbrlFactsAttempts;
+        document.XbrlFactsAttemptVersion = XbrlFactExtractionService.EsefRefusalReplayVersion - 1;
+        await DbContext.SaveChangesAsync();
+        var files = Files();
+
+        await Sweep(files);
+        await Sweep(files);
+
+        await files.Received(1).GetContent(Arg.Any<File>());
+        (await Stored(document))
+            .XbrlFactsVersion.Should()
+            .Be(XbrlFactExtractionService.CurrentVersion);
+        (await StoredUnits(document))
+            .Should()
+            .BeEquivalentTo([
+                ("BasicEarningsLossPerShare", "EUR/shares"),
+                ("ProfitLoss", "EUR"),
+                ("Assets", "EUR"),
+                ("ref:NetRevenue", "EUR"),
+            ]);
+    }
+
+    // The version that lifted the refusal read the report before per-share currencies were settled.
+    [Fact]
+    public async Task Sweep_ReportReadForTheRefusalReplay_IsStillReadForItsPerShareCurrency()
+    {
+        var document = await Seed(CaseOnly, DirhamEarnings);
+        await StoreDirhamEarnings(document);
+        document.XbrlFactsVersion = XbrlFactExtractionService.EsefRefusalReplayVersion;
+        document.XbrlFactsAttemptVersion = XbrlFactExtractionService.EsefRefusalReplayVersion;
+        await DbContext.SaveChangesAsync();
+
+        await Sweep(Files());
+
+        (await Stored(document))
+            .XbrlFactsVersion.Should()
+            .Be(XbrlFactExtractionService.CurrentVersion);
+        (await StoredUnits(document))
+            .Should()
+            .Contain(("BasicEarningsLossPerShare", "EUR/shares"))
+            .And.NotContain(row => row.Unit == "AED/shares");
+    }
+
+    private async Task StoreDirhamEarnings(Document document)
+    {
+        DbContext.Add(
+            new FinancialFact
+            {
+                EquityIssuerId = document.EquityIssuerId,
+                DocumentId = document.Id,
+                FinancialConcept = new FinancialConcept
+                {
+                    Taxonomy = FactTaxonomy.IfrsFull,
+                    Tag = "BasicEarningsLossPerShare",
+                },
+                Unit = "AED/shares",
+                Value = 0.79m,
+                PeriodType = FactPeriodType.Duration,
+                PeriodStart = new(2025, 1, 1),
+                PeriodEnd = new(2025, 12, 31),
+                FiscalYear = 2025,
+                FiscalPeriod = SecFiscalPeriod.FullYear,
+                Form = document.DocumentType,
+                FiledDate = document.ReportingDate,
+                AccessionNumber = document.AccessionNumber,
+                DimensionsKey = "",
+            }
+        );
+        await DbContext.SaveChangesAsync();
+    }
+
+    private async Task<List<(string Tag, string Unit)>> StoredUnits(Document document)
+    {
+        await using var reader = Fixture.CreateDbContext();
+        var rows = await reader
+            .Set<FinancialFact>()
+            .Where(fact => fact.DocumentId == document.Id)
+            .Select(fact => new { fact.FinancialConcept.Tag, fact.Unit })
+            .ToListAsync();
+        return rows.Select(row => (row.Tag, row.Unit)).ToList();
+    }
+
     private async Task<Document> SeedForReplay()
     {
         var document = await Seed(CaseOnly);
-        document.XbrlFactsVersion = XbrlFactExtractionService.CurrentVersion - 1;
-        document.XbrlFactsAttemptVersion = XbrlFactExtractionService.CurrentVersion - 1;
+        document.XbrlFactsVersion = XbrlFactExtractionService.EsefRefusalReplayVersion - 1;
+        document.XbrlFactsAttemptVersion = XbrlFactExtractionService.EsefRefusalReplayVersion - 1;
         document.XbrlFactsAttempts = Document.MaxXbrlFactsAttempts;
         await DbContext.SaveChangesAsync();
         return document;
@@ -253,7 +348,7 @@ public class EsefRefusalExtractionTests : ParadeDbMcpTestBase
                 .Invoke(worker, [CancellationToken.None])!;
     }
 
-    private async Task<Document> Seed(string declarations)
+    private async Task<Document> Seed(string declarations, string figures = "")
     {
         var html = $"""
             <html xmlns="http://www.w3.org/1999/xhtml"
@@ -271,7 +366,7 @@ public class EsefRefusalExtractionTests : ParadeDbMcpTestBase
             </ix:resources></ix:header>
             <div><ix:nonFraction name="ifrs-full:ProfitLoss" contextRef="year" unitRef="eur" decimals="-3" scale="3">160</ix:nonFraction>
             <ix:nonFraction name="REF:NetRevenue" contextRef="year" unitRef="eur" decimals="-3" scale="3">3759</ix:nonFraction>
-            <ix:nonFraction name="ifrs-full:Assets" contextRef="point" unitRef="eur" decimals="-3" scale="3">3779</ix:nonFraction></div>
+            <ix:nonFraction name="ifrs-full:Assets" contextRef="point" unitRef="eur" decimals="-3" scale="3">3779</ix:nonFraction>{figures}</div>
             </body></html>
             """;
         var envelope = GzipCompressor.Compress(Encoding.UTF8.GetBytes(html));
