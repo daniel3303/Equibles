@@ -97,12 +97,15 @@ public static class BankTopLine
                 noninterestIncome,
                 interestExpense ?? []
             );
-            foreach (var year in revenue.GroupBy(f => f.FiscalYear))
-                if (
-                    FinancialFactSeriesShaper.SelectAnnual(year, priority).Winner is { } annual
-                    && basis.IsBeforeInterest(annual)
-                )
-                    sumYears.Remove(year.Key);
+            sumYears.ExceptWith(
+                revenue
+                    .GroupBy(f => f.FiscalYear)
+                    .Where(year =>
+                        FinancialFactSeriesShaper.SelectAnnual(year, priority).Winner is { } annual
+                        && basis.IsBeforeInterest(annual)
+                    )
+                    .Select(year => year.Key)
+            );
             return (
                 [
                     .. revenue.Where(f => !sumYears.Contains(f.FiscalYear)),

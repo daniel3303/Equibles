@@ -704,13 +704,15 @@ public class FinancialFactsTools
                 );
                 // The fee is on record, so an answer without a figure must not say the line is not.
                 var partialRevenue = bank?.PartialOnly(withheld, facts, conceptsById, picked) ?? [];
+                bool IsAskedFor(FinancialFact f) =>
+                    (formFilter == null || StatementTableForms.Filed(f.Form) == formFilter)
+                    && (periodFilter == null || f.FiscalPeriod == periodFilter.Value)
+                    && f.PeriodEnd >= (fromBound ?? DateOnly.MinValue)
+                    && f.PeriodEnd <= (toBound ?? DateOnly.MaxValue);
                 var partialNote = PartialRevenueNote(
                     stock,
                     partialRevenue.Where(f =>
-                        (formFilter == null || StatementTableForms.Filed(f.Form) == formFilter)
-                        && (fromBound == null || f.PeriodEnd >= fromBound.Value)
-                        && (toBound == null || f.PeriodEnd <= toBound.Value)
-                        && (periodFilter == null || f.FiscalPeriod == periodFilter.Value)
+                        IsAskedFor(f)
                         && (
                             printed.Count == perPeriod.Count || f.PeriodEnd >= printed[^1].PeriodEnd
                         )

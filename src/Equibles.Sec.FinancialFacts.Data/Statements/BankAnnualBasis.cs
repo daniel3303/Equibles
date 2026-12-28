@@ -107,17 +107,20 @@ internal sealed class BankAnnualBasis(
                 && !FirstFiledFourthQuarter.BreaksScale(amount, share);
         }
 
-        bool Compatible(FinancialFact f) =>
+        bool RepeatsTheYear(FinancialFact f) =>
+            RevenuePeriod.Of(f) == year
+            && FiledBankRevenue.SameWithinRounding(f.Value, annual.Value);
+
+        bool IsPartOfTheYear(FinancialFact f) =>
             f.EquityIssuerId == year.IssuerId
             && f.Unit == year.Unit
-            && StatementQuarterDerivation.OneBasis(f, annual)
             && f.PeriodStart >= year.Start
             && f.PeriodEnd <= year.End
-            && (
-                RevenuePeriod.Of(f).Days < FiscalPeriodSpanDays.MinAnnual && OnTheYearsScale(f)
-                || RevenuePeriod.Of(f) == year
-                    && FiledBankRevenue.SameWithinRounding(f.Value, annual.Value)
-            );
+            && RevenuePeriod.Of(f).Days < FiscalPeriodSpanDays.MinAnnual;
+
+        bool Compatible(FinancialFact f) =>
+            StatementQuarterDerivation.OneBasis(f, annual)
+            && (RepeatsTheYear(f) || IsPartOfTheYear(f) && OnTheYearsScale(f));
 
         // Keep the annual sums as witnesses, too. FourthQuarterProof still has to find a
         // single concept at the exact displayed values on a compatible filing vintage.

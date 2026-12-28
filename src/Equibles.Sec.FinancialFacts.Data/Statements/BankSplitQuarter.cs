@@ -13,38 +13,46 @@ internal static class BankSplitQuarter
     /// <summary>Each quarter by its own column, with the filing that completes its proof.</summary>
     public static IEnumerable<(Column Quarter, Column KnownFrom, decimal Total)> Prove(
         BankSumEvidence evidence
+    ) =>
+        evidence
+            .Columns.Where(c => c.IsQuarter && c.IsPeriodic && evidence.States(c, Noninterest))
+            .GroupBy(c => c.Period)
+            .Where(versions =>
+                CurrencyUnits.IsCurrency(versions.Key.Unit)
+                && !versions.Any(c => evidence.States(c, NetInterest))
+            )
+            .Select(versions =>
+                Prove(
+                    evidence,
+                    versions
+                        .OrderByDescending(c => c.Filed)
+                        .ThenByDescending(c => c.Accession, StringComparer.Ordinal)
+                        .ToList()
+                )
+            )
+            .Where(proof => proof != null)
+            .Select(proof => proof.Value);
+
+    // One quarter by its filings, the newest first.
+    private static (Column Quarter, Column KnownFrom, decimal Total)? Prove(
+        BankSumEvidence evidence,
+        List<Column> versions
     )
     {
-        var quarters = evidence.Columns.Where(c => c.IsQuarter).ToList();
-        var candidates = quarters
-            .Where(c => c.IsPeriodic && evidence.States(c, Noninterest))
-            .GroupBy(c => c.Period);
-        foreach (var group in candidates)
-        {
-            if (
-                !CurrencyUnits.IsCurrency(group.Key.Unit)
-                || group.Any(c => evidence.States(c, NetInterest))
-            )
-                continue;
-            var versions = group
-                .OrderByDescending(c => c.Filed)
-                .ThenByDescending(c => c.Accession, StringComparer.Ordinal)
-                .ToList();
-            var own = versions[0];
-            var nearby = evidence.Columns.Where(c => c.Period.IsSamePeriodAs(own.Period));
-            if (
-                TotalOf(evidence, own) is not { } total
-                || Confirming(evidence, own, nearby) is not { Count: > 0 } confirming
-            )
-                continue;
-            // A later filing that repeats either half changes nothing about the day the two first met.
-            var stating = versions.TakeWhile(c => TotalOf(evidence, c) == total).Last();
-            var confirmed = confirming
-                .OrderBy(c => c.Filed)
-                .ThenBy(c => c.Accession, StringComparer.Ordinal)
-                .First();
-            yield return (own, confirmed.Filed > stating.Filed ? confirmed : stating, total);
-        }
+        var own = versions[0];
+        var nearby = evidence.Columns.Where(c => c.Period.IsSamePeriodAs(own.Period));
+        if (
+            TotalOf(evidence, own) is not { } total
+            || Confirming(evidence, own, nearby) is not { Count: > 0 } confirming
+        )
+            return null;
+        // A later filing that repeats either half changes nothing about the day the two first met.
+        var stating = versions.TakeWhile(c => TotalOf(evidence, c) == total).Last();
+        var confirmed = confirming
+            .OrderBy(c => c.Filed)
+            .ThenBy(c => c.Accession, StringComparer.Ordinal)
+            .First();
+        return (own, confirmed.Filed > stating.Filed ? confirmed : stating, total);
     }
 
     // The total a column closes on by itself, although it tags no net interest income.
@@ -134,20 +142,21 @@ internal static class BankSplitQuarter
 
             // A comparative can round both other income and costs one unit differently.
             // Neither line may move alone, or change the exact income identity.
-            if (Disagrees(other, Noninterest) || Disagrees(costs, Costs))
-            {
-                if (
-                    column.Period != own.Period
-                    || evidence.Amount(column, Noninterest) is not { } revised
-                    || evidence.Amount(column, Costs) is not { } spent
-                    || !OneUnit(other, revised)
-                    || !OneUnit(costs, spent)
-                    || revised - spent != other - costs
-                )
-                    return [];
-            }
+            if (
+                (Disagrees(other, Noninterest) || Disagrees(costs, Costs))
+                && !RoundsBothAlike(column)
+            )
+                return [];
         }
         return confirming;
+
+        bool RoundsBothAlike(Column column) =>
+            column.Period == own.Period
+            && evidence.Amount(column, Noninterest) is { } revised
+            && evidence.Amount(column, Costs) is { } spent
+            && OneUnit(other, revised)
+            && OneUnit(costs, spent)
+            && revised - spent == other - costs;
 
         static bool OneUnit(decimal x, decimal y) =>
             Math.Abs(x - y)
