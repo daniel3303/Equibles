@@ -13,13 +13,15 @@ namespace Equibles.Finra.HostedService.Services;
 /// <param name="daysCovered">How many days from its date a row covers.</param>
 /// <param name="sameFigures">Whether two rows of one date state the same figures.</param>
 /// <param name="filedByImport">The rows this pass may take; one another writer owns is left alone.</param>
+/// <param name="beforeWithdrawal">Called with the dates of the rows about to be deleted.</param>
 internal sealed class EarlySymbolRows<TRow>(
     DbContext dbContext,
     string dataset,
     string dateColumn,
     int daysCovered,
     Func<TRow, TRow, bool> sameFigures,
-    Expression<Func<TRow, bool>> filedByImport = null
+    Expression<Func<TRow, bool>> filedByImport = null,
+    Func<IReadOnlyCollection<DateOnly>, CancellationToken, Task> beforeWithdrawal = null
 ) : IEarlySymbolRows
     where TRow : class
 {
@@ -72,33 +74,49 @@ internal sealed class EarlySymbolRows<TRow>(
             ? await Dated(Before(target, firstOwnDate))
                 .ToDictionaryAsync(row => row.Date, row => row.Figures, cancellationToken)
             : [];
+        DateOnly LastDay(DatedRow row) => row.Date.AddDays(daysCovered - 1);
         var covered = plan.TargetListingId is null
             ? []
             : early
                 .Where(row => FundSymbolStartRule.IsCovered(row.Date, plan.EarlierSpans))
                 .ToList();
-        var moved = covered.Where(row => !taken.ContainsKey(row.Date)).ToList();
-        var identical = covered.Count(row =>
-            taken.TryGetValue(row.Date, out var stands) && sameFigures(row.Figures, stands)
-        );
+        // A fund start that is not settled on the other side leaves every row; a cover-page start, the
+        // rows it would refuse.
+        var waiting = plan.Destination.IsUndecided
+            ? early
+            : covered
+                .Where(row =>
+                    !taken.ContainsKey(row.Date) && plan.Destination.Waits(LastDay(row))
+                )
+                .ToList();
+        var collided = covered.Where(row => taken.ContainsKey(row.Date)).Except(waiting).ToList();
+        var moved = covered
+            .Except(waiting)
+            .Except(collided)
+            .Where(row => !plan.Destination.Refuses(LastDay(row)))
+            .ToList();
+        var identical = collided.Count(row => sameFigures(row.Figures, taken[row.Date]));
+        var withdrawn = early.Except(waiting).Except(collided).Except(moved).ToList();
         var counts = new EarlySymbolRowCounts
         {
             Dataset = dataset,
             Early = early.Count,
             Moved = moved.Count,
-            Withdrawn = early.Count - covered.Count,
+            Withdrawn = withdrawn.Count,
+            Waiting = waiting.Count,
             IdenticalCollisions = identical,
-            ConflictingCollisions = covered.Count - moved.Count - identical,
+            ConflictingCollisions = collided.Count - identical,
             Excluded = excluded,
             MovableByHullOnly = plan.TargetListingId is null
                 ? 0
-                : early
+                : withdrawn
                     .Except(covered)
                     .Count(row =>
                         !taken.ContainsKey(row.Date)
+                        && !plan.Destination.Refuses(LastDay(row))
                         && FundSymbolStartRule.IsWithinHull(row.Date, plan.EarlierSpans)
                     ),
-            FirstEarlyOn = early.Min(row => row.Date),
+            FirstTakenOn = early.Except(waiting).Min(row => (DateOnly?)row.Date),
         };
         if (!write)
             return counts;
@@ -114,9 +132,13 @@ internal sealed class EarlySymbolRows<TRow>(
                     cancellationToken
                 );
         }
-        var removed = early.Except(moved).ToList();
+        List<DatedRow> removed = [.. withdrawn, .. collided];
         if (removed.Count > 0)
+        {
+            if (beforeWithdrawal != null)
+                await beforeWithdrawal([.. removed.Select(row => row.Date)], cancellationToken);
             await ByIds(removed).ExecuteDeleteAsync(cancellationToken);
+        }
         return counts;
     }
 

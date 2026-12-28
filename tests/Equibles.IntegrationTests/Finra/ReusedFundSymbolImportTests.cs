@@ -1,28 +1,17 @@
-using System.IO.Compression;
-using System.Net;
-using System.Text;
-using Equibles.CommonStocks.BusinessLogic;
 using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
-using Equibles.CommonStocks.Repositories;
 using Equibles.Core.Calendars;
-using Equibles.Core.Configuration;
-using Equibles.Data;
-using Equibles.Errors.BusinessLogic;
 using Equibles.Finra.HostedService.Configuration;
 using Equibles.Finra.HostedService.Services;
 using Equibles.Finra.Repositories;
 using Equibles.Integrations.Finra.Contracts;
 using Equibles.Integrations.Finra.Models;
-using Equibles.Integrations.Sec.Contracts;
 using Equibles.IntegrationTests.Helpers;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.HostedService.Services;
 using Equibles.Sec.Repositories;
 using Equibles.Worker;
-using MassTransit;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using NSubstitute;
@@ -69,53 +58,6 @@ public class ReusedFundSymbolImportTests(ParadeDbFixture fixture) : ParadeDbMcpT
         DbContext.ChangeTracker.Clear();
     }
 
-    private static WorkerOptions Worker(bool acts, DateOnly from) =>
-        new()
-        {
-            ReconcileReusedFundSymbols = acts,
-            MinSyncDate = from.ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc),
-        };
-
-    private IServiceScopeFactory Scopes(WorkerOptions options)
-    {
-        var scopes = Substitute.For<IServiceScopeFactory>();
-        scopes
-            .CreateScope()
-            .Returns(_ =>
-            {
-                var db = Fixture.CreateDbContext();
-                var bus = Substitute.For<IBus>();
-                var issuers = new EquityIssuerRepository(db);
-                object[] services =
-                [
-                    db,
-                    issuers,
-                    new EquityListingRepository(db),
-                    new DailyShortVolumeRepository(db),
-                    new ShortInterestRepository(db),
-                    new OffExchangeVolumeRepository(db),
-                    new FailToDeliverRepository(db),
-                    new FailToDeliverCusipSpanRepository(db),
-                    new BackfillStateRepository(db),
-                    new EquityIdentityManager(issuers, bus),
-                    OverTheCounterLineSeed.Rule(db),
-                    new TickerMapService(scopes, workerOptions: Options.Create(options)),
-                ];
-                var provider = Substitute.For<IServiceProvider>();
-                foreach (var service in services)
-                    provider.GetService(service.GetType()).Returns(service);
-                provider.GetService(typeof(EquiblesFinancialDbContext)).Returns(db);
-                var scope = Substitute.For<IServiceScope>();
-                scope.ServiceProvider.Returns(provider);
-                scope.When(s => s.Dispose()).Do(_ => db.Dispose());
-                return scope;
-            });
-        return scopes;
-    }
-
-    private static ErrorReporter Errors() =>
-        new(Substitute.For<IServiceScopeFactory>(), Substitute.For<ILogger<ErrorReporter>>());
-
     private async Task ImportShortVolume(bool acts, DateOnly from)
     {
         var client = Substitute.For<IFinraClient>();
@@ -129,15 +71,15 @@ public class ReusedFundSymbolImportTests(ParadeDbFixture fixture) : ParadeDbMcpT
                     TotalVolume = 100,
                 },
             ]);
-        var options = Worker(acts, from);
-        var scopes = Scopes(options);
+        var options = FundImports.Worker(acts, from);
+        var scopes = FundImports.Scopes(Fixture, options);
         await using var db = Fixture.CreateDbContext();
         await new ShortVolumeImportService(
             scopes,
             Substitute.For<ILogger<ShortVolumeImportService>>(),
             client,
             new TickerMapService(scopes, workerOptions: Options.Create(options)),
-            Errors(),
+            FundImports.Errors(),
             Options.Create(options),
             Options.Create(new FinraScraperOptions { ShortVolumeBackfillDatesPerCycle = 1000 }),
             new FinraImportPartitionTracker(new FinraImportPartitionRepository(db)),
@@ -145,29 +87,12 @@ public class ReusedFundSymbolImportTests(ParadeDbFixture fixture) : ParadeDbMcpT
         ).Import(CancellationToken.None);
     }
 
-    private async Task ImportShortInterest(bool acts, params DateOnly[] dates)
-    {
-        List<ShortInterestRecord> records = [new() { Symbol = Ticker, CurrentShortPosition = 5 }];
-        var client = Substitute.For<IFinraClient>();
-        client.GetShortInterestSettlementDates().Returns([.. dates]);
-        client.GetShortInterestSettlementDatesAfter(Arg.Any<DateOnly>()).Returns([]);
-        client
-            .GetShortInterestSettlementDatesBetween(Arg.Any<DateOnly>(), Arg.Any<DateOnly>())
-            .Returns([.. dates]);
-        client.GetShortInterest(Arg.Any<DateOnly>()).Returns(records);
-        client.GetShortInterest(Arg.Any<DateOnly>(), Arg.Any<List<string>>()).Returns(records);
-        var options = Worker(acts, dates.Min());
-        var scopes = Scopes(options);
-        await new ShortInterestImportService(
-            scopes,
-            Substitute.For<ILogger<ShortInterestImportService>>(),
-            client,
-            new TickerMapService(scopes, workerOptions: Options.Create(options)),
-            Errors(),
-            Options.Create(options),
-            new OverTheCounterUnlistedLines()
-        ).Import(CancellationToken.None);
-    }
+    private Task ImportShortInterest(bool acts, params DateOnly[] dates) =>
+        FundImports.ImportShortInterest(
+            Fixture,
+            FundImports.Worker(acts, dates.Min()),
+            FundImports.ShortInterestSource(dates.ToDictionary(date => date, _ => new[] { Ticker }))
+        );
 
     private async Task ImportOffExchangeVolume(bool acts, DateOnly from)
     {
@@ -179,15 +104,15 @@ public class ReusedFundSymbolImportTests(ParadeDbFixture fixture) : ParadeDbMcpT
                 Weekly("T2", "OTC_W_SMBL", 0),
                 Weekly("OTCE", "OTC_W_SMBL", 0),
             ]);
-        var options = Worker(acts, from);
-        var scopes = Scopes(options);
+        var options = FundImports.Worker(acts, from);
+        var scopes = FundImports.Scopes(Fixture, options);
         await using var db = Fixture.CreateDbContext();
         await new OffExchangeVolumeImportService(
             scopes,
             Substitute.For<ILogger<OffExchangeVolumeImportService>>(),
             client,
             new TickerMapService(scopes, workerOptions: Options.Create(options)),
-            Errors(),
+            FundImports.Errors(),
             Options.Create(options),
             new FinraImportPartitionTracker(new FinraImportPartitionRepository(db)),
             TimeProvider.System
@@ -204,56 +129,12 @@ public class ReusedFundSymbolImportTests(ParadeDbFixture fixture) : ParadeDbMcpT
             TotalWeeklyTradeCount = 1,
         };
 
-    // Every line is served by the file of its own half-month, the others are empty.
-    private FtdImportService Fails(bool acts, params (DateOnly Date, string Cusip)[] lines)
-    {
-        var client = Substitute.For<ISecEdgarClient>();
-        client
-            .DownloadStream(Arg.Any<string>())
-            .Returns(call =>
-            {
-                var file = call.Arg<string>().Split('/')[^1];
-                var rows = lines
-                    .Where(line =>
-                        file == $"cnsfails{line.Date:yyyyMM}{(line.Date.Day < 16 ? 'a' : 'b')}.zip"
-                    )
-                    .Select(line =>
-                        $"{line.Date:yyyyMMdd}|{line.Cusip}|{Ticker}|5|SAMPLE LINE|10.00"
-                    )
-                    .ToList();
-                return rows.Count > 0
-                    ? Task.FromResult(Zip(rows))
-                    : Task.FromException<Stream>(
-                        new HttpRequestException("Not Found", null, HttpStatusCode.NotFound)
-                    );
-            });
-        var options = Worker(acts, lines.Min(line => line.Date));
-        return new FtdImportService(
-            Scopes(options),
-            client,
-            Substitute.For<ILogger<FtdImportService>>(),
-            Errors(),
-            Options.Create(options)
+    private FtdImportService Fails(bool acts, params (DateOnly Date, string Cusip)[] lines) =>
+        FundImports.Fails(
+            Fixture,
+            FundImports.Worker(acts, lines.Min(line => line.Date)),
+            [.. lines.Select(line => new FundImports.FailLine(line.Date, line.Cusip))]
         );
-    }
-
-    private static Stream Zip(IEnumerable<string> rows)
-    {
-        var buffer = new MemoryStream();
-        using (var archive = new ZipArchive(buffer, ZipArchiveMode.Create, leaveOpen: true))
-        {
-            using var stream = archive.CreateEntry("cnsfails.txt").Open();
-            stream.Write(
-                Encoding.UTF8.GetBytes(
-                    "SETTLEMENT DATE|CUSIP|SYMBOL|QUANTITY (FAILS)|DESCRIPTION|PRICE\n"
-                        + string.Join('\n', rows)
-                        + "\n"
-                )
-            );
-        }
-        buffer.Position = 0;
-        return buffer;
-    }
 
     private async Task<List<DateOnly>> Filed(Table table)
     {

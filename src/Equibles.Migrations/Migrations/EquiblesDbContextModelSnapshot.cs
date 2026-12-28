@@ -3356,6 +3356,16 @@ namespace Equibles.Migrations.Migrations
                     b.ToTable("ShortInterest");
                 });
 
+            modelBuilder.Entity("Equibles.Finra.Data.Models.ShortInterestSettlement", b =>
+                {
+                    b.Property<DateOnly>("SettlementDate")
+                        .HasColumnType("date");
+
+                    b.HasKey("SettlementDate");
+
+                    b.ToTable("ShortInterestSettlement");
+                });
+
             modelBuilder.Entity("Equibles.Fred.Data.Models.FredObservation", b =>
                 {
                     b.Property<Guid>("Id")

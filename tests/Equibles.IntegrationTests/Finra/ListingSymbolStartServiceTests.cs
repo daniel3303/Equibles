@@ -1,13 +1,9 @@
 using Equibles.CommonStocks.Data.Models;
-using Equibles.CommonStocks.Repositories;
 using Equibles.Finra.Data.Models;
 using Equibles.Finra.HostedService.Services;
-using Equibles.Finra.Repositories;
 using Equibles.IntegrationTests.Helpers;
 using Equibles.TestSupport;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Logging;
-using NSubstitute;
 using Xunit;
 
 namespace Equibles.IntegrationTests.Finra;
@@ -16,18 +12,7 @@ namespace Equibles.IntegrationTests.Finra;
 public class ListingSymbolStartServiceTests(ParadeDbFixture fixture) : ParadeDbMcpTestBase(fixture)
 {
     private ListingSymbolStartService Service() =>
-        new(
-            new EquityListingRepository(DbContext),
-            new EquityIssuerTickerEvidenceRepository(DbContext),
-            new EquityListingSymbolStartRepository(DbContext),
-            new DailyShortVolumeRepository(DbContext),
-            new ShortInterestRepository(DbContext),
-            new OffExchangeVolumeRepository(DbContext),
-            new FinraImportPartitionRepository(DbContext),
-            FundSymbolSeed.Service(DbContext, acts: false),
-            TimeProvider.System,
-            Substitute.For<ILogger<ListingSymbolStartService>>()
-        );
+        FundSymbolSeed.SymbolStarts(DbContext, acts: false);
 
     private static IEnumerable<DateOnly> Weekdays(DateOnly start, DateOnly end)
     {

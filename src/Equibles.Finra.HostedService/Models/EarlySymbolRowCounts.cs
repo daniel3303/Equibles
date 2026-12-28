@@ -5,10 +5,16 @@ public sealed record EarlySymbolRowCounts
 {
     public string Dataset { get; init; }
 
-    /// <summary>Rows under the fund's own symbol; each is moved, withdrawn or a collision.</summary>
+    /// <summary>Rows under the fund's own symbol; each is moved, withdrawn, a collision or waits.</summary>
     public int Early { get; init; }
     public int Moved { get; init; }
     public int Withdrawn { get; init; }
+
+    /// <summary>Rows left in place until a start of the earlier company's listing is settled.</summary>
+    public int Waiting { get; init; }
+
+    /// <summary>The rows that left the fund's listing.</summary>
+    public int Taken => Early - Waiting;
 
     /// <summary>Rows dropped because the earlier company already has the same figures for the date.</summary>
     public int IdenticalCollisions { get; init; }
@@ -25,5 +31,6 @@ public sealed record EarlySymbolRowCounts
     /// <summary>Withdrawn rows a single stretch over all the earlier company's spans would have moved.</summary>
     public int MovableByHullOnly { get; init; }
 
-    public DateOnly? FirstEarlyOn { get; init; }
+    /// <summary>The first date of a row that left the fund's listing.</summary>
+    public DateOnly? FirstTakenOn { get; init; }
 }

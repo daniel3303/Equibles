@@ -14,7 +14,7 @@ using Pgvector;
 namespace Equibles.Migrations.Migrations
 {
     [DbContext(typeof(EquiblesFinancialDbContext))]
-    [Migration("20261228025643_AddFundSymbolStarts")]
+    [Migration("20261228042338_AddFundSymbolStarts")]
     partial class AddFundSymbolStarts
     {
         /// <inheritdoc />
@@ -3357,6 +3357,16 @@ namespace Equibles.Migrations.Migrations
                         .IsUnique();
 
                     b.ToTable("ShortInterest");
+                });
+
+            modelBuilder.Entity("Equibles.Finra.Data.Models.ShortInterestSettlement", b =>
+                {
+                    b.Property<DateOnly>("SettlementDate")
+                        .HasColumnType("date");
+
+                    b.HasKey("SettlementDate");
+
+                    b.ToTable("ShortInterestSettlement");
                 });
 
             modelBuilder.Entity("Equibles.Fred.Data.Models.FredObservation", b =>

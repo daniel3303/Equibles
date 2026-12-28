@@ -39,9 +39,18 @@ public static class FundSymbolSeed
             new EquityIssuerRepository(db),
             new BackfillStateRepository(db),
             new FinraImportPartitionRepository(db),
+            new ShortInterestSettlementRepository(db),
+            Deriver(db),
             TimeProvider.System,
             Options.Create(new WorkerOptions { ReconcileReusedFundSymbols = acts }),
             logger ?? Substitute.For<ILogger<ReusedFundSymbolService>>()
+        );
+
+    private static ListingSymbolStartDeriver Deriver(EquiblesFinancialDbContext db) =>
+        new(
+            new EquityListingRepository(db),
+            new EquityIssuerTickerEvidenceRepository(db),
+            new DailyShortVolumeRepository(db)
         );
 
     public static ListingSymbolStartService SymbolStarts(
@@ -49,8 +58,7 @@ public static class FundSymbolSeed
         bool acts = true
     ) =>
         new(
-            new EquityListingRepository(db),
-            new EquityIssuerTickerEvidenceRepository(db),
+            Deriver(db),
             new EquityListingSymbolStartRepository(db),
             new DailyShortVolumeRepository(db),
             new ShortInterestRepository(db),

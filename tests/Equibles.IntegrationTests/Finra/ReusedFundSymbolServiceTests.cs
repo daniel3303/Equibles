@@ -418,6 +418,64 @@ public class ReusedFundSymbolServiceTests(ParadeDbFixture fixture) : ParadeDbMcp
             .BeEquivalentTo([(_earlier.Id, Ticker, InSpan, 7L), (_fund.Id, Ticker, OwnDate, 10L)]);
     }
 
+    // The fund pass failed before it could record the start, or its new value.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SymbolStarts_FundStartNotRecordedYet_WithdrawNothingUntilItIs(bool outdated)
+    {
+        await Seed();
+        await SeedCoverPageStart();
+        if (outdated)
+        {
+            // Contradicted as recorded, so by itself it would protect nothing.
+            DateOnly recordedStart = new(2024, 9, 1);
+            Settled(DbContext, recordedStart.AddDays(-10), recordedStart, "987654109");
+            DbContext.Add(
+                new EquityListingFundSymbolStart
+                {
+                    EquityListingId = _fund.Id,
+                    Ticker = Ticker,
+                    FirstTradedOn = recordedStart.AddDays(30),
+                    StartsOn = recordedStart,
+                    ConfirmedAt = DateTime.UtcNow,
+                }
+            );
+            await Save();
+        }
+
+        await RefreshSymbolStarts(acts: true);
+        (await Rows(DbContext, Table.DailyShortVolume)).Should().HaveCount(3);
+
+        await Run(times: 2);
+        await RefreshSymbolStarts(acts: true);
+        (await Rows(DbContext, Table.DailyShortVolume))
+            .Should()
+            .BeEquivalentTo([(_earlier.Id, Ticker, InSpan, 7L), (_fund.Id, Ticker, OwnDate, 10L)]);
+    }
+
+    [Fact]
+    public async Task SymbolStarts_FundsCannotBeRead_WithdrawNothing()
+    {
+        await Seed();
+        await SeedCoverPageStart();
+        var before = await Fingerprint(DbContext);
+        var unreadable = new FundImports.BeforeCommand(
+            sql => sql.Contains("\"EquityDailyStockPrice\""),
+            () => throw new TimeoutException("interrupted")
+        );
+        await using var db = Fixture.CreateDbContext(builder =>
+            builder.AddInterceptors(unreadable)
+        );
+
+        await FluentActions
+            .Awaiting(() => SymbolStarts(db).Refresh(CancellationToken.None))
+            .Should()
+            .ThrowAsync<Exception>();
+
+        (await Fingerprint(DbContext)).Should().Be(before);
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

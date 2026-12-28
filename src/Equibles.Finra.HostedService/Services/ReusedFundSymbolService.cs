@@ -28,6 +28,8 @@ public class ReusedFundSymbolService
     private readonly EquityIssuerRepository _issuers;
     private readonly BackfillStateRepository _backfillStates;
     private readonly FinraImportPartitionRepository _partitions;
+    private readonly ShortInterestSettlementRepository _settlements;
+    private readonly ListingSymbolStartDeriver _symbolStarts;
     private readonly TimeProvider _timeProvider;
     private readonly ILogger<ReusedFundSymbolService> _logger;
     private readonly bool _acts;
@@ -38,6 +40,8 @@ public class ReusedFundSymbolService
         EquityIssuerRepository issuers,
         BackfillStateRepository backfillStates,
         FinraImportPartitionRepository partitions,
+        ShortInterestSettlementRepository settlements,
+        ListingSymbolStartDeriver symbolStarts,
         TimeProvider timeProvider,
         IOptions<WorkerOptions> workerOptions,
         ILogger<ReusedFundSymbolService> logger
@@ -47,6 +51,8 @@ public class ReusedFundSymbolService
         _issuers = issuers;
         _backfillStates = backfillStates;
         _partitions = partitions;
+        _settlements = settlements;
+        _symbolStarts = symbolStarts;
         _timeProvider = timeProvider;
         _logger = logger;
         _acts = workerOptions.Value.ReconcileReusedFundSymbols;
@@ -82,7 +88,8 @@ public class ReusedFundSymbolService
                     ),
                 // The import leaves a row with an extension to the writer that owns its dated evidence,
                 // and could not file it again.
-                row => row.OtcExtensionId == null
+                row => row.OtcExtensionId == null,
+                settlements.Record
             ),
             new EarlySymbolRows<OffExchangeVolume>(
                 dbContext,
@@ -119,8 +126,8 @@ public class ReusedFundSymbolService
 
     /// <summary>
     /// The fund starts whose earlier rows may still move, so no other rule may withdraw them first:
-    /// unconfirmed, waiting for the fails archive, not acting yet, or left by a pass that failed. A
-    /// contradicted start is none: its rows never move, and waiting for it would never end. None while
+    /// not recorded yet or with an outdated first price, unconfirmed, waiting for the fails archive or
+    /// for the listing the rows go to, not acting yet, or left by a pass that failed. A contradicted start is none: its rows never move, and waiting for it would never end. None while
     /// the setting is off.
     /// </summary>
     public async Task<IReadOnlySet<(Guid EquityListingId, string Ticker)>> LoadWaiting(
@@ -135,6 +142,7 @@ public class ReusedFundSymbolService
             {
                 start.EquityListingId,
                 start.Ticker,
+                start.FirstTradedOn,
                 start.ConfirmedAt,
             })
             .ToListAsync(cancellationToken);
@@ -146,11 +154,45 @@ public class ReusedFundSymbolService
             .Where(start => !archiveRead || start.ConfirmedAt == null)
             .Select(start => (start.EquityListingId, start.Ticker))
             .ToHashSet();
+        // A pass that failed before it stored a start, or a changed one, must not cost the fund rows.
+        var recorded = starts.ToDictionary(
+            start => (start.EquityListingId, start.Ticker),
+            start => start.FirstTradedOn
+        );
+        foreach (
+            var day in await ReusedSymbolClaims
+                .QueryFundFirstTradingDays(_dbContext)
+                .ToListAsync(cancellationToken)
+        )
+        {
+            var key = (day.EquityListingId, day.Ticker);
+            if (
+                !recorded.TryGetValue(key, out var firstTradedOn)
+                || firstTradedOn != day.FirstTradedOn
+            )
+                waiting.Add(key);
+        }
         if (archiveRead)
             waiting.UnionWith(
                 (await LoadStandingWithEarlyRows(cancellationToken)).WithEarlyRows.Select(Key)
             );
         return waiting;
+    }
+
+    /// <summary>
+    /// Records the settlements about to lose rows, so the short-interest import can return to one left
+    /// without any. Nothing while the setting is off.
+    /// </summary>
+    public async Task RecordSettlements(
+        IQueryable<DateOnly> settlementDates,
+        CancellationToken cancellationToken
+    )
+    {
+        if (_acts)
+            await _settlements.Record(
+                await settlementDates.Distinct().ToListAsync(cancellationToken),
+                cancellationToken
+            );
     }
 
     private static (Guid EquityListingId, string Ticker) Key(EquityListingFundSymbolStart start) =>
@@ -159,14 +201,16 @@ public class ReusedFundSymbolService
     private async Task RefreshStarts(CancellationToken cancellationToken)
     {
         var now = _timeProvider.GetUtcNow().UtcDateTime;
+        // Read under the directory lock: a merge or a delisting committed in between would leave a start
+        // for a listing that no longer is that fund's.
+        await using var transaction = await _issuers.BeginDirectoryIdentityHold(cancellationToken);
         var found = (
             await ReusedSymbolClaims
                 .QueryFundFirstTradingDays(_dbContext)
                 .ToListAsync(cancellationToken)
         ).ToDictionary(day => (day.EquityListingId, day.Ticker), day => day.FirstTradedOn);
-        await using var transaction = await _dbContext.Database.BeginTransactionAsync(
-            cancellationToken
-        );
+        // Written once at the end, in order: the fails import locks several of these rows too.
+        var failsFloors = new Dictionary<string, DateTime>();
         var stored = await _dbContext
             .Set<EquityListingFundSymbolStart>()
             .ToListAsync(cancellationToken);
@@ -175,7 +219,7 @@ public class ReusedFundSymbolService
         {
             if (!found.Remove(Key(start), out var firstTradedOn))
             {
-                await Lift(start, cancellationToken);
+                await Lift(start, failsFloors, cancellationToken);
                 continue;
             }
             kept.Add(start);
@@ -191,7 +235,7 @@ public class ReusedFundSymbolService
             start.ConfirmedAt = null;
         }
         if (_acts)
-            await SettleOwedDates(kept, cancellationToken);
+            await SettleOwedDates(kept, failsFloors, cancellationToken);
         foreach (var ((listingId, ticker), firstTradedOn) in found)
             _dbContext.Add(
                 new EquityListingFundSymbolStart
@@ -204,6 +248,7 @@ public class ReusedFundSymbolService
                 }
             );
         await _dbContext.SaveChangesAsync(cancellationToken);
+        await _backfillStates.LowerFloors(failsFloors, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
         _dbContext.ChangeTracker.Clear();
     }
@@ -214,6 +259,7 @@ public class ReusedFundSymbolService
     // changed while the setting was off. Rows already moved stay where they are.
     private async Task SettleOwedDates(
         IReadOnlyCollection<EquityListingFundSymbolStart> starts,
+        Dictionary<string, DateTime> failsFloors,
         CancellationToken cancellationToken
     )
     {
@@ -230,7 +276,7 @@ public class ReusedFundSymbolService
             var coveredBefore = contradictedFrom ?? start.StartsOn;
             if (start.OwedBefore is { } owedBefore && coveredBefore < owedBefore)
             {
-                await Reopen(start, coveredBefore, owedBefore, cancellationToken);
+                await Reopen(start, coveredBefore, owedBefore, failsFloors, cancellationToken);
                 start.OwedBefore = coveredBefore;
             }
             // Only a start that may act extends the record: one still unconfirmed or contradicted
@@ -243,7 +289,11 @@ public class ReusedFundSymbolService
     // A listing that stopped qualifying gets back the dates from the first withdrawn one: dates only the
     // guard refused, which never had a stored row, stay unread. While the setting is off nothing may be
     // reopened, so a start that owes dates stays, unconfirmed: it can then refuse none before it pays.
-    private async Task Lift(EquityListingFundSymbolStart start, CancellationToken cancellationToken)
+    private async Task Lift(
+        EquityListingFundSymbolStart start,
+        Dictionary<string, DateTime> failsFloors,
+        CancellationToken cancellationToken
+    )
     {
         if (
             start.WithdrawnFrom is { } withdrawnFrom
@@ -256,7 +306,7 @@ public class ReusedFundSymbolService
                 start.ConfirmedAt = null;
                 return;
             }
-            await Reopen(start, withdrawnFrom, owedBefore, cancellationToken);
+            await Reopen(start, withdrawnFrom, owedBefore, failsFloors, cancellationToken);
         }
         _dbContext.Remove(start);
     }
@@ -265,6 +315,7 @@ public class ReusedFundSymbolService
         EquityListingFundSymbolStart start,
         DateOnly from,
         DateOnly before,
+        Dictionary<string, DateTime> failsFloors,
         CancellationToken cancellationToken
     )
     {
@@ -274,11 +325,10 @@ public class ReusedFundSymbolService
             before.AddDays(-1),
             cancellationToken
         );
-        await _backfillStates.LowerFloor(
-            FailsArchive.SkippedTickerPrefix + start.Ticker,
-            FailsArchive.FrontierOf(FailsArchive.GetFileNames(from)[0]),
-            cancellationToken
-        );
+        var name = FailsArchive.SkippedTickerPrefix + start.Ticker;
+        var floor = FailsArchive.FrontierOf(FailsArchive.GetFileNames(from)[0]);
+        if (!failsFloors.TryGetValue(name, out var earlier) || floor < earlier)
+            failsFloors[name] = floor;
         _logger.LogInformation(
             "Fund start {StartsOn} of {Ticker} on listing {ListingId} moved, lifted or is contradicted; reopened {Count} daily and weekly partitions from {From} to before {Before} and the fails archive from the first",
             start.StartsOn,
@@ -323,7 +373,7 @@ public class ReusedFundSymbolService
             }
         }
         _logger.LogInformation(
-            "Reused fund symbols ({Mode}): {Listings} listings with early rows, {Early} early rows, {Moved} moved, {Withdrawn} withdrawn, {Identical} identical and {Conflicting} conflicting collisions, {Excluded} excluded, {HullOnly} movable by a single hull only; {Contradicted} listings contradicted, {Waiting} waiting for the fails archive, {Unconfirmed} unconfirmed",
+            "Reused fund symbols ({Mode}): {Listings} listings with early rows, {Early} early rows, {Moved} moved, {Withdrawn} withdrawn, {Identical} identical and {Conflicting} conflicting collisions, {Undecided} waiting for the earlier listing, {Excluded} excluded, {HullOnly} movable by a single hull only; {Contradicted} listings contradicted, {Waiting} waiting for the fails archive, {Unconfirmed} unconfirmed",
             _acts ? "done" : "would do",
             changed,
             totals.Early,
@@ -331,6 +381,7 @@ public class ReusedFundSymbolService
             totals.Withdrawn,
             totals.IdenticalCollisions,
             totals.ConflictingCollisions,
+            totals.Waiting,
             totals.Excluded,
             totals.MovableByHullOnly,
             confirmed - standing,
@@ -402,10 +453,10 @@ public class ReusedFundSymbolService
 
         var datasets = await Reconcile(plan, write: true, cancellationToken);
         var total = datasets.Aggregate(new EarlySymbolRowCounts(), Sum);
-        if (total.Early > 0)
+        if (total.Taken > 0)
         {
-            if (!(current.WithdrawnFrom <= total.FirstEarlyOn))
-                current.WithdrawnFrom = total.FirstEarlyOn;
+            if (!(current.WithdrawnFrom <= total.FirstTakenOn))
+                current.WithdrawnFrom = total.FirstTakenOn;
             current.MovedRows = total.Moved;
             current.WithdrawnRows = total.Withdrawn;
             current.IdenticalCollisions = total.IdenticalCollisions;
@@ -472,9 +523,89 @@ public class ReusedFundSymbolService
             start.StartsOn,
             earlierIssuerId,
             targetListingId,
-            earlierSpans
+            earlierSpans,
+            targetListingId is { } destination
+                ? await LoadDestinationStarts(destination, start.Ticker, spans, cancellationToken)
+                : new DestinationStarts()
         );
     }
+
+    // The listing's fund start and its cover-page starts, each as the pass or the refresh that owns it
+    // would find it now.
+    private async Task<DestinationStarts> LoadDestinationStarts(
+        Guid listingId,
+        string ticker,
+        IReadOnlyCollection<FailToDeliverCusipSpan> spans,
+        CancellationToken cancellationToken
+    )
+    {
+        var live = await ReusedSymbolClaims
+            .QueryFundFirstTradingDays(_dbContext)
+            .SingleOrDefaultAsync(
+                day => day.EquityListingId == listingId && day.Ticker == ticker,
+                cancellationToken
+            );
+        var fundStart = await _dbContext
+            .Set<EquityListingFundSymbolStart>()
+            .AsNoTracking()
+            .SingleOrDefaultAsync(
+                row => row.EquityListingId == listingId && row.Ticker == ticker,
+                cancellationToken
+            );
+        if (live?.FirstTradedOn != fundStart?.FirstTradedOn || fundStart is { ConfirmedAt: null })
+            return new DestinationStarts(IsUndecided: true);
+        // The symbol is the same, so the spans are too; a contradicted start refuses nothing.
+        var admitsFrom =
+            fundStart == null || FundSymbolStartRule.IsContradicted(fundStart.StartsOn, spans)
+                ? (DateOnly?)null
+                : fundStart.StartsOn;
+
+        var identity = TickerNormalizer.NormalizeIdentity(ticker);
+        var recorded = (
+            await _dbContext
+                .Set<EquityListingSymbolStart>()
+                .AsNoTracking()
+                .Where(row => row.EquityListingId == listingId)
+                .ToListAsync(cancellationToken)
+        ).ToDictionary(row => (row.EquityListingId, row.Ticker));
+        var derived = await _symbolStarts.Derive(
+            recorded
+                .Where(entry =>
+                    entry.Value.EvidenceSource == ListingSymbolStartService.EvidenceSource
+                )
+                .ToDictionary(),
+            listingId,
+            cancellationToken
+        );
+        DateOnly? undecidedBefore = null;
+        foreach (
+            var key in recorded
+                .Keys.Union(derived.Keys)
+                .Where(key => TickerNormalizer.NormalizeIdentity(key.Item2) == identity)
+        )
+        {
+            var row = recorded.GetValueOrDefault(key);
+            var supported = derived.GetValueOrDefault(key)?.Derivation.StartsOn;
+            // One the next refresh would find unchanged holds, and so does one of another source.
+            if (
+                row != null
+                && (
+                    row.StartsOn == supported
+                    || row.EvidenceSource != ListingSymbolStartService.EvidenceSource
+                )
+            )
+                admitsFrom = Later(admitsFrom, row.StartsOn);
+            else
+                undecidedBefore = Later(Later(undecidedBefore, row?.StartsOn), supported);
+        }
+        return new DestinationStarts(
+            AdmitsFrom: admitsFrom,
+            UndecidedBefore: undecidedBefore
+        );
+    }
+
+    private static DateOnly? Later(DateOnly? left, DateOnly? right) =>
+        left == null || right > left ? right : left;
 
     private async Task<ILookup<string, Guid>> LoadIssuersByCusip(
         IEnumerable<FailToDeliverCusipSpan> spans,
@@ -514,7 +645,7 @@ public class ReusedFundSymbolService
 
     private void Log(EquityListingFundSymbolStart start, EarlySymbolRowCounts counts) =>
         _logger.LogInformation(
-            "Reused fund symbol {Ticker} on listing {ListingId} before {StartsOn} ({Mode}), {Dataset}: {Early} early rows, {Moved} moved, {Withdrawn} withdrawn, {Identical} identical and {Conflicting} conflicting collisions, {Excluded} excluded, {HullOnly} movable by a single hull only",
+            "Reused fund symbol {Ticker} on listing {ListingId} before {StartsOn} ({Mode}), {Dataset}: {Early} early rows, {Moved} moved, {Withdrawn} withdrawn, {Identical} identical and {Conflicting} conflicting collisions, {Undecided} waiting for the earlier listing, {Excluded} excluded, {HullOnly} movable by a single hull only",
             start.Ticker,
             start.EquityListingId,
             start.StartsOn,
@@ -525,6 +656,7 @@ public class ReusedFundSymbolService
             counts.Withdrawn,
             counts.IdenticalCollisions,
             counts.ConflictingCollisions,
+            counts.Waiting,
             counts.Excluded,
             counts.MovableByHullOnly
         );
@@ -538,13 +670,14 @@ public class ReusedFundSymbolService
             Early = left.Early + right.Early,
             Moved = left.Moved + right.Moved,
             Withdrawn = left.Withdrawn + right.Withdrawn,
+            Waiting = left.Waiting + right.Waiting,
             IdenticalCollisions = left.IdenticalCollisions + right.IdenticalCollisions,
             ConflictingCollisions = left.ConflictingCollisions + right.ConflictingCollisions,
             Excluded = left.Excluded + right.Excluded,
             MovableByHullOnly = left.MovableByHullOnly + right.MovableByHullOnly,
-            FirstEarlyOn =
-                left.FirstEarlyOn is { } first && !(right.FirstEarlyOn < first)
+            FirstTakenOn =
+                left.FirstTakenOn is { } first && !(right.FirstTakenOn < first)
                     ? first
-                    : right.FirstEarlyOn,
+                    : right.FirstTakenOn,
         };
 }

@@ -38,6 +38,17 @@ namespace Equibles.Migrations.Migrations
                         principalColumn: "Id",
                         onDelete: ReferentialAction.Cascade);
                 });
+
+            migrationBuilder.CreateTable(
+                name: "ShortInterestSettlement",
+                columns: table => new
+                {
+                    SettlementDate = table.Column<DateOnly>(type: "date", nullable: false)
+                },
+                constraints: table =>
+                {
+                    table.PrimaryKey("PK_ShortInterestSettlement", x => x.SettlementDate);
+                });
         }
 
         /// <inheritdoc />
@@ -45,6 +56,9 @@ namespace Equibles.Migrations.Migrations
         {
             migrationBuilder.DropTable(
                 name: "EquityListingFundSymbolStart");
+
+            migrationBuilder.DropTable(
+                name: "ShortInterestSettlement");
         }
     }
 }
