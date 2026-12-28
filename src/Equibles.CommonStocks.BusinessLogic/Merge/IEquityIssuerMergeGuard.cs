@@ -10,9 +10,14 @@ namespace Equibles.CommonStocks.BusinessLogic.Merge;
 /// </summary>
 public interface IEquityIssuerMergeGuard
 {
-    /// <param name="context">The merge's own context. Read only through it: another connection sees neither the
-    /// withdrawals nor the locked state. A guard writes nothing and can be asked again when the merge is retried.</param>
-    /// <param name="withdrawnFigures">Rows withdrawn from every report figure table.</param>
+    /// <summary>
+    /// Returns the reasons to stop this merge, or an empty list when the host permits it to proceed.
+    /// </summary>
+    /// <param name="context">The merge's own context. A guard reads through it to see the withdrawals and the locked
+    /// state. It writes nothing and may run again if the transaction is retried.</param>
+    /// <param name="request">The proposed merge and the withdrawal policy to check against the locked rows.</param>
+    /// <param name="withdrawnFigures">The total number of rows withdrawn across all report figure tables.</param>
+    /// <param name="cancellationToken">Cancels the check along with the merge.</param>
     Task<IReadOnlyList<string>> Refusals(
         EquiblesFinancialDbContext context,
         EquityIssuerMergeRequest request,
