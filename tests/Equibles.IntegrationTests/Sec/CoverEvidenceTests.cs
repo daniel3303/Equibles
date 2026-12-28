@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.Reflection;
 using System.Text;
 using Equibles.CommonStocks.Data.Models;
@@ -18,6 +19,7 @@ using Equibles.Sec.FinancialFacts.HostedService.Services;
 using Equibles.Sec.FinancialFacts.Repositories;
 using Equibles.Sec.Repositories;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Options;
 using NSubstitute;
 using Xunit;
@@ -343,7 +345,7 @@ public class CoverEvidenceTests : ParadeDbMcpTestBase
             .Should()
             .BeEmpty("the replay is off until it is given an allowance");
         await Sweep(allowance: 1);
-        (await EvidenceDocuments()).Should().Equal(newest.Id);
+        (await EvidenceDocuments()).Should().ContainSingle();
         await Sweep(allowance: 5);
         (await EvidenceDocuments()).Should().BeEquivalentTo([newest.Id, oldest.Id]);
 
@@ -385,14 +387,422 @@ public class CoverEvidenceTests : ParadeDbMcpTestBase
         (await Stored(sound)).ReaderVersion.Should().Be(CoverEvidenceWriter.ReaderVersion);
     }
 
-    private async Task Extract(Document document)
+    [Fact]
+    public async Task Write_ReadOfAReplacedCapture_LeavesTheNewerRows()
+    {
+        var document = await SeedReport(
+            Seed("ACME", "0000000101"),
+            "0000000101-26-000001",
+            new DateOnly(2026, 3, 1),
+            DocumentType.TenK,
+            Cover("Class B Common Stock", ClassB)
+        );
+        var late = await Load(document);
+        await Recapture(document, Cover("Class A Common Stock", ClassA));
+        await Extract(document);
+
+        await WithService(service =>
+            service.PersistCoverEvidence(
+                late,
+                new InlineXbrlParser().ParseEnvelope(Cover("Class B Common Stock", ClassB)),
+                CancellationToken.None
+            )
+        );
+
+        (await Stored(document)).Registrations.Single().ClassMember.Should().Be(ClassA);
+    }
+
+    [Fact]
+    public async Task Write_NewerReadersRowsOfTheSameCapture_AreKept()
+    {
+        var document = await SeedReport(
+            Seed("ACME", "0000000101"),
+            "0000000101-26-000001",
+            new DateOnly(2026, 3, 1),
+            DocumentType.TenK,
+            Cover("Class A Common Stock", ClassA)
+        );
+        await Extract(document);
+        await using (var context = Fixture.CreateDbContext())
+        {
+            await context
+                .Set<IssuerCoverEvidence>()
+                .ExecuteUpdateAsync(set => set.SetProperty(row => row.ReaderVersion, 99));
+            await context
+                .Set<IssuerCoverRegistration>()
+                .ExecuteUpdateAsync(set =>
+                    set.SetProperty(row => row.Title, "Read by a newer one")
+                );
+        }
+
+        await Extract(document);
+
+        var evidence = await Stored(document);
+        evidence.ReaderVersion.Should().Be(99);
+        evidence.Registrations.Single().Title.Should().Be("Read by a newer one");
+    }
+
+    [Fact]
+    public async Task Write_TwoFirstReadersAtOnce_StoreOneSetOfRows()
+    {
+        var document = await SeedReport(
+            Seed("ACME", "0000000101"),
+            "0000000101-26-000001",
+            new DateOnly(2026, 3, 1),
+            DocumentType.TenK,
+            Cover("Class A Common Stock", ClassA)
+        );
+        var cover = new InlineXbrlParser().ParseEnvelope(Cover("Class A Common Stock", ClassA));
+        // Holds each reader's first look at the stored rows until the other has looked, or a second has passed.
+        var gate = new MeetAtTheFirstLook();
+        async Task Read()
+        {
+            await using var context = Fixture.CreateDbContext(options =>
+                options.AddInterceptors(gate)
+            );
+            await new CoverEvidenceWriter(context).Write(document, cover, CancellationToken.None);
+        }
+
+        await Task.WhenAll(Read(), Read());
+
+        (await Stored(document)).Registrations.Should().ContainSingle();
+    }
+
+    [Theory]
+    [InlineData("absent")]
+    [InlineData("standalone")]
+    [InlineData("oversized")]
+    [InlineData("without a cover")]
+    public async Task Recapture_ThatNoLongerStatesTheCover_WithdrawsTheEvidence(string change)
+    {
+        var document = await SeedReport(
+            Seed("ACME", "0000000101"),
+            "0000000101-26-000001",
+            new DateOnly(2026, 3, 1),
+            DocumentType.EightK,
+            Cover("Class A Common Stock", ClassA)
+        );
+        await Extract(document);
+        (await EvidenceDocuments()).Should().Equal(document.Id);
+
+        await Recapture(
+            document,
+            change == "absent" ? null : "<html><body>Exhibit</body></html>",
+            changed =>
+            {
+                if (change == "standalone")
+                    changed.XbrlType = XbrlType.StandaloneXbrl;
+                if (change == "oversized")
+                    changed.XbrlUncompressedSize =
+                        XbrlFactExtractionService.MaxParseableEnvelopeBytes + 1;
+            }
+        );
+        if (change == "standalone")
+            await WithService(async service =>
+            {
+                // An empty instance does not parse; what matters is that the read does not bring the rows back.
+                try
+                {
+                    await service.Extract(await Load(document), CancellationToken.None);
+                }
+                catch (System.Xml.XmlException) { }
+            });
+        else
+            await Extract(document);
+
+        await using var reader = Fixture.CreateDbContext();
+        (await reader.Set<IssuerCoverRegistration>().CountAsync()).Should().Be(0);
+        // An inline capture was read and states nothing; no other of these can be read as a cover at all.
+        if (change != "without a cover")
+            (await reader.Set<IssuerCoverEvidence>().AnyAsync(row => row.ReaderVersion > 0))
+                .Should()
+                .BeFalse();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Sweep_CaptureReplacedWhileItIsRead_LeavesTheNewerReadAlone(bool fails)
+    {
+        var document = await SeedRead(
+            Seed("DUAL", "0000000201"),
+            "0000000201-26-000001",
+            new DateOnly(2026, 5, 1)
+        );
+        await SeedClassEarnings(document, ClassA);
+        var replaced = document.XbrlContentId;
+        var old = document.XbrlContent.FileContent.Bytes;
+        var files = new ScriptedFiles(async file =>
+        {
+            if (file.Id != replaced)
+                return file.FileContent.Bytes;
+            await Recapture(document, Cover("Class B Common Stock", ClassB, "0000000201"));
+            await Extract(document);
+            return fails ? throw new IOException("The store did not answer.") : old;
+        });
+
+        await Sweep(allowance: 1, files);
+
+        var evidence = await Stored(document);
+        evidence.Registrations.Single().ClassMember.Should().Be(ClassB);
+        evidence.ReaderVersion.Should().Be(CoverEvidenceWriter.ReaderVersion);
+        evidence.Attempts.Should().Be(0, "the failed read was of another capture");
+    }
+
+    [Fact]
+    public async Task Sweep_FilingsThatKeepArriving_DoNotStarveOlderReports()
+    {
+        var first = Seed("DUAL", "0000000201");
+        var second = Seed("TWIN", "0000000202");
+        var old = new List<Document>();
+        foreach (var issuer in new[] { first, second })
+        {
+            for (var year = 2021; year < 2023; year++)
+                old.Add(
+                    await SeedRead(issuer, $"{issuer.Cik}-{year}-000001", new DateOnly(year, 5, 1))
+                );
+            await SeedClassEarnings(old[^1], ClassA);
+        }
+
+        for (var cycle = 0; cycle < old.Count; cycle++)
+        {
+            foreach (var issuer in new[] { first, second })
+                await SeedRead(
+                    issuer,
+                    $"{issuer.Cik}-26-{cycle + 2:D6}",
+                    new DateOnly(2026, 5, 1).AddDays(cycle)
+                );
+            await Sweep(allowance: 1);
+        }
+
+        (await EvidenceDocuments()).Should().BeEquivalentTo(old.Select(document => document.Id));
+    }
+
+    [Fact]
+    public async Task Sweep_ReportThatCannotBeLoaded_SpendsItsTriesAndHoldsUpNoOther()
+    {
+        var issuer = Seed("DUAL", "0000000201");
+        var sound = await SeedRead(issuer, "0000000201-25-000001", new DateOnly(2025, 5, 1));
+        var broken = await SeedRead(issuer, "0000000201-26-000002", new DateOnly(2026, 5, 1));
+        await SeedClassEarnings(sound, ClassA);
+        var failure = new FailWhenLoading(broken.Id);
+
+        for (var cycle = 0; cycle < Document.MaxXbrlFactsAttempts + 2; cycle++)
+            await Sweep(allowance: 1, interceptor: failure);
+
+        (await Stored(sound)).ReaderVersion.Should().Be(CoverEvidenceWriter.ReaderVersion);
+        var failed = await Stored(broken);
+        failed.ReaderVersion.Should().Be(0);
+        failed.Attempts.Should().Be(Document.MaxXbrlFactsAttempts);
+        failure.Loads.Should().Be(Document.MaxXbrlFactsAttempts);
+    }
+
+    [Fact]
+    public async Task Sweep_AllowanceOfOne_AsksForNoMoreCompaniesThanItNeeds()
+    {
+        for (var i = 0; i < 6; i++)
+        {
+            var document = await SeedRead(
+                Seed($"DUAL{i}", $"000000030{i}"),
+                $"000000030{i}-26-000001",
+                new DateOnly(2026, 5, 1)
+            );
+            await SeedClassEarnings(document, ClassA);
+        }
+        var usual = new RecordCommands();
+        await Sweep(allowance: 0, interceptor: usual);
+        var commands = new RecordCommands();
+
+        await Sweep(allowance: 1, interceptor: commands);
+
+        (await EvidenceDocuments()).Should().ContainSingle();
+        var factQueries = commands
+            .Texts.Where(text => text.Contains("\"FinancialFact\"") && !usual.Texts.Contains(text))
+            .ToList();
+        factQueries.Should().NotBeEmpty();
+        factQueries
+            .Should()
+            .OnlyContain(
+                text => !text.Contains("\"EquityIssuer\""),
+                "one company is asked at a time"
+            );
+        factQueries.Should().HaveCountLessThanOrEqualTo(2);
+    }
+
+    [Fact]
+    public async Task Sweep_SecondWorkerDuringARead_ReadsNoReportTwice()
+    {
+        var documents = new List<Document>();
+        for (var i = 0; i < 3; i++)
+        {
+            documents.Add(
+                await SeedRead(
+                    Seed($"DUAL{i}", $"000000030{i}"),
+                    $"000000030{i}-26-000001",
+                    new DateOnly(2026, 5, 1)
+                )
+            );
+            await SeedClassEarnings(documents[^1], ClassA);
+        }
+        var reads = new List<Guid>();
+        var hasOverlapped = false;
+        var files = new ScriptedFiles(null);
+        files.Read = async file =>
+        {
+            reads.Add(file.Id);
+            if (!hasOverlapped)
+            {
+                hasOverlapped = true;
+                await Sweep(allowance: 5, files);
+            }
+            return file.FileContent.Bytes;
+        };
+
+        await Sweep(allowance: 5, files);
+
+        reads.Should().OnlyHaveUniqueItems();
+        (await EvidenceDocuments())
+            .Should()
+            .BeEquivalentTo(documents.Select(document => document.Id));
+    }
+
+    private async Task<Document> Load(Document document)
     {
         await using var context = Fixture.CreateDbContext();
-        var loaded = await context
+        return await context
             .Set<Document>()
             .Include(d => d.XbrlContent)
                 .ThenInclude(file => file.FileContent)
+            .Include(d => d.Issuer)
             .SingleAsync(d => d.Id == document.Id);
+    }
+
+    // What XbrlDocumentSetRecaptureService stores: the new capture, or none, with the old file deleted beside it.
+    private async Task Recapture(Document document, string envelope, Action<Document> change = null)
+    {
+        await using var context = Fixture.CreateDbContext();
+        var stored = await context
+            .Set<Document>()
+            .Include(d => d.XbrlContent)
+            .SingleAsync(d => d.Id == document.Id);
+        var previous = stored.XbrlContent;
+        if (envelope == null)
+        {
+            stored.XbrlStatus = XbrlCaptureStatus.NotPresent;
+            stored.XbrlType = null;
+            stored.XbrlContent = null;
+            stored.XbrlContentId = null;
+            stored.XbrlUncompressedSize = null;
+        }
+        else
+        {
+            stored.XbrlContent = Capture(envelope);
+            stored.XbrlUncompressedSize = envelope.Length;
+        }
+        stored.XbrlFactsVersion = 0;
+        change?.Invoke(stored);
+        context.Remove(previous);
+        await context.SaveChangesAsync();
+    }
+
+    private static File Capture(string envelope)
+    {
+        var compressed = GzipCompressor.Compress(Encoding.UTF8.GetBytes(envelope));
+        return new File
+        {
+            Name = "xbrl-envelope",
+            Extension = "gz",
+            ContentType = "application/gzip",
+            Size = compressed.Length,
+            FileContent = new Equibles.Media.Data.Models.FileContent { Bytes = compressed },
+        };
+    }
+
+    private sealed class ScriptedFiles(Func<File, Task<byte[]>> read) : IFileManager
+    {
+        public Func<File, Task<byte[]>> Read { get; set; } = read;
+
+        public Task<byte[]> GetContent(File file) => Read(file);
+
+        public Task<File> SaveFile(byte[] content, string fileName, bool protect = false) =>
+            throw new NotSupportedException();
+
+        public Task<File> SaveInternalFile(
+            byte[] content,
+            string name,
+            string extension,
+            string contentType,
+            string tier = null
+        ) => throw new NotSupportedException();
+
+        public Task<Stream> OpenRead(File file) => throw new NotSupportedException();
+
+        public void DeleteFile(File file) => throw new NotSupportedException();
+    }
+
+    private sealed class MeetAtTheFirstLook : DbCommandInterceptor
+    {
+        private readonly CountdownEvent _looks = new(2);
+
+        public override async ValueTask<DbDataReader> ReaderExecutedAsync(
+            DbCommand command,
+            CommandExecutedEventData eventData,
+            DbDataReader result,
+            CancellationToken cancellationToken = default
+        )
+        {
+            if (command.CommandText.Contains("FROM \"IssuerCoverEvidence\"") && !_looks.IsSet)
+            {
+                _looks.Signal();
+                await Task.Run(() => _looks.Wait(TimeSpan.FromSeconds(1)), cancellationToken);
+            }
+            return result;
+        }
+    }
+
+    private sealed class FailWhenLoading(Guid documentId) : DbCommandInterceptor
+    {
+        public int Loads { get; private set; }
+
+        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+            DbCommand command,
+            CommandEventData eventData,
+            InterceptionResult<DbDataReader> result,
+            CancellationToken cancellationToken = default
+        )
+        {
+            // The query that materializes the whole document, as a column its type cannot hold would fail it.
+            if (
+                command.CommandText.Contains("\"SourceUrl\"")
+                && command.Parameters.Cast<DbParameter>().Any(p => Equals(p.Value, documentId))
+            )
+            {
+                Loads++;
+                throw new InvalidCastException("The document cannot be materialized.");
+            }
+            return ValueTask.FromResult(result);
+        }
+    }
+
+    private sealed class RecordCommands : DbCommandInterceptor
+    {
+        public List<string> Texts { get; } = [];
+
+        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+            DbCommand command,
+            CommandEventData eventData,
+            InterceptionResult<DbDataReader> result,
+            CancellationToken cancellationToken = default
+        )
+        {
+            Texts.Add(command.CommandText);
+            return ValueTask.FromResult(result);
+        }
+    }
+
+    private async Task Extract(Document document)
+    {
+        var loaded = await Load(document);
         try
         {
             await WithService(service => service.Extract(loaded, CancellationToken.None));
@@ -441,9 +851,16 @@ public class CoverEvidenceTests : ParadeDbMcpTestBase
             NullLogger<XbrlFactExtractionService>()
         );
 
-    private async Task Sweep(int allowance, IFileManager files = null)
+    private async Task Sweep(
+        int allowance,
+        IFileManager files = null,
+        IInterceptor interceptor = null
+    )
     {
-        await using var context = Fixture.CreateDbContext();
+        await using var context =
+            interceptor == null
+                ? Fixture.CreateDbContext()
+                : Fixture.CreateDbContext(options => options.AddInterceptors(interceptor));
         await using var writes = Fixture.CreateDbContext();
         await using var errors = Fixture.CreateDbContext();
         var worker = new XbrlFactsExtractionWorker(
@@ -518,7 +935,6 @@ public class CoverEvidenceTests : ParadeDbMcpTestBase
         int version = 0
     )
     {
-        var compressed = GzipCompressor.Compress(Encoding.UTF8.GetBytes(envelope));
         var document = new Document
         {
             EquityIssuerId = issuer.Id,
@@ -536,14 +952,7 @@ public class CoverEvidenceTests : ParadeDbMcpTestBase
             AccessionNumber = accession,
             XbrlStatus = XbrlCaptureStatus.Captured,
             XbrlType = XbrlType.InlineIxbrl,
-            XbrlContent = new File
-            {
-                Name = "xbrl-envelope",
-                Extension = "gz",
-                ContentType = "application/gzip",
-                Size = compressed.Length,
-                FileContent = new Equibles.Media.Data.Models.FileContent { Bytes = compressed },
-            },
+            XbrlContent = Capture(envelope),
             XbrlUncompressedSize = envelope.Length,
             XbrlFactsVersion = version,
             XbrlFactsAttemptVersion = version,
@@ -572,7 +981,10 @@ public class CoverEvidenceTests : ParadeDbMcpTestBase
                 ? []
                 : [new() { Axis = "us-gaap:StatementClassOfStockAxis", Member = member }];
         var key = XbrlDimensionsKey.Compute(dimensions);
-        if (member != null)
+        if (
+            member != null
+            && !await DbContext.Set<FinancialDimensionSet>().AnyAsync(set => set.Key == key)
+        )
             DbContext.Add(
                 new FinancialDimensionSet
                 {

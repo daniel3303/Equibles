@@ -165,7 +165,7 @@ public partial class InlineXbrlParser
             }
         }
         var registrants = ReadCoverRegistrants(document, contexts, namespaces);
-        return new InlineXbrlParseResult
+        var result = new InlineXbrlParseResult
         {
             Facts = facts,
             UnreadableFigures = unreadable,
@@ -182,6 +182,17 @@ public partial class InlineXbrlParser
             RegistrantCovers = ExtractRegistrantCovers(document, contexts, namespaces),
             CoverNameChanges = ExtractCoverNameChanges(document, contexts, namespaces),
         };
+        result.CoverRegistrations = result
+            .CoverListings.Select(listing => new ParsedCoverRegistration
+            {
+                Context = listing.Context,
+                Title = listing.Title,
+                TradingSymbol = listing.TradingSymbol,
+                ExchangeName = listing.ExchangeName,
+                Conflicts = listing.Conflicts,
+            })
+            .ToList();
+        return result;
     }
 
     /// <summary>
