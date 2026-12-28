@@ -57,6 +57,6 @@ public static class EsefInlineXbrlParser
         html = Readable(html, out refusal);
         if (refusal != null)
             return null;
-        return new InlineXbrlParser().ParseEnvelope(html);
+        return new InlineXbrlParser().ParseEnvelope(html, readPrintedCurrency: true);
     }
 }
