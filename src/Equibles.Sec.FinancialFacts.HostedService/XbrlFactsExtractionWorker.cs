@@ -94,6 +94,10 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
     {
         if (_perShareScaleReplay != null)
             return;
+        // What an earlier scan listed before it failed may be out of date by now. A stage this one does not complete must
+        // read as unknown (WithoutUnknownAllowance), not as that older answer.
+        _jsonPerShareReplay = null;
+        _perShareCurrencyReplay = null;
         try
         {
             await using var scope = ScopeFactory.CreateAsyncScope();
