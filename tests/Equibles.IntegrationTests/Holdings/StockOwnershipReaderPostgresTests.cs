@@ -3,6 +3,7 @@ using System.Data.Common;
 using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.CorporateActions.Data.Models;
@@ -55,6 +56,12 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
     private static readonly DateOnly Q3 = new(2026, 9, 30);
     private const string NvdaCusip = "67066G104";
     private const long SharesOutstanding = 10_000_000;
+
+    // How long one read's forks may take to rent a connection and import its snapshot.
+    private static readonly TimeSpan AdmissionBudget = TimeSpan.FromMilliseconds(40);
+
+    // Bounds a wait for an event that should come at once, well under the small pool's timeout.
+    private static readonly TimeSpan HangGuard = TimeSpan.FromSeconds(30);
 
     private EquityIssuer _nvda;
     private EquityIssuer _other;
@@ -1952,9 +1959,17 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
     public async Task Read_PartsReadSideBySideInTheReadsOneSnapshot()
     {
         var probes = new ProbeLog { Meeting = 3 };
+        var clock = new AdmissionClock(Today);
+        var log = new LogCapture();
         await using var services = PartsServices(
             new HolderListReadSlots(4),
             probes,
+            Fixture.CreateDbContext,
+            services =>
+            {
+                services.AddSingleton<TimeProvider>(clock);
+                services.AddSingleton<ILogger<StockOwnershipReader>>(log);
+            },
             typeof(ProbeLane<ProbeA>),
             typeof(ProbeLane<ProbeB>),
             typeof(ProbeLane<ProbeC>)
@@ -1965,12 +1980,40 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
         probes.Met.Should().BeTrue("the three waiting parts ran at once");
         probes.Seen.Select(seen => seen.Pid).Distinct().Should().HaveCount(3);
         probes.Seen.Select(seen => seen.Snapshot).Distinct().Should().ContainSingle();
-        var single = await Reader().Read(_nvda, "NVDA");
-        Shape(read).Should().Equal(Shape(single));
-        JsonSerializer
-            .Serialize(read.Summary)
-            .Should()
-            .Be(JsonSerializer.Serialize(single.Summary));
+        ShouldAnswerAlike(read, await Reader().Read(_nvda, "NVDA"));
+        // Each phase that forks starts one deadline, however many forks it covers.
+        var forkedPhases = Regex.Count(log.Messages.Single(), @" on [1-9]\d* forks\]");
+        forkedPhases.Should().BeGreaterThan(1);
+        clock.Deadlines.Should().HaveCount(forkedPhases);
+        clock.Deadlines.Should().OnlyContain(deadline => deadline.DueIn == AdmissionBudget);
+        clock.Deadlines.Should().OnlyContain(deadline => deadline.Disposed);
+    }
+
+    // The deadline bounds admission only: forks that hold the snapshot read on after it passes.
+    [Fact]
+    public async Task Read_AdmittedForksReadOnPastTheAdmissionDeadline()
+    {
+        var clock = new AdmissionClock(Today);
+        var probes = new ProbeLog { Meeting = 3, OnceMet = () => clock.Advance(AdmissionBudget) };
+        // Two slots, so the three parts meet only once every fork is admitted.
+        var slots = new HolderListReadSlots(2);
+        await using var services = PartsServices(
+            slots,
+            probes,
+            Fixture.CreateDbContext,
+            services => services.AddSingleton<TimeProvider>(clock),
+            typeof(ProbeLane<ProbeA>),
+            typeof(ProbeLane<ProbeB>),
+            typeof(ProbeLane<ProbeC>)
+        );
+
+        var read = await ReadThrough(services);
+
+        probes.Met.Should().BeTrue("the three waiting parts ran at once");
+        ShouldHaveReadEachProbeOnce(probes);
+        probes.Seen.Select(seen => seen.Pid).Distinct().Should().HaveCount(3);
+        slots.Free.Should().Be(slots.Capacity);
+        ShouldAnswerAlike(read, await Reader().Read(_nvda, "NVDA"));
     }
 
     // The slots cap the extra connections across reads: with one, a read adds one connection. Two
@@ -2001,9 +2044,12 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
         var slots = new HolderListReadSlots(1);
         slots.TryTake().Should().BeTrue();
         var probes = new ProbeLog();
+        var clock = new AdmissionClock(Today);
         await using var services = PartsServices(
             slots,
             probes,
+            Fixture.CreateDbContext,
+            services => services.AddSingleton<TimeProvider>(clock),
             typeof(ProbeLane<ProbeA>),
             typeof(ProbeLane<ProbeB>)
         );
@@ -2014,10 +2060,12 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
         probes.Seen.Should().HaveCount(2);
         probes.Seen.Select(seen => seen.Pid).Distinct().Should().ContainSingle();
         slots.Free.Should().Be(0);
+        clock.Deadlines.Should().BeEmpty("no fork was attempted");
     }
 
+    // A fork refused its connection or its snapshot gives up at once: the clock never moves here.
+    // The request's first probe holds until every fork was refused, so each one really tried.
     [Theory]
-    [InlineData("pool")]
     [InlineData("rental")]
     [InlineData("snapshot")]
     public async Task Read_WhenForkAdmissionFailsRunsUntouchedPartsOnTheOriginalSnapshot(
@@ -2025,68 +2073,216 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
     )
     {
         var single = await Reader().Read(_nvda, "NVDA");
+        var clock = new AdmissionClock(Today);
         var slots = new HolderListReadSlots(4);
-        var probes = new ProbeLog { SleepSeconds = 0.07 };
-        var open = new ForkConnectionProbe(failure == "rental");
-        var import = new SnapshotImportProbe();
-        var connectionString = new NpgsqlConnectionStringBuilder(Fixture.ConnectionString)
+        var open = new ForkConnectionProbe { Reject = failure == "rental" };
+        var import = new SnapshotImportProbe { Reject = failure == "snapshot" };
+        var refused = 0;
+        var probes = new ProbeLog
         {
-            MaxPoolSize = 2,
-            Timeout = 2,
-            ApplicationName = Guid.NewGuid().ToString("N"),
-        }.ToString();
-        await using var held = new NpgsqlConnection(connectionString);
-        // The request will rent the other connection and keep it through its exported snapshot.
-        if (failure == "pool")
-            await held.OpenAsync();
-        var contexts = 0;
+            WhileRequestHolds = async () =>
+            {
+                await Reach(
+                    () => slots.Free == slots.Capacity,
+                    "every refused fork returns its slot"
+                );
+                refused = open.Attempts.Count;
+            },
+        };
         await using var services = PartsServices(
             slots,
             probes,
-            () =>
-            {
-                var fork = Interlocked.Increment(ref contexts) > 1;
-                var db = Fixture.CreateDbContext(options =>
-                {
-                    if (fork)
-                        options.AddInterceptors(open);
-                    if (failure == "snapshot")
-                        options.AddInterceptors(import);
-                });
-                if (failure == "pool")
-                    db.Database.SetConnectionString(connectionString);
-                return db;
-            },
+            RequestThenForks(Fixture.ConnectionString, open, import),
+            services => services.AddSingleton<TimeProvider>(clock),
             typeof(ProbeLane<ProbeA>),
             typeof(ProbeLane<ProbeB>),
             typeof(ProbeLane<ProbeC>)
         );
 
-        var started = Stopwatch.GetTimestamp();
-        var read = await ReadThrough(services);
-        var elapsed = Stopwatch.GetElapsedTime(started);
-        _output.WriteLine($"{failure} fallback: {elapsed.TotalMilliseconds:F1} ms");
+        var read = await ReadThrough(services).WaitAsync(HangGuard * 2);
 
-        open.Attempts.Should().BeGreaterThan(0);
+        // The first refusal stops the phase forking, so how many forks tried depends on how soon it
+        // came. Later phases fork no more.
+        refused.Should().BeInRange(1, slots.Capacity);
+        open.Attempts.Should().HaveCount(refused);
         if (failure == "snapshot")
-            import.Attempts.Should().BeGreaterThan(0);
-        elapsed.Should().BeLessThan(TimeSpan.FromSeconds(1));
+        {
+            import.Attempts.Should().HaveCount(refused);
+            import
+                .Failures.Should()
+                .HaveCount(refused)
+                .And.AllBeOfType<PostgresException>("the database itself refused each import");
+        }
+        else
+            import.Attempts.Should().BeEmpty();
+        ShouldHaveStartedOneDeadline(clock);
+        ShouldHaveReadOnOneConnection(probes);
         slots.Free.Should().Be(slots.Capacity);
-        probes.Seen.Should().HaveCount(3);
-        probes.Seen.Select(seen => seen.Pid).Distinct().Should().ContainSingle();
-        probes.Seen.Select(seen => seen.Snapshot).Distinct().Should().ContainSingle();
-        Shape(read).Should().Equal(Shape(single));
-        JsonSerializer
-            .Serialize(read.Summary)
-            .Should()
-            .Be(JsonSerializer.Serialize(single.Summary));
+        ShouldAnswerAlike(read, single);
     }
 
+    // Rental and import share 40 ms. The clock moves only once every fork waits, in a pool with no
+    // connection left or in its import, so the forks give up at the deadline and at no other time.
+    [Theory]
+    [InlineData("rental")]
+    [InlineData("import")]
+    public async Task Read_ForksWaitingForAdmissionGiveUpAtTheDeadline(string waiting)
+    {
+        var single = await Reader().Read(_nvda, "NVDA");
+        var clock = new AdmissionClock(Today);
+        var slots = new HolderListReadSlots(4);
+        var open = new ForkConnectionProbe();
+        var import = new SnapshotImportProbe { Importing = WaitForCancellation };
+        await using var pool =
+            waiting == "rental" ? await SmallPool.Open(Fixture.ConnectionString) : null;
+        var probes = new ProbeLog
+        {
+            WhileRequestHolds = async () =>
+            {
+                var attempts = waiting == "rental" ? open.Attempts : import.Attempts;
+                await Reach(
+                    () => attempts.Count == slots.Capacity,
+                    $"every fork waits in its {waiting}"
+                );
+
+                clock.Advance(AdmissionBudget - TimeSpan.FromMilliseconds(1));
+                attempts.Should().OnlyContain(token => !token.IsCancellationRequested);
+                slots.Free.Should().Be(0, "every fork still waits at 39 ms");
+
+                clock.Advance(TimeSpan.FromMilliseconds(1));
+                attempts.Should().OnlyContain(token => token.IsCancellationRequested);
+                await Reach(() => slots.Free == slots.Capacity, "every late fork returns its slot");
+            },
+        };
+        await using var services = PartsServices(
+            slots,
+            probes,
+            RequestThenForks(pool?.ConnectionString ?? Fixture.ConnectionString, open, import),
+            services => services.AddSingleton<TimeProvider>(clock),
+            typeof(ProbeLane<ProbeA>),
+            typeof(ProbeLane<ProbeB>),
+            typeof(ProbeLane<ProbeC>)
+        );
+
+        var read = await ReadThrough(services).WaitAsync(HangGuard * 2);
+
+        // Later phases fork no more: the first phase's forks made every attempt.
+        open.Attempts.Should().HaveCount(slots.Capacity);
+        if (waiting == "rental")
+        {
+            open.Opened.Should().Be(0);
+            open.Failures.Should().BeEmpty("the pool's own timeout never came");
+        }
+        import.Imported.Should().Be(0);
+        ShouldHaveStartedOneDeadline(clock);
+        ShouldHaveReadOnOneConnection(probes);
+        slots.Free.Should().Be(slots.Capacity);
+        ShouldAnswerAlike(read, single);
+    }
+
+    // The same exhausted pool under the system's timers, as a host runs. The read's duration is not
+    // measured: its forks leaving the pool long before the pool's own timeout proves the deadline.
     [Fact]
-    public async Task Read_AnImportPastTheAdmissionDeadlineDoesNotStartTheCallback()
+    public async Task Read_WithTheSystemClockForksLeaveAnExhaustedPool()
+    {
+        var single = await Reader().Read(_nvda, "NVDA");
+        var slots = new HolderListReadSlots(4);
+        var open = new ForkConnectionProbe();
+        await using var pool = await SmallPool.Open(Fixture.ConnectionString);
+        var probes = new ProbeLog
+        {
+            WhileRequestHolds = () =>
+                Reach(() => slots.Free == slots.Capacity, "every fork leaves the pool"),
+        };
+        await using var services = PartsServices(
+            slots,
+            probes,
+            RequestThenForks(pool.ConnectionString, open),
+            services => services.AddSingleton<TimeProvider>(new FixedTime(Today)),
+            typeof(ProbeLane<ProbeA>),
+            typeof(ProbeLane<ProbeB>),
+            typeof(ProbeLane<ProbeC>)
+        );
+
+        var read = await ReadThrough(services).WaitAsync(HangGuard * 2);
+
+        open.Opened.Should().Be(0);
+        open.Attempts.Count.Should()
+            .BeLessThanOrEqualTo(slots.Capacity, "later phases fork no more");
+        ShouldHaveReadOnOneConnection(probes);
+        slots.Free.Should().Be(slots.Capacity);
+        ShouldAnswerAlike(read, single);
+    }
+
+    // A read that ends while its forks still wait for a connection stops them: the clock never
+    // reaches their deadline, and the pool would keep them past the guard.
+    [Theory]
+    [InlineData("request")]
+    [InlineData("caller")]
+    public async Task Read_AFailureStopsForksStillWaitingForAdmission(string failure)
+    {
+        using var caller = new CancellationTokenSource();
+        var error = new InvalidOperationException("The part failed while the forks waited.");
+        var clock = new AdmissionClock(Today);
+        var slots = new HolderListReadSlots(4);
+        var open = new ForkConnectionProbe();
+        await using var pool = await SmallPool.Open(Fixture.ConnectionString);
+        var probes = new ProbeLog
+        {
+            WhileRequestHolds = async () =>
+            {
+                await Reach(
+                    () => open.Attempts.Count == slots.Capacity,
+                    "every fork waits in its rental"
+                );
+                if (failure == "request")
+                    throw error;
+                await caller.CancelAsync();
+            },
+        };
+        await using var services = PartsServices(
+            slots,
+            probes,
+            RequestThenForks(pool.ConnectionString, open),
+            services => services.AddSingleton<TimeProvider>(clock),
+            typeof(ProbeLane<ProbeA>),
+            typeof(ProbeLane<ProbeB>),
+            typeof(ProbeLane<ProbeC>)
+        );
+
+        var read = () =>
+            ReadThrough(services, cancellationToken: caller.Token).WaitAsync(HangGuard);
+        if (failure == "caller")
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(read);
+        else
+            Assert.Same(error, await Assert.ThrowsAsync<InvalidOperationException>(read));
+
+        slots.Free.Should().Be(slots.Capacity);
+        open.Attempts.Should().OnlyContain(token => token.IsCancellationRequested);
+        open.Opened.Should().Be(0);
+        open.Failures.Should().BeEmpty("the pool's own timeout never came");
+        probes.Seen.Should().ContainSingle();
+        ShouldHaveStartedOneDeadline(clock);
+    }
+
+    // The deadline can pass while the import runs, or just as it succeeds.
+    [Theory]
+    [InlineData("during")]
+    [InlineData("after")]
+    public async Task Read_AnImportPastTheAdmissionDeadlineDoesNotStartTheCallback(string deadline)
     {
         using var admission = new CancellationTokenSource();
-        var import = new SnapshotImportProbe(admission);
+        var import = new SnapshotImportProbe
+        {
+            Importing = async token =>
+            {
+                if (deadline != "during")
+                    return;
+                await admission.CancelAsync();
+                await WaitForCancellation(token);
+            },
+            AfterImport = () => admission.CancelAsync(),
+        };
         await using var request = Fixture.CreateDbContext();
         await using var fork = Fixture.CreateDbContext(options => options.AddInterceptors(import));
         var owner = new HolderListChangeRepository(request);
@@ -2110,7 +2306,8 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
             }
         );
 
-        import.Attempts.Should().Be(1);
+        import.Attempts.Should().ContainSingle();
+        import.Imported.Should().Be(deadline == "after" ? 1 : 0);
         admitted.Should().BeFalse();
         started.Should().BeFalse();
         fork.Database.CurrentTransaction.Should().BeNull();
@@ -2168,6 +2365,7 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
             },
         };
         var slots = new HolderListReadSlots(1);
+        var clock = new AdmissionClock(Today);
         await using var services = PartsServices(
             slots,
             probes,
@@ -2178,6 +2376,7 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
                     requestId = context.ContextId.InstanceId;
                 return context;
             },
+            services => services.AddSingleton<TimeProvider>(clock),
             typeof(ProbeLane<ProbeA>),
             typeof(ProbeLane<ProbeB>),
             typeof(ProbeLane<ProbeC>)
@@ -2194,26 +2393,32 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
             Assert.True(forkCancelled.Task.IsCompletedSuccessfully);
         seen.Values.Should().OnlyContain(count => count == 1);
         slots.Free.Should().Be(1);
+        ShouldHaveStartedOneDeadline(clock);
     }
 
     // The request loaded its issuer before the read's snapshot began. A fork loads its own copy in
     // the snapshot; when its listing structure differs, its parts run on the request's context, so
-    // every part of one read reads through one issuer. A first read warms the forks' queries, so
-    // the slots' connections open while the request's connection still holds its first probe.
+    // every part of one read reads through one issuer. The request's first probe holds until the
+    // forks, which leave only an empty queue, have taken the other probes and handed them back.
     [Fact]
     public async Task Read_AForkSeeingAChangedIssuerHandsItsPartsBack()
     {
-        var probes = new ProbeLog { SleepSeconds = 0.3 };
+        var slots = new HolderListReadSlots(4);
+        var import = new SnapshotImportProbe();
+        var probes = new ProbeLog
+        {
+            WhileRequestHolds = () =>
+                Reach(() => slots.Free == slots.Capacity, "every fork empties the queue"),
+        };
         await using var services = PartsServices(
-            new HolderListReadSlots(4),
+            slots,
             probes,
+            RequestThenForks(Fixture.ConnectionString, import),
             typeof(ProbeLane<ProbeA>),
             typeof(ProbeLane<ProbeB>),
             typeof(ProbeLane<ProbeC>),
             typeof(ProbeLane<ProbeD>)
         );
-        await ReadThrough(services);
-        probes.Seen.Clear();
 
         await ReadThrough(
             services,
@@ -2229,6 +2434,8 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
             }
         );
 
+        import.Imported.Should().BePositive("a fork read the changed issuer");
+        import.Imported.Should().Be(import.Attempts.Count);
         probes
             .Seen.Should()
             .HaveCount(4)
@@ -2251,7 +2458,7 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
             await using var first = new StartupHarness(this, new ProbeLog { Meeting = 2 });
 
             (await step.RunStartupRead()).Should().Be(HolderListStartupOutcome.Ran);
-            await ReadThrough(first.Services, first.ClearStatements);
+            await ReadThrough(first.Services, first.StartOver);
 
             step.Probes.Met.Should().BeTrue("the tracked lanes read side by side");
             first.Cache.Count.Should().BePositive();
@@ -2272,14 +2479,16 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
     public async Task StartupRead_TheNextReadRebuildsFromTheDatabase()
     {
         await StoreQuarterActivity();
-        await using var step = new StartupHarness(this);
-        await using var first = new StartupHarness(this);
-        await ReadThrough(first.Services, first.ClearStatements);
+        // Lanes that wait for each other make every read load its issuer on a fork too.
+        await using var step = new StartupHarness(this, new ProbeLog { Meeting = 2 });
+        await using var first = new StartupHarness(this, new ProbeLog { Meeting = 2 });
+        await ReadThrough(first.Services, first.StartOver);
 
         (await step.RunStartupRead()).Should().Be(HolderListStartupOutcome.Ran);
         step.Log.Messages.Clear();
-        await ReadThrough(step.Services, step.ClearStatements);
+        await ReadThrough(step.Services, step.StartOver);
 
+        step.Probes.Met.Should().BeTrue("the lanes read side by side");
         step.Log.Messages.Should().ContainSingle().Which.Should().Contain("read rebuilt");
         step.Log.Messages[0].Should().Contain("(moved: new)");
         first.Statements.Texts.Except(step.Statements.Texts).Should().BeEmpty();
@@ -2298,12 +2507,14 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
             await using var context = Fixture.CreateDbContext();
             await new HolderListChangeRepository(context).Heartbeat();
         });
-        await using var step = new StartupHarness(this, lane: beat);
-        await using var first = new StartupHarness(this);
+        // Lanes that wait for each other make each host's read load its issuer on a fork too.
+        await using var step = new StartupHarness(this, new ProbeLog { Meeting = 2 }, beat);
+        await using var first = new StartupHarness(this, new ProbeLog { Meeting = 2 });
 
         (await step.RunStartupRead()).Should().Be(HolderListStartupOutcome.Ran);
-        await ReadThrough(first.Services, first.ClearStatements);
+        await ReadThrough(first.Services, first.StartOver);
 
+        step.Probes.Met.Should().BeTrue("the lanes read side by side");
         step.Log.Messages.Should().HaveCount(2);
         step.Log.Messages[0].Should().Contain("read unversioned");
         step.Log.Messages[1].Should().Contain("read rebuilt");
@@ -2429,10 +2640,12 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
             return await step.Completion.WaitAsync(TimeSpan.FromSeconds(60));
         }
 
-        // Passed as a read's after-load step, so only the reader's own statements are compared.
-        public Task ClearStatements()
+        // Passed as a read's after-load step, so only the reader's own statements are compared, and
+        // its lanes wait for each other whatever this host read before.
+        public Task StartOver()
         {
             Statements.Texts.Clear();
+            Probes?.MeetAgain();
             return Task.CompletedTask;
         }
 
@@ -2507,7 +2720,7 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
     )
     {
         var services = new ServiceCollection();
-        services.AddScoped(_ => createContext());
+        services.AddScoped(_ => probes.NoteRequest(createContext()));
         services.AddScoped<InstitutionalHoldingRepository>();
         services.AddScoped<InstitutionalHolderRepository>();
         services.AddScoped<StockSplitRepository>();
@@ -2517,7 +2730,8 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
         services.AddScoped<HolderListChangeRepository>();
         services.AddScoped<EquityIssuerRepository>();
         services.AddScoped<StockCombinedQuarterService>();
-        services.AddSingleton<TimeProvider>(new FixedTime(Today));
+        // Forks are admitted however slow the machine is, unless a test moves this clock.
+        services.AddSingleton<TimeProvider>(new AdmissionClock(Today));
         var shares = Substitute.For<ISharesOutstandingProvider>();
         shares
             .GetCurrentSharesOutstanding(Arg.Any<EquityIssuer>(), Arg.Any<CancellationToken>())
@@ -2532,6 +2746,72 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
         configure?.Invoke(services);
         services.AddStockOwnership();
         return services.BuildServiceProvider();
+    }
+
+    // The first context is the request's; the forks', made after it, carry the interceptors.
+    private Func<EquiblesFinancialDbContext> RequestThenForks(
+        string connectionString,
+        params IInterceptor[] onForks
+    )
+    {
+        var contexts = 0;
+        return () =>
+        {
+            var fork = Interlocked.Increment(ref contexts) > 1;
+            var db = Fixture.CreateDbContext(options =>
+            {
+                if (fork)
+                    options.AddInterceptors(onForks);
+            });
+            db.Database.SetConnectionString(connectionString);
+            return db;
+        };
+    }
+
+    private static async Task Reach(Func<bool> reached, string what)
+    {
+        var started = Stopwatch.GetTimestamp();
+        while (!reached())
+        {
+            if (Stopwatch.GetElapsedTime(started) > HangGuard)
+                throw new InvalidOperationException($"This never happened: {what}.");
+            await Task.Delay(TimeSpan.FromMilliseconds(5));
+        }
+    }
+
+    private static async Task WaitForCancellation(CancellationToken token)
+    {
+        await Task.Delay(HangGuard, token);
+        throw new InvalidOperationException("The wait for admission was never cancelled.");
+    }
+
+    private static void ShouldHaveStartedOneDeadline(AdmissionClock clock)
+    {
+        var deadline = clock.Deadlines.Should().ContainSingle().Subject;
+        deadline.DueIn.Should().Be(AdmissionBudget);
+        deadline.Disposed.Should().BeTrue();
+    }
+
+    private static void ShouldHaveReadEachProbeOnce(ProbeLog probes) =>
+        probes
+            .Seen.Select(seen => seen.Probe)
+            .Should()
+            .BeEquivalentTo([typeof(ProbeA), typeof(ProbeB), typeof(ProbeC)]);
+
+    private static void ShouldHaveReadOnOneConnection(ProbeLog probes)
+    {
+        ShouldHaveReadEachProbeOnce(probes);
+        probes.Seen.Select(seen => seen.Pid).Distinct().Should().ContainSingle();
+        probes.Seen.Select(seen => seen.Snapshot).Distinct().Should().ContainSingle();
+    }
+
+    private static void ShouldAnswerAlike(StockOwnershipRead read, StockOwnershipRead single)
+    {
+        Shape(read).Should().Equal(Shape(single));
+        JsonSerializer
+            .Serialize(read.Summary)
+            .Should()
+            .Be(JsonSerializer.Serialize(single.Summary));
     }
 
     private static List<(string, string, long, long?, decimal?)> Shape(StockOwnershipRead read) =>
@@ -2555,9 +2835,49 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
 
     private sealed class ProbeD;
 
-    private sealed class ForkConnectionProbe(bool reject) : DbConnectionInterceptor
+    // A pool of the test's own with one of its two connections taken. The request rents the other
+    // and keeps it with its snapshot, so its forks find none. Its timeout outlasts every guard.
+    private sealed class SmallPool(string connectionString) : IAsyncDisposable
     {
-        public int Attempts;
+        private readonly NpgsqlConnection _held = new(connectionString);
+
+        public string ConnectionString { get; } = connectionString;
+
+        public static async Task<SmallPool> Open(string database)
+        {
+            var pool = new SmallPool(
+                new NpgsqlConnectionStringBuilder(database)
+                {
+                    MaxPoolSize = 2,
+                    Timeout = 120,
+                    ApplicationName = Guid.NewGuid().ToString("N"),
+                }.ToString()
+            );
+            await pool._held.OpenAsync();
+            return pool;
+        }
+
+        // Idle connections would otherwise stay open and count against the shared server's limit.
+        public async ValueTask DisposeAsync()
+        {
+            NpgsqlConnection.ClearPool(_held);
+            await _held.DisposeAsync();
+        }
+    }
+
+    // What became of each fork's rental, with the token that bounded it. A cancelled rental is
+    // neither opened nor failed: EF Core reports only errors, such as the pool's own timeout.
+    private sealed class ForkConnectionProbe : DbConnectionInterceptor
+    {
+        private int _opened;
+
+        public bool Reject { get; init; }
+
+        public ConcurrentQueue<CancellationToken> Attempts { get; } = [];
+
+        public ConcurrentQueue<Exception> Failures { get; } = [];
+
+        public int Opened => _opened;
 
         public override ValueTask<InterceptionResult> ConnectionOpeningAsync(
             DbConnection connection,
@@ -2566,17 +2886,49 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
             CancellationToken cancellationToken = default
         )
         {
-            Interlocked.Increment(ref Attempts);
-            if (reject)
+            Attempts.Enqueue(cancellationToken);
+            if (Reject)
                 throw new NpgsqlException("The optional connection could not be rented.");
             return base.ConnectionOpeningAsync(connection, eventData, result, cancellationToken);
         }
+
+        public override Task ConnectionOpenedAsync(
+            DbConnection connection,
+            ConnectionEndEventData eventData,
+            CancellationToken cancellationToken = default
+        )
+        {
+            Interlocked.Increment(ref _opened);
+            return base.ConnectionOpenedAsync(connection, eventData, cancellationToken);
+        }
+
+        public override Task ConnectionFailedAsync(
+            DbConnection connection,
+            ConnectionErrorEventData eventData,
+            CancellationToken cancellationToken = default
+        )
+        {
+            Failures.Enqueue(eventData.Exception);
+            return base.ConnectionFailedAsync(connection, eventData, cancellationToken);
+        }
     }
 
-    private sealed class SnapshotImportProbe(CancellationTokenSource slowImport = null)
-        : DbCommandInterceptor
+    // What became of each fork's snapshot import, with the token that bounded it.
+    private sealed class SnapshotImportProbe : DbCommandInterceptor
     {
-        public int Attempts;
+        private int _imported;
+
+        public bool Reject { get; init; }
+
+        public Func<CancellationToken, Task> Importing { get; init; }
+
+        public Func<Task> AfterImport { get; init; }
+
+        public ConcurrentQueue<CancellationToken> Attempts { get; } = [];
+
+        public ConcurrentQueue<Exception> Failures { get; } = [];
+
+        public int Imported => _imported;
 
         public override async ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(
             DbCommand command,
@@ -2585,21 +2937,46 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
             CancellationToken cancellationToken = default
         )
         {
-            if (
-                command.CommandText.StartsWith("SET TRANSACTION SNAPSHOT", StringComparison.Ordinal)
-            )
+            if (IsImport(command))
             {
-                Interlocked.Increment(ref Attempts);
-                if (slowImport != null)
-                {
-                    // Start the deadline at the import so fixture setup cannot consume it first.
-                    slowImport.CancelAfter(TimeSpan.FromMilliseconds(40));
-                    await Task.Delay(TimeSpan.FromSeconds(2), cancellationToken);
-                }
-                command.CommandText = "SET TRANSACTION SNAPSHOT '00000000-00000000-0'";
+                Attempts.Enqueue(cancellationToken);
+                if (Importing != null)
+                    await Importing(cancellationToken);
+                if (Reject)
+                    command.CommandText = "SET TRANSACTION SNAPSHOT '00000000-00000000-0'";
             }
             return await base.NonQueryExecutingAsync(command, eventData, result, cancellationToken);
         }
+
+        public override async ValueTask<int> NonQueryExecutedAsync(
+            DbCommand command,
+            CommandExecutedEventData eventData,
+            int result,
+            CancellationToken cancellationToken = default
+        )
+        {
+            if (IsImport(command))
+            {
+                Interlocked.Increment(ref _imported);
+                if (AfterImport != null)
+                    await AfterImport();
+            }
+            return await base.NonQueryExecutedAsync(command, eventData, result, cancellationToken);
+        }
+
+        public override Task CommandFailedAsync(
+            DbCommand command,
+            CommandErrorEventData eventData,
+            CancellationToken cancellationToken = default
+        )
+        {
+            if (IsImport(command))
+                Failures.Enqueue(eventData.Exception);
+            return base.CommandFailedAsync(command, eventData, cancellationToken);
+        }
+
+        private static bool IsImport(DbCommand command) =>
+            command.CommandText.StartsWith("SET TRANSACTION SNAPSHOT", StringComparison.Ordinal);
     }
 
     // A lane recording the connection and snapshot it read in and the issuer it was handed.
@@ -2634,6 +3011,7 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
             var parts = sight.Split('|');
             log.Seen.Add(
                 (
+                    typeof(TTag),
                     int.Parse(parts[0], CultureInfo.InvariantCulture),
                     parts[1],
                     string.Join(",", scope.Stock.Securities.Select(security => security.Isin))
@@ -2641,23 +3019,32 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
             );
             if (log.AfterProbe != null)
                 await log.AfterProbe(typeof(TTag), db, cancellationToken);
+            await log.HoldRequest(db);
             await log.Hold(db, cancellationToken);
         }
     }
 
     private sealed class ProbeLog
     {
-        private readonly TaskCompletionSource _met = new(
-            TaskCreationOptions.RunContinuationsAsynchronously
-        );
+        private TaskCompletionSource _met = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly Lock _gate = new();
+        private Guid? _requestContext;
+        private int _held;
         private int _arrived;
         private int _inFlight;
 
-        public ConcurrentBag<(int Pid, string Snapshot, string Isins)> Seen { get; } = [];
+        public ConcurrentBag<(Type Probe, int Pid, string Snapshot, string Isins)> Seen { get; } =
+        [];
 
         // How many probes must be reading at once before any returns; zero waits for none.
         public int Meeting { get; init; }
+
+        // Runs once the probes have met, before any goes on to one more statement of its own.
+        public Action OnceMet { get; init; }
+
+        // Runs in the first probe the request itself reads. The phase's other probes stay queued
+        // behind it, so a fork that starts late still finds work and asks for admission.
+        public Func<Task> WhileRequestHolds { get; init; }
 
         public double SleepSeconds { get; init; }
 
@@ -2671,6 +3058,30 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
         public bool Met { get; private set; } = true;
 
         public int MaxInFlight { get; private set; }
+
+        // The first context a host makes is its request's; the reader makes the forks' after it.
+        public EquiblesFinancialDbContext NoteRequest(EquiblesFinancialDbContext db)
+        {
+            lock (_gate)
+                _requestContext ??= db.ContextId.InstanceId;
+            return db;
+        }
+
+        public async Task HoldRequest(EquiblesFinancialDbContext db)
+        {
+            if (
+                WhileRequestHolds != null
+                && db.ContextId.InstanceId == _requestContext
+                && Interlocked.Exchange(ref _held, 1) == 0
+            )
+                await WhileRequestHolds();
+        }
+
+        public void MeetAgain()
+        {
+            _arrived = 0;
+            _met = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        }
 
         public void Enter()
         {
@@ -2698,13 +3109,18 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
             if (Meeting == 0)
                 return;
             if (Interlocked.Increment(ref _arrived) == Meeting)
+            {
+                OnceMet?.Invoke();
                 _met.TrySetResult();
+            }
             var first = await Task.WhenAny(
                 _met.Task,
                 Task.Delay(TimeSpan.FromSeconds(10), cancellationToken)
             );
             if (first != _met.Task)
                 Met = false;
+            if (OnceMet != null)
+                await db.Database.ExecuteSqlAsync($"SELECT 1", cancellationToken);
         }
     }
 
@@ -3245,5 +3661,62 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
     {
         public override DateTimeOffset GetUtcNow() =>
             new(today.ToDateTime(new TimeOnly(12, 0)), TimeSpan.Zero);
+    }
+
+    // The read's day, with timers that come due only as the test moves the clock.
+    private sealed class AdmissionClock(DateOnly today) : TimeProvider
+    {
+        private TimeSpan _moved;
+
+        public ConcurrentQueue<Deadline> Deadlines { get; } = [];
+
+        public override DateTimeOffset GetUtcNow() => new FixedTime(today).GetUtcNow() + _moved;
+
+        public override ITimer CreateTimer(
+            TimerCallback callback,
+            object state,
+            TimeSpan dueTime,
+            TimeSpan period
+        )
+        {
+            var deadline = new Deadline(dueTime, _moved + dueTime, () => callback(state));
+            Deadlines.Enqueue(deadline);
+            return deadline;
+        }
+
+        public void Advance(TimeSpan by)
+        {
+            _moved += by;
+            foreach (var deadline in Deadlines.Where(deadline => deadline.DueAt <= _moved))
+                deadline.Fire();
+        }
+    }
+
+    private sealed class Deadline(TimeSpan dueIn, TimeSpan dueAt, Action fire) : ITimer
+    {
+        private int _fired;
+
+        public TimeSpan DueIn { get; } = dueIn;
+
+        public TimeSpan DueAt { get; } = dueAt;
+
+        public bool Disposed { get; private set; }
+
+        public void Fire()
+        {
+            if (!Disposed && Interlocked.Exchange(ref _fired, 1) == 0)
+                fire();
+        }
+
+        public bool Change(TimeSpan dueTime, TimeSpan period) =>
+            throw new NotSupportedException("A phase starts one deadline and never moves it.");
+
+        public void Dispose() => Disposed = true;
+
+        public ValueTask DisposeAsync()
+        {
+            Dispose();
+            return ValueTask.CompletedTask;
+        }
     }
 }
