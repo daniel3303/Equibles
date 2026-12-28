@@ -61,7 +61,9 @@ public static class BankFeeYears
                     && basis.Supports(
                         total,
                         reports[year.Key].Where(f => !fees.IsLine(f)),
-                        byYear[year.Key]
+                        byYear[year.Key],
+                        // A later report stamps the year it restates into its own.
+                        filed.Where(f => !fees.IsLine(f) && f.FiscalYear != year.Key)
                     );
                 return (
                     FiscalYear: year.Key,

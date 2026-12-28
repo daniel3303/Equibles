@@ -371,6 +371,7 @@ public class FinancialStatementTools
                 // (BankRevenueSeries). Both are the issuer's, so they are read once for every period tried.
                 var revenueTotals = RevenueTotals.None;
                 List<FinancialFact> bankRevenue = [];
+                HashSet<int> replacedYears = [];
                 BankTopLineFacts.Components bank = null;
                 FirstFiledReleaseChecks firstFiled = null;
                 if (statementLines.Any(line => BankTopLine.IsRevenue(line.Concepts)))
@@ -389,13 +390,17 @@ public class FinancialStatementTools
                         [stock.Id]
                     );
                     revenueTotals = comparable;
-                    bankRevenue = await BankRevenueSeries.Load(
+                    (bankRevenue, replacedYears) = await BankRevenueSeries.LoadWithReplacedYears(
                         knownFacts,
                         bank,
                         concepts,
                         comparable,
                         stock.Id,
-                        firstFiled
+                        firstFiled,
+                        _annualFactsReader is null or { ReadsLaterReports: true }
+                            ? _reportedStatementRepository?.GetAll()
+                            : null,
+                        annual
                     );
                 }
 
@@ -422,6 +427,7 @@ public class FinancialStatementTools
                         noted,
                         revenueTotals,
                         bankRevenue,
+                        replacedYears,
                         bank,
                         firstFiled,
                         requestedPeriod == SecFiscalPeriod.Q4,
@@ -510,6 +516,7 @@ public class FinancialStatementTools
         NotedFigureRows noted,
         RevenueTotals revenueTotals,
         IReadOnlyCollection<FinancialFact> bankRevenue,
+        IReadOnlySet<int> replacedYears,
         BankTopLineFacts.Components bank,
         FirstFiledReleaseChecks firstFiled,
         bool explicitFourthQuarter = false,
@@ -976,11 +983,34 @@ public class FinancialStatementTools
                 BankTopLine.IsRevenue(row.Line.Concepts)
                 && bank.Proof.WithholdsFee(row.Fact, row.Concept)
             );
-        // Independent line picks can also cite a later report that repeats only one part.
+        // Independent line picks can also cite a later report that repeats only one part. A sum only two reports
+        // prove is the series' to show or to leave empty beside a year on another basis.
+        FinancialFact Confirmed(FinancialFact fact, FinancialConceptAliases.ConceptRef concept) =>
+            bank.Confirm(fact, concept) is { } sum
+            && (
+                !bank.Proof.NeedsTwoReports(sum)
+                || bankRevenue.Any(row =>
+                    row.FiscalYear == selectedYear
+                    && row.FiscalPeriod == selectedPeriod
+                    && row.PeriodEnd == sum.PeriodEnd
+                    && row.Unit == sum.Unit
+                )
+            )
+                ? sum
+                : null;
         if (bank != null)
             selected = selected.ConvertAll(row =>
                 BankTopLine.IsRevenue(row.Line.Concepts)
-                    ? (row.Line, row.Concept, bank.Confirm(row.Fact, row.Concept))
+                    ? (row.Line, row.Concept, Confirmed(row.Fact, row.Concept))
+                    : row
+            );
+        // The two lines can each leave a fourth quarter of a year whose total another figure has since replaced. The
+        // series drops that quarter, and so does the statement.
+        if (selectedPeriod == SecFiscalPeriod.Q4 && replacedYears.Contains(selectedYear))
+            selected = selected.ConvertAll(row =>
+                BankTopLine.IsRevenue(row.Line.Concepts)
+                && row.Fact is { WorkedOutFrom: not null } or { Form: null }
+                    ? (row.Line, null, null)
                     : row
             );
         // Whichever way the line came to its fourth quarter, a release that states another figure takes it away.

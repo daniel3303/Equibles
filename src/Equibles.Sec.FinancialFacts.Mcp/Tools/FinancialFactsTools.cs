@@ -703,15 +703,12 @@ public class FinancialFactsTools
                     )
                 );
                 // The fee is on record, so an answer without a figure must not say the line is not.
-                var partialRevenue = (
-                    bank?.PartialOnly(withheld, facts, conceptsById, picked) ?? []
-                ).FindAll(f =>
-                    formFilter == null || StatementTableForms.Filed(f.Form) == formFilter
-                );
+                var partialRevenue = bank?.PartialOnly(withheld, facts, conceptsById, picked) ?? [];
                 var partialNote = PartialRevenueNote(
                     stock,
                     partialRevenue.Where(f =>
-                        (fromBound == null || f.PeriodEnd >= fromBound.Value)
+                        (formFilter == null || StatementTableForms.Filed(f.Form) == formFilter)
+                        && (fromBound == null || f.PeriodEnd >= fromBound.Value)
                         && (toBound == null || f.PeriodEnd <= toBound.Value)
                         && (periodFilter == null || f.FiscalPeriod == periodFilter.Value)
                         && (
@@ -821,10 +818,11 @@ public class FinancialFactsTools
                         + await EmptyAnswerReason(
                             stock,
                             concept,
-                            facts.Count > 0
+                            // As filed: a reading that leaves every row out does not make the line untagged.
+                            filedFacts.Count > 0
+                                || facts.Count > 0
                                 || statedAnnual?.Count > 0
-                                || !noted.IsEmpty
-                                || partialRevenue.Count > 0,
+                                || !noted.IsEmpty,
                             onRecord,
                             formFilter != null,
                             companyLatestPeriodEnd

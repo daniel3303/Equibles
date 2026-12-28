@@ -431,8 +431,8 @@ public class FinancialFactComparisonReader
                 .Where(item => item.Fact != null)
                 .ToDictionary(item => item.StockId, item => item.Fact);
             // A period alone never shows the bank's other lines, which can prove or refuse its sum: one read for them all.
-            // The two parts can be tagged in separate reports. Such an issuer has no
-            // initial pick at all, but its filings can still prove the exact quarter.
+            // The two parts can be tagged in separate reports, the later one under its own fiscal year. Such an issuer
+            // has no initial pick at all, but its filings can still prove the exact quarter.
             var banks = facts
                 .Where(f =>
                     bankComponentIds.NetInterestIncome.Contains(f.FinancialConceptId)
@@ -440,17 +440,11 @@ public class FinancialFactComparisonReader
                 )
                 .GroupBy(f => f.EquityIssuerId)
                 .Where(g =>
-                    best.TryGetValue(g.Key, out var selected)
-                        ? selected.FinancialConceptId == BankTopLine.ConceptId
-                            || BankTopLine.IsFee(
-                                conceptsById.GetValueOrDefault(selected.FinancialConceptId)
-                            )
-                        : g.Any(f =>
-                            bankComponentIds.NetInterestIncome.Contains(f.FinancialConceptId)
-                        )
-                            && g.Any(f =>
-                                bankComponentIds.NoninterestIncome.Contains(f.FinancialConceptId)
-                            )
+                    !best.TryGetValue(g.Key, out var selected)
+                    || selected.FinancialConceptId == BankTopLine.ConceptId
+                    || BankTopLine.IsFee(
+                        conceptsById.GetValueOrDefault(selected.FinancialConceptId)
+                    )
                 )
                 .Select(g => g.Key)
                 .ToList();
@@ -467,20 +461,29 @@ public class FinancialFactComparisonReader
                         [.. bankComponentIds.NoninterestIncome.SelectMany(id => parts[id])],
                         []
                     ).With(proofs.GetValueOrDefault(stockId, BankSumProof.None));
-                    var candidate =
-                        best.GetValueOrDefault(stockId)
-                        ?? FinancialFactSeriesShaper.PickBestFact(
-                            bank.Proof.Sums.Where(f =>
-                                f.FiscalYear == year && f.FiscalPeriod == period
-                            ),
-                            conceptPriority,
-                            units: unitsByIssuer.GetValueOrDefault(stockId)
-                        );
+                    var candidate = best.GetValueOrDefault(stockId);
                     var concept =
                         candidate == null
                             ? null
                             : conceptsById.GetValueOrDefault(candidate.FinancialConceptId);
-                    if (bank.Confirm(candidate, concept) is { } confirmed)
+                    var confirmed = bank.Confirm(candidate, concept);
+                    // What no filing states in this period is the series' to show, as the statement takes it.
+                    if (
+                        candidate == null
+                            ? bank.Proof.Sums.Any(f =>
+                                f.FiscalYear == year && f.FiscalPeriod == period
+                            )
+                            : bank.Proof.NeedsTwoReports(confirmed)
+                    )
+                        confirmed = await BankRevenueSeries.LoadReported(
+                            _financialFactRepository,
+                            _financialConceptRepository,
+                            _revenueTotalsOptIn,
+                            stockId,
+                            year,
+                            period
+                        );
+                    if (confirmed != null)
                         best[stockId] = confirmed;
                     else
                     {

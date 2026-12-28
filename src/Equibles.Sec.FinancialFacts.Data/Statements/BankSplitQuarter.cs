@@ -5,11 +5,15 @@ namespace Equibles.Sec.FinancialFacts.Data.Statements;
 /// <summary>
 /// A quarter can tag noninterest income in the quarterly report and net interest income
 /// only in a later annual report. The first column has to close on its own. The second
-/// independently confirms that split and the earnings it produced.
+/// independently confirms that split and the earnings it produced. Neither report shows the
+/// total by itself, so the quarter is known only from the day both are filed.
 /// </summary>
 internal static class BankSplitQuarter
 {
-    public static IEnumerable<(Column Column, decimal Total)> Prove(BankSumEvidence evidence)
+    /// <summary>Each quarter by its own column, with the filing that completes its proof.</summary>
+    public static IEnumerable<(Column Quarter, Column KnownFrom, decimal Total)> Prove(
+        BankSumEvidence evidence
+    )
     {
         var quarters = evidence.Columns.Where(c => c.IsQuarter).ToList();
         var candidates = quarters
@@ -22,21 +26,29 @@ internal static class BankSplitQuarter
                 || group.Any(c => evidence.States(c, NetInterest))
             )
                 continue;
-            var own = group
+            var versions = group
                 .OrderByDescending(c => c.Filed)
                 .ThenByDescending(c => c.Accession, StringComparer.Ordinal)
-                .First();
+                .ToList();
+            var own = versions[0];
             var nearby = evidence.Columns.Where(c => c.Period.IsSamePeriodAs(own.Period));
-            if (Confirm(evidence, own, nearby) is { } total)
-                yield return (own, total);
+            if (
+                TotalOf(evidence, own) is not { } total
+                || Confirming(evidence, own, nearby) is not { Count: > 0 } confirming
+            )
+                continue;
+            // A later filing that repeats either half changes nothing about the day the two first met.
+            var stating = versions.TakeWhile(c => TotalOf(evidence, c) == total).Last();
+            var confirmed = confirming
+                .OrderBy(c => c.Filed)
+                .ThenBy(c => c.Accession, StringComparer.Ordinal)
+                .First();
+            yield return (own, confirmed.Filed > stating.Filed ? confirmed : stating, total);
         }
     }
 
-    private static decimal? Confirm(
-        BankSumEvidence evidence,
-        Column own,
-        IEnumerable<Column> columns
-    )
+    // The total a column closes on by itself, although it tags no net interest income.
+    private static decimal? TotalOf(BankSumEvidence evidence, Column own)
     {
         if (
             evidence.Amount(own, GrossInterest) is not { } gross
@@ -60,10 +72,29 @@ internal static class BankSplitQuarter
             || pretax != earnings + tax
         )
             return null;
+        return total;
+    }
 
+    // The columns that confirm the split; none where any column contradicts it.
+    private static List<Column> Confirming(
+        BankSumEvidence evidence,
+        Column own,
+        IEnumerable<Column> columns
+    )
+    {
+        var gross = evidence.Amount(own, GrossInterest).Value;
+        var expense = evidence.Amount(own, InterestExpense).Value;
+        var after = evidence.Amount(own, AfterProvision).Value;
+        var provision = evidence.Amount(own, Provision).Value;
+        var other = evidence.Amount(own, Noninterest).Value;
+        var costs = evidence.Amount(own, Costs).Value;
+        var pretax = evidence.Amount(own, Pretax).Value;
+        var earnings = evidence.Amount(own, Earnings).Value;
+        var tax = evidence.Amount(own, Tax).Value;
+        var net = gross - expense;
         // A shifted column can contradict the exact dates, never supply a missing line.
         var witness = evidence.Facts(own, Noninterest)[0];
-        var confirmed = false;
+        var confirming = new List<Column>();
         foreach (var column in columns)
         {
             bool Disagrees(decimal expected, params string[] tags) =>
@@ -83,12 +114,12 @@ internal static class BankSplitQuarter
                 || Disagrees(earnings, Earnings)
                 || Disagrees(tax, Tax)
             )
-                return null;
+                return [];
 
             if (evidence.States(column, NetInterest))
             {
                 if (evidence.States(column, Noninterest))
-                    return null;
+                    return [];
                 if (
                     column.IsPeriodic
                     && column.Period == own.Period
@@ -98,7 +129,7 @@ internal static class BankSplitQuarter
                     && evidence.Amount(column, Pretax) == pretax
                     && evidence.Amount(column, Earnings) == earnings
                 )
-                    confirmed = true;
+                    confirming.Add(column);
             }
 
             // A comparative can round both other income and costs one unit differently.
@@ -113,10 +144,10 @@ internal static class BankSplitQuarter
                     || !OneUnit(costs, spent)
                     || revised - spent != other - costs
                 )
-                    return null;
+                    return [];
             }
         }
-        return confirmed ? total : null;
+        return confirming;
 
         static bool OneUnit(decimal x, decimal y) =>
             Math.Abs(x - y)
