@@ -91,11 +91,12 @@ public class RegistrantOwnershipTests
         var context = envelope.IndexOf("<xbrli:context id=\"y2025\">", StringComparison.Ordinal);
         envelope =
             envelope[..context]
-            + envelope[context..].Replace(
-                "</xbrli:entity>",
-                "<xbrli:segment><xbrldi:explicitMember dimension=\"dei:LegalEntityAxis\">"
-                    + $"{member}</xbrldi:explicitMember></xbrli:segment></xbrli:entity>"
-            );
+            + envelope[context..]
+                .Replace(
+                    "</xbrli:entity>",
+                    "<xbrli:segment><xbrldi:explicitMember dimension=\"dei:LegalEntityAxis\">"
+                        + $"{member}</xbrldi:explicitMember></xbrli:segment></xbrli:entity>"
+                );
         var filed = EsefInlineXbrlParser
             .Parse(envelope)
             .Single(fact => fact.Tag == EsefPerShareReport.BasicEps);
