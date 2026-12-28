@@ -310,7 +310,7 @@ internal static class VolatilityIndicators
             ShortName = "CHOP",
             Family = TechnicalIndicatorFamily.Volatility,
             Reading =
-                "How sideways the market has been, 0 to 100; above 61.8 reads as choppy, below 38.2 as trending.",
+                "How sideways the market has been, 0 to 100; above 61.8 reads as choppy, below 38.2 as trending. A previous close outside its day's traded range counts as at the nearer end.",
             Aliases = ["choppiness", "choppinessindex", "ci"],
             Parameters = [Period(14, 400)],
             Outputs =
