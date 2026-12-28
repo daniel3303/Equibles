@@ -1,5 +1,7 @@
+using System.Data.Common;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
+using Equibles.Data;
 using Equibles.IntegrationTests.Helpers;
 using Equibles.Mcp;
 using Equibles.Prices.Data.Models;
@@ -7,6 +9,7 @@ using Equibles.Prices.Mcp.Captures;
 using Equibles.Prices.Mcp.Tools;
 using Equibles.Prices.Repositories;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Npgsql;
 using Xunit;
 
@@ -19,6 +22,8 @@ public class StockPriceToolsUnusableAdjustedCloseTests : ParadeDbMcpTestBase
 {
     private const string Unavailable = "Adj Close is unavailable (—) through 2026-05-08";
 
+    private static readonly DateOnly LastBad = new(2026, 5, 8);
+
     private EquityIssuer _broken;
     private EquityIssuer _sound;
 
@@ -27,11 +32,11 @@ public class StockPriceToolsUnusableAdjustedCloseTests : ParadeDbMcpTestBase
 
     private EquityDailyStockPriceRepository Prices => new(DbContext);
 
-    private StockPriceTools Sut() =>
+    private StockPriceTools Sut(EquiblesFinancialDbContext context = null) =>
         new(
-            Prices,
-            new EquityIssuerRepository(DbContext),
-            new Equibles.CorporateActions.Repositories.StockSplitRepository(DbContext),
+            new EquityDailyStockPriceRepository(context ?? DbContext),
+            new EquityIssuerRepository(context ?? DbContext),
+            new Equibles.CorporateActions.Repositories.StockSplitRepository(context ?? DbContext),
             ErrorManager,
             NullLogger<StockPriceTools>()
         );
@@ -139,21 +144,76 @@ public class StockPriceToolsUnusableAdjustedCloseTests : ParadeDbMcpTestBase
             .Equal(null, null, 23.5m, 25m);
     }
 
-    // The boundary is read from the rows, so a history replaced with a sound one needs nothing cleared.
+    // The boundary is read from the rows, so a corrected history needs nothing cleared, and the tool reads those rows
+    // afresh: this context still tracks them as they were seeded.
     [Fact]
     public async Task ReplacedHistory_ServesItsAdjustedClosesAgain()
     {
-        await Prices
-            .GetByListing(ListingId(_broken))
-            .Where(price => price.Date <= new DateOnly(2026, 5, 8))
-            .ExecuteUpdateAsync(set => set.SetProperty(p => p.AdjustedClose, p => p.Close - 1m));
-        // The bulk write goes past the tracker, which would answer with the rows as seeded.
-        DbContext.ChangeTracker.Clear();
+        await CorrectTheBrokenHistory();
 
         var answer = await Sut().GetStockPrices("BROK", "2026-03-01", "2026-03-31");
 
         answer.Should().Contain("| 2026-03-02 | 20.00 | 20.00 | 20.00 | 20.00 | 19.00 | 100 |");
         answer.Should().NotContain("unavailable");
+    }
+
+    // The series is replaced between two of a request's reads of it, a sound history by a broken one or the other way
+    // round. Bars of one state judged by the boundary of the other show March's small positive values as prices.
+    [Theory]
+    [MemberData(nameof(ReplacedReads))]
+    public async Task HistoryReplacedDuringARequest_NeverMixesTwoStatesOfTheSeries(
+        string read,
+        int afterRead,
+        bool turnsBad
+    )
+    {
+        if (turnsBad)
+            await CorrectTheBrokenHistory();
+        var replacement = new ReplaceBetweenPriceReads(
+            afterRead,
+            turnsBad ? BreakTheHistory : CorrectTheBrokenHistory
+        );
+        await using var context = Fixture.CreateDbContext(options =>
+            options.AddInterceptors(replacement)
+        );
+        using var capture = McpResultCapture.Begin();
+
+        if (read == "indicators")
+            await Sut(context).GetTechnicalIndicators("BROK", "sma(2)", "2026-03-01", "2026-06-30");
+        else
+            await Sut(context).GetStockPrices("BROK", "2026-03-01", "2026-06-30", interval: read);
+
+        replacement.Ran.Should().BeTrue();
+        var bars =
+            read == "indicators"
+                ? capture.Get<StockIndicatorCapture>().Bars
+                : capture.Get<StockPriceHistoryCapture>().Bars;
+        var spoiled = bars.Where(bar => bar.Date <= LastBad).ToList();
+        spoiled.Should().NotBeEmpty();
+        var sound = spoiled.All(bar => bar.AdjustedClose == bar.Close - 1m);
+        var withheld = spoiled.All(bar => bar.AdjustedClose == null);
+        (sound || withheld)
+            .Should()
+            .BeTrue(
+                "every bar is judged by its own state, not {0}",
+                string.Join(", ", spoiled.Select(bar => bar.AdjustedClose?.ToString() ?? "—"))
+            );
+        // The next request reads the later state whole.
+        (await Sut().GetStockPrices("BROK", "2026-03-01", "2026-03-31"))
+            .Should()
+            .Contain(
+                $"| 2026-03-02 | 20.00 | 20.00 | 20.00 | 20.00 | {(turnsBad ? "—" : "19.00")} | 100 |"
+            );
+    }
+
+    public static TheoryData<string, int, bool> ReplacedReads()
+    {
+        var cases = new TheoryData<string, int, bool>();
+        foreach (var read in new[] { "daily", "weekly", "monthly", "indicators" })
+        foreach (var afterRead in new[] { 1, 2 })
+        foreach (var turnsBad in new[] { true, false })
+            cases.Add(read, afterRead, turnsBad);
+        return cases;
     }
 
     [Fact]
@@ -191,6 +251,53 @@ public class StockPriceToolsUnusableAdjustedCloseTests : ParadeDbMcpTestBase
         while (await reader.ReadAsync())
             plan.Add(reader.GetString(0));
         string.Join('\n', plan).Should().Contain("IX_EquityDailyStockPrice_UnusableAdjustedClose");
+    }
+
+    private Task CorrectTheBrokenHistory() =>
+        Prices
+            .GetByListing(ListingId(_broken))
+            .Where(price => price.Date <= LastBad)
+            .ExecuteUpdateAsync(set => set.SetProperty(p => p.AdjustedClose, p => p.Close - 1m));
+
+    // As seeded: positive in March, below zero after. Another connection, as the importer is.
+    private async Task BreakTheHistory()
+    {
+        await using var context = Fixture.CreateDbContext();
+        await new EquityDailyStockPriceRepository(context)
+            .GetByListing(ListingId(_broken))
+            .Where(price => price.Date <= LastBad)
+            .ExecuteUpdateAsync(set =>
+                set.SetProperty(
+                    p => p.AdjustedClose,
+                    p => p.Date < new DateOnly(2026, 4, 1) ? p.Close / 10m : -16m
+                )
+            );
+    }
+
+    private sealed class ReplaceBetweenPriceReads(int afterRead, Func<Task> replace)
+        : DbCommandInterceptor
+    {
+        private int _reads;
+
+        public bool Ran { get; private set; }
+
+        public override async ValueTask<DbDataReader> ReaderExecutedAsync(
+            DbCommand command,
+            CommandExecutedEventData eventData,
+            DbDataReader result,
+            CancellationToken cancellationToken = default
+        )
+        {
+            if (
+                command.CommandText.Contains("FROM \"EquityDailyStockPrice\"")
+                && ++_reads == afterRead
+            )
+            {
+                await replace();
+                Ran = true;
+            }
+            return result;
+        }
     }
 
     private static Guid ListingId(EquityIssuer issuer) => issuer.Presentation.Listing.Id;

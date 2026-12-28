@@ -147,7 +147,11 @@ public class StockPriceTools
                 var holdNote = ClampToRelease(hold, ref end);
 
                 var rangeQuery = Traded(listing, start, end);
-                var total = await rangeQuery.CountAsync();
+                var (total, records, adjustedCloses) = await ReadRange(
+                    listing,
+                    rangeQuery,
+                    barInterval == PriceBarInterval.Daily ? maxResults : null
+                );
                 if (total == 0)
                     return WithDelistedNotice(
                         WithHoldNote(
@@ -159,14 +163,13 @@ public class StockPriceTools
                         ),
                         delistedNotice
                     );
-                var adjustedCloses = await AdjustedCloses(listing);
                 if (barInterval != PriceBarInterval.Daily)
                     return WithDelistedNotice(
                         WithHoldNote(
                             WithAutoResolveNote(
-                                await RenderAggregated(
+                                RenderAggregated(
                                     listing,
-                                    rangeQuery,
+                                    records,
                                     barInterval,
                                     start,
                                     end,
@@ -180,11 +183,6 @@ public class StockPriceTools
                         ),
                         delistedNotice
                     );
-
-                var records = await rangeQuery
-                    .OrderByDescending(p => p.Date)
-                    .Take(maxResults)
-                    .ToListAsync();
 
                 // The adjusted series is replaced in full after captured splits and cash
                 // dividends. A differing column is useful evidence, but the provider response does
@@ -1530,13 +1528,38 @@ public class StockPriceTools
             .ToDictionary(pair => pair.Key, pair => pair.Value);
     }
 
-    private async Task<AdjustedCloseBoundary> AdjustedCloses(PricedListing listing) =>
+    // The range's row count, its newest rows (all of them without a limit) and the listing's boundary, from one state of
+    // the series: the importer replaces a whole history at once, and a boundary read before that says nothing about the
+    // rows after it.
+    private Task<(
+        int Total,
+        List<EquityDailyStockPrice> Records,
+        AdjustedCloseBoundary AdjustedCloses
+    )> ReadRange(PricedListing listing, IQueryable<EquityDailyStockPrice> range, int? newest)
+    {
+        IQueryable<EquityDailyStockPrice> rows = range.OrderByDescending(p => p.Date);
+        if (newest is { } limit)
+            rows = rows.Take(limit);
+        return _priceRepository.ReadInOneSnapshot(async token =>
+        {
+            var total = await range.CountAsync(token);
+            if (total == 0)
+                return (0, new List<EquityDailyStockPrice>(), default(AdjustedCloseBoundary));
+            var records = await rows.ToListAsync(token);
+            return (total, records, await AdjustedCloses(listing, token));
+        });
+    }
+
+    private async Task<AdjustedCloseBoundary> AdjustedCloses(
+        PricedListing listing,
+        CancellationToken cancellationToken
+    ) =>
         listing.SeriesId is { } seriesId
-            ? await _priceRepository.LoadAdjustedCloseBoundary(seriesId)
+            ? await _priceRepository.LoadAdjustedCloseBoundary(seriesId, cancellationToken)
             : default;
 
-    // Why cells are dashes, and that no other column stands in for them. A boundary without a date means the bars were
-    // read while their history was being replaced.
+    // Why cells are dashes, and that no other column stands in for them. A bar whose close is zero
+    // too is no evidence against the others, so there may be no boundary to name.
     private static string UnusableAdjustedCloseNote(AdjustedCloseBoundary adjustedCloses) =>
         $"_Adj Close is unavailable (—){(adjustedCloses.UnusableThrough is { } through ? $" through {through:yyyy-MM-dd}" : " where it shows a dash")}: the stored dividend adjustment gives no valid price there. Close is not adjusted for dividends, so do not use it instead or state a dividend-adjusted return that starts there._";
 
@@ -1705,10 +1728,14 @@ public class StockPriceTools
             ? "GBX (pence; 100 GBX = 1 GBP)"
         : $"units of {McpFormat.Invariant(venue.QuoteUnitMultiplier.Value, "0.######")} {venue.TradingCurrency}";
 
+    // Untracked, so every request reads the rows as they are stored now, never a copy its context already holds.
     private IQueryable<EquityDailyStockPrice> Traded(PricedListing listing) =>
-        listing.Venue != null ? _priceRepository.GetTradedByListing(listing.Venue.Id)
-        : listing.Retired != null ? _priceRepository.GetTradedByListing(listing.Retired.Listing.Id)
-        : _priceRepository.GetTradedByStock(listing.Stock, listing.PriceTicker);
+        (
+            listing.Venue != null ? _priceRepository.GetTradedByListing(listing.Venue.Id)
+            : listing.Retired != null
+                ? _priceRepository.GetTradedByListing(listing.Retired.Listing.Id)
+            : _priceRepository.GetTradedByStock(listing.Stock, listing.PriceTicker)
+        ).AsNoTracking();
 
     private IQueryable<EquityDailyStockPrice> Traded(
         PricedListing listing,
@@ -1981,9 +2008,9 @@ public class StockPriceTools
     // cap "raise maxResults" is impossible advice, so the note names the cap instead.
     // The window's daily rows are bounded by the date range, so they roll up in memory; the newest
     // maxResults bars are kept, oldest first.
-    private static async Task<string> RenderAggregated(
+    private static string RenderAggregated(
         PricedListing listing,
-        IQueryable<EquityDailyStockPrice> rangeQuery,
+        List<EquityDailyStockPrice> daily,
         PriceBarInterval interval,
         DateOnly start,
         DateOnly end,
@@ -1992,7 +2019,6 @@ public class StockPriceTools
         AdjustedCloseBoundary adjustedCloses
     )
     {
-        var daily = await rangeQuery.OrderBy(p => p.Date).ToListAsync();
         var bars = PriceBarAggregation.Aggregate(
             daily,
             interval,
@@ -2109,8 +2135,26 @@ public class StockPriceTools
             return (listing, null, 0, null, default, rangeError);
 
         var holdNote = ClampToRelease(await GetHold(), ref end);
-        var adjustedCloses = await AdjustedCloses(listing);
-        var records = await Traded(listing, start, end).OrderBy(p => p.Date).ToListAsync();
+        // Warm-up look-back: indicators with a lookback window are computed over extra
+        // bars fetched BEFORE the requested start so the early in-range rows aren't
+        // null-padded warm-up dashes; only rows from RenderFrom onward are rendered.
+        var inRange = Traded(listing, start, end).OrderBy(p => p.Date);
+        var before = Traded(listing)
+            .Where(p => p.Date < start)
+            .OrderByDescending(p => p.Date)
+            .Take(warmupBars);
+        // One state of the series for all three, as in ReadRange.
+        var (records, warmup, adjustedCloses) = await _priceRepository.ReadInOneSnapshot(
+            async token =>
+            {
+                var range = await inRange.ToListAsync(token);
+                var earlier =
+                    range.Count > 0 && warmupBars > 0
+                        ? await before.ToListAsync(token)
+                        : new List<EquityDailyStockPrice>();
+                return (range, earlier, await AdjustedCloses(listing, token));
+            }
+        );
 
         if (records.Count == 0)
             AnswerOutcome.Mark(AnswerOutcome.NoData, listing.Symbol);
@@ -2127,26 +2171,10 @@ public class StockPriceTools
                 )
             );
 
-        // Warm-up look-back: indicators with a lookback window are computed over extra
-        // bars fetched BEFORE the requested start so the early in-range rows aren't
-        // null-padded warm-up dashes; only rows from RenderFrom onward are rendered.
-        var renderFrom = 0;
-        if (warmupBars > 0)
-        {
-            var warmup = await Traded(listing)
-                .Where(p => p.Date < start)
-                .OrderByDescending(p => p.Date)
-                .Take(warmupBars)
-                .ToListAsync();
-            if (warmup.Count > 0)
-            {
-                warmup.Reverse();
-                records.InsertRange(0, warmup);
-                renderFrom = warmup.Count;
-            }
-        }
+        warmup.Reverse();
+        records.InsertRange(0, warmup);
 
-        return (listing, records, renderFrom, holdNote, adjustedCloses, null);
+        return (listing, records, warmup.Count, holdNote, adjustedCloses, null);
     }
 
     // The session withheld from the current caller, or null when every stored bar is released.

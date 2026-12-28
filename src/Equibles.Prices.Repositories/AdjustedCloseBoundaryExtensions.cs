@@ -6,7 +6,8 @@ namespace Equibles.Prices.Repositories;
 
 /// <summary>
 /// Reads the listings holding an unusable adjusted close, each with its boundary. A listing absent from the result has
-/// none. Read it before the bars, so a history replaced in between withholds a value rather than serving a spoiled one.
+/// none. Read it in one snapshot with the bars it judges (<c>ReadInOneSnapshot</c>): a history replaced between two reads
+/// would pass an adjusted close the other state spoils.
 /// </summary>
 public static class AdjustedCloseBoundaryExtensions
 {
