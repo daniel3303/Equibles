@@ -117,6 +117,21 @@ cannot be represented as a decimal, the group retains the comparison sources and
 The result orders evidence deterministically and diagnoses every unused direct or parent
 occurrence, including repeated input IDs.
 
+## Load stored capital expenditures
+
+`StoredRevenueEvidenceLoader.Load(issuerId, RevenueBreakdownMeasure.CapitalExpenditures)` reads the
+`capital-expenditures` alias. It also reads `us-gaap:PaymentsForCapitalImprovements` facts for the
+exact filing, span and unit where `AnchoredStandIns.CapitalImprovements` proves the consolidated
+figure on the filing's cash-flow statement. The same limits apply as on the statements: another
+payment for property beside the line refuses it, and so does a figure of the alias for the period,
+even from another filing. The filing must also cut the tag by segment and none of the alias's tags.
+
+These facts keep their own concept, ID, sign and precision, so they resolve only with each other.
+A segment tagged as property purchases never matches a total tagged as capital improvements.
+For example, Snap-on's FY2025 10-K tags four segments, their subtotal of $73.5m and the
+consolidated $76.0m as capital improvements, which leaves $2.5m unallocated. Segments with no
+reported subtotal stay unresolved.
+
 ## Derive revenue from compatible cross-cuts
 
 Call `RevenueBreakdownResolver.ResolveWithDerivations(targetAxis, observations, crossCuts, parents)`

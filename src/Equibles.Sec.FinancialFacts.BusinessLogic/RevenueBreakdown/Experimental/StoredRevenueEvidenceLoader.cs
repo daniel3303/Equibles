@@ -20,6 +20,9 @@ namespace Equibles.Sec.FinancialFacts.BusinessLogic.RevenueBreakdown.Experimenta
 /// annual ones; a measure whose alias is point-in-time is read from its instant facts. A fact's
 /// stored precision is passed through unchanged: a fact stored without one carries none, and the
 /// resolver's own <see cref="RevenueResolutionReason.MissingPrecision"/> outcome stands.
+/// Capital expenditures also read the segments a filing tags as payments for capital improvements,
+/// under that tag and only where its cash-flow statement presents the tag as its one line of capital
+/// expenditures (<see cref="AnchoredStandIns.CapitalImprovements"/>).
 /// </summary>
 [Service(ServiceLifetime.Scoped)]
 public class StoredRevenueEvidenceLoader
@@ -115,6 +118,12 @@ public class StoredRevenueEvidenceLoader
                 })
                 .ToListAsync(cancellationToken)
         ).Where(c => rankByPair.ContainsKey((c.Taxonomy, c.Tag))).ToDictionary(c => c.Id, c => (Name: QualifiedName(c.Taxonomy, c.Tag), Rank: rankByPair[(c.Taxonomy, c.Tag)]));
+        var (improvementIds, presentedSpans) =
+            measure == RevenueBreakdownMeasure.CapitalExpenditures
+                ? await LoadPresentedImprovements(issuerId, cancellationToken)
+                : (new Dictionary<Guid, string>(), new HashSet<FilingSpan>());
+        foreach (var (id, tag) in improvementIds)
+            concepts.TryAdd(id, (QualifiedName(FactTaxonomy.UsGaap, tag), conceptRefs.Count));
         if (concepts.Count == 0)
             return new([], [], [], []);
 
@@ -175,6 +184,33 @@ public class StoredRevenueEvidenceLoader
                 .ToListAsync(cancellationToken)
         ).GroupBy(d => d.DimensionSetKey).ToDictionary(g => g.Key, g => (IReadOnlyList<ParsedXbrlDimension>)g.OrderBy(d => d.Axis, StringComparer.Ordinal).Select(d => new ParsedXbrlDimension { Axis = d.Axis, Member = d.Member }).ToArray());
 
+        if (improvementIds.Count > 0)
+        {
+            bool IsImprovement(FinancialFact fact) =>
+                improvementIds.ContainsKey(fact.FinancialConceptId);
+            // Only a segment cut of the tag has a use for its total, and a filing that cuts the
+            // alias's own lines keeps them alone, so a total on another tag never stands beside them.
+            var aliasCutFilings = dimensional
+                .Where(f => !IsImprovement(f))
+                .Select(f => f.AccessionNumber)
+                .ToHashSet();
+            var cutSpans = dimensional
+                .Where(f =>
+                    IsImprovement(f)
+                    && !aliasCutFilings.Contains(f.AccessionNumber)
+                    && dimensionsByKey
+                        .GetValueOrDefault(f.DimensionsKey)
+                        ?.Any(d => axes.Contains(d.Axis)) == true
+                )
+                .Select(FilingSpan.Of)
+                .ToHashSet();
+            presentedSpans.IntersectWith(cutSpans);
+            bool IsAdmitted(FinancialFact fact) =>
+                !IsImprovement(fact) || presentedSpans.Contains(FilingSpan.Of(fact));
+            dimensional = dimensional.Where(IsAdmitted).ToList();
+            consolidated = consolidated.Where(IsAdmitted).ToList();
+        }
+
         var direct = new List<DimensionalRevenueEvidence>();
         var crossCuts = new List<CrossCutRevenueEvidence>();
         var reconcilingLines = new List<StoredReconcilingLine>();
@@ -214,6 +250,48 @@ public class StoredRevenueEvidenceLoader
         }
 
         return new(direct, crossCuts, parents, reconcilingLines);
+    }
+
+    // The filing, span and unit a figure is stated for.
+    private readonly record struct FilingSpan(
+        string AccessionNumber,
+        DateOnly PeriodStart,
+        DateOnly PeriodEnd,
+        string Unit
+    )
+    {
+        public static FilingSpan Of(FinancialFact fact) =>
+            new(fact.AccessionNumber, fact.PeriodStart, fact.PeriodEnd, fact.Unit);
+    }
+
+    // The capital improvements tag's stored concept, and the spans the statements' own stand-in proves it for. The
+    // stand-in is a copy without its fact's id or sign, so it only names the spans: the evidence is the stored facts.
+    private async Task<(
+        Dictionary<Guid, string> Concepts,
+        HashSet<FilingSpan> Spans
+    )> LoadPresentedImprovements(Guid issuerId, CancellationToken cancellationToken)
+    {
+        var standIn = AnchoredStandIns.CapitalImprovements;
+        var history = await AnchoredStandInFacts.Load(
+            standIn,
+            _financialFactRepository,
+            _financialConceptRepository,
+            // Read only by a definition with anchors, which this one has not.
+            financialConceptAnchorRepository: null,
+            [issuerId],
+            cancellationToken
+        );
+        if (history.StandIns.Count == 0)
+            return (new Dictionary<Guid, string>(), []);
+        var concepts = await _financialConceptRepository.Resolve(
+            [FactTaxonomy.UsGaap],
+            standIn.Presented.Tags.ToList(),
+            cancellationToken
+        );
+        return (
+            concepts.ToDictionary(c => c.Id, c => c.Tag),
+            history.StandIns.Select(FilingSpan.Of).ToHashSet()
+        );
     }
 
     private static RevenueFactEvidence ToEvidence(
