@@ -193,9 +193,11 @@ internal sealed class PrintedPerShareReader
 
     private static FormatEvidence Format(ParsedXbrlFact fact, string before, string after)
     {
+        static bool IsNumberPart(char c) => char.IsAsciiDigit(c) || c is ',' or '.';
+
         if (
-            before.Length > 0 && (char.IsAsciiDigit(before[^1]) || before[^1] is ',' or '.')
-            || after.Length > 0 && (char.IsAsciiDigit(after[0]) || after[0] is ',' or '.')
+            before.Length > 0 && IsNumberPart(before[^1])
+            || after.Length > 0 && IsNumberPart(after[0])
         )
             return FormatEvidence.SplitDigits;
         if (

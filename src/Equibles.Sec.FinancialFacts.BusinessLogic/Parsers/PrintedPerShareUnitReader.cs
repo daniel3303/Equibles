@@ -203,8 +203,8 @@ internal static partial class PrintedPerShareUnitReader
             "€" or "EURO" or "EUROS" => currency == "EUR",
             "US$" or "US CENT" or "US CENTS" => currency == "USD",
             "$" or "DOLLAR" or "DOLLARS" => PrintedMoneyUnitReader.IsDollar(currency),
-            "CENT" or "CENTS" or "¢" =>
-                currency == "EUR" || PrintedMoneyUnitReader.IsDollar(currency),
+            "CENT" or "CENTS" or "¢" => currency == "EUR"
+                || PrintedMoneyUnitReader.IsDollar(currency),
             _ => token == currency,
         };
     }

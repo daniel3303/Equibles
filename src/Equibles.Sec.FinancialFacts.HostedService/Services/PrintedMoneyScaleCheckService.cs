@@ -250,7 +250,8 @@ public class PrintedMoneyScaleCheckService
                     check.PerShareVersion == Version && check.PerShareContentId == work.ContentId
                         ? check.PerShareAttempts
                         : 0
-                ) == attempt - 1
+                )
+                    == attempt - 1
             )
             .ExecuteUpdateAsync(
                 setters =>
