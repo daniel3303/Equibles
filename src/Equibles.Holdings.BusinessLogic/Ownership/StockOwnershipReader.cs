@@ -1197,7 +1197,8 @@ public class StockOwnershipReader
             using var stopForks = CancellationTokenSource.CreateLinkedTokenSource(
                 cancellationToken
             );
-            using var admission = CancellationTokenSource.CreateLinkedTokenSource(stopForks.Token);
+            CancellationTokenSource deadline = null;
+            CancellationTokenSource admission = null;
             try
             {
                 while (CanFork && forks.Count < parts.Count - 1 && _reader._readSlots.TryTake())
@@ -1206,11 +1207,19 @@ public class StockOwnershipReader
                     try
                     {
                         _snapshotId ??= await _snapshotOwner.ExportSnapshot(cancellationToken);
-                        if (forks.Count == 0)
-                            admission.CancelAfter(ForkAdmissionBudget);
+                        // One deadline covers every fork of the phase, so it starts with the first.
+                        deadline ??= new CancellationTokenSource(
+                            ForkAdmissionBudget,
+                            _reader._timeProvider
+                        );
+                        admission ??= CancellationTokenSource.CreateLinkedTokenSource(
+                            stopForks.Token,
+                            deadline.Token
+                        );
+                        var admissionToken = admission.Token;
                         forks.Add(
                             Task.Run(
-                                () => Fork(queue, handedBack, admission.Token, stopForks.Token),
+                                () => Fork(queue, handedBack, admissionToken, stopForks.Token),
                                 CancellationToken.None
                             )
                         );
@@ -1237,6 +1246,12 @@ public class StockOwnershipReader
                     .ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
                 await Task.WhenAll(forks).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
                 throw;
+            }
+            finally
+            {
+                // Both paths above drained the forks, so none still holds the admission token.
+                admission?.Dispose();
+                deadline?.Dispose();
             }
             cancellationToken.ThrowIfCancellationRequested();
             foreach (var part in handedBack)
