@@ -129,10 +129,19 @@ public class XbrlFactExtractionService
     // Version 24: Polish EPS rows can prove cents. Only inline reports still holding an
     // exact hundredfold discrepancy on the affected lines and units need another read.
     // Version 25: judge all periods of a disputed JSON per-share line from the retained report.
-    public const int CurrentVersion = 25;
+    // Version 26: two prefixes of a European report that differ only by letter case are read as two. The replay is
+    // every European inline report an earlier version gave up on (EsefRefusalReplayVersion).
+    public const int CurrentVersion = 26;
 
     /// <summary>The first read covering other periods of a disputed JSON line.</summary>
     internal const int JsonPerShareReplayVersion = 25;
+
+    /// <summary>
+    /// The version of the rules a European inline report is refused by (<see cref="EsefRefusal"/>). A refused report is
+    /// read again only when this rises, so raise it with <see cref="CurrentVersion"/> when a rule or the parser behind
+    /// it starts to read a shape it refused.
+    /// </summary>
+    internal const int EsefRefusalReplayVersion = 26;
 
     /// <summary>Reports below this version still need the original replay, including JSON.</summary>
     internal const int FirstMinorUnitReplayVersion = 23;
@@ -177,6 +186,20 @@ public class XbrlFactExtractionService
         if (document.XbrlFactsAttemptVersion < CurrentVersion)
             document.XbrlFactsAttempts = 0;
         document.XbrlFactsAttemptVersion = CurrentVersion;
+    }
+
+    /// <summary>
+    /// Counts one failed reading. A report its own parser refuses gives the same answer every time, so it stops at the
+    /// limit at once and waits for <see cref="EsefRefusalReplayVersion"/>; any other failure keeps its remaining tries.
+    /// Returns whether the report was refused.
+    /// </summary>
+    public static bool FailAttempt(Document document, Exception exception)
+    {
+        var refused = EsefRefusal.IsRefusal(exception);
+        document.XbrlFactsAttempts = refused
+            ? Document.MaxXbrlFactsAttempts
+            : document.XbrlFactsAttempts + 1;
+        return refused;
     }
 
     /// <summary>The version recent Form 8-K / 8-K/A inline envelopes were last re-read at for cover renames.</summary>

@@ -141,7 +141,7 @@ public class EsefAnnualPeriodTests
     [InlineData("rebound", false)]
     [InlineData("uppercase-instance", false)]
     [InlineData("unbound-qname", false)]
-    [InlineData("case-collision", false)]
+    [InlineData("case-collision", true)]
     [InlineData("aliased-scenario", false)]
     [InlineData("aliased-segment", false)]
     [InlineData("root-alias-unused", true)]
