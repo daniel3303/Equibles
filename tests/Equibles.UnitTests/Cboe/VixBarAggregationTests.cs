@@ -6,11 +6,11 @@ namespace Equibles.UnitTests.Cboe;
 /// <summary>
 /// Pins the weekly and monthly VIX roll-up: first open, highest high, lowest low, last close,
 /// dated by the last session, and Partial only when the requested window cuts a period's
-/// weekdays or the period is still trading.
+/// weekdays or the period's last session is not stored yet.
 /// </summary>
 public class VixBarAggregationTests
 {
-    // A today after every period in a test, so only the window decides Partial there.
+    // A newest stored session after every period in a test, so only the window decides Partial there.
     private static readonly DateOnly Settled = new(2027, 6, 1);
 
     private static CboeVixDaily Day(
@@ -150,7 +150,7 @@ public class VixBarAggregationTests
     }
 
     [Fact]
-    public void Monthly_TheCurrentMonth_IsPartialEvenWhenTheWindowCoversIt()
+    public void Monthly_AMonthWhoseLastSessionIsNotStored_IsPartialEvenWhenTheWindowCoversIt()
     {
         var daily = new[] { Day(new DateOnly(2026, 12, 1), 16m, 17m, 15m, 16.5m) };
 
@@ -163,5 +163,74 @@ public class VixBarAggregationTests
         );
 
         bars.Should().ContainSingle().Which.Partial.Should().BeTrue();
+    }
+
+    [Fact]
+    public void Weekly_OnSaturdayBeforeFridaysRowIsStored_IsPartial()
+    {
+        // Friday 2026-12-18 trades, but its row lands on Saturday evening: until then the newest
+        // stored session is Thursday 2026-12-17, so the week must not read as settled.
+        var daily = new[]
+        {
+            Day(new DateOnly(2026, 12, 14), 16m, 17m, 15m, 16.5m),
+            Day(new DateOnly(2026, 12, 17), 17m, 18m, 16m, 17.5m),
+        };
+
+        var bars = VixBarAggregation.Aggregate(
+            daily,
+            VixBarInterval.Weekly,
+            new DateOnly(2026, 12, 14),
+            new DateOnly(2026, 12, 19),
+            new DateOnly(2026, 12, 17)
+        );
+
+        var bar = bars.Should().ContainSingle().Subject;
+        bar.Date.Should().Be(new DateOnly(2026, 12, 17));
+        bar.Partial.Should().BeTrue();
+    }
+
+    [Fact]
+    public void Weekly_OnceFridaysRowIsStored_IsSettled()
+    {
+        var daily = new[]
+        {
+            Day(new DateOnly(2026, 12, 14), 16m, 17m, 15m, 16.5m),
+            Day(new DateOnly(2026, 12, 18), 17m, 18m, 16m, 17.5m),
+        };
+
+        var bars = VixBarAggregation.Aggregate(
+            daily,
+            VixBarInterval.Weekly,
+            new DateOnly(2026, 12, 14),
+            new DateOnly(2026, 12, 19),
+            new DateOnly(2026, 12, 18)
+        );
+
+        bars.Should().ContainSingle().Which.Partial.Should().BeFalse();
+    }
+
+    [Fact]
+    public void Weekly_EndingOnAHoliday_SettlesOnceTheNextSessionIsStored()
+    {
+        // Good Friday 2026-04-03 has no session, so the week's newest row is Thursday.
+        var daily = new[] { Day(new DateOnly(2026, 4, 2), 16m, 17m, 15m, 16.5m) };
+
+        var waiting = VixBarAggregation.Aggregate(
+            daily,
+            VixBarInterval.Weekly,
+            new DateOnly(2026, 3, 30),
+            new DateOnly(2026, 4, 5),
+            new DateOnly(2026, 4, 2)
+        );
+        var settled = VixBarAggregation.Aggregate(
+            daily,
+            VixBarInterval.Weekly,
+            new DateOnly(2026, 3, 30),
+            new DateOnly(2026, 4, 5),
+            new DateOnly(2026, 4, 6)
+        );
+
+        waiting.Should().ContainSingle().Which.Partial.Should().BeTrue();
+        settled.Should().ContainSingle().Which.Partial.Should().BeFalse();
     }
 }

@@ -39,7 +39,8 @@ public class CboeToolsVixIntervalTests
         text.Should().Contain("CBOE Volatility Index (VIX), weekly:");
         text.Should().Contain("| Date | Week of | Open | High | Low | Close |");
         text.Should().Contain("| 2026-11-13 | 2026-11-09 | 18.00 | 24.00 | 16.00 | 22.25 |");
-        text.Should().Contain("| 2026-11-16 | 2026-11-16 | 22.00 | 23.00 | 21.00 | 22.91 |");
+        // The week of 2026-11-16 has no row after Monday stored, so it is not settled yet.
+        text.Should().Contain("| 2026-11-16* | 2026-11-16 | 22.00 | 23.00 | 21.00 | 22.91 |");
         text.Should().NotContain("2026-11-09 | 2026-11-09");
         scope.Get<VixHistoryCapture>().Should().BeNull();
     }
@@ -78,6 +79,43 @@ public class CboeToolsVixIntervalTests
 
         text.Should().Contain("| 2026-09-15* | 2026-09 |");
         text.Should().Contain("_* The date range covers only part of this period");
+    }
+
+    [Fact]
+    public async Task GetVixHistory_Weekly_ASaturdayCallBeforeFridaysRowIsStored_MarksTheWeekPartial()
+    {
+        await using var ctx = NewContext();
+        ctx.Set<CboeVixDaily>()
+            .AddRange(
+                Day(new DateOnly(2026, 12, 14), 16m, 17m, 15m, 16.5m),
+                Day(new DateOnly(2026, 12, 17), 17m, 18m, 16m, 17.5m)
+            );
+        await ctx.SaveChangesAsync();
+
+        var text = await NewTools(ctx)
+            .GetVixHistory("2026-12-14", "2026-12-19", interval: "weekly");
+
+        text.Should().Contain("| 2026-12-17* | 2026-12-14 |");
+        text.Should().Contain("or its last session is not stored yet");
+    }
+
+    [Fact]
+    public async Task GetVixHistory_Weekly_ANewerSessionOutsideTheRange_SettlesTheWeek()
+    {
+        await using var ctx = NewContext();
+        ctx.Set<CboeVixDaily>()
+            .AddRange(
+                Day(new DateOnly(2026, 12, 14), 16m, 17m, 15m, 16.5m),
+                Day(new DateOnly(2026, 12, 18), 17m, 18m, 16m, 17.5m),
+                Day(new DateOnly(2026, 12, 21), 18m, 19m, 17m, 18.5m)
+            );
+        await ctx.SaveChangesAsync();
+
+        var text = await NewTools(ctx)
+            .GetVixHistory("2026-12-14", "2026-12-18", interval: "weekly");
+
+        text.Should().Contain("| 2026-12-18 | 2026-12-14 |");
+        text.Should().NotContain("*");
     }
 
     [Fact]

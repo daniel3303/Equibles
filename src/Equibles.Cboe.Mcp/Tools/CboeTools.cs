@@ -139,6 +139,7 @@ public class CboeTools
                 if (barInterval != VixBarInterval.Daily)
                     return await RenderAggregatedVix(
                         rangeQuery,
+                        await _vixRepository.GetLatestDate().FirstOrDefaultAsync(),
                         barInterval,
                         start,
                         end,
@@ -176,8 +177,11 @@ public class CboeTools
     // The window's daily rows are bounded by the date range (VIX has one row per session), so
     // they roll up in memory; the newest maxResults bars are kept, oldest first. The capture
     // stays daily-only: its rows are CboeVixDaily candles, which a rolled-up bar is not.
+    // latestStored is the newest session of the whole series, not of the range, so a period
+    // whose last session is not stored yet stays partial.
     private static async Task<string> RenderAggregatedVix(
         IQueryable<CboeVixDaily> rangeQuery,
+        DateOnly latestStored,
         VixBarInterval interval,
         DateOnly start,
         DateOnly end,
@@ -185,13 +189,7 @@ public class CboeTools
     )
     {
         var daily = await rangeQuery.OrderBy(v => v.Date).ToListAsync();
-        var bars = VixBarAggregation.Aggregate(
-            daily,
-            interval,
-            start,
-            end,
-            DateOnly.FromDateTime(DateTime.UtcNow)
-        );
+        var bars = VixBarAggregation.Aggregate(daily, interval, start, end, latestStored);
 
         var shown = bars.Skip(Math.Max(0, bars.Count - maxResults)).ToList();
         var label = interval == VixBarInterval.Weekly ? "weekly" : "monthly";
@@ -220,7 +218,7 @@ public class CboeTools
         if (shown.Any(bar => bar.Partial))
             table +=
                 Environment.NewLine
-                + "_* The date range covers only part of this period, so the bar is not a complete week or month._";
+                + "_* The date range covers only part of this period, or its last session is not stored yet, so the bar is not a complete week or month._";
         return table
             + Environment.NewLine
             + "_Each bar rolls up the stored daily candles (first open, highest high, lowest low, last close) and is dated by its last session._";

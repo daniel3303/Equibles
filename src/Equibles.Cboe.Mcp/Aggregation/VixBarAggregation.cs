@@ -28,14 +28,16 @@ public static class VixBarAggregation
     }
 
     // Bars oldest first. The window is the requested [start, end], so a bucket the window starts
-    // or ends inside is marked Partial. So is one whose last weekday is today or later: a window
-    // reaching the period's end does not mean its sessions have traded.
+    // or ends inside is marked Partial. So is one whose last weekday is after latestStored, the
+    // newest session stored for the whole series: a session's row lands about a day after it
+    // trades, so a period can read as finished before its last session is stored. A period that
+    // ends on a holiday settles once the next session is stored.
     public static List<VixBar> Aggregate(
         IEnumerable<CboeVixDaily> daily,
         VixBarInterval interval,
         DateOnly start,
         DateOnly end,
-        DateOnly today
+        DateOnly latestStored
     ) =>
         daily
             .OrderBy(day => day.Date)
@@ -54,7 +56,7 @@ public static class VixBarAggregation
                     days[^1].Close,
                     start > FirstWeekday(periodStart, periodEnd)
                         || end < LastWeekday(periodStart, periodEnd)
-                        || LastWeekday(periodStart, periodEnd) >= today
+                        || LastWeekday(periodStart, periodEnd) > latestStored
                 );
             })
             .ToList();
