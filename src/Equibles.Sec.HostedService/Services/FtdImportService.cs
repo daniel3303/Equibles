@@ -3145,27 +3145,24 @@ public class FtdImportService
         // A row lowered while the tickers were looked up is left for the next cycle.
         await using var transaction = await stateRepo.BeginTransaction(cancellationToken);
         var taken = (await stateRepo.TakeUnchanged(listedOnce, cancellationToken)).ToHashSet();
-        var oldest = listedOnce
-            .Where(state => taken.Contains(state.Name))
-            .Min(state => state.Floor);
-        if (oldest != null)
-        {
-            var files = GetFileNames(OldestAvailableDate);
-            var index = files.IndexOf(FileNameOf(oldest.Value));
-            if (index >= 0)
-                await stateRepo.MoveBack(
-                    ListedRecordSweepCursorName,
-                    index == 0 ? null : FrontierOf(files[index - 1]),
-                    cancellationToken
-                );
-        }
-        await transaction.CommitAsync(cancellationToken);
         if (taken.Count == 0)
             return;
+        // The first file to read again. A row that names no file of the archive says nothing about how
+        // far back to go, so the whole archive is read.
+        var files = GetFileNames(OldestAvailableDate);
+        var first = listedOnce
+            .Where(state => taken.Contains(state.Name))
+            .Min(state => state.Floor == null ? -1 : files.IndexOf(FileNameOf(state.Floor.Value)));
+        await stateRepo.Restart(
+            ListedRecordSweepCursorName,
+            first <= 0 ? null : FrontierOf(files[first - 1]),
+            cancellationToken
+        );
+        await transaction.CommitAsync(cancellationToken);
         _logger.LogInformation(
             "Listed-record FTD sweep: {Count} skipped ticker(s) now have one US listing; reading the archive again from {File}",
             taken.Count,
-            oldest == null ? null : FileNameOf(oldest.Value)
+            files[Math.Max(first, 0)]
         );
     }
 

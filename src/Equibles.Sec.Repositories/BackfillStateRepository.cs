@@ -91,21 +91,30 @@ public class BackfillStateRepository : BaseRepository<BackfillState>
     }
 
     /// <summary>
-    /// Moves a sweep back to the frontier, null for the beginning; one already there or earlier stays.
+    /// Sends a sweep back to the frontier, null for the beginning, unless it is there or earlier
+    /// already, and marks the row with a new token either way. A sweep that loaded the same frontier
+    /// before may have passed the file now owed, and <see cref="Advance"/> tells it by the token.
     /// </summary>
-    public Task MoveBack(string name, DateTime? floor, CancellationToken cancellationToken) =>
-        DbContext.Database.ExecuteSqlInterpolatedAsync(
+    public Task Restart(string name, DateTime? floor, CancellationToken cancellationToken)
+    {
+        var token = Guid.NewGuid();
+        // LEAST passes over a null, which here is the earliest frontier of all.
+        return DbContext.Database.ExecuteSqlInterpolatedAsync(
             $"""
-            UPDATE "BackfillState" SET "Floor" = {floor}::timestamptz
-            WHERE "Name" = {name} AND "Floor" IS NOT NULL
-              AND ({floor}::timestamptz IS NULL OR "Floor" > {floor}::timestamptz)
+            INSERT INTO "BackfillState" AS state ("Name", "RunToken") VALUES ({name}, {token})
+            ON CONFLICT ("Name") DO UPDATE SET
+                "RunToken" = EXCLUDED."RunToken",
+                "Floor" = CASE
+                    WHEN state."Floor" IS NULL OR {floor}::timestamptz IS NULL THEN NULL
+                    ELSE LEAST(state."Floor", {floor}::timestamptz) END
             """,
             cancellationToken
         );
+    }
 
     /// <summary>
     /// Moves a sweep from the frontier the caller loaded, or null when it had no row, to the next.
-    /// False, with nothing written, when the frontier has changed since.
+    /// False, with nothing written, when the frontier or its token has changed since.
     /// </summary>
     public async Task<bool> Advance(
         string name,
@@ -126,6 +135,7 @@ public class BackfillStateRepository : BaseRepository<BackfillState>
                     $"""
                     UPDATE "BackfillState" SET "Floor" = {floor}
                     WHERE "Name" = {name} AND "Floor" IS NOT DISTINCT FROM {loaded.Floor}::timestamptz
+                      AND "RunToken" IS NOT DISTINCT FROM {loaded.RunToken}::uuid
                     """,
                     cancellationToken
                 )

@@ -1,3 +1,4 @@
+using System.Net;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.Finra.Data.Models;
 using Equibles.IntegrationTests.Finra;
@@ -167,6 +168,157 @@ public class FtdReplayObligationTests(ParadeDbFixture fixture) : ParadeDbMcpTest
             .NotEqual([movedTo], "an undisturbed sweep moves on");
     }
 
+    private async Task<(DateTime? Floor, Guid? Token)> Place()
+    {
+        var state = await DbContext
+            .Set<BackfillState>()
+            .AsNoTracking()
+            .SingleAsync(row => row.Name == FtdImportService.ListedRecordSweepCursorName);
+        return (state.Floor, state.RunToken);
+    }
+
+    // A second sweep that takes what is owed and gets no file.
+    private async Task SweepWithoutAnswer() =>
+        await Import(onDownload: _ =>
+                throw new HttpRequestException("Unavailable", null, HttpStatusCode.BadGateway)
+            )
+            .BackfillListedRecords(CancellationToken.None);
+
+    public enum FirstPlace
+    {
+        Absent,
+        Beginning,
+        RightBeforeTheOwedFile,
+        BeforeTheOwedFile,
+        PastTheOwedFile,
+    }
+
+    [Theory]
+    [InlineData(FirstPlace.Absent)]
+    [InlineData(FirstPlace.Beginning)]
+    [InlineData(FirstPlace.RightBeforeTheOwedFile)]
+    [InlineData(FirstPlace.BeforeTheOwedFile)]
+    [InlineData(FirstPlace.PastTheOwedFile)]
+    public async Task Sweep_AnotherTookWhatIsOwedAndFailed_LeavesTheFileToTheNextSweep(
+        FirstPlace first
+    )
+    {
+        await SeedFund();
+        var files = FailsArchive.GetFileNames(FailsArchive.OldestFileDate);
+        var fromTheStart = first is FirstPlace.Absent or FirstPlace.Beginning;
+        // The first file this sweep reads, and the owed one.
+        var start = fromTheStart ? 0 : 100;
+        var owed = first switch
+        {
+            FirstPlace.RightBeforeTheOwedFile => start,
+            FirstPlace.PastTheOwedFile => start - 3,
+            _ => start + 2,
+        };
+        DateTime? place = fromTheStart ? null : FailsArchive.FrontierOf(files[start - 1]);
+        if (first != FirstPlace.Absent)
+            await SetState(FtdImportService.ListedRecordSweepCursorName, place);
+        // This sweep is at the last file it asked for when the pass owes one it has read already.
+        var last = files[start + 11];
+        var interrupted = false;
+
+        var hasMore = await Import(onDownload: async file =>
+            {
+                if (file != last)
+                    return;
+                interrupted = true;
+                await SetState(Marker, FailsArchive.FrontierOf(files[owed]));
+                await SweepWithoutAnswer();
+            })
+            .BackfillListedRecords(CancellationToken.None);
+
+        interrupted.Should().BeTrue();
+        hasMore.Should().BeTrue("the owed file is still to be read");
+        (await Stored(Marker)).Should().BeEmpty();
+        var (floor, token) = await Place();
+        floor
+            .Should()
+            .Be(
+                first == FirstPlace.PastTheOwedFile
+                    ? FailsArchive.FrontierOf(files[owed - 1])
+                    : place
+            );
+        token.Should().NotBeNull();
+
+        _downloaded.Clear();
+        await Import().BackfillListedRecords(CancellationToken.None);
+
+        _downloaded.Should().Contain(files[owed]);
+        (await Place()).Should().NotBe((floor, token), "an undisturbed sweep moves on");
+        (await Place()).Token.Should().Be(token, "only a sweep that takes what is owed marks it");
+    }
+
+    [Fact]
+    public async Task Sweep_AnotherWentBackAndCameToTheSamePlace_DoesNotMoveOnFromIt()
+    {
+        await SeedFund();
+        var files = FailsArchive.GetFileNames(FailsArchive.OldestFileDate);
+        var place = FailsArchive.FrontierOf(files[99]);
+        await SetState(FtdImportService.ListedRecordSweepCursorName, place);
+
+        await Import(onDownload: async file =>
+            {
+                if (file != files[100])
+                    return;
+                // Twelve files before this place, which one sweep reads.
+                await SetState(Marker, FailsArchive.FrontierOf(files[88]));
+                await Import().BackfillListedRecords(CancellationToken.None);
+                (await Place()).Floor.Should().Be(place);
+            })
+            .BackfillListedRecords(CancellationToken.None);
+
+        (await Place()).Floor.Should().Be(place);
+    }
+
+    [Theory]
+    [InlineData(null, true)]
+    [InlineData(null, false)]
+    [InlineData("2010-01-01", true)]
+    [InlineData("2010-01-01", false)]
+    public async Task Rewind_ATickerNamesNoFile_ReadsTheWholeArchive(string floor, bool withAnother)
+    {
+        await SeedFund();
+        DbContext.Add(
+            Equibles.TestSupport.EquityIssuerSeed.Create(
+                Cik: "0000970030",
+                Ticker: "OTHR",
+                Name: "Sample Other Co"
+            )
+        );
+        await DbContext.SaveChangesAsync();
+        await SetState(FtdImportService.ListedRecordSweepCursorName, Floor(new(2024, 6, 16)));
+        await SetState(
+            "Ftd.SkippedTicker:OTHR",
+            floor == null ? null : DateTime.SpecifyKind(DateTime.Parse(floor), DateTimeKind.Utc)
+        );
+        if (withAnother)
+            await Owe(OwedFirst);
+
+        await SweepWithoutAnswer();
+
+        (await Place()).Floor.Should().BeNull();
+        (await Stored(Marker)).Should().BeEmpty();
+        (await Stored("Ftd.SkippedTicker:OTHR")).Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task Sweep_NothingIsTaken_MovesOnWithoutMarkingItsPlace()
+    {
+        // The only owed file belongs to a ticker no listing has.
+        await SeedFund();
+        await SetState("Ftd.SkippedTicker:GONE", Floor(OwedEarlier));
+        await SetState(FtdImportService.ListedRecordSweepCursorName, Floor(new(2022, 2, 16)));
+
+        await Import().BackfillListedRecords(CancellationToken.None);
+
+        (await Place()).Should().Be((Floor(new(2022, 8, 16)), (Guid?)null));
+        (await Stored("Ftd.SkippedTicker:GONE")).Should().Equal(Floor(OwedEarlier));
+    }
+
     [Fact]
     public async Task Rewind_TheWriteFails_KeepsWhatIsOwedForTheRetry()
     {
@@ -197,7 +349,7 @@ public class FtdReplayObligationTests(ParadeDbFixture fixture) : ParadeDbMcpTest
         }
 
         (await Stored(Marker)).Should().Equal(Floor(OwedFirst));
-        (await Stored(FtdImportService.ListedRecordSweepCursorName)).Should().Equal(place);
+        (await Place()).Should().Be((place, (Guid?)null));
         await Import().BackfillListedRecords(CancellationToken.None);
         _downloaded.Should().Contain(FundImports.FailsFile(OwedFirst));
     }
