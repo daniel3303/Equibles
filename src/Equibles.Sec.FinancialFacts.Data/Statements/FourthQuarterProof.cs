@@ -133,7 +133,6 @@ public static class FourthQuarterProof
             plain != null
             || !CurrencyUnits.IsCurrency(year.Unit)
             // A sum of two lines carries one line's filing, but no filing states the sum.
-            || year.FinancialConceptId == BankTopLine.ConceptId
             || DepreciationTotal.IsSum(year)
             || quarters.Any(q => q.FinancialConceptId != year.FinancialConceptId)
             || OnTheYearsBasis([year, .. quarters]).Count != 4
@@ -151,9 +150,14 @@ public static class FourthQuarterProof
                 && totals?.Comparable(inputs.Select(v => v.Fact)) != false,
             Under(year.FinancialConceptId, evidence)
         );
-        return confirmed == null
-            ? null
-            : new FourthQuarterReading(year) { ConfirmedNineMonths = confirmed.Fact };
+        // No filing states a bank's sum either, so both lines behind it have to confirm it.
+        if (
+            confirmed == null
+            || year.FinancialConceptId == BankTopLine.ConceptId
+                && !BankSumParts.Confirm(year, quarters, confirmed.Fact)
+        )
+            return null;
+        return new FourthQuarterReading(year) { ConfirmedNineMonths = confirmed.Fact };
     }
 
     /// <summary>

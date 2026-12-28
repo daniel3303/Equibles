@@ -171,6 +171,134 @@ public class ConfirmedFourthQuarterTests
         Fourth(sums, []).Value.Should().Be(30_000_000m);
     }
 
+    // Net interest income and noninterest income, each filed by itself. The next year's reports round the
+    // first two quarters to the million and repeat both nine months.
+    private (List<FinancialFact> Interest, List<FinancialFact> Other) BankLines()
+    {
+        string[] records =
+        [
+            "2025-01-01 2025-03-31 424995000 66377000 Q1 2025-05-06 0000887343-25-000166",
+            "2025-01-01 2025-06-30 871441000 130839000 Q2 2025-08-06 0000887343-25-000233",
+            "2025-04-01 2025-06-30 446446000 64462000 Q2 2025-08-06 0000887343-25-000233",
+            "2025-01-01 2025-09-30 1376000000 208000000 Q3 2025-11-06 0000887343-25-000268",
+            "2025-07-01 2025-09-30 505000000 77000000 Q3 2025-11-06 0000887343-25-000268",
+            "2025-01-01 2025-12-31 2003000000 298000000 FullYear 2026-02-26 0000887343-26-000088",
+            "2025-01-01 2025-03-31 425000000 66000000 Q1 2026-05-05 0000887343-26-000135",
+            "2025-01-01 2025-06-30 871000000 131000000 Q2 2026-08-04 0000887343-26-000170",
+            "2025-04-01 2025-06-30 446000000 65000000 Q2 2026-08-04 0000887343-26-000170",
+            "2025-01-01 2025-09-30 1376000000 208000000 Q3 2026-11-05 0000887343-26-000188",
+            "2025-07-01 2025-09-30 505000000 77000000 Q3 2026-11-05 0000887343-26-000188",
+        ];
+        return (Line(2), Line(3));
+
+        List<FinancialFact> Line(int column)
+        {
+            var concept = Guid.NewGuid();
+            var facts = Parse(
+                string.Join(
+                    '\n',
+                    records
+                        .Select(record => record.Split(' '))
+                        .Select(f => $"{f[0]} {f[1]} {f[column]} {f[4]} {f[5]} {f[6]}")
+                )
+            );
+            facts.ForEach(f => f.FinancialConceptId = concept);
+            return facts;
+        }
+    }
+
+    // Only the addition is the reader's own while each line is filed and confirmed by itself. Moving an
+    // amount between the lines keeps every total and still leaves the lines unconfirmed.
+    [Theory]
+    [InlineData("nothing", 717_000_000)]
+    [InlineData("the year's part is calculated", null)]
+    [InlineData("a quarter's part is worked out", null)]
+    [InlineData("a quarter's part has another tag", null)]
+    [InlineData("a filing restates one part of the year alone", null)]
+    [InlineData("the year moves an amount between the parts", null)]
+    [InlineData("a quarter moves an amount between the parts", null)]
+    [InlineData("the repeated nine months move an amount between the parts", null)]
+    public void History_BankSum_ConfirmsNineMonthsOnlyThroughItsFiledParts(
+        string change,
+        int? expected
+    )
+    {
+        var (interest, other) = BankLines();
+        switch (change)
+        {
+            case "the year's part is calculated":
+                other[5] = other[5].RestampedAsComputed(2025, SecFiscalPeriod.FullYear);
+                break;
+            case "a quarter's part is worked out":
+                var stated = other[10];
+                other[10] = new FinancialFact
+                {
+                    EquityIssuerId = stated.EquityIssuerId,
+                    FinancialConceptId = stated.FinancialConceptId,
+                    Unit = stated.Unit,
+                    PeriodType = stated.PeriodType,
+                    PeriodStart = stated.PeriodStart,
+                    PeriodEnd = stated.PeriodEnd,
+                    Value = stated.Value,
+                    FiscalYear = stated.FiscalYear,
+                    FiscalPeriod = stated.FiscalPeriod,
+                    Form = stated.Form,
+                    FiledDate = stated.FiledDate,
+                    AccessionNumber = stated.AccessionNumber,
+                    WorkedOutFrom = [other[9], other[7]],
+                };
+                break;
+            case "a quarter's part has another tag":
+                other[8].FinancialConceptId = Guid.NewGuid();
+                break;
+            case "a filing restates one part of the year alone":
+                other.Add(Later(other[5], 299_000_000m));
+                break;
+            case "the year moves an amount between the parts":
+                interest.Add(Later(interest[5], 2_013_000_000m));
+                other.Add(Later(other[5], 288_000_000m));
+                break;
+            case "a quarter moves an amount between the parts":
+                interest[6].Value += 1_000_000m;
+                other[6].Value -= 1_000_000m;
+                break;
+            case "the repeated nine months move an amount between the parts":
+                interest[9].Value += 1_000_000m;
+                other[9].Value -= 1_000_000m;
+                break;
+        }
+
+        var (sums, _) = BankTopLine.Fold([], interest, other, new Dictionary<Guid, int>());
+        var fourth = Fourth(sums, [], 2025);
+
+        (fourth?.Value).Should().Be(expected);
+        if (expected != null)
+        {
+            fourth
+                .WorkedOutFrom.Select(f => f.Value)
+                .Should()
+                .Equal(2_301_000_000m, 1_584_000_000m);
+            fourth.FiledDate.Should().Be(new DateOnly(2026, 11, 5));
+        }
+
+        FinancialFact Later(FinancialFact fact, decimal value) =>
+            new()
+            {
+                EquityIssuerId = fact.EquityIssuerId,
+                FinancialConceptId = fact.FinancialConceptId,
+                Unit = fact.Unit,
+                PeriodType = fact.PeriodType,
+                PeriodStart = fact.PeriodStart,
+                PeriodEnd = fact.PeriodEnd,
+                Value = value,
+                FiscalYear = fact.FiscalYear,
+                FiscalPeriod = fact.FiscalPeriod,
+                Form = DocumentType.TenKa,
+                FiledDate = new DateOnly(2026, 3, 20),
+                AccessionNumber = "annual-amendment",
+            };
+    }
+
     [Fact]
     public void History_DepreciationSums_ConfirmNoNineMonths()
     {
