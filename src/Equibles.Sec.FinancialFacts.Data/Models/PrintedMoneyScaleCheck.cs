@@ -70,7 +70,7 @@ public class PrintedMoneyScaleCheck
 
     public DateTime JudgedAt { get; set; }
 
-    /// <summary>What the page prints of the report's per-share figures. Nothing writes it yet.</summary>
+    /// <summary>Terminal per-share observation for its own content and version. Null while pending.</summary>
     [Column(TypeName = "jsonb")]
     public string PerShare { get; set; }
 

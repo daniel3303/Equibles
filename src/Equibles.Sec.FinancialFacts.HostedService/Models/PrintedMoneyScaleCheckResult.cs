@@ -13,5 +13,10 @@ public class PrintedMoneyScaleCheckResult
     /// <summary>The reports that were too large, took too long or could not be read.</summary>
     public int NotJudged { get; set; }
 
-    public int Checked => Judged + NotJudged;
+    /// <summary>Includes successful reads with no eligible figures.</summary>
+    public int PerShareObserved { get; set; }
+
+    public int PerShareNotJudged { get; set; }
+
+    public int Checked => Judged + NotJudged + PerShareObserved + PerShareNotJudged;
 }

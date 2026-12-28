@@ -44,6 +44,7 @@ Running and maintaining a self-hosted Equibles deployment. Configuration catalog
 | `Worker__TickersToSync__N` (array) | unset → all tickers | Restrict every scraper to a list of tickers. Each entry as a separate env var: `Worker__TickersToSync__0=AAPL`, `Worker__TickersToSync__1=MSFT`, etc. |
 | `ClassDistributionReview__Enabled` | `false` | Set `ClassDistributionReview__Enabled=true` in `.env` to check up to eight payments against SEC filings after a successful daily year-end refresh for departed filers. The worker can reclassify confirmed payments as shares. A missing or invalid value leaves the review off. Profile and year-end refreshes continue either way. |
 | `PrintedMoneyScaleCheck__Enabled` | `true` | The worker records whether the units European reports print agree with the scale of their money tags. It reads stored reports only and changes no figure. Set it to `false` to turn the check off. |
+| `PrintedMoneyScaleCheck__PerShareEnabled` | `false` | Opt into recording printed per-share observations in the same worker and batch budget. Requires the money check to be enabled. It changes no reported amount. |
 
 ## Per-scraper tuning
 

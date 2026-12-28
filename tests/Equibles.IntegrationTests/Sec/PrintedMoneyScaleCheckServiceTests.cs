@@ -37,7 +37,7 @@ namespace Equibles.IntegrationTests.Sec;
 /// its figures.
 /// </summary>
 [Collection(ParadeDbCollection.Name)]
-public class PrintedMoneyScaleCheckServiceTests : ParadeDbMcpTestBase
+public partial class PrintedMoneyScaleCheckServiceTests : ParadeDbMcpTestBase
 {
     private const string Lei = "549300JUGBT2EH17X827";
 
