@@ -160,10 +160,7 @@ public class InlineXbrlParserContinuedCoverTests
                     + Fragment("c1", " Units Representing", "c2"),
                 "Common Units Representing Interests"
             },
-            {
-                Title("Common", "c1") + Fragment("c1", "<ix:exclude> Units</ix:exclude>"),
-                "Common"
-            },
+            { Title("Common", "c1") + Fragment("c1", "<ix:exclude> Units</ix:exclude>"), "Common" },
             { Title("Common<ix:exclude> (see page 2)</ix:exclude>"), "Common" },
             { Cell(Title("Common") + " Units"), "Common Units" },
             { Cell(Title("Common", "c1") + Fragment("c1", " ") + " Units"), "Common Units" },
@@ -306,8 +303,7 @@ public class InlineXbrlParserContinuedCoverTests
     private static InlineXbrlParseResult Parse(string body) =>
         new InlineXbrlParser().ParseEnvelope(DocOpen + Context + body + "</body></html>");
 
-    private static string Cell(string content) =>
-        $"<table><tr><td>{content}</td></tr></table>";
+    private static string Cell(string content) => $"<table><tr><td>{content}</td></tr></table>";
 
     private static string Title(string content, string continuedAt = null) =>
         "<ix:nonNumeric name=\"dei:Security12bTitle\" contextRef=\"C\""
