@@ -80,6 +80,21 @@ public static class RecordedBankQuarters
         0000000001-13-000003 10-K 2013-03-13 2011-04-01 2011-06-30 2011 Q2 NII=13725 GROSS=18181 PROV2=2618 PRETAX=4283 NI=2615
         """;
 
+    /// <summary>A comparative column can carry the same fiscal label as the filing's current quarter.</summary>
+    public static string SplitQuarterWithCurrent(string comparativeStamp) =>
+        SplitQuarter.Replace(
+            "10-Q 2012-08-07 2011-04-01 2011-06-30 2011 Q2",
+            $"10-Q 2012-08-07 2011-04-01 2011-06-30 {comparativeStamp}"
+        )
+        + "\n0000000001-12-000002 10-Q 2012-08-07 2012-04-01 2012-06-30 2012 Q2 NII=14100 NONII=3900 NI=3000";
+
+    public static string SplitQuarterWithEarlierAnnualDisclosure()
+    {
+        var rows = SplitQuarterWithCurrent("2011 Q2");
+        return "0000000001-12-000001 10-K 2012-03-01 2011-04-01 2011-06-30 2011 FY NONII=3558"
+            + rows[rows.IndexOf('\n')..];
+    }
+
     /// <summary>Zions' 2011: the 10-K for 2012 moves income between interest and other income, quarter by quarter.</summary>
     public const string Zions = """
         0001193125-11-216704 10-Q 2011-08-09 2011-03-31 2011-06-30 2011 Q2 NII=416172 NONII=128349 GROSS=558666 IE=142494 AFTER=414842 COST=416256 TAX=54325 PROFIT=72610 NI=72875 DOMESTIC=126935 PROV=1330 PROV2=-574 IMPAIRMENT=5158
