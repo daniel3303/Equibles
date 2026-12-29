@@ -519,50 +519,79 @@ public class FinancialFactsToolsBankStatedTotalsTests(ParadeDbFixture fixture)
         const string own = "0000000001-12-000001";
         // The fees' own annual and three quarters leave a $1.2m remainder. The bank's filings identify the
         // fees as a part, while the separate statement column can prove the quarter's revenue.
-        var rows = """
-            0000000001-11-000010 10-Q 2011-05-09 2011-01-01 2011-03-31 2011 Q1 NII=13500 NONII=3500 FEE2=1000
-            0000000001-11-000001 10-Q 2011-08-08 2011-04-01 2011-06-30 2011 Q2 FEE2=1000
-            0000000001-11-000012 10-Q 2011-11-08 2011-07-01 2011-09-30 2011 Q3 NII=13900 NONII=3600 FEE2=1000
-            0000000001-12-000001 10-K 2012-02-14 2011-01-01 2011-12-31 2011 FY NII=170000 NONII=47000 FEE2=4200
-            0000000001-12-000001 10-K 2012-02-14 2011-10-01 2011-12-31 2011 Q4 NII=146443 OPINC=15585 AFTER=140356 COST=95034 PROV2=6087 DOMESTIC=60907
-            0000000001-12-000019 10-Q 2012-05-09 2011-01-01 2011-03-31 2011 Q1 NII=13500 AFTER=13000 COST=8000
-            0000000001-12-000020 10-Q 2012-11-08 2011-07-01 2011-09-30 2011 Q3 NII=14900 AFTER=14500 COST=10000
-            0000000001-13-000001 10-K 2013-02-14 2011-01-01 2011-12-31 2011 FY NII=170000 AFTER=160000 COST=130000
-            """ + "\n" + RecordedBankQuarters.SplitQuarter;
+        var rows =
+            """
+                0000000001-11-000010 10-Q 2011-05-09 2011-01-01 2011-03-31 2011 Q1 NII=13500 NONII=3500 FEE2=1000
+                0000000001-11-000001 10-Q 2011-08-08 2011-04-01 2011-06-30 2011 Q2 FEE2=1000
+                0000000001-11-000012 10-Q 2011-11-08 2011-07-01 2011-09-30 2011 Q3 NII=13900 NONII=3600 FEE2=1000
+                0000000001-12-000001 10-K 2012-02-14 2011-01-01 2011-12-31 2011 FY NII=170000 NONII=47000 FEE2=4200
+                0000000001-12-000001 10-K 2012-02-14 2011-10-01 2011-12-31 2011 Q4 NII=146443 OPINC=15585 AFTER=140356 COST=95034 PROV2=6087 DOMESTIC=60907
+                0000000001-12-000019 10-Q 2012-05-09 2011-01-01 2011-03-31 2011 Q1 NII=13500 AFTER=13000 COST=8000
+                0000000001-12-000020 10-Q 2012-11-08 2011-07-01 2011-09-30 2011 Q3 NII=14900 AFTER=14500 COST=10000
+                0000000001-13-000001 10-K 2013-02-14 2011-01-01 2011-12-31 2011 FY NII=170000 AFTER=160000 COST=130000
+                """
+            + "\n"
+            + RecordedBankQuarters.SplitQuarter;
         if (contradicted)
-            rows += "\n0000000001-13-000004 10-K 2013-02-14 2011-10-01 2011-12-31 2011 Q4 NONII=14999";
+            rows +=
+                "\n0000000001-13-000004 10-K 2013-02-14 2011-10-01 2011-12-31 2011 Q4 NONII=14999";
         var payload = PrintedFourth().Payload;
         payload.Columns[0].PeriodEnd = new DateOnly(2011, 12, 31);
-        var issuer = await Seed(rows, new RecordedBankStatements.Statement(
-            own, DocumentType.TenK, new(2012, 2, 14), new(2011, 12, 31), payload
-        ));
+        var issuer = await Seed(
+            rows,
+            new RecordedBankStatements.Statement(
+                own,
+                DocumentType.TenK,
+                new(2012, 2, 14),
+                new(2011, 12, 31),
+                payload
+            )
+        );
 
         var repository = new StatementFactRepository(Reads);
         var concepts = new FinancialConceptRepository(Reads);
         var bank = await BankTopLineFacts.Load(repository, concepts, issuer.Id);
         var without = await BankRevenueSeries.LoadWithReplacedYears(
-            repository, bank, [], ComparableRevenueTotals.None, issuer.Id,
-            firstFiled: null, statements: null, AnnualFactRows.Empty, _ => false
+            repository,
+            bank,
+            [],
+            ComparableRevenueTotals.None,
+            issuer.Id,
+            firstFiled: null,
+            statements: null,
+            AnnualFactRows.Empty,
+            _ => false
         );
         var with = await BankRevenueSeries.LoadWithReplacedYears(
-            repository, bank, [], ComparableRevenueTotals.None, issuer.Id,
-            firstFiled: null, statements: null, AnnualFactRows.Empty,
+            repository,
+            bank,
+            [],
+            ComparableRevenueTotals.None,
+            issuer.Id,
+            firstFiled: null,
+            statements: null,
+            AnnualFactRows.Empty,
             row => row.FiscalYear == 2011 && row.FiscalPeriod == SecFiscalPeriod.Q4
         );
-        without.Today.Should().ContainSingle(row =>
-            row.FiscalYear == 2011 && row.FiscalPeriod == SecFiscalPeriod.Q2
-        ).Which.FiledDate.Should().Be(new DateOnly(2013, 3, 13));
+        without
+            .Today.Should()
+            .ContainSingle(row => row.FiscalYear == 2011 && row.FiscalPeriod == SecFiscalPeriod.Q2)
+            .Which.FiledDate.Should()
+            .Be(new DateOnly(2013, 3, 13));
         without.WithheldYears.Should().Contain(row => row.FiscalYear == 2011);
-        with.WithheldYears.Select(row => row.FiscalYear).Should()
+        with.WithheldYears.Select(row => row.FiscalYear)
+            .Should()
             .Equal(without.WithheldYears.Select(row => row.FiscalYear));
         with.ReplacedYears.Should().BeEquivalentTo(without.ReplacedYears);
         with.Today.Any(row => row.FiscalYear == 2011 && row.FiscalPeriod == SecFiscalPeriod.Q4)
-            .Should().Be(!contradicted);
+            .Should()
+            .Be(!contradicted);
 
         foreach (var option in new[] { null, new AsFirstFiledRevenueQuarterOptIn() })
         {
             var series = await Facts(option).GetFinancialFact("BANK", "revenue");
-            var statement = await Statements(option).GetFinancialStatement("BANK", "income", 2011, "Q4");
+            var statement = await Statements(option)
+                .GetFinancialStatement("BANK", "income", 2011, "Q4");
             if (contradicted)
             {
                 Rows(series).Should().NotContain(row => row.Contains("| 2011 | Q4 |"));
@@ -570,7 +599,9 @@ public class FinancialFactsToolsBankStatedTotalsTests(ParadeDbFixture fixture)
             }
             else
             {
-                Rows(series).Should().ContainSingle(row => row.Contains("| 2011 | Q4 | $162,028,000 |"));
+                Rows(series)
+                    .Should()
+                    .ContainSingle(row => row.Contains("| 2011 | Q4 | $162,028,000 |"));
                 statement.Should().Contain("| Revenue | $162,028,000 |");
             }
         }

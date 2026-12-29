@@ -672,7 +672,10 @@ public class FinancialStatementTools
         var revenueConceptIds = revenueConcepts.Keys.ToHashSet();
         bool IsUnconfirmedFee(FinancialFact fact) =>
             bank != null
-            && bank.Proof.WithholdsFee(fact, revenueConcepts.GetValueOrDefault(fact.FinancialConceptId))
+            && bank.Proof.WithholdsFee(
+                fact,
+                revenueConcepts.GetValueOrDefault(fact.FinancialConceptId)
+            )
             && bank.Proof.For(fact) == null;
         List<FinancialFact> RemovedFrom(IEnumerable<FinancialFact> flows) =>
             revenueTotals.RemovedFrom(
@@ -783,9 +786,10 @@ public class FinancialStatementTools
                     var refused = new HashSet<Guid>();
                     // A reported fee without a proven total leaves the revenue line empty and cannot bar its
                     // independently proven quarter as first filed.
-                    var firstFiledInputs = bank == null
-                        ? withQuarters
-                        : withQuarters.FindAll(f => !IsUnconfirmedFee(f));
+                    var firstFiledInputs =
+                        bank == null
+                            ? withQuarters
+                            : withQuarters.FindAll(f => !IsUnconfirmedFee(f));
                     revenueAsFirstFiled = StatementFourthQuarter
                         .Append(
                             firstFiledInputs,
