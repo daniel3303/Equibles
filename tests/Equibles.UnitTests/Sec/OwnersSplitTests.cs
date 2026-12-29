@@ -23,6 +23,42 @@ public class OwnersSplitTests
         Proven([Fact(3_468)], [Fact(2_665)], [Fact(805)]).Should().BeEmpty();
     }
 
+    // A zero explains no difference, however coarsely the figures are rounded; an equal total proves itself.
+    [Theory]
+    [InlineData(3_469, 3_468, -6, false)]
+    [InlineData(3_469, 3_469, -6, true)]
+    [InlineData(3_469, 3_469, null, true)]
+    public void ProvenTotals_AZeroForTheMinorities_ProvesOnlyAnEqualTotal(
+        int total,
+        int parent,
+        int? decimals,
+        bool leaves
+    )
+    {
+        Proven(
+                [Fact(total, decimals: decimals)],
+                [Fact(parent, decimals: decimals)],
+                [Fact(0, decimals: decimals)]
+            )
+            .Should()
+            .HaveCount(leaves ? 1 : 0);
+    }
+
+    // Trailing zeros are no rounding: 2,665 and 805 miss 3,469 by one unless the filing says it rounds.
+    [Theory]
+    [InlineData(3_469, false)]
+    [InlineData(3_470, true)]
+    public void ProvenTotals_NoStatedPrecision_NeedsAnExactSum(int total, bool leaves)
+    {
+        Proven(
+                [Fact(total, decimals: null)],
+                [Fact(2_665, decimals: null)],
+                [Fact(805, decimals: null)]
+            )
+            .Should()
+            .HaveCount(leaves ? 1 : 0);
+    }
+
     [Fact]
     public void ProvenTotals_OutflowsTaggedNegative_AddUpBySize()
     {
@@ -70,13 +106,14 @@ public class OwnersSplitTests
         decimal millions,
         string filing = "report",
         string unit = "EUR",
-        int year = 2025
+        int year = 2025,
+        int? decimals = -6
     ) =>
         new()
         {
             EquityIssuerId = Issuer,
             Value = millions * 1_000_000m,
-            Decimals = -6,
+            Decimals = decimals,
             Unit = unit,
             PeriodType = FactPeriodType.Duration,
             PeriodStart = new DateOnly(year, 1, 1),

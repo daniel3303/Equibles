@@ -43,13 +43,22 @@ public sealed record OwnersSplit(string TotalTag, string ParentTag, string Minor
             .ToList();
     }
 
-    // Companies tag their outflows with either sign, so the sizes are added.
-    private static bool AddsUp(FinancialFact total, FinancialFact parent, FinancialFact minority) =>
-        CostSign.HalfUnit(total.Value, total.Decimals) is { } totalHalf
-        && CostSign.HalfUnit(parent.Value, parent.Decimals) is { } parentHalf
-        && CostSign.HalfUnit(minority.Value, minority.Decimals) is { } minorityHalf
-        && Math.Abs(Math.Abs(parent.Value) + Math.Abs(minority.Value) - Math.Abs(total.Value))
-            <= totalHalf + parentHalf + minorityHalf;
+    // Companies tag their outflows with either sign, so the sizes are added. A zero for the minorities explains no
+    // difference, so beside one the parent's line has to be the total itself.
+    private static bool AddsUp(FinancialFact total, FinancialFact parent, FinancialFact minority)
+    {
+        var gap = Math.Abs(
+            Math.Abs(parent.Value) + Math.Abs(minority.Value) - Math.Abs(total.Value)
+        );
+        return minority.Value == 0m
+            ? gap == 0m
+            : Rounding(total) + Rounding(parent) + Rounding(minority) is { } allowed
+                && gap <= allowed;
+    }
+
+    // A figure whose filing states no precision hides no rounding: trailing zeros can be the amount itself.
+    private static decimal? Rounding(FinancialFact fact) =>
+        fact.Decimals == null ? 0m : CostSign.HalfUnit(fact.Value, fact.Decimals);
 
     private static (
         Guid IssuerId,

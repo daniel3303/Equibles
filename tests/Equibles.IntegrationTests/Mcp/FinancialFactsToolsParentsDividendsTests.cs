@@ -25,7 +25,9 @@ public class FinancialFactsToolsParentsDividendsTests(ParadeDbFixture fixture)
     private const string Minorities =
         "DividendsPaidToNoncontrollingInterestsClassifiedAsFinancingActivities";
 
-    // 2025 reports, in millions of the filer's currency: Vinci's parts add up to its total within rounding, Equinor tags
+    private const string Operating = "CashFlowsFromUsedInOperatingActivities";
+
+    // 2025 reports, in millions of the filer's currency, all shown here as dollars: Vinci's parts add up to its total within rounding, Equinor tags
     // a part with nothing to add it to, and Petrobras states no total.
     public static TheoryData<string, decimal?, decimal?, decimal?, string> Filers =>
         new()
@@ -91,6 +93,29 @@ public class FinancialFactsToolsParentsDividendsTests(ParadeDbFixture fixture)
         facts.Should().Contain("$2,771,287,000,000").And.NotContain("$696,387,000,000");
     }
 
+    // A filing that says nothing of its rounding, with no minorities' dividends to explain the difference.
+    [Fact]
+    public async Task EveryReader_AZeroForTheMinoritiesAndNoStatedPrecision_KeepsTheTotal()
+    {
+        var issuer = Issuer("ZERO");
+        var (start, end) = (new DateOnly(2025, 1, 1), new DateOnly(2025, 12, 31));
+        Add(issuer, Total, 0.425m, start, end, decimals: null);
+        Add(issuer, Parent, 0.025m, start, end, decimals: null);
+        Add(issuer, Minorities, 0m, start, end, decimals: null);
+        await DbContext.SaveChangesAsync();
+
+        foreach (var answer in await Answers("ZERO"))
+            answer.Should().Contain("$425,000").And.NotContain("$25,000");
+    }
+
+    private async Task<string[]> Answers(string ticker) =>
+        [
+            await Facts().GetFinancialFact(ticker, "dividends-paid"),
+            await Facts().CompareFinancialFact(ticker, "dividends-paid", 2025),
+            await Statement()
+                .GetFinancialStatement(ticker, statement: "cashflow", year: 2025, period: "FY"),
+        ];
+
     private FinancialFactsTools Facts() =>
         new(
             new StatementFactRepository(DbContext),
@@ -124,13 +149,15 @@ public class FinancialFactsToolsParentsDividendsTests(ParadeDbFixture fixture)
         return issuer;
     }
 
-    // Every filer's figures sit in one currency, so one expected format serves them all.
     private void Add(
         EquityIssuer issuer,
         string tag,
         decimal millions,
         DateOnly start,
-        DateOnly end
+        DateOnly end,
+        string unit = "USD",
+        DateOnly? filed = null,
+        int? decimals = -6
     )
     {
         var concept =
@@ -156,20 +183,20 @@ public class FinancialFactsToolsParentsDividendsTests(ParadeDbFixture fixture)
                     Id = Guid.NewGuid(),
                     EquityIssuerId = issuer.Id,
                     FinancialConceptId = concept.Id,
-                    Unit = "USD",
+                    Unit = unit,
                     PeriodType = FactPeriodType.Duration,
                     PeriodStart = start,
                     PeriodEnd = end,
                     Value = millions * 1_000_000m,
-                    Decimals = -6,
+                    Decimals = decimals,
                     FiscalYear = end.Year,
                     FiscalPeriod =
                         annual ? SecFiscalPeriod.FullYear
                         : end.Month == 6 ? SecFiscalPeriod.Q2
                         : SecFiscalPeriod.Q3,
                     Form = annual ? DocumentType.TwentyF : DocumentType.SixK,
-                    FiledDate = end.AddDays(80),
-                    AccessionNumber = $"{issuer.Id.ToString()[..10]}-{end:yyMMdd}",
+                    FiledDate = (filed ?? end).AddDays(80),
+                    AccessionNumber = $"{issuer.Id.ToString()[..10]}-{filed ?? end:yyMMdd}",
                     DimensionsKey = "",
                 }
             );
