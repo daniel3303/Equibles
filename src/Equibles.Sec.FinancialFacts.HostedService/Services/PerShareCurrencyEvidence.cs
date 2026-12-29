@@ -48,16 +48,14 @@ internal static class PerShareCurrencyEvidence
     {
         var units = await dbContext
             .Set<FinancialFact>()
+            .Where(EsefXbrlOwnership.Fact)
             .Where(fact =>
                 fact.EquityIssuerId == document.EquityIssuerId
                 && fact.DimensionsKey == ""
                 && fact.Unit.Length == 3
+                && fact.DocumentId != null
                 && fact.DocumentId != document.Id
                 && fact.Document.ReportingForDate != document.ReportingForDate
-                && (
-                    fact.Form == DocumentType.EsefAnnualReport
-                    || fact.Form == DocumentType.EsefReport
-                )
             )
             .Select(fact => fact.Unit)
             .Distinct()
@@ -121,8 +119,10 @@ internal static class PerShareCurrencyEvidence
     {
         var stored = await dbContext
             .Set<FinancialFact>()
+            .Where(EsefXbrlOwnership.Fact)
             .Where(fact =>
-                fact.DocumentId != null
+                fact.EquityIssuerId == issuerId
+                && fact.DocumentId != null
                 && documents.Contains(fact.DocumentId.Value)
                 && fact.Unit.EndsWith("/shares")
             )
@@ -140,6 +140,7 @@ internal static class PerShareCurrencyEvidence
             .ToListAsync(cancellationToken);
         var refused = await dbContext
             .Set<FinancialFactRefusal>()
+            .Where(EsefXbrlOwnership.Refusal)
             .Where(row =>
                 row.EquityIssuerId == issuerId
                 && row.DocumentId != null

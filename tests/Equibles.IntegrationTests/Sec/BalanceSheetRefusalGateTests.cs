@@ -498,6 +498,34 @@ public class BalanceSheetRefusalGateTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task FillLane_RefusalKeyHeldByAnotherSource_KeepsItsLedgerAndTheExistingFact()
+    {
+        var issuer = await SeedIssuer("LEDGER", "0001000018");
+        var facts = Vouched("10k", YearEnd, debt: 5_000_000_000m);
+        await Import(issuer, CompanyFacts(facts));
+        var original = (await Ledger(issuer)).Should().ContainSingle().Subject;
+        await using (var context = _fixture.CreateDbContext())
+            await context
+                .Set<FinancialFactRefusal>()
+                .Where(row => row.Id == original.Id)
+                .ExecuteUpdateAsync(setters =>
+                    setters
+                        .SetProperty(row => row.Source, FinancialFactSource.ReportedStatement)
+                        .SetProperty(row => row.Evidence, "{}")
+                );
+        var debt = facts.Single(fact => fact.Tag == Debt && fact.Accession == "10k");
+        await Store(issuer, FinancialFactSource.FilingXbrl, [debt]);
+
+        await FillLane(issuer, Fill("6k", OwnSheet("6k", YearEnd.AddYears(-1), debt: 5_000_000m)));
+
+        var ledger = (await Ledger(issuer)).Should().ContainSingle().Subject;
+        ledger.Id.Should().Be(original.Id);
+        ledger.Source.Should().Be(FinancialFactSource.ReportedStatement);
+        ledger.Evidence.Should().Be("{}");
+        (await Stored(issuer, FinancialFactSource.FilingXbrl)).Should().Contain(Fact(debt));
+    }
+
+    [Fact]
     public async Task FillLane_RestoringAFactWhoseDocumentIsGone_RestoresItWithoutTheLink()
     {
         var issuer = await SeedIssuer("GONE", "0001000006");
