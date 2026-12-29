@@ -298,31 +298,62 @@ public class FinancialFactsImportService
 
         using var scope = _scopeFactory.CreateScope();
         var stockRepository = scope.ServiceProvider.GetRequiredService<EquityIssuerRepository>();
-        var tracked = await stockRepository
-            .GetByIds([stock.Id])
-            .FirstOrDefaultAsync(cancellationToken);
-        if (tracked == null)
-            return;
-        // Judged on the stored row: a host may have settled the naming since the cycle loaded this stock.
-        if (!NamingIsCurrent(tracked, filing, majority))
-        {
-            tracked.FilingFiscalYearLabelOffset = filing;
-            tracked.FilingMajorityFiscalYearLabelOffset = majority;
-            if (tracked.FiscalYearLabelOffsetSource != FiscalYearNamingSource.CompanyDisclosures)
+        var issuerRow = stockRepository.GetIssuerRows().Where(issuer => issuer.Id == stock.Id);
+
+        // Read the source in the update itself. A host may settle the naming while import runs.
+        await issuerRow
+            .Where(issuer =>
+                issuer.FilingFiscalYearLabelOffset != filing
+                || issuer.FilingMajorityFiscalYearLabelOffset != majority
+                || (
+                    issuer.FiscalYearLabelOffsetSource == FiscalYearNamingSource.AnnualReports
+                    && issuer.FiscalYearLabelOffset != filing
+                )
+                || (
+                    issuer.FiscalYearLabelOffsetSource == null
+                    && (issuer.FiscalYearLabelOffset != null || filing != null || majority != null)
+                )
+            )
+            .ExecuteUpdateAsync(
+                set =>
+                    set.SetProperty(issuer => issuer.FilingFiscalYearLabelOffset, filing)
+                        .SetProperty(issuer => issuer.FilingMajorityFiscalYearLabelOffset, majority)
+                        .SetProperty(
+                            issuer => issuer.FiscalYearLabelOffset,
+                            issuer =>
+                                issuer.FiscalYearLabelOffsetSource == null
+                                || issuer.FiscalYearLabelOffsetSource
+                                    == FiscalYearNamingSource.AnnualReports
+                                    ? filing
+                                    : issuer.FiscalYearLabelOffset
+                        )
+                        .SetProperty(
+                            issuer => issuer.FiscalYearLabelOffsetSource,
+                            issuer =>
+                                issuer.FiscalYearLabelOffsetSource
+                                ?? FiscalYearNamingSource.AnnualReports
+                        ),
+                cancellationToken
+            );
+
+        var stored = await issuerRow
+            .Select(issuer => new
             {
-                tracked.FiscalYearLabelOffset = filing;
-                tracked.FiscalYearLabelOffsetSource = FiscalYearNamingSource.AnnualReports;
-            }
-            await stockRepository.SaveChanges();
-        }
-        stock.FiscalYearLabelOffset = tracked.FiscalYearLabelOffset;
-        stock.FiscalYearLabelOffsetSource = tracked.FiscalYearLabelOffsetSource;
-        stock.FilingFiscalYearLabelOffset = tracked.FilingFiscalYearLabelOffset;
-        stock.FilingMajorityFiscalYearLabelOffset = tracked.FilingMajorityFiscalYearLabelOffset;
+                issuer.FiscalYearLabelOffset,
+                issuer.FiscalYearLabelOffsetSource,
+                issuer.FilingFiscalYearLabelOffset,
+                issuer.FilingMajorityFiscalYearLabelOffset,
+            })
+            .FirstOrDefaultAsync(cancellationToken);
+        if (stored == null)
+            return;
+        stock.FiscalYearLabelOffset = stored.FiscalYearLabelOffset;
+        stock.FiscalYearLabelOffsetSource = stored.FiscalYearLabelOffsetSource;
+        stock.FilingFiscalYearLabelOffset = stored.FilingFiscalYearLabelOffset;
+        stock.FilingMajorityFiscalYearLabelOffset = stored.FilingMajorityFiscalYearLabelOffset;
     }
 
-    // Whether an import that read these two namings would change nothing. A company its reports say
-    // nothing about gets no source either, so it is not written for an empty answer.
+    // An issuer with no naming or filing candidates needs no write.
     private static bool NamingIsCurrent(EquityIssuer issuer, int? filing, int? majority)
     {
         if (
@@ -332,9 +363,9 @@ public class FinancialFactsImportService
             return false;
         return issuer.FiscalYearLabelOffsetSource switch
         {
-            FiscalYearNamingSource.CompanyDisclosures => true,
+            null => issuer.FiscalYearLabelOffset == null && filing == null && majority == null,
             FiscalYearNamingSource.AnnualReports => issuer.FiscalYearLabelOffset == filing,
-            _ => issuer.FiscalYearLabelOffset == null && filing == null && majority == null,
+            _ => true,
         };
     }
 

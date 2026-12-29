@@ -1,3 +1,4 @@
+using System.Data.Common;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.Data;
@@ -11,6 +12,7 @@ using Equibles.Sec.FinancialFacts.HostedService.Services;
 using Equibles.Sec.FinancialFacts.Repositories;
 using Equibles.Sec.Repositories;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using NSubstitute;
@@ -38,7 +40,7 @@ public class FinancialFactsImportFiscalYearNamingTests : IAsyncLifetime
         return Task.CompletedTask;
     }
 
-    private IServiceScopeFactory CreateScopeFactory()
+    private IServiceScopeFactory CreateScopeFactory(DbCommandInterceptor interceptor)
     {
         var sharesProvider = Substitute.For<ISharesOutstandingProvider>();
         sharesProvider
@@ -49,7 +51,10 @@ public class FinancialFactsImportFiscalYearNamingTests : IAsyncLifetime
             .CreateScope()
             .Returns(_ =>
             {
-                var ctx = _fixture.CreateDbContext();
+                var ctx =
+                    interceptor == null
+                        ? _fixture.CreateDbContext()
+                        : _fixture.CreateDbContext(options => options.AddInterceptors(interceptor));
                 _contexts.Add(ctx);
                 var sp = Substitute.For<IServiceProvider>();
                 sp.GetService(typeof(EquiblesFinancialDbContext)).Returns(ctx);
@@ -129,7 +134,13 @@ public class FinancialFactsImportFiscalYearNamingTests : IAsyncLifetime
         new DateOnly(2024, 1, 28)
     );
 
-    private FinancialFactsImportService Importer(params CompanyFactValue[] values)
+    private FinancialFactsImportService Importer(params CompanyFactValue[] values) =>
+        Importer(values, null);
+
+    private FinancialFactsImportService Importer(
+        CompanyFactValue[] values,
+        DbCommandInterceptor interceptor
+    )
     {
         var secEdgarClient = Substitute.For<ISecEdgarClient>();
         secEdgarClient
@@ -153,7 +164,7 @@ public class FinancialFactsImportFiscalYearNamingTests : IAsyncLifetime
                 }
             );
         return new FinancialFactsImportService(
-            CreateScopeFactory(),
+            CreateScopeFactory(interceptor),
             secEdgarClient,
             Substitute.For<ILogger<FinancialFactsImportService>>(),
             Substitute.For<ErrorReporter>(
@@ -413,5 +424,69 @@ public class FinancialFactsImportFiscalYearNamingTests : IAsyncLifetime
         await Importer(ReportsOffBy(-1, 0)).Import(stock, CancellationToken.None);
 
         (await StoredRecord(stock.Id)).Should().Be(new Naming(null, null, null, null));
+    }
+
+    [Fact]
+    public async Task Import_CompanyDisclosuresCommittedDuringTheNamingWrite_TakePrecedence()
+    {
+        var stock = await SeedRetailer();
+        var settleBeforeWrite = new BeforeNamingWrite(async token =>
+        {
+            await using var host = _fixture.CreateDbContext();
+            await host.Set<EquityIssuer>()
+                .Where(issuer => issuer.Id == stock.Id)
+                .ExecuteUpdateAsync(
+                    set =>
+                        set.SetProperty(issuer => issuer.FiscalYearLabelOffset, 0)
+                            .SetProperty(
+                                issuer => issuer.FiscalYearLabelOffsetSource,
+                                FiscalYearNamingSource.CompanyDisclosures
+                            ),
+                    token
+                );
+        });
+
+        await Importer(TwoReportsNamedForTheStartYear(), settleBeforeWrite)
+            .Import(stock, CancellationToken.None);
+
+        var expected = new Naming(0, FiscalYearNamingSource.CompanyDisclosures, -1, null);
+        (await StoredRecord(stock.Id)).Should().Be(expected);
+        NamingOf(stock).Should().Be(expected);
+    }
+
+    private sealed class BeforeNamingWrite(Func<CancellationToken, Task> settle)
+        : DbCommandInterceptor
+    {
+        // A tracked save reads a result for the affected row; a bulk update does not.
+        public override async ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+            DbCommand command,
+            CommandEventData eventData,
+            InterceptionResult<DbDataReader> result,
+            CancellationToken cancellationToken = default
+        )
+        {
+            await SettleBeforeNamingUpdate(command, cancellationToken);
+            return result;
+        }
+
+        public override async ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(
+            DbCommand command,
+            CommandEventData eventData,
+            InterceptionResult<int> result,
+            CancellationToken cancellationToken = default
+        )
+        {
+            await SettleBeforeNamingUpdate(command, cancellationToken);
+            return result;
+        }
+
+        private Task SettleBeforeNamingUpdate(DbCommand command, CancellationToken token) =>
+            command.CommandText.StartsWith("UPDATE \"EquityIssuer\"", StringComparison.Ordinal)
+            && command.CommandText.Contains(
+                "\"FilingFiscalYearLabelOffset\"",
+                StringComparison.Ordinal
+            )
+                ? settle(token)
+                : Task.CompletedTask;
     }
 }
