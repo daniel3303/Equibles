@@ -647,10 +647,12 @@ public class FinancialFactsTools
                     );
                 var halfYears = HalfYearRows(picked, asOriginallyReported, formFilter);
                 derived.UnionWith(halfYears.Where(f => f.WorkedOutFrom != null));
+                bool InRequestedDates(DateOnly periodEnd) =>
+                    (fromBound == null || periodEnd >= fromBound.Value)
+                    && (toBound == null || periodEnd <= toBound.Value);
                 bool InRequestedSpan(FinancialFact f) =>
                     (periodFilter == null || f.FiscalPeriod == periodFilter.Value)
-                    && (fromBound == null || f.PeriodEnd >= fromBound.Value)
-                    && (toBound == null || f.PeriodEnd <= toBound.Value);
+                    && InRequestedDates(f.PeriodEnd);
                 // A bank's total only its own statement names fills what is still missing, after every figure is
                 // worked out, and only for periods this request can show (BankStatedTotals).
                 List<FinancialFact> finished = [.. picked, .. halfYears];
@@ -676,6 +678,30 @@ public class FinancialFactsTools
                 var latestStated = picked
                     .Where(BankStatedTotals.IsStated)
                     .Max(f => (DateOnly?)f.PeriodEnd);
+                // Apply the same release selection used in the answer before notes can fill a period.
+                var releaseFigures =
+                    formFilter == null
+                        ? ReleaseFigureReader
+                            .ForAlias(
+                                await PreliminaryReleaseFigures.Load(
+                                    _releaseFigureRepository,
+                                    _financialFactRepository,
+                                    _stockSplitRepository,
+                                    stock.Id
+                                ),
+                                concept
+                            )
+                            .Where(figure =>
+                                InRequestedDates(figure.PeriodEnd)
+                                && (
+                                    periodFilter == null
+                                    || ReleaseFigureReader
+                                        .PeriodOf(figure)
+                                        .Answers(periodFilter.Value)
+                                )
+                            )
+                            .ToList()
+                        : [];
                 // Every row is chosen and worked out by here. The noted rows keep to a list of their own, which only
                 // the table and its notes read. A stored fact comes first even where this reading shows none for its
                 // period, because a form filter or a rule left it out.
@@ -684,7 +710,8 @@ public class FinancialFactsTools
                     filedFacts,
                     conceptRefs,
                     formFilter,
-                    earliestFiled: asOriginallyReported
+                    earliestFiled: asOriginallyReported,
+                    releaseFigures
                 );
                 if (
                     periodFilter is SecFiscalPeriod.H1 or SecFiscalPeriod.H2
@@ -733,9 +760,7 @@ public class FinancialFactsTools
                 var emptyQuarters = OtherBasisNote(
                     stock,
                     (bank?.OnAnotherBasis(withheld, facts, picked) ?? []).Where(f =>
-                        (fromBound == null || f.PeriodEnd >= fromBound.Value)
-                        && (toBound == null || f.PeriodEnd <= toBound.Value)
-                        && (periodFilter == null || f.FiscalPeriod == periodFilter.Value)
+                        InRequestedSpan(f)
                         && (
                             printed.Count == perPeriod.Count || f.PeriodEnd >= printed[^1].PeriodEnd
                         )
@@ -774,36 +799,10 @@ public class FinancialFactsTools
                     _documentRepository,
                     stock.Id
                 );
-                // The release's own figures for this line where the lane placed them, else the
-                // pointer to the release. A form filter asks for one periodic form's facts.
-                var preliminary =
-                    formFilter == null
-                        ? PreliminaryReleaseFigures.Render(
-                            ReleaseFigureReader
-                                .ForAlias(
-                                    await PreliminaryReleaseFigures.Load(
-                                        _releaseFigureRepository,
-                                        _financialFactRepository,
-                                        _stockSplitRepository,
-                                        stock.Id
-                                    ),
-                                    concept
-                                )
-                                .Where(figure =>
-                                    (fromBound == null || figure.PeriodEnd >= fromBound.Value)
-                                    && (toBound == null || figure.PeriodEnd <= toBound.Value)
-                                    && (
-                                        periodFilter == null
-                                        || ReleaseFigureReader
-                                            .PeriodOf(figure)
-                                            .Answers(periodFilter.Value)
-                                    )
-                                )
-                                .Select(figure => ((string)null, figure))
-                                .ToList(),
-                            stock
-                        )
-                        : "";
+                var preliminary = PreliminaryReleaseFigures.Render(
+                    releaseFigures.Select(figure => ((string)null, figure)).ToList(),
+                    stock
+                );
                 var releaseNote =
                     preliminary.Length > 0 ? preliminary
                     : newerRelease != null
@@ -841,17 +840,15 @@ public class FinancialFactsTools
                             .. HalfYearRows(onRecord, false, null),
                         ];
                     }
-                    onRecord =
-                    [
-                        .. onRecord,
-                        .. noted.Beside(
-                            onRecord,
-                            filedFacts,
-                            conceptRefs,
-                            form: null,
-                            earliestFiled: false
-                        ),
-                    ];
+                    var onRecordNotes = noted.Beside(
+                        onRecord,
+                        filedFacts,
+                        conceptRefs,
+                        form: null,
+                        earliestFiled: false,
+                        releaseFigures
+                    );
+                    onRecord = [.. onRecord, .. onRecordNotes];
                     if (onRecord.Count == 0)
                         partialNote ??= PartialRevenueNote(stock, partialRevenue);
                     return (
@@ -866,7 +863,11 @@ public class FinancialFactsTools
                             filedFacts.Count > 0
                                 || facts.Count > 0
                                 || statedAnnual?.Count > 0
-                                || !noted.IsEmpty
+                                || (
+                                    releaseFigures.Count == 0
+                                        ? !noted.IsEmpty
+                                        : onRecordNotes.Count > 0
+                                )
                                 || onRecord.Exists(BankStatedTotals.IsStated),
                             onRecord,
                             formFilter != null,

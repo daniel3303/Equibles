@@ -111,13 +111,14 @@ public static class ReleaseFigureReader
         if (figure.PeriodType == FactPeriodType.Instant)
             return new ReleaseFigurePeriod(stamp, YearToDate: false, Balance: true);
 
-        var days = figure.PeriodEnd.DayNumber - figure.PeriodStart.DayNumber + 1;
-        if (days >= FiscalPeriodSpanDays.MinAnnual)
+        var elapsedDays = figure.PeriodEnd.DayNumber - figure.PeriodStart.DayNumber;
+        if (elapsedDays + 1 >= FiscalPeriodSpanDays.MinAnnual)
             return new ReleaseFigurePeriod(SecFiscalPeriod.FullYear, false, false);
-        if (days > FiscalPeriodSpanDays.MaxQuarter)
+        // The discrete quarter limit is elapsed days, as it is in StatementLineFacts.
+        if (elapsedDays > FiscalPeriodSpanDays.MaxQuarter)
             return new ReleaseFigurePeriod(stamp, stamp != SecFiscalPeriod.FullYear, false);
         var fourthQuarter =
-            stamp == SecFiscalPeriod.FullYear && days >= FiscalPeriodSpanDays.MinQuarter;
+            stamp == SecFiscalPeriod.FullYear && elapsedDays + 1 >= FiscalPeriodSpanDays.MinQuarter;
         return new ReleaseFigurePeriod(fourthQuarter ? SecFiscalPeriod.Q4 : stamp, false, false);
     }
 
