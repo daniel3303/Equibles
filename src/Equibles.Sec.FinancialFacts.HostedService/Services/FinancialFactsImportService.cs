@@ -408,7 +408,8 @@ public class FinancialFactsImportService
             return;
         var filing = FiscalYearNaming.Read(reports);
         var majority = FiscalYearNaming.ReadMajority(reports);
-        var annualSourceLabel = readsYearsFromReports || stock.FiscalYearEndFromReports ? 0 : filing;
+        var annualSourceLabel =
+            readsYearsFromReports || stock.FiscalYearEndFromReports ? 0 : filing;
         if (NamingIsCurrent(stock, filing, majority, annualSourceLabel))
             return;
 
@@ -491,7 +492,8 @@ public class FinancialFactsImportService
             null => issuer.FiscalYearLabelOffset == null
                 && annualSourceLabel == null
                 && majority == null,
-            FiscalYearNamingSource.AnnualReports => issuer.FiscalYearLabelOffset == annualSourceLabel,
+            FiscalYearNamingSource.AnnualReports => issuer.FiscalYearLabelOffset
+                == annualSourceLabel,
             _ => true,
         };
     }

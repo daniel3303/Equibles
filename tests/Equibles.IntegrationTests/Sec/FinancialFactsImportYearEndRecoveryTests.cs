@@ -93,11 +93,13 @@ public class FinancialFactsImportYearEndRecoveryTests : IAsyncLifetime
         stored.FilingFiscalYearLabelOffset.Should().Be(0);
         stored.FilingMajorityFiscalYearLabelOffset.Should().BeNull();
         stored.FiscalYearLabelOffset.Should().Be(hasDisclosure ? disclosure : 0);
-        stored.FiscalYearLabelOffsetSource.Should().Be(
-            hasDisclosure
-                ? FiscalYearNamingSource.CompanyDisclosures
-                : FiscalYearNamingSource.AnnualReports
-        );
+        stored
+            .FiscalYearLabelOffsetSource.Should()
+            .Be(
+                hasDisclosure
+                    ? FiscalYearNamingSource.CompanyDisclosures
+                    : FiscalYearNamingSource.AnnualReports
+            );
         var facts = await Facts(stock);
         facts
             .Should()
@@ -166,7 +168,8 @@ public class FinancialFactsImportYearEndRecoveryTests : IAsyncLifetime
         await Import(stock, Recorded(LabelledRight));
         var recovered = await StoredIssuer(stock);
         await using (var context = _fixture.CreateDbContext())
-            await context.Set<EquityIssuer>()
+            await context
+                .Set<EquityIssuer>()
                 .Where(issuer => issuer.Id == stock.Id)
                 .ExecuteUpdateAsync(set =>
                     set.SetProperty(issuer => issuer.FiscalYearLabelOffset, (int?)null)
@@ -372,7 +375,8 @@ public class FinancialFactsImportYearEndRecoveryTests : IAsyncLifetime
         stock.FilingFiscalYearLabelOffset.Should().Be(0);
         await SetDisclosure(stock, disclosure);
         await using (var context = _fixture.CreateDbContext())
-            await context.Set<EquityIssuer>()
+            await context
+                .Set<EquityIssuer>()
                 .Where(issuer => issuer.Id == stock.Id)
                 .ExecuteUpdateAsync(set =>
                     set.SetProperty(issuer => issuer.FilingFiscalYearLabelOffset, filing)
@@ -456,13 +460,13 @@ public class FinancialFactsImportYearEndRecoveryTests : IAsyncLifetime
         stored.FiscalYearEndMonth.Should().Be(recovered ? 1 : null);
         stored.FiscalYearEndMonthChangedAt.HasValue.Should().Be(recovered);
         stored.FiscalYearLabelOffset.Should().Be(recovered || hasDisclosure ? 0 : null);
-        stored.FiscalYearLabelOffsetSource.Should().Be(
-            hasDisclosure
-                ? FiscalYearNamingSource.CompanyDisclosures
-                : recovered
-                    ? FiscalYearNamingSource.AnnualReports
-                    : null
-        );
+        stored
+            .FiscalYearLabelOffsetSource.Should()
+            .Be(
+                hasDisclosure ? FiscalYearNamingSource.CompanyDisclosures
+                : recovered ? FiscalYearNamingSource.AnnualReports
+                : null
+            );
         (await Facts(stock))
             .Select(fact => (fact.Value, fact.FiscalYear))
             .Should()
@@ -631,7 +635,9 @@ public class FinancialFactsImportYearEndRecoveryTests : IAsyncLifetime
         {
             stored.FilingFiscalYearLabelOffset.Should().Be(0);
             stored.FiscalYearLabelOffset.Should().Be(disclosure);
-            stored.FiscalYearLabelOffsetSource.Should().Be(FiscalYearNamingSource.CompanyDisclosures);
+            stored
+                .FiscalYearLabelOffsetSource.Should()
+                .Be(FiscalYearNamingSource.CompanyDisclosures);
         }
         imported.Single(fact => fact.Value == held).FiscalYear.Should().Be(heldAs);
         foreach (var facts in new[] { extracted, last })
@@ -998,7 +1004,8 @@ public class FinancialFactsImportYearEndRecoveryTests : IAsyncLifetime
     private async Task SetDisclosure(EquityIssuer stock, int? label)
     {
         await using var context = _fixture.CreateDbContext();
-        await context.Set<EquityIssuer>()
+        await context
+            .Set<EquityIssuer>()
             .Where(issuer => issuer.Id == stock.Id)
             .ExecuteUpdateAsync(set =>
                 set.SetProperty(issuer => issuer.FiscalYearLabelOffset, label)
