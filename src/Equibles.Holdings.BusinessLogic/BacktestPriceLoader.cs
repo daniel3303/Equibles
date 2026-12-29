@@ -231,20 +231,26 @@ public class BacktestPriceLoader
         {
             if (endsByListing.Count == 0)
                 return;
-            foreach (var position in snapshot.Positions.Where(NeedsPrice))
+            var ended = snapshot
+                .Positions.Where(NeedsPrice)
+                .Select(position => (Position: position, End: EndOf(position)))
+                .Where(row => row.End?.EndedOn < buyDate);
+            foreach (var (position, end) in ended)
             {
-                if (!primaryTickers.TryGetValue(position.CommonStockId, out var primary))
-                    continue;
-                var key = new ListingKey(
-                    position.CommonStockId,
-                    NormalizeTicker(position.ListedTicker ?? primary)
-                );
-                if (endsByListing.TryGetValue(key, out var end) && end.EndedOn < buyDate)
-                {
-                    position.Unpriced = true;
-                    position.ListingEnded = end.RenamedTo == null;
-                }
+                position.Unpriced = true;
+                position.ListingEnded = end.RenamedTo == null;
             }
+        }
+
+        BacktestListingEnd EndOf(BacktestPosition position)
+        {
+            if (!primaryTickers.TryGetValue(position.CommonStockId, out var primary))
+                return null;
+            var key = new ListingKey(
+                position.CommonStockId,
+                NormalizeTicker(position.ListedTicker ?? primary)
+            );
+            return endsByListing.GetValueOrDefault(key);
         }
 
         bool IsUnpriced(ListingKey key, DateOnly buyDate)
