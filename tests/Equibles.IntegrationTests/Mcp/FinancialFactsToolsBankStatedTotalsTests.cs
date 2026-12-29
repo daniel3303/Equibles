@@ -416,6 +416,7 @@ public class FinancialFactsToolsBankStatedTotalsTests(ParadeDbFixture fixture)
         bool fee = true
     )
     {
+        var initialInterest = 270_000 + firstFiled;
         var fourth = fee
             ? FourthQuarterFacts
             : QuarterReport + " 10-K 2024-02-14 2023-10-01 2023-12-31 2023 Q4 COST=95034";
@@ -423,10 +424,9 @@ public class FinancialFactsToolsBankStatedTotalsTests(ParadeDbFixture fixture)
             0000000001-23-000001 10-Q 2023-05-10 2023-01-01 2023-03-31 2023 Q1 NII=100000 NONII=40000
             0000000001-23-000002 10-Q 2023-08-10 2023-04-01 2023-06-30 2023 Q2 NII=100000 NONII=40000
             0000000001-23-000003 10-Q 2023-11-10 2023-07-01 2023-09-30 2023 Q3 NII=100000 NONII=40000
-            {QuarterReport} 10-K 2024-02-14 2023-01-01 2023-12-31 2023 FY NII={300_000
-                + firstFiled} NONII=120000
-            0000000001-25-000001 10-K 2025-02-14 2023-01-01 2023-12-31 2023 FY NII=500000 NONII=120000
-            {FourthQuarterFacts}
+            {QuarterReport} 10-K 2024-02-14 2023-01-01 2023-12-31 2023 FY NII={initialInterest} NONII=150000
+            0000000001-25-000001 10-K 2025-02-14 2023-01-01 2023-12-31 2023 FY NII=500000 NONII=160000
+            {fourth}
             """;
         var issuer = await Seed(rows, printed ? [PrintedFourth()] : []);
         DbContext.Add(
