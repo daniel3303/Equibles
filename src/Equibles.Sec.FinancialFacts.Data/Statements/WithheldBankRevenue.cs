@@ -106,6 +106,24 @@ public sealed class WithheldBankRevenue
             .ToList();
 
     /// <summary>
+    /// Whether a shown year is the bank's sum: the sum itself, or the bank's own tag where its report proves the two
+    /// equal. Those are the tagged years whose sums the reading keeps beside the tag (<see cref="BankFeeYears"/>); a
+    /// year totalled on another basis, such as before interest expense, has none there.
+    /// </summary>
+    /// <param name="facts">As <see cref="Quarters"/> takes them.</param>
+    public static bool ShowsTheSum(FinancialFact year, List<FinancialFact> facts) =>
+        year.FinancialConceptId == BankTopLine.ConceptId
+        || RevenueFiling.TryOf(year, out var filing)
+            && facts.Exists(sum =>
+                sum.FinancialConceptId == BankTopLine.ConceptId
+                && sum.BankParts != null
+                && sum.FiscalYear == year.FiscalYear
+                && sum.FiscalPeriod == SecFiscalPeriod.FullYear
+                && RevenueFiling.TryOf(sum, out var stating)
+                && stating == filing
+            );
+
+    /// <summary>
     /// Whether a filing states both parts of a sum for this quarter of the year, though a later one contradicts it.
     /// The marker of a refused period is no such quarter: it has no parts, since no filing states that sum. A quarter
     /// filed only inside a contradicted half-year or nine-month sum is not found.

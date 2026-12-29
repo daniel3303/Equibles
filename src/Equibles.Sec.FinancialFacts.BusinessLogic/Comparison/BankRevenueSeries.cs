@@ -210,7 +210,7 @@ public static class BankRevenueSeries
                     year.All(row => row.FiscalPeriod != SecFiscalPeriod.Q4)
                     && year.FirstOrDefault(row => row.FiscalPeriod == SecFiscalPeriod.FullYear)
                         is { } annual
-                    && ShowsTheSum(annual)
+                    && WithheldBankRevenue.ShowsTheSum(annual, facts)
                     && others.All(period =>
                         year.Any(row => row.FiscalPeriod == period)
                         || withheld.HasContradictedQuarter(annual, period, facts)
@@ -227,21 +227,6 @@ public static class BankRevenueSeries
                 )
             );
         }
-
-        // A year shown under the bank's own tag is the sum only where its report proves the two equal. Those are the
-        // tagged years whose sums the reading keeps beside the tag (BankFeeYears); a year totalled on another basis,
-        // such as before interest expense, has none there.
-        bool ShowsTheSum(FinancialFact annual) =>
-            annual.FinancialConceptId == BankTopLine.ConceptId
-            || RevenueFiling.TryOf(annual, out var filing)
-                && facts.Exists(sum =>
-                    sum.FinancialConceptId == BankTopLine.ConceptId
-                    && sum.BankParts != null
-                    && sum.FiscalYear == annual.FiscalYear
-                    && sum.FiscalPeriod == SecFiscalPeriod.FullYear
-                    && RevenueFiling.TryOf(sum, out var stating)
-                    && stating == filing
-                );
 
         // The rows less each quarter that falls with its year. The years themselves stay as the series worked with them:
         // the statement replaces its own.
