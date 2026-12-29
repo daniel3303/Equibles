@@ -316,8 +316,7 @@ public class FinancialFactsToolsBankStatedTotalsTests(ParadeDbFixture fixture)
             var history = captured
                 .Get<FinancialFactHistoryCapture>()
                 .Rows.SingleOrDefault(r => r.FiscalYear == 2023 && r.Period == SecFiscalPeriod.Q4);
-            var statement = await Statements(option)
-                .GetFinancialStatement("BANK", "income", 2023, "Q4");
+            await Statements(option).GetFinancialStatement("BANK", "income", 2023, "Q4");
             var line = captured
                 .Get<FinancialStatementCapture>()
                 ?.Lines.SingleOrDefault(r => r.Concept == "revenue");
@@ -340,11 +339,10 @@ public class FinancialFactsToolsBankStatedTotalsTests(ParadeDbFixture fixture)
             }
             else if (option != null)
             {
-                foreach (var fact in new[] { history, line?.Fact })
-                {
-                    fact.Should().NotBeNull();
+                history.Should().NotBeNull("the fact history shows the quarter as first filed");
+                line.Should().NotBeNull("the statement shows the quarter as first filed");
+                foreach (var fact in new[] { history, line.Fact })
                     (fact.Value, fact.AsFirstFiled).Should().Be((firstFiled * 1_000m, true));
-                }
             }
             else
             {
