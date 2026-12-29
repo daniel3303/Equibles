@@ -155,6 +155,15 @@ public sealed class BankSumProof
                 ? earlier.All(AcceptsNoninterest)
                 : !_noninterest.IsRejectedComponent(source);
     }
+
+    /// <summary>
+    /// The US GAAP tag a candidate's own column must include for
+    /// <see cref="WithholdsReportedComponent"/> to refuse it using facts alone.
+    /// This can screen candidates before loading their witnesses. Earlier filings
+    /// may still be needed to establish the fiscal label of the exact span.
+    /// </summary>
+    public static string ReportedComponentFactAnchor => BankNoninterestEvidence.OtherIncomeTag;
+
     /// <summary>The us-gaap tags whose facts <see cref="Of"/> takes.</summary>
     public static IReadOnlyList<string> EvidenceTags { get; } =
         [
