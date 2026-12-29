@@ -44,6 +44,7 @@ public static class StatementFourthQuarter
     /// <param name="laterVersions">The concepts' figures under the later fiscal stamps that still compare with this year. One can only contradict the nine months a filing confirmed, never supply them; without the collection only the three quarters are subtracted.</param>
     /// <param name="withheldBankYears">The filed versions of the year as a bank's sum, where the series shows that sum for the year and no fourth quarter of it; the revenue line prefers it to every tag.</param>
     /// <param name="partialRevenue">Tags whose derived quarter the revenue line alone must skip. A filing states the year used beside a higher, withheld measure, and no comparable version agrees with it. The optional pair names the original reports whose two remainders match.</param>
+    /// <param name="bankParts">The statement’s existing bank components for comparing annual-only tags with fees.</param>
     public static List<FinancialFact> Append(
         IReadOnlyCollection<FinancialFact> facts,
         IReadOnlyCollection<FinancialFact> annualEvidence,
@@ -60,7 +61,8 @@ public static class StatementFourthQuarter
         RevenueTotals revenueTotals = null,
         IReadOnlyCollection<FinancialFact> laterVersions = null,
         IReadOnlyCollection<FinancialFact> withheldBankYears = null,
-        IDictionary<Guid, (string Annual, string Interim)?> partialRevenue = null
+        IDictionary<Guid, (string Annual, string Interim)?> partialRevenue = null,
+        (IReadOnlyCollection<FinancialFact> Interest, IReadOnlyCollection<FinancialFact> Other)? bankParts = null
     )
     {
         removed ??= [];
@@ -225,7 +227,18 @@ public static class StatementFourthQuarter
         {
             var concepts = IdsOf(revenueLine);
             if (!concepts.Any(reportedFourth.Contains))
-                FindPartialRevenue(concepts, withheldBankYears ?? []);
+            {
+                var fees = bankParts is { } parts && parts.Interest.Count > 0 && parts.Other.Count > 0
+                    ? new BankFeeLines(
+                        revenueLine.Concepts
+                            .Where(c => conceptIdByKey.ContainsKey((c.Taxonomy, c.Tag)))
+                            .ToDictionary(c => conceptIdByKey[(c.Taxonomy, c.Tag)]),
+                        parts.Interest,
+                        parts.Other
+                    )
+                    : null;
+                FindPartialRevenue(concepts, withheldBankYears ?? [], fees);
+            }
         }
         if (refusedStandIns == null)
             return result;
@@ -247,9 +260,14 @@ public static class StatementFourthQuarter
 
         // A smaller or agreeing measure does not clear a different, higher total. Compare
         // each fallback with every withheld measure ahead of it, including a bank's sum.
-        void FindPartialRevenue(List<Guid> concepts, IReadOnlyCollection<FinancialFact> bankYears)
+        void FindPartialRevenue(
+            List<Guid> concepts,
+            IReadOnlyCollection<FinancialFact> bankYears,
+            BankFeeLines fees
+        )
         {
             var withheld = new List<IReadOnlyCollection<FinancialFact>>();
+            var annualOnly = new List<Guid>();
             if (bankYears.Count > 0)
                 withheld.Add(bankYears);
             foreach (var id in concepts)
@@ -267,13 +285,25 @@ public static class StatementFourthQuarter
                                 .Select(v => v.Fact)
                                 .ToList()
                         );
+                    else if (fees != null && years.Contains(id))
+                        annualOnly.Add(id);
                     continue;
                 }
 
                 // Every matching pair must use the fallback's own two original filings.
                 // One unmatched total rules out this exception for the whole line.
-                var pairs = withheld
-                    .Where(m => SmallerThan(quarter.WorkedOutFrom[0], m))
+                var year = quarter.WorkedOutFrom[0];
+                // An annual total before interest expense can exceed genuine net revenue. It only blocks a
+                // fee the same report proves is part of noninterest income.
+                var annualMeasures = annualOnly.Select(preferredId =>
+                    years[preferredId]
+                        .Where(v => Comparable(v, year) && FiledBankRevenue.IsFiled(v))
+                        .Where(v => FilingVintage.Agree(v.Value, year.Value)
+                            || fees.AreInsideInFiling(years[id].Where(f => Comparable(f, year)), year, v))
+                        .ToList()
+                );
+                var pairs = withheld.Concat(annualMeasures)
+                    .Where(m => SmallerThan(year, m))
                     .Select(m =>
                         OriginalRemainders(quarter, m.First().FinancialConceptId, own, years)
                     );

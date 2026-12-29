@@ -32,10 +32,30 @@ internal sealed class BankFeeLines(
             IsLine(line)
             && RevenuePeriod.Of(line).IsSamePeriodAs(RevenuePeriod.Of(shown))
             && line.Value > 0m
-            && _interest[Key(line)].Distinct().ToList() is [> 0m]
-            && _other[Key(line)].Distinct().ToList() is [var amount]
-            && amount >= Math.Max(line.Value, shown.Value)
+            && IsInside(Key(line), Math.Max(line.Value, shown.Value))
         );
+
+    public bool AreInsideInFiling(
+        IEnumerable<FinancialFact> filed,
+        FinancialFact shown,
+        FinancialFact annual
+    ) =>
+        shown.Value > 0m
+        && IsLine(shown)
+        && FiledBankRevenue.IsFiled(annual)
+        && IsInside(Key(annual), shown.Value)
+        && filed.Any(line =>
+            line.FinancialConceptId == shown.FinancialConceptId
+            && line.Value == shown.Value
+            && FiledBankRevenue.IsFiled(line)
+            && Key(line) == Key(annual)
+        );
+
+    private bool IsInside((RevenueFiling, DateOnly, string) column, decimal fee) =>
+        fee > 0m
+        && _interest[column].Distinct().ToList() is [> 0m]
+        && _other[column].Distinct().ToList() is [var amount]
+        && amount >= fee;
 
     private static ILookup<(RevenueFiling, DateOnly, string), decimal> ByFiling(
         IEnumerable<FinancialFact> facts

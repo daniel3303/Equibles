@@ -335,13 +335,10 @@ public sealed class StatementPartialRevenueTests : IDisposable
         (line?.Value).Should().Be(contradicted ? null : 41_182_000m);
     }
 
-    // The annual report alone tags the total. Where that is the sum of the two parts, the year measures the bank's
-    // revenue and the fees within it cannot give its fourth quarter; where it is that sum before interest expense, the
-    // year is on another basis and says nothing against them.
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task RevenueLine_OnlyTheAnnualReportTagsTheTotal_EmptiesTheFeesOnlyWhereItIsTheBanksSum(
+    public async Task RevenueLine_TheAnnualOnlyTotalWithholdsFeesOnEitherInterestBasis(
         bool beforeInterestExpense
     )
     {
@@ -357,9 +354,62 @@ public sealed class StatementPartialRevenueTests : IDisposable
         );
 
         foreach (var optIn in new[] { null, new AsFirstFiledRevenueQuarterOptIn(true) })
+            (await RevenueLine(optIn)).Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData(2022)]
+    [InlineData(2023)]
+    public async Task RevenueLine_TheAnnualOnlyTagWithholdsFeesTheSameReportProves(int year)
+    {
+        await SeedRecorded(year == 2022
+            ? """
+                0001437749-23-014125 10-Q 2023-05-12 2022-01-01 2022-03-31 2022 Q1 FEE=611
+                0001437749-22-020308 10-Q 2022-08-12 2022-04-01 2022-06-30 2022 Q2 FEE=597
+                0001437749-22-026806 10-Q 2022-11-10 2022-07-01 2022-09-30 2022 Q3 FEE=601
+                0001437749-23-007608 10-K 2023-03-23 2022-01-01 2022-12-31 2022 FY NII=70009 NONII=4834 IE=13836 FEE=2420
+                0001437749-25-007641 10-K 2025-03-14 2022-01-01 2022-12-31 2022 FY REV=88679 NII=70649 NONII=4661 FEE=2420
+                """
+            : """
+                0001437749-23-014125 10-Q 2023-05-12 2023-01-01 2023-03-31 2023 Q1 FEE=590
+                0001437749-23-023183 10-Q 2023-08-11 2023-04-01 2023-06-30 2023 Q2 FEE=535
+                0001437749-23-031495 10-Q 2023-11-13 2023-07-01 2023-09-30 2023 Q3 FEE=514
+                0001437749-24-008676 10-K 2024-03-20 2023-01-01 2023-12-31 2023 FY NII=75947 NONII=3638 IE=48176 FEE=2149
+                0001437749-25-007641 10-K 2025-03-14 2023-01-01 2023-12-31 2023 FY REV=127761 NII=76742 NONII=3340 FEE=2149
+                """);
+
+        foreach (var optIn in new[] { null, new AsFirstFiledRevenueQuarterOptIn(true) })
+            (await RevenueLine(optIn)).Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData("RevenuesNetOfInterestExpense", 20)]
+    [InlineData(Contract, null)]
+    [InlineData(Contract, 20)]
+    public async Task RevenueLine_TheAnnualOnlyTagKeepsAQuarterWithoutProofThatItIsAFee(
+        string tag,
+        int? noninterest
+    )
+    {
+        var filed = $"""
+            Revenues 2022-01-01 2022-12-31 110 2023-02-14
+            InterestExpense 2022-01-01 2022-12-31 10 2023-02-14
+            InterestIncomeExpenseNet 2022-01-01 2022-12-31 80 2023-02-14
+            {tag} 2022-01-01 2022-03-31 23 2022-05-10
+            {tag} 2022-04-01 2022-06-30 24 2022-08-10
+            {tag} 2022-07-01 2022-09-30 25 2022-11-10
+            {tag} 2022-01-01 2022-12-31 100 2023-02-14
+            """;
+        if (noninterest is { } amount)
+            filed += $"\nNoninterestIncome 2022-01-01 2022-12-31 {amount} 2023-02-14";
+        await Seed(filed);
+
+        foreach (var optIn in new[] { null, new AsFirstFiledRevenueQuarterOptIn(true) })
         {
-            var line = await RevenueLine(optIn);
-            (line?.Value).Should().Be(beforeInterestExpense ? 7_125_000m : null);
+            var line = await CapturedLine("revenue", optIn);
+            line.Should().NotBeNull();
+            (line.Fact.Value, line.Fact.Filed, line.Basis, line.Fact.AsFirstFiled).Should()
+                .Be((28_000m, (DateOnly?)new DateOnly(2023, 2, 14), "Derived quarter", false));
         }
     }
 
