@@ -25,7 +25,7 @@ namespace Equibles.IntegrationTests.Sec;
 /// rows an earlier read left: which currency is stored, and that the row of the other one goes and nothing else does.
 /// </summary>
 [Collection(ParadeDbCollection.Name)]
-public class PerShareCurrencyExtractionTests : ParadeDbMcpTestBase
+public partial class PerShareCurrencyExtractionTests : ParadeDbMcpTestBase
 {
     private const string Lei = "549300JUGBT2EH17X827";
     private const string Eps = EsefPerShareReport.BasicEps;
@@ -42,7 +42,7 @@ public class PerShareCurrencyExtractionTests : ParadeDbMcpTestBase
     [Theory]
     [InlineData(FinancialFactSource.CompanyFacts)]
     [InlineData(FinancialFactSource.FilingXbrl)]
-    public async Task Extract_RowOfAnEarlierReadInTheFiledCurrency_GoesWhateverItsSource(
+    public async Task Extract_RowOfAnEarlierReadInTheFiledCurrency_IsReplaced(
         FinancialFactSource source
     )
     {
@@ -443,8 +443,13 @@ public class PerShareCurrencyExtractionTests : ParadeDbMcpTestBase
     }
 
     // The inline file is still being written when the copy is read. What the copy knew before it waited is out of date.
-    [Fact]
-    public async Task Extract_JsonCopyReadWhileTheInlineFileIsWritten_TakesWhatThatFileCameTo()
+    [Theory]
+    [InlineData(FinancialFactSource.FilingXbrl, "EUR/shares")]
+    [InlineData(FinancialFactSource.ReportedStatement, "AED/shares")]
+    public async Task Extract_JsonCopyReadWhileTheInlineFileIsWritten_UsesOnlyStructuredEvidence(
+        FinancialFactSource source,
+        string currency
+    )
     {
         var report = await Seed(2025, Report().Build(Lei));
         report.XbrlFactsVersion = XbrlFactExtractionService.CurrentVersion;
@@ -460,11 +465,11 @@ public class PerShareCurrencyExtractionTests : ParadeDbMcpTestBase
         {
             read = Task.Run(() => ExtractAlone(json));
             await WaitForIssuerLock();
-            await Store(report, Paid, 2025, 0.29m, "EUR/shares", FinancialFactSource.FilingXbrl);
+            await Store(report, Paid, 2025, 0.29m, "EUR/shares", source);
         }
         await read;
 
-        (await Stored(json)).Should().Equal($"{Paid} 2025 0.29 EUR/shares");
+        (await Stored(json)).Should().Equal($"{Paid} 2025 0.29 {currency}");
     }
 
     // Basic earnings of 0.79 per share, printed without a currency.
@@ -714,37 +719,75 @@ public class PerShareCurrencyExtractionTests : ParadeDbMcpTestBase
         await DbContext.SaveChangesAsync();
     }
 
-    private async Task Store(
+    private async Task<FinancialFact> Store(
         Document document,
         string tag,
         int year,
         decimal value,
         string unit,
-        FinancialFactSource source
+        FinancialFactSource source,
+        Action<FinancialFact> configure = null
     )
     {
         var concept = await DbContext.Set<FinancialConcept>().SingleAsync(c => c.Tag == tag);
-        DbContext.Add(
-            new FinancialFact
-            {
-                EquityIssuerId = document.EquityIssuerId,
-                FinancialConceptId = concept.Id,
-                DocumentId = document.Id,
-                Unit = unit,
-                PeriodType = FactPeriodType.Duration,
-                PeriodStart = new DateOnly(year, 1, 1),
-                PeriodEnd = new DateOnly(year, 12, 31),
-                Value = value,
-                FiscalYear = year,
-                FiscalPeriod = SecFiscalPeriod.FullYear,
-                Form = document.DocumentType,
-                FiledDate = document.ReportingDate,
-                AccessionNumber = document.AccessionNumber,
-                DimensionsKey = "",
-                Source = source,
-            }
-        );
+        var fact = new FinancialFact
+        {
+            EquityIssuerId = document.EquityIssuerId,
+            FinancialConceptId = concept.Id,
+            DocumentId = document.Id,
+            Unit = unit,
+            PeriodType = FactPeriodType.Duration,
+            PeriodStart = new DateOnly(year, 1, 1),
+            PeriodEnd = new DateOnly(year, 12, 31),
+            Value = value,
+            FiscalYear = year,
+            FiscalPeriod = SecFiscalPeriod.FullYear,
+            Form = document.DocumentType,
+            FiledDate = document.ReportingDate,
+            AccessionNumber = document.AccessionNumber,
+            DimensionsKey = "",
+            Source = source,
+        };
+        configure?.Invoke(fact);
+        DbContext.Add(fact);
         await DbContext.SaveChangesAsync();
+        return await DbContext
+            .Set<FinancialFact>()
+            .AsNoTracking()
+            .SingleAsync(row => row.Id == fact.Id);
+    }
+
+    private async Task<FinancialFactRefusal> Refuse(
+        FinancialFact fact,
+        string rule,
+        string evidence = "{}"
+    )
+    {
+        var refusal = new FinancialFactRefusal
+        {
+            EquityIssuerId = fact.EquityIssuerId,
+            FinancialConceptId = fact.FinancialConceptId,
+            DocumentId = fact.DocumentId,
+            Unit = fact.Unit,
+            PeriodType = fact.PeriodType,
+            PeriodStart = fact.PeriodStart,
+            PeriodEnd = fact.PeriodEnd,
+            Value = fact.Value,
+            FiscalYear = fact.FiscalYear,
+            FiscalPeriod = fact.FiscalPeriod,
+            Form = fact.Form,
+            FiledDate = fact.FiledDate,
+            AccessionNumber = fact.AccessionNumber,
+            DimensionsKey = fact.DimensionsKey,
+            Source = fact.Source,
+            Rule = rule,
+            Evidence = evidence,
+            EvaluatorVersion = 1,
+            RefusedAt = new DateTime(2026, 9, 1, 0, 0, 0, DateTimeKind.Utc),
+        };
+        DbContext.Add(refusal);
+        await DbContext.SaveChangesAsync();
+        return refusal;
     }
 
     // What the earlier rule stored for these figures: the same amounts under the report's own currency.

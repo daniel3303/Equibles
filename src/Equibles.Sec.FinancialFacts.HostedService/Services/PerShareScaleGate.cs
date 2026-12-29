@@ -8,6 +8,7 @@ using Equibles.Sec.FinancialFacts.BusinessLogic.Models;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
 using Equibles.Sec.FinancialFacts.Data.Statements;
+using FlexLabs.EntityFrameworkCore.Upsert;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -22,8 +23,7 @@ namespace Equibles.Sec.FinancialFacts.HostedService.Services;
 /// </summary>
 /// <remarks>
 /// Run it while the issuer is held (<see cref="BalanceSheetRefusalGate.Hold"/>), so two reports of one issuer never
-/// judge each other half written. Stored rows are found by accession and European form, never by
-/// <see cref="FinancialFact.Source"/>: rows stored before facts carried a source are labelled Company Facts.
+/// judge each other half written. Stored rows are found by accession and <see cref="EsefXbrlOwnership"/>.
 /// </remarks>
 [Service]
 public class PerShareScaleGate
@@ -83,6 +83,7 @@ public class PerShareScaleGate
         var standing = recorded
             .Where(row =>
                 row.AccessionNumber == document.AccessionNumber
+                && (row.DocumentId == null || row.DocumentId == document.Id)
                 && (!isJson || seen.Contains(Slot.Of(row.ToFact())))
             )
             .ToList();
@@ -386,7 +387,7 @@ public class PerShareScaleGate
             .Select(refusal => refusal.Key)
             .Concat(released.Select(Slot.Of))
             .ToHashSet();
-        await Write(
+        return await Write(
             dbContext,
             issuerId,
             refusals,
@@ -396,7 +397,6 @@ public class PerShareScaleGate
             storedBefore,
             cancellationToken
         );
-        return keys.Count;
     }
 
     // The figures of this read that the store does not hold yet. One that keeps its stored value counts for nothing: two
@@ -489,6 +489,7 @@ public class PerShareScaleGate
             .Where(other =>
                 other.EquityIssuerId == issuerId
                 && accessions.Contains(other.AccessionNumber)
+                && DocumentType.Esef.Contains(other.DocumentType)
                 && other.XbrlStatus == XbrlCaptureStatus.Captured
                 && other.XbrlFactsVersion >= XbrlFactExtractionService.PerShareScaleReplayVersion
             );
@@ -533,6 +534,7 @@ public class PerShareScaleGate
             .Where(fact =>
                 fact.EquityIssuerId == document.EquityIssuerId
                 && fact.AccessionNumber == document.AccessionNumber
+                && (fact.DocumentId == null || fact.DocumentId == document.Id)
             )
             .ToListAsync(cancellationToken);
 
@@ -648,8 +650,10 @@ public class PerShareScaleGate
         var stored = await dbContext
             .Set<FinancialFact>()
             .AsNoTracking()
+            .Where(EsefXbrlOwnership.Fact)
             .Where(fact =>
-                copyIds.Contains(fact.DocumentId)
+                fact.EquityIssuerId == issuerId
+                && copyIds.Contains(fact.DocumentId)
                 && fact.DimensionsKey == ""
                 && conceptIds.Contains(fact.FinancialConceptId)
             )
@@ -738,7 +742,12 @@ public class PerShareScaleGate
         dbContext
             .Set<FinancialFactRefusal>()
             .AsNoTracking()
-            .Where(row => row.EquityIssuerId == issuerId && Rules.Contains(row.Rule))
+            .Where(EsefXbrlOwnership.Refusal)
+            .Where(row =>
+                row.EquityIssuerId == issuerId
+                && row.DimensionsKey == ""
+                && Rules.Contains(row.Rule)
+            )
             .ToListAsync(cancellationToken);
 
     private static async Task<Evidence> LoadEvidence(
@@ -767,6 +776,7 @@ public class PerShareScaleGate
                 fact.EquityIssuerId == issuerId
                 && fact.DimensionsKey == ""
                 && read.Contains(fact.FinancialConceptId)
+                && EsefXbrlOwnership.StructuredSources.Contains(fact.Source)
             )
             .ToListAsync(cancellationToken);
         var splitDates = await StockSplitQueries
@@ -870,7 +880,7 @@ public class PerShareScaleGate
     // Brings the stored rows and the ledger of these figures to the verdicts, in one transaction. `standing` holds the
     // ledger rows the verdicts replace; a figure of `asFiled` with a standing row and no refusal goes back to its filed
     // value. A stored row is touched only while it holds the value as filed or the one the standing row corrected it to.
-    private async Task Write(
+    private async Task<int> Write(
         EquiblesFinancialDbContext dbContext,
         Guid issuerId,
         IReadOnlyCollection<Refusal> refusals,
@@ -882,19 +892,14 @@ public class PerShareScaleGate
     )
     {
         if (refusals.Count == 0 && standing.Count == 0)
-            return;
+            return 0;
         var now = _timeProvider.GetUtcNow().UtcDateTime;
-        var corrections = standing.ToDictionary(
-            row => Slot.Of(row.ToFact()),
-            row => Number(row, "corrected")
-        );
+        var previous = standing.ToDictionary(row => Slot.Of(row.ToFact()));
         var refused = refusals.Select(refusal => refusal.Key).ToHashSet();
         var released = asFiled
-            .Where(fact =>
-                corrections.ContainsKey(Slot.Of(fact)) && !refused.Contains(Slot.Of(fact))
-            )
+            .Where(fact => previous.ContainsKey(Slot.Of(fact)) && !refused.Contains(Slot.Of(fact)))
             .ToList();
-        await dbContext
+        return await dbContext
             .Database.CreateExecutionStrategy()
             .ExecuteAsync(async () =>
             {
@@ -903,26 +908,30 @@ public class PerShareScaleGate
                 await using var transaction = await dbContext.Database.BeginTransactionAsync(
                     cancellationToken
                 );
-                if (restore)
-                    await SendBackLarger(
-                        dbContext,
-                        issuerId,
-                        refusals
-                            .Where(refusal => refusal.Corrected != null)
-                            .Select(refusal => (refusal.Key, refusal.Corrected.Value))
-                            .Concat(released.Select(fact => (Slot.Of(fact), fact.Value)))
-                            .Where(figure => !IsStoredAs(storedBefore, figure)),
-                        cancellationToken
-                    );
-                var replaced = standing.Select(row => row.Id).ToList();
-                if (replaced.Count > 0)
-                    await dbContext
-                        .Set<FinancialFactRefusal>()
-                        .Where(row => replaced.Contains(row.Id))
-                        .ExecuteDeleteAsync(cancellationToken);
+                var ledger = dbContext.Set<FinancialFactRefusal>().Where(EsefXbrlOwnership.Refusal);
+                var replaced = standing.Select(row => row.Id).ToHashSet();
+                var restored = new List<(Slot Slot, decimal Value)>();
+                var recorded = 0;
                 foreach (var refusal in refusals)
                 {
-                    var earlier = corrections.GetValueOrDefault(refusal.Key);
+                    var old = previous.GetValueOrDefault(refusal.Key);
+                    var row = refusal.ToRow(now);
+                    if (old?.Rule == row.Rule)
+                        await ledger
+                            .Where(prior => prior.Id == old.Id)
+                            .ExecuteDeleteAsync(cancellationToken);
+                    if (
+                        await FinancialFactStorage
+                            .InsertRefusals(dbContext, [row])
+                            .RunAsync(cancellationToken) == 0
+                    )
+                    {
+                        if (old != null)
+                            replaced.Remove(old.Id);
+                        continue;
+                    }
+                    recorded++;
+                    var earlier = old == null ? null : Number(old, "corrected");
                     var stored = SlotOf(dbContext, refusal.Fact)
                         .Where(row => row.Value == refusal.Filed || row.Value == earlier);
                     if (refusal.Corrected is { } corrected)
@@ -935,13 +944,16 @@ public class PerShareScaleGate
                         );
                     else
                         await stored.ExecuteDeleteAsync(cancellationToken);
-                    dbContext.Add(refusal.ToRow(now));
-                    if (restore && refusal.Corrected is { } value)
-                        await Restore(dbContext, refusal.Fact, value, cancellationToken);
+                    if (
+                        restore
+                        && refusal.Corrected is { } value
+                        && await Restore(dbContext, refusal.Fact, value, cancellationToken)
+                    )
+                        restored.Add((refusal.Key, value));
                 }
                 foreach (var fact in released)
                 {
-                    if (corrections[Slot.Of(fact)] is { } earlier)
+                    if (Number(previous[Slot.Of(fact)], "corrected") is { } earlier)
                         await SlotOf(dbContext, fact)
                             .Where(row => row.Value == earlier)
                             .ExecuteUpdateAsync(
@@ -951,11 +963,22 @@ public class PerShareScaleGate
                                         .SetProperty(row => row.Decimals, fact.Decimals),
                                 cancellationToken
                             );
-                    if (restore)
-                        await Restore(dbContext, fact, fact.Value, cancellationToken);
+                    if (restore && await Restore(dbContext, fact, fact.Value, cancellationToken))
+                        restored.Add((Slot.Of(fact), fact.Value));
                 }
-                await dbContext.SaveChangesAsync(cancellationToken);
+                if (replaced.Count > 0)
+                    await ledger
+                        .Where(row => replaced.Contains(row.Id))
+                        .ExecuteDeleteAsync(cancellationToken);
+                if (restore)
+                    await SendBackLarger(
+                        dbContext,
+                        issuerId,
+                        restored.Where(figure => !IsStoredAs(storedBefore, figure)),
+                        cancellationToken
+                    );
                 await transaction.CommitAsync(cancellationToken);
+                return recorded + released.Count;
             });
     }
 
@@ -965,6 +988,7 @@ public class PerShareScaleGate
     ) =>
         dbContext
             .Set<FinancialFact>()
+            .Where(EsefXbrlOwnership.Fact)
             .Where(row =>
                 row.EquityIssuerId == fact.EquityIssuerId
                 && row.FinancialConceptId == fact.FinancialConceptId
@@ -972,34 +996,19 @@ public class PerShareScaleGate
                 && row.PeriodStart == fact.PeriodStart
                 && row.PeriodEnd == fact.PeriodEnd
                 && row.AccessionNumber == fact.AccessionNumber
-                && row.DimensionsKey == ""
-                && DocumentType.Esef.Contains(row.Form)
+                && row.DimensionsKey == fact.DimensionsKey
+                && (row.DocumentId == null || row.DocumentId == fact.DocumentId)
             );
 
-    // The unique index does not tell values apart, so a slot some other read filled keeps its row.
-    private static async Task Restore(
+    private static async Task<bool> Restore(
         EquiblesFinancialDbContext dbContext,
         FinancialFact fact,
         decimal value,
         CancellationToken cancellationToken
     )
     {
-        var taken = await dbContext
-            .Set<FinancialFact>()
-            .AnyAsync(
-                row =>
-                    row.EquityIssuerId == fact.EquityIssuerId
-                    && row.FinancialConceptId == fact.FinancialConceptId
-                    && row.Unit == fact.Unit
-                    && row.PeriodStart == fact.PeriodStart
-                    && row.PeriodEnd == fact.PeriodEnd
-                    && row.AccessionNumber == fact.AccessionNumber
-                    && row.DimensionsKey == "",
-                cancellationToken
-            );
-        if (taken)
-            return;
         // A document deleted since is no longer a link the fact can keep.
+        var originalDocument = fact.DocumentId;
         if (
             fact.DocumentId is { } documentId
             && !await dbContext
@@ -1009,7 +1018,23 @@ public class PerShareScaleGate
             fact.DocumentId = null;
         fact.Value = value;
         fact.Decimals = null;
-        dbContext.Add(fact);
+        var upsert = dbContext
+            .Set<FinancialFact>()
+            .Upsert(fact)
+            .On(FinancialFactStorage.ConflictKey);
+        var written =
+            fact.Source == FinancialFactSource.FilingXbrl && fact.DocumentId != null
+                ? await FinancialFactStorage.PublishEsef(
+                    upsert,
+                    fillOnly: false,
+                    refreshFiscalIdentity: true,
+                    refreshStructuredRows: false,
+                    cancellationToken
+                )
+                : await upsert.NoUpdate().RunAsync(cancellationToken);
+        fact.DocumentId = originalDocument;
+        return written > 0
+            || await SlotOf(dbContext, fact).AnyAsync(row => row.Value == value, cancellationToken);
     }
 
     private static int Scale(FinancialFactRefusal row) => (int)(Number(row, "scale") ?? 0);
