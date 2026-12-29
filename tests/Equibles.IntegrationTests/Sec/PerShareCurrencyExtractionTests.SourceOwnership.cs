@@ -376,8 +376,15 @@ public partial class PerShareCurrencyExtractionTests
     public async Task Extract_RecoveredYearEnd_RefreshesLegacyEsefIdentityAndKeepsExchangeDisclosure()
     {
         var report = await Seed(2024, await Excerpt("atalaya-2024"), lei: "549300QNQPXVRXGXOX56");
-        report.Issuer.FiscalYearEndMonthChangedAt =
-            new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        report.Issuer.FiscalYearEndMonthChangedAt = new DateTime(
+            2026,
+            1,
+            1,
+            0,
+            0,
+            0,
+            DateTimeKind.Utc
+        );
         await StoreConcept(Proposed);
         report.Issuer.FiscalYearEndFromReports.Should().BeTrue();
         var legacy = await Store(
