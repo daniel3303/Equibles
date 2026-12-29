@@ -321,7 +321,7 @@ public sealed class LaterReportRevenueReadersTests : IDisposable
     [InlineData(false, null, false)]
     [InlineData(true, null, true)]
     [InlineData(true, 25.004, true)]
-    [InlineData(true, 34, false)]
+    [InlineData(true, 34.0, false)]
     public async Task BothReaders_AFourthFromABanksSumsOfAReplacedYear_ShowsOnlyAsFirstFiled(
         bool optedIn,
         double? stated,
