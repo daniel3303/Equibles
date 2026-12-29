@@ -43,14 +43,11 @@ internal static class PerShareScaleReplay
         dbContext
             .Set<FinancialFact>()
             .AsNoTracking()
+            .Where(EsefXbrlOwnership.Fact)
             .Where(fact =>
                 conceptIds.Contains(fact.FinancialConceptId)
                 && fact.DimensionsKey == ""
                 && EF.Functions.Like(fact.Unit, "___/shares")
-                && (
-                    fact.Form == DocumentType.EsefAnnualReport
-                    || fact.Form == DocumentType.EsefReport
-                )
             );
 
     /// <summary>
@@ -152,6 +149,7 @@ internal static class PerShareScaleReplay
             )
             && dbContext
                 .Set<FinancialFactRefusal>()
+                .Where(EsefXbrlOwnership.Refusal)
                 .Any(row =>
                     row.EquityIssuerId == d.EquityIssuerId
                     && row.DocumentId == d.Id
