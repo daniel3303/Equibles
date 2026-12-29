@@ -277,9 +277,10 @@ public class FinancialFactsImportService
         );
     }
 
-    // Stores how the company names its fiscal year (FiscalYearNaming), read from the annual
-    // reports in the payload. A payload without one says nothing, so a stored naming stands;
-    // reports that contradict each other clear it, and readers then print the stored year.
+    // Stores what the annual reports in the payload say about how the company names its fiscal year
+    // (FiscalYearNaming), and lets them settle the naming unless the company's own disclosures did.
+    // A payload without an annual report says nothing, so everything stored stands; reports that
+    // contradict each other clear a naming they settled, and readers then print the stored year.
     private async Task RecordFiscalYearNaming(
         EquityIssuer stock,
         IReadOnlyCollection<CompanyFactValue> annualReportValues,
@@ -290,8 +291,9 @@ public class FinancialFactsImportService
         var reports = AnnualReportFiscalYears(annualReportValues, calendar);
         if (reports.Count == 0)
             return;
-        var naming = FiscalYearNaming.Read(reports);
-        if (naming == stock.FiscalYearLabelOffset)
+        var filing = FiscalYearNaming.Read(reports);
+        var majority = FiscalYearNaming.ReadMajority(reports);
+        if (NamingIsCurrent(stock, filing, majority))
             return;
 
         using var scope = _scopeFactory.CreateScope();
@@ -301,9 +303,39 @@ public class FinancialFactsImportService
             .FirstOrDefaultAsync(cancellationToken);
         if (tracked == null)
             return;
-        tracked.FiscalYearLabelOffset = naming;
-        await stockRepository.SaveChanges();
-        stock.FiscalYearLabelOffset = naming;
+        // Judged on the stored row: a host may have settled the naming since the cycle loaded this stock.
+        if (!NamingIsCurrent(tracked, filing, majority))
+        {
+            tracked.FilingFiscalYearLabelOffset = filing;
+            tracked.FilingMajorityFiscalYearLabelOffset = majority;
+            if (tracked.FiscalYearLabelOffsetSource != FiscalYearNamingSource.CompanyDisclosures)
+            {
+                tracked.FiscalYearLabelOffset = filing;
+                tracked.FiscalYearLabelOffsetSource = FiscalYearNamingSource.AnnualReports;
+            }
+            await stockRepository.SaveChanges();
+        }
+        stock.FiscalYearLabelOffset = tracked.FiscalYearLabelOffset;
+        stock.FiscalYearLabelOffsetSource = tracked.FiscalYearLabelOffsetSource;
+        stock.FilingFiscalYearLabelOffset = tracked.FilingFiscalYearLabelOffset;
+        stock.FilingMajorityFiscalYearLabelOffset = tracked.FilingMajorityFiscalYearLabelOffset;
+    }
+
+    // Whether an import that read these two namings would change nothing. A company its reports say
+    // nothing about gets no source either, so it is not written for an empty answer.
+    private static bool NamingIsCurrent(EquityIssuer issuer, int? filing, int? majority)
+    {
+        if (
+            issuer.FilingFiscalYearLabelOffset != filing
+            || issuer.FilingMajorityFiscalYearLabelOffset != majority
+        )
+            return false;
+        return issuer.FiscalYearLabelOffsetSource switch
+        {
+            FiscalYearNamingSource.CompanyDisclosures => true,
+            FiscalYearNamingSource.AnnualReports => issuer.FiscalYearLabelOffset == filing,
+            _ => issuer.FiscalYearLabelOffset == null && filing == null && majority == null,
+        };
     }
 
     // One entry per annual report: the fiscal year SEC records for the filing against the year
