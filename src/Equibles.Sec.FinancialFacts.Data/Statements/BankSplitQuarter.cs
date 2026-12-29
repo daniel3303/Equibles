@@ -61,7 +61,7 @@ internal static class BankSplitQuarter
 
     // Keep the first explicit quarter label for the exact span. A full-year label
     // on a quarter-shaped span cannot identify its fiscal period.
-    private static Column? IdentifyQuarter(BankSumEvidence evidence, List<Column> versions)
+    internal static Column? IdentifyQuarter(BankSumEvidence evidence, List<Column> versions)
     {
         var labelled = versions.FindAll(c =>
             evidence

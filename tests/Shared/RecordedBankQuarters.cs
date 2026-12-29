@@ -22,6 +22,8 @@ public static class RecordedBankQuarters
         ["AFTER"] = "InterestIncomeExpenseAfterProvisionForLoanLoss",
         ["PROV"] = "ProvisionForLoanAndLeaseLosses",
         ["PROV2"] = "ProvisionForLoanLeaseAndOtherLosses",
+        ["PROV3"] = "ProvisionForLoanLossesExpensed",
+        ["OPINC"] = "OperatingIncomeLoss",
         ["COST"] = "NoninterestExpense",
         ["PRETAX"] = Pretax + "MinorityInterestAndIncomeLossFromEquityMethodInvestments",
         ["PRETAX2"] = Pretax + "ExtraordinaryItemsNoncontrollingInterest",
@@ -39,6 +41,7 @@ public static class RecordedBankQuarters
         ["IMPAIRMENT"] = "ImpairmentOfInvestments",
         ["REV"] = "Revenues",
         ["FEE"] = "RevenueFromContractWithCustomerExcludingAssessedTax",
+        ["FEE2"] = "RevenueFromContractWithCustomerIncludingAssessedTax",
     };
 
     /// <summary>The rows as facts of one issuer, each with its us-gaap tag and no concept.</summary>
