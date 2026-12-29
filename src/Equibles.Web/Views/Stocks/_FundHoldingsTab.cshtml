@@ -1,4 +1,5 @@
 @using System.Globalization
+@using Equibles.Sec.Data.Models
 @model Equibles.Web.ViewModels.Stocks.FundHoldingsTabViewModel
 
 <partial name="_TabIntro" model="@("Portfolio holdings reported by registered funds to the SEC on Form N-PORT — the individual securities a fund owns. Only mutual funds, ETFs and closed-end funds file N-PORT, so operating companies show no data.")" />
@@ -41,6 +42,8 @@
         @if (Model.Holdings.Count == 0) {
             <partial name="_EmptyStateCard" model='(IconName: "chart-bar", Heading: "No Positions Reported", Message: "This NPORT-P report lists no portfolio investments.")' />
         } else {
+            var hasDebtTerms = NportDebtTerms.AnyStated(Model.Holdings);
+            var unreadDebtTerms = NportDebtTerms.UnreadNote(Model.Holdings);
             <div class="card bg-base-100 shadow-sm">
                 @if (Model.TotalHoldings > Model.Holdings.Count) {
                     <div class="px-4 pt-3 text-sm text-base-content/60">
@@ -59,6 +62,9 @@
                                 <th scope="col" class="text-right"><span class="tooltip tooltip-left cursor-help" data-tip="Share of the fund's net assets this position represents">% Net Assets</span></th>
                                 <th scope="col" class="hidden lg:table-cell"><span class="tooltip tooltip-left cursor-help" data-tip="NPORT asset category: EC equity-common, DBT debt, DE derivative, and so on">Category</span></th>
                                 <th scope="col" class="hidden lg:table-cell">Country</th>
+                                @if (hasDebtTerms) {
+                                    <th scope="col">@NportDebtTerms.ColumnTitle</th>
+                                }
                             </tr>
                         </thead>
                         <tbody>
@@ -72,11 +78,24 @@
                                     <td class="text-right font-mono">@h.PercentValue.ToString("N2", CultureInfo.InvariantCulture)%</td>
                                     <td class="hidden lg:table-cell text-sm text-base-content/60">@(string.IsNullOrEmpty(h.AssetCategory) ? "—" : h.AssetCategory)</td>
                                     <td class="hidden lg:table-cell text-sm text-base-content/60">@(string.IsNullOrEmpty(h.InvestmentCountry) ? "—" : h.InvestmentCountry)</td>
+                                    @if (hasDebtTerms) {
+                                        <td class="min-w-[220px] text-sm text-base-content/60">@NportDebtTerms.Describe(h)</td>
+                                    }
                                 </tr>
                             }
                         </tbody>
                     </table>
                 </div>
+                @if (hasDebtTerms || unreadDebtTerms != null) {
+                    <div class="px-4 py-3 space-y-1 text-sm text-base-content/60">
+                        @if (hasDebtTerms) {
+                            <p>@NportDebtTerms.Note</p>
+                        }
+                        @if (unreadDebtTerms != null) {
+                            <p>@unreadDebtTerms</p>
+                        }
+                    </div>
+                }
             </div>
         }
     </div>

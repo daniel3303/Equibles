@@ -35,6 +35,11 @@ Each row shows:
 - **% Net Assets** — the share of the fund's net assets the position represents.
 - **Category** — the N-PORT asset category code (for example, `EC` for common equity, `DBT` for debt, `DE` for a derivative).
 - **Country** — the investment's country.
+- **Debt terms** — shown when at least one listed position states a debt section: its maturity date, coupon kind and annualized rate in percent as filed, then Y, N or unknown for default, for arrears (interest in arrears, or coupon payments the issuer has legally deferred) and for interest paid in kind.
+
+Debt terms describe the position on the report date. "Unknown" means the report gives no usable answer, not "no". A coupon kind of "None" is what the report states and can come with a rate above zero. "No debt section" means the report states none for that position.
+
+Reports imported before these terms were read say so below the table. A position without terms in such a report may still be a loan or a bond.
 
 ## Related
 
