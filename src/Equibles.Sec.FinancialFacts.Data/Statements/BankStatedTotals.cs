@@ -26,6 +26,8 @@ public sealed class BankStatedTotals
 
     internal BankStatedTotals(List<Proven> proven) => _proven = proven;
 
+    /// <summary>A printed total proved by its own filing, with the first date it loses precedence.</summary>
+    /// <param name="Total">The revenue figure and filing that prove it.</param>
     /// <param name="ContradictedOn">The first filing date that contradicts or supersedes the printed total.</param>
     internal sealed record Proven(FinancialFact Total, DateOnly? ContradictedOn);
 
@@ -41,6 +43,8 @@ public sealed class BankStatedTotals
     /// originally reported, only what was filed by the total's own day can contradict it.
     /// </summary>
     /// <param name="rows">One issuer's finished rows, each figure worked out among them included.</param>
+    /// <param name="asOriginallyReported">Whether to use the earliest available filing for each period.</param>
+    /// <param name="formFilter">The filing form the reading selects, when specified.</param>
     public List<FinancialFact> Fill(
         List<FinancialFact> rows,
         bool asOriginallyReported = false,
@@ -64,15 +68,15 @@ public sealed class BankStatedTotals
     /// fiscal year, which keeps one measure.
     /// </summary>
     public static bool IsMissing(FinancialFact figure, IEnumerable<FinancialFact> rows) =>
-        !rows.Any(row =>
-            row.EquityIssuerId == figure.EquityIssuerId
-            && (
-                row.FiscalYear == figure.FiscalYear
-                    && (
-                        row.FiscalPeriod == figure.FiscalPeriod
-                        || row.FinancialConceptId != BankTopLine.ConceptId
-                    )
-                || RevenuePeriod.Of(row).IsSamePeriodAs(RevenuePeriod.Of(figure))
-            )
-        );
+        !rows.Any(row => row.EquityIssuerId == figure.EquityIssuerId && PreventsFill(row, figure));
+
+    private static bool PreventsFill(FinancialFact row, FinancialFact figure)
+    {
+        var sameFiscalYear = row.FiscalYear == figure.FiscalYear;
+        var sameFiscalSlot = sameFiscalYear && row.FiscalPeriod == figure.FiscalPeriod;
+        var yearUsesAnotherMeasure = sameFiscalYear && row.FinancialConceptId != BankTopLine.ConceptId;
+        return sameFiscalSlot
+            || yearUsesAnotherMeasure
+            || RevenuePeriod.Of(row).IsSamePeriodAs(RevenuePeriod.Of(figure));
+    }
 }

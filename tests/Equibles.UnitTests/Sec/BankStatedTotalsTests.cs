@@ -14,6 +14,7 @@ public class BankStatedTotalsTests
 {
     private const string June2022 = "0000946673-22-000012";
     private const string September2022 = "0000946673-22-000016";
+    private const string June2021 = "0000946673-21-000013";
     private static readonly Guid Issuer = Guid.NewGuid();
 
     private readonly List<(string Tag, FinancialFact Fact)> _facts = RecordedBankQuarters.Read(
@@ -100,6 +101,65 @@ public class BankStatedTotalsTests
                     return f;
                 })
         );
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Fill_AComparativeCannotBorrowTheReportsCurrentQuarterLabel(bool original)
+    {
+        var comparativeEnd = new DateOnly(2021, 6, 30);
+        var currentEnd = new DateOnly(2022, 6, 30);
+        _facts.RemoveAll(f => f.Fact.AccessionNumber == June2021);
+        // Keep the current quarter's fiscal label and remove its closing total, so a wrong
+        // comparative could otherwise take the empty current slot.
+        var current = _facts.FindAll(f =>
+            f.Tag == BankStatedTotals.TotalTag
+            && f.Fact.AccessionNumber == June2022
+            && f.Fact.PeriodEnd == currentEnd
+        );
+        _facts.RemoveAll(current.Contains);
+        foreach (
+            var (_, fact) in _facts.Where(f =>
+                f.Fact.AccessionNumber == June2022 && f.Fact.PeriodEnd == comparativeEnd
+            )
+        )
+            fact.FiscalYear = 2022;
+
+        Shown(original: original).Should().NotContain(row => row.PeriodEnd == comparativeEnd);
+
+        _facts.AddRange(current);
+        Shown(original: original)
+            .Should()
+            .ContainSingle(row => row.PeriodEnd == currentEnd)
+            .Which.Value.Should()
+            .Be(156_184_000m);
+    }
+
+    [Fact]
+    public void Fill_TheQuarterNeedsBothTheAmountAndAnExplicitQuarterLabel()
+    {
+        var comparativeEnd = new DateOnly(2021, 6, 30);
+        var labelledOn = new DateOnly(2022, 8, 4);
+        foreach (
+            var (_, fact) in _facts.Where(f =>
+                f.Fact.AccessionNumber == June2021 && f.Fact.PeriodEnd == comparativeEnd
+            )
+        )
+            fact.FiscalPeriod = SecFiscalPeriod.FullYear;
+
+        Shown(original: true, knownOn: labelledOn.AddDays(-1))
+            .Should()
+            .NotContain(row => row.PeriodEnd == comparativeEnd);
+
+        var shown = Shown(original: true, knownOn: labelledOn)
+            .Should()
+            .ContainSingle(row => row.PeriodEnd == comparativeEnd)
+            .Which;
+        (shown.FiscalYear, shown.FiscalPeriod).Should().Be((2021, SecFiscalPeriod.Q2));
+        shown.Value.Should().Be(149_890_000m);
+        shown.FiledDate.Should().Be(labelledOn);
+        shown.AccessionNumber.Should().Be(June2022);
+    }
 
     [Fact]
     public void Fill_RecordedFilings_ShowEachQuarterFromAReportThatPrintsIt()

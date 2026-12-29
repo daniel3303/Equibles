@@ -15,12 +15,14 @@ namespace Equibles.Sec.FinancialFacts.Repositories;
 /// </summary>
 public static class BankStatedTotalFacts
 {
+    /// <summary>Read the filed statements needed to prove revenue for an issuer's missing periods.</summary>
     /// <param name="factRepository">Bound to a past day, it reads what was filed by then.</param>
     /// <param name="proofs">What each issuer's filings prove (<see cref="BankTopLineFacts.LoadProofs"/>).</param>
     /// <param name="revenue">The issuers' whole revenue history as filed.</param>
     /// <param name="conceptsById">The variants <paramref name="revenue"/> is filed under.</param>
     /// <param name="isMissing">Whether the reader shows no revenue for this figure's period.</param>
     /// <param name="asOriginallyReported">Whether to consider printed totals that preceded later standard facts.</param>
+    /// <param name="cancellationToken">Cancels the fact and statement reads.</param>
     public static async Task<BankStatedTotals> Load(
         FinancialFactRepository factRepository,
         IReadOnlyCollection<BankSumProof> proofs,

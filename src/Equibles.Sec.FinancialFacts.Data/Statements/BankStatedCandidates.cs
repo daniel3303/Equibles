@@ -16,8 +16,13 @@ public sealed class BankStatedCandidates
 
     private BankStatedCandidates(List<Candidate> columns) => _columns = columns;
 
+    /// <summary>A filing column that can prove the missing line when read against its statement.</summary>
+    /// <param name="Evidence">The issuer's filed statement facts.</param>
+    /// <param name="Column">The exact span, currency and filing of the candidate.</param>
+    /// <param name="NetInterest">Its filed net interest income.</param>
     /// <param name="SupersededOn">When other filed facts first take precedence over the printed total.</param>
     /// <param name="Total">The same column's figure under <see cref="BankStatedTotals.TotalTag"/>, once it is read.</param>
+    /// <param name="Totals">The figures under that tag used to check competing periods and filings.</param>
     private sealed record Candidate(
         BankSumEvidence Evidence,
         Column Column,
@@ -34,6 +39,7 @@ public sealed class BankStatedCandidates
             Interest.Count == 1 && Other.Count == 1 ? Interest[0] + Other[0] : null;
     }
 
+    /// <summary>Find filed columns that can fill a missing revenue period if their statements prove the total.</summary>
     /// <param name="proofs">What each issuer's filings prove, one per issuer.</param>
     /// <param name="isMissing">Whether the reader has no revenue for the period of this net interest income.</param>
     /// <param name="asOriginallyReported">Whether to consider a candidate printed before its period's standard facts arrived.</param>
@@ -57,8 +63,8 @@ public sealed class BankStatedCandidates
                 )
                 .Where(c =>
                     (c.SupersededOn is not { } day || asOriginallyReported && day > c.Column.Filed)
-                    && IsLabelledAsItsSpan(c.NetInterest, c.Column)
                     && isMissing(c.NetInterest)
+                    && IsLabelledAsItsSpan(c)
                 ),
         ]);
 
@@ -119,11 +125,10 @@ public sealed class BankStatedCandidates
                     )
             );
         var proven = new List<BankStatedTotals.Proven>();
-        foreach (var candidate in _columns)
+        foreach (var candidate in _columns.Where(c => c.Total != null))
         {
             if (
-                candidate.Total == null
-                || !published.TryGetValue(
+                !published.TryGetValue(
                     (candidate.Column.Period.IssuerId, candidate.Column.Accession),
                     out var own
                 )
@@ -147,7 +152,7 @@ public sealed class BankStatedCandidates
         return proven.Count == 0 ? BankStatedTotals.None : new(proven);
     }
 
-    // A bank's own column of a quarter or a year, closed but for its noninterest income.
+    // A periodic column with the bank lines needed to check the arithmetic and no standard noninterest fact.
     private static bool MayState(BankSumEvidence evidence, Column column)
     {
         return (
@@ -187,15 +192,26 @@ public sealed class BankStatedCandidates
             ? null
             : evidence.Amount(column, [.. Pretax, DomesticPretax]);
 
-    // A quarter filed under its year's label is read elsewhere (ReportedQuarterPromotion), never here.
-    private static bool IsLabelledAsItsSpan(FinancialFact fact, Column column) =>
-        column.IsYear
-            ? fact.FiscalPeriod == SecFiscalPeriod.FullYear
-            : fact.FiscalPeriod
-                is SecFiscalPeriod.Q1
-                    or SecFiscalPeriod.Q2
-                    or SecFiscalPeriod.Q3
-                    or SecFiscalPeriod.Q4;
+    // The amount and the fiscal label must both be supported by the statement's filing date.
+    // Use the same exact-span label as the split proof, since a comparative can borrow the report's current label.
+    private static bool IsLabelledAsItsSpan(Candidate candidate)
+    {
+        var (fact, column, evidence) = (candidate.NetInterest, candidate.Column, candidate.Evidence);
+        if (column.IsYear)
+            return fact.FiscalPeriod == SecFiscalPeriod.FullYear;
+        if (fact.FiscalYear <= 0 || fact.FiscalPeriod is < SecFiscalPeriod.Q1 or > SecFiscalPeriod.Q4)
+            return false;
+
+        var versions = evidence
+            .Columns.Where(c => c.IsPeriodic && c.Period == column.Period && c.Filed <= column.Filed)
+            .OrderByDescending(c => c.Filed)
+            .ThenByDescending(c => c.Accession, StringComparer.Ordinal)
+            .ToList();
+        return BankSplitQuarter.IdentifyQuarter(evidence, versions) is { } identified
+            && evidence
+                .Facts(identified, Tags)
+                .Exists(f => (f.FiscalYear, f.FiscalPeriod) == (fact.FiscalYear, fact.FiscalPeriod));
+    }
 
     // The statement prints a length and a last day, never a first day: the filing's own facts give it, so they may
     // state only one period of that length and day.
