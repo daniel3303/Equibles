@@ -433,6 +433,21 @@ public class FinancialFactComparisonReader
             // A period alone never shows the bank's other lines, which can prove or refuse its sum: one read for them all.
             // The two parts can be tagged in separate reports, the later one under its own fiscal year. Such an issuer
             // has no initial pick at all, but its filings can still prove the exact quarter.
+            var beforeInterest = facts
+                .GroupBy(f => f.EquityIssuerId)
+                .Where(g =>
+                    foldsRevenue
+                    && best.TryGetValue(g.Key, out var selected)
+                    && selected.FinancialConceptId != BankTopLine.ConceptId
+                    && BankTopLine.IsReportedBeforeInterest(
+                        selected,
+                        g.Where(f => bankComponentIds.NetInterestIncome.Contains(f.FinancialConceptId)).ToList(),
+                        g.Where(f => bankComponentIds.NoninterestIncome.Contains(f.FinancialConceptId)).ToList(),
+                        g.Where(f => bankComponentIds.InterestExpense.Contains(f.FinancialConceptId)).ToList()
+                    )
+                )
+                .Select(g => g.Key)
+                .ToHashSet();
             var banks = facts
                 .Where(f =>
                     bankComponentIds.NetInterestIncome.Contains(f.FinancialConceptId)
@@ -440,7 +455,8 @@ public class FinancialFactComparisonReader
                 )
                 .GroupBy(f => f.EquityIssuerId)
                 .Where(g =>
-                    !best.TryGetValue(g.Key, out var selected)
+                    beforeInterest.Contains(g.Key)
+                    || !best.TryGetValue(g.Key, out var selected)
                     || selected.FinancialConceptId == BankTopLine.ConceptId
                     || BankTopLine.IsFee(
                         conceptsById.GetValueOrDefault(selected.FinancialConceptId)
@@ -450,9 +466,30 @@ public class FinancialFactComparisonReader
                 .ToList();
             if (banks.Count > 0)
             {
-                var proofs = await BankTopLineFacts.LoadProofs(_financialFactRepository, banks);
+                var ordinary = banks.Where(id => !beforeInterest.Contains(id)).ToList();
+                var proofs = ordinary.Count == 0
+                    ? []
+                    : await BankTopLineFacts.LoadProofs(_financialFactRepository, ordinary);
                 foreach (var stockId in banks)
                 {
+                    if (beforeInterest.Contains(stockId))
+                    {
+                        // The filing's own basis is known here; its comparable history can
+                        // select another measure only after considering the other periods.
+                        var resolved = await BankRevenueSeries.ReadPeriod(
+                            _financialFactRepository,
+                            _financialConceptRepository,
+                            _revenueTotalsOptIn,
+                            stockId,
+                            year,
+                            period
+                        );
+                        if (resolved == null)
+                            best.Remove(stockId);
+                        else
+                            best[stockId] = resolved;
+                        continue;
+                    }
                     var parts = facts
                         .Where(f => f.EquityIssuerId == stockId)
                         .ToLookup(f => f.FinancialConceptId);
@@ -592,7 +629,10 @@ public class FinancialFactComparisonReader
     {
         bool IsMissing(FinancialFact figure) =>
             (figure.FiscalYear, figure.FiscalPeriod) == (year, period)
-            && !best.ContainsKey(figure.EquityIssuerId);
+            && (
+                !best.TryGetValue(figure.EquityIssuerId, out var selected)
+                || BankStatedTotals.IsMissing(figure, [selected])
+            );
 
         var issuerIds = BankStatedCandidates.Of(proofs.Values, IsMissing).IssuerIds;
         if (issuerIds.Count == 0)

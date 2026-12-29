@@ -76,6 +76,17 @@ public static class BankTopLine
         IReadOnlyDictionary<Guid, int> revenuePriority,
         IReadOnlyCollection<FinancialFact> interestExpense = null,
         RevenueTotals totals = null
+    ) => Fold(revenue, netInterestIncome, noninterestIncome, revenuePriority, interestExpense, totals, null);
+
+    /// <summary>Fold bank revenue with the concept identities needed to recognize proven component fees.</summary>
+    public static (List<FinancialFact> Facts, Dictionary<Guid, int> Priority) Fold(
+        IReadOnlyCollection<FinancialFact> revenue,
+        IReadOnlyCollection<FinancialFact> netInterestIncome,
+        IReadOnlyCollection<FinancialFact> noninterestIncome,
+        IReadOnlyDictionary<Guid, int> revenuePriority,
+        IReadOnlyCollection<FinancialFact> interestExpense,
+        RevenueTotals totals,
+        IReadOnlyDictionary<Guid, FinancialConceptAliases.ConceptRef> concepts
     )
     {
         // Every revenue read passes here, so a figure its own filing shows is a slice leaves first,
@@ -86,17 +97,15 @@ public static class BankTopLine
         if (sums.Count == 0)
             return ([.. revenue], priority);
 
+        var basis = new BankAnnualBasis(netInterestIncome, noninterestIncome, interestExpense ?? []);
+        var fees = concepts == null ? null : new BankFeeLines(concepts, netInterestIncome, noninterestIncome);
+        revenue = KeepComparableRevenue(revenue, sums, basis, fees);
         priority[ConceptId] = int.MaxValue;
         if (SumIsTopLineAtNewest(revenue, sums, revenuePriority, interestExpense ?? []))
         {
             var sumYears = sums.Select(f => f.FiscalYear).ToHashSet();
             // A year its own annual report totals before interest expense must never acquire
             // net-interest quarters. A year whose total is the sum loses nothing to the sums.
-            var basis = new BankAnnualBasis(
-                netInterestIncome,
-                noninterestIncome,
-                interestExpense ?? []
-            );
             sumYears.ExceptWith(
                 revenue
                     .GroupBy(f => f.FiscalYear)
@@ -115,6 +124,79 @@ public static class BankTopLine
             );
         }
         return (FillYears([.. revenue], sums), priority);
+    }
+
+    /// <summary>Whether the row is a periodic filing's explicit revenue before interest expense.</summary>
+    public static bool IsReportedBeforeInterest(
+        FinancialFact fact,
+        IReadOnlyCollection<FinancialFact> interest,
+        IReadOnlyCollection<FinancialFact> noninterest,
+        IReadOnlyCollection<FinancialFact> expense
+    ) => new BankAnnualBasis(interest, noninterest, expense).IsReportedBeforeInterest(fact);
+
+    // An earlier net year and a subsequent own quarter on that basis establish one
+    // series across a before-interest disclosure. A continuing gross series keeps its basis.
+    private static IReadOnlyCollection<FinancialFact> KeepComparableRevenue(
+        IReadOnlyCollection<FinancialFact> revenue,
+        IReadOnlyCollection<FinancialFact> sums,
+        BankAnnualBasis basis,
+        BankFeeLines fees
+    )
+    {
+        var beforeInterest = revenue.Where(basis.IsReportedBeforeInterest).ToList();
+        if (beforeInterest.Count == 0)
+            return revenue;
+        bool IsProvenFee(FinancialFact fact) => fees?.IsLine(fact) == true && fees.AreInside(revenue, fact);
+        var componentFees = revenue.Where(IsProvenFee).ToHashSet(ReferenceEqualityComparer.Instance);
+        var annualSums = sums
+            .Where(s => s.FiscalPeriod == SecFiscalPeriod.FullYear && new BankSumEvidence.Column(s).IsYear
+                && new BankSumEvidence.Column(s).IsPeriodic)
+            .ToLookup(s => (s.EquityIssuerId, s.Unit));
+        var netBasis = beforeInterest
+            .GroupBy(f => (f.EquityIssuerId, f.Unit))
+            .Where(group => group.Any(CarriesPriorNetYear) && ContinuesOnNetBasis(group))
+            .Select(group => group.Key)
+            .ToHashSet();
+        if (netBasis.Count == 0)
+            return revenue;
+        var replaced = beforeInterest.Concat(revenue.Where(f => componentFees.Contains(f)))
+            .Where(f => netBasis.Contains((f.EquityIssuerId, f.Unit)))
+            .ToHashSet(ReferenceEqualityComparer.Instance);
+        return revenue.Where(f => !replaced.Contains(f)).ToList();
+
+        bool CarriesPriorNetYear(FinancialFact gross) =>
+            new BankSumEvidence.Column(gross).IsYear
+            && annualSums[(gross.EquityIssuerId, gross.Unit)].Any(sum =>
+                RevenuePeriod.Of(sum) == RevenuePeriod.Of(gross)
+                && sum.FiledDate < gross.FiledDate
+                && !revenue.Any(f =>
+                    RevenuePeriod.Of(f).IsSamePeriodAs(RevenuePeriod.Of(sum))
+                    && f.FiledDate <= sum.FiledDate
+                    && !componentFees.Contains(f)
+                    && !FiledBankRevenue.SameWithinRounding(f.Value, sum.Value)
+                )
+            );
+
+        bool ContinuesOnNetBasis(IGrouping<(Guid EquityIssuerId, string Unit), FinancialFact> group)
+        {
+            var lastGross = group.Max(f => f.PeriodEnd);
+            var quarter = sums
+                .Where(f =>
+                    (f.EquityIssuerId, f.Unit) == group.Key
+                    && f.PeriodEnd > lastGross
+                    && new BankSumEvidence.Column(f).IsQuarter
+                    && new BankSumEvidence.Column(f).IsPeriodic
+                )
+                .OrderByDescending(f => f.PeriodEnd)
+                .ThenByDescending(f => f.FiledDate)
+                .FirstOrDefault();
+            return quarter != null
+                && !revenue.Any(f =>
+                    RevenuePeriod.Of(f).IsSamePeriodAs(RevenuePeriod.Of(quarter))
+                    && !componentFees.Contains(f)
+                    && !FiledBankRevenue.SameWithinRounding(f.Value, quarter.Value)
+                );
+        }
     }
 
     private static List<FinancialFact> FillYears(

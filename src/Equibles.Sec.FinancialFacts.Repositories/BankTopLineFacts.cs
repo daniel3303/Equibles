@@ -31,7 +31,9 @@ public static class BankTopLineFacts
         public Components With(BankSumProof proof) =>
             this with
             {
-                NetInterestIncome = NetInterestIncome.FindAll(f => !proof.HoldsGrossInterest(f)),
+                NetInterestIncome = [.. NetInterestIncome.Select(proof.RevenueInterest).OfType<FinancialFact>()
+                    .Where(f => !proof.HoldsGrossInterest(f))],
+                NoninterestIncome = [.. NoninterestIncome.Select(proof.RevenueNoninterest).OfType<FinancialFact>()],
                 Proof = proof,
             };
 
@@ -41,18 +43,22 @@ public static class BankTopLineFacts
             FinancialConceptAliases.ConceptRef concept
         ) => Proof.WithholdsFee(selected, concept) ? Proof.For(selected) : Confirm(selected);
 
-        public FinancialFact Confirm(FinancialFact selected) =>
-            selected?.FinancialConceptId != BankTopLine.ConceptId ? selected
-            // Its filing's own statement proved it; no filing tags the line the other proofs look for.
-            : BankStatedTotals.IsStated(selected) ? selected
-            : Proof.Refuses(selected) ? null
-            : Proof.For(selected)
+        public FinancialFact Confirm(FinancialFact selected)
+        {
+            // A printed total filled after selection carries its separate filing proof.
+            if (selected?.FinancialConceptId != BankTopLine.ConceptId || BankStatedTotals.IsStated(selected))
+                return selected;
+            if (Proof.Refuses(selected))
+                return null;
+            var confirmed = Proof.For(selected)
                 ?? FiledBankRevenue.Confirm(
                     selected,
                     NetInterestIncome.Concat(NoninterestIncome),
                     NetInterestIncome.FirstOrDefault()?.FinancialConceptId ?? Guid.Empty,
                     NoninterestIncome.FirstOrDefault()?.FinancialConceptId ?? Guid.Empty
                 );
+            return Proof.AcceptsRevenue(confirmed) ? confirmed : null;
+        }
 
         /// <summary>
         /// The revenue series' own selection, shared by every reader of it: the fold, with the sums in the years that
@@ -71,7 +77,15 @@ public static class BankTopLineFacts
             RevenueTotals totals
         )
         {
-            var (folded, priority) = Fold(revenue, revenuePriority, totals);
+            var (folded, priority) = BankTopLine.Fold(
+                revenue,
+                NetInterestIncome,
+                NoninterestIncome,
+                revenuePriority,
+                InterestExpense,
+                totals,
+                conceptsById
+            );
             if (Proof.Sums.Count > 0)
                 priority[BankTopLine.ConceptId] = int.MaxValue;
             var facts = BankFeeYears.Replace(
@@ -125,6 +139,7 @@ public static class BankTopLineFacts
                         years.Contains(sum.FiscalYear)
                         || !facts.Exists(f => f.FiscalYear == sum.FiscalYear)
                     )
+                    && Proof.AcceptsRevenue(sum)
                     && !sums.Exists(f =>
                         (f.AccessionNumber, f.PeriodStart, f.PeriodEnd)
                         == (sum.AccessionNumber, sum.PeriodStart, sum.PeriodEnd)
@@ -289,12 +304,26 @@ public static class BankTopLineFacts
             .AsNoTracking()
             .Where(f => f.PeriodType == FactPeriodType.Duration)
             .ToListAsync(cancellationToken);
-        return facts
+        var byIssuer = facts
             .GroupBy(f => f.EquityIssuerId)
             .ToDictionary(
                 own => own.Key,
-                own => BankSumProof.Of(own.Select(f => (tagById[f.FinancialConceptId], f)))
+                own => own.Select(f => (tagById[f.FinancialConceptId], f)).ToList()
             );
+        var candidates = byIssuer.Values.SelectMany(BankSumProof.ComponentStatementAccessions).ToList();
+        var statements = candidates.Count == 0
+            ? []
+            : await BankStatedTotalFacts.LoadStatements(
+                financialFactRepository,
+                candidates.Select(f => f.Issuer).Distinct().ToList(),
+                candidates.Select(f => f.Accession).Distinct().ToList(),
+                cancellationToken
+            );
+        var byStatementIssuer = statements.ToLookup(s => s.EquityIssuerId);
+        return byIssuer.ToDictionary(
+            pair => pair.Key,
+            pair => BankSumProof.Of(pair.Value, byStatementIssuer[pair.Key].ToList())
+        );
     }
 
     // In the order of Components.

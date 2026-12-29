@@ -16,6 +16,7 @@ public static class RecordedBankQuarters
     {
         ["NII"] = "InterestIncomeExpenseNet",
         ["NONII"] = "NoninterestIncome",
+        ["ALT"] = "OtherIncome",
         ["GROSS"] = "InterestAndDividendIncomeOperating",
         ["IE"] = "InterestExpense",
         ["IEO"] = "InterestExpenseOperating",

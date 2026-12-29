@@ -41,6 +41,7 @@ public sealed class BankSumProof
     private readonly IReadOnlySet<Column> _gross;
     private readonly List<(RevenuePeriod Period, decimal Part)> _partial;
     private readonly List<FinancialFact> _splits;
+    private readonly BankNoninterestEvidence _noninterest;
 
     private BankSumProof(
         List<FinancialFact> sums,
@@ -48,7 +49,8 @@ public sealed class BankSumProof
         IReadOnlySet<Column> gross,
         List<(RevenuePeriod Period, decimal Part)> partial = null,
         List<FinancialFact> splits = null,
-        BankSumEvidence evidence = null
+        BankSumEvidence evidence = null,
+        BankNoninterestEvidence noninterest = null
     )
     {
         Evidence = evidence;
@@ -57,6 +59,7 @@ public sealed class BankSumProof
         _gross = gross;
         _partial = partial ?? [];
         _splits = splits ?? [];
+        _noninterest = noninterest;
     }
 
     /// <summary>The filings' lines the proof was read from; null where they prove and withhold nothing.</summary>
@@ -97,8 +100,26 @@ public sealed class BankSumProof
     public bool Refuses(FinancialFact selected) =>
         Refused.Any(f => RevenuePeriod.Of(f).IsSamePeriodAs(RevenuePeriod.Of(selected)));
 
+    /// <summary>The interest line used by the revenue alias.</summary>
+    public FinancialFact RevenueInterest(FinancialFact fact) =>
+        _noninterest == null ? fact : _noninterest.ReadInterest(fact);
+
+    /// <summary>The full noninterest line used by the alias, when the filed tag is a component.</summary>
+    public FinancialFact RevenueNoninterest(FinancialFact fact) =>
+        _noninterest == null ? fact : _noninterest.ReadNoninterest(fact);
+
+    /// <summary>Whether the sum remains compatible with a later filing that expressly changes a component.</summary>
+    public bool AcceptsRevenue(FinancialFact sum) =>
+        sum == null || _noninterest?.Refuses(sum) != true;
+
     /// <summary>The us-gaap tags whose facts <see cref="Of"/> takes.</summary>
-    public static IReadOnlyList<string> EvidenceTags => Tags;
+    public static IReadOnlyList<string> EvidenceTags { get; } =
+        [
+            .. Tags,
+            BankNoninterestEvidence.OtherIncomeTag,
+            BankNoninterestEvidence.InterestExpenseOperatingTag,
+            BankNoninterestEvidence.NetImpairmentTag,
+        ];
 
     /// <summary>
     /// One proven sum a period, dated and sourced as the filing that proves it: where a proof needs two, as the later,
@@ -110,14 +131,40 @@ public sealed class BankSumProof
     public FinancialFact For(FinancialFact selected)
     {
         var period = RevenuePeriod.Of(selected);
-        return Sums.FirstOrDefault(sum => RevenuePeriod.Of(sum).IsSamePeriodAs(period))
+        return Sums.FirstOrDefault(sum => RevenuePeriod.Of(sum).IsSamePeriodAs(period) && AcceptsRevenue(sum))
             ?.Restamped(selected.FiscalYear, selected.FiscalPeriod);
     }
 
+    /// <summary>The periodic filings whose statement could identify a noninterest total.</summary>
+    public static IEnumerable<(Guid Issuer, string Accession)> ComponentStatementAccessions(
+        IEnumerable<(string Tag, FinancialFact Fact)> facts
+    ) => BankNoninterestEvidence.Accessions(new BankSumEvidence(facts));
+
     /// <param name="facts">The issuer's consolidated flows under <see cref="EvidenceTags"/>, each with its tag.</param>
-    public static BankSumProof Of(IEnumerable<(string Tag, FinancialFact Fact)> facts)
+    public static BankSumProof Of(IEnumerable<(string Tag, FinancialFact Fact)> facts) =>
+        Of(facts, []);
+
+    /// <summary>Prove bank sums using the stored facts and the filings' published statements.</summary>
+    public static BankSumProof Of(
+        IEnumerable<(string Tag, FinancialFact Fact)> facts,
+        IReadOnlyCollection<PublishedIncomeStatement> statements
+    )
     {
-        var evidence = new BankSumEvidence(facts);
+        var source = facts.ToList();
+        var original = new BankSumEvidence(source);
+        var components = BankNoninterestEvidence.Read(original, statements);
+        var evidence = components.IsEmpty
+            ? original
+            : new BankSumEvidence(
+                source
+                    .Select(pair => (pair.Tag, Fact: pair.Tag switch
+                    {
+                        NetInterest => components.ReadInterest(pair.Fact),
+                        Noninterest => components.ReadNoninterest(pair.Fact),
+                        _ => pair.Fact,
+                    }))
+                    .Where(pair => pair.Fact != null)
+            );
         var periods = evidence
             .Columns.Where(c =>
                 evidence.GrossColumns.Contains(c) || c.IsQuarter && IsPair(evidence, c)
@@ -161,12 +208,14 @@ public sealed class BankSumProof
                 && evidence.Amount(c, NetInterest, Noninterest) > 0m
             )
             .Select(c => (c.Period, evidence.Amount(c, NetInterest, Noninterest).Value))
+            .Concat(components.RefusedParts(original))
             .ToList();
         return
             proven.Count == 0
             && splits.Count == 0
             && evidence.GrossColumns.Count == 0
             && partial.Count == 0
+            && components.IsEmpty
             ? None
             : new(
                 [.. proven.Select(proof => Stated(evidence, proof.Column, proof.Total)), .. splits],
@@ -174,7 +223,8 @@ public sealed class BankSumProof
                 evidence.GrossColumns,
                 partial,
                 splits,
-                evidence
+                evidence,
+                components
             );
     }
 

@@ -669,7 +669,7 @@ public class FinancialFactsTools
                                     statedAnnual == null
                                     || figure.FiscalPeriod != SecFiscalPeriod.FullYear
                                 )
-                                && BankStatedTotals.IsMissing(figure, finished),
+                                && BankStatedTotals.IsMissing(figure, finished, asOriginallyReported),
                             asOriginallyReported: asOriginallyReported
                         );
                 picked = bankTotals.Fill(picked, asOriginallyReported, formFilter);

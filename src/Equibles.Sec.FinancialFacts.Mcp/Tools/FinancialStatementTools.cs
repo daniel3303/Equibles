@@ -1006,6 +1006,23 @@ public class FinancialStatementTools
                     ? (row.Line, row.Concept, Confirmed(row.Fact, row.Concept))
                     : row
             );
+        // A reported component was promoted from the statement's explicit total. The
+        // statement's own quarter derivation cannot use unverified component tags beside it.
+        if (
+            selectedPeriod == SecFiscalPeriod.Q4
+            && bankRevenue.Any(row =>
+                row.FiscalYear == selectedYear
+                && row.FiscalPeriod == SecFiscalPeriod.FullYear
+                && row.Source == FinancialFactSource.ReportedStatement
+            )
+            && !bankRevenue.Any(row => row.FiscalYear == selectedYear && row.FiscalPeriod == selectedPeriod)
+        )
+            selected = selected.ConvertAll(row =>
+                BankTopLine.IsRevenue(row.Line.Concepts)
+                && row.Fact is { WorkedOutFrom: not null } or { Form: null }
+                    ? (row.Line, null, null)
+                    : row
+            );
         // The two lines can each leave a fourth quarter of a year whose total another figure has since replaced. The
         // series drops that quarter, and so does the statement.
         if (selectedPeriod == SecFiscalPeriod.Q4 && replacedYears.Contains(selectedYear))
