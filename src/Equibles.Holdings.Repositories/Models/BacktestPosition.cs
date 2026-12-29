@@ -25,7 +25,8 @@ public class BacktestPosition
 
     /// <summary>
     /// Set by the price loader beside <see cref="Unpriced"/> when that is because the listing had
-    /// verifiably ended before the day this snapshot is bought, so its last close buys nothing.
+    /// verifiably ended before the day this snapshot is bought, so its last close buys nothing. A
+    /// line whose company only changed ticker is left out as <see cref="Unpriced"/> alone.
     /// </summary>
     public bool ListingEnded { get; set; }
 

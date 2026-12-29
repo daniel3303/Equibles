@@ -192,7 +192,8 @@ public static class HoldingsBacktestCalculator
 
         var holdings = new List<(IBacktestPriceSeries Series, decimal Shares)>();
         var portfolioValue = InitialValue;
-        var exits = new List<(int Portfolio, BacktestUnresolvedExit Exit)>();
+        var exits = new List<BacktestUnresolvedExit>();
+        var maximumCarried = 0m;
 
         Rebalance(holdings, ordered[snapshotIdx].Snapshot, startDate, portfolioValue, seriesOf);
         var ending = Ending(holdings);
@@ -206,8 +207,9 @@ public static class HoldingsBacktestCalculator
                     snapshotIdx + 1 < ordered.Count && ordered[snapshotIdx + 1].RebalanceDate < to
                         ? ordered[snapshotIdx + 1].RebalanceDate
                         : to;
-                foreach (var exit in EndedOn(day.AddDays(-1), ending, portfolioValue, heldUntil))
-                    exits.Add((snapshotIdx, exit));
+                var yesterday = day.AddDays(-1);
+                exits.AddRange(EndedOn(yesterday, ending, portfolioValue, heldUntil));
+                CountCarried(yesterday, endedBy: yesterday);
             }
 
             // Advance through any rebalance dates that fall on/before `day`. Mark to market
@@ -216,6 +218,7 @@ public static class HoldingsBacktestCalculator
             {
                 snapshotIdx++;
                 portfolioValue = MarkToMarket(holdings, day, portfolioValue);
+                CountCarried(day, endedBy: day.AddDays(-1));
                 Rebalance(holdings, ordered[snapshotIdx].Snapshot, day, portfolioValue, seriesOf);
                 ending = Ending(holdings);
             }
@@ -235,7 +238,22 @@ public static class HoldingsBacktestCalculator
             );
 
             if (day >= to)
+            {
+                if (day > startDate)
+                    CountCarried(day, endedBy: day.AddDays(-1));
                 break;
+            }
+        }
+
+        // The last day a holding is carried is valued before its sale, so its rebalance counts too. A
+        // listing that ends on the sale day itself was sold in its last session and is not carried.
+        void CountCarried(DateOnly day, DateOnly endedBy)
+        {
+            if (ending.Count > 0)
+                maximumCarried = Math.Max(
+                    maximumCarried,
+                    CarriedPercent(ending, endedBy, day, portfolioValue)
+                );
         }
 
         if (result.Points.Count > 0)
@@ -244,7 +262,7 @@ public static class HoldingsBacktestCalculator
             result.BenchmarkSummary = ComputeSummary(result.Points.Select(p => p.BenchmarkValue));
         }
 
-        result.UnresolvedExits = Summarize(exits);
+        result.UnresolvedExits = Summarize(exits, maximumCarried);
 
         // Measured over the snapshots the simulation actually rebalanced on, not every snapshot
         // handed in — a quarter before the start or after the end says nothing about what this
@@ -457,50 +475,53 @@ public static class HoldingsBacktestCalculator
     // The holdings whose listing ended on `day`, at their share of what the clone was worth that day.
     private static IEnumerable<BacktestUnresolvedExit> EndedOn(
         DateOnly day,
-        List<(IBacktestPriceSeries Series, decimal Shares)> holdings,
+        List<(IBacktestPriceSeries Series, decimal Shares)> ending,
         decimal portfolioValue,
         DateOnly heldUntil
-    )
-    {
-        if (portfolioValue <= 0)
-            return [];
+    ) =>
         // A filing can name one listing both by its ticker and as the primary, which is one holding.
-        return holdings
-            .Where(holding => holding.Series.ListingEnd?.EndedOn == day)
+        ending
+            .Where(holding => holding.Series.ListingEnd.EndedOn == day)
             .GroupBy(holding => holding.Series)
             .Select(group => new BacktestUnresolvedExit(
                 group.Key.ListingEnd.ListedTicker,
                 day,
                 group.Key.CloseDateOn(day) ?? day,
                 heldUntil,
-                Math.Round(
-                    group.Sum(holding => holding.Shares)
-                        * (group.Key.PriceOn(day) ?? 0)
-                        / portfolioValue
-                        * 100m,
-                    4
-                )
+                CarriedPercent(group, day, day, portfolioValue),
+                group.Key.ListingEnd.RenamedTo
             ));
+
+    // What the holdings whose listing ended by `endedBy` make up of the clone's value on `day`. Both
+    // sides are of that one day: shares of different days do not add up to a share of anything.
+    private static decimal CarriedPercent(
+        IEnumerable<(IBacktestPriceSeries Series, decimal Shares)> ending,
+        DateOnly endedBy,
+        DateOnly day,
+        decimal portfolioValue
+    )
+    {
+        if (portfolioValue <= 0)
+            return 0;
+        var carried = ending
+            .Where(holding => holding.Series.ListingEnd.EndedOn <= endedBy)
+            .Sum(holding => holding.Shares * Math.Max(holding.Series.PriceOn(day) ?? 0, 0));
+        return Math.Round(carried / portfolioValue * 100m, 4);
     }
 
     private static BacktestUnresolvedExits Summarize(
-        List<(int Portfolio, BacktestUnresolvedExit Exit)> exits
-    )
-    {
-        if (exits.Count == 0)
-            return null;
-        var maximumPercent = exits
-            .GroupBy(entry => entry.Portfolio, entry => entry.Exit.Percent)
-            .Max(portfolio => portfolio.Sum());
-        return new BacktestUnresolvedExits(
-            exits
-                .Select(entry => entry.Exit)
-                .OrderBy(exit => exit.EndedOn)
-                .ThenBy(exit => exit.ListedTicker, StringComparer.Ordinal)
-                .ToList(),
-            Math.Ceiling(maximumPercent * 100m) / 100m
-        );
-    }
+        List<BacktestUnresolvedExit> exits,
+        decimal maximumPercent
+    ) =>
+        exits.Count == 0
+            ? null
+            : new BacktestUnresolvedExits(
+                exits
+                    .OrderBy(exit => exit.EndedOn)
+                    .ThenBy(exit => exit.ListedTicker, StringComparer.Ordinal)
+                    .ToList(),
+                Math.Ceiling(maximumPercent * 100m) / 100m
+            );
 
     private static decimal MarkToMarket(
         List<(IBacktestPriceSeries Series, decimal Shares)> holdings,

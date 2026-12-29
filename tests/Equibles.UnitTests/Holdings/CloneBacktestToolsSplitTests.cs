@@ -113,7 +113,7 @@ public class CloneBacktestToolsSplitTests
         output
             .Should()
             .Contain(
-                "Unresolved exits: 1 listing ended while the clone held it (GONE), at most 50.00% of one quarter's portfolio."
+                "Unresolved exits: 1 listing ended while the clone held it (GONE). At most 50.00% of the clone's value on any one day"
             )
             .And.Contain("no sale, payout or loss is assumed")
             .And.MatchRegex($@"\| GONE \| {endedOn:yyyy-MM-dd} \| \S+ \| \S+ \| 50\.00% \|")

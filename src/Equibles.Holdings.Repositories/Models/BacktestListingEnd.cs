@@ -1,7 +1,11 @@
 namespace Equibles.Holdings.Repositories.Models;
 
 /// <summary>
-/// The verified last trading day of one exact listing. A renamed listing that trades on has none,
-/// and neither has another company's listing that took the ticker over.
+/// The verified last trading day of one exact listing. <paramref name="RenamedTo"/> is set when the
+/// company only changed ticker: the old line states no later close, but nothing ended for its holder.
 /// </summary>
-public sealed record BacktestListingEnd(string ListedTicker, DateOnly EndedOn);
+public sealed record BacktestListingEnd(
+    string ListedTicker,
+    DateOnly EndedOn,
+    string RenamedTo = null
+);

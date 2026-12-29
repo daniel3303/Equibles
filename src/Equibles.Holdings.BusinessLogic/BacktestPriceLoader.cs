@@ -125,8 +125,10 @@ public class BacktestPriceLoader
                 mapping.Security.EquityIssuerId,
                 mapping.Ticker,
                 mapping.Id,
+                mapping.EquitySecurityId,
                 mapping.Active,
-                mapping.DelistedOn
+                mapping.DelistedOn,
+                mapping.WasReferenceListed
             ))
             .ToListAsync(cancellationToken);
         // A symbol two of the issuer's US listings carry names no single series, so it maps to
@@ -148,7 +150,14 @@ public class BacktestPriceLoader
             splitsByIssuer,
             cancellationToken
         );
-        var endsByListing = await LoadVerifiedEnds(listingByKey, loaded, cancellationToken);
+        var endsByListing = await LoadVerifiedEnds(
+            listingByKey,
+            mappings.ToLookup(mapping => mapping.CommonStockId),
+            primaryTickers,
+            loaded,
+            to,
+            cancellationToken
+        );
         var closesByListing = new Dictionary<ListingKey, BacktestListingCloses>();
         var segmentsByKey = loaded
             .SelectMany(listing =>
@@ -237,7 +246,7 @@ public class BacktestPriceLoader
                 )
                     continue;
                 position.Unpriced = true;
-                position.ListingEnded = true;
+                position.ListingEnded = end.RenamedTo == null;
             }
         }
 
@@ -425,7 +434,10 @@ public class BacktestPriceLoader
     // a newly recorded end counts at once.
     private async Task<Dictionary<ListingKey, BacktestListingEnd>> LoadVerifiedEnds(
         IReadOnlyDictionary<ListingKey, ListingReference> listingByKey,
+        ILookup<Guid, ListingReference> listingsByIssuer,
+        IReadOnlyDictionary<Guid, string> primaryTickers,
         IReadOnlyCollection<LoadedListing> loaded,
+        DateOnly to,
         CancellationToken cancellationToken
     )
     {
@@ -446,10 +458,21 @@ public class BacktestPriceLoader
                 NormalizeTicker(retired.ListedTicker)
             ))
             .ToDictionary(group => group.Key, group => group.Max(retired => retired.DelistedOn));
+        // The cache can hold trades after this window, read for a longer one. They refute nothing
+        // here, or the same window would answer differently depending on what ran before it.
         var lastBars = loaded.ToDictionary(
             listing => listing.EquityListingId,
-            listing => listing.Series.MaxDate
+            listing => listing.Series.LastTradedBy(to)
         );
+        var formerTickers = (
+            await _stockRepository
+                .GetTickerAliases()
+                .Where(alias => issuerIds.Contains(alias.EquityIssuerId))
+                .Select(alias => new { alias.EquityIssuerId, alias.Ticker })
+                .ToListAsync(cancellationToken)
+        )
+            .Select(alias => new ListingKey(alias.EquityIssuerId, NormalizeTicker(alias.Ticker)))
+            .ToHashSet();
 
         var ends = new Dictionary<ListingKey, BacktestListingEnd>();
         foreach (var (key, listing) in listingByKey)
@@ -461,9 +484,49 @@ public class BacktestPriceLoader
                 lastBars.GetValueOrDefault(listing.EquityListingId)
             );
             if (endedOn is { } day)
-                ends[key] = new BacktestListingEnd(key.ListedTicker, day);
+                ends[key] = new BacktestListingEnd(
+                    key.ListedTicker,
+                    day,
+                    RenamedTo(
+                        listing,
+                        day,
+                        listingsByIssuer[key.CommonStockId],
+                        formerTickers.Contains(key)
+                            ? primaryTickers.GetValueOrDefault(key.CommonStockId)
+                            : null
+                    )
+                );
         }
         return ends;
+    }
+
+    // The ticker a retired line's company trades under when only the ticker changed: another line of
+    // the same security that outlived it, or the company's main line when a rename away from this
+    // ticker is on record. A product line is a security of its own and has no such successor. This
+    // only words the report; prices are never joined across the two lines.
+    private static string RenamedTo(
+        ListingReference ended,
+        DateOnly endedOn,
+        IEnumerable<ListingReference> issuerListings,
+        string mainTickerAfterRename
+    )
+    {
+        var outlived = issuerListings
+            .Where(line =>
+                line.EquityListingId != ended.EquityListingId
+                && (line.Active || line.DelistedOn > endedOn)
+            )
+            .OrderBy(line => line.ListedTicker, StringComparer.Ordinal)
+            .ToList();
+        var successor =
+            outlived.Find(line => line.EquitySecurityId == ended.EquitySecurityId)
+            ?? outlived.Find(line =>
+                mainTickerAfterRename != null
+                && !ended.WasReferenceListed
+                && !line.WasReferenceListed
+                && NormalizeTicker(line.ListedTicker) == NormalizeTicker(mainTickerAfterRename)
+            );
+        return successor?.ListedTicker;
     }
 
     /// <summary>
@@ -892,8 +955,10 @@ public class BacktestPriceLoader
         Guid CommonStockId,
         string ListedTicker,
         Guid EquityListingId,
+        Guid EquitySecurityId,
         bool Active,
-        DateOnly? DelistedOn
+        DateOnly? DelistedOn,
+        bool WasReferenceListed
     );
 
     private readonly record struct LoadedListing(

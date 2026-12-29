@@ -235,6 +235,115 @@ public class BacktestPriceLoaderEndedListingTests : IDisposable
         (await Run([portfolio], SecondDay)).Points[^1].PortfolioValue.Should().Be(120m);
     }
 
+    // A longer window caches a trade after the shorter one ends, and it must not reach back into it.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RunBacktest_LaterTradeCachedByALongerWindow_DoesNotChangeTheShorterOne(
+        bool longerRunFirst
+    )
+    {
+        var gone = EquityIssuerSeed.Create(Ticker: "GONE", Name: "Gone");
+        _dbContext.Add(gone);
+        AddPrices(gone, "GONE", (SecondDay.AddDays(-1), 50m), (End, 50m));
+        AddPrices(_held, "HELD", (End.AddDays(-1), 12m));
+        AddEvidence(gone, "GONE", SecondDay.AddDays(-1));
+        var portfolio = Portfolio(SecondReport, _held, gone);
+
+        if (longerRunFirst)
+            (await Run([portfolio], SecondDay)).Coverage.EndedHoldings.Should().Be(0);
+        var shorter = await Run([portfolio], SecondDay, to: End.AddDays(-1));
+
+        shorter.Points[^1].PortfolioValue.Should().Be(120m);
+        shorter.Coverage.EndedHoldings.Should().Be(1);
+    }
+
+    // The second listing doubles before it ends: 50% and 66.67% of two different days are not 116.67%.
+    [Fact]
+    public async Task RunBacktest_ListingsEndOnDifferentDays_WeighsThemTogetherOnOneDay()
+    {
+        var first = Ended("FIRST", SecondDay.AddDays(5));
+        var second = Ended("SECOND", SecondDay.AddDays(10));
+        AddPrices(first, "FIRST", (SecondDay, 50m));
+        AddPrices(second, "SECOND", (SecondDay, 50m), (SecondDay.AddDays(10), 100m));
+
+        var result = await Run([Portfolio(SecondReport, first, second)], SecondDay);
+
+        result.UnresolvedExits.Holdings.Select(e => e.Percent).Should().Equal(50m, 66.6667m);
+        result.UnresolvedExits.MaximumPercent.Should().Be(100m);
+    }
+
+    // The rest halves on the day the portfolio is sold, so the carried share peaks just before that sale.
+    [Fact]
+    public async Task RunBacktest_RestOfThePortfolioFallsOnTheRebalanceDay_CountsTheShareBeforeTheSale()
+    {
+        var gone = Ended("GONE", FirstDay.AddDays(20));
+        var falls = EquityIssuerSeed.Create(Ticker: "FALLS", Name: "Falls");
+        _dbContext.Add(falls);
+        AddPrices(gone, "GONE", (FirstDay, 50m));
+        AddPrices(falls, "FALLS", (FirstDay, 10m), (SecondDay, 5m));
+
+        var result = await Run([
+            Portfolio(FirstReport, falls, gone),
+            Portfolio(SecondReport, _held),
+        ]);
+
+        result.UnresolvedExits.Holdings.Single().Percent.Should().Be(50m);
+        result.UnresolvedExits.MaximumPercent.Should().Be(66.67m);
+    }
+
+    // A ticker change retires the old line and dates it, exactly like a delisting.
+    [Theory]
+    [InlineData("recorded rename")]
+    [InlineData("same security")]
+    public async Task RunBacktest_OldLineOfARenamedCompany_IsNotReportedAsAnEndedListing(
+        string proof
+    )
+    {
+        var renamedOn = FirstDay.AddDays(20);
+        var issuer = EquityIssuerSeed.Create(Ticker: "NEWT", Name: "Renamed");
+        _dbContext.Add(issuer);
+        AddPrices(issuer, "NEWT", (renamedOn, 50m), (End, 50m));
+        var security =
+            proof == "same security"
+                ? issuer.Presentation.Listing.Security
+                : new EquitySecurity { Issuer = issuer, EquityIssuerId = issuer.Id };
+        var old = new EquityListing
+        {
+            Security = security,
+            EquitySecurityId = security.Id,
+            Ticker = "OLDT",
+            MarketCountryCode = "US",
+            Active = false,
+            DelistedOn = renamedOn,
+        };
+        _dbContext.Add(old);
+        AddPrices(old, "OLDT", (FirstDay, 50m), (renamedOn, 50m));
+        AddEvidence(issuer, "OLDT", renamedOn);
+        if (proof == "recorded rename")
+            _dbContext.Add(
+                new EquityIssuerTickerAlias { EquityIssuerId = issuer.Id, Ticker = "OLDT" }
+            );
+        BacktestQuarterSnapshot Labelled(DateOnly report)
+        {
+            var portfolio = Portfolio(report, _held, issuer);
+            portfolio.Positions[1].ListedTicker = "OLDT";
+            return portfolio;
+        }
+
+        var result = await Run([Labelled(FirstReport), Labelled(SecondReport)]);
+
+        result.UnresolvedExits.Holdings.Single().RenamedTo.Should().Be("NEWT");
+        result
+            .UnresolvedExits.Note.Should()
+            .Contain("1 held company changed ticker (OLDT to NEWT)")
+            .And.NotContain("ended");
+        // The old line's last close still buys nothing at the next rebalance.
+        result.Points[^1].PortfolioValue.Should().Be(120m);
+        result.Coverage.EndedHoldings.Should().Be(0);
+        result.Coverage.AverageUnpricedPercent.Should().Be(25m);
+    }
+
     // The benchmark has no price on the requested day, so the first portfolio is bought later.
     [Fact]
     public async Task RunBacktest_StartMovesPastTheEndOfAListing_DoesNotBuyIt()
@@ -300,7 +409,8 @@ public class BacktestPriceLoaderEndedListingTests : IDisposable
     private async Task<BacktestResult> Run(
         IReadOnlyList<BacktestQuarterSnapshot> portfolios,
         DateOnly? from = null,
-        bool allowPartial = false
+        bool allowPartial = false,
+        DateOnly? to = null
     )
     {
         await _dbContext.SaveChangesAsync();
@@ -315,7 +425,7 @@ public class BacktestPriceLoaderEndedListingTests : IDisposable
             _benchmark,
             "SPY",
             from ?? FirstDay,
-            End,
+            to ?? End,
             allowPartial
         );
     }

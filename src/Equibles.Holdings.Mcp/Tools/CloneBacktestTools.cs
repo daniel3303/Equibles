@@ -287,7 +287,7 @@ public class CloneBacktestTools
                     + (
                         coverage.AverageUnpricedPercent > 0
                             ? "The remainder is option positions, which a long-only clone cannot replicate, and "
-                                + $"holdings with no stored price on the rebalance date, mostly delisted companies ({FormatShare(coverage.AverageUnpricedPercent)} "
+                                + $"holdings with no stored price on the rebalance date, such as delisted companies or former tickers ({FormatShare(coverage.AverageUnpricedPercent)} "
                                 + "of value on average); both are excluded."
                                 + (
                                     coverage.EndedHoldings > 0
@@ -342,11 +342,11 @@ public class CloneBacktestTools
     // Largest first, because the list is cut and the total weight is stated above the figures.
     private static void AppendUnresolvedExits(StringBuilder output, BacktestUnresolvedExits exits)
     {
-        output.AppendLine("| Unresolved exit | Listing ended | Last close | Held until | Weight |");
+        output.AppendLine("| Unresolved exit | Last listed | Last close | Held until | Weight |");
         output.AppendLine("|---|---|---|---|---|");
         foreach (var exit in exits.Holdings.OrderByDescending(e => e.Percent).Take(MaxListedExits))
             output.AppendLine(
-                $"| {MarkdownTable.EscapeCell(exit.ListedTicker, "—")} | {FormatDate(exit.EndedOn)} | {FormatDate(exit.LastCloseOn)} | "
+                $"| {MarkdownTable.EscapeCell(exit.ListedTicker, "—")}{(exit.RenamedTo == null ? "" : $" (ticker changed, now {MarkdownTable.EscapeCell(exit.RenamedTo, "—")})")} | {FormatDate(exit.EndedOn)} | {FormatDate(exit.LastCloseOn)} | "
                     + $"{FormatDate(exit.HeldUntil)} | {McpFormat.Invariant(exit.Percent, "0.00")}% |"
             );
         if (exits.Count > MaxListedExits)
