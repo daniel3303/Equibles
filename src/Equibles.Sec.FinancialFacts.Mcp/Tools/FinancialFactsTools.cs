@@ -463,7 +463,9 @@ public class FinancialFactsTools
                     && facts.Count == 0
                     && (
                         bank == null
-                        || BankStatedCandidates.Of([bank.Proof], _ => true, asOriginallyReported).IsEmpty
+                        || BankStatedCandidates
+                            .Of([bank.Proof], _ => true, asOriginallyReported)
+                            .IsEmpty
                     )
                 )
                     return NothingIngested();

@@ -214,7 +214,9 @@ public class FinancialFactsToolsBankStatedTotalsTests(ParadeDbFixture fixture)
     [Fact]
     public async Task GetFinancialFact_ALaterStandardTag_LeavesTheOriginalPrintedTotal()
     {
-        await Seed("0000000001-23-000001 10-K 2023-02-21 2022-07-01 2022-09-30 2022 Q3 NONII=15585");
+        await Seed(
+            "0000000001-23-000001 10-K 2023-02-21 2022-07-01 2022-09-30 2022 Q3 NONII=15585"
+        );
 
         Rows(await Series(original: true))
             .Should()

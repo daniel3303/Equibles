@@ -74,7 +74,8 @@ public sealed class BankStatedTotals
     {
         var sameFiscalYear = row.FiscalYear == figure.FiscalYear;
         var sameFiscalSlot = sameFiscalYear && row.FiscalPeriod == figure.FiscalPeriod;
-        var yearUsesAnotherMeasure = sameFiscalYear && row.FinancialConceptId != BankTopLine.ConceptId;
+        var yearUsesAnotherMeasure =
+            sameFiscalYear && row.FinancialConceptId != BankTopLine.ConceptId;
         return sameFiscalSlot
             || yearUsesAnotherMeasure
             || RevenuePeriod.Of(row).IsSamePeriodAs(RevenuePeriod.Of(figure));

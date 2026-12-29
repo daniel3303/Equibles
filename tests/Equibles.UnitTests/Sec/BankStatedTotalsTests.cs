@@ -333,7 +333,10 @@ public class BankStatedTotalsTests
     [Fact]
     public void Prove_AnUnconsolidatedStatement_Refuses()
     {
-        Replace(September2022, own => own with { Title = "UNCONSOLIDATED STATEMENTS OF OPERATIONS" });
+        Replace(
+            September2022,
+            own => own with { Title = "UNCONSOLIDATED STATEMENTS OF OPERATIONS" }
+        );
 
         Quarter(2022, SecFiscalPeriod.Q3).Should().BeNull();
     }

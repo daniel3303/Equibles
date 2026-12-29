@@ -131,8 +131,7 @@ public sealed class BankStatedCandidates
                 !published.TryGetValue(
                     (candidate.Column.Period.IssuerId, candidate.Column.Accession),
                     out var own
-                )
-                || !IsStatedBy(candidate, own.Statement, own.Columns)
+                ) || !IsStatedBy(candidate, own.Statement, own.Columns)
             )
                 continue;
             var sum = candidate.NetInterest.RestampedAsComputed(
@@ -196,21 +195,32 @@ public sealed class BankStatedCandidates
     // Use the same exact-span label as the split proof, since a comparative can borrow the report's current label.
     private static bool IsLabelledAsItsSpan(Candidate candidate)
     {
-        var (fact, column, evidence) = (candidate.NetInterest, candidate.Column, candidate.Evidence);
+        var (fact, column, evidence) = (
+            candidate.NetInterest,
+            candidate.Column,
+            candidate.Evidence
+        );
         if (column.IsYear)
             return fact.FiscalPeriod == SecFiscalPeriod.FullYear;
-        if (fact.FiscalYear <= 0 || fact.FiscalPeriod is < SecFiscalPeriod.Q1 or > SecFiscalPeriod.Q4)
+        if (
+            fact.FiscalYear <= 0
+            || fact.FiscalPeriod is < SecFiscalPeriod.Q1 or > SecFiscalPeriod.Q4
+        )
             return false;
 
         var versions = evidence
-            .Columns.Where(c => c.IsPeriodic && c.Period == column.Period && c.Filed <= column.Filed)
+            .Columns.Where(c =>
+                c.IsPeriodic && c.Period == column.Period && c.Filed <= column.Filed
+            )
             .OrderByDescending(c => c.Filed)
             .ThenByDescending(c => c.Accession, StringComparer.Ordinal)
             .ToList();
         return BankSplitQuarter.IdentifyQuarter(evidence, versions) is { } identified
             && evidence
                 .Facts(identified, Tags)
-                .Exists(f => (f.FiscalYear, f.FiscalPeriod) == (fact.FiscalYear, fact.FiscalPeriod));
+                .Exists(f =>
+                    (f.FiscalYear, f.FiscalPeriod) == (fact.FiscalYear, fact.FiscalPeriod)
+                );
     }
 
     // The statement prints a length and a last day, never a first day: the filing's own facts give it, so they may
