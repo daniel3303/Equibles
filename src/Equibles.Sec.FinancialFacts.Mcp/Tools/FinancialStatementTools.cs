@@ -371,6 +371,7 @@ public class FinancialStatementTools
                 // (BankRevenueSeries). Both are the issuer's, so they are read once for every period tried.
                 var revenueTotals = RevenueTotals.None;
                 List<FinancialFact> bankRevenue = [];
+                HashSet<int> replacedYears = [];
                 BankTopLineFacts.Components bank = null;
                 FirstFiledReleaseChecks firstFiled = null;
                 if (statementLines.Any(line => BankTopLine.IsRevenue(line.Concepts)))
@@ -389,13 +390,17 @@ public class FinancialStatementTools
                         [stock.Id]
                     );
                     revenueTotals = comparable;
-                    bankRevenue = await BankRevenueSeries.Load(
+                    (bankRevenue, replacedYears) = await BankRevenueSeries.LoadWithReplacedYears(
                         knownFacts,
                         bank,
                         concepts,
                         comparable,
                         stock.Id,
-                        firstFiled
+                        firstFiled,
+                        _annualFactsReader is null or { ReadsLaterReports: true }
+                            ? _reportedStatementRepository?.GetAll()
+                            : null,
+                        annual
                     );
                 }
 
@@ -422,6 +427,7 @@ public class FinancialStatementTools
                         noted,
                         revenueTotals,
                         bankRevenue,
+                        replacedYears,
                         bank,
                         firstFiled,
                         requestedPeriod == SecFiscalPeriod.Q4,
@@ -510,6 +516,7 @@ public class FinancialStatementTools
         NotedFigureRows noted,
         RevenueTotals revenueTotals,
         IReadOnlyCollection<FinancialFact> bankRevenue,
+        IReadOnlySet<int> replacedYears,
         BankTopLineFacts.Components bank,
         FirstFiledReleaseChecks firstFiled,
         bool explicitFourthQuarter = false,
@@ -969,11 +976,41 @@ public class FinancialStatementTools
             selected = selected.ConvertAll(row =>
                 BankTopLine.IsRevenue(row.Line.Concepts) ? (row.Line, null, seriesRow) : row
             );
-        // Independent line picks can also cite a later report that repeats only one part.
+        // The filing tags a fee for the line, so leaving it out is not the filer's silence.
+        var feeWithheld =
+            bank != null
+            && selected.Exists(row =>
+                BankTopLine.IsRevenue(row.Line.Concepts)
+                && bank.Proof.WithholdsFee(row.Fact, row.Concept)
+            );
+        // Independent line picks can also cite a later report that repeats only one part. A sum only two reports
+        // prove is the series' to show or to leave empty beside a year on another basis.
+        FinancialFact Confirmed(FinancialFact fact, FinancialConceptAliases.ConceptRef concept) =>
+            bank.Confirm(fact, concept) is { } sum
+            && (
+                !bank.Proof.NeedsTwoReports(sum)
+                || bankRevenue.Any(row =>
+                    row.FiscalYear == selectedYear
+                    && row.FiscalPeriod == selectedPeriod
+                    && row.PeriodEnd == sum.PeriodEnd
+                    && row.Unit == sum.Unit
+                )
+            )
+                ? sum
+                : null;
         if (bank != null)
             selected = selected.ConvertAll(row =>
                 BankTopLine.IsRevenue(row.Line.Concepts)
-                    ? (row.Line, row.Concept, bank.Confirm(row.Fact))
+                    ? (row.Line, row.Concept, Confirmed(row.Fact, row.Concept))
+                    : row
+            );
+        // The two lines can each leave a fourth quarter of a year whose total another figure has since replaced. The
+        // series drops that quarter, and so does the statement.
+        if (selectedPeriod == SecFiscalPeriod.Q4 && replacedYears.Contains(selectedYear))
+            selected = selected.ConvertAll(row =>
+                BankTopLine.IsRevenue(row.Line.Concepts)
+                && row.Fact is { WorkedOutFrom: not null } or { Form: null }
+                    ? (row.Line, null, null)
                     : row
             );
         // Whichever way the line came to its fourth quarter, a release that states another figure takes it away.
@@ -1027,7 +1064,11 @@ public class FinancialStatementTools
             knownOn,
             annual,
             new FactCalculations(_factCalculationReader, annual, []),
-            noted
+            noted,
+            feeWithheld
+                && selected.Exists(row =>
+                    row.Fact == null && BankTopLine.IsRevenue(row.Line.Concepts)
+                )
         );
         // Counts how often half-years are asked for: the tool's own log line names no company.
         if (table != null && selectedPeriod is SecFiscalPeriod.H1 or SecFiscalPeriod.H2)
@@ -1191,7 +1232,8 @@ public class FinancialStatementTools
         DateOnly? knownOn = null,
         AnnualFactRows annual = null,
         FactCalculations calculations = null,
-        NotedFigureRows noted = null
+        NotedFigureRows noted = null,
+        bool revenueIsPartial = false
     )
     {
         noted ??= NotedFigureRows.Empty;
@@ -1404,6 +1446,12 @@ public class FinancialStatementTools
         if (omitted > 0)
             result.AppendLine(
                 "\n_Line items the filer did not report for this period are omitted._"
+            );
+        if (revenueIsPartial)
+            Note(
+                "Revenue is left out although the filing tags some: that is a fee, only part of the bank's revenue, "
+                    + "and the structured figures on record do not support the total.",
+                "Revenue is left out: the filing tags only a fee that is part of it."
             );
 
         if (esefLinesShown)

@@ -99,18 +99,27 @@ public static class DerivedFourthQuarter
         && nineMonths.PeriodStart == year.PeriodStart
         && nineMonths.PeriodEnd < row.PeriodStart;
 
+    // A filed total less quarters added up from a bank's two lines: what makes them one measure is that the total is
+    // the year's own sum (BankAnnualBasis).
+    private static bool RestsOnABanksSum(FinancialFact row) =>
+        row is { FiscalPeriod: SecFiscalPeriod.Q4, AsFirstFiled: false }
+        && row.WorkedOutFrom is [var year, ..] sources
+        && year.FinancialConceptId != BankTopLine.ConceptId
+        && sources.Any(part => part.FinancialConceptId == BankTopLine.ConceptId);
+
     /// <summary>
-    /// <paramref name="rows"/> without each confirmed quarter whose year is no longer shown at the figure
-    /// it came from, for a reader that replaces years after the quarters are worked out
-    /// (<see cref="LaterReportRevenue"/>, a host's annual reading). Its quarters were restated after that
-    /// year's report, so unlike an ordinary fourth quarter it belongs to no report of its own.
+    /// <paramref name="rows"/> without each fourth quarter that holds only beside the figure its year is shown at,
+    /// once that year shows another one, for a reader that replaces years after the quarters are worked out
+    /// (<see cref="LaterReportRevenue"/>, a host's annual reading). A confirmed quarter's others were restated after
+    /// that year's report, and a total that is a bank's sum says nothing of the one that replaced it, so unlike an
+    /// ordinary fourth quarter neither belongs to a report of its own.
     /// </summary>
     public static List<FinancialFact> WithoutReplacedYears(
         IReadOnlyCollection<FinancialFact> rows
     ) =>
         [
             .. rows.Where(row =>
-                !IsConfirmed(row)
+                !IsConfirmed(row) && !RestsOnABanksSum(row)
                 || rows.Any(year =>
                     IsYear(year)
                     && year.PeriodEnd == row.PeriodEnd

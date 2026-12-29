@@ -39,16 +39,22 @@ public sealed class BankSumProof
     ];
 
     private readonly IReadOnlySet<Column> _gross;
+    private readonly List<(RevenuePeriod Period, decimal Part)> _partial;
+    private readonly List<FinancialFact> _splits;
 
     private BankSumProof(
         List<FinancialFact> sums,
         List<FinancialFact> refused,
-        IReadOnlySet<Column> gross
+        IReadOnlySet<Column> gross,
+        List<(RevenuePeriod Period, decimal Part)> partial = null,
+        List<FinancialFact> splits = null
     )
     {
         Sums = sums;
         Refused = refused;
         _gross = gross;
+        _partial = partial ?? [];
+        _splits = splits ?? [];
     }
 
     /// <summary>
@@ -63,13 +69,36 @@ public sealed class BankSumProof
         && FiledBankRevenue.IsFiled(netInterest)
         && _gross.Contains(new(netInterest));
 
+    /// <summary>
+    /// A contract fee smaller than one bank component is no substitute for the missing total. One filing that states
+    /// the component shows it for the period, also where another filing tags the fee alone.
+    /// </summary>
+    public bool WithholdsFee(FinancialFact selected, FinancialConceptAliases.ConceptRef concept) =>
+        selected is { Value: > 0m }
+        && BankTopLine.IsFee(concept)
+        && FiledBankRevenue.IsFiled(selected)
+        && _partial.Exists(filed =>
+            selected.Value < filed.Part && filed.Period.IsSamePeriodAs(RevenuePeriod.Of(selected))
+        );
+
+    /// <summary>
+    /// Whether the figure is a sum no one filing states (<see cref="BankSplitQuarter"/>). It belongs to the issuer's
+    /// series alone: a period read by itself holds none.
+    /// </summary>
+    public bool NeedsTwoReports(FinancialFact selected) =>
+        selected?.FinancialConceptId == BankTopLine.ConceptId
+        && _splits.Exists(sum => RevenuePeriod.Of(sum).IsSamePeriodAs(RevenuePeriod.Of(selected)));
+
     public bool Refuses(FinancialFact selected) =>
         Refused.Any(f => RevenuePeriod.Of(f).IsSamePeriodAs(RevenuePeriod.Of(selected)));
 
     /// <summary>The us-gaap tags whose facts <see cref="Of"/> takes.</summary>
     public static IReadOnlyList<string> EvidenceTags => Tags;
 
-    /// <summary>One proven sum a period, dated and sourced as the filing that proves it.</summary>
+    /// <summary>
+    /// One proven sum a period, dated and sourced as the filing that proves it: where a proof needs two, as the later,
+    /// so no reader can take the figure for known before that day.
+    /// </summary>
     public IReadOnlyList<FinancialFact> Sums { get; }
 
     /// <summary>The proven sum of the period a figure is for, under the figure's own fiscal stamp; null without one.</summary>
@@ -111,12 +140,35 @@ public sealed class BankSumProof
                 proven.Add(found);
         }
         proven.AddRange(FourthQuarters(evidence, proven));
-        return proven.Count == 0 && evidence.GrossColumns.Count == 0
+        // A split-tag quarter proves only its own span, never a fourth quarter in the
+        // corroborating report's block.
+        var splits = BankSplitQuarter
+            .Prove(evidence)
+            .Select(split => Stated(evidence, split.Quarter, split.Total, split.KnownFrom))
+            .ToList();
+        // Ordinary issuers also report interest. Require the bank's own after-provision
+        // line and noninterest costs before treating an unpaired component as bank evidence.
+        var partial = evidence
+            .Columns.Where(c =>
+                evidence.Amount(c, AfterProvision) != null
+                && evidence.Amount(c, Costs) != null
+                && !IsPair(evidence, c)
+                && evidence.Amount(c, NetInterest, Noninterest) > 0m
+            )
+            .Select(c => (c.Period, evidence.Amount(c, NetInterest, Noninterest).Value))
+            .ToList();
+        return
+            proven.Count == 0
+            && splits.Count == 0
+            && evidence.GrossColumns.Count == 0
+            && partial.Count == 0
             ? None
             : new(
-                proven.ConvertAll(proof => Stated(evidence, proof.Column, proof.Total)),
+                [.. proven.Select(proof => Stated(evidence, proof.Column, proof.Total)), .. splits],
                 refused,
-                evidence.GrossColumns
+                evidence.GrossColumns,
+                partial,
+                splits
             );
     }
 
@@ -456,7 +508,12 @@ public sealed class BankSumProof
         }
     }
 
-    private static FinancialFact Stated(BankSumEvidence evidence, Column column, decimal total)
+    private static FinancialFact Stated(
+        BankSumEvidence evidence,
+        Column column,
+        decimal total,
+        Column? knownFrom = null
+    )
     {
         var operands = evidence.Facts(column, BankSumEvidence.Tags);
         var sum = operands[0].RestampedAsComputed(operands[0].FiscalYear, operands[0].FiscalPeriod);
@@ -465,6 +522,19 @@ public sealed class BankSumProof
         // One report's lines can be stored under several documents; then none is cited.
         if (operands.Exists(f => f.DocumentId != sum.DocumentId))
             sum.DocumentId = null;
+        if (knownFrom is { } later && later != column)
+        {
+            // The quarter keeps its own name: an annual report can stamp the comparative into its own year.
+            sum.FiledDate = later.Filed;
+            sum.AccessionNumber = later.Accession;
+            sum.Form = later.Form;
+            var documents = evidence
+                .Facts(later, BankSumEvidence.Tags)
+                .Select(f => f.DocumentId)
+                .Distinct()
+                .ToList();
+            sum.DocumentId = documents is [var document] ? document : null;
+        }
         return sum;
     }
 }
