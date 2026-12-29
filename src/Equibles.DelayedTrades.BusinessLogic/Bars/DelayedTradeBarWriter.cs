@@ -100,7 +100,9 @@ public class DelayedTradeBarWriter(
         else if (IsTradedFeedBar(stored))
         {
             await transaction.RollbackAsync(cancellationToken);
-            return DelayedTradeBarOutcome.KeptFeedBar;
+            return MeetsTheDayOf(stored, bar)
+                ? DelayedTradeBarOutcome.KeptFeedBar
+                : DelayedTradeBarOutcome.SkippedBasis;
         }
         else
         {
@@ -194,6 +196,17 @@ public class DelayedTradeBarWriter(
             stored.Close,
             stored.Volume
         );
+
+    // Whether the prints and the feed's bar can be one session on one basis. A last trade and a published close can lie further
+    // apart than two closes on one basis do, so it is the prices of the day that have to meet, not the two closes.
+    private static bool MeetsTheDayOf(EquityDailyStockPrice stored, DelayedTradeSessionBar bar)
+    {
+        var lowest = Math.Min(stored.Low, stored.Close);
+        var highest = Math.Max(stored.High, stored.Close);
+        return bar.High >= lowest && bar.Low <= highest
+            || DailyBarGuards.IsSameSplitBasis(bar.High.Value, lowest)
+            || DailyBarGuards.IsSameSplitBasis(bar.Low.Value, highest);
+    }
 
     private static bool IsSameBar(EquityDailyStockPrice stored, DelayedTradeSessionBar bar) =>
         stored.Open == bar.Open

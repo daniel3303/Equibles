@@ -94,13 +94,15 @@ public class DelayedTradeBarWriterTests
         db.Prices(listing.Id).Single().AdjustedClose.Should().Be(0.0890m);
     }
 
-    [Fact]
-    public async Task AFeedRowOnAnotherSplitBasis_IsLeftToTheReconcile()
+    [Theory]
+    [InlineData(0)]
+    [InlineData(60_000)]
+    public async Task AFeedRowOnAnotherSplitBasis_IsLeftToTheReconcile(long volume)
     {
         var db = new DelayedTradeDbFixture();
         var issuer = db.SeedListing("PHR", Isin);
         var listing = db.ListingOf(issuer);
-        db.SeedPrice(listing, Session, close: 0.89m, sourceTicker: "PHR", volume: 0);
+        db.SeedPrice(listing, Session, close: 0.89m, sourceTicker: "PHR", volume: volume);
 
         var outcome = await Writer(db)
             .Write(db.Reference(issuer), Bar(), "EUR", LocalToday, CancellationToken.None);
@@ -111,13 +113,14 @@ public class DelayedTradeBarWriterTests
         row.SourceTicker.Should().Be("PHR");
     }
 
-    // Closing prices the feed published: above the day's trades, among them, and on another split basis. The last trade,
-    // 0.0890, is none of them.
+    // Closing prices the feed published: above the day's trades, among them, and further from the last trade of 0.0890 than two
+    // closes on one basis lie apart, though that trade is among the prices the feed saw.
     [Theory]
     [InlineData(0.0891, 0.0899, 0.0890, 0.0902)]
     [InlineData(0.0891, 0.0899, 0.0890, 0.0895)]
     [InlineData(0.0890, 0.0890, 0.0890, 0.0890)]
-    [InlineData(0.891, 0.899, 0.890, 0.895)]
+    [InlineData(0.0860, 0.0895, 0.0860, 0.0902)]
+    [InlineData(0.0899, 0.0899, 0.0899, 0.0899)]
     public async Task AFeedRowThatTraded_KeepsItsBarAndItsClosingPrice(
         double open,
         double high,

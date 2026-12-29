@@ -555,17 +555,18 @@ public partial class DelayedTradeImportService(
                 UnreadFiles = unread,
             };
         // A session no bar of which reached the store is not settled: unsettled or skipped bars are counted, never marked.
-        // One the feed already holds as traded needs none, so a kept bar settles it like an unchanged one.
+        // One the feed already holds as traded needs no bar, so kept bars settle it, but only where they are all there is: a
+        // bar skipped for its basis or its identity is still owed, and nothing written vouches for the session.
         var landed =
             partition.BarsInserted
             + partition.BarsOverwroteFeedBar
             + partition.BarsRederived
-            + unchanged
-            + kept;
-        if (landed == 0)
+            + unchanged;
+        var skipped = partition.BarsSkippedBasis + partition.BarsSkippedIdentity;
+        if (landed == 0 && (kept == 0 || skipped > 0))
         {
             var refusal =
-                $"no bar landed: {partition.BarsUnsettled} unsettled, {partition.BarsSkippedIdentity} identity skips, {partition.BarsSkippedBasis} basis skips, {partition.BarsSkippedInvalid} invalid";
+                $"no bar landed: {partition.BarsUnsettled} unsettled, {partition.BarsSkippedIdentity} identity skips, {partition.BarsSkippedBasis} basis skips, {partition.BarsSkippedInvalid} invalid, {kept} kept feed bars";
             logger.LogWarning(
                 "{Market} settle {Date}: {Refusal}; the session stays unmarked",
                 market.Code,
