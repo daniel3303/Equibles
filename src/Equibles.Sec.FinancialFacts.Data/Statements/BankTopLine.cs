@@ -43,12 +43,23 @@ public static class BankTopLine
         FinancialConceptAliases.TryResolve(RevenueAlias, out var revenue)
         && ReferenceEquals(revenue, concepts);
 
+    /// <summary>A revenue tag that can be a fee inside noninterest income.</summary>
+    public static bool IsFee(FinancialConceptAliases.ConceptRef concept) =>
+        concept
+            is {
+                Taxonomy: FactTaxonomy.UsGaap,
+                Tag: "RevenueFromContractWithCustomerExcludingAssessedTax"
+                    or "RevenueFromContractWithCustomerIncludingAssessedTax"
+                    or "RealEstateRevenueNet"
+            };
+
     /// <summary>
     /// The revenue alias's facts with the bank sum folded in, and the pick priority that goes with
     /// them. A sum pairs the two components one filing states for one exact period. When the newest
     /// revenue period differs from the sum without being a broader line, revenue is a slice of the
     /// top line or states it on another basis, and the sums replace it in every fiscal year they
-    /// reach; otherwise they only fill fiscal years with no revenue. A line above the sum is another
+    /// reach except those an annual report totals before interest expense. Otherwise they only
+    /// fill fiscal years with no revenue. A line above the sum is another
     /// basis only while none of its periods sits further above than that margin, so one filer keeps
     /// one basis through low and high rates; a caller holding a slice of the filer's history passes
     /// <paramref name="interestExpense"/>, which proves revenue before interest expense in the
@@ -79,7 +90,29 @@ public static class BankTopLine
         if (SumIsTopLineAtNewest(revenue, sums, revenuePriority, interestExpense ?? []))
         {
             var sumYears = sums.Select(f => f.FiscalYear).ToHashSet();
-            return ([.. revenue.Where(f => !sumYears.Contains(f.FiscalYear)), .. sums], priority);
+            // A year its own annual report totals before interest expense must never acquire
+            // net-interest quarters. A year whose total is the sum loses nothing to the sums.
+            var basis = new BankAnnualBasis(
+                netInterestIncome,
+                noninterestIncome,
+                interestExpense ?? []
+            );
+            sumYears.ExceptWith(
+                revenue
+                    .GroupBy(f => f.FiscalYear)
+                    .Where(year =>
+                        FinancialFactSeriesShaper.SelectAnnual(year, priority).Winner is { } annual
+                        && basis.IsBeforeInterest(annual)
+                    )
+                    .Select(year => year.Key)
+            );
+            return (
+                [
+                    .. revenue.Where(f => !sumYears.Contains(f.FiscalYear)),
+                    .. sums.Where(f => sumYears.Contains(f.FiscalYear)),
+                ],
+                priority
+            );
         }
         return (FillYears([.. revenue], sums), priority);
     }
@@ -136,14 +169,19 @@ public static class BankTopLine
     {
         var noninterestByFiling = noninterestIncome
             .Where(IsConsolidatedDuration)
-            .GroupBy(f => (f.AccessionNumber, f.PeriodStart, f.PeriodEnd, f.Unit))
+            .GroupBy(f => new BankSumEvidence.Column(f))
             .ToDictionary(g => g.Key, g => g.OrderByDescending(f => f.FiledDate).First());
         return netInterestIncome
             .Where(IsConsolidatedDuration)
-            .GroupBy(f => (f.AccessionNumber, f.PeriodStart, f.PeriodEnd, f.Unit))
+            .GroupBy(f => new BankSumEvidence.Column(f))
             .Select(g =>
                 noninterestByFiling.TryGetValue(g.Key, out var noninterest)
-                    ? Sum(g.OrderByDescending(f => f.FiledDate).First(), noninterest)
+                    ? Sum(
+                        g.OrderByDescending(f => f.FiledDate).First(),
+                        noninterest,
+                        netInterestIncome,
+                        noninterestIncome
+                    )
                     : null
             )
             .OfType<FinancialFact>()
@@ -198,7 +236,9 @@ public static class BankTopLine
     // A negative or zero sum is no top line; a copy keeps EF-tracked components untouched.
     private static FinancialFact Sum(
         FinancialFact netInterestIncome,
-        FinancialFact noninterestIncome
+        FinancialFact noninterestIncome,
+        IReadOnlyCollection<FinancialFact> netInterestIncomeVersions = null,
+        IReadOnlyCollection<FinancialFact> noninterestIncomeVersions = null
     )
     {
         var value = netInterestIncome.Value + noninterestIncome.Value;
@@ -209,9 +249,18 @@ public static class BankTopLine
             netInterestIncome.FiledDate >= noninterestIncome.FiledDate
                 ? netInterestIncome
                 : noninterestIncome;
-        var sum = stating.Restamped(netInterestIncome.FiscalYear, netInterestIncome.FiscalPeriod);
+        var sum = stating.RestampedAsComputed(
+            netInterestIncome.FiscalYear,
+            netInterestIncome.FiscalPeriod
+        );
         sum.FinancialConceptId = ConceptId;
         sum.Value = value;
+        sum.BankParts = new BankSumParts(
+            netInterestIncome,
+            noninterestIncome,
+            netInterestIncomeVersions ?? [],
+            noninterestIncomeVersions ?? []
+        );
         // A copy inherits just one component's document. Cite it only when both rows
         // identify that same report, even outside a reader that confirms the sum.
         if (

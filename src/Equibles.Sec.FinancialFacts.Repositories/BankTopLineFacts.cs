@@ -36,6 +36,11 @@ public static class BankTopLineFacts
             };
 
         /// <summary>Confirm a sum against the component filings behind the series, or by what else they prove.</summary>
+        public FinancialFact Confirm(
+            FinancialFact selected,
+            FinancialConceptAliases.ConceptRef concept
+        ) => Proof.WithholdsFee(selected, concept) ? Proof.For(selected) : Confirm(selected);
+
         public FinancialFact Confirm(FinancialFact selected) =>
             selected?.FinancialConceptId != BankTopLine.ConceptId ? selected
             : Proof.Refuses(selected) ? null
@@ -65,6 +70,8 @@ public static class BankTopLineFacts
         )
         {
             var (folded, priority) = Fold(revenue, revenuePriority, totals);
+            if (Proof.Sums.Count > 0)
+                priority[BankTopLine.ConceptId] = int.MaxValue;
             var facts = BankFeeYears.Replace(
                 folded,
                 priority,
@@ -80,6 +87,11 @@ public static class BankTopLineFacts
                 NetInterestIncome,
                 NoninterestIncome
             );
+            var partial = facts.FindAll(f =>
+                Proof.WithholdsFee(f, conceptsById.GetValueOrDefault(f.FinancialConceptId))
+            );
+            if (partial.Count > 0)
+                withheld = withheld.And(partial);
             return (withheld.Without(facts), priority, withheld);
         }
 
@@ -103,9 +115,14 @@ public static class BankTopLineFacts
                 .Where(sum => Proof.For(sum)?.Value != sum.Value)
                 .ToList();
             var years = sums.Select(f => f.FiscalYear).ToHashSet();
+            // The first proven quarter can be the year's only revenue. A year already
+            // shown exclusively under a different tag still keeps its own basis.
             var proven = Proof
                 .Sums.Where(sum =>
-                    years.Contains(sum.FiscalYear)
+                    (
+                        years.Contains(sum.FiscalYear)
+                        || !facts.Exists(f => f.FiscalYear == sum.FiscalYear)
+                    )
                     && !sums.Exists(f =>
                         (f.AccessionNumber, f.PeriodStart, f.PeriodEnd)
                         == (sum.AccessionNumber, sum.PeriodStart, sum.PeriodEnd)
@@ -144,13 +161,43 @@ public static class BankTopLineFacts
                     && !shown.Contains((quarter.FiscalYear, quarter.FiscalPeriod))
                 )
                 .DistinctBy(quarter => (quarter.FiscalYear, quarter.FiscalPeriod))
-                .Where(quarter =>
-                {
-                    var sum = quarter.Restamped(quarter.FiscalYear, quarter.FiscalPeriod);
-                    sum.FinancialConceptId = BankTopLine.ConceptId;
-                    return Confirm(sum) != null;
-                })
+                .Where(HasConfirmedSum)
                 .ToList();
+        }
+
+        /// <summary>
+        /// The periods the series leaves empty because the filing tags only a fee smaller than one part of the
+        /// bank's revenue (<see cref="BankSumProof.WithholdsFee"/>) and nothing filed proves the total.
+        /// </summary>
+        /// <param name="rows">The series' rows.</param>
+        public List<FinancialFact> PartialOnly(
+            WithheldBankRevenue withheld,
+            List<FinancialFact> facts,
+            IReadOnlyDictionary<Guid, FinancialConceptAliases.ConceptRef> conceptsById,
+            IReadOnlyCollection<FinancialFact> rows
+        )
+        {
+            var shown = rows.Select(row => (row.FiscalYear, row.FiscalPeriod)).ToHashSet();
+            return withheld
+                .Quarters(facts)
+                .Concat(withheld.Years)
+                .Where(period =>
+                    Proof.WithholdsFee(
+                        period,
+                        conceptsById.GetValueOrDefault(period.FinancialConceptId)
+                    )
+                    && !shown.Contains((period.FiscalYear, period.FiscalPeriod))
+                    && !HasConfirmedSum(period)
+                )
+                .DistinctBy(period => (period.FiscalYear, period.FiscalPeriod))
+                .ToList();
+        }
+
+        private bool HasConfirmedSum(FinancialFact period)
+        {
+            var sum = period.Restamped(period.FiscalYear, period.FiscalPeriod);
+            sum.FinancialConceptId = BankTopLine.ConceptId;
+            return Confirm(sum) != null;
         }
 
         /// <summary><see cref="BankTopLine.Fold"/> over the revenue alias's facts of the same history.</summary>
@@ -212,8 +259,8 @@ public static class BankTopLineFacts
                     )
                     .ToListAsync(cancellationToken);
         var components = new Components(Of(parts[0]), Of(parts[1]), Of(parts[2]));
-        // Only a bank states both parts, so no other filer pays for the read of its other lines.
-        if (!components.StatesBothParts)
+        // Even a single part can rule out a contract fee in the same bank statement.
+        if (components.NetInterestIncome.Count == 0 && components.NoninterestIncome.Count == 0)
             return components;
         var proofs = await LoadProofs(financialFactRepository, [issuerId], cancellationToken);
         return components.With(proofs.GetValueOrDefault(issuerId, BankSumProof.None));

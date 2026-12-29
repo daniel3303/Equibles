@@ -1,11 +1,13 @@
 using Equibles.CommonStocks.Data.Models;
 using Equibles.Core.AutoWiring;
 using Equibles.Sec.FinancialFacts.BusinessLogic.AnnualFacts;
+using Equibles.Sec.FinancialFacts.BusinessLogic.Calculations;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
 using Equibles.Sec.FinancialFacts.Data.Statements;
 using Equibles.Sec.FinancialFacts.Repositories;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Equibles.Sec.FinancialFacts.BusinessLogic.Comparison;
 
@@ -26,12 +28,15 @@ public class FinancialFactComparisonReader
     private readonly IAnnualFinancialFactsReader _annualFactsReader;
     private readonly ReportedFinancialStatementRepository _reportedStatementRepository;
     private readonly RevenueTotalsOptIn _revenueTotalsOptIn;
+    private readonly IFactCalculationReader _factCalculationReader;
 
     // The net income reader is optional: a host without one reads every issuer's filed net income. The anchor
     // repository is optional too: without it, capital expenditures read only the lines the alias names. Without a host
     // source, a stand-in that reads no anchors gives nothing. Without an annual facts reader, every issuer's annual
     // figures are its facts', where the statement repository proves the years later reports restated. Without the
-    // opt-in, only a part proven within the selected filing gives way to its total.
+    // opt-in, only a part proven within the selected filing gives way to its total. Without a calculation reader,
+    // every stored figure is a reported one.
+    [ActivatorUtilitiesConstructor]
     public FinancialFactComparisonReader(
         StatementFactRepository financialFactRepository,
         FinancialConceptRepository financialConceptRepository,
@@ -41,9 +46,11 @@ public class FinancialFactComparisonReader
         FinancialConceptCalculationRepository financialConceptCalculationRepository = null,
         IAnnualFinancialFactsReader annualFactsReader = null,
         ReportedFinancialStatementRepository reportedStatementRepository = null,
-        RevenueTotalsOptIn revenueTotalsOptIn = null
+        RevenueTotalsOptIn revenueTotalsOptIn = null,
+        IFactCalculationReader factCalculationReader = null
     )
     {
+        _factCalculationReader = factCalculationReader;
         _revenueTotalsOptIn = revenueTotalsOptIn;
         _reportedStatementRepository = reportedStatementRepository;
         _annualFactsReader = annualFactsReader;
@@ -58,6 +65,33 @@ public class FinancialFactComparisonReader
         );
         _netIncomeFactsReader = netIncomeFactsReader;
     }
+
+    // The signature without the calculation reader, for a host compiled against it: to a compiled caller an added
+    // optional parameter is another signature. It has no defaults, so a call that leaves arguments out binds to the
+    // constructor above, which is also the one a container builds.
+    public FinancialFactComparisonReader(
+        StatementFactRepository financialFactRepository,
+        FinancialConceptRepository financialConceptRepository,
+        INetIncomeFactsReader netIncomeFactsReader,
+        FinancialConceptAnchorRepository financialConceptAnchorRepository,
+        IEnumerable<IStandInFactSource> standInSources,
+        FinancialConceptCalculationRepository financialConceptCalculationRepository,
+        IAnnualFinancialFactsReader annualFactsReader,
+        ReportedFinancialStatementRepository reportedStatementRepository,
+        RevenueTotalsOptIn revenueTotalsOptIn
+    )
+        : this(
+            financialFactRepository,
+            financialConceptRepository,
+            netIncomeFactsReader,
+            financialConceptAnchorRepository,
+            standInSources,
+            financialConceptCalculationRepository,
+            annualFactsReader,
+            reportedStatementRepository,
+            revenueTotalsOptIn,
+            factCalculationReader: null
+        ) { }
 
     // Null when the concept has no ingested data. An issuer without a figure for the period has no entry.
     public async Task<FinancialFactComparison> Compare(
@@ -85,8 +119,10 @@ public class FinancialFactComparisonReader
             && !stocks.Any(stock =>
                 annual.Annual(stock.Id, annualMetric.GetValueOrDefault())?.Count > 0
             );
+        var foldsRevenue = BankTopLine.IsRevenue(conceptRefs);
         if (
             noOwnConcepts
+            && !foldsRevenue
             && !DepreciationTotal.IsFamily(conceptRefs)
             && !AnchoredStandIns
                 .ForAll(conceptRefs)
@@ -101,9 +137,9 @@ public class FinancialFactComparisonReader
             return null;
 
         var stockIds = stocks.Select(s => s.Id).ToList();
+        var yearsFromReports = stocks.ToDictionary(s => s.Id, s => s.FiscalYearsFromReports);
         // The revenue alias also loads a bank's net interest and noninterest income,
         // which stand in for a missing or partial revenue line (BankTopLine).
-        var foldsRevenue = BankTopLine.IsRevenue(conceptRefs);
         var bankComponentIds = foldsRevenue
             ? await _concepts.ResolveBankTopLineComponentIds()
             : (
@@ -165,6 +201,7 @@ public class FinancialFactComparisonReader
                 }
             }
         }
+        var partialRevenue = new HashSet<Guid>();
         // One fiscal year's pick per company, and the companies whose gross profit that pick proves
         // mis-tagged. A calendar comparison runs it for the two years that can hold the calendar year.
         async Task<(Dictionary<Guid, FinancialFact> Best, HashSet<Guid> Mistagged)> Slice(int year)
@@ -301,10 +338,10 @@ public class FinancialFactComparisonReader
                 facts =
                 [
                     .. facts.Where(f => !hostNetIncome.ContainsKey(f.EquityIssuerId)),
-                    // Filed figures only, as for every other issuer compared.
+                    // No quarter the host worked out, as for every other issuer compared, and none it withholds.
                     .. hostNetIncome.Values.SelectMany(reading =>
                         reading.Facts.Where(f =>
-                            !reading.Derived.Contains(f)
+                            reading.Compares(f)
                             && f.FiscalYear == year
                             && (
                                 f.FiscalPeriod == period
@@ -395,8 +432,22 @@ public class FinancialFactComparisonReader
                 .Where(item => item.Fact != null)
                 .ToDictionary(item => item.StockId, item => item.Fact);
             // A period alone never shows the bank's other lines, which can prove or refuse its sum: one read for them all.
-            var banks = best.Where(entry => entry.Value.FinancialConceptId == BankTopLine.ConceptId)
-                .Select(entry => entry.Key)
+            // The two parts can be tagged in separate reports, the later one under its own fiscal year. Such an issuer
+            // has no initial pick at all, but its filings can still prove the exact quarter.
+            var banks = facts
+                .Where(f =>
+                    bankComponentIds.NetInterestIncome.Contains(f.FinancialConceptId)
+                    || bankComponentIds.NoninterestIncome.Contains(f.FinancialConceptId)
+                )
+                .GroupBy(f => f.EquityIssuerId)
+                .Where(g =>
+                    !best.TryGetValue(g.Key, out var selected)
+                    || selected.FinancialConceptId == BankTopLine.ConceptId
+                    || BankTopLine.IsFee(
+                        conceptsById.GetValueOrDefault(selected.FinancialConceptId)
+                    )
+                )
+                .Select(g => g.Key)
                 .ToList();
             if (banks.Count > 0)
             {
@@ -411,10 +462,37 @@ public class FinancialFactComparisonReader
                         [.. bankComponentIds.NoninterestIncome.SelectMany(id => parts[id])],
                         []
                     ).With(proofs.GetValueOrDefault(stockId, BankSumProof.None));
-                    if (bank.Confirm(best[stockId]) is { } confirmed)
+                    var candidate = best.GetValueOrDefault(stockId);
+                    var concept =
+                        candidate == null
+                            ? null
+                            : conceptsById.GetValueOrDefault(candidate.FinancialConceptId);
+                    var confirmed = bank.Confirm(candidate, concept);
+                    // What no filing states in this period is the series' to show, as the statement takes it.
+                    if (
+                        candidate == null
+                            ? bank.Proof.Sums.Any(f =>
+                                f.FiscalYear == year && f.FiscalPeriod == period
+                            )
+                            : bank.Proof.NeedsTwoReports(confirmed)
+                    )
+                        confirmed = await BankRevenueSeries.LoadReported(
+                            _financialFactRepository,
+                            _financialConceptRepository,
+                            _revenueTotalsOptIn,
+                            stockId,
+                            year,
+                            period,
+                            yearsFromReports[stockId]
+                        );
+                    if (confirmed != null)
                         best[stockId] = confirmed;
                     else
+                    {
                         best.Remove(stockId);
+                        if (bank.Proof.WithholdsFee(candidate, concept))
+                            partialRevenue.Add(stockId);
+                    }
                 }
             }
             if (foldsRevenue && period == SecFiscalPeriod.FullYear)
@@ -491,6 +569,12 @@ public class FinancialFactComparisonReader
         return new FinancialFactComparison(bestByStock, mistaggedStockIds, conceptsById)
         {
             Annual = annual,
+            PartialRevenueIssuerIds = partialRevenue,
+            Calculations = new FactCalculations(
+                _factCalculationReader,
+                annual,
+                hostNetIncome.Values
+            ),
         };
     }
 

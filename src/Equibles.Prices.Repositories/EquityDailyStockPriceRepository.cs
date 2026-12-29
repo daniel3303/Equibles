@@ -46,6 +46,13 @@ public class EquityDailyStockPriceRepository : BaseRepository<EquityDailyStockPr
         return base.GetAll();
     }
 
+    /// <summary>
+    /// The stored rows whose adjusted close is no price although the session has one. The two comparisons stay literal:
+    /// they are the predicate of the partial index that answers this without reading a history.
+    /// </summary>
+    public IQueryable<EquityDailyStockPrice> GetUnusableAdjustedCloses() =>
+        GetAllSeries().Where(price => price.AdjustedClose <= 0m && price.Close > 0m);
+
     /// <summary>Read native histories by stable listing ID; the result preserves the existing price contract.</summary>
     public IQueryable<EquityDailyStockPrice> GetByListing(Guid listingId) =>
         GetAllSeries().Where(price => price.EquityListingId == listingId);

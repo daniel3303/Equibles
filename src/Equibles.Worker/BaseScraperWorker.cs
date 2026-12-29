@@ -1,4 +1,5 @@
 using System.Globalization;
+using Equibles.Core.Contracts;
 using Equibles.Errors.BusinessLogic;
 using Equibles.Errors.Data.Models;
 using Equibles.Errors.Repositories;
@@ -189,6 +190,7 @@ public abstract class BaseScraperWorker : BackgroundService
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        WorkerLane.Enter(GetType());
         if (!ValidateConfiguration())
             return;
 

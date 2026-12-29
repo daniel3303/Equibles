@@ -115,6 +115,7 @@ public class ShortInterestImportService
             knownDates = dates.ToHashSet();
         }
 
+        // Only the stored dates bound what is asked for next; the recorded ones are added below.
         var minKnownDate = knownDates.Count > 0 ? knownDates.Min() : default;
         var maxKnownDate = knownDates.Count > 0 ? knownDates.Max() : default;
         var minDate = SyncDateResolver.Resolve(default, _workerOptions);
@@ -164,6 +165,8 @@ public class ShortInterestImportService
 
         var allDates = new HashSet<DateOnly>(knownDates);
         allDates.UnionWith(newDates);
+        if (_workerOptions.ReconcileReusedFundSymbols)
+            allDates.UnionWith(await RecordSettlements(newDates, cancellationToken));
 
         var datesToProcess = allDates.Where(d => d >= minDate).OrderByDescending(d => d).ToList();
 
@@ -255,6 +258,23 @@ public class ShortInterestImportService
             totalImported,
             datesSkipped
         );
+    }
+
+    // Recorded before any row is refused: a settlement left without a row between stored ones is found
+    // by no later request.
+    private async Task<List<DateOnly>> RecordSettlements(
+        IReadOnlyCollection<DateOnly> published,
+        CancellationToken cancellationToken
+    )
+    {
+        using var scope = _scopeFactory.CreateScope();
+        var repository =
+            scope.ServiceProvider.GetRequiredService<ShortInterestSettlementRepository>();
+        await repository.Record(published, cancellationToken);
+        return await repository
+            .GetAll()
+            .Select(row => row.SettlementDate)
+            .ToListAsync(cancellationToken);
     }
 
     private async Task<OverTheCounterLines> LoadOverTheCounterLines(
@@ -575,14 +595,19 @@ public class ShortInterestImportService
         var existing = await repo.GetBySettlementDate(date)
             .Where(row => listingIds.Contains(row.EquityListingId))
             .ToDictionaryAsync(row => row.EquityListingId, cancellationToken);
-        // A proved extension belongs to the writer that owns its dated evidence.
+        // A proved extension belongs to the writer that owns its dated evidence. With fund symbols
+        // reconciled, reopened dates meet rows under a listing's former symbol, and none of those may
+        // take another security's figures.
         var filed = validBatch
             .Where(row =>
                 !existing.TryGetValue(row.EquityListingId, out var stored)
                 || (
                     stored.OtcExtensionId == null
                     && (
-                        !guardedListings.Contains(row.EquityListingId)
+                        (
+                            !_workerOptions.ReconcileReusedFundSymbols
+                            && !guardedListings.Contains(row.EquityListingId)
+                        )
                         || string.Equals(
                             stored.ListedTicker,
                             row.ListedTicker,

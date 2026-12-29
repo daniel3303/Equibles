@@ -393,7 +393,7 @@ public sealed record ReportedParts(
             return null;
 
         var stating = sums[0].Parts.OrderByDescending(f => f.FiledDate).First();
-        var sum = stating.Restamped(stating.FiscalYear, stating.FiscalPeriod);
+        var sum = stating.RestampedAsComputed(stating.FiscalYear, stating.FiscalPeriod);
         sum.FinancialConceptId = conceptId;
         sum.Value = sums[0].Total;
         return sum;
@@ -430,7 +430,7 @@ public sealed record ReportedParts(
             return null;
 
         var stating = facts.OrderByDescending(f => f.FiledDate).First();
-        var sum = stating.Restamped(stating.FiscalYear, stating.FiscalPeriod);
+        var sum = stating.RestampedAsComputed(stating.FiscalYear, stating.FiscalPeriod);
         sum.FinancialConceptId = conceptId;
         sum.Value = total;
         return sum;

@@ -27,6 +27,7 @@ public class FinraModuleConfiguration : Equibles.Data.IFinancialModule
                 row.TotalVolume,
             });
         builder.Entity<FinraImportPartition>();
+        builder.Entity<ShortInterestSettlement>();
         builder
             .Entity<FinraDailyListHead>()
             .HasOne(head => head.Snapshot)

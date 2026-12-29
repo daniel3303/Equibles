@@ -64,12 +64,46 @@ public class SearchServiceCollectionExtensionsTests
             .Be(1);
     }
 
+    [Fact]
+    public void AddEquiblesSearch_OpenGenericProviderInAssembly_IsLeftOutAndTheHostStillBuilds()
+    {
+        var services = new ServiceCollection();
+
+        services.AddEquiblesSearch();
+
+        var providers = services
+            .Where(descriptor => descriptor.ServiceType == typeof(ISearchProvider))
+            .Select(descriptor => descriptor.ImplementationType)
+            .ToList();
+        providers.Should().NotContain(typeof(OpenGenericTestProvider<>));
+        providers.Should().Contain(typeof(DiscoverableTestProvider));
+        // The container checks an open generic implementation only here, not when it is added.
+        var build = () => services.BuildServiceProvider().Dispose();
+        build.Should().NotThrow();
+    }
+
     // Public so assembly scanning finds it exactly as it would a real module provider.
     public class DiscoverableTestProvider : ISearchProvider
     {
         public string Category => "TestCategory";
 
         public int Order => 999;
+
+        public Task<SearchResultGroup> Search(
+            SearchRequest request,
+            CancellationToken cancellationToken
+        )
+        {
+            return Task.FromResult(new SearchResultGroup { Category = Category, Order = Order });
+        }
+    }
+
+    // Found by the same scan, but nothing says which type to close it with.
+    public class OpenGenericTestProvider<T> : ISearchProvider
+    {
+        public string Category => typeof(T).Name;
+
+        public int Order => 1000;
 
         public Task<SearchResultGroup> Search(
             SearchRequest request,

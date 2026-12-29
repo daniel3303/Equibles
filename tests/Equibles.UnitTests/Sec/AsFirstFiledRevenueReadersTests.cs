@@ -70,6 +70,45 @@ public sealed class AsFirstFiledRevenueReadersTests : IDisposable
             );
     }
 
+    [Fact]
+    public async Task Series_ConfirmedNineMonths_MarksTheCalculationAndKeepsOriginalReadsFiledOnly()
+    {
+        var issuer = Issuer("CONFIRM");
+        SeedQuarters(issuer, _cost, 2023, share: 0.9m);
+        Year(issuer, _cost, 100m, 2023, "2024-02-14");
+        SeedQuarters(issuer, _cost, 2023, filedYear: 2024);
+        foreach (var filed in new[] { "2023-11-07", "2024-11-12" })
+            Fact(
+                issuer,
+                _cost,
+                70m,
+                "2023-01-01",
+                "2023-09-30",
+                SecFiscalPeriod.Q3,
+                filed,
+                DocumentType.TenQ
+            );
+        await _db.SaveChangesAsync();
+
+        var tool = Facts(optedIn: true);
+        var original = await tool.GetFinancialFact(
+            "CONFIRM",
+            "cost-of-revenue",
+            asOriginallyReported: true
+        );
+        original.Should().Contain("| 2023 | Q3 |").And.NotContain("| 2023 | Q4 |");
+
+        using var captured = McpResultCapture.Begin();
+        await tool.GetFinancialFact("CONFIRM", "cost-of-revenue");
+        var fourth = captured
+            .Get<FinancialFactHistoryCapture>()
+            .Rows.Single(row => row.Period == SecFiscalPeriod.Q4);
+        fourth.Value.Should().Be(30_000_000m);
+        fourth.Derived.Should().BeTrue();
+        fourth.AsFirstFiled.Should().BeFalse();
+        fourth.Filed.Should().Be(new DateOnly(2024, 11, 12));
+    }
+
     // Filed figures only, and every other line, read as they did.
     [Theory]
     [InlineData("revenue", true, null)]

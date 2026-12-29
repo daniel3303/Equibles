@@ -76,6 +76,13 @@ public sealed class WithheldBankRevenue
     public List<FinancialFact> Without(List<FinancialFact> facts) =>
         _lines.Count == 0 ? facts : facts.FindAll(f => !_lines.Contains(f));
 
+    /// <summary>The withheld fiscal years.</summary>
+    public IEnumerable<FinancialFact> Years =>
+        _lines.Where(f =>
+            f.FiscalPeriod == SecFiscalPeriod.FullYear
+            && f.PeriodEnd.DayNumber - f.PeriodStart.DayNumber >= FiscalPeriodSpanDays.MinAnnual
+        );
+
     /// <summary>The withheld quarters under their own labels, a fourth filed under its year among them.</summary>
     /// <param name="facts">What the series reads, whose years name the fourth quarters.</param>
     public List<FinancialFact> Quarters(List<FinancialFact> facts) =>

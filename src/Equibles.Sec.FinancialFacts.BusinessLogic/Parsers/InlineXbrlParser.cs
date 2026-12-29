@@ -113,7 +113,13 @@ public partial class InlineXbrlParser
     /// One pass over the envelope yielding both the numeric facts and the
     /// cover-page 12(b) listings — the document is DOM-parsed once for both.
     /// </summary>
-    public InlineXbrlParseResult ParseEnvelope(string html)
+    public InlineXbrlParseResult ParseEnvelope(string html) => ParseEnvelope(html, false);
+
+    /// <summary>
+    /// With <paramref name="readPrintedCurrency"/>, per-share figures in a currency the report's money does not use also
+    /// carry the currency the page prints them in.
+    /// </summary>
+    internal InlineXbrlParseResult ParseEnvelope(string html, bool readPrintedCurrency)
     {
         if (string.IsNullOrWhiteSpace(html))
             return new InlineXbrlParseResult();
@@ -128,24 +134,78 @@ public partial class InlineXbrlParser
 
         var facts = new List<ParsedXbrlFact>();
         var unreadable = new List<UnreadableXbrlFigure>();
+        var perShare = new List<(ParsedXbrlFact Fact, IElement Element)>();
         foreach (var element in FindByLocalName(document, NonFractionLocalName))
         {
             if (TryParseFact(element, contexts, units, namespaces, out var fact, out var refused))
+            {
                 facts.Add(fact);
+                if (readPrintedCurrency && PerShareCurrency.Of(fact) != null)
+                    perShare.Add((fact, element));
+            }
             else if (refused != null)
                 unreadable.Add(refused);
         }
+        if (perShare.Count > 0)
+        {
+            var money = PerShareCurrency.MoneyCurrencies(facts);
+            foreach (
+                var (fact, element) in perShare.Where(figure =>
+                    money.Any(currency => currency != PerShareCurrency.Of(figure.Fact))
+                )
+            )
+            {
+                (fact.PrintedCurrencies, fact.PrintsMinorUnit) =
+                    PrintedPerShareUnitReader.ReadCurrency(element);
+            }
+        }
         var registrants = ReadCoverRegistrants(document, contexts, namespaces);
+        Dictionary<string, IElement> continuations = null;
+        // A European report, the only kind read for its printed currency, has no SEC cover.
+        var (registrations, shareCounts) = readPrintedCurrency
+            ? ([], [])
+            : CoverEvidenceReader.Read(
+                document,
+                html,
+                title => ReadCoverSecurityTitle(document, title, ref continuations)
+            );
         return new InlineXbrlParseResult
         {
             Facts = facts,
             UnreadableFigures = unreadable,
             CoverListings = ExtractCoverListings(document, contexts, namespaces, registrants),
+            CoverRegistrations = registrations,
+            CoverShareCounts = shareCounts,
             CoverRegistrants = registrants.ToSet(),
             FiscalYearEnds = ExtractFiscalYearEnds(document, contexts, namespaces),
             RegistrantCovers = ExtractRegistrantCovers(document, contexts, namespaces),
             CoverNameChanges = ExtractCoverNameChanges(document, contexts, namespaces),
         };
+    }
+
+    /// <summary>
+    /// Judges the money tags of a European report against the units its pages print. It parses the envelope for itself
+    /// and stops at the token between two figures; the markup parser cannot be interrupted.
+    /// </summary>
+    internal PrintedMoneyScaleReading JudgePrintedMoneyScale(
+        string html,
+        CancellationToken cancellationToken
+    )
+    {
+        var document = _parser.ParseDocument(XhtmlCompatibility.ExpandEmptyElements(html));
+        var contexts = BuildContextMap(document);
+        var units = BuildUnitMap(document);
+        var namespaces = BuildNamespaceMap(document);
+        var facts = new Dictionary<IElement, ParsedXbrlFact>();
+        foreach (var element in FindByLocalName(document, NonFractionLocalName))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (TryParseFact(element, contexts, units, namespaces, out var fact, out _))
+                facts.Add(element, fact);
+        }
+        return PrintedMoneyScale.Judge(
+            PrintedMoneyUnitReader.Read(document, facts, cancellationToken)
+        );
     }
 
     /// <summary>
@@ -1354,7 +1414,8 @@ public partial class InlineXbrlParser
         Dictionary<string, string> units,
         Dictionary<string, string> namespaces,
         out ParsedXbrlFact fact,
-        out UnreadableXbrlFigure unreadable
+        out UnreadableXbrlFigure unreadable,
+        bool readPrintedUnit = true
     )
     {
         fact = null;
@@ -1419,7 +1480,9 @@ public partial class InlineXbrlParser
             FiledFormatIsRegistered = formatIsRegistered,
             LoneGroup = loneGroup,
             PrintedUnit =
-                context.Dimensions.Count == 0 && PerShareScale.Judges(taxonomy, tag, unit)
+                readPrintedUnit
+                && context.Dimensions.Count == 0
+                && PerShareScale.Judges(taxonomy, tag, unit)
                     ? PrintedPerShareUnitReader.Read(element, tag, unit)
                     : PrintedPerShareUnit.None,
             EarlierReadValue = earlierReadValue,

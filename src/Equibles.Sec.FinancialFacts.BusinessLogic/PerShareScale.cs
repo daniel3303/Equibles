@@ -12,7 +12,7 @@ namespace Equibles.Sec.FinancialFacts.BusinessLogic;
 public static class PerShareScale
 {
     /// <summary>Recorded with each refusal; raise it when a verdict can change on the same filings.</summary>
-    public const int Version = 4;
+    public const int Version = 5;
 
     private const string IfrsPrefix = "ifrs-full";
     private const string PerShareSuffix = "/shares";
@@ -170,7 +170,7 @@ public static class PerShareScale
     // The digits printed less the scale are then exactly the decimal places the figure claims, and the printed number is
     // too small to be the figure itself. The places alone prove nothing: INPRO files 1,0148 with a scale of 3 and a
     // precision of 1.
-    private static bool IsPrintedInTheScale(ParsedXbrlFact fact) =>
+    internal static bool IsPrintedInTheScale(ParsedXbrlFact fact) =>
         fact.FiledScale is > 0 and var scale
         && fact.Decimals is >= 1 and var claimed
         && fact.Value.Scale - scale == claimed
@@ -289,7 +289,7 @@ public static class PerShareScale
         var verdicts = candidates
             .Select(candidate => JudgeUnit(Verdict(candidate), splitDates))
             .ToList();
-        return verdicts.Select(verdict => SettlePair(verdict, verdicts)).ToList();
+        return verdicts.Select(verdict => WithholdRestated(SettlePair(verdict, verdicts))).ToList();
 
         PerShareScaleVerdict Verdict(PerShareScaleCandidate candidate)
         {
@@ -339,10 +339,24 @@ public static class PerShareScale
                 .FirstOrDefault();
     }
 
+    // A figure restated in the currency its page prints rests on this reader's word, not the filer's. Where that print
+    // counts in pence or cents and nothing settles the amount, 12p would be published as 12 pounds.
+    private static PerShareScaleVerdict WithholdRestated(PerShareScaleVerdict verdict) =>
+        verdict.Candidate.IsRestated
+        && verdict.Unit == PerShareUnitProof.None
+        && IsStatedInMinorUnit(verdict)
+            ? verdict with
+            {
+                Proof = PerShareScaleProof.None,
+                Witness = null,
+            }
+            : verdict;
+
     // Pence and cents are ordinary figures, so nothing about one figure makes it suspect and nothing is ever withheld for
-    // it. It takes two proofs: another report stating the same digits at one hundredth, which a share consolidation also
-    // looks like, and this report's own word that it counts in the minor unit (OwnUnitProof). A corrected scale says
-    // nothing about the unit: Vistry's FY2022 report files 114,600 where the one before it files 114.6, and both are pence.
+    // it in the currency it was filed in. It takes two proofs: another report stating the same digits at one hundredth,
+    // which a share consolidation also looks like, and this report's own word that it counts in the minor unit
+    // (OwnUnitProof). A corrected scale says nothing about the unit: Vistry's FY2022 report files 114,600 where the one
+    // before it files 114.6, and both are pence.
     private static PerShareScaleVerdict JudgeUnit(
         PerShareScaleVerdict verdict,
         IReadOnlyCollection<DateOnly> splitDates
@@ -444,9 +458,17 @@ public static class PerShareScale
     /// the tag has already turned them into 4.178 pounds, so the printed unit proves nothing about that value.
     /// </summary>
     public static PrintedPerShareUnit UnitAsFiled(ParsedXbrlFact fact) =>
-        fact.PrintedUnit == PrintedPerShareUnit.Minor && fact.FiledScale < 0
+        fact.HasRestatedUnit && IsPrintedInMinorUnit(fact) ? PrintedPerShareUnit.Minor
+        : fact.PrintedUnit == PrintedPerShareUnit.Minor && fact.FiledScale < 0
             ? PrintedPerShareUnit.None
-            : fact.PrintedUnit;
+        : fact.PrintedUnit;
+
+    /// <summary>
+    /// True when the currency read for a figure is printed in pence or cents and its tag did not turn them into the main
+    /// unit.
+    /// </summary>
+    internal static bool IsPrintedInMinorUnit(ParsedXbrlFact fact) =>
+        fact.PrintsMinorUnit && !(fact.FiledScale < 0);
 
     /// <summary>
     /// True when one figure states in pence or cents what the other states in pounds or euros. Only the same digits
@@ -830,7 +852,8 @@ public sealed record PerShareScaleCandidate(
     PerShareScaleProduct Product,
     IReadOnlyList<PerShareScaleWitness> Witnesses,
     PrintedPerShareUnit PrintedUnit = PrintedPerShareUnit.None,
-    decimal? OwnRatio = null
+    decimal? OwnRatio = null,
+    bool IsRestated = false
 );
 
 /// <summary>The same concept, unit and period as another filing states it.</summary>
