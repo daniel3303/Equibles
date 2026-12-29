@@ -42,7 +42,7 @@ public static class BankTopLineFacts
             FinancialFact selected,
             FinancialConceptAliases.ConceptRef concept
         ) =>
-            Proof.WithholdsFee(selected, concept) ? Proof.For(selected)
+            Proof.WithholdsRevenueComponent(selected, concept) ? Proof.For(selected)
             : BankTopLine.UsesFeeRemainder(selected, concept, NetInterestIncome, NoninterestIncome) ? null
             : Confirm(selected);
 
@@ -93,7 +93,9 @@ public static class BankTopLineFacts
                 revenuePriority,
                 InterestExpense,
                 totals,
-                conceptsById
+                conceptsById,
+                Proof,
+                out var components
             );
             if (Proof.Sums.Count > 0)
                 priority[BankTopLine.ConceptId] = int.MaxValue;
@@ -115,6 +117,7 @@ public static class BankTopLineFacts
             var partial = facts.FindAll(f =>
                 Proof.WithholdsFee(f, conceptsById.GetValueOrDefault(f.FinancialConceptId))
             );
+            partial.AddRange(components);
             partial.AddRange(Proof.UnsupportedComponentQuarters);
             if (partial.Count > 0)
                 withheld = withheld.And(partial);
@@ -193,8 +196,8 @@ public static class BankTopLineFacts
         }
 
         /// <summary>
-        /// The periods the series leaves empty because the filing tags only a fee smaller than one part of the
-        /// bank's revenue (<see cref="BankSumProof.WithholdsFee"/>) and nothing filed proves the total.
+        /// The periods the series leaves empty because the tagged figure is smaller than one part of the
+        /// bank's revenue (<see cref="BankSumProof.WithholdsRevenueComponent"/>) and nothing filed proves the total.
         /// </summary>
         /// <param name="rows">The series' rows.</param>
         public List<FinancialFact> PartialOnly(
@@ -209,7 +212,7 @@ public static class BankTopLineFacts
                 .Quarters(facts)
                 .Concat(withheld.Years)
                 .Where(period =>
-                    Proof.WithholdsFee(
+                    Proof.WithholdsRevenueComponent(
                         period,
                         conceptsById.GetValueOrDefault(period.FinancialConceptId)
                     )
@@ -226,6 +229,17 @@ public static class BankTopLineFacts
             sum.FinancialConceptId = BankTopLine.ConceptId;
             return Confirm(sum) != null;
         }
+
+        /// <summary>
+        /// Filed net quarters for a period-only read beside an annual row on a before-interest basis.
+        /// Pass canonical rows read with these same components, knowledge date and filing mode.
+        /// </summary>
+        public List<BankTopLine.FiledQuarter> ReadQuartersOnAnotherBasis(
+            IReadOnlyCollection<FinancialFact> selected,
+            bool asOriginallyReported = false
+        ) => BankTopLine.QuartersOnAnotherBasis(
+            selected, NetInterestIncome, NoninterestIncome, InterestExpense, Proof, asOriginallyReported
+        );
 
         /// <summary><see cref="BankTopLine.Fold"/> over the revenue alias's facts of the same history.</summary>
         public (List<FinancialFact> Facts, Dictionary<Guid, int> Priority) Fold(

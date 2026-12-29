@@ -1608,8 +1608,8 @@ public class FinancialFactsTools
             : $"No revenue is shown for {string.Join(", ", labels)}: "
                 + (
                     labels.Count == 1
-                        ? "the filing tags a fee that is only part of the bank's revenue"
-                        : "the filings tag fees that are only part of the bank's revenue"
+                        ? "the filing's tagged figure does not cover total bank revenue"
+                        : "the filings' tagged figures do not cover total bank revenue"
                 )
                 + ", and the structured figures on record do not support the total.";
     }
@@ -1951,7 +1951,7 @@ public class FinancialFactsTools
                     $"{FactMarkdown.Cell(ticker)} "
                         + (
                             partialRevenueStockIds.Contains(stock.Id)
-                                ? "(tags only a fee that is part of its revenue; no supported total)"
+                                ? "(the tagged figure does not cover total revenue)"
                                 : "(no data)"
                         )
                 );

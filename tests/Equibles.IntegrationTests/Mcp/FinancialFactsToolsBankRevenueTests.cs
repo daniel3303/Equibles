@@ -700,7 +700,7 @@ public class FinancialFactsToolsBankRevenueTests : ParadeDbMcpTestBase
 
             all.Should()
                 .Contain(
-                    "No revenue is shown for FY2022 Q2, FY2021 Q2: the filings tag fees that are only part of the bank's revenue"
+                    "No revenue is shown for FY2022 Q2, FY2021 Q2: the filings' tagged figures do not cover total bank revenue"
                 );
             one.Should()
                 .Contain("No supported 'revenue' total is on record for BANK")
@@ -723,7 +723,7 @@ public class FinancialFactsToolsBankRevenueTests : ParadeDbMcpTestBase
             .And.NotContain("| Revenue |");
         (await FactsSut().CompareFinancialFact(["BANK"], "revenue", 2022, "Q2"))
             .Should()
-            .Contain("BANK (tags only a fee that is part of its revenue; no supported total)")
+            .Contain("BANK (the tagged figure does not cover total revenue)")
             .And.NotContain("(no data)");
     }
 

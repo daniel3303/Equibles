@@ -39,7 +39,7 @@ public static class BankStatedTotalFacts
             .Where(f =>
                 f.PeriodType == FactPeriodType.Duration
                 && !proofs.Any(proof =>
-                    proof.WithholdsFee(f, conceptsById.GetValueOrDefault(f.FinancialConceptId))
+                    proof.WithholdsRevenueComponent(f, conceptsById.GetValueOrDefault(f.FinancialConceptId))
                 )
             )
             .Select(f => (f.EquityIssuerId, f.FiscalYear))

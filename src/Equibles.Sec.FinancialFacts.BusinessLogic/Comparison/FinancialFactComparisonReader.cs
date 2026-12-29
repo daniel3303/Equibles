@@ -526,7 +526,7 @@ public class FinancialFactComparisonReader
                     else
                     {
                         best.Remove(stockId);
-                        if (bank.Proof.WithholdsFee(candidate, concept))
+                        if (bank.Proof.WithholdsRevenueComponent(candidate, concept))
                             partialRevenue.Add(stockId);
                     }
                 }

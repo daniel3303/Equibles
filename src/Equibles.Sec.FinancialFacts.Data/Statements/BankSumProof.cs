@@ -90,6 +90,20 @@ public sealed class BankSumProof
         );
 
     /// <summary>
+    /// Whether a revenue alias candidate is smaller than the net interest its own filing proves alongside
+    /// positive noninterest income. Even a standard revenue tag can hold a component or a note amount.
+    /// </summary>
+    public bool WithholdsReportedComponent(FinancialFact selected) =>
+        _noninterest != null
+        && selected != null
+        && FiledBankRevenue.IsFiled(selected)
+        && _noninterest.IsIncompleteHeadline(selected);
+
+    /// <summary>Whether the bank evidence excludes a candidate from the revenue alias.</summary>
+    public bool WithholdsRevenueComponent(FinancialFact selected, FinancialConceptAliases.ConceptRef concept) =>
+        WithholdsReportedComponent(selected) || WithholdsFee(selected, concept);
+
+    /// <summary>
     /// Whether the figure is a sum no one filing states (<see cref="BankSplitQuarter"/>). It belongs to the issuer's
     /// series alone: a period read by itself holds none.
     /// </summary>

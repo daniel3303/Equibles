@@ -351,6 +351,58 @@ public class FinancialFactsToolsBankStatedTotalsTests(ParadeDbFixture fixture)
             .NotContain("| Revenue | $510,000 |");
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task RevenueReaders_AStandardRevenueTagForAReceivableDoesNotFillAnUnprovedQuarter(bool original)
+    {
+        var issuer = AddFacts(
+            "PARTS",
+            """
+            0000000001-19-000001 10-Q 2019-05-01 2019-01-01 2019-03-31 2019 Q1 NII=33914 NONII=1101 ALT=15429 GROSS=40576 IE=6662 AFTER=34177 PROV2=-263 COST=31860 OPINC=17746 NI=14369 TAX=3377 FEE=13378 REV=90
+            0000000001-19-000002 10-Q 2019-08-01 2019-01-01 2019-06-30 2019 Q2 NII=69963 NONII=1603 ALT=30718 GROSS=84197 IE=14234 AFTER=69600 PROV2=363 COST=70736 OPINC=29582 NI=23967 TAX=5615 FEE=27278 REV=183
+            0000000001-19-000003 10-Q 2019-10-30 2019-01-01 2019-09-30 2019 Q3 NII=105717 NONII=2113 ALT=47111 GROSS=127806 IE=22089 AFTER=104349 PROV2=1368 COST=103729 OPINC=47731 NI=38835 TAX=8896 FEE=41625 REV=324
+            0000000001-20-000001 10-K 2020-03-03 2019-01-01 2019-12-31 2019 FY NII=140838 NONII=2565 ALT=64274 GROSS=170095 IE=29257 AFTER=138334 PROV2=2504 COST=137250 OPINC=65358 NI=53695 TAX=11663 FEE=56285 REV=404
+            0000000001-20-000002 10-Q 2020-05-06 2019-01-01 2019-03-31 2019 Q1 NII=33914 NONII=1101 ALT=15429 GROSS=40576 IE=6662 AFTER=34177 PROV2=-263 COST=31860 OPINC=17746 NI=14369 TAX=3377 FEE=13378
+            """
+        );
+        AddStatement(issuer, RecordedBankStatements.Read(
+            """
+            0000000001-20-000002 10-Q 2020-05-06 2020-03-31 : 2019-03-31/3
+            0T us-gaap:InterestAndDividendIncomeOperating | Total interest income | 40576
+            0T us-gaap:InterestExpense | Total interest expense | 6662
+            0T us-gaap:InterestIncomeExpenseNet | Net interest income | 33914
+            0- us-gaap:ProvisionForLoanLeaseAndOtherLosses | Recovery of provision for loan losses | -263
+            0T us-gaap:InterestIncomeExpenseAfterProvisionForLoanLoss | Net interest income after provision for loan losses | 34177
+            0A us-gaap:NoninterestIncomeOtherAbstract | Non-interest income: |
+            1- us-gaap:NoninterestIncome | Other non-interest income | 1101
+            0T us-gaap:OtherIncome | Total non-interest income | 15429
+            0T us-gaap:NoninterestExpense | Total non-interest expense | 31860
+            0- us-gaap:OperatingIncomeLoss | Income before income taxes | 17746
+            """
+        ), hasScope: false);
+        await Save();
+
+        var repository = new StatementFactRepository(Reads).KnownOn(new(2020, 12, 29));
+        var concepts = new FinancialConceptRepository(Reads);
+        var single = await BankRevenueSeries.Read(
+            repository,
+            await BankTopLineFacts.Load(repository, concepts, issuer.Id),
+            await concepts.Resolve([FactTaxonomy.UsGaap], ["Revenues", "RevenueFromContractWithCustomerExcludingAssessedTax"]),
+            ComparableRevenueTotals.None,
+            issuer.Id,
+            firstFiled: null,
+            asOriginallyReported: original
+        );
+        single.Should().BeEmpty();
+        (await Statements().GetFinancialStatement("PARTS", "income", 2019, "Q4", "2020-12-29"))
+            .Should()
+            .NotContain("| Revenue | $80,000 |");
+        (await Facts().GetFinancialFact("PARTS", "us-gaap:Revenues", asOriginallyReported: true))
+            .Should()
+            .Contain("$90,000");
+    }
+
     [Fact]
     public async Task RevenueReaders_AStandardTagIsAComponentOfThePrintedTotal_ReadTheFullRevenue()
     {
@@ -358,9 +410,10 @@ public class FinancialFactsToolsBankStatedTotalsTests(ParadeDbFixture fixture)
         var issuer = AddFacts(
             "TOTAL",
             """
-            0000000001-19-000001 10-K 2019-03-01 2018-01-01 2018-12-31 2018 FY NII=129612 NONII=2655 ALT=56754 GROSS=151264 IE=21652 AFTER=124164 PROV2=5448 COST=125977 OPINC=54941 NI=46255 TAX=8686 FEE2=207
-            0000000001-20-000001 10-K 2020-03-03 2018-01-01 2018-12-31 2018 FY NII=129612 NONII=2655 ALT=56754 GROSS=151264 IE=21652 AFTER=124164 PROV2=5448 COST=125977 OPINC=54941 NI=46255 TAX=8686 FEE2=207
+            0000000001-19-000001 10-K 2019-03-01 2018-01-01 2018-12-31 2018 FY NII=129612 NONII=2655 ALT=56754 GROSS=151264 IE=21652 AFTER=124164 PROV2=5448 COST=125977 OPINC=54941 NI=46255 TAX=8686 FEE=50252 REV=207
+            0000000001-20-000001 10-K 2020-03-03 2018-01-01 2018-12-31 2018 FY NII=129612 NONII=2655 ALT=56754 GROSS=151264 IE=21652 AFTER=124164 PROV2=5448 COST=125977 OPINC=54941 NI=46255 TAX=8686 FEE=50252
             0000000001-20-000002 8-K 2020-03-03 2018-01-01 2018-12-31 2018 FY NII=128000 NONII=2500
+            0000000001-20-000003 10-Q 2020-05-01 2020-01-01 2020-03-31 2020 Q1 NII=33914 NONII=1101 ALT=15429 GROSS=40576 IE=6662 AFTER=34177 PROV2=-263 COST=31860 OPINC=17746 NI=14369 TAX=3377 FEE=13378 REV=90
             0000000001-21-000001 10-K 2021-03-01 2018-01-01 2018-12-31 2018 FY NII=-129612 NONII=2655 ALT=56754 GROSS=151264 IE=21652 AFTER=124164 PROV2=5448 COST=125977 OPINC=54941 NI=46255 TAX=8686
             """
         );
@@ -388,6 +441,27 @@ public class FinancialFactsToolsBankStatedTotalsTests(ParadeDbFixture fixture)
         (await Facts().GetFinancialFact("TOTAL", "noninterest-income"))
             .Should()
             .Contain("$2,655,000");
+        var repository = new StatementFactRepository(Reads);
+        var concepts = new FinancialConceptRepository(Reads);
+        var revenue = await concepts.Resolve(
+            [FactTaxonomy.UsGaap], ["Revenues", "RevenueFromContractWithCustomerExcludingAssessedTax"]
+        );
+        async Task<List<FinancialFact>> Read(DateOnly day, bool original)
+        {
+            var known = repository.KnownOn(day);
+            var bank = await BankTopLineFacts.Load(known, concepts, issuer.Id);
+            return await BankRevenueSeries.Read(
+                known, bank, revenue, ComparableRevenueTotals.None, issuer.Id, firstFiled: null, asOriginallyReported: original
+            );
+        }
+
+        foreach (var original in new[] { false, true })
+        {
+            (await Read(new(2020, 3, 2), original)).Should().BeEmpty();
+            (await Read(new(2020, 12, 29), original)).Should().ContainSingle().Which.Should().Match<FinancialFact>(f =>
+                f.Value == 186_366_000m && f.FiledDate == new DateOnly(2020, 3, 3)
+                && f.AccessionNumber == "0000000001-20-000001" && f.DocumentId != null);
+        }
     }
 
     private static RecordedBankStatements.Statement ComponentStatement(
@@ -479,6 +553,47 @@ public class FinancialFactsToolsBankStatedTotalsTests(ParadeDbFixture fixture)
         trailing.Sum(f => f.Value).Should().Be(74_517_000m);
     }
 
+    [Theory]
+    [InlineData(true, 40573, "2022-05-09", "0000000001-22-000001")]
+    [InlineData(false, 39490, "2023-05-09", "0000000001-23-000001")]
+    public async Task PeriodRevenue_AFiledNetQuarterCanBeReadBesideTheGrossSeries(
+        bool original, int thousands, string filed, string accession
+    )
+    {
+        var issuer = AddFacts(
+            "BASIS",
+            """
+            0000000001-22-000001 10-Q 2022-05-09 2022-01-01 2022-03-31 2022 Q1 NII=31355 NONII=9218 GROSS=33499 IE=2144 AFTER=29463 PROV2=1892 COST=24137 FEE2=2877
+            0000000001-23-000001 10-Q 2023-05-09 2022-01-01 2022-03-31 2022 Q1 NII=31355 NONII=8135 GROSS=33499 IE=2144 AFTER=28638 PROV2=2717 COST=22229 FEE2=1794
+            0000000001-25-000001 10-K 2025-02-28 2022-01-01 2022-12-31 2022 FY NII=141407 NONII=27281 GROSS=157540 IEO=16133 AFTER=133765 PROV2=7642 COST=92970 REV=184821
+            """
+        );
+        await Save();
+        var known = new StatementFactRepository(Reads).KnownOn(new(2025, 2, 28));
+        var concepts = new FinancialConceptRepository(Reads);
+        var parts = await BankTopLineFacts.Load(known, concepts, issuer.Id);
+        var rows = await BankRevenueSeries.Read(
+            known,
+            parts,
+            await concepts.Resolve([FactTaxonomy.UsGaap], ["Revenues", "RevenueFromContractWithCustomerIncludingAssessedTax"]),
+            ComparableRevenueTotals.None,
+            issuer.Id,
+            firstFiled: null,
+            asOriginallyReported: original
+        );
+        rows.Should().ContainSingle().Which.Value.Should().Be(184_821_000m);
+        var separate = parts.ReadQuartersOnAnotherBasis(rows, original).Should().ContainSingle().Which;
+        separate.Revenue.Value.Should().Be(thousands * 1_000m);
+        separate.Revenue.FiledDate.Should().Be(DateOnly.Parse(filed));
+        separate.Revenue.AccessionNumber.Should().Be(accession);
+        separate.Revenue.PeriodEnd.Should().Be(new DateOnly(2022, 3, 31));
+        separate.NetInterestIncome.AccessionNumber.Should().Be(accession);
+        separate.NoninterestIncome.AccessionNumber.Should().Be(accession);
+        separate.NetInterestIncome.Value.Should().Be(31_355_000m);
+        separate.NetInterestIncome.Value.Should().Be(separate.Revenue.Value - separate.NoninterestIncome.Value);
+        separate.AnnualRevenue.Value.Should().Be(184_821_000m);
+    }
+
     private Task<string> Series(bool original = false) =>
         Facts()
             .GetFinancialFact("BANK", "revenue", maxResults: 200, asOriginallyReported: original);
@@ -509,7 +624,7 @@ public class FinancialFactsToolsBankStatedTotalsTests(ParadeDbFixture fixture)
         await Save();
     }
 
-    private void AddStatement(EquityIssuer issuer, RecordedBankStatements.Statement own)
+    private void AddStatement(EquityIssuer issuer, RecordedBankStatements.Statement own, bool hasScope = true)
     {
         var document = FactDocumentSeed.Filing(issuer, own.Form, "Statements of operations");
         document.AccessionNumber = own.Accession;
@@ -524,13 +639,13 @@ public class FinancialFactsToolsBankStatedTotalsTests(ParadeDbFixture fixture)
                 AccessionNumber = own.Accession,
                 Kind = ReportedStatementKind.Income,
                 RoleUri = "http://bank.example/role/Operations",
-                RoleShortName = RecordedBankStatements.Statement.Title,
+                RoleShortName = hasScope ? RecordedBankStatements.Statement.Title : "",
                 FiscalYear = own.PeriodEnd.Year,
                 FiscalPeriod = (SecFiscalPeriod)(own.PeriodEnd.Month / 3 % 4),
                 PrimaryPeriodEnd = own.PeriodEnd,
                 Form = own.Form,
                 FiledDate = own.Filed,
-                Currency = RecordedBankStatements.Statement.Currency,
+                Currency = hasScope ? RecordedBankStatements.Statement.Currency : null,
                 Scale = RecordedBankStatements.Statement.Scale,
                 Payload = JsonSerializer.Serialize(own.Payload),
             }
