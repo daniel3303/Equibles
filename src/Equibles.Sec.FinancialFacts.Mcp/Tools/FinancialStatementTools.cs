@@ -779,7 +779,9 @@ public class FinancialStatementTools
                         f.FiscalYear == selectedYear
                     ),
                     partialRevenue: partialRevenue,
-                    bankParts: bank == null ? null : (bank.NetInterestIncome, bank.NoninterestIncome)
+                    bankParts: bank == null
+                        ? null
+                        : (bank.NetInterestIncome, bank.NoninterestIncome)
                 );
                 if (firstFiled != null && revenueConceptIds.Count > 0)
                 {

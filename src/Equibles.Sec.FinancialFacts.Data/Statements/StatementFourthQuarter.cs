@@ -62,7 +62,10 @@ public static class StatementFourthQuarter
         IReadOnlyCollection<FinancialFact> laterVersions = null,
         IReadOnlyCollection<FinancialFact> withheldBankYears = null,
         IDictionary<Guid, (string Annual, string Interim)?> partialRevenue = null,
-        (IReadOnlyCollection<FinancialFact> Interest, IReadOnlyCollection<FinancialFact> Other)? bankParts = null
+        (
+            IReadOnlyCollection<FinancialFact> Interest,
+            IReadOnlyCollection<FinancialFact> Other
+        )? bankParts = null
     )
     {
         removed ??= [];
@@ -228,15 +231,18 @@ public static class StatementFourthQuarter
             var concepts = IdsOf(revenueLine);
             if (!concepts.Any(reportedFourth.Contains))
             {
-                var fees = bankParts is { } parts && parts.Interest.Count > 0 && parts.Other.Count > 0
-                    ? new BankFeeLines(
-                        revenueLine.Concepts
-                            .Where(c => conceptIdByKey.ContainsKey((c.Taxonomy, c.Tag)))
-                            .ToDictionary(c => conceptIdByKey[(c.Taxonomy, c.Tag)]),
-                        parts.Interest,
-                        parts.Other
-                    )
-                    : null;
+                var fees =
+                    bankParts is { } parts && parts.Interest.Count > 0 && parts.Other.Count > 0
+                        ? new BankFeeLines(
+                            revenueLine
+                                .Concepts.Where(c =>
+                                    conceptIdByKey.ContainsKey((c.Taxonomy, c.Tag))
+                                )
+                                .ToDictionary(c => conceptIdByKey[(c.Taxonomy, c.Tag)]),
+                            parts.Interest,
+                            parts.Other
+                        )
+                        : null;
                 FindPartialRevenue(concepts, withheldBankYears ?? [], fees);
             }
         }
@@ -298,11 +304,18 @@ public static class StatementFourthQuarter
                 var annualMeasures = annualOnly.Select(preferredId =>
                     years[preferredId]
                         .Where(v => Comparable(v, year) && FiledBankRevenue.IsFiled(v))
-                        .Where(v => FilingVintage.Agree(v.Value, year.Value)
-                            || fees.AreInsideInFiling(years[id].Where(f => Comparable(f, year)), year, v))
+                        .Where(v =>
+                            FilingVintage.Agree(v.Value, year.Value)
+                            || fees.AreInsideInFiling(
+                                years[id].Where(f => Comparable(f, year)),
+                                year,
+                                v
+                            )
+                        )
                         .ToList()
                 );
-                var pairs = withheld.Concat(annualMeasures)
+                var pairs = withheld
+                    .Concat(annualMeasures)
                     .Where(m => SmallerThan(year, m))
                     .Select(m =>
                         OriginalRemainders(quarter, m.First().FinancialConceptId, own, years)
