@@ -52,10 +52,9 @@ public class FinancialFactsToolsBankStatedTotalsTests(ParadeDbFixture fixture)
             ErrorManager,
             NullLogger<FinancialFactsTools>(),
             new DocumentRepository(Reads),
-            reportedStatementRepository: new ReportedFinancialStatementRepository(Reads),
             annualFactsReader: annual,
             asFirstFiledRevenueOptIn: option,
-            statedRevenueRepository: new ReleaseStatedRevenueRepository(Reads),
+            statedRevenueRepository: option == null ? null : new ReleaseStatedRevenueRepository(Reads),
             notedFigureSource: noted
         );
 
@@ -72,10 +71,9 @@ public class FinancialFactsToolsBankStatedTotalsTests(ParadeDbFixture fixture)
             ErrorManager,
             NullLogger<FinancialStatementTools>(),
             new DocumentRepository(Reads),
-            reportedStatementRepository: new ReportedFinancialStatementRepository(Reads),
             annualFactsReader: annual,
             asFirstFiledRevenueOptIn: option,
-            statedRevenueRepository: new ReleaseStatedRevenueRepository(Reads),
+            statedRevenueRepository: option == null ? null : new ReleaseStatedRevenueRepository(Reads),
             notedFigureSource: noted
         );
 
@@ -298,33 +296,43 @@ public class FinancialFactsToolsBankStatedTotalsTests(ParadeDbFixture fixture)
     [InlineData(true, 162_028)]
     [InlineData(true, 163_028)]
     [InlineData(false, 162_028)]
+    [InlineData(false, 163_028)]
     public async Task Tools_AStatementTotalAndAQuarterFirstFiled_UseTheStatementTotalFirst(
         bool printed,
         int firstFiled
     )
     {
         await SeedRestatedQuarter(printed, firstFiled);
-        var own = await Reads.Set<Document>().SingleOrDefaultAsync(d =>
-            d.AccessionNumber == QuarterReport
-        );
+        var own = await Reads
+            .Set<Document>()
+            .SingleOrDefaultAsync(d => d.AccessionNumber == QuarterReport);
         foreach (var option in new[] { null, new AsFirstFiledRevenueQuarterOptIn() })
         {
             using var captured = McpResultCapture.Begin();
             await Facts(option).GetFinancialFact("BANK", "revenue");
-            var history = captured.Get<FinancialFactHistoryCapture>().Rows.SingleOrDefault(r =>
-                r.FiscalYear == 2023 && r.Period == SecFiscalPeriod.Q4
-            );
-            var statement = await Statements(option).GetFinancialStatement("BANK", "income", 2023, "Q4");
-            var line = captured.Get<FinancialStatementCapture>()?.Lines.SingleOrDefault(r =>
-                r.Concept == "revenue"
-            );
+            var history = captured
+                .Get<FinancialFactHistoryCapture>()
+                .Rows.SingleOrDefault(r => r.FiscalYear == 2023 && r.Period == SecFiscalPeriod.Q4);
+            var statement = await Statements(option)
+                .GetFinancialStatement("BANK", "income", 2023, "Q4");
+            var line = captured
+                .Get<FinancialStatementCapture>()
+                ?.Lines.SingleOrDefault(r => r.Concept == "revenue");
             if (printed)
             {
                 foreach (var fact in new[] { history, line?.Fact })
                 {
                     fact.Should().NotBeNull();
-                    (fact.Value, fact.Filed, fact.DocumentId, fact.AsFirstFiled).Should()
-                        .Be((162_028_000m, (DateOnly?)new DateOnly(2024, 2, 14), (Guid?)own.Id, false));
+                    (fact.Value, fact.Filed, fact.DocumentId, fact.AsFirstFiled)
+                        .Should()
+                        .Be(
+                            (
+                                162_028_000m,
+                                (DateOnly?)new DateOnly(2024, 2, 14),
+                                (Guid?)own.Id,
+                                false
+                            )
+                        );
                 }
             }
             else if (option != null)
@@ -350,7 +358,7 @@ public class FinancialFactsToolsBankStatedTotalsTests(ParadeDbFixture fixture)
     [InlineData(false)]
     public async Task GetFinancialFact_TheCompletedReadingDecidesWhichNotedFigureFills(bool printed)
     {
-        await SeedRestatedQuarter(printed, 163_028);
+        await SeedRestatedQuarter(printed, 163_028, fee: printed);
         var noted = new NotedFourthQuarter();
         var off = Facts(noted: noted);
         var on = Facts(new AsFirstFiledRevenueQuarterOptIn(), noted);
@@ -367,7 +375,9 @@ public class FinancialFactsToolsBankStatedTotalsTests(ParadeDbFixture fixture)
         (await on.GetFinancialFact("BANK", "revenue", form: "20-F")).Should().Be(empty);
         var statement = await Statements(new AsFirstFiledRevenueQuarterOptIn(), noted: noted)
             .GetFinancialStatement("BANK", "income", 2023, "Q4");
-        statement.Should().Contain(printed ? "| Revenue | $162,028,000 |" : "| Revenue | $77,000,000 |");
+        statement
+            .Should()
+            .Contain(printed ? "| Revenue | $162,028,000 |" : "| Revenue | $77,000,000 |");
     }
 
     [Fact]
@@ -385,39 +395,53 @@ public class FinancialFactsToolsBankStatedTotalsTests(ParadeDbFixture fixture)
         foreach (var option in new[] { null, new AsFirstFiledRevenueQuarterOptIn() })
         {
             var series = await Facts(option, annual: host).GetFinancialFact("BANK", "revenue");
-            Rows(series).Should().ContainSingle(row => row.Contains("| 2023 | Q4 | $162,028,000 |"));
+            Rows(series)
+                .Should()
+                .ContainSingle(row => row.Contains("| 2023 | Q4 | $162,028,000 |"));
             (await Statements(option, host).GetFinancialStatement("BANK", "income", 2023, "Q4"))
-                .Should().Contain("| Revenue | $162,028,000 |");
+                .Should()
+                .Contain("| Revenue | $162,028,000 |");
         }
     }
 
     private const string QuarterReport = "0000000001-24-000001";
 
     private const string FourthQuarterFacts =
-        QuarterReport + " 10-K 2024-02-14 2023-10-01 2023-12-31 2023 Q4 "
+        QuarterReport
+        + " 10-K 2024-02-14 2023-10-01 2023-12-31 2023 Q4 "
         + "NII=146443 OPINC=15585 AFTER=140356 COST=95034 PROV2=6087 DOMESTIC=60907 FEE2=11449";
 
-    private async Task<EquityIssuer> SeedRestatedQuarter(bool printed, int firstFiled)
+    private async Task<EquityIssuer> SeedRestatedQuarter(
+        bool printed,
+        int firstFiled,
+        bool fee = true
+    )
     {
+        var initialInterest = 270_000 + firstFiled;
+        var fourth = fee
+            ? FourthQuarterFacts
+            : QuarterReport + " 10-K 2024-02-14 2023-10-01 2023-12-31 2023 Q4 COST=95034";
         var rows = $"""
             0000000001-23-000001 10-Q 2023-05-10 2023-01-01 2023-03-31 2023 Q1 NII=100000 NONII=40000
             0000000001-23-000002 10-Q 2023-08-10 2023-04-01 2023-06-30 2023 Q2 NII=100000 NONII=40000
             0000000001-23-000003 10-Q 2023-11-10 2023-07-01 2023-09-30 2023 Q3 NII=100000 NONII=40000
-            {QuarterReport} 10-K 2024-02-14 2023-01-01 2023-12-31 2023 FY NII={300_000 + firstFiled} NONII=120000
-            0000000001-25-000001 10-K 2025-02-14 2023-01-01 2023-12-31 2023 FY NII=500000 NONII=120000
-            {FourthQuarterFacts}
+            {QuarterReport} 10-K 2024-02-14 2023-01-01 2023-12-31 2023 FY NII={initialInterest} NONII=150000
+            0000000001-25-000001 10-K 2025-02-14 2023-01-01 2023-12-31 2023 FY NII=500000 NONII=160000
+            {fourth}
             """;
         var issuer = await Seed(rows, printed ? [PrintedFourth()] : []);
-        DbContext.Add(new ReleaseStatedRevenue
-        {
-            EquityIssuerId = issuer.Id,
-            PeriodEnd = new DateOnly(2023, 12, 31),
-            Version = ReleaseStatedRevenue.CurrentVersion,
-            TextsFingerprint = "prior-year-release",
-            Unit = "USD",
-            Quarter = firstFiled * 1_000m,
-            Year = (420_000 + firstFiled) * 1_000m,
-        });
+        DbContext.Add(
+            new ReleaseStatedRevenue
+            {
+                EquityIssuerId = issuer.Id,
+                PeriodEnd = new DateOnly(2023, 12, 31),
+                Version = ReleaseStatedRevenue.CurrentVersion,
+                TextsFingerprint = "prior-year-release",
+                Unit = "USD",
+                Quarter = firstFiled * 1_000m,
+                Year = (420_000 + firstFiled) * 1_000m,
+            }
+        );
         await Save();
         return issuer;
     }
@@ -438,24 +462,25 @@ public class FinancialFactsToolsBankStatedTotalsTests(ParadeDbFixture fixture)
             EquityIssuer issuer,
             IReadOnlyCollection<FinancialConceptAliases.ConceptRef> concepts,
             CancellationToken cancellationToken
-        ) => Task.FromResult<IReadOnlyCollection<NotedFigure>>([
-            new()
-            {
-                Concept = new(FactTaxonomy.UsGaap, "Revenues"),
-                PeriodStart = new DateOnly(2023, 10, 1),
-                PeriodEnd = new DateOnly(2023, 12, 31),
-                FiscalYear = 2023,
-                FiscalPeriod = SecFiscalPeriod.Q4,
-                Value = 77_000_000m,
-                Unit = "USD",
-                Form = DocumentType.TenK,
-                FiledDate = new DateOnly(2024, 2, 14),
-                AccessionNumber = "noted",
-                Note = "The host supplies this quarter.",
-                Basis = "Noted",
-                Marker = "(note)",
-            },
-        ]);
+        ) =>
+            Task.FromResult<IReadOnlyCollection<NotedFigure>>([
+                new()
+                {
+                    Concept = new(FactTaxonomy.UsGaap, "Revenues"),
+                    PeriodStart = new DateOnly(2023, 10, 1),
+                    PeriodEnd = new DateOnly(2023, 12, 31),
+                    FiscalYear = 2023,
+                    FiscalPeriod = SecFiscalPeriod.Q4,
+                    Value = 77_000_000m,
+                    Unit = "USD",
+                    Form = DocumentType.TenK,
+                    FiledDate = new DateOnly(2024, 2, 14),
+                    AccessionNumber = "noted",
+                    Note = "The host supplies this quarter.",
+                    Basis = "Noted",
+                    Marker = "(note)",
+                },
+            ]);
     }
 
     [Theory]
@@ -542,7 +567,10 @@ public class FinancialFactsToolsBankStatedTotalsTests(ParadeDbFixture fixture)
         );
     }
 
-    private async Task<EquityIssuer> Seed(string more = "", params RecordedBankStatements.Statement[] filed)
+    private async Task<EquityIssuer> Seed(
+        string more = "",
+        params RecordedBankStatements.Statement[] filed
+    )
     {
         var issuer = AddFacts("BANK", RecordedBankStatements.Facts + "\n" + more);
         foreach (var own in RecordedBankStatements.Read().Concat(filed))

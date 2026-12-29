@@ -190,11 +190,16 @@ public static class BankRevenueSeries
         );
         var printed = sums.FindAll(BankStatedTotals.IsStated);
         var withFirstFiled = sums.ToList();
-        foreach (var row in labelled.Where(row =>
-            row.AsFirstFiled
-            && (row.FinancialConceptId == BankTopLine.ConceptId || replaced.Contains(row.FiscalYear))
-            && BankStatedTotals.IsMissing(row, printed)
-        ))
+        foreach (
+            var row in labelled.Where(row =>
+                row.AsFirstFiled
+                && (
+                    row.FinancialConceptId == BankTopLine.ConceptId
+                    || replaced.Contains(row.FiscalYear)
+                )
+                && BankStatedTotals.IsMissing(row, printed)
+            )
+        )
         {
             var index = withFirstFiled.FindIndex(own =>
                 own.FiscalYear == row.FiscalYear && own.FiscalPeriod == row.FiscalPeriod
@@ -223,7 +228,8 @@ public static class BankRevenueSeries
             SecFiscalPeriod[] others = [SecFiscalPeriod.Q1, SecFiscalPeriod.Q2, SecFiscalPeriod.Q3];
             // A contradicted quarter counts: the bank filed it, so its year still measures revenue though no fourth can
             // be worked out. A refused marker does not: no filing states that sum.
-            var years = today.GroupBy(row => row.FiscalYear)
+            var years = today
+                .GroupBy(row => row.FiscalYear)
                 .Where(year =>
                     year.All(row => row.FiscalPeriod != SecFiscalPeriod.Q4)
                     && year.FirstOrDefault(row => row.FiscalPeriod == SecFiscalPeriod.FullYear)
