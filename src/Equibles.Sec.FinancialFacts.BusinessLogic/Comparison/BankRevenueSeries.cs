@@ -184,11 +184,16 @@ public static class BankRevenueSeries
         );
         var printed = sums.FindAll(BankStatedTotals.IsStated);
         var withFirstFiled = sums.ToList();
-        foreach (var row in labelled.Where(row =>
-            row.AsFirstFiled
-            && (row.FinancialConceptId == BankTopLine.ConceptId || replaced.Contains(row.FiscalYear))
-            && BankStatedTotals.IsMissing(row, printed)
-        ))
+        foreach (
+            var row in labelled.Where(row =>
+                row.AsFirstFiled
+                && (
+                    row.FinancialConceptId == BankTopLine.ConceptId
+                    || replaced.Contains(row.FiscalYear)
+                )
+                && BankStatedTotals.IsMissing(row, printed)
+            )
+        )
         {
             var index = withFirstFiled.FindIndex(own =>
                 own.FiscalYear == row.FiscalYear && own.FiscalPeriod == row.FiscalPeriod
@@ -211,7 +216,6 @@ public static class BankRevenueSeries
                 checks,
                 withheld
             );
-
     }
 
     private static List<FinancialFact> SumsOf(List<FinancialFact> rows) =>

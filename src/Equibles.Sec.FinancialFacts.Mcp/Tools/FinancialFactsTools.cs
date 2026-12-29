@@ -690,10 +690,12 @@ public class FinancialFactsTools
                         .. rows.Where(f =>
                             !f.AsFirstFiled
                             || BankStatedTotals.IsMissing(f, stated)
-                                && (current.Exists(own =>
-                                    (own.PeriodStart, own.PeriodEnd, own.Unit)
-                                    == (f.PeriodStart, f.PeriodEnd, f.Unit)
-                                ) || !notes.Exists(row => noted.Fills(f, row)))
+                                && (
+                                    current.Exists(own =>
+                                        (own.PeriodStart, own.PeriodEnd, own.Unit)
+                                        == (f.PeriodStart, f.PeriodEnd, f.Unit)
+                                    ) || !notes.Exists(row => noted.Fills(f, row))
+                                )
                         ),
                         .. stated,
                     ];
@@ -897,9 +899,11 @@ public class FinancialFactsTools
                         var filled = bankTotals.Fill(without);
                         onRecord =
                         [
-                            .. (ReferenceEquals(onRecord, without)
-                                ? filled
-                                : BesideNoted(onRecord, filled, onRecordHalfYears)),
+                            .. (
+                                ReferenceEquals(onRecord, without)
+                                    ? filled
+                                    : BesideNoted(onRecord, filled, onRecordHalfYears)
+                            ),
                             .. onRecordHalfYears,
                         ];
                     }
