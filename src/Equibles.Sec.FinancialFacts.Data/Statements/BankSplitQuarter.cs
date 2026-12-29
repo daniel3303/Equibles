@@ -54,15 +54,28 @@ internal static class BankSplitQuarter
             .OrderBy(c => c.Filed)
             .ThenBy(c => c.Accession, StringComparer.Ordinal)
             .First();
-        return (quarter, confirmed.Filed > stating.Filed ? confirmed : stating, total);
+        var known = confirmed.Filed > stating.Filed ? confirmed : stating;
+        // The label can be filed after the figures that prove the total.
+        return (quarter, quarter.Filed > known.Filed ? quarter : known, total);
     }
 
-    // Keep the earliest statement's fiscal label for the exact span. A later comparative
-    // can update the amount, but can carry the fiscal label of its report's current column.
+    // Keep the first explicit quarter label for the exact span. A full-year label
+    // on a quarter-shaped span cannot identify its fiscal period.
     private static Column? IdentifyQuarter(BankSumEvidence evidence, List<Column> versions)
     {
-        var first = versions[^1];
-        var firstDay = versions.FindAll(c => c.Filed == first.Filed);
+        var labelled = versions.FindAll(c =>
+            evidence
+                .Facts(c, Tags)
+                .Exists(f =>
+                    f.FiscalYear > 0
+                    && f.FiscalPeriod is >= SecFiscalPeriod.Q1 and <= SecFiscalPeriod.Q4
+                )
+        );
+        if (labelled.Count == 0)
+            return null;
+
+        var first = labelled[^1];
+        var firstDay = labelled.FindAll(c => c.Filed == first.Filed);
         var stamps = firstDay
             .SelectMany(c => evidence.Facts(c, Tags))
             .Select(f => (f.FiscalYear, f.FiscalPeriod))

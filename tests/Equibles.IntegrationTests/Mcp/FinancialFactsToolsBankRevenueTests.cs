@@ -555,10 +555,19 @@ public class FinancialFactsToolsBankRevenueTests : ParadeDbMcpTestBase
             .Contain("| $17,283,000 |");
     }
 
-    [Fact]
-    public async Task SplitQuarter_ComparativeAndCurrentQuartersKeepTheirOwnPeriodsAndDates()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SplitQuarter_ComparativeAndCurrentQuartersKeepTheirOwnPeriodsAndDates(
+        bool earlierAnnualDisclosure
+    )
     {
-        await SeedRecorded("BANK", RecordedBankQuarters.SplitQuarterWithCurrent("2012 Q2"));
+        await SeedRecorded(
+            "BANK",
+            earlierAnnualDisclosure
+                ? RecordedBankQuarters.SplitQuarterWithEarlierAnnualDisclosure()
+                : RecordedBankQuarters.SplitQuarterWithCurrent("2012 Q2")
+        );
 
         var history = await FactsSut().GetFinancialFact("BANK", "revenue");
         history

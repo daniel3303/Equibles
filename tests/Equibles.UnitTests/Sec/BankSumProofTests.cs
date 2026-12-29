@@ -140,8 +140,9 @@ public class BankSumProofTests
             return components;
         }
 
-        var bank = new BankTopLineFacts.Components(Of("NII"), Of("NONII"), [])
-            .With(BankSumProof.Of(facts));
+        var bank = new BankTopLineFacts.Components(Of("NII"), Of("NONII"), []).With(
+            BankSumProof.Of(facts)
+        );
         var (folded, priority, withheld) = bank.Read(
             [],
             new Dictionary<Guid, int>(),
@@ -186,6 +187,50 @@ public class BankSumProofTests
                     own.Form.Should().Be(DocumentType.TenQ);
                 }
             );
+    }
+
+    [Fact]
+    public void SplitQuarter_AnEarlierAnnualDisclosureDoesNotSupplyTheFiscalStamp()
+    {
+        var facts = RecordedBankQuarters.Read(
+            RecordedBankQuarters.SplitQuarterWithEarlierAnnualDisclosure()
+        );
+        var known = new DateOnly(2013, 3, 13);
+        BankSumProof.Of(facts.FindAll(f => f.Fact.FiledDate < known)).Sums.Should().BeEmpty();
+
+        var shown = BankSumProof
+            .Of(facts.AsEnumerable().Reverse())
+            .Sums.Should()
+            .ContainSingle()
+            .Which;
+        (shown.FiscalYear, shown.FiscalPeriod).Should().Be((2011, SecFiscalPeriod.Q2));
+        shown.PeriodStart.Should().Be(new DateOnly(2011, 4, 1));
+        shown.PeriodEnd.Should().Be(new DateOnly(2011, 6, 30));
+        shown.Value.Should().Be(17_283_000m);
+        shown.FiledDate.Should().Be(known);
+        shown.AccessionNumber.Should().Be("0000000001-13-000003");
+        shown.Form.Should().Be(DocumentType.TenK);
+    }
+
+    [Fact]
+    public void SplitQuarter_TheFiscalStampCanBeTheLastEvidenceToArrive()
+    {
+        var facts = RecordedBankQuarters.Read(
+            """
+            0000000001-11-000001 10-Q 2011-08-08 2011-04-01 2011-06-30 2011 FY NONII=3558 GROSS=18181 IE=4456 AFTER=11107 PROV2=2618 COST=10382 PRETAX=4283 NI=2615 TAX=1668
+            0000000001-12-000001 10-K 2012-03-01 2011-04-01 2011-06-30 2011 FY NII=13725 GROSS=18181 PROV2=2618 PRETAX=4283 NI=2615
+            0000000001-12-000002 10-Q 2012-08-07 2011-04-01 2011-06-30 2011 Q2 NONII=3558 GROSS=18181 IE=4456 AFTER=11107 PROV2=2618 COST=10382 PRETAX=4283 NI=2615 TAX=1668
+            """
+        );
+        var known = new DateOnly(2012, 8, 7);
+        BankSumProof.Of(facts.FindAll(f => f.Fact.FiledDate < known)).Sums.Should().BeEmpty();
+
+        var shown = BankSumProof.Of(facts).Sums.Should().ContainSingle().Which;
+        (shown.FiscalYear, shown.FiscalPeriod).Should().Be((2011, SecFiscalPeriod.Q2));
+        shown.Value.Should().Be(17_283_000m);
+        shown.FiledDate.Should().Be(known);
+        shown.AccessionNumber.Should().Be("0000000001-12-000002");
+        shown.Form.Should().Be(DocumentType.TenQ);
     }
 
     [Fact]
