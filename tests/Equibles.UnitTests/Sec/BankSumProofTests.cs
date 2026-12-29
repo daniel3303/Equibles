@@ -238,10 +238,12 @@ public class BankSumProofTests
     public void SplitQuarter_KeepsTheEarlierReportsNoncalendarFiscalStamp()
     {
         var facts = RecordedBankQuarters.Read(
-            RecordedBankQuarters.SplitQuarterWithCurrent("2012 Q2").Replace(
-                "10-Q 2011-08-08 2011-04-01 2011-06-30 2011 Q2",
-                "10-Q 2011-08-08 2011-04-01 2011-06-30 2012 Q1"
-            )
+            RecordedBankQuarters
+                .SplitQuarterWithCurrent("2012 Q2")
+                .Replace(
+                    "10-Q 2011-08-08 2011-04-01 2011-06-30 2011 Q2",
+                    "10-Q 2011-08-08 2011-04-01 2011-06-30 2012 Q1"
+                )
         );
 
         var shown = BankSumProof.Of(facts).Sums.Should().ContainSingle().Which;
@@ -258,7 +260,8 @@ public class BankSumProofTests
         var first = RecordedBankQuarters.SplitQuarter.Split('\n')[0];
         facts.AddRange(
             RecordedBankQuarters.Read(
-                first.Replace("0000000001-11-000001", "0000000001-11-000002")
+                first
+                    .Replace("0000000001-11-000001", "0000000001-11-000002")
                     .Replace("2011 Q2", "2011 Q3")
             )
         );
