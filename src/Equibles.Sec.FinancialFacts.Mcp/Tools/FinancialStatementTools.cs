@@ -364,6 +364,8 @@ public class FinancialStatementTools
                     knownOn == null && statementType != FinancialStatementType.BalanceSheet
                         ? await AnnualFactRows.Read(_annualFactsReader, [stock])
                         : AnnualFactRows.Empty;
+                var pinned = year != null && requestedPeriod != null;
+                var periodsToTry = candidates.Take(pinned ? 1 : MaxDefaultPeriodAttempts).ToList();
 
                 // Revenue reads the total its filing proves where a part is tagged above it, the figure the fact
                 // series shows for the period (RevenueTotalProof). Whether a bank's sum stands for its revenue is
@@ -401,6 +403,7 @@ public class FinancialStatementTools
                             ? _reportedStatementRepository?.GetAll()
                             : null,
                         annual,
+                        periodsToTry.ToHashSet(),
                         yearsFromReports: stock.FiscalYearsFromReports
                     );
                 }
@@ -408,10 +411,9 @@ public class FinancialStatementTools
                 // An exact year and period render as asked. Otherwise the newest period that renders
                 // wins: a Q2 bucket can hold only six-month running totals, which a quarterly
                 // statement cannot present, and offering it would hide the filer's latest year.
-                var pinned = year != null && requestedPeriod != null;
                 string firstEmpty = null;
                 (int FiscalYear, SecFiscalPeriod FiscalPeriod)? skipped = null;
-                foreach (var candidate in candidates.Take(pinned ? 1 : MaxDefaultPeriodAttempts))
+                foreach (var candidate in periodsToTry)
                 {
                     var (table, empty, capture) = await RenderPeriod(
                         knownFacts,

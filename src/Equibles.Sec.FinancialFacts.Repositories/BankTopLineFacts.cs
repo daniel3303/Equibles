@@ -43,6 +43,8 @@ public static class BankTopLineFacts
 
         public FinancialFact Confirm(FinancialFact selected) =>
             selected?.FinancialConceptId != BankTopLine.ConceptId ? selected
+            // Its filing's own statement proved it; no filing tags the line the other proofs look for.
+            : BankStatedTotals.IsStated(selected) ? selected
             : Proof.Refuses(selected) ? null
             : Proof.For(selected)
                 ?? FiledBankRevenue.Confirm(
