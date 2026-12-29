@@ -241,7 +241,7 @@ public class DelayedTradeImportServiceTests
     [Theory]
     [InlineData(0.0892)]
     [InlineData(0.892)]
-    public async Task Settle_WhereABarIsSkippedBesideKeptOnes_StaysOpenUntilItIsWritten(
+    public async Task Settle_WhereABarIsSkippedBesideKeptOnes_StaysOpenUntilAllMatchedBarsSettle(
         double feedClose
     )
     {
@@ -263,29 +263,46 @@ public class DelayedTradeImportServiceTests
 
         var second = await Settle(service, source, SettleNow.AddHours(1));
 
-        // On the other basis PHR is still skipped, and EDP's own bar settles the session as a written one does.
-        second.Outcome.Should().Be(DelayedTradeSettleOutcome.Imported);
+        var sameBasis = feedClose == 0.0892;
+        second
+            .Outcome.Should()
+            .Be(sameBasis ? DelayedTradeSettleOutcome.Imported : DelayedTradeSettleOutcome.Refused);
+        second.Partition.BarsRederived.Should().Be(1);
+        second.Partition.BarsSkippedBasis.Should().Be(sameBasis ? 0 : 1);
         db.Prices(edp.Id).Single().Close.Should().Be(4.61m);
         var kept = db.Prices(phr.Id).Single();
         (kept.SourceTicker, kept.Close).Should().Be(("PHR", (decimal)feedClose));
     }
 
-    // Beside a bar that is written a skipped one never held a session open: the reconcile owns it, and no later file mends it.
     [Fact]
-    public async Task Settle_WhereABarIsSkippedBesideAWrittenOne_MarksTheSession()
+    public async Task Settle_WhereABarIsSkippedBesideAWrittenOne_RetriesWithoutForcingRederivation()
     {
         var db = new DelayedTradeDbFixture();
-        var (_, edp) = SeedStaleVenueBar(db, feedClose: null);
+        var (phr, edp) = SeedStaleVenueBar(db, feedClose: null);
+        var service = Service(db);
         var source = new FixtureSource(TradesFixture.Lisbon())
         {
             BeforeTheBars = () => SetActive(db, edp, false),
         };
 
-        var settled = await Settle(Service(db), source, SettleNow);
+        var first = await Settle(service, source, SettleNow);
 
-        settled.Outcome.Should().Be(DelayedTradeSettleOutcome.Imported);
-        settled.Partition.BarsInserted.Should().Be(1);
-        settled.Partition.BarsSkippedIdentity.Should().Be(1);
+        first.Outcome.Should().Be(DelayedTradeSettleOutcome.Refused);
+        first.Partition.BarsInserted.Should().Be(1);
+        first.Partition.BarsSkippedIdentity.Should().Be(1);
+        using (var context = db.NewContext())
+            context.Set<DelayedTradeImportPartition>().Should().BeEmpty();
+        var written = db.Prices(phr.Id).Single();
+        db.Prices(edp.Id).Single().Close.Should().Be(4.50m);
+        SetActive(db, edp, true);
+
+        var second = await Settle(service, source, SettleNow.AddHours(1));
+
+        second.Outcome.Should().Be(DelayedTradeSettleOutcome.Imported);
+        second.Partition.BarsInserted.Should().Be(0);
+        second.Partition.BarsRederived.Should().Be(1);
+        db.Prices(phr.Id).Single().Id.Should().Be(written.Id);
+        db.Prices(edp.Id).Single().Close.Should().Be(4.61m);
     }
 
     private static Task<DelayedTradeSettleResult> Settle(
