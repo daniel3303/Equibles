@@ -295,6 +295,29 @@ public class FinancialStatementTools
                 var storedYear = year is { } typed
                     ? FiscalYearLabel.Stored(typed, stock)
                     : (int?)null;
+                // Only releases this answer can print can stop a note from offering or dating a period.
+                var releaseFigures = ReleaseFigureReader
+                    .ForStatement(
+                        await PreliminaryReleaseFigures.Load(
+                            _releaseFigureRepository,
+                            knownFacts,
+                            _stockSplitRepository,
+                            stock.Id,
+                            knownOn
+                        ),
+                        statementType
+                    )
+                    .Where(row =>
+                        (storedYear == null || row.Figure.FiscalYear == storedYear.Value)
+                        && (
+                            requestedPeriod == null
+                            || ReleaseFigureReader
+                                .PeriodOf(row.Figure)
+                                .Answers(requestedPeriod.Value)
+                        )
+                    )
+                    .ToList();
+                noted.ExcludeReleases(statementLines, releaseFigures);
                 var (candidates, halfYears, periodError) = await ResolveStatementPeriods(
                     knownFacts,
                     stock,
@@ -314,31 +337,8 @@ public class FinancialStatementTools
                     stock.Id,
                     knownOn
                 );
-                // The release's own figures for this statement's lines where the lane placed
-                // them, in statement order, else the pointer to the release.
                 var preliminary = PreliminaryReleaseFigures.Render(
-                    ReleaseFigureReader
-                        .ForStatement(
-                            await PreliminaryReleaseFigures.Load(
-                                _releaseFigureRepository,
-                                knownFacts,
-                                _stockSplitRepository,
-                                stock.Id,
-                                knownOn
-                            ),
-                            statementType
-                        )
-                        .Where(row =>
-                            (storedYear == null || row.Figure.FiscalYear == storedYear.Value)
-                            && (
-                                requestedPeriod == null
-                                || ReleaseFigureReader
-                                    .PeriodOf(row.Figure)
-                                    .Answers(requestedPeriod.Value)
-                            )
-                        )
-                        .Select(row => (row.Line.Label, row.Figure))
-                        .ToList(),
+                    releaseFigures.Select(row => (row.Line.Label, row.Figure)).ToList(),
                     stock
                 );
                 var releaseNote =

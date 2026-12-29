@@ -676,6 +676,32 @@ public class FinancialFactsTools
                 var latestStated = picked
                     .Where(BankStatedTotals.IsStated)
                     .Max(f => (DateOnly?)f.PeriodEnd);
+                // Apply the same release selection used in the answer before notes can fill a period.
+                var releaseFigures =
+                    formFilter == null
+                        ? ReleaseFigureReader
+                            .ForAlias(
+                                await PreliminaryReleaseFigures.Load(
+                                    _releaseFigureRepository,
+                                    _financialFactRepository,
+                                    _stockSplitRepository,
+                                    stock.Id
+                                ),
+                                concept
+                            )
+                            .Where(figure =>
+                                (fromBound == null || figure.PeriodEnd >= fromBound.Value)
+                                && (toBound == null || figure.PeriodEnd <= toBound.Value)
+                                && (
+                                    periodFilter == null
+                                    || ReleaseFigureReader
+                                        .PeriodOf(figure)
+                                        .Answers(periodFilter.Value)
+                                )
+                            )
+                            .ToList()
+                        : [];
+                noted.ExcludeReleases(releaseFigures);
                 // Every row is chosen and worked out by here. The noted rows keep to a list of their own, which only
                 // the table and its notes read. A stored fact comes first even where this reading shows none for its
                 // period, because a form filter or a rule left it out.
@@ -774,36 +800,10 @@ public class FinancialFactsTools
                     _documentRepository,
                     stock.Id
                 );
-                // The release's own figures for this line where the lane placed them, else the
-                // pointer to the release. A form filter asks for one periodic form's facts.
-                var preliminary =
-                    formFilter == null
-                        ? PreliminaryReleaseFigures.Render(
-                            ReleaseFigureReader
-                                .ForAlias(
-                                    await PreliminaryReleaseFigures.Load(
-                                        _releaseFigureRepository,
-                                        _financialFactRepository,
-                                        _stockSplitRepository,
-                                        stock.Id
-                                    ),
-                                    concept
-                                )
-                                .Where(figure =>
-                                    (fromBound == null || figure.PeriodEnd >= fromBound.Value)
-                                    && (toBound == null || figure.PeriodEnd <= toBound.Value)
-                                    && (
-                                        periodFilter == null
-                                        || ReleaseFigureReader
-                                            .PeriodOf(figure)
-                                            .Answers(periodFilter.Value)
-                                    )
-                                )
-                                .Select(figure => ((string)null, figure))
-                                .ToList(),
-                            stock
-                        )
-                        : "";
+                var preliminary = PreliminaryReleaseFigures.Render(
+                    releaseFigures.Select(figure => ((string)null, figure)).ToList(),
+                    stock
+                );
                 var releaseNote =
                     preliminary.Length > 0 ? preliminary
                     : newerRelease != null
