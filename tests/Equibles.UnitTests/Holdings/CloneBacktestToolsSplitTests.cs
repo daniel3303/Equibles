@@ -27,7 +27,8 @@ namespace Equibles.UnitTests.Holdings;
 /// <summary>
 /// A new split refuses the backtest until the price history confirms it. The answer then carries
 /// the filer's stored score, which exists for one window and one benchmark only. A split of a
-/// trace of the portfolio refuses nothing: the answer names what its figures leave out.
+/// trace of the portfolio refuses nothing: the answer names what its figures leave out. It also
+/// states the holdings whose listing ended while the clone held them.
 /// </summary>
 public class CloneBacktestToolsSplitTests
 {
@@ -89,13 +90,51 @@ public class CloneBacktestToolsSplitTests
             .And.Contain("The holdings named above as left out are not tracked either.");
     }
 
+    [Fact]
+    public async Task GetInstitutionCloneBacktest_ListingEndedWhileHeld_StatesCountAndWeight()
+    {
+        await using var db = NewDb();
+        var holder = SeedFiler(
+            db,
+            windowYears: 3,
+            splits: false,
+            ("GONE", 500_000),
+            ("HELD", 500_000)
+        );
+        var endedOn = Today.AddDays(-100);
+        var gone = db.ChangeTracker.Entries<EquityListing>().Single(e => e.Entity.Ticker == "GONE");
+        gone.Entity.Active = false;
+        gone.Entity.DelistedOn = endedOn;
+        await db.SaveChangesAsync();
+        using var priceCache = new BacktestPriceSeriesCache();
+
+        var output = await Tools(db, priceCache).GetInstitutionCloneBacktest(holder.Cik);
+
+        output
+            .Should()
+            .Contain(
+                "Unresolved exits: 1 listing ended while the clone held it (GONE), at most 50.00% of one quarter's portfolio."
+            )
+            .And.Contain("no sale, payout or loss is assumed")
+            .And.MatchRegex($@"\| GONE \| {endedOn:yyyy-MM-dd} \| \S+ \| \S+ \| 50\.00% \|")
+            .And.Contain("Of these, 1 holding(s)")
+            .And.Contain("were not bought because their listing had ended before the rebalance.");
+    }
+
+    private static InstitutionalHolder SeedFiler(
+        EquiblesFinancialDbContext db,
+        int windowYears,
+        params (string Ticker, long Value)[] holdings
+    ) => SeedFiler(db, windowYears, splits: true, holdings);
+
     /// <summary>
-    /// A filer that reports the same holdings every quarter. The first of them split yesterday,
-    /// and nothing confirmed that yet.
+    /// A filer that reports the same holdings every quarter. With <paramref name="splits"/> the first
+    /// of them split yesterday, and nothing confirmed that yet.
     /// </summary>
     private static InstitutionalHolder SeedFiler(
         EquiblesFinancialDbContext db,
         int windowYears,
+        bool splits,
         params (string Ticker, long Value)[] holdings
     )
     {
@@ -132,6 +171,8 @@ public class CloneBacktestToolsSplitTests
             AddPrice(db, stock, Today.AddYears(-windowYears).AddDays(-5));
             AddPrice(db, stock, Today.AddDays(-1));
         }
+        if (!splits)
+            return holder;
         db.Add(
             new StockSplit
             {

@@ -22,6 +22,7 @@ public class CloneBacktestTools
     private const int DefaultWindowYears = 3;
     private const int MinWindowYears = 1;
     private const int MaxWindowYears = 20;
+    private const int MaxListedExits = 10;
 
     private readonly HoldingsCloneBacktestProvider _backtestProvider;
     private readonly FundScoringManager _scoring;
@@ -51,7 +52,7 @@ public class CloneBacktestTools
         ReadOnly = true
     )]
     [Description(
-        "Backtest how cloning an institution's reported 13F portfolio would have performed against a market benchmark, over a trailing window (windowYears) or a fromDate/toDate range. Rebalances into each quarterly 13F snapshot on the SEC filing lag, at raw closing prices. Returns price return (dividends excluded), CAGR and max drawdown for the clone and benchmark, plus price-return alpha. Returns are unavailable when the benchmark, or holdings that together exceed 0.05% of a portfolio, cross a split without a certified price basis; below that they are left out and named. The window is never shortened to hide a split."
+        "Backtest how cloning an institution's reported 13F portfolio would have performed against a market benchmark, over a trailing window (windowYears) or a fromDate/toDate range. Rebalances into each quarterly 13F snapshot on the SEC filing lag, at raw closing prices. Returns price return (dividends excluded), CAGR and max drawdown for the clone and benchmark, plus price-return alpha. Returns are unavailable when the benchmark, or holdings that together exceed 0.05% of a portfolio, cross a split without a certified price basis; below that they are left out and named. The window is never shortened to hide a split. A listing that ended before a rebalance is not bought; one that ends while held stays at its last traded close until the next rebalance, reported as an unresolved exit with its weight."
     )]
     public Task<string> GetInstitutionCloneBacktest(
         [Description(
@@ -159,7 +160,8 @@ public class CloneBacktestTools
     }
 
     // The annotation lines that keep the numbers honest: a clamped windowYears, a window shortened
-    // by the available 13F history, and the holdings a partial result leaves out. Ambiguous filer
+    // by the available 13F history, the holdings a partial result leaves out, and those whose
+    // listing ended while they were held. Ambiguous filer
     // names now fail before simulation.
     private static List<string> BuildNotes(
         CloneBacktestOutcome outcome,
@@ -185,6 +187,8 @@ public class CloneBacktestTools
         }
         if (result.LeftOut != null)
             notes.Add(result.LeftOut.Note);
+        if (result.UnresolvedExits != null)
+            notes.Add(result.UnresolvedExits.Note);
         return notes;
     }
 
@@ -285,6 +289,12 @@ public class CloneBacktestTools
                             ? "The remainder is option positions, which a long-only clone cannot replicate, and "
                                 + $"holdings with no stored price on the rebalance date, mostly delisted companies ({FormatShare(coverage.AverageUnpricedPercent)} "
                                 + "of value on average); both are excluded."
+                                + (
+                                    coverage.EndedHoldings > 0
+                                        ? $" Of these, {coverage.EndedHoldings} holding(s) ({FormatShare(coverage.AverageEndedPercent)} of value on average) "
+                                            + "were not bought because their listing had ended before the rebalance."
+                                        : ""
+                                )
                             : "The remainder is option positions, which a long-only clone "
                                 + "cannot replicate and excludes."
                     )
@@ -311,6 +321,12 @@ public class CloneBacktestTools
             }
         }
 
+        if (result.UnresolvedExits != null)
+        {
+            output.AppendLine();
+            AppendUnresolvedExits(output, result.UnresolvedExits);
+        }
+
         if (result.TruncatedAt.HasValue)
         {
             output.AppendLine(
@@ -321,6 +337,20 @@ public class CloneBacktestTools
         }
 
         return output.ToString();
+    }
+
+    // Largest first, because the list is cut and the total weight is stated above the figures.
+    private static void AppendUnresolvedExits(StringBuilder output, BacktestUnresolvedExits exits)
+    {
+        output.AppendLine("| Unresolved exit | Listing ended | Last close | Held until | Weight |");
+        output.AppendLine("|---|---|---|---|---|");
+        foreach (var exit in exits.Holdings.OrderByDescending(e => e.Percent).Take(MaxListedExits))
+            output.AppendLine(
+                $"| {MarkdownTable.EscapeCell(exit.ListedTicker, "—")} | {FormatDate(exit.EndedOn)} | {FormatDate(exit.LastCloseOn)} | "
+                    + $"{FormatDate(exit.HeldUntil)} | {McpFormat.Invariant(exit.Percent, "0.00")}% |"
+            );
+        if (exits.Count > MaxListedExits)
+            output.AppendLine($"The {MaxListedExits} largest of {exits.Count} are listed.");
     }
 
     // Unsigned share of a whole, one decimal — coverage is never negative, so the signed format

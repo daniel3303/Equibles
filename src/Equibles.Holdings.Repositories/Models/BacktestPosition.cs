@@ -24,6 +24,12 @@ public class BacktestPosition
     public bool Unpriced { get; set; }
 
     /// <summary>
+    /// Set by the price loader beside <see cref="Unpriced"/> when that is because the listing had
+    /// verifiably ended before the day this snapshot is bought, so its last close buys nothing.
+    /// </summary>
+    public bool ListingEnded { get; set; }
+
+    /// <summary>
     /// Set only on the copies a partial run simulates: the price history does not confirm a split
     /// this portfolio would cross, so the rest is bought without the holding. Coverage counts it
     /// as untracked, and <see cref="BacktestResult.LeftOut"/> names it.

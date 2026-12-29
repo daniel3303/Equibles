@@ -128,7 +128,8 @@ public class StockPriceTools
 
                 var (listing, stockError) = await ResolveTicker(ticker, includeRetired: true);
                 if (stockError != null)
-                    return McpToolExecutor.MarkTickerResolutionError(ticker, stockError);
+                    return McpToolExecutor.MarkTickerResolutionError(ticker, stockError)
+                        + await DelistedStorageNote(ticker);
 
                 var hold = await GetHold();
                 var delistedNotice = await DelistedNotice(listing, hold);
@@ -1833,10 +1834,23 @@ public class StockPriceTools
             .GroupBy(_ => 1)
             .Select(g => new { First = g.Min(p => p.Date), Last = g.Max(p => p.Date) })
             .FirstOrDefaultAsync();
+        // Null for a line that still trades, one a ticker change continued on included.
+        var ended =
+            (listing.Venue ?? listing.Retired?.Listing) is { Active: false } line ? line : null;
         if (span == null)
         {
             AnswerOutcome.Mark(AnswerOutcome.NoData, listing.Symbol);
+            // A withheld bar is stored all the same, so none is claimed where one could be.
+            if (ended != null && (hold == null || ended.DelistedOn < hold.Session))
+                return $"No daily price history is stored for {listing.Symbol}, for this date range or any other.";
             return $"No price data found for {listing.Symbol} in the specified date range.";
+        }
+        if (start > span.Last && ended != null)
+        {
+            // Nothing traded after the end; without a known one, or before it, sessions may be missing.
+            if (ended.DelistedOn is not { } endedOn || start <= endedOn)
+                AnswerOutcome.Mark(AnswerOutcome.NoData, listing.Symbol);
+            return $"No price data found for {listing.Symbol} from {start:yyyy-MM-dd} to {end:yyyy-MM-dd}. This listing is retired, and its stored daily history runs from {span.First:yyyy-MM-dd} to {span.Last:yyyy-MM-dd}.";
         }
         if (start > span.Last)
             return $"No settled daily bar found for {listing.Symbol} from {start:yyyy-MM-dd} to {end:yyyy-MM-dd} — the latest settled close is {span.Last:yyyy-MM-dd}. Today's session settles shortly after market close; use a live quote or intraday price tool, where this server offers one, for current-session pricing.";
@@ -1848,6 +1862,24 @@ public class StockPriceTools
         if (end.DayNumber - start.DayNumber > MaxSessionlessDays)
             AnswerOutcome.Mark(AnswerOutcome.NoData, listing.Symbol);
         return $"No traded price data found for {listing.Symbol} from {start:yyyy-MM-dd} to {end:yyyy-MM-dd} (stored daily history runs {span.First:yyyy-MM-dd} to {span.Last:yyyy-MM-dd}; weekends and market holidays have no bars).";
+    }
+
+    // What a miss on a delisted company's own US ticker adds: whether any daily bar is stored for it. A server with a
+    // retired-ticker source answers such a ticker itself, and any other retired ticker may be another security's.
+    private async Task<string> DelistedStorageNote(string ticker)
+    {
+        if (_retiredTickers != null)
+            return null;
+        var (stock, readTicker, _) = await _commonStockRepository.ResolveByTickerForHistory(ticker);
+        if (stock == null || UsEquityDirectory.MainLine(stock) is not { Active: false })
+            return null;
+        var hold = await GetHold();
+        var bars = Released(Traded(new PricedListing(stock, readTicker, null)), hold);
+        if (await bars.AnyAsync())
+            return $" Daily price history is stored for the delisted US listing '{readTicker}', but this server reads prices for current US tickers only.";
+        return hold == null
+            ? $" No daily price history is stored for the delisted US listing '{readTicker}'."
+            : null;
     }
 
     // UsMiss is true only when no US issuer owns a bare ticker, the one miss a venue spelling may answer instead.
