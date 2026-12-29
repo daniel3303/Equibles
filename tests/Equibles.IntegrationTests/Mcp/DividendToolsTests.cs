@@ -302,11 +302,12 @@ public class DividendToolsTests : ParadeDbMcpTestBase
     }
 
     // The total over every class counts when no preferred dividend sits beside it; an IFRS owners'
-    // total counts undimensioned; a company with no statement on record keeps the mark.
+    // total counts undimensioned; dividends that may all have gone to a subsidiary's minorities leave
+    // it unknown, and like a company with no statement on record that keeps the mark.
     [Theory]
     [InlineData("PaymentsOfDividends", FactTaxonomy.UsGaap, "")]
     [InlineData("DividendsPaidClassifiedAsFinancingActivities", FactTaxonomy.IfrsFull, "")]
-    [InlineData("DividendsRecognisedAsDistributionsToOwnersOfParent", FactTaxonomy.IfrsFull, "")]
+    [InlineData("DividendsPaid", FactTaxonomy.IfrsFull, "")]
     [InlineData(null, FactTaxonomy.UsGaap, "")]
     public async Task GetDividendHistory_TotalsAndMissingStatements_AreMarked(
         string tag,
@@ -323,28 +324,6 @@ public class DividendToolsTests : ParadeDbMcpTestBase
         await SutReadingFilings().GetDividendHistory("ASML");
 
         outcome.Read().Should().Be((Equibles.Core.Contracts.AnswerOutcome.NoData, "ASML"));
-    }
-
-    // IAMGOLD's 2025 40-F: its one dividend, 128.3M, went to the minorities of a subsidiary, and the equity statement's
-    // DividendsPaid repeats it, so neither figure says its common shares are paid.
-    [Fact]
-    public async Task GetDividendHistory_OnlyMinoritiesDividendsFiled_IsNotMarked()
-    {
-        var stock = await SeedStock("IAG", "IAMGOLD Corporation");
-        await SeedRegistration(stock, "IAG", "Common Shares, without par value");
-        foreach (var tag in new[] { "DividendsPaid", "DividendsPaidToNoncontrollingInterests" })
-            await SeedFact(
-                stock,
-                tag,
-                128_300_000m,
-                taxonomy: FactTaxonomy.IfrsFull,
-                form: DocumentType.FortyF
-            );
-
-        var outcome = Equibles.Core.Contracts.AnswerOutcome.Begin();
-        await SutReadingFilings().GetDividendHistory("IAG");
-
-        outcome.Read().Should().Be(((string)null, (string)null));
     }
 
     // A US line the issuer's own registration does not name as common shares (a preferred series,

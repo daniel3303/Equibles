@@ -36,19 +36,28 @@ public class FinancialConceptAliasesDividendsPaidTests
             .Be(paid);
     }
 
-    // Vinci's 2025 report, in EUR millions: its total is the parent's line plus 805 paid to minorities, less rounding.
+    // Equinor's 20-F for 2025, in USD millions: its cash flow statement prints only the total, and the parent's
+    // element holds a part of it.
     [Fact]
-    public void PickBestFact_ParentLineBesideTheTotal_ReadsTheParentLine()
+    public void PickBestFact_PartTaggedAsTheParents_ReadsTheTotal()
     {
-        Pick(2025, (Total, 3_469m), (Parent, 2_665m), (Minorities, 805m)).Should().Be(2_665m);
+        Pick(2025, (Equity, 3_787m), (Total, 4_791m), (Parent, 269m)).Should().Be(4_791m);
     }
 
-    // easyJet's report for the year ended 30 September 2026, in GBP millions: IAS 7 lets a filer present dividends
-    // paid as an operating cash flow.
+    // Vinci's 2025 report, in EUR millions. The total still holds the 805 paid to minorities: the parent's line can
+    // replace it only where the filing is shown to add the two up to it.
     [Fact]
-    public void PickBestFact_DividendsPresentedAsOperating_ReadsThatLine()
+    public void PickBestFact_ParentsLineBesideTheTotal_ReadsTheTotal()
     {
-        Pick(2026, (Equity, 100m), (Operating, 100m)).Should().Be(100m);
+        Pick(2025, (Total, 3_469m), (Parent, 2_665m), (Minorities, 805m)).Should().Be(3_469m);
+    }
+
+    // easyJet's report for the year ended 30 September 2026, in GBP millions: a free cash flow built on its operating
+    // cash flow is already net of these dividends.
+    [Fact]
+    public void PickBestFact_DividendsPresentedAsOperating_ReadsNothing()
+    {
+        Pick(2026, (Equity, 100m), (Operating, 100m)).Should().BeNull();
     }
 
     // IAMGOLD's 40-F for 2025, in USD millions: every dollar went to a subsidiary's minorities.

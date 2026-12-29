@@ -18,8 +18,9 @@ using File = Equibles.Media.Data.Models.File;
 namespace Equibles.IntegrationTests.Mcp;
 
 /// <summary>
-/// The dividend lines of a cash flow statement, on the figures and the printed rows of two annual reports: one that
-/// states what it paid beside the dividends its equity statement declares, and one that prints the equity concept itself.
+/// The dividend lines of a cash flow statement, on the figures and the printed rows of three annual reports: one that
+/// states what it paid beside the dividends its equity statement declares, one that tags a part of its total as the
+/// parent's, and one that prints the equity concept itself.
 /// </summary>
 [Collection(ParadeDbCollection.Name)]
 public class FinancialStatementToolsDividendLineTests(ParadeDbFixture fixture)
@@ -28,6 +29,7 @@ public class FinancialStatementToolsDividendLineTests(ParadeDbFixture fixture)
     private const string Declared = "DividendsPaid";
     private const string PaidToParent =
         "DividendsPaidToEquityHoldersOfParentClassifiedAsFinancingActivities";
+    private const string PaidInTotal = "DividendsPaidClassifiedAsFinancingActivities";
     private const string PaidToMinorities =
         "DividendsPaidToNoncontrollingInterestsClassifiedAsFinancingActivities";
     private const string Operating = "CashFlowsFromUsedInOperatingActivities";
@@ -85,6 +87,35 @@ public class FinancialStatementToolsDividendLineTests(ParadeDbFixture fixture)
             .Should()
             .Contain($"| Dividends paid to non-controlling interests | {toMinorities} |");
         statement.Should().NotContain(declared).And.NotContain("Shareholders of Petrobras");
+    }
+
+    // Equinor's 20-F filed 2026-03-19, in USD millions: it tags a part of the dividends it prints as the parent's.
+    [Fact]
+    public async Task GetFinancialStatement_PartTaggedAsTheParents_ShowsThePrintedTotal()
+    {
+        await Seed(
+            "EQNR",
+            DocumentType.TwentyF,
+            "0001140625-26-000013",
+            new DateOnly(2026, 3, 19),
+            1_000_000m,
+            [2025, 2024],
+            [
+                (Operating, "Cash flows provided by operating activities", [19_971m, 19_465m]),
+                (PaidInTotal, "Dividends paid", [-4_791m, -8_578m]),
+                (
+                    Financing,
+                    "Cash flows provided by/(used in) financing activities",
+                    [-11_526m, -17_741m]
+                ),
+            ],
+            [(Declared, [3_787m, 7_802m]), (PaidToParent, [269m, 152m])]
+        );
+
+        var statement = await Tool().GetFinancialStatement("EQNR", statement: "cashflow");
+
+        statement.Should().Contain("| Dividends Paid | $4,791,000,000 |");
+        statement.Should().NotContain("$269,000,000").And.NotContain("$3,787,000,000");
     }
 
     // Vox Royalty's 40-F filed 2026-03-30, in USD thousands.

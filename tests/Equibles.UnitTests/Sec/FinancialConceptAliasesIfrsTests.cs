@@ -69,10 +69,10 @@ public class FinancialConceptAliasesIfrsTests
             );
     }
 
-    // The parent's own line comes before a total that can include the minorities' dividends, and the equity
-    // statement's DividendsPaid is no member.
+    // The equity statement's DividendsPaid is no member, and neither is the total classified as operating, which
+    // operating cash flow already deducts.
     [Fact]
-    public void DividendsPaid_ReadsOnlyCashFlowLines_TheParentsOwnBeforeTheTotals()
+    public void DividendsPaid_ReadsOnlyFinancingCashFlows_TheTotalBeforeTheParentsLine()
     {
         FinancialConceptAliases.TryResolve("dividends-paid", out var refs).Should().BeTrue();
 
@@ -80,9 +80,8 @@ public class FinancialConceptAliasesIfrsTests
             .Select(reference => reference.Tag)
             .Should()
             .Equal(
-                "DividendsPaidToEquityHoldersOfParentClassifiedAsFinancingActivities",
                 "DividendsPaidClassifiedAsFinancingActivities",
-                "DividendsPaidClassifiedAsOperatingActivities"
+                "DividendsPaidToEquityHoldersOfParentClassifiedAsFinancingActivities"
             );
     }
 
