@@ -267,7 +267,10 @@ public class EquityIssuerMergeManager
             && (request.SurvivorFiguresGovernThrough == null || survivor.FiscalYearEndMonth == null)
             && figures.AnyMoved(report)
         )
+        {
             await AdoptFiscalCalendar(survivor, retired, cancellationToken);
+            await AdoptFiscalYearNaming(survivor, retired, cancellationToken);
+        }
         if (request.SuccessorFold)
             await AdoptRegistrant(survivor, retired, cancellationToken);
     }
@@ -719,6 +722,37 @@ public class EquityIssuerMergeManager
         );
     }
 
+    // How the company names those figures' fiscal years follows them too, always whole: a value beside the other
+    // issuer's source would be credited to evidence that never settled it. A naming the company's own disclosures
+    // settled for the survivor owes nothing to figures and stays.
+    private async Task AdoptFiscalYearNaming(
+        EquityIssuer survivor,
+        EquityIssuer retired,
+        CancellationToken token
+    )
+    {
+        if (survivor.FiscalYearLabelOffsetSource == FiscalYearNamingSource.CompanyDisclosures)
+            return;
+        if (
+            retired.FiscalYearLabelOffset == null
+            && retired.FiscalYearLabelOffsetSource == null
+            && retired.FilingFiscalYearLabelOffset == null
+            && retired.FilingMajorityFiscalYearLabelOffset == null
+        )
+            return;
+        await _context.Database.ExecuteSqlInterpolatedAsync(
+            $"""
+            UPDATE "EquityIssuer" SET
+                "FiscalYearLabelOffset" = {retired.FiscalYearLabelOffset},
+                "FiscalYearLabelOffsetSource" = {(int?)retired.FiscalYearLabelOffsetSource},
+                "FilingFiscalYearLabelOffset" = {retired.FilingFiscalYearLabelOffset},
+                "FilingMajorityFiscalYearLabelOffset" = {retired.FilingMajorityFiscalYearLabelOffset}
+            WHERE "Id" = {survivor.Id}
+            """,
+            token
+        );
+    }
+
     // Names stay searchable, and only empty survivor fields are filled; a fiscal calendar transfers only with
     // the figures it labelled.
     // A successor fold takes the retired issuer's name, the registrant's current one, and keeps the old
@@ -775,6 +809,9 @@ public class EquityIssuerMergeManager
             issuer.FiscalYearEndMonth,
             issuer.FiscalYearEndDay,
             issuer.FiscalYearLabelOffset,
+            issuer.FiscalYearLabelOffsetSource,
+            issuer.FilingFiscalYearLabelOffset,
+            issuer.FilingMajorityFiscalYearLabelOffset,
             Securities = issuer.Securities.Select(security => new
             {
                 security.Id,
