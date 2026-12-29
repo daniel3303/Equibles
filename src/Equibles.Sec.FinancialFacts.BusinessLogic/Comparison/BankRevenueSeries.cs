@@ -126,6 +126,8 @@ public static class BankRevenueSeries
         CancellationToken cancellationToken = default
     )
     {
+        // As in the fact history, a host can own the annual line yet leave a year empty.
+        // Only a figure it supplies for that year can rule out a quarter on another basis.
         var hostAnnual = annual.Annual(issuerId, AnnualFactsMetric.Revenue);
         var (series, baselineFourths) = await LoadRows(
             financialFactRepository,
