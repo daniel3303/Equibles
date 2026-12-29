@@ -567,7 +567,11 @@ public class XbrlFactExtractionService
 
         // Sets land before the facts that name them: a fact is never stored without its pairs.
         await PersistDimensionSets(dimensionsByKey, cancellationToken);
-        await BatchPersister.Persist(facts, _insertBatchSize, items => FlushFacts(items, false));
+        await BatchPersister.Persist(
+            facts,
+            _insertBatchSize,
+            items => FlushFacts(items, false, esef, cancellationToken)
+        );
         // A fill is judged with the issuer's whole balance sheet before it is stored, and the issuer held until the
         // fills are written, so neither this lane nor the Company Facts import judges the other's half-written facts.
         await using var hold =
@@ -610,8 +614,10 @@ public class XbrlFactExtractionService
                     FlushFacts(
                         items,
                         true,
+                        esef,
+                        cancellationToken,
                         refreshFiscalIdentity: group.Key,
-                        keepsCompanyFactsLabels
+                        keepsCompanyFactsLabels: keepsCompanyFactsLabels
                     )
             );
         }
@@ -900,8 +906,6 @@ public class XbrlFactExtractionService
     // The unit is part of the natural key, so a figure lands beside the row an earlier read stored in the currency
     // this one decided against. That row goes only when this read built the figure, whichever instance won the
     // collapse, so a deferred or dropped figure keeps its old row, and never when this read states that unit too.
-    // It is found by document and European form, never by source: rows stored before facts carried one are labelled
-    // Company Facts.
     private async Task RemoveSupersededPerShare(
         Document document,
         List<ParsedXbrlFact> superseded,
@@ -912,14 +916,10 @@ public class XbrlFactExtractionService
     {
         if (superseded.Count == 0)
             return;
-        var storedSlots = stored
-            .Select(f => (f.FinancialConceptId, f.PeriodStart, f.PeriodEnd, f.DimensionsKey))
-            .ToHashSet();
-        var statedKeys = stored
-            .Select(f =>
-                (f.FinancialConceptId, f.Unit, f.PeriodStart, f.PeriodEnd, f.DimensionsKey)
-            )
-            .ToHashSet();
+        var unitsBySlot = stored.ToLookup(
+            f => (f.FinancialConceptId, f.PeriodStart, f.PeriodEnd, f.DimensionsKey),
+            f => f.Unit
+        );
         var keys = superseded
             .Select(original =>
                 TryResolveConcept(original, out var taxonomy, out var tag)
@@ -933,13 +933,7 @@ public class XbrlFactExtractionService
                     )
                     : default
             )
-            .Where(key =>
-                key.ConceptId != Guid.Empty
-                && storedSlots.Contains(
-                    (key.ConceptId, key.PeriodStart, key.PeriodEnd, key.DimensionsKey)
-                )
-                && !statedKeys.Contains(key)
-            )
+            .Where(key => key.ConceptId != Guid.Empty)
             .Distinct()
             .ToList();
         if (keys.Count == 0)
@@ -948,35 +942,46 @@ public class XbrlFactExtractionService
         var dbContext = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
         foreach (var key in keys)
         {
-            // The ledger first: a refusal left behind could store the row again.
-            await dbContext
+            var units = unitsBySlot[
+                (key.ConceptId, key.PeriodStart, key.PeriodEnd, key.DimensionsKey)
+            ]
+                .Distinct()
+                .ToList();
+            if (units.Count == 0 || units.Contains(key.Unit))
+                continue;
+            var refusals = dbContext
                 .Set<FinancialFactRefusal>()
+                .Where(EsefXbrlOwnership.Refusal)
                 .Where(r =>
                     r.EquityIssuerId == document.EquityIssuerId
                     && r.FinancialConceptId == key.ConceptId
-                    && r.Unit == key.Unit
                     && r.PeriodStart == key.PeriodStart
                     && r.PeriodEnd == key.PeriodEnd
                     && r.AccessionNumber == document.AccessionNumber
                     && r.DocumentId == document.Id
                     && r.DimensionsKey == key.DimensionsKey
-                    && DocumentType.Esef.Contains(r.Form)
-                )
-                .ExecuteDeleteAsync(cancellationToken);
-            await dbContext
+                );
+            var facts = dbContext
                 .Set<FinancialFact>()
+                .Where(EsefXbrlOwnership.Fact)
                 .Where(f =>
                     f.EquityIssuerId == document.EquityIssuerId
                     && f.FinancialConceptId == key.ConceptId
-                    && f.Unit == key.Unit
                     && f.PeriodStart == key.PeriodStart
                     && f.PeriodEnd == key.PeriodEnd
                     && f.AccessionNumber == document.AccessionNumber
                     && f.DocumentId == document.Id
                     && f.DimensionsKey == key.DimensionsKey
-                    && DocumentType.Esef.Contains(f.Form)
-                )
-                .ExecuteDeleteAsync(cancellationToken);
+                );
+            // The replacement can be blocked by another source occupying the same key.
+            if (
+                !await facts.AnyAsync(f => units.Contains(f.Unit), cancellationToken)
+                && !await refusals.AnyAsync(r => units.Contains(r.Unit), cancellationToken)
+            )
+                continue;
+            // The ledger first: a refusal left behind could store the row again.
+            await refusals.Where(r => r.Unit == key.Unit).ExecuteDeleteAsync(cancellationToken);
+            await facts.Where(f => f.Unit == key.Unit).ExecuteDeleteAsync(cancellationToken);
         }
     }
 
@@ -2133,6 +2138,8 @@ public class XbrlFactExtractionService
     private async Task FlushFacts(
         List<FinancialFact> items,
         bool fillOnly,
+        bool esef,
+        CancellationToken cancellationToken,
         bool refreshFiscalIdentity = true,
         bool keepsCompanyFactsLabels = false
     )
@@ -2143,18 +2150,18 @@ public class XbrlFactExtractionService
         var upsert = dbContext
             .Set<FinancialFact>()
             .UpsertRange(items)
-            // Must name the unique index's full column list (including
-            // DimensionsKey) or Postgres can't infer the ON CONFLICT target.
-            .On(f => new
-            {
-                f.EquityIssuerId,
-                f.FinancialConceptId,
-                f.Unit,
-                f.PeriodStart,
-                f.PeriodEnd,
-                f.AccessionNumber,
-                f.DimensionsKey,
-            });
+            .On(FinancialFactStorage.ConflictKey);
+        if (esef)
+        {
+            await FinancialFactStorage.PublishEsef(
+                upsert,
+                fillOnly,
+                refreshFiscalIdentity,
+                refreshStructuredRows: true,
+                cancellationToken
+            );
+            return;
+        }
         if (fillOnly && !refreshFiscalIdentity)
         {
             // Calendar fallback must not replace fiscal labels supplied by the SEC. A stored row

@@ -62,6 +62,7 @@ internal static class PerShareCurrencyReplay
                 var facts = dbContext
                     .Set<FinancialFact>()
                     .AsNoTracking()
+                    .Where(EsefXbrlOwnership.Fact)
                     .Where(fact =>
                         fact.DocumentId != null && block.Contains(fact.DocumentId.Value)
                     );
