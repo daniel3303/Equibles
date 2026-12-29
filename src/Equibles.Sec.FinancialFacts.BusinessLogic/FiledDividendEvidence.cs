@@ -48,7 +48,7 @@ public class FiledDividendEvidence : IFiledDividendEvidence
     ];
 
     // The dividends of the IFRS statement of changes in equity, which can all be a subsidiary's to its minorities.
-    // Alone they prove neither a common dividend nor its absence.
+    // Alone, consolidated or in one column of that statement, they prove neither a common dividend nor its absence.
     private static readonly (FactTaxonomy, string) EveryOwnersTotal = (
         FactTaxonomy.IfrsFull,
         "DividendsPaid"
@@ -151,7 +151,7 @@ public class FiledDividendEvidence : IFiledDividendEvidence
             || consolidated.Contains(AllClassesTotal) && !concepts.Overlaps(PreferredConcepts);
         if (common)
             return FiledDividends.CommonDividendsFiled;
-        return consolidated.Contains(EveryOwnersTotal)
+        return concepts.Contains(EveryOwnersTotal)
             ? FiledDividends.Unknown
             : FiledDividends.NoneFiled;
     }

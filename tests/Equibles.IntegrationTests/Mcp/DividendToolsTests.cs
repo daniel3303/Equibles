@@ -308,6 +308,7 @@ public class DividendToolsTests : ParadeDbMcpTestBase
     [InlineData("PaymentsOfDividends", FactTaxonomy.UsGaap, "")]
     [InlineData("DividendsPaidClassifiedAsFinancingActivities", FactTaxonomy.IfrsFull, "")]
     [InlineData("DividendsPaid", FactTaxonomy.IfrsFull, "")]
+    [InlineData("DividendsPaid", FactTaxonomy.IfrsFull, "owners-of-parent")]
     [InlineData(null, FactTaxonomy.UsGaap, "")]
     public async Task GetDividendHistory_TotalsAndMissingStatements_AreMarked(
         string tag,
