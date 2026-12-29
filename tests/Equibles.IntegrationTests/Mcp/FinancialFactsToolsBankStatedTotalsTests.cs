@@ -585,11 +585,13 @@ public class FinancialFactsToolsBankStatedTotalsTests(ParadeDbFixture fixture)
         {
             var answer = await Facts().CompareFinancialFact(["PARTS"], "revenue", 2018, "FY");
             answer.Should().NotContain("$207,000");
+            return answer;
         });
         var twoIssuers = await Count(async () =>
         {
             var answer = await Facts().CompareFinancialFact(["PARTS", "PEER"], "revenue", 2018, "FY");
             answer.Should().NotContain("$207,000");
+            return answer;
         });
         twoIssuers.Should().Be(oneIssuer);
         FinancialConceptAliases.TryResolve(BankTopLine.RevenueAlias, out var refs);
