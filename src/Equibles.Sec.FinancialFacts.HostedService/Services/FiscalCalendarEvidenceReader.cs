@@ -177,9 +177,10 @@ public class FiscalCalendarEvidenceReader(
                 }
             }
         }
+        // When the caller supplies no filing evidence, placement uses the last strict filing read.
         var eras =
             stock.FiscalYearEndMonth == null
-            && (namesYearsForTheirEnd ?? stock.FiscalYearLabelOffset == 0)
+            && (namesYearsForTheirEnd ?? stock.FilingFiscalYearLabelOffset == 0)
                 ? (await StoredAnnualReports(db, stock.Id, cancellationToken))
                     .With(incomingAnnualReports ?? AnnualReportEvidence.None)
                     .Eras()

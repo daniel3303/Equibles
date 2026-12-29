@@ -66,10 +66,22 @@ public class FinancialFactsImportYearEndRecoveryTests : IAsyncLifetime
         return Task.CompletedTask;
     }
 
-    [Fact]
-    public async Task Import_NoRecordedYearEnd_RecoversItAndStoresEachYearUnderItsOwn()
+    [Theory]
+    [InlineData(false, null)]
+    [InlineData(true, -1)]
+    [InlineData(true, 0)]
+    [InlineData(true, null)]
+    public async Task Import_NoRecordedYearEnd_RecoversItAndStoresEachYearUnderItsOwn(
+        bool hasDisclosure,
+        int? disclosure
+    )
     {
         var stock = await Seed();
+        if (hasDisclosure)
+        {
+            await SetDisclosure(stock, disclosure);
+            stock = await StoredIssuer(stock);
+        }
 
         await Import(stock, Recorded(LabelledRight));
 
@@ -78,6 +90,14 @@ public class FinancialFactsImportYearEndRecoveryTests : IAsyncLifetime
         (stored.FiscalYearEndMonth, stored.FiscalYearEndDay).Should().Be((12, 31));
         stored.FiscalYearEndMonthChangedAt.Should().NotBeNull();
         stored.FiscalYearEndMonthBeforeChange.Should().BeNull();
+        stored.FilingFiscalYearLabelOffset.Should().Be(0);
+        stored.FilingMajorityFiscalYearLabelOffset.Should().BeNull();
+        stored.FiscalYearLabelOffset.Should().Be(hasDisclosure ? disclosure : 0);
+        stored.FiscalYearLabelOffsetSource.Should().Be(
+            hasDisclosure
+                ? FiscalYearNamingSource.CompanyDisclosures
+                : FiscalYearNamingSource.AnnualReports
+        );
         var facts = await Facts(stock);
         facts
             .Should()
@@ -137,6 +157,36 @@ public class FinancialFactsImportYearEndRecoveryTests : IAsyncLifetime
             .BeEquivalentTo(
                 after.Select(fact => (fact.Id, fact.FiscalYear, fact.FiscalPeriod, fact.Value))
             );
+    }
+
+    [Fact]
+    public async Task Import_RecoveredYearEndWithInterruptedNamingWrite_RepairsTheAnnualSource()
+    {
+        var stock = await Seed();
+        await Import(stock, Recorded(LabelledRight));
+        var recovered = await StoredIssuer(stock);
+        await using (var context = _fixture.CreateDbContext())
+            await context.Set<EquityIssuer>()
+                .Where(issuer => issuer.Id == stock.Id)
+                .ExecuteUpdateAsync(set =>
+                    set.SetProperty(issuer => issuer.FiscalYearLabelOffset, (int?)null)
+                        .SetProperty(
+                            issuer => issuer.FiscalYearLabelOffsetSource,
+                            (FiscalYearNamingSource?)null
+                        )
+                        .SetProperty(issuer => issuer.FilingFiscalYearLabelOffset, (int?)null)
+                );
+
+        stock = await StoredIssuer(stock);
+        await Import(stock, Recorded());
+
+        var stored = await StoredIssuer(stock);
+        stored.FiscalYearEndFromReports.Should().BeTrue();
+        stored.FiscalYearEndMonthChangedAt.Should().Be(recovered.FiscalYearEndMonthChangedAt);
+        stored.FiscalYearLabelOffset.Should().Be(0);
+        stored.FiscalYearLabelOffsetSource.Should().Be(FiscalYearNamingSource.AnnualReports);
+        stored.FilingFiscalYearLabelOffset.Should().BeNull();
+        stored.FilingMajorityFiscalYearLabelOffset.Should().BeNull();
     }
 
     [Fact]
@@ -280,8 +330,16 @@ public class FinancialFactsImportYearEndRecoveryTests : IAsyncLifetime
 
     // A filing read on its own states too little to show a change of year end; the annual reports
     // already stored place it.
-    [Fact]
-    public async Task Read_ChangedYearEnd_PlacesAFilingFromTheStoredReports()
+    [Theory]
+    [InlineData(0, -1, true)]
+    [InlineData(0, null, true)]
+    [InlineData(null, 0, false)]
+    [InlineData(-1, 0, false)]
+    public async Task Read_ChangedYearEnd_PlacesAFilingFromTheStoredReports(
+        int? filing,
+        int? disclosure,
+        bool hasEras
+    )
     {
         var stock = await Seed();
         CompanyFactValue Year(string start, string end, string accession, int year, string filed) =>
@@ -311,10 +369,30 @@ public class FinancialFactsImportYearEndRecoveryTests : IAsyncLifetime
             ])
         );
 
-        var calendar = await CalendarReader(ScopeFactory())
-            .Read(stock.Id, [], CancellationToken.None);
+        stock.FilingFiscalYearLabelOffset.Should().Be(0);
+        await SetDisclosure(stock, disclosure);
+        await using (var context = _fixture.CreateDbContext())
+            await context.Set<EquityIssuer>()
+                .Where(issuer => issuer.Id == stock.Id)
+                .ExecuteUpdateAsync(set =>
+                    set.SetProperty(issuer => issuer.FilingFiscalYearLabelOffset, filing)
+                );
 
-        stock.FiscalYearEndMonth.Should().BeNull();
+        var stored = await StoredIssuer(stock);
+        stored.FiscalYearEndMonth.Should().BeNull();
+        stored.FiscalYearsFromReports.Should().Be(hasEras);
+        var reader = CalendarReader(ScopeFactory());
+        var calendar = await reader.Read(stock.Id, [], CancellationToken.None);
+        calendar.HasEras.Should().Be(hasEras);
+        var explicitEvidence = await reader.Read(
+            stock.Id,
+            [],
+            CancellationToken.None,
+            namesYearsForTheirEnd: !hasEras
+        );
+        explicitEvidence.HasEras.Should().Be(!hasEras);
+        if (!hasEras)
+            return;
         calendar
             .Resolve(new DateOnly(2016, 1, 1), new DateOnly(2016, 12, 31))
             .Should()
@@ -334,16 +412,24 @@ public class FinancialFactsImportYearEndRecoveryTests : IAsyncLifetime
     // its years keep it too: nothing is recovered and every row has its filing's label. The third names
     // its years for their end, and each year moves to its own.
     [Theory]
-    [InlineData(-1, -1, false)]
-    [InlineData(0, -1, false)]
-    [InlineData(0, 0, true)]
+    [InlineData(-1, -1, false, false)]
+    [InlineData(0, -1, false, false)]
+    [InlineData(-1, -1, false, true)]
+    [InlineData(0, -1, false, true)]
+    [InlineData(0, 0, true, false)]
     public async Task Import_YearEnd_IsRecoveredOnlyWhereTheCompanyNamesItsYearsForTheirEnd(
         int earlierNaming,
         int laterNaming,
-        bool recovered
+        bool recovered,
+        bool hasDisclosure
     )
     {
         var stock = await Seed();
+        if (hasDisclosure)
+        {
+            await SetDisclosure(stock, 0);
+            stock = await StoredIssuer(stock);
+        }
         CompanyFactValue Year(int ends, int report, int naming, decimal value) =>
             new()
             {
@@ -369,7 +455,14 @@ public class FinancialFactsImportYearEndRecoveryTests : IAsyncLifetime
         var stored = await StoredIssuer(stock);
         stored.FiscalYearEndMonth.Should().Be(recovered ? 1 : null);
         stored.FiscalYearEndMonthChangedAt.HasValue.Should().Be(recovered);
-        stored.FiscalYearLabelOffset.Should().Be(recovered ? 0 : null);
+        stored.FiscalYearLabelOffset.Should().Be(recovered || hasDisclosure ? 0 : null);
+        stored.FiscalYearLabelOffsetSource.Should().Be(
+            hasDisclosure
+                ? FiscalYearNamingSource.CompanyDisclosures
+                : recovered
+                    ? FiscalYearNamingSource.AnnualReports
+                    : null
+        );
         (await Facts(stock))
             .Select(fact => (fact.Value, fact.FiscalYear))
             .Should()
@@ -435,10 +528,14 @@ public class FinancialFactsImportYearEndRecoveryTests : IAsyncLifetime
     // next one, and a company that moved its year end (Charles & Colvard's reports, as 20-Fs) repeats a year
     // a hundred times off. A row only the lane stores takes the label of its dates each time.
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
+    [InlineData(false, false, null)]
+    [InlineData(true, false, null)]
+    [InlineData(true, true, -1)]
+    [InlineData(true, true, null)]
     public async Task Extract_FilingWithAHeldComparative_LeavesTheLabelsOfCompanyFacts(
-        bool yearEndChanged
+        bool yearEndChanged,
+        bool hasDisclosure,
+        int? disclosure
     )
     {
         var stock = await Seed();
@@ -515,6 +612,8 @@ public class FinancialFactsImportYearEndRecoveryTests : IAsyncLifetime
 
         await Import(stock, response);
         var imported = await Facts(stock);
+        if (hasDisclosure)
+            await SetDisclosure(stock, disclosure);
         await Extract(accession);
         var extracted = await Facts(stock);
         await using (var context = _fixture.CreateDbContext())
@@ -526,7 +625,14 @@ public class FinancialFactsImportYearEndRecoveryTests : IAsyncLifetime
         await Import(stock, response);
         var last = await Facts(stock);
 
-        (await StoredIssuer(stock)).FiscalYearsFromReports.Should().BeTrue();
+        var stored = await StoredIssuer(stock);
+        stored.FiscalYearsFromReports.Should().BeTrue();
+        if (hasDisclosure)
+        {
+            stored.FilingFiscalYearLabelOffset.Should().Be(0);
+            stored.FiscalYearLabelOffset.Should().Be(disclosure);
+            stored.FiscalYearLabelOffsetSource.Should().Be(FiscalYearNamingSource.CompanyDisclosures);
+        }
         imported.Single(fact => fact.Value == held).FiscalYear.Should().Be(heldAs);
         foreach (var facts in new[] { extracted, last })
         {
@@ -605,6 +711,9 @@ public class FinancialFactsImportYearEndRecoveryTests : IAsyncLifetime
 
         survivor = await StoredIssuer(survivor);
         survivor.FiscalYearEndFromReports.Should().BeTrue();
+        survivor.FiscalYearLabelOffset.Should().Be(0);
+        survivor.FiscalYearLabelOffsetSource.Should().Be(FiscalYearNamingSource.AnnualReports);
+        survivor.FilingFiscalYearLabelOffset.Should().Be(0);
         await Import(survivor, response);
 
         (await Facts(survivor)).Select(Labelled).Should().BeEquivalentTo(before.Select(Labelled));
@@ -633,9 +742,25 @@ public class FinancialFactsImportYearEndRecoveryTests : IAsyncLifetime
                 .ExecuteUpdateAsync(set => set.SetProperty(status => status.ImporterVersion, 0));
         await Import(stock, response);
         var second = await Facts(stock);
+        var recovered = await StoredIssuer(stock);
+        recovered.FilingFiscalYearLabelOffset.Should().Be(0);
 
-        (await StoredIssuer(stock)).FiscalYearEndMonth.Should().Be(12);
-        foreach (var facts in new[] { first, second })
+        // A corrected payload can change an old filing's label without advancing the filed date.
+        foreach (
+            var annual in response.Facts["us-gaap"]["NetIncomeLoss"].Units["USD"]
+                .Where(value => value.Accn == "0001628280-20-002199")
+        )
+            annual.Fy = 2018;
+        await Import(stock, response);
+        var refreshed = await StoredIssuer(stock);
+        refreshed.FilingFiscalYearLabelOffset.Should().BeNull();
+        refreshed.FiscalYearLabelOffset.Should().Be(0);
+        refreshed.FiscalYearLabelOffsetSource.Should().Be(FiscalYearNamingSource.AnnualReports);
+        refreshed.FiscalYearEndMonth.Should().Be(12);
+        refreshed.FiscalYearEndMonthChangedAt.Should().Be(recovered.FiscalYearEndMonthChangedAt);
+        var afterNamingRefresh = await Facts(stock);
+
+        foreach (var facts in new[] { first, second, afterNamingRefresh })
         {
             facts
                 .Where(fact => fact.FiscalPeriod == SecFiscalPeriod.FullYear)
@@ -868,6 +993,20 @@ public class FinancialFactsImportYearEndRecoveryTests : IAsyncLifetime
         seed.Set<EquityIssuer>().Add(stock);
         await seed.SaveChangesAsync(CancellationToken.None);
         return stock;
+    }
+
+    private async Task SetDisclosure(EquityIssuer stock, int? label)
+    {
+        await using var context = _fixture.CreateDbContext();
+        await context.Set<EquityIssuer>()
+            .Where(issuer => issuer.Id == stock.Id)
+            .ExecuteUpdateAsync(set =>
+                set.SetProperty(issuer => issuer.FiscalYearLabelOffset, label)
+                    .SetProperty(
+                        issuer => issuer.FiscalYearLabelOffsetSource,
+                        FiscalYearNamingSource.CompanyDisclosures
+                    )
+            );
     }
 
     private async Task Import(EquityIssuer stock, CompanyFactsResponse response)

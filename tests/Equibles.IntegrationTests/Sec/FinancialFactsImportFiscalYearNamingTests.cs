@@ -1,3 +1,4 @@
+using System.Data.Common;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.Data;
@@ -11,6 +12,7 @@ using Equibles.Sec.FinancialFacts.HostedService.Services;
 using Equibles.Sec.FinancialFacts.Repositories;
 using Equibles.Sec.Repositories;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using NSubstitute;
@@ -38,7 +40,7 @@ public class FinancialFactsImportFiscalYearNamingTests : IAsyncLifetime
         return Task.CompletedTask;
     }
 
-    private IServiceScopeFactory CreateScopeFactory()
+    private IServiceScopeFactory CreateScopeFactory(DbCommandInterceptor interceptor)
     {
         var sharesProvider = Substitute.For<ISharesOutstandingProvider>();
         sharesProvider
@@ -49,7 +51,10 @@ public class FinancialFactsImportFiscalYearNamingTests : IAsyncLifetime
             .CreateScope()
             .Returns(_ =>
             {
-                var ctx = _fixture.CreateDbContext();
+                var ctx =
+                    interceptor == null
+                        ? _fixture.CreateDbContext()
+                        : _fixture.CreateDbContext(options => options.AddInterceptors(interceptor));
                 _contexts.Add(ctx);
                 var sp = Substitute.For<IServiceProvider>();
                 sp.GetService(typeof(EquiblesFinancialDbContext)).Returns(ctx);
@@ -68,17 +73,26 @@ public class FinancialFactsImportFiscalYearNamingTests : IAsyncLifetime
         return scopeFactory;
     }
 
-    private async Task<EquityIssuer> SeedRetailer(int? storedNaming = null)
+    private async Task<EquityIssuer> SeedRetailer(
+        int? storedNaming = null,
+        FiscalYearNamingSource? source = null,
+        int? filing = null,
+        int? majority = null,
+        bool hasRecordedYearEnd = true
+    )
     {
         EquityIssuer stock = Equibles.TestSupport.EquityIssuerSeed.Create(
             Id: Guid.NewGuid(),
             Ticker: "HD",
             Name: "The Home Depot, Inc.",
             Cik: "0000354950",
-            FiscalYearEndMonth: 1,
-            FiscalYearEndDay: 31
+            FiscalYearEndMonth: hasRecordedYearEnd ? 1 : null,
+            FiscalYearEndDay: hasRecordedYearEnd ? 31 : null
         );
         stock.FiscalYearLabelOffset = storedNaming;
+        stock.FiscalYearLabelOffsetSource = source;
+        stock.FilingFiscalYearLabelOffset = filing;
+        stock.FilingMajorityFiscalYearLabelOffset = majority;
         await using var seed = _fixture.CreateDbContext();
         seed.Set<EquityIssuer>().Add(stock);
         await seed.SaveChangesAsync(CancellationToken.None);
@@ -121,7 +135,13 @@ public class FinancialFactsImportFiscalYearNamingTests : IAsyncLifetime
         new DateOnly(2024, 1, 28)
     );
 
-    private FinancialFactsImportService Importer(params CompanyFactValue[] values)
+    private FinancialFactsImportService Importer(params CompanyFactValue[] values) =>
+        Importer(values, null);
+
+    private FinancialFactsImportService Importer(
+        CompanyFactValue[] values,
+        DbCommandInterceptor interceptor
+    )
     {
         var secEdgarClient = Substitute.For<ISecEdgarClient>();
         secEdgarClient
@@ -145,7 +165,7 @@ public class FinancialFactsImportFiscalYearNamingTests : IAsyncLifetime
                 }
             );
         return new FinancialFactsImportService(
-            CreateScopeFactory(),
+            CreateScopeFactory(interceptor),
             secEdgarClient,
             Substitute.For<ILogger<FinancialFactsImportService>>(),
             Substitute.For<ErrorReporter>(
@@ -164,6 +184,46 @@ public class FinancialFactsImportFiscalYearNamingTests : IAsyncLifetime
             .Select(issuer => issuer.FiscalYearLabelOffset)
             .SingleAsync(CancellationToken.None);
     }
+
+    private sealed record Naming(
+        int? Offset,
+        FiscalYearNamingSource? Source,
+        int? Filing,
+        int? Majority
+    );
+
+    private static Naming NamingOf(EquityIssuer issuer) =>
+        new(
+            issuer.FiscalYearLabelOffset,
+            issuer.FiscalYearLabelOffsetSource,
+            issuer.FilingFiscalYearLabelOffset,
+            issuer.FilingMajorityFiscalYearLabelOffset
+        );
+
+    private async Task<Naming> StoredRecord(Guid issuerId)
+    {
+        await using var verify = _fixture.CreateDbContext();
+        return NamingOf(
+            await verify
+                .Set<EquityIssuer>()
+                .SingleAsync(issuer => issuer.Id == issuerId, CancellationToken.None)
+        );
+    }
+
+    // One annual report a year, newest first from the year ended January 2026, each off the year it
+    // is stored under by the given offset.
+    private static CompanyFactValue[] ReportsOffBy(params int[] offsets) =>
+        offsets
+            .SelectMany(
+                (offset, index) =>
+                    AnnualReport(
+                        $"0000354950-{26 - index:00}-000085",
+                        2026 - index + offset,
+                        new DateOnly(2026 - index, 3, 21),
+                        (new DateOnly(2025 - index, 2, 1), new DateOnly(2026 - index, 1, 31))
+                    )
+            )
+            .ToArray();
 
     private static CompanyFactValue[] TwoReportsNamedForTheStartYear() =>
         [
@@ -191,8 +251,9 @@ public class FinancialFactsImportFiscalYearNamingTests : IAsyncLifetime
 
         await Importer(TwoReportsNamedForTheStartYear()).Import(stock, CancellationToken.None);
 
-        (await StoredNaming(stock.Id)).Should().Be(-1);
-        stock.FiscalYearLabelOffset.Should().Be(-1);
+        var expected = new Naming(-1, FiscalYearNamingSource.AnnualReports, -1, null);
+        (await StoredRecord(stock.Id)).Should().Be(expected);
+        NamingOf(stock).Should().Be(expected);
         await using var verify = _fixture.CreateDbContext();
         var years = await verify
             .Set<FinancialFact>()
@@ -253,7 +314,7 @@ public class FinancialFactsImportFiscalYearNamingTests : IAsyncLifetime
     [Fact]
     public async Task Import_PayloadWithoutAnAnnualReport_LeavesTheStoredNaming()
     {
-        var stock = await SeedRetailer(storedNaming: -1);
+        var stock = await SeedRetailer(-1, FiscalYearNamingSource.AnnualReports, -1, 0);
         var quarter = new CompanyFactValue
         {
             Start = new DateOnly(2026, 2, 2),
@@ -268,13 +329,20 @@ public class FinancialFactsImportFiscalYearNamingTests : IAsyncLifetime
 
         await Importer(quarter).Import(stock, CancellationToken.None);
 
-        (await StoredNaming(stock.Id)).Should().Be(-1);
+        (await StoredRecord(stock.Id))
+            .Should()
+            .Be(new Naming(-1, FiscalYearNamingSource.AnnualReports, -1, 0));
     }
 
-    [Fact]
-    public async Task Import_ReportsThatDisagree_ClearTheStoredNaming()
+    [Theory]
+    // Stored before the source was recorded: only the annual reports settled those.
+    [InlineData(null)]
+    [InlineData(FiscalYearNamingSource.AnnualReports)]
+    public async Task Import_ReportsThatDisagree_ClearTheStoredNaming(
+        FiscalYearNamingSource? source
+    )
     {
-        var stock = await SeedRetailer(storedNaming: -1);
+        var stock = await SeedRetailer(-1, source, filing: -1);
         CompanyFactValue[] values =
         [
             // The newest report carries the calendar year it ends in, the one before it the
@@ -285,6 +353,208 @@ public class FinancialFactsImportFiscalYearNamingTests : IAsyncLifetime
 
         await Importer(values).Import(stock, CancellationToken.None);
 
-        (await StoredNaming(stock.Id)).Should().BeNull();
+        (await StoredRecord(stock.Id))
+            .Should()
+            .Be(new Naming(null, FiscalYearNamingSource.AnnualReports, null, null));
+    }
+
+    [Fact]
+    public async Task Import_MostOfSevenReportsAgree_StoresTheMajorityBesideTheUnsettledNaming()
+    {
+        var stock = await SeedRetailer();
+
+        await Importer(ReportsOffBy(-1, -1, 0, -1, -1, -1, -1))
+            .Import(stock, CancellationToken.None);
+
+        var expected = new Naming(null, FiscalYearNamingSource.AnnualReports, null, -1);
+        (await StoredRecord(stock.Id)).Should().Be(expected);
+        NamingOf(stock).Should().Be(expected);
+    }
+
+    [Theory]
+    [InlineData(0, null)]
+    [InlineData(-1, -1)]
+    public async Task Import_RecoveredYearEnd_RefreshesSevenReportNamingWithoutNewFilings(
+        int thirdReportOffset,
+        int? expectedStrict
+    )
+    {
+        var stock = await SeedRetailer(hasRecordedYearEnd: false);
+        var original = ReportsOffBy(0, 0, 0, 0, 0, 0, 0);
+        await Importer(original).Import(stock, CancellationToken.None);
+
+        var changedAt = stock.FiscalYearEndMonthChangedAt;
+        changedAt.Should().NotBeNull();
+        stock.FiscalYearEndFromReports.Should().BeTrue();
+        (stock.FiscalYearEndMonth, stock.FiscalYearEndDay).Should().Be((1, 31));
+        NamingOf(stock).Should().Be(new Naming(0, FiscalYearNamingSource.AnnualReports, 0, 0));
+
+        var mistyped = ReportsOffBy(-1, -1, thirdReportOffset, -1, -1, -1, -1);
+        mistyped[0].Val += 1_000_000m;
+        var importer = Importer(mistyped);
+        await importer.Import(stock, CancellationToken.None);
+
+        var expected = new Naming(0, FiscalYearNamingSource.AnnualReports, expectedStrict, -1);
+        (await StoredRecord(stock.Id)).Should().Be(expected);
+        NamingOf(stock).Should().Be(expected);
+        stock.FiscalYearEndMonthChangedAt.Should().Be(changedAt);
+
+        // A changed value under the same filing proves the ordinary import still skipped rewriting facts.
+        await using var verify = _fixture.CreateDbContext();
+        var facts = await verify
+            .Set<FinancialFact>()
+            .AsNoTracking()
+            .Where(fact => fact.EquityIssuerId == stock.Id)
+            .ToListAsync();
+        facts
+            .Should()
+            .HaveCount(7)
+            .And.OnlyContain(fact =>
+                fact.Value == original[0].Val && fact.FiscalYear == fact.PeriodEnd.Year
+            );
+
+        int namingWrites = 0;
+        var countWrites = new BeforeNamingWrite(_ =>
+        {
+            namingWrites++;
+            return Task.CompletedTask;
+        });
+        await Importer(mistyped, countWrites).Import(stock, CancellationToken.None);
+        namingWrites.Should().Be(0);
+        (await StoredRecord(stock.Id)).Should().Be(expected);
+        stock.FiscalYearEndMonthChangedAt.Should().Be(changedAt);
+    }
+
+    // The newest three reports contradict each other, which clears a naming they settled themselves;
+    // one the company's own disclosures settled stands, a voided one included, and what the reports
+    // say is still kept beside it.
+    [Theory]
+    [InlineData(-1)]
+    [InlineData(null)]
+    public async Task Import_NamingSettledByCompanyDisclosures_StandsAndKeepsWhatTheReportsSay(
+        int? settled
+    )
+    {
+        var source = FiscalYearNamingSource.CompanyDisclosures;
+        var stock = await SeedRetailer(settled, source, filing: 0);
+
+        await Importer(ReportsOffBy(-1, -1, 0, -1, -1, -1, -1))
+            .Import(stock, CancellationToken.None);
+
+        var expected = new Naming(settled, source, null, -1);
+        (await StoredRecord(stock.Id)).Should().Be(expected);
+        NamingOf(stock).Should().Be(expected);
+    }
+
+    // The source is judged on the stored row, never on the company as the cycle loaded it.
+    [Fact]
+    public async Task Import_NamingSettledByCompanyDisclosuresAfterTheCompanyWasLoaded_Stands()
+    {
+        var stock = await SeedRetailer();
+        await using (var host = _fixture.CreateDbContext())
+        {
+            await host.Set<EquityIssuer>()
+                .Where(issuer => issuer.Id == stock.Id)
+                .ExecuteUpdateAsync(set =>
+                    set.SetProperty(issuer => issuer.FiscalYearLabelOffset, 0)
+                        .SetProperty(
+                            issuer => issuer.FiscalYearLabelOffsetSource,
+                            FiscalYearNamingSource.CompanyDisclosures
+                        )
+                );
+        }
+
+        await Importer(TwoReportsNamedForTheStartYear()).Import(stock, CancellationToken.None);
+
+        var expected = new Naming(0, FiscalYearNamingSource.CompanyDisclosures, -1, null);
+        (await StoredRecord(stock.Id)).Should().Be(expected);
+        NamingOf(stock).Should().Be(expected);
+    }
+
+    [Fact]
+    public async Task Import_ReportsThatNeverSettledAnything_StampNoSource()
+    {
+        var stock = await SeedRetailer();
+
+        await Importer(ReportsOffBy(-1, 0)).Import(stock, CancellationToken.None);
+
+        (await StoredRecord(stock.Id)).Should().Be(new Naming(null, null, null, null));
+    }
+
+    [Theory]
+    [InlineData(0, false)]
+    [InlineData(-1, true)]
+    [InlineData(0, true)]
+    [InlineData(null, true)]
+    public async Task Import_CompanyDisclosuresCommittedDuringTheNamingWrite_TakePrecedence(
+        int? disclosure,
+        bool recoverYearEnd
+    )
+    {
+        var stock = await SeedRetailer(hasRecordedYearEnd: !recoverYearEnd);
+        var settleBeforeWrite = new BeforeNamingWrite(async token =>
+        {
+            await using var host = _fixture.CreateDbContext();
+            await host.Set<EquityIssuer>()
+                .Where(issuer => issuer.Id == stock.Id)
+                .ExecuteUpdateAsync(
+                    set =>
+                        set.SetProperty(issuer => issuer.FiscalYearLabelOffset, disclosure)
+                            .SetProperty(
+                                issuer => issuer.FiscalYearLabelOffsetSource,
+                                FiscalYearNamingSource.CompanyDisclosures
+                            ),
+                    token
+                );
+        });
+
+        var reports = recoverYearEnd ? ReportsOffBy(0, 0, 0) : TwoReportsNamedForTheStartYear();
+        await Importer(reports, settleBeforeWrite).Import(stock, CancellationToken.None);
+
+        var expected = new Naming(
+            disclosure,
+            FiscalYearNamingSource.CompanyDisclosures,
+            recoverYearEnd ? 0 : -1,
+            null
+        );
+        stock.FiscalYearEndFromReports.Should().Be(recoverYearEnd);
+        (await StoredRecord(stock.Id)).Should().Be(expected);
+        NamingOf(stock).Should().Be(expected);
+    }
+
+    private sealed class BeforeNamingWrite(Func<CancellationToken, Task> settle)
+        : DbCommandInterceptor
+    {
+        // A tracked save reads a result for the affected row; a bulk update does not.
+        public override async ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+            DbCommand command,
+            CommandEventData eventData,
+            InterceptionResult<DbDataReader> result,
+            CancellationToken cancellationToken = default
+        )
+        {
+            await SettleBeforeNamingUpdate(command, cancellationToken);
+            return result;
+        }
+
+        public override async ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(
+            DbCommand command,
+            CommandEventData eventData,
+            InterceptionResult<int> result,
+            CancellationToken cancellationToken = default
+        )
+        {
+            await SettleBeforeNamingUpdate(command, cancellationToken);
+            return result;
+        }
+
+        private Task SettleBeforeNamingUpdate(DbCommand command, CancellationToken token) =>
+            command.CommandText.StartsWith("UPDATE \"EquityIssuer\"", StringComparison.Ordinal)
+            && command.CommandText.Contains(
+                "\"FilingFiscalYearLabelOffset\"",
+                StringComparison.Ordinal
+            )
+                ? settle(token)
+                : Task.CompletedTask;
     }
 }

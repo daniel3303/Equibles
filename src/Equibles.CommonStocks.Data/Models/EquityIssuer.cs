@@ -81,21 +81,41 @@ public class EquityIssuer
     /// <summary>
     /// Whether the company's fiscal years are placed by its own annual reports, no source having
     /// recorded a year end: one filled in from them, or calendars that changed over its history, which
-    /// leave the year end blank. Both are read only where the company names its years for the calendar
-    /// year they end in.
+    /// leave the year end blank. With no fixed end, only a strict filing label of zero qualifies.
+    /// A recovered fixed end keeps its calendar even if newer reports disagree with its zero offset.
     /// </summary>
     [NotMapped]
     public bool FiscalYearsFromReports =>
-        FiscalYearEndFromReports || FiscalYearEndMonth == null && FiscalYearLabelOffset == 0;
+        FiscalYearEndFromReports || FiscalYearEndMonth == null && FilingFiscalYearLabelOffset == 0;
 
     /// <summary>
     /// How the company names its fiscal year against the calendar year that year ends in: 0 when
     /// it names the year for the calendar year it ends in (a year ended January 2026 is fiscal
     /// 2026), -1 when it names it for the year it starts in (the same year is fiscal 2025), null
-    /// while its annual reports do not settle it. Stored fiscal years always carry the year the
+    /// while nothing settles it. Stored fiscal years always carry the year the
     /// period ends in; this only changes the label a reader sees (<see cref="Helpers.FiscalYearLabel"/>).
     /// </summary>
     public int? FiscalYearLabelOffset { get; set; }
+
+    /// <summary>
+    /// Who settled <see cref="FiscalYearLabelOffset"/>, a null one included. Null until the annual
+    /// reports say anything, and on a row written before the source was recorded; both read as
+    /// <see cref="FiscalYearNamingSource.AnnualReports"/>.
+    /// </summary>
+    public FiscalYearNamingSource? FiscalYearLabelOffsetSource { get; set; }
+
+    /// <summary>
+    /// What the newest annual reports alone say <see cref="FiscalYearLabelOffset"/> is, whoever
+    /// settled the value readers use; null while those reports do not settle it.
+    /// </summary>
+    public int? FilingFiscalYearLabelOffset { get; set; }
+
+    /// <summary>
+    /// What most of the last seven annual reports say <see cref="FiscalYearLabelOffset"/> is, when
+    /// a few carry a mistyped fiscal year. It only corroborates another source and never settles
+    /// the naming alone.
+    /// </summary>
+    public int? FilingMajorityFiscalYearLabelOffset { get; set; }
 
     [MaxLength(8)]
     public string Sic { get; set; }
