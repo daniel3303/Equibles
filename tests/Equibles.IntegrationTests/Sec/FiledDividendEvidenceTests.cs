@@ -32,6 +32,26 @@ public class FiledDividendEvidenceTests(ParadeDbFixture fixture) : ParadeDbMcpTe
             .Be(FiledDividends.Unknown);
     }
 
+    // Electrolux Professional's report for 2025, in SEK: it states the element only in the columns of its equity
+    // statement, with no consolidated figure. A column proves no common dividend, but it is no sign of none either.
+    [Fact]
+    public async Task Read_TheEquityStatementsDividendsOnlyByColumn_IsUnknown()
+    {
+        (await Verdict([("DividendsPaid", 244_000_000m)], dimensionsKey: "owners-of-parent"))
+            .Should()
+            .Be(FiledDividends.Unknown);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("owners-of-parent")]
+    public async Task Read_AZeroInTheEquityStatement_IsNoneFiled(string dimensionsKey)
+    {
+        (await Verdict([("Revenue", 1_000_000_000m), ("DividendsPaid", 0m)], dimensionsKey))
+            .Should()
+            .Be(FiledDividends.NoneFiled);
+    }
+
     // Petrobras' 20-F for 2025 tags the dividends paid to its shareholders, Vale's those declared to them.
     [Theory]
     [InlineData("DividendsPaidToEquityHoldersOfParentClassifiedAsFinancingActivities")]
@@ -49,7 +69,13 @@ public class FiledDividendEvidenceTests(ParadeDbFixture fixture) : ParadeDbMcpTe
         (await Verdict(("Revenue", 1_000_000_000m))).Should().Be(FiledDividends.NoneFiled);
     }
 
-    private async Task<FiledDividends> Verdict(params (string Tag, decimal Value)[] filed)
+    private Task<FiledDividends> Verdict(params (string Tag, decimal Value)[] filed) =>
+        Verdict(filed, dimensionsKey: "");
+
+    private async Task<FiledDividends> Verdict(
+        (string Tag, decimal Value)[] filed,
+        string dimensionsKey
+    )
     {
         var issuer = Equibles.TestSupport.EquityIssuerSeed.Create(
             Id: Guid.NewGuid(),
@@ -84,7 +110,7 @@ public class FiledDividendEvidenceTests(ParadeDbFixture fixture) : ParadeDbMcpTe
                         Form = DocumentType.FortyF,
                         FiledDate = new DateOnly(2026, 2, 18),
                         AccessionNumber = "0001062993-26-001022",
-                        DimensionsKey = "",
+                        DimensionsKey = dimensionsKey,
                     }
                 );
         }
