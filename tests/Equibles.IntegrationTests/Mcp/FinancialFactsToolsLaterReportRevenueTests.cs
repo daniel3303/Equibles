@@ -27,7 +27,6 @@ public class FinancialFactsToolsLaterReportRevenueTests(ParadeDbFixture fixture)
     : ParadeDbMcpTestBase(fixture)
 {
     private const string Contract = "RevenueFromContractWithCustomerExcludingAssessedTax";
-    private const string LaterReport = "0000999077-25-000001";
     private const string Restated = "| 2023-01-01 | 2023-12-31 | 2023 | FY | $70,000,000 |";
     private const string AsFiled = "| 2023-01-01 | 2023-12-31 | 2023 | FY | $120,000,000 |";
 
@@ -174,6 +173,95 @@ public class FinancialFactsToolsLaterReportRevenueTests(ParadeDbFixture fixture)
         }
     }
 
+    // Only the 2024 report states the bank's 2023, at 100M. The two lines of its third quarter come in separate filings,
+    // and one filing states both only under the next year's label, so no sum of 2023 holds the quarter and the series
+    // drops the fourth of such a year where the reports place its years. The 2025 report presents 2023 at 90M. The
+    // statement could still work 25M out from the two lines, each under 2023, and must not either way.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ALaterReportReplacesABankYearKnownOnlyAsAComparative_NoReaderShowsItsFourth(
+        bool yearsFromReports
+    )
+    {
+        var issuer = AddIssuer();
+        issuer.FiscalYearEndMonth = 12;
+        issuer.FiscalYearEndDay = 31;
+        issuer.FiscalYearLabelOffset = 0;
+        if (yearsFromReports)
+            issuer.FiscalYearEndMonthChangedAt = DateTime.UtcNow;
+        var revenues = Concept("Revenues");
+        var contract = Concept(Contract);
+        var interest = Concept("InterestIncomeExpenseNet");
+        var other = Concept("NoninterestIncome");
+        const string reportOn2024 = "2025-02-14";
+        (
+            SecFiscalPeriod Period,
+            int FiscalYear,
+            string Start,
+            string End,
+            string Filed,
+            decimal? Interest,
+            decimal? Other
+        )[] rows =
+        [
+            (SecFiscalPeriod.Q1, 2023, "2023-01-01", "2023-03-31", "2023-05-10", 15m, 10m),
+            (SecFiscalPeriod.Q2, 2023, "2023-04-01", "2023-06-30", "2023-08-09", 15m, 10m),
+            (SecFiscalPeriod.Q3, 2023, "2023-07-01", "2023-09-30", "2023-11-08", 15m, null),
+            (SecFiscalPeriod.Q3, 2023, "2023-07-01", "2023-09-30", "2023-11-20", null, 10m),
+            (SecFiscalPeriod.Q3, 2024, "2023-07-01", "2023-09-30", "2024-11-08", 15m, 10m),
+            (SecFiscalPeriod.FullYear, 2023, "2023-01-01", "2023-12-31", reportOn2024, 60m, 40m),
+            (SecFiscalPeriod.FullYear, 2024, "2024-01-01", "2024-12-31", reportOn2024, 70m, 50m),
+        ];
+        foreach (var row in rows)
+        {
+            if (row.Interest is { } net)
+                Add(
+                    issuer,
+                    interest,
+                    net,
+                    row.Period,
+                    row.FiscalYear,
+                    row.Start,
+                    row.End,
+                    row.Filed
+                );
+            if (row.Other is { } fees)
+                Add(issuer, other, fees, row.Period, row.FiscalYear, row.Start, row.End, row.Filed);
+        }
+        Add(
+            issuer,
+            revenues,
+            100m,
+            SecFiscalPeriod.FullYear,
+            2023,
+            "2023-01-01",
+            "2023-12-31",
+            reportOn2024
+        );
+        await DbContext.SaveChangesAsync();
+        var before = await Sut().GetFinancialFact("SOLD", "revenue");
+        before.Should().Contain("| 2023 | FY | $100,000,000 |");
+        if (yearsFromReports)
+            before.Should().NotContain("| 2023 | Q4 |");
+        else
+            before.Should().Contain("| 2023 | Q4 | $25,000,000 (derived) |");
+
+        Add(issuer, contract, 80m, SecFiscalPeriod.FullYear, 2025, "2025-01-01", "2025-12-31");
+        Add(issuer, contract, 90m, SecFiscalPeriod.FullYear, 2025, "2023-01-01", "2023-12-31");
+        AddStatement(issuer, 90m, reportOn: 2025);
+        await DbContext.SaveChangesAsync();
+
+        (await Sut().GetFinancialFact("SOLD", "revenue"))
+            .Should()
+            .Contain("| 2023 | FY | $90,000,000 |")
+            .And.NotContain("| 2023 | Q4 |");
+        (await Statements().GetFinancialStatement("SOLD", "income", 2023, "Q4"))
+            .Should()
+            .NotContain("| Revenue |")
+            .And.NotContain("$25,000,000");
+    }
+
     [Fact]
     public async Task CompareFinancialFact_ShowsTheFigureTheSeriesShows()
     {
@@ -226,6 +314,8 @@ public class FinancialFactsToolsLaterReportRevenueTests(ParadeDbFixture fixture)
             reportedStatementRepository: new ReportedFinancialStatementRepository(DbContext)
         );
 
+    private static string AnnualReport(int year) => $"0000999077-{year - 1999}-000001";
+
     private EquityIssuer AddIssuer()
     {
         var issuer = Equibles.TestSupport.EquityIssuerSeed.Create(
@@ -254,9 +344,11 @@ public class FinancialFactsToolsLaterReportRevenueTests(ParadeDbFixture fixture)
         await DbContext.SaveChangesAsync();
     }
 
-    private void AddStatement(EquityIssuer issuer, decimal prior = 70m)
+    // The annual report's income statement, with 2023 as its comparative.
+    private void AddStatement(EquityIssuer issuer, decimal prior = 70m, int reportOn = 2024)
     {
-        var filed = new DateOnly(2025, 2, 14);
+        var filed = new DateOnly(reportOn + 1, 2, 14);
+        var accession = AnnualReport(reportOn);
         DbContext
             .Set<ReportedFinancialStatement>()
             .Add(
@@ -276,23 +368,23 @@ public class FinancialFactsToolsLaterReportRevenueTests(ParadeDbFixture fixture)
                         },
                         DocumentType = DocumentType.TenK,
                         ReportingDate = filed,
-                        ReportingForDate = new DateOnly(2024, 12, 31),
-                        AccessionNumber = LaterReport,
+                        ReportingForDate = new DateOnly(reportOn, 12, 31),
+                        AccessionNumber = accession,
                         LineCount = 1,
                     },
-                    AccessionNumber = LaterReport,
+                    AccessionNumber = accession,
                     Kind = ReportedStatementKind.Income,
                     RoleUri = "http://example.com/role/Operations",
-                    FiscalYear = 2024,
+                    FiscalYear = reportOn,
                     FiscalPeriod = SecFiscalPeriod.FullYear,
-                    PrimaryPeriodEnd = new DateOnly(2024, 12, 31),
+                    PrimaryPeriodEnd = new DateOnly(reportOn, 12, 31),
                     Form = DocumentType.TenK,
                     FiledDate = filed,
                     Scale = 1_000_000,
                     Payload = JsonSerializer.Serialize(
                         new ReportedStatementPayload
                         {
-                            Columns = [Column(2024), Column(2023)],
+                            Columns = [Column(reportOn), Column(2023)],
                             Rows = [Row(Contract, 80m, prior), Row("CostOfRevenue", 50m, 45m)],
                         }
                     ),
@@ -365,7 +457,7 @@ public class FinancialFactsToolsLaterReportRevenueTests(ParadeDbFixture fixture)
                         : periodEnd.AddDays(40),
                     AccessionNumber =
                         filed != null ? $"filed-{filed}"
-                        : isYear ? $"0000999077-{fiscalYear - 1999}-000001"
+                        : isYear ? AnnualReport(fiscalYear)
                         : $"0000999077-{fiscalYear - 2000}-{period}",
                 }
             );

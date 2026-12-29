@@ -116,7 +116,7 @@ public static class BankRevenueSeries
         CancellationToken cancellationToken = default
     )
     {
-        var rows = await LoadRows(
+        var series = await LoadRows(
             financialFactRepository,
             bank,
             concepts,
@@ -126,10 +126,30 @@ public static class BankRevenueSeries
             yearsFromReports,
             cancellationToken
         );
+        // A fourth quarter the series already holds back (LateYearFourthQuarter) still names the year it would fall
+        // with: the statement can work one out of its own lines.
+        var rows = yearsFromReports
+            ?
+            [
+                .. series,
+                .. (
+                    await LoadRows(
+                        financialFactRepository,
+                        bank,
+                        concepts,
+                        totals,
+                        issuerId,
+                        firstFiled,
+                        yearsFromReports: false,
+                        cancellationToken
+                    )
+                ).Where(row => row.FiscalPeriod == SecFiscalPeriod.Q4),
+            ]
+            : series;
         // Most series hold no quarter that stands or falls with its year, and need nothing more read.
         var quarters = rows.FindAll(row => row.FiscalPeriod != SecFiscalPeriod.FullYear);
         if (DerivedFourthQuarter.WithoutReplacedYears(quarters).Count == quarters.Count)
-            return (SumsOf(rows), []);
+            return (SumsOf(series), []);
 
         var lines = RevenueLines(concepts);
         var shown = annual.ReplaceAnnual(
@@ -155,7 +175,7 @@ public static class BankRevenueSeries
             .ToHashSet<FinancialFact>(ReferenceEqualityComparer.Instance);
         var dropped = quarters.FindAll(row => !kept.Contains(row));
         return (
-            SumsOf(rows.FindAll(row => !dropped.Contains(row))),
+            SumsOf(series.FindAll(row => !dropped.Contains(row))),
             dropped.Select(row => row.FiscalYear).ToHashSet()
         );
     }

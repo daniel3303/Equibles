@@ -819,6 +819,18 @@ public class FinancialFactsToolsBankRevenueTests : ParadeDbMcpTestBase
         await DbContext.Database.ExecuteSqlRawAsync("ANALYZE");
     }
 
+    // The one seeded bank's year end: recorded by a source, or filled in from its own annual reports.
+    private async Task PlaceYears(bool fromReports)
+    {
+        var bank = DbContext.Set<EquityIssuer>().Local.Single();
+        bank.FiscalYearEndMonth = 12;
+        bank.FiscalYearEndDay = 31;
+        bank.FiscalYearLabelOffset = 0;
+        if (fromReports)
+            bank.FiscalYearEndMonthChangedAt = DateTime.UtcNow;
+        await DbContext.SaveChangesAsync();
+    }
+
     // The rows of one fiscal year, by the period and the figure each shows.
     private async Task<Dictionary<string, string>> Series(string ticker, int year) =>
         (await FactsSut().GetFinancialFact(ticker, "revenue", maxResults: 200))
@@ -948,13 +960,7 @@ public class FinancialFactsToolsBankRevenueTests : ParadeDbMcpTestBase
             0000000009-23-000001 10-K 2023-03-06 2022-10-01 2022-12-31 2022 FY NII=95000 NONII=30000
             """
         );
-        var bank = DbContext.Set<EquityIssuer>().Local.Single();
-        bank.FiscalYearEndMonth = 12;
-        bank.FiscalYearEndDay = 31;
-        bank.FiscalYearLabelOffset = 0;
-        if (yearsFromReports)
-            bank.FiscalYearEndMonthChangedAt = DateTime.UtcNow;
-        await DbContext.SaveChangesAsync();
+        await PlaceYears(yearsFromReports);
 
         var tools = FactsSut();
         var history = await tools.GetFinancialFact("BANK", "revenue");
@@ -971,6 +977,86 @@ public class FinancialFactsToolsBankRevenueTests : ParadeDbMcpTestBase
             else
                 reading.Should().Contain("| 2021 | Q4 | $110,000,000");
         }
+    }
+
+    // Only the report on 2022 states 2021, beside a third quarter the next year's filing labels as its own. At a company
+    // whose years come from its reports, the year less its three quarters then shows in no reader. The profit, under
+    // 2021 throughout, dates the statement.
+    [Theory]
+    [InlineData(true, "2022 Q3", false)]
+    [InlineData(false, "2022 Q3", true)]
+    [InlineData(true, "2021 Q3", true)]
+    public async Task BankYearKnownOnlyAsAComparative_FourthQuarterNeedsTheYearsOwnLabels(
+        bool yearsFromReports,
+        string thirdQuarter,
+        bool shown
+    )
+    {
+        await SeedRecorded(
+            "BANK",
+            $"""
+            0000000009-21-000001 10-Q 2021-05-07 2021-01-01 2021-03-31 2021 Q1 NII=70000 NONII=15000 NI=20000
+            0000000009-21-000002 10-Q 2021-08-06 2021-04-01 2021-06-30 2021 Q2 NII=75000 NONII=20000 NI=21000
+            0000000009-21-000003 10-Q 2021-11-05 2021-07-01 2021-09-30 2021 Q3 NI=22000
+            0000000009-22-000003 10-Q 2022-11-04 2021-07-01 2021-09-30 {thirdQuarter} NII=80000 NONII=25000
+            0000000009-23-000001 10-K 2023-03-06 2021-01-01 2021-12-31 2021 FY NII=310000 NONII=90000 NI=87000
+            0000000009-23-000001 10-K 2023-03-06 2022-01-01 2022-12-31 2022 FY NII=380000 NONII=100000
+            """
+        );
+        await PlaceYears(yearsFromReports);
+        const string fourth = "$115,000,000";
+
+        var history = await FactsSut().GetFinancialFact("BANK", "revenue");
+        var statement = await StatementSut().GetFinancialStatement("BANK", "income", 2021, "Q4");
+
+        history.Should().Contain("| 2021 | FY | $400,000,000 |");
+        statement.Should().Contain("| $24,000,000 | USD | Derived quarter |");
+        if (shown)
+        {
+            history.Should().Contain($"| 2021 | Q4 | {fourth} (derived) |");
+            statement.Should().Contain($"| Revenue | {fourth} | USD | Derived quarter |");
+        }
+        else
+        {
+            history.Should().NotContain("| 2021 | Q4 |");
+            statement.Should().NotContain("| Revenue |");
+        }
+        // A comparison takes filed quarters alone, whatever the history works out.
+        (await FactsSut().CompareFinancialFact(["BANK"], "revenue", 2021, "Q4"))
+            .Should()
+            .NotContain(fourth);
+    }
+
+    // Two reports prove the fourth quarter of 2011 under its own label, and the later one also tags a total for it
+    // under 2012. The comparison reads the quarter off the bank's series, so it has to read the company's years as the
+    // history does: only where they come from its reports does the figure under 2011 keep the place.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SplitFourthQuarter_BesideATotalUnderTheNextYear_TheComparisonFollowsTheSeries(
+        bool yearsFromReports
+    )
+    {
+        await SeedRecorded(
+            "BANK",
+            """
+            0000000001-12-000001 10-K 2012-03-12 2011-10-01 2011-12-31 2011 Q4 NONII=3559 GROSS=18181 IE=4456 AFTER=11107 PROV2=2618 COST=10383 PRETAX=4283 NI=2615 TAX=1668
+            0000000001-13-000003 10-K 2013-03-13 2011-10-01 2011-12-31 2012 FY NII=13725 GROSS=18181 PROV2=2618 PRETAX=4283 NI=2615 REV=20000
+            0000000001-13-000003 10-K 2013-03-13 2011-01-01 2011-12-31 2011 FY NII=55000 NONII=14000
+            0000000001-13-000003 10-K 2013-03-13 2012-01-01 2012-12-31 2012 FY NII=56000 NONII=15000
+            """
+        );
+        await PlaceYears(yearsFromReports);
+        const string proven = "$17,284,000";
+
+        var history = await Series("BANK", 2011);
+        var compared = await FactsSut().CompareFinancialFact(["BANK"], "revenue", 2011, "Q4");
+
+        history["Q4"].Should().Be(yearsFromReports ? proven : "$20,000,000");
+        if (yearsFromReports)
+            compared.Should().Contain($"| {proven} |");
+        else
+            compared.Should().NotContain(proven);
     }
 
     // Each quarter's later report moves one part of the sum. Where its filings prove the sum all the same, every tool
