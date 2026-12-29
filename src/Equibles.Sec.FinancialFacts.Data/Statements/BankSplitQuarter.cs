@@ -1,3 +1,4 @@
+using Equibles.Sec.FinancialFacts.Data.Enums;
 using static Equibles.Sec.FinancialFacts.Data.Statements.BankSumEvidence;
 
 namespace Equibles.Sec.FinancialFacts.Data.Statements;
@@ -44,6 +45,7 @@ internal static class BankSplitQuarter
         if (
             TotalOf(evidence, own) is not { } total
             || Confirming(evidence, own, nearby) is not { Count: > 0 } confirming
+            || IdentifyQuarter(evidence, versions) is not { } quarter
         )
             return null;
         // A later filing that repeats either half changes nothing about the day the two first met.
@@ -52,7 +54,40 @@ internal static class BankSplitQuarter
             .OrderBy(c => c.Filed)
             .ThenBy(c => c.Accession, StringComparer.Ordinal)
             .First();
-        return (own, confirmed.Filed > stating.Filed ? confirmed : stating, total);
+        return (quarter, confirmed.Filed > stating.Filed ? confirmed : stating, total);
+    }
+
+    // Keep the earliest statement's fiscal label for the exact span. A later comparative
+    // can update the amount, but can carry the fiscal label of its report's current column.
+    private static Column? IdentifyQuarter(BankSumEvidence evidence, List<Column> versions)
+    {
+        var first = versions[^1];
+        var firstDay = versions.FindAll(c => c.Filed == first.Filed);
+        var stamps = firstDay
+            .SelectMany(c => evidence.Facts(c, Tags))
+            .Select(f => (f.FiscalYear, f.FiscalPeriod))
+            .Distinct()
+            .ToList();
+        if (
+            stamps is not [var stamp]
+            || stamp.FiscalYear <= 0
+            || stamp.FiscalPeriod is < SecFiscalPeriod.Q1 or > SecFiscalPeriod.Q4
+        )
+            return null;
+
+        // A later span in the same report can own the label even if it is a short
+        // transition quarter. The dates alone cannot assign a label to the comparative.
+        var reused = evidence.Columns.Any(c =>
+            c.Period.Days is > 0 and <= FiscalPeriodSpanDays.MaxQuarter
+            && c.Filed == first.Filed
+            && c.Period.IssuerId == first.Period.IssuerId
+            && c.Period.Unit == first.Period.Unit
+            && c.Period.End > first.Period.End
+            && !c.Period.IsSamePeriodAs(first.Period)
+            && firstDay.Exists(earliest => earliest.Accession == c.Accession)
+            && evidence.Facts(c, Tags).Exists(f => (f.FiscalYear, f.FiscalPeriod) == stamp)
+        );
+        return reused ? null : first;
     }
 
     // The total a column closes on by itself, although it tags no net interest income.

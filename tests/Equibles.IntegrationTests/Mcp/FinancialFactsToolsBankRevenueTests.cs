@@ -555,6 +555,50 @@ public class FinancialFactsToolsBankRevenueTests : ParadeDbMcpTestBase
             .Contain("| $17,283,000 |");
     }
 
+    [Fact]
+    public async Task SplitQuarter_ComparativeAndCurrentQuartersKeepTheirOwnPeriodsAndDates()
+    {
+        await SeedRecorded("BANK", RecordedBankQuarters.SplitQuarterWithCurrent("2012 Q2"));
+
+        var history = await FactsSut().GetFinancialFact("BANK", "revenue");
+        history
+            .Should()
+            .Contain(
+                "| 2011-04-01 | 2011-06-30 | 2011 | Q2 | $17,283,000 | USD | 10-K | 2013-03-13 | 0000000001-13-000003 |"
+            )
+            .And.Contain(
+                "| 2012-04-01 | 2012-06-30 | 2012 | Q2 | $18,000,000 | USD | 10-Q | 2012-08-07 | 0000000001-12-000002 |"
+            );
+        foreach (
+            var (year, value, form, filed) in new[]
+            {
+                (2011, "$17,283,000", "10-K", "2013-03-13"),
+                (2012, "$18,000,000", "10-Q", "2012-08-07"),
+            }
+        )
+        {
+            (await StatementRevenue("BANK", year, "Q2"))
+                .Should()
+                .Contain($"| {value} |")
+                .And.Contain($"| {year}-04-01 | {year}-06-30 | {form} | {filed} |");
+            (await FactsSut().CompareFinancialFact(["BANK"], "revenue", year, "Q2"))
+                .Should()
+                .Contain($"| {value} |")
+                .And.Contain($"| {year}-06-30 | {form} | {filed} |");
+        }
+
+        var statements = StatementSut();
+        (await statements.GetFinancialStatement("BANK", "income", 2011, "Q2", "2013-03-12"))
+            .Should()
+            .NotContain("$17,283,000");
+        (await statements.GetFinancialStatement("BANK", "income", 2011, "Q2", "2013-03-13"))
+            .Should()
+            .Contain("$17,283,000");
+        (await statements.GetFinancialStatement("BANK", "income", 2012, "Q2", "2012-08-07"))
+            .Should()
+            .Contain("$18,000,000");
+    }
+
     // A quarter two reports prove belongs to the series, so beside a year on another basis no reader shows it.
     [Theory]
     [InlineData("2011 Q2")]

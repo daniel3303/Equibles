@@ -114,6 +114,142 @@ public class BankSumProofTests
         shown.AsFirstFiled.Should().BeFalse();
     }
 
+    [Theory]
+    [InlineData("2011 Q2", false)]
+    [InlineData("2012 Q2", false)]
+    [InlineData("2012 Q2", true)]
+    [InlineData("2012 FY", true)]
+    public void SplitQuarter_AComparativeStampDoesNotTakeTheCurrentQuartersSlot(
+        string comparativeStamp,
+        bool reverse
+    )
+    {
+        var facts = RecordedBankQuarters.Read(
+            RecordedBankQuarters.SplitQuarterWithCurrent(comparativeStamp)
+        );
+        if (reverse)
+            facts.Reverse();
+        List<FinancialFact> Of(string line)
+        {
+            var id = Guid.NewGuid();
+            var components = facts
+                .Where(f => f.Tag == RecordedBankQuarters.Tags[line])
+                .Select(f => f.Fact)
+                .ToList();
+            components.ForEach(f => f.FinancialConceptId = id);
+            return components;
+        }
+
+        var bank = new BankTopLineFacts.Components(Of("NII"), Of("NONII"), [])
+            .With(BankSumProof.Of(facts));
+        var (folded, priority, withheld) = bank.Read(
+            [],
+            new Dictionary<Guid, int>(),
+            new Dictionary<Guid, FinancialConceptAliases.ConceptRef>(),
+            RevenueTotals.None
+        );
+        var (current, exclusions) = bank.WithoutContradicted(folded, withheld);
+        var shown = FlowFactRows.PickWithDerivedQuarters(
+            current,
+            priority,
+            true,
+            ComparableRevenueTotals.None,
+            [],
+            [],
+            null,
+            exclusions
+        );
+
+        shown.OrderBy(f => f.FiscalYear)
+            .Should()
+            .SatisfyRespectively(
+                comparative =>
+                {
+                    (comparative.FiscalYear, comparative.FiscalPeriod)
+                        .Should()
+                        .Be((2011, SecFiscalPeriod.Q2));
+                    comparative.PeriodStart.Should().Be(new DateOnly(2011, 4, 1));
+                    comparative.PeriodEnd.Should().Be(new DateOnly(2011, 6, 30));
+                    comparative.Value.Should().Be(17_283_000m);
+                    comparative.FiledDate.Should().Be(new DateOnly(2013, 3, 13));
+                    comparative.AccessionNumber.Should().Be("0000000001-13-000003");
+                    comparative.Form.Should().Be(DocumentType.TenK);
+                },
+                own =>
+                {
+                    (own.FiscalYear, own.FiscalPeriod).Should().Be((2012, SecFiscalPeriod.Q2));
+                    own.PeriodStart.Should().Be(new DateOnly(2012, 4, 1));
+                    own.PeriodEnd.Should().Be(new DateOnly(2012, 6, 30));
+                    own.Value.Should().Be(18_000_000m);
+                    own.FiledDate.Should().Be(new DateOnly(2012, 8, 7));
+                    own.AccessionNumber.Should().Be("0000000001-12-000002");
+                    own.Form.Should().Be(DocumentType.TenQ);
+                }
+            );
+    }
+
+    [Fact]
+    public void SplitQuarter_KeepsTheEarlierReportsNoncalendarFiscalStamp()
+    {
+        var facts = RecordedBankQuarters.Read(
+            RecordedBankQuarters.SplitQuarterWithCurrent("2012 Q2").Replace(
+                "10-Q 2011-08-08 2011-04-01 2011-06-30 2011 Q2",
+                "10-Q 2011-08-08 2011-04-01 2011-06-30 2012 Q1"
+            )
+        );
+
+        var shown = BankSumProof.Of(facts).Sums.Should().ContainSingle().Which;
+        (shown.FiscalYear, shown.FiscalPeriod).Should().Be((2012, SecFiscalPeriod.Q1));
+        shown.PeriodEnd.Should().Be(new DateOnly(2011, 6, 30));
+        shown.Value.Should().Be(17_283_000m);
+        shown.FiledDate.Should().Be(new DateOnly(2013, 3, 13));
+    }
+
+    [Fact]
+    public void SplitQuarter_ConflictingFirstStampsLeaveThePeriodUnresolved()
+    {
+        var facts = RecordedBankQuarters.Read(RecordedBankQuarters.SplitQuarter);
+        var first = RecordedBankQuarters.SplitQuarter.Split('\n')[0];
+        facts.AddRange(
+            RecordedBankQuarters.Read(
+                first.Replace("0000000001-11-000001", "0000000001-11-000002")
+                    .Replace("2011 Q2", "2011 Q3")
+            )
+        );
+
+        BankSumProof.Of(facts).Sums.Should().BeEmpty();
+        facts.Reverse();
+        BankSumProof.Of(facts).Sums.Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData("2012-04-01")]
+    [InlineData("2012-05-01")]
+    public void SplitQuarter_AnUnanchoredComparativeCannotBorrowTheReportsCurrentStamp(
+        string currentStart
+    )
+    {
+        var facts = RecordedBankQuarters
+            .Read(
+                RecordedBankQuarters
+                    .SplitQuarterWithCurrent("2012 Q2")
+                    .Replace("2012-04-01", currentStart)
+            )
+            .FindAll(f => f.Fact.FiledDate.Year != 2011);
+
+        BankSumProof.Of(facts).Sums.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void SplitQuarter_AQuarterStampAloneCannotEstablishAShortSpan()
+    {
+        var facts = RecordedBankQuarters.Read(
+            RecordedBankQuarters.SplitQuarter.Replace("2011-04-01", "2011-05-01")
+        );
+
+        BankSumProof.Of(facts).Sums.Should().BeEmpty();
+    }
+
     // An annual report stamps its comparatives into its own year. Repeats change neither the day nor the quarter's name.
     [Theory]
     [InlineData("2013 FY", "", "2013-03-13")]
