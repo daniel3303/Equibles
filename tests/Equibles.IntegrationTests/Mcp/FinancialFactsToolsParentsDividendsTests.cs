@@ -25,8 +25,6 @@ public class FinancialFactsToolsParentsDividendsTests(ParadeDbFixture fixture)
     private const string Minorities =
         "DividendsPaidToNoncontrollingInterestsClassifiedAsFinancingActivities";
 
-    private const string Operating = "CashFlowsFromUsedInOperatingActivities";
-
     // 2025 reports, in millions of the filer's currency, all shown here as dollars: Vinci's parts add up to its total within rounding, Equinor tags
     // a part with nothing to add it to, and Petrobras states no total.
     public static TheoryData<string, decimal?, decimal?, decimal?, string> Filers =>
@@ -91,6 +89,33 @@ public class FinancialFactsToolsParentsDividendsTests(ParadeDbFixture fixture)
         var facts = await Facts().GetFinancialFact("EC", "dividends-paid");
 
         facts.Should().Contain("$2,771,287,000,000").And.NotContain("$696,387,000,000");
+    }
+
+    // A report translates its newest year into a second currency, and states the split in one of the two alone. Each
+    // currency is judged on its own figures, and the filer's own, which its earlier year is stated in, still reads.
+    [Theory]
+    [InlineData("EUR", "80,000,000", "110,000,000")]
+    [InlineData("USD", "110,000,000", "80,000,000")]
+    public async Task EveryReader_TheSplitInOneCurrency_ReadsTheFilersOwn(
+        string own,
+        string expected,
+        string other
+    )
+    {
+        var issuer = Issuer("TWO");
+        var (start, end) = (new DateOnly(2025, 1, 1), new DateOnly(2025, 12, 31));
+        Add(issuer, Total, 100m, start, end, unit: "EUR");
+        Add(issuer, Parent, 80m, start, end, unit: "EUR");
+        Add(issuer, Minorities, 20m, start, end, unit: "EUR");
+        Add(issuer, Total, 110m, start, end, unit: "USD");
+        Add(issuer, Total, 90m, start.AddYears(-1), end.AddYears(-1), unit: own, filed: end);
+        // A filing states most of its rows in its own currency, which is how a reader of one period knows it.
+        foreach (var flow in new[] { "Operating", "Investing", "Financing" })
+            Add(issuer, $"CashFlowsFromUsedIn{flow}Activities", 400m, start, end, unit: own);
+        await DbContext.SaveChangesAsync();
+
+        foreach (var answer in await Answers("TWO"))
+            answer.Should().Contain(expected).And.NotContain(other);
     }
 
     // The later report states a parent's line with nothing to add it to, or restates the whole split.
