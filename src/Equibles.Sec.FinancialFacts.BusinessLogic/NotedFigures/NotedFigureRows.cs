@@ -39,6 +39,7 @@ internal sealed class NotedFigureRows
     // The rows for which one filing gives different amounts for the same dates, where a group holds those dates.
     private readonly HashSet<FinancialFact> _ambiguous = new(ReferenceEqualityComparer.Instance);
     private readonly HashSet<(FinancialFact Row, StatementLine Line)> _releaseCoveredLines = [];
+    private IReadOnlyCollection<FinancialFact> _statementRows;
 
     private NotedFigureRows(
         bool areBalances,
@@ -49,6 +50,7 @@ internal sealed class NotedFigureRows
     {
         _areBalances = areBalances;
         _figures = figures;
+        _statementRows = figures.Keys;
         _groups = new(ReferenceEqualityComparer.Instance);
         _ends = new(ReferenceEqualityComparer.Instance);
         if (groups.Count == 0)
@@ -270,23 +272,7 @@ internal sealed class NotedFigureRows
     private static bool AreNear(DateOnly one, DateOnly other) =>
         Math.Abs(one.DayNumber - other.DayNumber) <= NotedFigure.MaxPeriodGroupDays;
 
-    public bool IsEmpty => _figures.Count == 0;
-
-    /// <summary>
-    /// The release rows already selected for the requested alias. They occupy its period even when the release
-    /// uses another tag. Keep the host's group evidence for the notes that can still be shown.
-    /// </summary>
-    public void ExcludeReleases(IReadOnlyCollection<ReleaseStatementFigure> releases)
-    {
-        if (IsEmpty || releases.Count == 0)
-            return;
-        foreach (
-            var row in _figures
-                .Keys.Where(row => releases.Any(release => Covers(release, row)))
-                .ToList()
-        )
-            _figures.Remove(row);
-    }
+    public bool IsEmpty => _statementRows.Count == 0;
 
     /// <summary>
     /// The release rows already selected for this statement. A shared tag can still fill a line the release omits.
@@ -298,22 +284,42 @@ internal sealed class NotedFigureRows
     {
         if (IsEmpty || releases.Count == 0)
             return;
-        var byLine = releases.ToLookup(release => release.Line, release => release.Figure);
-        foreach (var (row, figure) in _figures.ToList())
+        foreach (var line in releases.ToLookup(release => release.Line, release => release.Figure))
         {
-            var lines = statementLines
-                .Where(line => RankOf(figure.Concept, line.Concepts) >= 0)
+            var named = _figures
+                .Where(entry => RankOf(entry.Value.Concept, line.Key.Concepts) >= 0)
+                .Select(entry => entry.Key)
                 .ToList();
-            var covered = lines
-                .Where(line => byLine[line].Any(release => Covers(release, row)))
-                .ToList();
+            var covered = named.Where(row => line.Any(release => Covers(release, row))).ToHashSet();
             if (covered.Count == 0)
                 continue;
-            if (covered.Count == lines.Count)
-                _figures.Remove(row);
-            else
-                _releaseCoveredLines.UnionWith(covered.Select(line => (row, line)));
+            // A covered winner cannot leave its losing alternatives to offer or date the same flow period.
+            if (!_areBalances)
+            {
+                foreach (var period in named.GroupBy(LabelOf))
+                {
+                    var end = period.Max(row => row.PeriodEnd);
+                    var candidates = Dated(period, end);
+                    if (
+                        covered.Contains(
+                            Preferred(candidates, line.Key.Concepts, earliestFiled: false)
+                        )
+                    )
+                        _releaseCoveredLines.UnionWith(period.Select(row => (row, line.Key)));
+                }
+            }
+            _releaseCoveredLines.UnionWith(covered.Select(row => (row, line.Key)));
         }
+        if (_releaseCoveredLines.Count > 0)
+            _statementRows = _figures
+                .Where(entry =>
+                    statementLines.Any(line =>
+                        RankOf(entry.Value.Concept, line.Concepts) >= 0
+                        && !_releaseCoveredLines.Contains((entry.Key, line))
+                    )
+                )
+                .Select(entry => entry.Key)
+                .ToList();
     }
 
     private bool Covers(ReleaseStatementFigure release, FinancialFact row)
@@ -322,10 +328,10 @@ internal sealed class NotedFigureRows
             return false;
         if (_areBalances)
             return release.PeriodEnd == row.PeriodEnd;
-        // A release can stamp a running total with a quarter. Its inclusive span still has to be discrete.
+        // A running total can carry a quarter's stamp. The release reader and the statement use elapsed days.
         if (
             row.FiscalPeriod is >= SecFiscalPeriod.Q1 and <= SecFiscalPeriod.Q4
-            && release.PeriodEnd.DayNumber - release.PeriodStart.DayNumber + 1
+            && release.PeriodEnd.DayNumber - release.PeriodStart.DayNumber
                 > FiscalPeriodSpanDays.MaxQuarter
         )
             return false;
@@ -342,7 +348,7 @@ internal sealed class NotedFigureRows
 
     /// <summary>The fiscal periods that have a figure.</summary>
     public IEnumerable<(int FiscalYear, SecFiscalPeriod FiscalPeriod)> Periods =>
-        _figures.Keys.Select(row => (row.FiscalYear, row.FiscalPeriod)).Distinct();
+        _statementRows.Select(LabelOf).Distinct();
 
     /// <summary>The figure a row was made from; null for any other fact.</summary>
     public NotedFigure Of(FinancialFact fact) =>
@@ -350,8 +356,8 @@ internal sealed class NotedFigureRows
 
     /// <summary>The latest day a figure of the fiscal period ends on; null where it has none.</summary>
     public DateOnly? EndOf(int fiscalYear, SecFiscalPeriod fiscalPeriod) =>
-        _figures
-            .Keys.Where(row => row.FiscalYear == fiscalYear && row.FiscalPeriod == fiscalPeriod)
+        _statementRows
+            .Where(row => row.FiscalYear == fiscalYear && row.FiscalPeriod == fiscalPeriod)
             .Max(row => (DateOnly?)row.PeriodEnd);
 
     /// <summary>
@@ -361,7 +367,7 @@ internal sealed class NotedFigureRows
     public (DateOnly First, DateOnly Last) EndsAround(
         (int FiscalYear, SecFiscalPeriod FiscalPeriod) label,
         DateOnly periodEnd
-    ) => Hull(DatedOnStatement(label, periodEnd), periodEnd);
+    ) => Hull(DatedOnStatement(label, periodEnd, _statementRows), periodEnd);
 
     /// <summary>
     /// The row for one line of the statement of a fiscal period that ends on <paramref name="periodEnd"/>; null where
@@ -371,21 +377,41 @@ internal sealed class NotedFigureRows
         StatementLine line,
         (int FiscalYear, SecFiscalPeriod FiscalPeriod) label,
         DateOnly periodEnd
-    ) =>
-        Preferred(
-            DatedOnStatement(label, periodEnd)
-                .Where(row => !_releaseCoveredLines.Contains((row, line))),
-            line.Concepts,
-            earliestFiled: false
-        );
+    )
+    {
+        var candidates = DatedOnStatement(label, periodEnd, _figures.Keys);
+        if (_releaseCoveredLines.Count > 0)
+            candidates = UncoveredOnStatement(candidates.ToList(), line);
+        var row = Preferred(candidates, line.Concepts, earliestFiled: false);
+        return row != null && !_ambiguous.Contains(row) ? row : null;
+    }
+
+    private IEnumerable<FinancialFact> UncoveredOnStatement(
+        IReadOnlyList<FinancialFact> candidates,
+        StatementLine line
+    )
+    {
+        bool Covered(FinancialFact row) => _releaseCoveredLines.Contains((row, line));
+        if (!candidates.Any(Covered))
+            return candidates;
+        // A stored fact can anchor a statement on an earlier day. Preserve the choice at that anchor
+        // within each fiscal period, including when a distinct period ends on the same day.
+        var coveredLabels = candidates
+            .GroupBy(LabelOf)
+            .Where(period => Covered(Preferred(period, line.Concepts, earliestFiled: false)))
+            .Select(period => period.Key)
+            .ToHashSet();
+        return candidates.Where(row => !Covered(row) && !coveredLabels.Contains(LabelOf(row)));
+    }
 
     // The rows that end on the statement's day, whatever label their report gives them, and those of a group of the
     // statement's own label that end near it. Another label's group says nothing of this period's days.
     private IEnumerable<FinancialFact> DatedOnStatement(
         (int FiscalYear, SecFiscalPeriod FiscalPeriod) label,
-        DateOnly periodEnd
+        DateOnly periodEnd,
+        IEnumerable<FinancialFact> rows
     ) =>
-        Dated(_figures.Keys, periodEnd)
+        Dated(rows, periodEnd)
             .Where(row =>
                 (row.PeriodEnd == periodEnd || LabelOf(row) == label)
                 && (_areBalances || StatementLineFacts.MeasuresGranularity(row, label.FiscalPeriod))
@@ -406,12 +432,14 @@ internal sealed class NotedFigureRows
     /// <param name="concepts">The line's concepts, preferred first.</param>
     /// <param name="form">Keeps the figures filed on this form; null keeps all.</param>
     /// <param name="earliestFiled">Takes a period's first filed figure instead of its latest.</param>
+    /// <param name="releases">The release figures this answer prints for the alias.</param>
     public List<FinancialFact> Beside(
         IReadOnlyCollection<FinancialFact> shown,
         IReadOnlyCollection<FinancialFact> stored,
         IReadOnlyList<FinancialConceptAliases.ConceptRef> concepts,
         DocumentType form,
-        bool earliestFiled
+        bool earliestFiled,
+        IReadOnlyCollection<ReleaseStatementFigure> releases
     ) =>
         _figures
             .Keys.Where(row =>
@@ -427,12 +455,14 @@ internal sealed class NotedFigureRows
             .Select(period =>
                 Preferred(Dated(period, period.Max(row => row.PeriodEnd)), concepts, earliestFiled)
             )
-            .Where(row => row != null)
+            .Where(row => row != null && !_ambiguous.Contains(row))
             // A later report can restate the period under its own label; the earliest label is the period's own.
             .GroupBy(row => _chains.GetValueOrDefault(DatesOf(row), DatesOf(row)))
             .SelectMany(chain =>
                 OnePerPeriod(chain.OrderBy(row => row.FiscalYear).ThenBy(row => row.FiscalPeriod))
             )
+            // Choose the note and its fiscal label first so a release never promotes a losing note.
+            .Where(row => !releases.Any(release => Covers(release, row)))
             .ToList();
 
     // The first of the rows that are near each other. Rows with the same dates always are.
@@ -497,7 +527,9 @@ internal sealed class NotedFigureRows
             )
             .ToHashSet();
         var ends = Hull(
-            DatedOnStatement(label, periodEnd).Where(other => LabelOf(other) == label).Append(row),
+            DatedOnStatement(label, periodEnd, _statementRows)
+                .Where(other => LabelOf(other) == label)
+                .Append(row),
             periodEnd
         );
         return stored.Any(fact =>
@@ -556,8 +588,7 @@ internal sealed class NotedFigureRows
                 .ThenBy(entry => entry.Row.FiscalPeriod)
                 .ThenBy(entry => _figures[entry.Row].Note, StringComparer.Ordinal)
                 .ThenBy(entry => _figures[entry.Row].CardNote, StringComparer.Ordinal);
-        var row = ranked.Select(entry => entry.Row).FirstOrDefault();
-        return row != null && _ambiguous.Contains(row) ? null : row;
+        return ranked.Select(entry => entry.Row).FirstOrDefault();
     }
 
     private static int RankOf(

@@ -63,6 +63,182 @@ public class NotedFigureReleasePrecedenceTests : NotedFigureTestBase
     }
 
     [Fact]
+    public async Task Tools_ReleaseCoversTheWinningEnd_DoesNotPromoteTheEarlierNote()
+    {
+        var stock = Issuer("ACME");
+        YearOf(stock, NetIncome, 2023, 50m);
+        var notes = new NotedHost(
+            Noted(NetIncome, 100m),
+            Noted(NetIncome, 99m, end: "2024-12-28") with
+            {
+                FiledDate = new DateOnly(2025, 3, 1),
+                AccessionNumber = "ACME-2025-03-01",
+            }
+        );
+        await Db.SaveChangesAsync();
+
+        Assert.Equal(
+            100_000_000m,
+            Assert.Single((await ReadHistory(notes)).Capture.NotedRows).Value
+        );
+        Assert.Contains("$100,000,000", (await ReadStatement(notes)).Text);
+
+        Release(stock, NetIncome);
+        await Db.SaveChangesAsync();
+        var history = await ReadHistory(notes, maxResults: 1);
+        var statement = await ReadStatement(notes);
+
+        Assert.Contains("$88,000,000", history.Text);
+        Assert.Contains("$88,000,000", statement.Text);
+        Assert.Multiple(
+            () => Assert.DoesNotContain("$99,000,000", history.Text),
+            () => Assert.Contains("$50,000,000", history.Text),
+            () => Assert.Empty(history.Capture.NotedRows),
+            () => Assert.Equal(1, history.Capture.TotalPeriods),
+            () => Assert.Equal(50_000_000m, Assert.Single(history.Capture.Rows).Value),
+            () => Assert.DoesNotContain("$99,000,000", statement.Text),
+            () => Assert.Equal(2023, statement.Capture.FiscalYear),
+            () => Assert.Equal(50_000_000m, Assert.Single(statement.Capture.Lines).Fact.Value)
+        );
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Tools_ReleaseCoversTheGroupedStart_DoesNotPromoteAnotherStart(bool original)
+    {
+        var stock = Issuer("ACME");
+        YearOf(stock, NetIncome, 2023, 50m);
+        var later = Noted(NetIncome, 99m) with
+        {
+            PeriodGroup = "year",
+            FiledDate = new DateOnly(2025, 3, 1),
+            AccessionNumber = "ACME-2025-03-01",
+        };
+        var first = Noted(NetIncome, 100m, end: "2024-12-30") with { PeriodGroup = "year" };
+        var column = Noted(NetIncome, 98m) with { FiscalYear = 2025 };
+        var otherStart = column with
+        {
+            PeriodStart = new DateOnly(2024, 1, 9),
+            Value = 97_000_000m,
+        };
+        var notes = new NotedHost(first, later, column, otherStart);
+        await Db.SaveChangesAsync();
+
+        var before = await ReadHistory(notes, original: original);
+        Assert.Equal(
+            original ? 100_000_000m : 99_000_000m,
+            Assert.Single(before.Capture.NotedRows).Value
+        );
+        Assert.DoesNotContain("$97,000,000", (await ReadStatement(notes)).Text);
+
+        Release(stock, NetIncome);
+        await Db.SaveChangesAsync();
+        var history = await ReadHistory(notes, original: original);
+        var statement = await ReadStatement(notes);
+
+        Assert.Contains("$88,000,000", history.Text);
+        Assert.Contains("$88,000,000", statement.Text);
+        Assert.Multiple(
+            () => Assert.DoesNotContain("$97,000,000", history.Text),
+            () => Assert.Empty(history.Capture.NotedRows),
+            () => Assert.Equal(1, history.Capture.TotalPeriods),
+            () => Assert.DoesNotContain("$97,000,000", statement.Text),
+            () => Assert.Equal(2023, statement.Capture.FiscalYear)
+        );
+    }
+
+    [Fact]
+    public async Task Tools_ReleaseMatchesTheLongestDiscreteQuarter_OnlyShowsTheRelease()
+    {
+        var stock = Issuer("ACME");
+        Release(stock, NetIncome, end: "2024-04-29", period: SecFiscalPeriod.Q1);
+        await Db.SaveChangesAsync();
+        var notes = new NotedHost(Noted(NetIncome, period: SecFiscalPeriod.Q1, end: "2024-04-29"));
+        var history = await ReadHistory(notes, period: "Q1");
+        var statement = await ReadStatement(notes, period: "Q1");
+
+        Assert.Multiple(
+            () => Assert.Contains("| Q1 | $88,000,000", history.Text),
+            () => Assert.DoesNotContain("$77,000,000", history.Text),
+            () => Assert.Null(history.Capture),
+            () => Assert.Contains("| Q1 | $88,000,000", statement.Text),
+            () => Assert.DoesNotContain("$77,000,000", statement.Text),
+            () => Assert.Null(statement.Capture)
+        );
+    }
+
+    [Fact]
+    public async Task Tools_ReleaseCoversAnEarlierEnd_KeepsTheLaterNotedPeriod()
+    {
+        var stock = Issuer("ACME");
+        Release(stock, NetIncome, end: "2024-12-28");
+        await Db.SaveChangesAsync();
+        var notes = new NotedHost(Noted(NetIncome), Noted(NetIncome, 99m, end: "2024-12-28"));
+
+        var history = await ReadHistory(notes);
+        var statement = await ReadStatement(notes);
+
+        Assert.Contains("$88,000,000", history.Text);
+        Assert.Contains("$88,000,000", statement.Text);
+        Assert.Equal(77_000_000m, Assert.Single(history.Capture.NotedRows).Value);
+        Assert.Equal(1, history.Capture.TotalPeriods);
+        Assert.Equal(2024, statement.Capture.FiscalYear);
+        Assert.Equal(77_000_000m, Assert.Single(statement.Capture.Lines).Fact.Value);
+    }
+
+    [Fact]
+    public async Task Tools_ReleaseCoversOneLabel_KeepsTheDistinctSpanEndingOnTheSameDay()
+    {
+        var stock = Issuer("ACME");
+        Release(stock, NetIncome);
+        await Db.SaveChangesAsync();
+        var distinct = Noted(NetIncome, 97m, start: "2024-01-11") with { FiscalYear = 2025 };
+        var notes = new NotedHost(Noted(NetIncome), distinct);
+
+        var history = await ReadHistory(notes);
+        var statement = await ReadStatement(notes);
+
+        Assert.Contains("$88,000,000", history.Text);
+        Assert.Contains("$88,000,000", statement.Text);
+        Assert.Equal(97_000_000m, Assert.Single(history.Capture.NotedRows).Value);
+        Assert.Equal(2025, statement.Capture.FiscalYear);
+        Assert.Equal(distinct.PeriodStart, Assert.Single(statement.Capture.Lines).Fact.PeriodStart);
+    }
+
+    [Fact]
+    public async Task Statement_ReleaseCoversTheNoteAtAFiledAnchor_DoesNotPromoteItsAlternative()
+    {
+        var stock = Issuer("ACME");
+        Fact(
+            stock,
+            Revenue,
+            50m,
+            "2024-01-01",
+            "2024-12-28",
+            SecFiscalPeriod.FullYear,
+            "2025-02-20",
+            DocumentType.TwentyF
+        );
+        var notes = new NotedHost(
+            Noted(NetIncome),
+            Noted(NetIncome, 99m, end: "2024-12-28"),
+            Noted(NetIncome, 98m, start: "2024-01-09", end: "2024-12-28")
+        );
+        await Db.SaveChangesAsync();
+        Assert.Contains("$99,000,000", (await ReadStatement(notes)).Text);
+
+        Release(stock, NetIncome, end: "2024-12-28", filed: "2025-02-25");
+        await Db.SaveChangesAsync();
+        var statement = await ReadStatement(notes);
+
+        Assert.Contains("$88,000,000", statement.Text);
+        Assert.DoesNotContain("$98,000,000", statement.Text);
+        Assert.Equal(2024, statement.Capture.FiscalYear);
+        Assert.Equal("Revenue", Assert.Single(statement.Capture.Lines).Label);
+    }
+
+    [Fact]
     public async Task History_ReleaseOutsideTheFormOrBounds_LeavesTheNotedFigureEligible()
     {
         var stock = Issuer("ACME");

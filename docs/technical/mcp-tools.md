@@ -119,9 +119,10 @@ API hosts should return the period end with every issued count, use `FactSplitRe
 Both tools tell an `INotedFigureSource` the day they answer for (`NotedFigureReadContext.KnownOn`, null for today) before it chooses its figures, so a filing after a statement's `asOf` day cannot take away what was open then; what was filed after that day is still left out. Of the figures for one flow period, those with the latest end count. Where filings date the period up to seven days apart and the host proves it with a key (`NotedFigure.PeriodGroup`), the form, concept and filing decide among all of them, and the row prints the chosen filing's own dates. A fact stored for any of those days comes before all of them. A key joins no balances and no two fiscal labels. Reports that date the same year under labels of their own are one row in a history, the earliest label's, also where only another label's key ties their dates, as long as the two rows start and end within seven days of each other. One whose figures lie further apart is refused with a logged warning, and they are read as without it. A statement takes a figure of a near day only from a group of its own fiscal label; another label's figure counts there only where it ends on the statement's day. One filing with both ends or two starts is read by the later end, then by the earlier start. If it is given two different amounts for the same concept, label and dates of a group, neither is shown and a warning is logged.
 
 When an answer includes a preliminary earnings-release figure, that figure takes precedence over a noted figure
-for the same line and reporting span. The tools resolve this before counting history results or choosing the
-statement period. A release pointer or a preliminary figure excluded by the request leaves the noted figure
-eligible. A quarter and a year-to-date span can end on the same day and cover different periods.
+for the same line and reporting span. The tools choose the preferred note before applying release precedence,
+and resolve the overlap before counting history results or choosing the statement period. A release pointer or a
+preliminary figure excluded by the request leaves the noted figure eligible. A quarter and a year-to-date span can
+end on the same day and cover different periods.
 
 `FinancialStatementTools`:
 

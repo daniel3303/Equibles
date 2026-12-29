@@ -701,7 +701,6 @@ public class FinancialFactsTools
                             )
                             .ToList()
                         : [];
-                noted.ExcludeReleases(releaseFigures);
                 // Every row is chosen and worked out by here. The noted rows keep to a list of their own, which only
                 // the table and its notes read. A stored fact comes first even where this reading shows none for its
                 // period, because a form filter or a rule left it out.
@@ -710,7 +709,8 @@ public class FinancialFactsTools
                     filedFacts,
                     conceptRefs,
                     formFilter,
-                    earliestFiled: asOriginallyReported
+                    earliestFiled: asOriginallyReported,
+                    releaseFigures
                 );
                 if (
                     periodFilter is SecFiscalPeriod.H1 or SecFiscalPeriod.H2
@@ -841,17 +841,15 @@ public class FinancialFactsTools
                             .. HalfYearRows(onRecord, false, null),
                         ];
                     }
-                    onRecord =
-                    [
-                        .. onRecord,
-                        .. noted.Beside(
-                            onRecord,
-                            filedFacts,
-                            conceptRefs,
-                            form: null,
-                            earliestFiled: false
-                        ),
-                    ];
+                    var onRecordNotes = noted.Beside(
+                        onRecord,
+                        filedFacts,
+                        conceptRefs,
+                        form: null,
+                        earliestFiled: false,
+                        releaseFigures
+                    );
+                    onRecord = [.. onRecord, .. onRecordNotes];
                     if (onRecord.Count == 0)
                         partialNote ??= PartialRevenueNote(stock, partialRevenue);
                     return (
@@ -866,7 +864,11 @@ public class FinancialFactsTools
                             filedFacts.Count > 0
                                 || facts.Count > 0
                                 || statedAnnual?.Count > 0
-                                || !noted.IsEmpty
+                                || (
+                                    releaseFigures.Count == 0
+                                        ? !noted.IsEmpty
+                                        : onRecordNotes.Count > 0
+                                )
                                 || onRecord.Exists(BankStatedTotals.IsStated),
                             onRecord,
                             formFilter != null,
