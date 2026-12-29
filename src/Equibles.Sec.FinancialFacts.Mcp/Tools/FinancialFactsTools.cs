@@ -457,7 +457,17 @@ public class FinancialFactsTools
                     if (!asOriginallyReported && formFilter == null)
                         (facts, withheld) = bank.WithoutContradicted(facts, withheld);
                 }
-                if (noOwnConcepts && noted.IsEmpty && facts.Count == 0)
+                if (
+                    noOwnConcepts
+                    && noted.IsEmpty
+                    && facts.Count == 0
+                    && (
+                        bank == null
+                        || BankStatedCandidates
+                            .Of([bank.Proof], _ => true, asOriginallyReported)
+                            .IsEmpty
+                    )
+                )
                     return NothingIngested();
                 // The operating-expenses and total-costs lines continue through a filer's
                 // operating costs where its history proves them one line (OperatingCostsContinuation).
@@ -636,15 +646,9 @@ public class FinancialFactsTools
                         original,
                         onForm
                     );
-                // A noted figure the history shows without the quarters as first filed keeps its place: one they add
-                // for its period leaves again, while one they only label is a row shown anyway. Without them the
-                // history also drops the fourth quarter of a year since replaced, so that one is added.
-                List<FinancialFact> BesideNoted(
-                    List<FinancialFact> rows,
-                    IReadOnlyCollection<FinancialFact> halfYearRows
-                )
+                List<FinancialFact> ReadWithoutFirstFiled(List<FinancialFact> rows)
                 {
-                    if (noted.IsEmpty || firstFiled == null || !rows.Exists(f => f.AsFirstFiled))
+                    if (!rows.Exists(f => f.AsFirstFiled))
                         return rows;
                     var without = PickRows(
                         concept,
@@ -659,33 +663,76 @@ public class FinancialFactsTools
                         firstFiled: null,
                         withheld
                     );
-                    without = DerivedFourthQuarter.WithoutReplacedYears([
+                    return DerivedFourthQuarter.WithoutReplacedYears([
                         .. without.Where(f => f.FiscalPeriod != SecFiscalPeriod.FullYear),
                         .. rows.Where(f => f.FiscalPeriod == SecFiscalPeriod.FullYear),
                     ]);
-                    var added = rows.FindAll(f =>
-                        f.AsFirstFiled
-                        && !without.Exists(own =>
-                            (own.PeriodStart, own.PeriodEnd, own.Unit)
-                            == (f.PeriodStart, f.PeriodEnd, f.Unit)
-                        )
-                    );
-                    if (added.Count == 0)
-                        return rows;
-                    var notedWithout = noted.Beside(
-                        [.. rows.Except(added), .. halfYearRows],
+                }
+
+                // A first-filed quarter that merely labels a row stays. An addition can only fill a period that the
+                // completed current reading and the host's notes both leave empty.
+                List<FinancialFact> BesideNoted(
+                    List<FinancialFact> rows,
+                    List<FinancialFact> current,
+                    IReadOnlyCollection<FinancialFact> halfYearRows
+                )
+                {
+                    var stated = current.FindAll(BankStatedTotals.IsStated);
+                    var notes = noted.Beside(
+                        [.. current, .. halfYearRows],
                         filedFacts,
                         conceptRefs,
                         form: null,
                         earliestFiled: false
                     );
-                    return rows.FindAll(f =>
-                        !added.Contains(f) || !notedWithout.Exists(row => noted.Fills(f, row))
-                    );
+                    return
+                    [
+                        .. rows.Where(f =>
+                            !f.AsFirstFiled
+                            || BankStatedTotals.IsMissing(f, stated)
+                                && (current.Exists(own =>
+                                    (own.PeriodStart, own.PeriodEnd, own.Unit)
+                                    == (f.PeriodStart, f.PeriodEnd, f.Unit)
+                                ) || !notes.Exists(row => noted.Fills(f, row)))
+                        ),
+                        .. stated,
+                    ];
                 }
-                var halfYears = HalfYearRows(picked, asOriginallyReported, formFilter);
+                var withoutFirstFiled = ReadWithoutFirstFiled(picked);
+                var halfYears = HalfYearRows(withoutFirstFiled, asOriginallyReported, formFilter);
                 derived.UnionWith(halfYears.Where(f => f.WorkedOutFrom != null));
-                picked = BesideNoted(picked, halfYears);
+                bool InRequestedSpan(FinancialFact f) =>
+                    (periodFilter == null || f.FiscalPeriod == periodFilter.Value)
+                    && (fromBound == null || f.PeriodEnd >= fromBound.Value)
+                    && (toBound == null || f.PeriodEnd <= toBound.Value);
+                // A bank's total only its own statement names fills what is still missing, after every figure is
+                // worked out, and only for periods this request can show (BankStatedTotals).
+                List<FinancialFact> finished = [.. withoutFirstFiled, .. halfYears];
+                var bankTotals =
+                    bank == null
+                        ? BankStatedTotals.None
+                        : await BankStatedTotalFacts.Load(
+                            _financialFactRepository,
+                            [bank.Proof],
+                            filedFacts,
+                            conceptsById,
+                            // A host that states annual figures its own way answers for every year.
+                            figure =>
+                                InRequestedSpan(figure)
+                                && (
+                                    statedAnnual == null
+                                    || figure.FiscalPeriod != SecFiscalPeriod.FullYear
+                                )
+                                && BankStatedTotals.IsMissing(figure, finished),
+                            asOriginallyReported: asOriginallyReported
+                        );
+                var current = bankTotals.Fill(withoutFirstFiled, asOriginallyReported, formFilter);
+                picked = ReferenceEquals(picked, withoutFirstFiled)
+                    ? current
+                    : BesideNoted(picked, current, halfYears);
+                var latestStated = current
+                    .Where(BankStatedTotals.IsStated)
+                    .Max(f => (DateOnly?)f.PeriodEnd);
                 // Every row is chosen and worked out by here. The noted rows keep to a list of their own, which only
                 // the table and its notes read. A stored fact comes first even where this reading shows none for its
                 // period, because a form filter or a rule left it out.
@@ -714,6 +761,11 @@ public class FinancialFactsTools
                         : facts.Count == 0
                             ? null
                             : facts.Max(f => f.PeriodEnd);
+                if (
+                    latestStated is { } statedEnd
+                    && (aliasLatestPeriodEnd == null || statedEnd > aliasLatestPeriodEnd)
+                )
+                    aliasLatestPeriodEnd = statedEnd;
                 // A noted row is on record, so it moves the end of what the note calls missing.
                 if (
                     notedRows.Max(f => (DateOnly?)f.PeriodEnd) is { } notedEnd
@@ -727,11 +779,7 @@ public class FinancialFactsTools
                 );
                 var perPeriod = picked
                     .Concat(notedRows)
-                    .Where(f =>
-                        (fromBound == null || f.PeriodEnd >= fromBound.Value)
-                        && (toBound == null || f.PeriodEnd <= toBound.Value)
-                        && (periodFilter == null || f.FiscalPeriod == periodFilter.Value)
-                    )
+                    .Where(InRequestedSpan)
                     .OrderByDescending(f => f.PeriodEnd)
                     .ToList();
 
@@ -755,9 +803,7 @@ public class FinancialFactsTools
                 var partialRevenue = bank?.PartialOnly(withheld, facts, conceptsById, picked) ?? [];
                 bool IsAskedFor(FinancialFact f) =>
                     (formFilter == null || StatementTableForms.Filed(f.Form) == formFilter)
-                    && (periodFilter == null || f.FiscalPeriod == periodFilter.Value)
-                    && f.PeriodEnd >= (fromBound ?? DateOnly.MinValue)
-                    && f.PeriodEnd <= (toBound ?? DateOnly.MaxValue);
+                    && InRequestedSpan(f);
                 var partialNote = PartialRevenueNote(
                     stock,
                     partialRevenue.Where(f =>
@@ -846,10 +892,14 @@ public class FinancialFactsTools
                             firstFiled,
                             withheld
                         );
-                        var onRecordHalfYears = HalfYearRows(onRecord, false, null);
+                        var without = ReadWithoutFirstFiled(onRecord);
+                        var onRecordHalfYears = HalfYearRows(without, false, null);
+                        var filled = bankTotals.Fill(without);
                         onRecord =
                         [
-                            .. BesideNoted(onRecord, onRecordHalfYears),
+                            .. (ReferenceEquals(onRecord, without)
+                                ? filled
+                                : BesideNoted(onRecord, filled, onRecordHalfYears)),
                             .. onRecordHalfYears,
                         ];
                     }
@@ -878,7 +928,8 @@ public class FinancialFactsTools
                             filedFacts.Count > 0
                                 || facts.Count > 0
                                 || statedAnnual?.Count > 0
-                                || !noted.IsEmpty,
+                                || !noted.IsEmpty
+                                || onRecord.Exists(BankStatedTotals.IsStated),
                             onRecord,
                             formFilter != null,
                             companyLatestPeriodEnd

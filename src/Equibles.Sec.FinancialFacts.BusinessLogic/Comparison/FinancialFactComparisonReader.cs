@@ -492,6 +492,9 @@ public class FinancialFactComparisonReader
                             partialRevenue.Add(stockId);
                     }
                 }
+                // A bank can print the total of the line it never tags in its own statement.
+                foreach (var stated in await StatedBankTotals(proofs, best, year, period))
+                    best[stated.EquityIssuerId] = stated;
             }
             if (foldsRevenue && period == SecFiscalPeriod.FullYear)
                 best = await WithLaterReports(best, conceptPriority.Keys.ToList(), conceptsById);
@@ -567,13 +570,63 @@ public class FinancialFactComparisonReader
         return new FinancialFactComparison(bestByStock, mistaggedStockIds, conceptsById)
         {
             Annual = annual,
-            PartialRevenueIssuerIds = partialRevenue,
+            PartialRevenueIssuerIds = partialRevenue
+                .Where(id => !bestByStock.ContainsKey(id))
+                .ToHashSet(),
             Calculations = new FactCalculations(
                 _factCalculationReader,
                 annual,
                 hostNetIncome.Values
             ),
         };
+    }
+
+    // The period's total of each bank left without one, where its own statement proves it, as GetFinancialFact shows it.
+    // The year's other revenue is read with it: a year keeps one measure.
+    private async Task<List<FinancialFact>> StatedBankTotals(
+        Dictionary<Guid, BankSumProof> proofs,
+        IReadOnlyDictionary<Guid, FinancialFact> best,
+        int year,
+        SecFiscalPeriod period
+    )
+    {
+        bool IsMissing(FinancialFact figure) =>
+            (figure.FiscalYear, figure.FiscalPeriod) == (year, period)
+            && !best.ContainsKey(figure.EquityIssuerId);
+
+        var issuerIds = BankStatedCandidates.Of(proofs.Values, IsMissing).IssuerIds;
+        if (issuerIds.Count == 0)
+            return [];
+        FinancialConceptAliases.TryResolve(BankTopLine.RevenueAlias, out var refs);
+        var lines = (
+            await _financialConceptRepository.Resolve(
+                refs.Select(c => c.Taxonomy).Distinct().ToList(),
+                refs.Select(c => c.Tag).Distinct().ToList()
+            )
+        )
+            .Where(line => refs.Any(c => (c.Taxonomy, c.Tag) == (line.Taxonomy, line.Tag)))
+            .ToList();
+        var conceptsById = lines.ToDictionary(
+            line => line.Id,
+            line => new FinancialConceptAliases.ConceptRef(line.Taxonomy, line.Tag)
+        );
+        // No stored revenue concept means no revenue, and an empty list of lines would read every line.
+        List<FinancialFact> revenue =
+            lines.Count == 0
+                ? []
+                : await _financialFactRepository
+                    .GetConsolidatedByIssuerIds(issuerIds, lines)
+                    .AsNoTracking()
+                    .Where(f => f.FiscalYear == year && f.PeriodType == FactPeriodType.Duration)
+                    .ToListAsync();
+        var stated = await BankStatedTotalFacts.Load(
+            _financialFactRepository,
+            [.. issuerIds.Select(id => proofs[id])],
+            revenue,
+            conceptsById,
+            IsMissing
+        );
+        return [.. issuerIds.SelectMany(id => stated.For(id).Fill([]))];
     }
 
     // A year a later annual report restates under another tag reads that report's figure, as GetFinancialFact shows it

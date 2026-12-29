@@ -47,15 +47,20 @@ public sealed class BankSumProof
         List<FinancialFact> refused,
         IReadOnlySet<Column> gross,
         List<(RevenuePeriod Period, decimal Part)> partial = null,
-        List<FinancialFact> splits = null
+        List<FinancialFact> splits = null,
+        BankSumEvidence evidence = null
     )
     {
+        Evidence = evidence;
         Sums = sums;
         Refused = refused;
         _gross = gross;
         _partial = partial ?? [];
         _splits = splits ?? [];
     }
+
+    /// <summary>The filings' lines the proof was read from; null where they prove and withhold nothing.</summary>
+    internal BankSumEvidence Evidence { get; }
 
     /// <summary>
     /// One figure for each period of which no sum may be shown or worked out: a filing tags its net interest income
@@ -168,7 +173,8 @@ public sealed class BankSumProof
                 refused,
                 evidence.GrossColumns,
                 partial,
-                splits
+                splits,
+                evidence
             );
     }
 
