@@ -65,9 +65,12 @@ public class BacktestPriceLoader
         CancellationToken cancellationToken = default
     )
     {
+        static bool NeedsPrice(BacktestPosition position) =>
+            !position.IsOption && position.Value > 0;
+
         var requested = snapshots
             .SelectMany(snapshot => snapshot.Positions)
-            .Where(position => !position.IsOption && position.Value > 0)
+            .Where(NeedsPrice)
             .Select(position => new RequestedListing(position.CommonStockId, position.ListedTicker))
             .Distinct()
             .ToList();
@@ -210,8 +213,7 @@ public class BacktestPriceLoader
             {
                 position.ListingEnded = false;
                 position.Unpriced =
-                    !position.IsOption
-                    && position.Value > 0
+                    NeedsPrice(position)
                     && primaryTickers.TryGetValue(position.CommonStockId, out var primary)
                     && IsUnpriced(
                         new ListingKey(
@@ -229,24 +231,19 @@ public class BacktestPriceLoader
         {
             if (endsByListing.Count == 0)
                 return;
-            foreach (var position in snapshot.Positions)
+            foreach (var position in snapshot.Positions.Where(NeedsPrice))
             {
-                if (
-                    position.IsOption
-                    || position.Value <= 0
-                    || !primaryTickers.TryGetValue(position.CommonStockId, out var primary)
-                    || !endsByListing.TryGetValue(
-                        new ListingKey(
-                            position.CommonStockId,
-                            NormalizeTicker(position.ListedTicker ?? primary)
-                        ),
-                        out var end
-                    )
-                    || end.EndedOn >= buyDate
-                )
+                if (!primaryTickers.TryGetValue(position.CommonStockId, out var primary))
                     continue;
-                position.Unpriced = true;
-                position.ListingEnded = end.RenamedTo == null;
+                var key = new ListingKey(
+                    position.CommonStockId,
+                    NormalizeTicker(position.ListedTicker ?? primary)
+                );
+                if (endsByListing.TryGetValue(key, out var end) && end.EndedOn < buyDate)
+                {
+                    position.Unpriced = true;
+                    position.ListingEnded = end.RenamedTo == null;
+                }
             }
         }
 
