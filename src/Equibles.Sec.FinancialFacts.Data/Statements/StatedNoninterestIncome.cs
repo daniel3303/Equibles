@@ -49,6 +49,7 @@ internal static class StatedNoninterestIncome
         if (
             net < 0
             || provision <= net
+            || !NamesFullProvision(rows[provision])
             || after <= provision
             || total <= after
             || costs <= total
@@ -139,8 +140,12 @@ internal static class StatedNoninterestIncome
             ? at
             : -1;
 
-        static bool NamesTotal(ReportedStatementRow row) =>
-            Letters(row.Label).Contains(TotalLabel, StringComparison.Ordinal);
+        static bool NamesTotal(ReportedStatementRow row)
+        {
+            var label = Letters(row.Label);
+            return label.Contains(Heading, StringComparison.Ordinal)
+                && label.Contains("total", StringComparison.Ordinal);
+        }
     }
 
     // A statement that tags noninterest income, or states a revenue total of its own, has another answer.
@@ -156,6 +161,15 @@ internal static class StatedNoninterestIncome
 
     private static bool IsHeading(ReportedStatementRow row) =>
         row.IsAbstract && Letters(row.Label) == Heading;
+
+    // A loan-only or commitment-only provision can share the arithmetic without stating the full provision.
+    private static bool NamesFullProvision(ReportedStatementRow row) =>
+        Letters(row.Label)
+            is "provisionforcreditlosses"
+                or "recaptureprovisionforcreditlosses"
+                or "provisionrecaptureforcreditlosses"
+                or "recaptureofprovisionforcreditlosses"
+                or "provisionforloanleaseandotherlosses";
 
     // The one line under any of the tags, whatever its basis; -1 where there is none, or two.
     private static int Only(List<ReportedStatementRow> rows, params string[] tags)

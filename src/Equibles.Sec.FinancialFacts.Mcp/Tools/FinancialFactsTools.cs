@@ -461,7 +461,10 @@ public class FinancialFactsTools
                     noOwnConcepts
                     && noted.IsEmpty
                     && facts.Count == 0
-                    && (bank == null || BankStatedCandidates.Of([bank.Proof], _ => true).IsEmpty)
+                    && (
+                        bank == null
+                        || BankStatedCandidates.Of([bank.Proof], _ => true, asOriginallyReported).IsEmpty
+                    )
                 )
                     return NothingIngested();
                 // The operating-expenses and total-costs lines continue through a filer's
@@ -642,8 +645,12 @@ public class FinancialFactsTools
                     );
                 var halfYears = HalfYearRows(picked, asOriginallyReported, formFilter);
                 derived.UnionWith(halfYears.Where(f => f.WorkedOutFrom != null));
+                bool InRequestedSpan(FinancialFact f) =>
+                    (periodFilter == null || f.FiscalPeriod == periodFilter.Value)
+                    && (fromBound == null || f.PeriodEnd >= fromBound.Value)
+                    && (toBound == null || f.PeriodEnd <= toBound.Value);
                 // A bank's total only its own statement names fills what is still missing, after every figure is
-                // worked out: none follows from it (BankStatedTotals).
+                // worked out, and only for periods this request can show (BankStatedTotals).
                 List<FinancialFact> finished = [.. picked, .. halfYears];
                 var bankTotals =
                     bank == null
@@ -655,10 +662,13 @@ public class FinancialFactsTools
                             conceptsById,
                             // A host that states annual figures its own way answers for every year.
                             figure =>
-                                (
+                                InRequestedSpan(figure)
+                                && (
                                     statedAnnual == null
                                     || figure.FiscalPeriod != SecFiscalPeriod.FullYear
-                                ) && BankStatedTotals.IsMissing(figure, finished)
+                                )
+                                && BankStatedTotals.IsMissing(figure, finished),
+                            asOriginallyReported: asOriginallyReported
                         );
                 picked = bankTotals.Fill(picked, asOriginallyReported, formFilter);
                 var latestStated = picked
@@ -710,11 +720,7 @@ public class FinancialFactsTools
                 );
                 var perPeriod = picked
                     .Concat(notedRows)
-                    .Where(f =>
-                        (fromBound == null || f.PeriodEnd >= fromBound.Value)
-                        && (toBound == null || f.PeriodEnd <= toBound.Value)
-                        && (periodFilter == null || f.FiscalPeriod == periodFilter.Value)
-                    )
+                    .Where(InRequestedSpan)
                     .OrderByDescending(f => f.PeriodEnd)
                     .ToList();
 
@@ -738,9 +744,7 @@ public class FinancialFactsTools
                 var partialRevenue = bank?.PartialOnly(withheld, facts, conceptsById, picked) ?? [];
                 bool IsAskedFor(FinancialFact f) =>
                     (formFilter == null || StatementTableForms.Filed(f.Form) == formFilter)
-                    && (periodFilter == null || f.FiscalPeriod == periodFilter.Value)
-                    && f.PeriodEnd >= (fromBound ?? DateOnly.MinValue)
-                    && f.PeriodEnd <= (toBound ?? DateOnly.MaxValue);
+                    && InRequestedSpan(f);
                 var partialNote = PartialRevenueNote(
                     stock,
                     partialRevenue.Where(f =>

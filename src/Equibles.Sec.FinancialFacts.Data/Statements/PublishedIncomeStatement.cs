@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using Equibles.Sec.Data.Models;
 
 namespace Equibles.Sec.FinancialFacts.Data.Statements;
@@ -20,6 +21,12 @@ public sealed record PublishedIncomeStatement(
     ReportedStatementPayload Payload
 )
 {
+    // A consolidated title must identify that scope as a word. An unconsolidated or mixed title proves nothing.
+    private static readonly Regex ConsolidatedTitle = new(
+        @"^\s*(?:(?:unaudited|audited|condensed)\s+)*consolidated\b(?!\s+(?:and|or)\b)",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant
+    );
+
     /// <summary>The filing's document, as the filings themselves are stored.</summary>
     public sealed record SourceFiling(
         Guid DocumentId,
@@ -33,7 +40,8 @@ public sealed record PublishedIncomeStatement(
     /// <summary>Whether the statement is the consolidated one of a quarterly or annual report, dated as its document is.</summary>
     internal bool IsOfItsReport =>
         (Form == DocumentType.TenQ || Form == DocumentType.TenK)
-        && Title?.Contains("consolidated", StringComparison.OrdinalIgnoreCase) == true
+        && Title != null
+        && ConsolidatedTitle.IsMatch(Title)
         && !string.IsNullOrEmpty(AccessionNumber)
         && Filing.EquityIssuerId == EquityIssuerId
         && Filing.AccessionNumber == AccessionNumber

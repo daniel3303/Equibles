@@ -189,6 +189,42 @@ public class FinancialFactsToolsBankStatedTotalsTests(ParadeDbFixture fixture)
             .And.NotContain("$11,449,000");
     }
 
+    [Fact]
+    public async Task GetFinancialFact_AnAvailableFilteredYear_ReadsNoUnrelatedStatements()
+    {
+        await Seed("0000000001-23-000001 10-K 2023-02-21 2022-01-01 2022-12-31 2022 FY REV=701000");
+
+        var commands = await Count(async () =>
+        {
+            var series = await Facts()
+                .GetFinancialFact(
+                    "BANK",
+                    "revenue",
+                    fromDate: "2022-01-01",
+                    toDate: "2022-12-31",
+                    fiscalPeriod: "FY"
+                );
+            Rows(series).Should().ContainSingle().Which.Should().Contain("| FY | $701,000,000 |");
+            return series;
+        });
+
+        commands.Statements.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task GetFinancialFact_ALaterStandardTag_LeavesTheOriginalPrintedTotal()
+    {
+        await Seed("0000000001-23-000001 10-K 2023-02-21 2022-07-01 2022-09-30 2022 Q3 NONII=15585");
+
+        Rows(await Series(original: true))
+            .Should()
+            .ContainSingle(row => row.Contains("| 2022 | Q3 |"))
+            .Which.Should()
+            .Contain("| $162,028,000 | USD | 10-Q | 2022-11-03 | 0000946673-22-000016 |")
+            .And.EndWith("| own period |");
+        Rows(await Series()).Should().NotContain(row => row.Contains("| 2022 | Q3 |"));
+    }
+
     // The figure under the other tag costs its concept and its rows; the statements are read once, for one bank.
     [Fact]
     public async Task Tools_OnlyABankWithoutTheLine_ReadStatements()

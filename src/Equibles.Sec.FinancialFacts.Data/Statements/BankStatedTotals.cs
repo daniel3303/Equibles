@@ -4,7 +4,7 @@ using Equibles.Sec.FinancialFacts.Data.Models;
 namespace Equibles.Sec.FinancialFacts.Data.Statements;
 
 /// <summary>
-/// The revenue of a bank whose filings never tag noninterest income but print its total in their own income statement
+/// The revenue of a bank whose filing prints its total noninterest income under another tag in its own income statement
 /// (<see cref="BankStatedCandidates"/>): Banner tags 27.173 million of it as operating income in its 10-Q for June 2022,
 /// beside 129.011 million of net interest income and 11.000 million of deposit fees, which alone carry a revenue tag.
 /// <para>
@@ -26,7 +26,7 @@ public sealed class BankStatedTotals
 
     internal BankStatedTotals(List<Proven> proven) => _proven = proven;
 
-    /// <param name="ContradictedOn">The day a filing first states another total for the period; null where none does.</param>
+    /// <param name="ContradictedOn">The first filing date that contradicts or supersedes the printed total.</param>
     internal sealed record Proven(FinancialFact Total, DateOnly? ContradictedOn);
 
     /// <summary>Whether a figure is one of these totals, which no component's own facts can confirm.</summary>

@@ -20,12 +20,14 @@ public static class BankStatedTotalFacts
     /// <param name="revenue">The issuers' whole revenue history as filed.</param>
     /// <param name="conceptsById">The variants <paramref name="revenue"/> is filed under.</param>
     /// <param name="isMissing">Whether the reader shows no revenue for this figure's period.</param>
+    /// <param name="asOriginallyReported">Whether to consider printed totals that preceded later standard facts.</param>
     public static async Task<BankStatedTotals> Load(
         FinancialFactRepository factRepository,
         IReadOnlyCollection<BankSumProof> proofs,
         IReadOnlyCollection<FinancialFact> revenue,
         IReadOnlyDictionary<Guid, FinancialConceptAliases.ConceptRef> conceptsById,
         Func<FinancialFact, bool> isMissing,
+        bool asOriginallyReported = false,
         CancellationToken cancellationToken = default
     )
     {
@@ -42,7 +44,8 @@ public static class BankStatedTotalFacts
             .ToHashSet();
         var candidates = BankStatedCandidates.Of(
             proofs,
-            f => !ownYears.Contains((f.EquityIssuerId, f.FiscalYear)) && isMissing(f)
+            f => !ownYears.Contains((f.EquityIssuerId, f.FiscalYear)) && isMissing(f),
+            asOriginallyReported
         );
         if (candidates.IsEmpty)
             return BankStatedTotals.None;

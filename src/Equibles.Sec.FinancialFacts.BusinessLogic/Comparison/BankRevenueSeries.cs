@@ -235,7 +235,7 @@ public static class BankRevenueSeries
             revenue,
             conceptsById,
             figure => InScope(figure) && BankStatedTotals.IsMissing(figure, rows),
-            cancellationToken
+            cancellationToken: cancellationToken
         );
         return stated.Fill(rows);
     }

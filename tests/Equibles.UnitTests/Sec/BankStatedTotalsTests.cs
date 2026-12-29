@@ -49,7 +49,7 @@ public class BankStatedTotalsTests
     {
         var facts = _facts.FindAll(f => knownOn == null || f.Fact.FiledDate <= knownOn);
         return BankStatedCandidates
-            .Of([BankSumProof.Of(facts)], _ => true)
+            .Of([BankSumProof.Of(facts)], _ => true, original)
             .Closing(facts.Where(f => f.Tag == BankStatedTotals.TotalTag).Select(f => f.Fact))
             .Prove(_statements.Where(s => knownOn == null || s.FiledDate <= knownOn))
             .Fill([], original, form);
@@ -262,6 +262,22 @@ public class BankStatedTotalsTests
         Quarter(2022, SecFiscalPeriod.Q3).Should().BeNull();
     }
 
+    [Fact]
+    public void Prove_ANarrowerProvisionLabel_RefusesDespiteMatchingAmounts()
+    {
+        Line(June2022, "ProvisionForLoanLossesExpensed").Label = "Provision for loan losses only";
+
+        Quarter(2022, SecFiscalPeriod.Q2).Should().BeNull();
+    }
+
+    [Fact]
+    public void Prove_AnUnconsolidatedStatement_Refuses()
+    {
+        Replace(September2022, own => own with { Title = "UNCONSOLIDATED STATEMENTS OF OPERATIONS" });
+
+        Quarter(2022, SecFiscalPeriod.Q3).Should().BeNull();
+    }
+
     public static IEnumerable<object[]> StatementChanges =>
         Changes.Keys.Select(key => new object[] { key });
 
@@ -284,6 +300,21 @@ public class BankStatedTotalsTests
                     Values = [.. Total(s).Values],
                 }
             ),
+        ["a conflicting total with the words reversed"] = s =>
+        {
+            var total = Total(s);
+            s.Payload.Rows.Insert(
+                s.Payload.Rows.IndexOf(total) + 1,
+                new()
+                {
+                    Label = "Non-interest income, total",
+                    Taxonomy = "bank",
+                    Concept = "OtherIncomeTotal",
+                    IsTotal = true,
+                    Values = [.. total.Values.Select(value => value + 1m)],
+                }
+            );
+        },
         ["a line tagged noninterest income"] = s =>
             s.Payload.Rows.Add(
                 new()
@@ -454,6 +485,11 @@ public class BankStatedTotalsTests
 
         Quarter(2022, SecFiscalPeriod.Q3).Should().BeNull();
         Quarter(2022, SecFiscalPeriod.Q2).Should().NotBeNull();
+        Shown(original: true)
+            .Should()
+            .ContainSingle(f => f.FiscalYear == 2022 && f.FiscalPeriod == SecFiscalPeriod.Q3)
+            .Which.FiledDate.Should()
+            .Be(new DateOnly(2022, 11, 3));
     }
 
     [Theory]

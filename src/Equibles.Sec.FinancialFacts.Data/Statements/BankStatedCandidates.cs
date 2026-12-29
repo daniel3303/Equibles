@@ -16,11 +16,13 @@ public sealed class BankStatedCandidates
 
     private BankStatedCandidates(List<Candidate> columns) => _columns = columns;
 
+    /// <param name="SupersededOn">When other filed facts first take precedence over the printed total.</param>
     /// <param name="Total">The same column's figure under <see cref="BankStatedTotals.TotalTag"/>, once it is read.</param>
     private sealed record Candidate(
         BankSumEvidence Evidence,
         Column Column,
         FinancialFact NetInterest,
+        DateOnly? SupersededOn,
         FinancialFact Total = null,
         ILookup<Column, FinancialFact> Totals = null
     );
@@ -34,24 +36,29 @@ public sealed class BankStatedCandidates
 
     /// <param name="proofs">What each issuer's filings prove, one per issuer.</param>
     /// <param name="isMissing">Whether the reader has no revenue for the period of this net interest income.</param>
+    /// <param name="asOriginallyReported">Whether to consider a candidate printed before its period's standard facts arrived.</param>
     public static BankStatedCandidates Of(
         IEnumerable<BankSumProof> proofs,
-        Func<FinancialFact, bool> isMissing
+        Func<FinancialFact, bool> isMissing,
+        bool asOriginallyReported = false
     ) =>
         new([
             .. proofs
                 .Where(proof => proof.Evidence != null)
                 .SelectMany(proof =>
                     proof
-                        .Evidence.Columns.Where(column => MayState(proof, column))
+                        .Evidence.Columns.Where(column => MayState(proof.Evidence, column))
                         .Select(column => new Candidate(
                             proof.Evidence,
                             column,
-                            proof.Evidence.Facts(column, NetInterest)[0]
+                            proof.Evidence.Facts(column, NetInterest)[0],
+                            SupersededOn(proof, column)
                         ))
                 )
                 .Where(c =>
-                    IsLabelledAsItsSpan(c.NetInterest, c.Column) && isMissing(c.NetInterest)
+                    (c.SupersededOn is not { } day || asOriginallyReported && day > c.Column.Filed)
+                    && IsLabelledAsItsSpan(c.NetInterest, c.Column)
+                    && isMissing(c.NetInterest)
                 ),
         ]);
 
@@ -140,11 +147,9 @@ public sealed class BankStatedCandidates
         return proven.Count == 0 ? BankStatedTotals.None : new(proven);
     }
 
-    // A bank's own column of a quarter or a year, closed but for its noninterest income, for a period no filing
-    // states that line for and nothing else proves or refuses.
-    private static bool MayState(BankSumProof proof, Column column)
+    // A bank's own column of a quarter or a year, closed but for its noninterest income.
+    private static bool MayState(BankSumEvidence evidence, Column column)
     {
-        var evidence = proof.Evidence;
         return (
                 column.Form == DocumentType.TenK
                 || column.Form == DocumentType.TenQ && column.IsQuarter
@@ -157,14 +162,24 @@ public sealed class BankStatedCandidates
             && evidence.Amount(column, Costs) != null
             && PretaxOf(evidence, column) != null
             && evidence.Facts(column, Provision).Exists(f => f.Value == interest - after)
-            && !evidence.States(column, Noninterest)
-            && !evidence.Columns.Any(c =>
-                c.Period.IsSamePeriodAs(column.Period) && evidence.States(c, Noninterest)
-            )
-            && !proof
-                .Sums.Concat(proof.Refused)
-                .Any(f => RevenuePeriod.Of(f).IsSamePeriodAs(column.Period));
+            && !evidence.States(column, Noninterest);
     }
+
+    // A standard noninterest fact or another bank proof can displace the fallback only from its own filing date.
+    private static DateOnly? SupersededOn(BankSumProof proof, Column column) =>
+        proof
+            .Evidence.Columns.Where(other =>
+                other.Period.IsSamePeriodAs(column.Period)
+                && proof.Evidence.States(other, Noninterest)
+            )
+            .Select(other => (DateOnly?)other.Filed)
+            .Concat(
+                proof
+                    .Sums.Concat(proof.Refused)
+                    .Where(f => RevenuePeriod.Of(f).IsSamePeriodAs(column.Period))
+                    .Select(f => (DateOnly?)f.FiledDate)
+            )
+            .Min();
 
     // Domestic income is the company's where the filing states no foreign one; the arithmetic then has to hold on it.
     private static decimal? PretaxOf(BankSumEvidence evidence, Column column) =>
@@ -244,7 +259,11 @@ public sealed class BankStatedCandidates
             ))
             .ToList();
         var agreeing = filings.FindAll(f => f.Total == total);
-        return filings.Where(f => !Agrees(f)).Select(f => (DateOnly?)f.Column.Filed).Min();
+        return filings
+            .Where(f => !Agrees(f))
+            .Select(f => (DateOnly?)f.Column.Filed)
+            .Append(candidate.SupersededOn)
+            .Min();
 
         bool Agrees(PeriodFiling filing)
         {
