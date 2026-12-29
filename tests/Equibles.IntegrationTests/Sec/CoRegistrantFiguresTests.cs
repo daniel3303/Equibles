@@ -207,7 +207,15 @@ public class CoRegistrantFiguresTests(ParadeDbFixture fixture) : IAsyncLifetime
         await SeedFact(subsidiary, subsidiaryCopy, source, ParentAssets);
         var refusal = await MoveFactToRefusalLedger(subsidiary);
         var expected = keepRefusal
-            ? new[] { new { refusal.Id, refusal.Source, refusal.Value } }
+            ? new[]
+            {
+                new
+                {
+                    refusal.Id,
+                    refusal.Source,
+                    refusal.Value,
+                },
+            }
             : [];
 
         await using var db = fixture.CreateDbContext();
@@ -218,7 +226,12 @@ public class CoRegistrantFiguresTests(ParadeDbFixture fixture) : IAsyncLifetime
             (await Assets(subsidiary)).Should().Equal((OwnAssets, FinancialFactSource.FilingXbrl));
             var stored = await db.Set<FinancialFactRefusal>()
                 .Where(row => row.EquityIssuerId == subsidiary && row.AccessionNumber == Accession)
-                .Select(row => new { row.Id, row.Source, row.Value })
+                .Select(row => new
+                {
+                    row.Id,
+                    row.Source,
+                    row.Value,
+                })
                 .ToListAsync();
             stored.Should().BeEquivalentTo(expected);
         }
