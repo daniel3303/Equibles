@@ -1468,8 +1468,7 @@ public class FinancialStatementTools
             );
         if (revenueIsPartial)
             Note(
-                "Revenue is left out although the filing tags some: that is a fee, only part of the bank's revenue, "
-                    + "and the structured figures on record do not support the total.",
+                "Revenue is left out although the filing tags some: the structured figures on record do not support the total.",
                 "Revenue is left out because the tagged figure does not cover the total."
             );
 

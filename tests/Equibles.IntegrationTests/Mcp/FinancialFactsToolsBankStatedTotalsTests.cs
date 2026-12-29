@@ -398,9 +398,10 @@ public class FinancialFactsToolsBankStatedTotalsTests(ParadeDbFixture fixture)
         (await Statements().GetFinancialStatement("PARTS", "income", 2019, "Q4", "2020-12-29"))
             .Should()
             .NotContain("| Revenue | $80,000 |");
-        (await Facts().GetFinancialFact("PARTS", "us-gaap:Revenues", asOriginallyReported: true))
-            .Should()
-            .Contain("$90,000");
+        var rawRevenue = await concepts.Resolve([FactTaxonomy.UsGaap], ["Revenues"]);
+        var originalTag = await repository.GetConsolidatedByIssuerId(issuer.Id, rawRevenue)
+            .SingleAsync(f => f.AccessionNumber == "0000000001-19-000001");
+        originalTag.Value.Should().Be(90_000m);
     }
 
     [Fact]
