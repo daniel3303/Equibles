@@ -477,7 +477,8 @@ public static class FinancialConceptAliases
             G("PaymentsOfDividendsCommonStock"),
             // IFRS's DividendsPaid is left out: it is the statement of changes in equity's dividends, declared rather
             // than paid and to every owner. The total leads because a filer can tag a mere part of its dividends as
-            // the parent's (Equinor, 2025: 269M of 4,791M).
+            // the parent's (Equinor, 2025: 269M of 4,791M); where a filing's own parts add up to its total, the
+            // parent's line reads the period instead (AnchoredStandIns.ParentsDividends).
             I("DividendsPaidClassifiedAsFinancingActivities"),
             I("DividendsPaidToEquityHoldersOfParentClassifiedAsFinancingActivities"),
         ],

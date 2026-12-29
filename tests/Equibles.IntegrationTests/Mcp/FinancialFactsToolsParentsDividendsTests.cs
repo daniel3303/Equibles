@@ -1,0 +1,177 @@
+using Equibles.CommonStocks.Data.Models;
+using Equibles.CommonStocks.Repositories;
+using Equibles.CorporateActions.Repositories;
+using Equibles.IntegrationTests.Helpers;
+using Equibles.Sec.Data.Models;
+using Equibles.Sec.FinancialFacts.Data.Enums;
+using Equibles.Sec.FinancialFacts.Data.Models;
+using Equibles.Sec.FinancialFacts.Mcp.Tools;
+using Equibles.Sec.FinancialFacts.Repositories;
+using Xunit;
+
+namespace Equibles.IntegrationTests.Mcp;
+
+/// <summary>
+/// Dividends paid read the parent's part of a total only where the filing's own parts add up to it, and read the same
+/// figure in the fact series, the comparison and the statement. Every figure is one a filing states.
+/// </summary>
+[Collection(ParadeDbCollection.Name)]
+public class FinancialFactsToolsParentsDividendsTests(ParadeDbFixture fixture)
+    : ParadeDbMcpTestBase(fixture)
+{
+    private const string Total = "DividendsPaidClassifiedAsFinancingActivities";
+    private const string Parent =
+        "DividendsPaidToEquityHoldersOfParentClassifiedAsFinancingActivities";
+    private const string Minorities =
+        "DividendsPaidToNoncontrollingInterestsClassifiedAsFinancingActivities";
+
+    // 2025 reports, in millions of the filer's currency: Vinci's parts add up to its total within rounding, Equinor tags
+    // a part with nothing to add it to, and Petrobras states no total.
+    public static TheoryData<string, decimal?, decimal?, decimal?, string> Filers =>
+        new()
+        {
+            { "DG", 3_469m, 2_665m, 805m, "$2,665,000,000" },
+            { "EQNR", 4_791m, 269m, null, "$4,791,000,000" },
+            { "PBR", null, 8_114m, 40m, "$8,114,000,000" },
+        };
+
+    [Theory]
+    [MemberData(nameof(Filers))]
+    public async Task EveryReader_ShowsTheSameDividendsPaid(
+        string ticker,
+        decimal? total,
+        decimal? parent,
+        decimal? minorities,
+        string expected
+    )
+    {
+        var issuer = Issuer(ticker);
+        foreach (
+            var (tag, millions) in new[]
+            {
+                (Total, total),
+                (Parent, parent),
+                (Minorities, minorities),
+            }
+        )
+        {
+            if (millions is { } value)
+                Add(issuer, tag, value, new DateOnly(2025, 1, 1), new DateOnly(2025, 12, 31));
+        }
+        await DbContext.SaveChangesAsync();
+
+        (await Facts().GetFinancialFact(ticker, "dividends-paid")).Should().Contain(expected);
+        (await Facts().CompareFinancialFact(ticker, "dividends-paid", 2025))
+            .Should()
+            .Contain(expected);
+        (
+            await Statement()
+                .GetFinancialStatement(ticker, statement: "cashflow", year: 2025, period: "FY")
+        )
+            .Should()
+            .Contain($"| Dividends Paid | {expected} |");
+    }
+
+    // Ecopetrol's 2021, in billions of COP: the year's parts add up to its total, but its half-year and nine months state
+    // only totals. A parent's year beside them would leave a fourth quarter of 696 less 1,424.
+    [Fact]
+    public async Task GetFinancialFact_InterimTotalsWithoutParts_KeepsTheWholeYearOnTheTotal()
+    {
+        var issuer = Issuer("EC");
+        var start = new DateOnly(2021, 1, 1);
+        Add(issuer, Total, 2_771_287m, start, new DateOnly(2021, 12, 31));
+        Add(issuer, Parent, 696_387m, start, new DateOnly(2021, 12, 31));
+        Add(issuer, Minorities, 2_074_900m, start, new DateOnly(2021, 12, 31));
+        Add(issuer, Total, 1_150_541m, start, new DateOnly(2021, 6, 30));
+        Add(issuer, Total, 1_424_456m, start, new DateOnly(2021, 9, 30));
+        await DbContext.SaveChangesAsync();
+
+        var facts = await Facts().GetFinancialFact("EC", "dividends-paid");
+
+        facts.Should().Contain("$2,771,287,000,000").And.NotContain("$696,387,000,000");
+    }
+
+    private FinancialFactsTools Facts() =>
+        new(
+            new StatementFactRepository(DbContext),
+            new FinancialConceptRepository(DbContext),
+            new EquityIssuerRepository(DbContext),
+            new StockSplitRepository(DbContext),
+            ErrorManager,
+            NullLogger<FinancialFactsTools>()
+        );
+
+    private FinancialStatementTools Statement() =>
+        new(
+            new StatementFactRepository(DbContext),
+            new FinancialConceptRepository(DbContext),
+            new EquityIssuerRepository(DbContext),
+            new StockSplitRepository(DbContext),
+            ErrorManager,
+            NullLogger<FinancialStatementTools>()
+        );
+
+    private EquityIssuer Issuer(string ticker)
+    {
+        var issuer = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Id: Guid.NewGuid(),
+            Ticker: ticker,
+            Name: ticker,
+            FiscalYearEndMonth: 12,
+            FiscalYearEndDay: 31
+        );
+        DbContext.Set<EquityIssuer>().Add(issuer);
+        return issuer;
+    }
+
+    // Every filer's figures sit in one currency, so one expected format serves them all.
+    private void Add(
+        EquityIssuer issuer,
+        string tag,
+        decimal millions,
+        DateOnly start,
+        DateOnly end
+    )
+    {
+        var concept =
+            DbContext.Set<FinancialConcept>().Local.FirstOrDefault(c => c.Tag == tag)
+            ?? DbContext
+                .Set<FinancialConcept>()
+                .Add(
+                    new FinancialConcept
+                    {
+                        Id = Guid.NewGuid(),
+                        Taxonomy = FactTaxonomy.IfrsFull,
+                        Tag = tag,
+                        Label = tag,
+                    }
+                )
+                .Entity;
+        var annual = end.Month == 12;
+        DbContext
+            .Set<FinancialFact>()
+            .Add(
+                new FinancialFact
+                {
+                    Id = Guid.NewGuid(),
+                    EquityIssuerId = issuer.Id,
+                    FinancialConceptId = concept.Id,
+                    Unit = "USD",
+                    PeriodType = FactPeriodType.Duration,
+                    PeriodStart = start,
+                    PeriodEnd = end,
+                    Value = millions * 1_000_000m,
+                    Decimals = -6,
+                    FiscalYear = end.Year,
+                    FiscalPeriod =
+                        annual ? SecFiscalPeriod.FullYear
+                        : end.Month == 6 ? SecFiscalPeriod.Q2
+                        : SecFiscalPeriod.Q3,
+                    Form = annual ? DocumentType.TwentyF : DocumentType.SixK,
+                    FiledDate = end.AddDays(80),
+                    AccessionNumber = $"{issuer.Id.ToString()[..10]}-{end:yyMMdd}",
+                    DimensionsKey = "",
+                }
+            );
+    }
+}

@@ -144,7 +144,22 @@ public static class AnchoredStandInFacts
             asOriginallyReported,
             cancellationToken
         );
-        List<FinancialFact> droppedFacts = [.. reclassified, .. debtDrops, .. refused];
+        var splitTotals = standIn.DropsSplitTotals
+            ? await LoadSplitTotals(
+                standIn.Split,
+                financialFactRepository,
+                financialConceptRepository,
+                issuerIds,
+                cancellationToken
+            )
+            : [];
+        List<FinancialFact> droppedFacts =
+        [
+            .. reclassified,
+            .. debtDrops,
+            .. refused,
+            .. splitTotals,
+        ];
         var dropped = droppedFacts.Select(AnchoredStandIn.FactKey.Of).ToHashSet();
         var presented = standIn.ReadsPresented
             ? await LoadPresented(
@@ -225,6 +240,40 @@ public static class AnchoredStandInFacts
             disproved.UnionWith(reclassified.Concat(debtDrops).Select(f => f.Id));
         }
         return disproved;
+    }
+
+    // The totals the issuers' own filings split between the parent and the minorities (OwnersSplit). An issuer's every
+    // period is read, whatever period the caller asks for: a year is judged with its interim totals.
+    private static async Task<List<FinancialFact>> LoadSplitTotals(
+        OwnersSplit split,
+        FinancialFactRepository financialFactRepository,
+        FinancialConceptRepository financialConceptRepository,
+        IReadOnlyCollection<Guid> issuerIds,
+        CancellationToken cancellationToken
+    )
+    {
+        if (issuerIds.Count == 0)
+            return [];
+        var concepts = await financialConceptRepository.Resolve(
+            [FactTaxonomy.IfrsFull],
+            [split.TotalTag, split.ParentTag, split.MinoritiesTag],
+            cancellationToken
+        );
+        var tagById = concepts.ToDictionary(c => c.Id, c => c.Tag);
+        if (tagById.Values.Distinct().Count() < 3)
+            return [];
+        var facts = (
+            await financialFactRepository
+                .GetConsolidatedByIssuerIds(issuerIds, concepts)
+                .Where(f => f.PeriodType == FactPeriodType.Duration)
+                .AsNoTracking()
+                .ToListAsync(cancellationToken)
+        ).ToLookup(f => tagById[f.FinancialConceptId]);
+        return OwnersSplit.ProvenTotals(
+            facts[split.TotalTag],
+            facts[split.ParentTag],
+            facts[split.MinoritiesTag]
+        );
     }
 
     // The issuers' consolidated facts of the lines, from the oldest period end the caller reads or all of them without
