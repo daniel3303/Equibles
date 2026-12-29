@@ -161,7 +161,8 @@ public class BankSumProofTests
             exclusions
         );
 
-        shown.OrderBy(f => f.FiscalYear)
+        shown
+            .OrderBy(f => f.FiscalYear)
             .Should()
             .SatisfyRespectively(
                 comparative =>
