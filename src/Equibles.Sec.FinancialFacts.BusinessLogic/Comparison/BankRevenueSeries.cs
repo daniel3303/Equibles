@@ -227,7 +227,8 @@ public static class BankRevenueSeries
         // that the fiscal-year rules hide. Both picks use the same facts.
         var baselineFourths =
             includeBaselineFourths && yearsFromReports
-                ? Pick(useReportedYears: false).FindAll(row => row.FiscalPeriod == SecFiscalPeriod.Q4)
+                ? Pick(useReportedYears: false)
+                    .FindAll(row => row.FiscalPeriod == SecFiscalPeriod.Q4)
                 : [];
         return (series, baselineFourths);
 
