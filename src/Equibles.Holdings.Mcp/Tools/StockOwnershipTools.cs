@@ -145,7 +145,7 @@ public class StockOwnershipTools
                 && typeFilter == null
                 && offset + maxResults <= StockOwnershipReader.CachedDefaultRows;
             var read = await _ownershipReader.Read(stock, readTicker, complete: !cachedEnough);
-            var label = ListingLabel(stock, read.ListedTicker);
+            var label = await ListingLabel(stock, read.ListedTicker);
             if (
                 read.Summary.Institutional.Holders == 0
                 && read.DefaultRowCount == 0
@@ -223,7 +223,7 @@ public class StockOwnershipTools
                 (stock, readTicker) = (retired.Stock, retired.ReadTicker);
             }
             var read = await _ownershipReader.Read(stock, readTicker, complete: view == "ultimate");
-            var label = ListingLabel(stock, read.ListedTicker);
+            var label = await ListingLabel(stock, read.ListedTicker);
             if (read.Summary.Institutional.Holders == 0 && read.DefaultRowCount == 0)
             {
                 AnswerOutcome.Mark(AnswerOutcome.NoData, read.ListedTicker);
@@ -304,7 +304,7 @@ public class StockOwnershipTools
             var listedTicker =
                 SecondaryTickerPolicy.ResolveListedTicker(stock, readTicker)
                 ?? UsEquityDirectory.MainLine(stock).Ticker;
-            var label = ListingLabel(stock, listedTicker);
+            var label = await ListingLabel(stock, listedTicker);
             var blocks = await _beneficialOwnershipReader.Read(stock, readTicker);
             if (blocks.Count == 0)
             {
@@ -910,10 +910,17 @@ public class StockOwnershipTools
         return string.Join(", ", codes);
     }
 
-    private static string ListingLabel(EquityIssuer stock, string listedTicker) =>
-        SecondaryTickerPolicy.RequiresExactListingScope(stock, listedTicker)
-            ? listedTicker
-            : $"{stock.Name} ({listedTicker})";
+    private async Task<string> ListingLabel(EquityIssuer stock, string listedTicker)
+    {
+        if (SecondaryTickerPolicy.RequiresExactListingScope(stock, listedTicker))
+            return listedTicker;
+        var main = UsEquityDirectory.MainLine(stock);
+        var symbol =
+            listedTicker == main.Ticker
+                ? await _commonStockRepository.DisplaySymbol(main)
+                : listedTicker;
+        return $"{stock.Name} ({symbol})";
+    }
 
     private static string Percent(decimal? value) =>
         value is { } percent ? McpFormat.Invariant(percent, "F2") + "%" : "—";

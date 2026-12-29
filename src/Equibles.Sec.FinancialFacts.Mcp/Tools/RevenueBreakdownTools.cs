@@ -107,6 +107,9 @@ public class RevenueBreakdownTools
                     await _commonStockRepository.ResolveIssuerIncludingDelisted(ticker);
                 if (stockError != null)
                     return McpToolExecutor.MarkTickerResolutionError(ticker, stockError);
+                var symbol = await _commonStockRepository.DisplaySymbol(
+                    stock.Presentation?.Listing
+                );
 
                 // Load the revenue and segment-income families independently. A fresh or
                 // restricted corpus can contain valid OperatingIncomeLoss segment facts before
@@ -200,8 +203,8 @@ public class RevenueBreakdownTools
                 var income = await LoadSegmentOperatingIncome(stock, years, segments);
                 if (rows.Count == 0 && income.Series.Members.Count == 0)
                 {
-                    AnswerOutcome.Mark(AnswerOutcome.NoData, EquityListingSymbol.Display(stock));
-                    return $"{EquityListingSymbol.Display(stock)} has no dimensional revenue or segment operating "
+                    AnswerOutcome.Mark(AnswerOutcome.NoData, symbol);
+                    return $"{symbol} has no dimensional revenue or segment operating "
                         + "income tagging on record.";
                 }
 
@@ -215,7 +218,7 @@ public class RevenueBreakdownTools
                 );
                 var result = new StringBuilder();
                 result.AppendLine(
-                    $"Revenue breakdown for {EquityListingSymbol.Display(stock)} ({FactMarkdown.Cell(stock.Name)}) — "
+                    $"Revenue breakdown for {symbol} ({FactMarkdown.Cell(stock.Name)}) — "
                         + "annual fiscal years, latest restated values:"
                 );
                 if (rows.Count == 0)

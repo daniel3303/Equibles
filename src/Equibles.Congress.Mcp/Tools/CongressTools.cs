@@ -93,6 +93,11 @@ public class CongressTools
 
                 var listedTicker =
                     retired?.ReadTicker ?? SecondaryTickerPolicy.ResolveListedTicker(stock, ticker);
+                // The stored rows are read by ticker; the answer names the line by a symbol that reads it back.
+                var symbol =
+                    retired == null
+                        ? listedTicker
+                        : await _commonStockRepository.DisplaySymbol(retired.Listing);
                 var query = _tradeRepository.GetByListing(stock, listedTicker, start, end);
                 if (typeFilter != null)
                     query = query.Where(t => t.TransactionType == typeFilter);
@@ -114,8 +119,8 @@ public class CongressTools
 
                 var table = MarkdownTable.Render(
                     trades,
-                    $"No congressional trades found for {listedTicker} between {start:yyyy-MM-dd} and {end:yyyy-MM-dd}.",
-                    $"Congressional trades for {ListingLabel(stock, listedTicker)}, {start:yyyy-MM-dd} to {end:yyyy-MM-dd}:",
+                    $"No congressional trades found for {symbol} between {start:yyyy-MM-dd} and {end:yyyy-MM-dd}.",
+                    $"Congressional trades for {ListingLabel(stock, listedTicker, symbol)}, {start:yyyy-MM-dd} to {end:yyyy-MM-dd}:",
                     "| Date | First disclosed | Member | Position | Type | Amount Range | Asset | Asset Type | Owner | Account |",
                     "|------|-----------------|--------|----------|------|-------------|-------|------------|-------|---------|",
                     t =>
@@ -178,6 +183,7 @@ public class CongressTools
 
                 EquityIssuer stock = null;
                 string listedTicker = null;
+                string symbol = null;
                 RetiredTickerMatch retired = null;
                 if (!string.IsNullOrWhiteSpace(ticker))
                 {
@@ -197,6 +203,10 @@ public class CongressTools
                     listedTicker =
                         retired?.ReadTicker
                         ?? SecondaryTickerPolicy.ResolveListedTicker(stock, ticker);
+                    symbol =
+                        retired == null
+                            ? listedTicker
+                            : await _commonStockRepository.DisplaySymbol(retired.Listing);
                 }
 
                 var query = _tradeRepository
@@ -246,8 +256,8 @@ public class CongressTools
 
                 var table = MarkdownTable.Render(
                     trades,
-                    $"No trades found for {member.Name} ({DescribeMember(member)}){(stock == null ? "" : $" in {listedTicker}")} between {start:yyyy-MM-dd} and {end:yyyy-MM-dd}.",
-                    $"Trades by {member.Name} ({DescribeMember(member)}){(stock == null ? "" : $" in {listedTicker}")}, {start:yyyy-MM-dd} to {end:yyyy-MM-dd}:",
+                    $"No trades found for {member.Name} ({DescribeMember(member)}){(stock == null ? "" : $" in {symbol}")} between {start:yyyy-MM-dd} and {end:yyyy-MM-dd}.",
+                    $"Trades by {member.Name} ({DescribeMember(member)}){(stock == null ? "" : $" in {symbol}")}, {start:yyyy-MM-dd} to {end:yyyy-MM-dd}:",
                     "| Date | First disclosed | Ticker | Type | Amount Range | Asset | Asset Type | Owner | Account | Party |",
                     "|------|-----------------|--------|------|-------------|-------|------------|-------|---------|-------|",
                     t =>
@@ -268,10 +278,10 @@ public class CongressTools
         );
     }
 
-    private static string ListingLabel(EquityIssuer stock, string listedTicker) =>
+    private static string ListingLabel(EquityIssuer stock, string listedTicker, string symbol) =>
         SecondaryTickerPolicy.RequiresExactListingScope(stock, listedTicker)
-            ? listedTicker
-            : $"{listedTicker} ({stock.Name})";
+            ? symbol
+            : $"{symbol} ({stock.Name})";
 
     [McpServerTool(
         Name = "GetMemberNetWorth",

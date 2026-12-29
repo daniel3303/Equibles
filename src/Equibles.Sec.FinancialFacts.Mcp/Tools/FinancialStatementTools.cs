@@ -202,7 +202,7 @@ public class FinancialStatementTools
     )]
     public Task<string> GetFinancialStatement(
         [Description(
-            "Stock ticker, e.g. AAPL or MSFT, or MIC:TICKER for a non-US listing (XPAR:AIR)"
+            "Stock ticker, e.g. AAPL or MSFT, MIC:TICKER for a non-US listing (XPAR:AIR), or TICKER@delisting date for a departed US company (LO@2015-06-15)"
         )]
             string ticker,
         [Description(
@@ -245,6 +245,9 @@ public class FinancialStatementTools
                     await _commonStockRepository.ResolveIssuerIncludingDelisted(ticker);
                 if (stockError != null)
                     return McpToolExecutor.MarkTickerResolutionError(ticker, stockError);
+                var symbol = await _commonStockRepository.DisplaySymbol(
+                    stock.Presentation?.Listing
+                );
 
                 if (!TryParseStatement(statement, out var statementType))
                     return $"Unknown statement '{statement}'. Use 'income', 'balance', or 'cashflow'.";
@@ -321,6 +324,7 @@ public class FinancialStatementTools
                 var (candidates, halfYears, periodError) = await ResolveStatementPeriods(
                     knownFacts,
                     stock,
+                    symbol,
                     statementType,
                     storedYear,
                     requestedPeriod,
@@ -350,10 +354,7 @@ public class FinancialStatementTools
                 if (periodError != null)
                 {
                     if (preliminary.Length == 0)
-                        AnswerOutcome.Mark(
-                            AnswerOutcome.NoData,
-                            EquityListingSymbol.Display(stock)
-                        );
+                        AnswerOutcome.Mark(AnswerOutcome.NoData, symbol);
                     return periodError + releaseNote;
                 }
 
@@ -418,6 +419,7 @@ public class FinancialStatementTools
                         knownFacts,
                         knownOn,
                         stock,
+                        symbol,
                         statementType,
                         statementLines,
                         conceptIdByKey,
@@ -489,7 +491,7 @@ public class FinancialStatementTools
                     skipped ??= candidate;
                 }
                 if (preliminary.Length == 0)
-                    AnswerOutcome.Mark(AnswerOutcome.NoData, EquityListingSymbol.Display(stock));
+                    AnswerOutcome.Mark(AnswerOutcome.NoData, symbol);
                 return firstEmpty + releaseNote;
             },
             "GetFinancialStatement",
@@ -507,6 +509,7 @@ public class FinancialStatementTools
         StatementFactRepository knownFacts,
         DateOnly? knownOn,
         EquityIssuer stock,
+        string symbol,
         FinancialStatementType statementType,
         IReadOnlyList<StatementLine> statementLines,
         Dictionary<(FactTaxonomy Taxonomy, string Tag), Guid> conceptIdByKey,
@@ -791,6 +794,7 @@ public class FinancialStatementTools
                 null,
                 EmptyPeriodMessage(
                     stock,
+                    symbol,
                     statementType,
                     selectedYear,
                     selectedPeriod,
@@ -885,6 +889,7 @@ public class FinancialStatementTools
                     allEvidence.Any(fact => ownConceptIds.Contains(fact.FinancialConceptId))
                         ? EmptyPeriodMessage(
                             stock,
+                            symbol,
                             statementType,
                             selectedYear,
                             selectedPeriod,
@@ -892,7 +897,7 @@ public class FinancialStatementTools
                             halfYearFacts,
                             deriveFourthQuarter
                         )
-                        : $"No cash flow figures are held for {EquityListingSymbol.Display(stock)} "
+                        : $"No cash flow figures are held for {symbol} "
                             + $"for FY{FiscalYearLabel.For(selectedYear, stock)} {selectedPeriod.NameForHumans()}: its facts for "
                             + "that year state no operating, investing or financing cash flow line. "
                             + "Use statement 'income' or 'balance' for the figures held.",
@@ -1052,6 +1057,7 @@ public class FinancialStatementTools
 
         var (table, capture) = RenderStatementTable(
             stock,
+            symbol,
             statementType,
             selectedYear,
             selectedPeriod,
@@ -1074,16 +1080,13 @@ public class FinancialStatementTools
         );
         // Counts how often half-years are asked for: the tool's own log line names no company.
         if (table != null && selectedPeriod is SecFiscalPeriod.H1 or SecFiscalPeriod.H2)
-            _logger.LogInformation(
-                "Answered {Count} half-years of {Ticker}",
-                1,
-                EquityListingSymbol.Display(stock)
-            );
+            _logger.LogInformation("Answered {Count} half-years of {Ticker}", 1, symbol);
         return (
             table,
             table == null
                 ? EmptyPeriodMessage(
                     stock,
+                    symbol,
                     statementType,
                     selectedYear,
                     selectedPeriod,
@@ -1101,6 +1104,7 @@ public class FinancialStatementTools
     // on record, a half-year included, never how often the company reports.
     private static string EmptyPeriodMessage(
         EquityIssuer stock,
+        string symbol,
         FinancialStatementType statementType,
         int fiscalYear,
         SecFiscalPeriod fiscalPeriod,
@@ -1112,7 +1116,7 @@ public class FinancialStatementTools
         var statementName = statementType.NameForHumans().ToLowerInvariant();
         var label = $"FY{FiscalYearLabel.For(fiscalYear, stock)} {fiscalPeriod.NameForHumans()}";
         if (derivesFourthQuarter && statementType != FinancialStatementType.BalanceSheet)
-            return $"No discrete {statementName} lines are available for {EquityListingSymbol.Display(stock)} "
+            return $"No discrete {statementName} lines are available for {symbol} "
                 + $"{label}. The filings on record do not provide a reported fourth quarter or enough "
                 + "compatible figures to derive one. Use period 'FY' for annual figures or "
                 + "GetFinancialFact to inspect an individual line.";
@@ -1120,7 +1124,7 @@ public class FinancialStatementTools
             fiscalPeriod == SecFiscalPeriod.H2
             && statementType != FinancialStatementType.BalanceSheet
         )
-            return $"No {statementName} lines are available for {EquityListingSymbol.Display(stock)} "
+            return $"No {statementName} lines are available for {symbol} "
                 + $"{label}. The filings on record do not provide a reported second half or compatible "
                 + "figures to derive one. Use period 'H1' for the first half or 'FY' for annual figures.";
         var yearToDateOnly =
@@ -1132,15 +1136,14 @@ public class FinancialStatementTools
                     > FiscalPeriodSpanDays.MaxQuarter
             );
         if (!yearToDateOnly)
-            return $"No {statementName} line items were reported by {EquityListingSymbol.Display(stock)} "
-                + $"for {label}.";
+            return $"No {statementName} line items were reported by {symbol} " + $"for {label}.";
         var firstHalf =
             fiscalPeriod == SecFiscalPeriod.Q2
                 ? halfYearFacts
                     .Where(f => f.FiscalPeriod == SecFiscalPeriod.H1)
                     .MaxBy(f => f.PeriodEnd)
                 : null;
-        return $"{EquityListingSymbol.Display(stock)} has no discrete-quarter {statementName} line items "
+        return $"{symbol} has no discrete-quarter {statementName} line items "
             + $"for {label}: its flows are cumulative spans from which no discrete quarter can be formed. "
             + (
                 firstHalf == null
@@ -1216,6 +1219,7 @@ public class FinancialStatementTools
 
     private static (string Table, FinancialStatementCapture Capture) RenderStatementTable(
         EquityIssuer stock,
+        string symbol,
         FinancialStatementType statementType,
         int selectedYear,
         SecFiscalPeriod selectedPeriod,
@@ -1242,7 +1246,7 @@ public class FinancialStatementTools
         calculations ??= FactCalculations.None;
         annual ??= AnnualFactRows.Empty;
         var result = MarkdownTable.Start(
-            $"{statementType.NameForHumans()} for {EquityListingSymbol.Display(stock)} "
+            $"{statementType.NameForHumans()} for {symbol} "
                 + $"({FactMarkdown.Cell(stock.Name)}) — "
                 + $"FY{FiscalYearLabel.For(selectedYear, stock)} {selectedPeriod.NameForHumans()}:",
             "| Line Item | Value | Unit | Basis | Period Start | Period End | Form | Filed |"
@@ -1638,6 +1642,7 @@ public class FinancialStatementTools
     )> ResolveStatementPeriods(
         StatementFactRepository knownFacts,
         EquityIssuer stock,
+        string symbol,
         FinancialStatementType statementType,
         int? year,
         SecFiscalPeriod? requestedPeriod,
@@ -1699,7 +1704,7 @@ public class FinancialStatementTools
                 return (
                     null,
                     HalfYearReporting.None,
-                    $"No {statementName} line items have been ingested for {EquityListingSymbol.Display(stock)}."
+                    $"No {statementName} line items have been ingested for {symbol}."
                 );
             // An asOf read can hold nothing while later filings are stored.
             var hasLaterFacts = await _financialFactRepository
@@ -1709,8 +1714,8 @@ public class FinancialStatementTools
                 null,
                 HalfYearReporting.None,
                 hasLaterFacts
-                    ? $"No reported financial statements of {EquityListingSymbol.Display(stock)} held here were filed on or before the asOf date; later filings are held."
-                    : NoStructuredFacts(stock)
+                    ? $"No reported financial statements of {symbol} held here were filed on or before the asOf date; later filings are held."
+                    : NoStructuredFacts(symbol)
             );
         }
 
@@ -1768,7 +1773,7 @@ public class FinancialStatementTools
             return (
                 null,
                 halfYears,
-                $"{EquityListingSymbol.Display(stock)} has no {statementName} data for {wanted}. Latest available: "
+                $"{symbol} has no {statementName} data for {wanted}. Latest available: "
                     + $"FY{FiscalYearLabel.For(latest.FiscalYear, stock)} {latest.FiscalPeriod.NameForHumans()}."
             );
         }
@@ -1869,8 +1874,8 @@ public class FinancialStatementTools
             ?.Key;
 
     // An issuer with no consolidated facts at all; GetFinancialFact says it in the same words.
-    internal static string NoStructuredFacts(EquityIssuer stock) =>
-        $"No reported financial statements are held for {EquityListingSymbol.Display(stock)}. "
+    internal static string NoStructuredFacts(string symbol) =>
+        $"No reported financial statements are held for {symbol}. "
         + "This is a gap in coverage, not a failed call: retrying gives the same answer, and it does not mean the company reports none.";
 
     // A defaulted request tries at most a year of periods before reporting the newest one's absence.

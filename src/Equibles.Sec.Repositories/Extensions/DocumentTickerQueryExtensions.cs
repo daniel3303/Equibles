@@ -12,14 +12,31 @@ public static class DocumentTickerQueryExtensions
     public static bool IsVenueSymbol(string symbol) =>
         EquityListingSymbol.TryParse(symbol, out _, out _);
 
+    // A symbol of one exact line, abroad or retired: its issuer's documents answer whatever ticker they were cut
+    // under, so passages are filtered by document. A retired line's ticker may be on another company's passages.
+    public static bool ScopesByDocument(string symbol) =>
+        IsVenueSymbol(symbol) || DatedUsSymbol.TryParse(symbol, out _);
+
     // A bare ticker keeps its US meaning; MIC:TICKER selects the issuer of that exact active, verified
-    // venue listing. Callers resolve aliases and suffixes first and pass the listing's display symbol.
+    // venue listing, and TICKER@YYYY-MM-DD the issuer of the one retired US line delisted that day. Callers resolve
+    // aliases, suffixes and a year alone first and pass the line's own symbol.
     public static IQueryable<Document> ForListingSymbol(
         this IQueryable<Document> documents,
         string symbol,
         EquiblesFinancialDbContext context
     )
     {
+        if (DatedUsSymbol.TryParse(symbol, out var dated))
+        {
+            var lines = context
+                .Set<EquityListing>()
+                .Where(DatedUsSymbol.HasOne)
+                .Where(line => line.Ticker == dated.Ticker && line.DelistedOn == dated.DelistedOn);
+            var departed = lines
+                .Where(line => !lines.Any(other => other.Id != line.Id))
+                .Select(line => line.Security.EquityIssuerId);
+            return documents.Where(document => departed.Contains(document.EquityIssuerId));
+        }
         if (!EquityListingSymbol.TryParse(symbol, out var code, out var ticker))
             return documents.ForUsTicker(symbol, context);
         var issuers = context

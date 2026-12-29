@@ -81,7 +81,7 @@ public class HolderSignalsTools
                 if (stockError != null)
                     return McpToolExecutor.MarkTickerResolutionError(ticker, stockError);
                 var view = await _signalsReader.Read(stock, readTicker, maxHolders);
-                var label = Label(stock, view.ListedTicker);
+                var label = await Label(stock, view.ListedTicker);
                 return retired.Lead(
                     view.Unavailable != null
                         ? $"{label}: {view.Unavailable}"
@@ -147,7 +147,10 @@ public class HolderSignalsTools
                         : StockHolderTargetSort.PeerValue,
                     McpLimit.Clamp(maxResults)
                 );
-                var label = Label(stock, HolderSignalsReader.SignalsListing(stock, readTicker));
+                var label = await Label(
+                    stock,
+                    HolderSignalsReader.SignalsListing(stock, readTicker)
+                );
                 return retired.Lead(
                     targets.Unavailable != null
                         ? $"{label}: {targets.Unavailable}"
@@ -406,10 +409,15 @@ public class HolderSignalsTools
         : StockHolderSignalsMath.NotRankedReason(row) is { } reason ? $"not ranked: {reason}"
         : "no percentile";
 
-    private static string Label(EquityIssuer stock, string listedTicker) =>
-        listedTicker == null
-            ? $"{stock.Name} ({UsEquityDirectory.MainLine(stock)?.Ticker})"
-            : $"{stock.Name} ({listedTicker})";
+    private async Task<string> Label(EquityIssuer stock, string listedTicker)
+    {
+        var main = UsEquityDirectory.MainLine(stock);
+        var symbol =
+            listedTicker == null || listedTicker == main?.Ticker
+                ? await _commonStockRepository.DisplaySymbol(main)
+                : listedTicker;
+        return $"{stock.Name} ({symbol})";
+    }
 
     private static string FormatDate(DateOnly date) =>
         date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);

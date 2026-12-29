@@ -289,7 +289,8 @@ public static class CommonStockRepositoryExtensions
     /// <summary>
     /// ResolveByTicker for historical reads: when no current issuer trades the ticker, the one
     /// issuer whose retired US listing carried it answers (a delisted company, or a listed one
-    /// that changed ticker). Two former claimants fail closed, and a current owner always wins.
+    /// that changed ticker). Two former claimants fail closed, naming the dated symbol of each, and a current owner
+    /// always wins. A <see cref="DatedUsSymbol"/> names the retired line itself, whoever trades the ticker now.
     /// </summary>
     public static async Task<(EquityIssuer Stock, string Error)> ResolveByTickerIncludingDelisted(
         this EquityIssuerRepository repository,
@@ -298,6 +299,11 @@ public static class CommonStockRepositoryExtensions
     {
         if (EquityListingSymbol.TryParse(ticker, out _, out _))
             return (null, EquityListingSymbol.UsOnlyNotice(ticker));
+        if (DatedUsSymbol.TryParse(ticker, out _))
+        {
+            var (dated, _, datedError) = await repository.ResolveDatedUsLine(ticker);
+            return (dated, datedError);
+        }
         var (stock, ambiguous) = await repository.ResolveCurrentByTicker(ticker);
         if (stock != null)
             return (stock, null);
@@ -328,7 +334,7 @@ public static class CommonStockRepositoryExtensions
                 .Take(2)
                 .ToListAsync();
             if (ownerIds.Count > 1)
-                return (null, Ambiguous(ticker));
+                return (null, await repository.NameDatedSymbols(Ambiguous(ticker), [spelling]));
             if (ownerIds.Count == 1)
                 return (
                     await repository.GetAll().FirstAsync(candidate => candidate.Id == ownerIds[0]),
@@ -351,23 +357,38 @@ public static class CommonStockRepositoryExtensions
         string Error
     )> ResolveByTickerForHistory(this EquityIssuerRepository repository, string ticker)
     {
+        if (DatedUsSymbol.TryParse(ticker, out _))
+        {
+            var (company, line, datedError) = await repository.ResolveDatedUsLine(ticker);
+            return company != null && DelistedMainLine(company)?.Id == line.Id
+                ? (company, line.Ticker, null)
+                : (null, null, datedError ?? NotFound(ticker));
+        }
         var (stock, error) = await repository.ResolveByTicker(ticker);
         if (stock != null)
             return (stock, ticker, null);
         var (former, formerError) = await repository.ResolveByTickerIncludingDelisted(ticker);
         if (former == null)
             return (null, null, formerError ?? error);
-        var main = UsEquityDirectory.MainLine(former);
-        var delistedMainLine =
-            main is { MarketCountryCode: "US", Active: false, WasReferenceListed: false }
-            && SecondaryTickerPolicy.ResolveListedTicker(former, ticker) == main.Ticker;
-        return delistedMainLine ? (former, main.Ticker, null) : (null, null, error);
+        return
+            DelistedMainLine(former) is { } main
+            && SecondaryTickerPolicy.ResolveListedTicker(former, ticker) == main.Ticker
+            ? (former, main.Ticker, null)
+            : (null, null, error);
     }
+
+    // The main US line of a company that left the market, null for one that trades and for a closed fund.
+    private static EquityListing DelistedMainLine(EquityIssuer stock) =>
+        UsEquityDirectory.MainLine(stock)
+            is { MarketCountryCode: "US", Active: false, WasReferenceListed: false } line
+            ? line
+            : null;
 
     /// <summary>
     /// What a bare ticker no current US issuer answers held before, read from retired US listings under the
     /// literal and the dash-folded spelling: the one former issuer's new US ticker or its delisting, or a note that
-    /// several former issuers held it. A venue symbol, or a ticker nothing retired carried, returns None.
+    /// several former issuers held it, with the dated symbol of each. A dated symbol describes its own line. A venue
+    /// symbol, or a ticker nothing retired carried, returns None.
     /// </summary>
     public static async Task<RetiredUsTickerInfo> DescribeRetiredUsTicker(
         this EquityIssuerRepository repository,
@@ -376,6 +397,17 @@ public static class CommonStockRepositoryExtensions
     {
         if (EquityListingSymbol.TryParse(ticker, out _, out _))
             return RetiredUsTickerInfo.None;
+        if (DatedUsSymbol.TryParse(ticker, out var asked))
+        {
+            var (line, note) = await repository.DescribeDatedUsLine(asked);
+            return line != null
+                    ? new RetiredUsTickerInfo(
+                        true,
+                        Delisted(line.Symbol, line.CompanyName, line.DelistedOn)
+                    )
+                : note.Length > 0 ? new RetiredUsTickerInfo(true, note)
+                : RetiredUsTickerInfo.None;
+        }
         var normalized = TickerNormalizer.Normalize(ticker);
         if (normalized == null)
             return RetiredUsTickerInfo.None;
@@ -391,7 +423,10 @@ public static class CommonStockRepositoryExtensions
             if (ownerIds.Count > 1)
                 return new RetiredUsTickerInfo(
                     true,
-                    $"US ticker '{shown}' was held by more than one company that no longer trades under it."
+                    await repository.NameDatedSymbols(
+                        $"US ticker '{shown}' was held by more than one company that no longer trades under it.",
+                        [spelling]
+                    )
                 );
             if (ownerIds.Count == 0)
                 continue;
@@ -421,20 +456,22 @@ public static class CommonStockRepositoryExtensions
                     true,
                     $"US listing '{shown}' is now listed as '{current.Ticker}' ({former.Name})."
                 );
-            var on = former.DelistedOn is { } date
-                ? $" on {date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)}"
-                : "";
-            return new RetiredUsTickerInfo(
-                true,
-                $"US listing '{shown}' ({former.Name}) was delisted{on}."
-            );
+            return new RetiredUsTickerInfo(true, Delisted(shown, former.Name, former.DelistedOn));
         }
         return RetiredUsTickerInfo.None;
     }
 
     public static string NotFound(string ticker) => $"Stock '{ticker}' not found.";
 
-    private static string Ambiguous(string ticker) => $"Listed security '{ticker}' is ambiguous.";
+    internal static string Ambiguous(string ticker) => $"Listed security '{ticker}' is ambiguous.";
+
+    private static string Delisted(string symbol, string companyName, DateOnly? delistedOn) =>
+        $"US listing '{symbol}' ({companyName}) was delisted"
+        + (
+            delistedOn is { } day
+                ? $" on {day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)}."
+                : "."
+        );
 
     // The current US directory owner of a ticker, or Ambiguous when two current issuers claim it.
     private static async Task<(EquityIssuer Stock, bool Ambiguous)> ResolveCurrentByTicker(

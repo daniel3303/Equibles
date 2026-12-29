@@ -238,7 +238,7 @@ public class FinancialFactsTools
     )]
     public Task<string> GetFinancialFact(
         [Description(
-            "Stock ticker, e.g. AAPL or MSFT, or MIC:TICKER for a non-US listing (XPAR:AIR)"
+            "Stock ticker, e.g. AAPL or MSFT, MIC:TICKER for a non-US listing (XPAR:AIR), or TICKER@delisting date for a departed US company (LO@2015-06-15)"
         )]
             string ticker,
         [Description(
@@ -272,6 +272,9 @@ public class FinancialFactsTools
                     await _commonStockRepository.ResolveIssuerIncludingDelisted(ticker);
                 if (stockError != null)
                     return McpToolExecutor.MarkTickerResolutionError(ticker, stockError);
+                var symbol = await _commonStockRepository.DisplaySymbol(
+                    stock.Presentation?.Listing
+                );
 
                 var known = FinancialConceptAliases.TryResolveReported(
                     concept,
@@ -342,8 +345,8 @@ public class FinancialFactsTools
                     : null;
                 string NothingIngested()
                 {
-                    AnswerOutcome.Mark(AnswerOutcome.NoData, EquityListingSymbol.Display(stock));
-                    return $"No '{concept}' data has been ingested for {EquityListingSymbol.Display(stock)}.";
+                    AnswerOutcome.Mark(AnswerOutcome.NoData, symbol);
+                    return $"No '{concept}' data has been ingested for {symbol}.";
                 }
                 var standIns = AnchoredStandIns
                     .ForAll(conceptRefs)
@@ -743,7 +746,7 @@ public class FinancialFactsTools
                 )
                     aliasLatestPeriodEnd = notedEnd;
                 var coverageNote = BuildCoverageNote(
-                    EquityListingSymbol.Display(stock),
+                    symbol,
                     aliasLatestPeriodEnd,
                     companyLatestPeriodEnd
                 );
@@ -790,7 +793,7 @@ public class FinancialFactsTools
                     _logger.LogInformation(
                         "Answered {Count} half-years of {Ticker}",
                         halfYearsShown,
-                        EquityListingSymbol.Display(stock)
+                        symbol
                     );
 
                 // A request bounded to history is not asking for the period the release covers.
@@ -813,10 +816,7 @@ public class FinancialFactsTools
                 if (printed.Count == 0)
                 {
                     if (preliminary.Length == 0)
-                        AnswerOutcome.Mark(
-                            AnswerOutcome.NoData,
-                            EquityListingSymbol.Display(stock)
-                        );
+                        AnswerOutcome.Mark(AnswerOutcome.NoData, symbol);
                     // The rows the alias holds under the default reading, which the filters cut.
                     var onRecord = picked;
                     if (formFilter != null || asOriginallyReported)
@@ -853,11 +853,12 @@ public class FinancialFactsTools
                         partialNote ??= PartialRevenueNote(stock, partialRevenue);
                     return (
                             partialNote == null
-                                ? $"No '{concept}' data found for {EquityListingSymbol.Display(stock)} with the given filters."
-                                : $"No supported '{concept}' total is on record for {EquityListingSymbol.Display(stock)} with the given filters. {partialNote}"
+                                ? $"No '{concept}' data found for {symbol} with the given filters."
+                                : $"No supported '{concept}' total is on record for {symbol} with the given filters. {partialNote}"
                         )
                         + await EmptyAnswerReason(
                             stock,
+                            symbol,
                             concept,
                             // As filed: a reading that leaves every row out does not make the line untagged.
                             filedFacts.Count > 0
@@ -929,7 +930,8 @@ public class FinancialFactsTools
                     noted,
                     asOriginallyReported
                         ? await SourceReports.Load(_documentRepository, printed)
-                        : null
+                        : null,
+                    symbol: symbol
                 );
                 var notes = capture.Notes.ToList();
                 table += DepreciationFootnotes(shown, notes);
@@ -1121,6 +1123,7 @@ public class FinancialFactsTools
     // company has no structured facts at all, or its filings tag no line under the alias.
     private async Task<string> EmptyAnswerReason(
         EquityIssuer stock,
+        string symbol,
         string concept,
         bool aliasHasFacts,
         IReadOnlyCollection<FinancialFact> onRecord,
@@ -1132,7 +1135,7 @@ public class FinancialFactsTools
         if (aliasHasFacts)
             return OnRecordNote(alias, onRecord, formFiltered);
         if (companyLatestPeriodEnd == null)
-            return " " + FinancialStatementTools.NoStructuredFacts(stock);
+            return " " + FinancialStatementTools.NoStructuredFacts(symbol);
         return await TaggedLinesNote(stock, alias);
     }
 
@@ -1699,7 +1702,8 @@ public class FinancialFactsTools
         ChangeRefusals changeRefusals = null,
         FactCalculations calculations = null,
         NotedFigureRows noted = null,
-        SourceReports reports = null
+        SourceReports reports = null,
+        string symbol = null
     )
     {
         noted ??= NotedFigureRows.Empty;
@@ -1730,7 +1734,7 @@ public class FinancialFactsTools
                 ? "latest filed counts"
             : "latest restated";
         var result = MarkdownTable.Start(
-            $"{concept} for {EquityListingSymbol.Display(stock)} ({FactMarkdown.Cell(stock.Name)}) — {basis}:",
+            $"{concept} for {symbol ?? EquityListingSymbol.Display(stock)} ({FactMarkdown.Cell(stock.Name)}) — {basis}:",
             "| Period Start | Period End | FY | Period | Value | Unit | Form | Filed | Accession |"
                 + sources.Header
                 + (asOriginallyReported ? SourceReports.Header : ""),
@@ -1998,12 +2002,10 @@ public class FinancialFactsTools
         var seenTickers = new HashSet<string>(StringComparer.Ordinal);
         foreach (var segment in segments)
         {
-            var normalizedTicker = EquityListingSymbol.TryParse(
-                segment,
-                out var venueCode,
-                out var venueTicker
-            )
-                ? EquityListingSymbol.Display(venueTicker, null, venueCode)
+            var normalizedTicker =
+                EquityListingSymbol.TryParse(segment, out var venueCode, out var venueTicker)
+                    ? EquityListingSymbol.Display(venueTicker, null, venueCode)
+                : DatedUsSymbol.TryParse(segment, out var dated) ? dated.ToString()
                 : TickerNormalizer.NormalizeListed(segment);
             if (normalizedTicker == null)
                 return (

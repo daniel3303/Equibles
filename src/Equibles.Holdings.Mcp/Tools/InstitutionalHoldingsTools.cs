@@ -192,7 +192,10 @@ public class InstitutionalHoldingsTools
         "Get the top institutional holders of a stock or ETF listing from SEC 13F-HR filings, ranked by shares held, with position value, holder CIK and percentage of the common shares 13F filers hold outright (not of shares outstanding). Values normally use report-date closing prices, may fall back to filer values, and can be zero when unavailable. During the newest quarter's filing window, non-ETF primary stocks carry non-filers' prior-quarter positions, marked as carried and valued at their own quarter's close; ETF listings stay as filed. Put/call rows are not ownership and state no percentage. A prior holder whose book is withheld under SEC confidential treatment is named below the list, unranked. Each holder shows its entity type from regulatory records (Form ADV, SEC filer profile, 13D/13G, N-CEN), filtered by holderTypes, and its style band measured from its filed book, filtered by styles."
     )]
     public Task<string> GetTopHolders(
-        [Description("Stock or ETF ticker (AAPL, VOO)")] string ticker,
+        [Description(
+            "Stock or ETF ticker (AAPL, VOO), or TICKER@delisting date for a departed US company (LO@2015-06-15)"
+        )]
+            string ticker,
         [Description(
             "Quarter end, YYYY-MM-DD (default latest, or a delisted company's last quarter on or before the delisting); an off-quarter date reads the nearest report on or before it"
         )]
@@ -256,7 +259,7 @@ public class InstitutionalHoldingsTools
             }
 
             var (targetDate, dateNote, dateError) = string.IsNullOrWhiteSpace(reportDate)
-                ? CurrentReportDate(stock, reportDates)
+                ? await CurrentReportDate(stock, reportDates)
                 : ResolveReportDateStrict(reportDate, reportDates);
             if (dateError != null)
                 return dateError;
@@ -583,18 +586,18 @@ public class InstitutionalHoldingsTools
 
     // With no date asked, the stock's current quarter answers: a delisted company's is its last
     // quarter before the delisting, not a later filing from a filer still reporting it.
-    private static (DateOnly Date, string Note, string Error) CurrentReportDate(
+    private async Task<(DateOnly Date, string Note, string Error)> CurrentReportDate(
         EquityIssuer stock,
         IReadOnlyList<DateOnly> reportDates
     )
     {
         var date = StockCombinedQuarterService.UpToDelisting(stock, reportDates).Max();
-        return (date, DelistedNote(stock, date), null);
+        return (date, await DelistedNote(stock, date), null);
     }
 
-    private static string DelistedNote(EquityIssuer stock, DateOnly targetDate) =>
+    private async Task<string> DelistedNote(EquityIssuer stock, DateOnly targetDate) =>
         StockCombinedQuarterService.UsDelistingDate(stock) is { } on
-            ? $"Note: {UsEquityDirectory.MainLine(stock).Ticker} was delisted on {FormatDate(on)}; showing "
+            ? $"Note: {await _commonStockRepository.DisplaySymbol(UsEquityDirectory.MainLine(stock))} was delisted on {FormatDate(on)}; showing "
                 + $"{FormatDate(targetDate)}{(targetDate <= on ? ", its last 13F quarter before the delisting" : "")}. "
                 + "Pass reportDate to read another quarter."
             : null;
@@ -2017,7 +2020,7 @@ public class InstitutionalHoldingsTools
             }
 
             var (targetDate, dateNote, dateError) = string.IsNullOrWhiteSpace(reportDate)
-                ? CurrentReportDate(stock, reportDates)
+                ? await CurrentReportDate(stock, reportDates)
                 : ResolveReportDateStrict(reportDate, reportDates);
             if (dateError != null)
                 return dateError;

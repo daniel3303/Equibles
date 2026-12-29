@@ -779,9 +779,12 @@ public class RagSearchTools
         }
 
         var normalizedTicker = McpToolExecutor.NormalizeTicker(ticker);
-        if (normalizedTicker == null)
+        if (normalizedTicker == null && !DatedUsSymbol.TryParse(ticker, out _))
             return (null, null, null, null, null, McpToolExecutor.StockNotFound(ticker));
-        EquityIssuer stock = await _commonStockRepository.GetUsByTicker(normalizedTicker);
+        EquityIssuer stock =
+            normalizedTicker == null
+                ? null
+                : await _commonStockRepository.GetUsByTicker(normalizedTicker);
         if (stock != null)
             return (stock, null, EquityListingSymbol.Display(stock), null, null, null);
 

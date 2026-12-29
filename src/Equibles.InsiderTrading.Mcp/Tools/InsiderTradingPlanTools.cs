@@ -88,7 +88,9 @@ public class InsiderTradingPlanTools
                 if (toDay is { } latestDay)
                     query = query.Where(p => p.FilingDate <= latestDay);
 
-                var symbol = UsEquityDirectory.MainLine(stock).Ticker;
+                var symbol = await _issuerRepository.DisplaySymbol(
+                    UsEquityDirectory.MainLine(stock)
+                );
                 var totalCount = await query.CountAsync();
                 if (totalCount == 0)
                 {

@@ -86,6 +86,11 @@ public class OffExchangeVolumeTools
                 stock = retired?.Stock ?? stock;
                 var listedTicker =
                     retired?.ReadTicker ?? SecondaryTickerPolicy.ResolveListedTicker(stock, ticker);
+                // The stored rows are read by ticker; the answer names the line by a symbol that reads it back.
+                var symbol =
+                    retired == null
+                        ? listedTicker
+                        : await _commonStockRepository.DisplaySymbol(retired.Listing);
 
                 var (startWeek, endWeek, rangeError) = ParseStrictDateRange(
                     startDate,
@@ -126,8 +131,8 @@ public class OffExchangeVolumeTools
 
                 var table = MarkdownTable.Render(
                     records.OrderBy(r => r.WeekStartDate).ToList(),
-                    $"No off-exchange volume data found for {listedTicker} in the specified date range.",
-                    $"Weekly off-exchange (dark pool / OTC) volume for {listedTicker}{ListingName(stock, listedTicker)}:",
+                    $"No off-exchange volume data found for {symbol} in the specified date range.",
+                    $"Weekly off-exchange (dark pool / OTC) volume for {symbol}{ListingName(stock, listedTicker)}:",
                     "| Week Start | ATS Volume | ATS Trades | Non-ATS OTC Volume | Non-ATS OTC Trades | Total Off-Exchange Volume |",
                     "|------------|-----------|-----------|-------------------|-------------------|--------------------------|",
                     r =>

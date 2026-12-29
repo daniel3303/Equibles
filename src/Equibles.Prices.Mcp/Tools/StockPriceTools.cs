@@ -305,12 +305,14 @@ public class StockPriceTools
                 var invalidSegments = new List<string>();
                 foreach (var segment in segments)
                 {
-                    var normalizedTicker = ListingSymbolResolutionExtensions.TryParseCallerVenue(
-                        segment,
-                        out var venueCode,
-                        out var venueTicker
-                    )
-                        ? EquityListingSymbol.Display(venueTicker, null, venueCode)
+                    var normalizedTicker =
+                        ListingSymbolResolutionExtensions.TryParseCallerVenue(
+                            segment,
+                            out var venueCode,
+                            out var venueTicker
+                        )
+                            ? EquityListingSymbol.Display(venueTicker, null, venueCode)
+                        : DatedUsSymbol.TryParse(segment, out var dated) ? dated.ToString()
                         : TickerNormalizer.NormalizeDashListed(segment);
                     if (normalizedTicker == null)
                     {
@@ -1722,8 +1724,8 @@ public class StockPriceTools
             listing.PriceTicker,
             StringComparison.OrdinalIgnoreCase
         )
-            ? $"{listing.PriceTicker} ({listing.Stock.Name})"
-        : listing.PriceTicker;
+            ? $"{listing.Symbol} ({listing.Stock.Name})"
+        : listing.Symbol;
 
     // Stored venue prices stay in the unit the exchange quotes, so London reads in pence as it trades.
     private static string QuoteUnit(EquityListing venue) =>
@@ -1874,12 +1876,13 @@ public class StockPriceTools
         var (stock, readTicker, _) = await _commonStockRepository.ResolveByTickerForHistory(ticker);
         if (stock == null || UsEquityDirectory.MainLine(stock) is not { Active: false })
             return null;
+        var symbol = await _commonStockRepository.DisplaySymbol(UsEquityDirectory.MainLine(stock));
         var hold = await GetHold();
         var bars = Released(Traded(new PricedListing(stock, readTicker, null)), hold);
         if (await bars.AnyAsync())
-            return $" Daily price history is stored for the delisted US listing '{readTicker}', but this server reads prices for current US tickers only.";
+            return $" Daily price history is stored for the delisted US listing '{symbol}', but this server reads prices for current US tickers only.";
         return hold == null
-            ? $" No daily price history is stored for the delisted US listing '{readTicker}'."
+            ? $" No daily price history is stored for the delisted US listing '{symbol}'."
             : null;
     }
 
@@ -1915,7 +1918,8 @@ public class StockPriceTools
                         retired.Stock,
                         retired.Listing.Ticker,
                         null,
-                        Retired: retired
+                        Retired: retired,
+                        RetiredSymbol: await _commonStockRepository.DisplaySymbol(retired.Listing)
                     ),
                     null,
                     false
@@ -2471,10 +2475,13 @@ public class StockPriceTools
         string PriceTicker,
         EquityListing Venue,
         string AutoResolvedFrom = null,
-        RetiredTickerMatch Retired = null
+        RetiredTickerMatch Retired = null,
+        string RetiredSymbol = null
     )
     {
-        public string Symbol => Venue == null ? PriceTicker : EquityListingSymbol.Display(Venue);
+        // What an answer prints: a symbol that reads the same line back.
+        public string Symbol =>
+            Venue == null ? RetiredSymbol ?? PriceTicker : EquityListingSymbol.Display(Venue);
 
         // The listing whose bars answer, or null when the ticker names no series.
         public Guid? SeriesId =>

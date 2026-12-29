@@ -97,7 +97,9 @@ public class InsiderTradingTools
         "Get a stock's insider transactions, newest first. A US ticker reads SEC Forms 4 and 5 (Form 3 supplies initial ownership, not a transaction); MIC:TICKER outside the US reads the insider regimes covered for that listing, and says so where none is. SEC Type is the transaction code: 'Buy'/'Sell' are open-market purchases/sales only, while Award, Exercise/Conversion (code M, mostly option exercises; filter value Conversion), Exercise (code X), Tax Payment, Expiration, Gift, Inheritance, Discretionary and Other are pay or derivative mechanics, not conviction trades. 10b5-1 is the filing's one plan checkbox, not a mark on a trade ('-' = predates the 2023 box). Filed is the day the form reached the SEC. Shares/Price/Value are as filed; Owned After is the balance after the trade on today's split basis, per security, ownership form and Holding (the trust, LLC or fund an indirect row is held through). Totals by type of all matches stand above the rows. Continue at the offset each answer states."
     )]
     public Task<string> GetInsiderTransactions(
-        [Description("Stock ticker, e.g. AAPL, or MIC:TICKER for a non-US listing (XTSE:RY)")]
+        [Description(
+            "Stock ticker, e.g. AAPL, MIC:TICKER for a non-US listing (XTSE:RY), or TICKER@delisting date for a departed US company (LO@2015-06-15)"
+        )]
             string ticker,
         [Description(
             "Transactions per page (default 50; clamped to 1-500). A page ends on a whole trade day, so it can run up to 200 rows over"
@@ -175,6 +177,9 @@ public class InsiderTradingTools
                 }
                 if (monthlyTotals)
                     return MonthlyTotalsOutsideUsOnly;
+                var symbol = await _commonStockRepository.DisplaySymbol(
+                    UsEquityDirectory.MainLine(stock)
+                );
 
                 maxResults = McpLimit.Clamp(maxResults);
                 offset = McpLimit.ClampOffset(offset);
@@ -270,7 +275,7 @@ public class InsiderTradingTools
                 // An offset inside a day an earlier page finished owns no day of its own; the
                 // next page starts after that day, never at a lower offset.
                 if (transactions.Count == 0 && page.FinishedDay is { } passedDay)
-                    return $"Recent insider transactions for {stock.Name} ({UsEquityDirectory.MainLine(stock).Ticker}):\n"
+                    return $"Recent insider transactions for {stock.Name} ({symbol}):\n"
                         + $"_Rows {offset + 1}-{Math.Min(offset + maxResults, total)} fall inside {passedDay:yyyy-MM-dd}, a trade day an earlier page shows whole; "
                         + (
                             page.Start < total
@@ -282,8 +287,8 @@ public class InsiderTradingTools
                 if (transactions.Count == 0)
                 {
                     var none = filtered
-                        ? $"No insider transactions found for {UsEquityDirectory.MainLine(stock).Ticker} matching the given filters."
-                        : $"No insider transactions found for {UsEquityDirectory.MainLine(stock).Ticker}.";
+                        ? $"No insider transactions found for {symbol} matching the given filters."
+                        : $"No insider transactions found for {symbol}.";
                     // A company listed outside the US too may report its insiders only there: point to those listings.
                     var elsewhere =
                         _listingSource == null
@@ -308,9 +313,7 @@ public class InsiderTradingTools
                 );
 
                 var sb = new StringBuilder();
-                sb.AppendLine(
-                    $"Recent insider transactions for {stock.Name} ({UsEquityDirectory.MainLine(stock).Ticker}):"
-                );
+                sb.AppendLine($"Recent insider transactions for {stock.Name} ({symbol}):");
                 sb.AppendLine(
                     $"Showing transactions {page.Start + 1}-{page.Start + transactions.Count} of {total}"
                 );
@@ -488,6 +491,9 @@ public class InsiderTradingTools
                     await _commonStockRepository.ResolveByTickerIncludingDelisted(ticker);
                 if (stockError != null)
                     return McpToolExecutor.MarkTickerResolutionError(ticker, stockError);
+                var symbol = await _commonStockRepository.DisplaySymbol(
+                    UsEquityDirectory.MainLine(stock)
+                );
 
                 maxResults = McpLimit.Clamp(maxResults);
 
@@ -519,12 +525,10 @@ public class InsiderTradingTools
                 if (ranked.Count == 0 && offset > 0)
                     return $"No results at offset {offset} - only {positions.Count} insiders on file; lower offset.";
                 if (ranked.Count == 0)
-                    return $"No insider ownership data found for {UsEquityDirectory.MainLine(stock).Ticker}.";
+                    return $"No insider ownership data found for {symbol}.";
 
                 var sb = new StringBuilder();
-                sb.AppendLine(
-                    $"Insider ownership summary for {stock.Name} ({UsEquityDirectory.MainLine(stock).Ticker}):"
-                );
+                sb.AppendLine($"Insider ownership summary for {stock.Name} ({symbol}):");
                 sb.AppendLine($"Showing {ranked.Count} insiders with most recent data");
                 sb.AppendLine(
                     "_Each row is as-of that insider's most recent filing: the filing's closing balance per security, held directly or through each indirect vehicle it names (actual shares only), summed into Direct and Indirect and restated onto today's split basis. A vehicle the newest filing does not list is not counted. Last Transaction is the newest trade that filing reports, or Holding when it reports positions only. Former insiders may linger with stale dates or zero shares._"
@@ -592,6 +596,9 @@ public class InsiderTradingTools
                     await _commonStockRepository.ResolveByTickerIncludingDelisted(ticker);
                 if (stockError != null)
                     return McpToolExecutor.MarkTickerResolutionError(ticker, stockError);
+                var symbol = await _commonStockRepository.DisplaySymbol(
+                    UsEquityDirectory.MainLine(stock)
+                );
 
                 var query = _form144Repository.GetByIssuerId((stock).Id);
 
@@ -623,8 +630,8 @@ public class InsiderTradingTools
                 if (totalCount == 0)
                 {
                     if (fromDay.HasValue || toDay.HasValue)
-                        return $"No Form 144 proposed sales match the requested filing-date range for {UsEquityDirectory.MainLine(stock).Ticker} (fromDate={fromDay?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? "unbounded"}, toDate={toDay?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? "unbounded"}).";
-                    return $"No Form 144 proposed sales found for {UsEquityDirectory.MainLine(stock).Ticker}.";
+                        return $"No Form 144 proposed sales match the requested filing-date range for {symbol} (fromDate={fromDay?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? "unbounded"}, toDate={toDay?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? "unbounded"}).";
+                    return $"No Form 144 proposed sales found for {symbol}.";
                 }
 
                 offset = McpLimit.ClampOffset(offset);
@@ -655,7 +662,7 @@ public class InsiderTradingTools
                     UsEquityDirectory.MainLine(stock).Ticker
                 );
                 var result = MarkdownTable.Start(
-                    $"Recent proposed sales (Form 144) for {stock.Name} ({UsEquityDirectory.MainLine(stock).Ticker}):",
+                    $"Recent proposed sales (Form 144) for {stock.Name} ({symbol}):",
                     $"Showing notices {offset + 1}-{offset + filings.Count} of {totalCount}, newest first",
                     "| Filed | Seller | Relationship | Shares | Market Value | % Outstanding | Approx. Sale Date | Broker | Remarks |",
                     "|-------|--------|--------------|--------|--------------|---------------|-------------------|--------|---------|"

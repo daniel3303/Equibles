@@ -278,6 +278,47 @@ public class NativeDocumentTickerScopeTests(ParadeDbFixture fixture) : ParadeDbM
         await AssertEveryArmSelects("SAME", currentChunk, coRegistrantChunk);
     }
 
+    // The dated symbol of a line that left the ticker reads its own company's filings in every arm, never those of the
+    // company that lists the ticker now, whose passages carry the same ticker. A day two lines share reads neither.
+    [Fact]
+    public async Task DatedSymbol_SelectsTheDepartedCompanysDocumentsInEverySearchArm()
+    {
+        var shared = new DateOnly(2010, 1, 4);
+        var departed = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "SAME",
+            Name: "Departed issuer",
+            Active: false,
+            DelistedOn: new DateOnly(2015, 6, 15)
+        );
+        var first = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "SAME",
+            Name: "First of two",
+            Active: false,
+            DelistedOn: shared
+        );
+        var second = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "SAME",
+            Name: "Second of two",
+            Active: false,
+            DelistedOn: shared
+        );
+        var current = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "SAME",
+            Name: "Current issuer"
+        );
+        var departedChunk = AddDocument(departed);
+        AddDocument(first);
+        AddDocument(second);
+        var currentChunk = AddDocument(current);
+        await DbContext.SaveChangesAsync();
+        DbContext.ChangeTracker.Clear();
+
+        await AssertEveryArmSelects("SAME@2015-06-15", departedChunk);
+        await AssertEveryArmSelects("SAME@2010-01-04");
+        await AssertEveryArmSelects("SAME@2015-06-16");
+        await AssertEveryArmSelects("SAME", currentChunk);
+    }
+
     // With no company listing the ticker now, the one company that carried it still answers with its own filings.
     [Fact]
     public async Task RetiredTicker_SoleDepartedCompany_SelectsItsDocuments()

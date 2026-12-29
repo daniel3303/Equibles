@@ -250,6 +250,79 @@ public class RetiredTickerSourceToolTests
         answer.Should().Contain("| GONE | — | Not found |");
     }
 
+    // LO trades for a fund now, so only the dated symbol reaches the company that left it, and the answer prints a symbol
+    // that reads it back.
+    [Fact]
+    public async Task DatedSymbol_OfAReusedTicker_ReadsTheRetiredLineAndEchoesTheDatedSymbol()
+    {
+        var options = NewOptions();
+        using var ctx = NewPriceContext(options);
+        var departed = EquityIssuerSeed.Create(
+            Ticker: "LO",
+            Name: "Lorillard, Inc.",
+            Active: false,
+            DelistedOn: new DateOnly(2015, 6, 15)
+        );
+        var fund = EquityIssuerSeed.Create(Ticker: "LO", Name: "Fund trust");
+        ctx.AddRange(departed, fund);
+        ctx.SaveChanges();
+        var line = departed.Presentation.Listing;
+        ctx.Add(Bar(line.Id, new DateOnly(2015, 6, 1), 72.5m));
+        ctx.Add(Bar(fund.Presentation.Listing.Id, new DateOnly(2015, 6, 1), 99.5m));
+        ctx.SaveChanges();
+        var source = Substitute.For<IRetiredTickerSource>();
+        source
+            .Resolve("LO@2015-06-15", RetiredTickerRead.PriceHistory)
+            .Returns(new RetiredTickerMatch(departed, line, "LO", RetiredNote));
+
+        var answer = await Prices(ctx, source)
+            .GetStockPrices("LO@2015-06-15", "2015-05-01", "2015-06-15");
+
+        answer.Should().StartWith(RetiredNote).And.Contain("72.5").And.NotContain("99.5");
+        answer.Should().Contain("LO@2015-06-15 (Lorillard, Inc.)");
+        (await Prices(ctx, source).GetStockPrices("LO", "2015-05-01", "2015-06-15"))
+            .Should()
+            .Contain("99.5")
+            .And.NotContain("LO@");
+    }
+
+    // A latest close needs a line that trades, so a dated symbol gets the row of any delisted ticker, and the rest of the
+    // batch is still answered.
+    [Fact]
+    public async Task LatestPrice_DatedSymbol_IsRefusedLikeADelistedTicker()
+    {
+        var options = NewOptions();
+        using var ctx = NewPriceContext(options);
+        var fund = EquityIssuerSeed.Create(Ticker: "LO", Name: "Fund trust");
+        ctx.AddRange(
+            EquityIssuerSeed.Create(
+                Ticker: "LO",
+                Name: "Lorillard, Inc.",
+                Active: false,
+                DelistedOn: new DateOnly(2015, 6, 15)
+            ),
+            EquityIssuerSeed.Create(
+                Ticker: "GONE",
+                Name: "Gone Corp",
+                Active: false,
+                DelistedOn: new DateOnly(2019, 4, 1)
+            ),
+            fund
+        );
+        ctx.SaveChanges();
+        ctx.Add(Bar(fund.Presentation.Listing.Id, new DateOnly(2026, 3, 2), 99.5m));
+        ctx.SaveChanges();
+
+        var answer = await Prices(ctx, Substitute.For<IRetiredTickerSource>())
+            .GetLatestClosingPrices(["lo@2015-06-15", "GONE", "LO"]);
+
+        answer.Should().Contain("| LO@2015-06-15 | — | Not found |");
+        answer.Should().Contain("| GONE | — | Not found |");
+        answer.Should().Contain("| LO | 2026-03-02 | 99.50 |");
+        answer.Should().Contain("(Lorillard, Inc.) was delisted on 2015-06-15");
+        answer.Should().Contain("(Gone Corp) was delisted on 2019-04-01");
+    }
+
     private static EquityDailyStockPrice Bar(Guid listingId, DateOnly date, decimal close) =>
         new()
         {

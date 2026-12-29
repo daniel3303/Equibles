@@ -73,6 +73,11 @@ public class FailToDeliverTools
                     retired?.ReadTicker ?? SecondaryTickerPolicy.ResolveListedTicker(stock, ticker);
                 if (listedTicker == null)
                     return $"Stock '{ticker}' not found.";
+                // The stored rows are read by ticker; the answer names the line by a symbol that reads it back.
+                var symbol =
+                    retired == null
+                        ? listedTicker
+                        : await _commonStockRepository.DisplaySymbol(retired.Listing);
 
                 var (start, end, rangeError) = ParseStrictDateRange(
                     startDate,
@@ -117,8 +122,8 @@ public class FailToDeliverTools
 
                 var table = MarkdownTable.Render(
                     records.OrderBy(f => f.SettlementDate).ToList(),
-                    $"No FTD data found for {listedTicker} in the specified date range.",
-                    $"Fails-to-deliver for {listedTicker} ({(listedTicker == UsEquityDirectory.MainLine(stock).Ticker ? stock.Name : listedTicker)}):",
+                    $"No FTD data found for {symbol} in the specified date range.",
+                    $"Fails-to-deliver for {symbol} ({(listedTicker == UsEquityDirectory.MainLine(stock).Ticker ? stock.Name : symbol)}):",
                     footnote,
                     "| Settlement Date | Quantity | Prior Close | Value |",
                     "|----------------|---------|-------------|-------|",

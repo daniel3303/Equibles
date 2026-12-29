@@ -319,7 +319,7 @@ public class DividendTools
                 return (
                     retired.Stock,
                     retired.Listing,
-                    $"{MarkdownTable.EscapeCell(retired.Stock.Name)} ({MarkdownTable.EscapeCell(retired.Listing.Ticker)})",
+                    $"{MarkdownTable.EscapeCell(retired.Stock.Name)} ({MarkdownTable.EscapeCell(await _commonStockRepository.DisplaySymbol(retired.Listing))})",
                     false,
                     null,
                     retired

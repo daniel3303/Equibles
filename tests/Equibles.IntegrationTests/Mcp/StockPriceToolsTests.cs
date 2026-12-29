@@ -809,6 +809,34 @@ public class StockPriceToolsTests : ParadeDbMcpTestBase
             );
     }
 
+    // LO trades for a fund now, so a note about Lorillard's line names it by the symbol that reads it, never as LO.
+    [Fact]
+    public async Task GetStockPrices_DatedSymbolOfAReusedTicker_NamesTheDepartedLineByItsDatedSymbol()
+    {
+        var departed = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "LO",
+            Name: "Lorillard, Inc.",
+            Cik: "0001424847",
+            Active: false,
+            DelistedOn: new DateOnly(2015, 6, 15)
+        );
+        var fund = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "LO",
+            Name: "Fund trust",
+            Cik: "0001722388"
+        );
+        DbContext.AddRange(departed, fund);
+        DbContext.Add(PriceFor(departed, new DateOnly(2015, 6, 12), close: 72m));
+        await DbContext.SaveChangesAsync();
+
+        (await Sut().GetStockPrices("LO@2015-06-15"))
+            .Should()
+            .Be(
+                "Stock 'LO@2015-06-15' not found. US listing 'LO@2015-06-15' (Lorillard, Inc.) was delisted on 2015-06-15. "
+                    + "Daily price history is stored for the delisted US listing 'LO@2015-06-15', but this server reads prices for current US tickers only."
+            );
+    }
+
     // A range after a retired line's end is not a session still settling, and one before the end is missing data.
     [Theory]
     [InlineData("2025-04-01", "2025-04-30", false)]

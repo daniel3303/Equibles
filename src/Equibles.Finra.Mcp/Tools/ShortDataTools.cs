@@ -110,6 +110,11 @@ public class ShortDataTools
                 stock = retired?.Stock ?? stock;
                 var listedTicker =
                     retired?.ReadTicker ?? SecondaryTickerPolicy.ResolveListedTicker(stock, ticker);
+                // The stored rows are read by ticker; the answer names the line by a symbol that reads it back.
+                var symbol =
+                    retired == null
+                        ? listedTicker
+                        : await _commonStockRepository.DisplaySymbol(retired.Listing);
 
                 var (start, end, rangeError) = ParseStrictDateRange(
                     startDate,
@@ -144,10 +149,10 @@ public class ShortDataTools
                         .FirstOrDefaultAsync();
                     if (earliest != null && end < earliest.Value)
                         return retired.Lead(
-                            $"No short volume data for {listedTicker} before {earliest:yyyy-MM-dd} — coverage starts on {earliest:yyyy-MM-dd}. Adjust the date range."
+                            $"No short volume data for {symbol} before {earliest:yyyy-MM-dd} — coverage starts on {earliest:yyyy-MM-dd}. Adjust the date range."
                         );
                     return retired.Lead(
-                        $"No short volume data found for {listedTicker} in the specified date range."
+                        $"No short volume data found for {symbol} in the specified date range."
                     );
                 }
 
@@ -171,8 +176,8 @@ public class ShortDataTools
 
                 var table = MarkdownTable.Render(
                     records.OrderBy(r => r.Date).ToList(),
-                    $"No short volume data found for {listedTicker} in the specified date range.",
-                    $"Daily short volume for {listedTicker}{ListingName(stock, listedTicker)}:",
+                    $"No short volume data found for {symbol} in the specified date range.",
+                    $"Daily short volume for {symbol}{ListingName(stock, listedTicker)}:",
                     "_Volumes are trades reported to FINRA facilities (off-exchange/TRF) only — not consolidated tape volume; a 40-50% Short % is the normal baseline. Short Exempt = short sales exempt from Reg SHO price-test restrictions. "
                         + (
                             unresolvedBasis
@@ -268,6 +273,11 @@ public class ShortDataTools
                 stock = retired?.Stock ?? stock;
                 var listedTicker =
                     retired?.ReadTicker ?? SecondaryTickerPolicy.ResolveListedTicker(stock, ticker);
+                // The stored rows are read by ticker; the answer names the line by a symbol that reads it back.
+                var symbol =
+                    retired == null
+                        ? listedTicker
+                        : await _commonStockRepository.DisplaySymbol(retired.Listing);
 
                 var (start, end, rangeError) = ParseStrictDateRange(
                     startDate,
@@ -291,7 +301,7 @@ public class ShortDataTools
                     .ToListAsync();
                 if (display.Count == 0 && offset > 0)
                     return retired.Lead(
-                        $"No results at offset {offset} - only {total} settlements in the range for {listedTicker}; lower offset."
+                        $"No results at offset {offset} - only {total} settlements in the range for {symbol}; lower offset."
                     );
                 var calculationRows = display.ToList();
                 if (display.Count > 0)
@@ -324,7 +334,7 @@ public class ShortDataTools
                     )
                 )
                     return retired.Lead(
-                        $"Split-adjusted short interest for {listedTicker} is unavailable for this range because historical split attribution is unresolved. Original FINRA observations are retained."
+                        $"Split-adjusted short interest for {symbol} is unavailable for this range because historical split attribution is unresolved. Original FINRA observations are retained."
                     );
                 splits = ShareCountSplitScope.ForListedSeries(
                     splits,
@@ -357,8 +367,8 @@ public class ShortDataTools
 
                 var table = MarkdownTable.Render(
                     display,
-                    $"No short interest data found for {listedTicker} in the specified date range.",
-                    $"Short interest for {listedTicker}{ListingName(stock, listedTicker)}:",
+                    $"No short interest data found for {symbol} in the specified date range.",
+                    $"Short interest for {symbol}{ListingName(stock, listedTicker)}:",
                     "_Share counts are restated onto today's split basis so the series is continuous across splits; Days to Cover is as reported by FINRA (capped at 999.99)._",
                     "| Settlement Date | Short Position | Change | Avg Daily Volume | Days to Cover |",
                     "|----------------|---------------|--------|-----------------|---------------|",
