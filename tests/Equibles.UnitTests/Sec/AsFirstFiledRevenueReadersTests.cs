@@ -752,7 +752,7 @@ public sealed class AsFirstFiledRevenueReadersTests : IDisposable
         var bank = await BankTopLineFacts.Load(facts, concepts, issuer.Id);
         bank.StatesBothParts.Should().BeFalse();
 
-        var rows = await BankRevenueSeries.Load(
+        var rows = await BankRevenueSeries.LoadWithReplacedYears(
             facts,
             bank,
             [],
@@ -760,7 +760,8 @@ public sealed class AsFirstFiledRevenueReadersTests : IDisposable
             issuer.Id,
             FirstFiledReleaseChecks.NoStore,
             statements: null,
-            AnnualFactRows.Empty
+            AnnualFactRows.Empty,
+            canFill: null
         );
 
         foreach (var reading in new[] { rows.Today, rows.WithFirstFiled })

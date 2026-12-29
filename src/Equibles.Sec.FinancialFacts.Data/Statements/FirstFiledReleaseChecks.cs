@@ -71,11 +71,14 @@ public sealed class FirstFiledReleaseChecks
     /// comes from the year shown, not only from the year's own report.
     /// </summary>
     public bool TakesOver(FinancialFact asFirstFiled, FinancialFact today) =>
-        _showsAll
-        || today == null
-        || (today.PeriodEnd, today.Unit, today.Value)
-            == (asFirstFiled.PeriodEnd, asFirstFiled.Unit, asFirstFiled.Value)
-            && !DerivedFourthQuarter.IsConfirmed(today);
+        !BankStatedTotals.IsStated(today)
+        && (
+            _showsAll
+            || today == null
+            || (today.PeriodEnd, today.Unit, today.Value)
+                == (asFirstFiled.PeriodEnd, asFirstFiled.Unit, asFirstFiled.Value)
+                && !DerivedFourthQuarter.IsConfirmed(today)
+        );
 
     /// <summary>The outcome for a quarter <see cref="FirstFiledFourthQuarter.Judge"/> reads as first filed.</summary>
     public FirstFiledReleaseOutcome Of(FirstFiledYear<FiledFactVersion> year)

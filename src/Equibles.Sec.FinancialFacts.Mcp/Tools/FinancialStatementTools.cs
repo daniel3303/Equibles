@@ -364,6 +364,8 @@ public class FinancialStatementTools
                     knownOn == null && statementType != FinancialStatementType.BalanceSheet
                         ? await AnnualFactRows.Read(_annualFactsReader, [stock])
                         : AnnualFactRows.Empty;
+                var pinned = year != null && requestedPeriod != null;
+                var periodsToTry = candidates.Take(pinned ? 1 : MaxDefaultPeriodAttempts).ToList();
 
                 // Revenue reads the total its filing proves where a part is tagged above it, the figure the fact
                 // series shows for the period (RevenueTotalProof). Whether a bank's sum stands for its revenue is
@@ -389,7 +391,8 @@ public class FinancialStatementTools
                         [stock.Id]
                     );
                     revenueTotals = comparable;
-                    bankRevenue = await BankRevenueSeries.Load(
+                    var statementPeriods = periodsToTry.ToHashSet();
+                    bankRevenue = await BankRevenueSeries.LoadWithReplacedYears(
                         knownFacts,
                         bank,
                         concepts,
@@ -399,17 +402,17 @@ public class FinancialStatementTools
                         _annualFactsReader is null or { ReadsLaterReports: true }
                             ? _reportedStatementRepository?.GetAll()
                             : null,
-                        annual
+                        annual,
+                        row => statementPeriods.Contains((row.FiscalYear, row.FiscalPeriod))
                     );
                 }
 
                 // An exact year and period render as asked. Otherwise the newest period that renders
                 // wins: a Q2 bucket can hold only six-month running totals, which a quarterly
                 // statement cannot present, and offering it would hide the filer's latest year.
-                var pinned = year != null && requestedPeriod != null;
                 string firstEmpty = null;
                 (int FiscalYear, SecFiscalPeriod FiscalPeriod)? skipped = null;
-                foreach (var candidate in candidates.Take(pinned ? 1 : MaxDefaultPeriodAttempts))
+                foreach (var candidate in periodsToTry)
                 {
                     var (table, empty, capture) = await RenderPeriod(
                         knownFacts,
@@ -1058,7 +1061,11 @@ public class FinancialStatementTools
         (FinancialConceptAliases.ConceptRef Concept, FinancialFact Fact) Revenue(StatementLine line)
         {
             var today = TodaysRevenue(line);
-            if (firstFiled == null || selectedPeriod != SecFiscalPeriod.Q4)
+            if (
+                firstFiled == null
+                || selectedPeriod != SecFiscalPeriod.Q4
+                || BankStatedTotals.IsStated(today.Fact)
+            )
                 return today;
             // A figure left out above is not shown, so the quarter as first filed takes its place as an added one.
             // Known limit: the release is checked against the year and the quarter as their own report filed them, also
@@ -1089,6 +1096,8 @@ public class FinancialStatementTools
                 bankRevenue.Today
             );
             feeWithheld |= isFeeWithheld;
+            if (BankStatedTotals.IsStated(fact))
+                return (concept, fact);
             // The two lines can each leave a fourth quarter of a year whose total another figure has since replaced.
             // The series drops that quarter, and so does the statement.
             if (
