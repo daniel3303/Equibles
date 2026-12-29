@@ -662,12 +662,18 @@ public class FinancialStatementTools
                 conceptIdByKey
             );
         // The figures another one stands for still show that a year was restated.
-        var revenueConceptIds = statementLines
+        var revenueConcepts = statementLines
             .Where(line => BankTopLine.IsRevenue(line.Concepts))
             .SelectMany(line => line.Concepts)
-            .Select(c => conceptIdByKey.GetValueOrDefault((c.Taxonomy, c.Tag)))
-            .Where(id => id != Guid.Empty)
-            .ToHashSet();
+            .Select(c => (Id: conceptIdByKey.GetValueOrDefault((c.Taxonomy, c.Tag)), Concept: c))
+            .Where(line => line.Id != Guid.Empty)
+            .DistinctBy(line => line.Id)
+            .ToDictionary(line => line.Id, line => line.Concept);
+        var revenueConceptIds = revenueConcepts.Keys.ToHashSet();
+        bool IsUnconfirmedFee(FinancialFact fact) =>
+            bank != null
+            && bank.Proof.WithholdsFee(fact, revenueConcepts.GetValueOrDefault(fact.FinancialConceptId))
+            && bank.Proof.For(fact) == null;
         List<FinancialFact> RemovedFrom(IEnumerable<FinancialFact> flows) =>
             revenueTotals.RemovedFrom(
                 flows.Where(f => revenueConceptIds.Contains(f.FinancialConceptId)).ToList()
@@ -769,9 +775,14 @@ public class FinancialStatementTools
                 {
                     // Concepts that may not take the revenue line's place where its own quarter is withheld.
                     var refused = new HashSet<Guid>();
+                    // A reported fee without a proven total leaves the revenue line empty and cannot bar its
+                    // independently proven quarter as first filed.
+                    var firstFiledInputs = bank == null
+                        ? withQuarters
+                        : withQuarters.FindAll(f => !IsUnconfirmedFee(f));
                     revenueAsFirstFiled = StatementFourthQuarter
                         .Append(
-                            withQuarters,
+                            firstFiledInputs,
                             allEvidence,
                             vintages,
                             statementLines.Where(line => BankTopLine.IsRevenue(line.Concepts)),
@@ -1042,7 +1053,9 @@ public class FinancialStatementTools
             // Known limit: the release is checked against the year and the quarter as their own report filed them, also
             // for a year a merger or a host's figure has since replaced. A release that had to agree with the
             // replacement could never confirm a quarter as first filed.
-            var withFirstFiled = new Dictionary<Guid, FinancialFact>(latestByConcept);
+            var withFirstFiled = latestByConcept
+                .Where(row => !IsUnconfirmedFee(row.Value))
+                .ToDictionary(row => row.Key, row => row.Value);
             foreach (var quarter in revenueAsFirstFiled.Where(f => f.PeriodEnd == statementEnd))
                 withFirstFiled[quarter.FinancialConceptId] = quarter;
             var (concept, asked, _) = PickRevenue(line, withFirstFiled, bankRevenue.WithFirstFiled);
