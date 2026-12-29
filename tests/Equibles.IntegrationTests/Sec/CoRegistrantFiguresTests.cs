@@ -192,6 +192,39 @@ public class CoRegistrantFiguresTests(ParadeDbFixture fixture) : IAsyncLifetime
     }
 
     [Theory]
+    [InlineData(FinancialFactSource.CompanyFacts, false)]
+    [InlineData(FinancialFactSource.FilingXbrl, false)]
+    [InlineData(FinancialFactSource.ExchangeDisclosure, true)]
+    [InlineData(FinancialFactSource.ReportedStatement, true)]
+    public async Task Extract_SharedFiling_RemovesOnlyRefusalsFromOwnedSources(
+        FinancialFactSource source,
+        bool keepRefusal
+    )
+    {
+        var (parent, subsidiary) = await SeedCompanies();
+        await SeedCopy(parent);
+        var subsidiaryCopy = await SeedCopy(subsidiary);
+        await SeedFact(subsidiary, subsidiaryCopy, source, ParentAssets);
+        var refusal = await MoveFactToRefusalLedger(subsidiary);
+        var expected = keepRefusal
+            ? new[] { new { refusal.Id, refusal.Source, refusal.Value } }
+            : [];
+
+        await using var db = fixture.CreateDbContext();
+        for (var read = 0; read < 2; read++)
+        {
+            await Extract(subsidiaryCopy);
+
+            (await Assets(subsidiary)).Should().Equal((OwnAssets, FinancialFactSource.FilingXbrl));
+            var stored = await db.Set<FinancialFactRefusal>()
+                .Where(row => row.EquityIssuerId == subsidiary && row.AccessionNumber == Accession)
+                .Select(row => new { row.Id, row.Source, row.Value })
+                .ToListAsync();
+            stored.Should().BeEquivalentTo(expected);
+        }
+    }
+
+    [Theory]
     [InlineData(false, false, 0L, 0d)]
     [InlineData(false, true, 0L, 0d)]
     [InlineData(true, true, ParentShares, 1_000d)]
@@ -441,33 +474,33 @@ public class CoRegistrantFiguresTests(ParadeDbFixture fixture) : IAsyncLifetime
         await db.SaveChangesAsync();
     }
 
-    private async Task MoveFactToRefusalLedger(Guid issuerId)
+    private async Task<FinancialFactRefusal> MoveFactToRefusalLedger(Guid issuerId)
     {
         await using var db = fixture.CreateDbContext();
         var fact = await db.Set<FinancialFact>().SingleAsync(row => row.EquityIssuerId == issuerId);
-        db.Add(
-            new FinancialFactRefusal
-            {
-                EquityIssuerId = issuerId,
-                FinancialConceptId = fact.FinancialConceptId,
-                AccessionNumber = fact.AccessionNumber,
-                Source = fact.Source,
-                Unit = fact.Unit,
-                Value = fact.Value,
-                PeriodStart = fact.PeriodStart,
-                PeriodEnd = fact.PeriodEnd,
-                PeriodType = fact.PeriodType,
-                FiledDate = fact.FiledDate,
-                Form = fact.Form,
-                FiscalYear = fact.FiscalYear,
-                FiscalPeriod = fact.FiscalPeriod,
-                Rule = nameof(BalanceSheetRule.TotalBelowOwnLine),
-                Evidence = "{}",
-                RefusedAt = DateTime.UtcNow,
-            }
-        );
+        var refusal = new FinancialFactRefusal
+        {
+            EquityIssuerId = issuerId,
+            FinancialConceptId = fact.FinancialConceptId,
+            AccessionNumber = fact.AccessionNumber,
+            Source = fact.Source,
+            Unit = fact.Unit,
+            Value = fact.Value,
+            PeriodStart = fact.PeriodStart,
+            PeriodEnd = fact.PeriodEnd,
+            PeriodType = fact.PeriodType,
+            FiledDate = fact.FiledDate,
+            Form = fact.Form,
+            FiscalYear = fact.FiscalYear,
+            FiscalPeriod = fact.FiscalPeriod,
+            Rule = nameof(BalanceSheetRule.TotalBelowOwnLine),
+            Evidence = "{}",
+            RefusedAt = DateTime.UtcNow,
+        };
+        db.Add(refusal);
         db.Remove(fact);
         await db.SaveChangesAsync();
+        return refusal;
     }
 
     private async Task<(Guid Parent, Guid Subsidiary)> SeedCompanies(
