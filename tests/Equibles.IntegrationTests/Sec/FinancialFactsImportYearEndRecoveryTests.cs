@@ -753,7 +753,9 @@ public class FinancialFactsImportYearEndRecoveryTests : IAsyncLifetime
 
         // A corrected payload can change an old filing's label without advancing the filed date.
         foreach (
-            var annual in response.Facts["us-gaap"]["NetIncomeLoss"].Units["USD"]
+            var annual in response
+                .Facts["us-gaap"]["NetIncomeLoss"]
+                .Units["USD"]
                 .Where(value => value.Accn == "0001628280-20-002199")
         )
             annual.Fy = 2018;
