@@ -1,3 +1,4 @@
+using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.CorporateActions.Repositories;
@@ -220,6 +221,103 @@ public class CoRegistrantFiguresTests(ParadeDbFixture fixture) : IAsyncLifetime
 
         await Import(parent, ParentFigures());
         (await Assets(parent)).Should().Equal((ParentAssets, FinancialFactSource.CompanyFacts));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Import_SharedAnnualReport_OnlyNamesYearsFromEligibleFacts(bool filerKnown)
+    {
+        const string accession = "0001193125-26-157013";
+        const string tag = "RevenueFromContractWithCustomerExcludingAssessedTax";
+        var filed = new DateOnly(2026, 4, 15);
+        var periodEnd = new DateOnly(2025, 12, 31);
+        var envelope = await System.IO.File.ReadAllBytesAsync(
+            Path.Combine("TestAssets", "Sec", "CombinedCovers", "sotherly-10k-2025.htm.gz")
+        );
+        var parent = EquityIssuerSeed.Create(Ticker: "SOHO", Cik: "1301236");
+        var subsidiary = EquityIssuerSeed.Create(
+            Ticker: "SOHOB",
+            Cik: "1313536",
+            FiscalYearEndMonth: 12,
+            FiscalYearEndDay: 31
+        );
+        subsidiary.FiscalYearLabelOffset = -1;
+        subsidiary.FiscalYearLabelOffsetSource = FiscalYearNamingSource.AnnualReports;
+        subsidiary.FilingFiscalYearLabelOffset = -1;
+        subsidiary.FilingMajorityFiscalYearLabelOffset = -1;
+        var document = new Document
+        {
+            EquityIssuerId = parent.Id,
+            Content = Stored("primary-doc", [0x20]),
+            AccessionNumber = accession,
+            DocumentType = DocumentType.TenK,
+            ReportingDate = filed,
+            ReportingForDate = periodEnd,
+            XbrlStatus = XbrlCaptureStatus.Captured,
+            XbrlType = XbrlType.InlineIxbrl,
+            XbrlContent = Stored("xbrl-envelope", envelope),
+        };
+        await using var db = fixture.CreateDbContext();
+        db.AddRange(parent, subsidiary);
+        if (filerKnown)
+            db.Add(document);
+        await db.SaveChangesAsync();
+        if (filerKnown)
+            await Extract(document.Id);
+
+        // Replay the REIT's consolidated annual revenue as Company Facts under the partnership's CIK.
+        var annualRevenue = new InlineXbrlParser()
+            .Parse(System.Text.Encoding.UTF8.GetString(GzipCompressor.Decompress(envelope)))
+            .Single(fact =>
+                fact.Taxonomy == "us-gaap"
+                && fact.Tag == tag
+                && fact.Unit == "USD"
+                && fact.Dimensions.Count == 0
+                && fact.PeriodStart == new DateOnly(2025, 1, 1)
+                && fact.PeriodEnd == periodEnd
+            );
+        await Import(
+            subsidiary.Id,
+            new CompanyFactsResponse
+            {
+                Facts = new()
+                {
+                    ["us-gaap"] = new()
+                    {
+                        [tag] = new CompanyFactConcept
+                        {
+                            Label = "Revenue",
+                            Units = new()
+                            {
+                                ["USD"] =
+                                [
+                                    new CompanyFactValue
+                                    {
+                                        Start = annualRevenue.PeriodStart,
+                                        End = annualRevenue.PeriodEnd,
+                                        Val = annualRevenue.Value,
+                                        Accn = accession,
+                                        Fy = 2025,
+                                        Fp = "FY",
+                                        Form = "10-K",
+                                        Filed = filed,
+                                    },
+                                ],
+                            },
+                        },
+                    },
+                },
+            }
+        );
+
+        await db.Entry(subsidiary).ReloadAsync();
+        subsidiary.FilesAsCoRegistrant.Should().Be(filerKnown ? true : null);
+        subsidiary.FiscalYearLabelOffsetSource.Should().Be(FiscalYearNamingSource.AnnualReports);
+        subsidiary.FiscalYearLabelOffset.Should().Be(filerKnown ? -1 : 0);
+        subsidiary.FilingFiscalYearLabelOffset.Should().Be(filerKnown ? -1 : 0);
+        subsidiary.FilingMajorityFiscalYearLabelOffset.Should().Be(filerKnown ? -1 : null);
+        FiscalYearLabel.For(periodEnd.Year, subsidiary).Should().Be(filerKnown ? 2024 : 2025);
     }
 
     [Theory]

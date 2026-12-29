@@ -53,6 +53,11 @@ internal class PinnedSchemaTestMappings : IModuleConfiguration
         // Added by 20261115205700_AddFiscalYearLabelOffset.
         builder.Entity<EquityIssuer>().Ignore(issuer => issuer.FiscalYearLabelOffset);
 
+        // Added by 20261229022414_AddFiscalYearNamingSource.
+        builder.Entity<EquityIssuer>().Ignore(issuer => issuer.FiscalYearLabelOffsetSource);
+        builder.Entity<EquityIssuer>().Ignore(issuer => issuer.FilingFiscalYearLabelOffset);
+        builder.Entity<EquityIssuer>().Ignore(issuer => issuer.FilingMajorityFiscalYearLabelOffset);
+
         // Added by 20261115031017_NportHoldingLendingCashCollateral.
         builder.Entity<NportHolding>().Ignore(holding => holding.LendingCashCollateralValue);
 

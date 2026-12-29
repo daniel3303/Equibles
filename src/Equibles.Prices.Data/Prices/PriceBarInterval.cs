@@ -13,6 +13,7 @@ public enum PriceBarInterval
 // One aggregated bar: labelled by its last traded session, and Partial when the requested window
 // cuts its period, the period is still trading or its last weekday's row may still be on its way,
 // so an open week or month never reads as settled.
+// AdjustedClose is null where the listing's AdjustedCloseBoundary withholds it.
 public sealed record PriceBar(
     DateOnly Date,
     DateOnly PeriodStart,
@@ -20,7 +21,7 @@ public sealed record PriceBar(
     decimal High,
     decimal Low,
     decimal Close,
-    decimal AdjustedClose,
+    decimal? AdjustedClose,
     long Volume,
     bool Partial
 );
@@ -58,12 +59,15 @@ public static class PriceBarAggregation
     // today or later: a window reaching the period's end (a default end of today, or a future
     // endDate) does not mean its sessions have traded. So is one whose last weekday may still be
     // waiting for its row; a row from that day or later, in any bucket, settles it at once.
+    // With a boundary, a bucket's adjusted close is null where its last session's is unusable;
+    // without one the stored value passes through as it is.
     public static List<PriceBar> Aggregate(
         IEnumerable<EquityDailyStockPrice> dailyBars,
         PriceBarInterval interval,
         DateOnly start,
         DateOnly end,
-        DateOnly today
+        DateOnly today,
+        AdjustedCloseBoundary? adjustedCloses = null
     )
     {
         var ordered = dailyBars.OrderBy(bar => bar.Date).ToList();
@@ -86,7 +90,7 @@ public static class PriceBarAggregation
                     bars.Max(bar => bar.High),
                     bars.Min(bar => bar.Low),
                     bars[^1].Close,
-                    bars[^1].AdjustedClose,
+                    adjustedCloses is { } boundary ? boundary.Of(bars[^1]) : bars[^1].AdjustedClose,
                     bars.Sum(bar => bar.Volume),
                     start > FirstWeekday(periodStart, periodEnd)
                         || end < lastWeekday

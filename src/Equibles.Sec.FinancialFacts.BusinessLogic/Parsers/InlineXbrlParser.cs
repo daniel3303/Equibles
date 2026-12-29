@@ -185,6 +185,31 @@ public partial class InlineXbrlParser
     }
 
     /// <summary>
+    /// Judges the money tags of a European report against the units its pages print. It parses the envelope for itself
+    /// and stops at the token between two figures; the markup parser cannot be interrupted.
+    /// </summary>
+    internal PrintedMoneyScaleReading JudgePrintedMoneyScale(
+        string html,
+        CancellationToken cancellationToken
+    )
+    {
+        var document = _parser.ParseDocument(XhtmlCompatibility.ExpandEmptyElements(html));
+        var contexts = BuildContextMap(document);
+        var units = BuildUnitMap(document);
+        var namespaces = BuildNamespaceMap(document);
+        var facts = new Dictionary<IElement, ParsedXbrlFact>();
+        foreach (var element in FindByLocalName(document, NonFractionLocalName))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (TryParseFact(element, contexts, units, namespaces, out var fact, out _))
+                facts.Add(element, fact);
+        }
+        return PrintedMoneyScale.Judge(
+            PrintedMoneyUnitReader.Read(document, facts, cancellationToken)
+        );
+    }
+
+    /// <summary>
     /// The registrant's file number and shell-company flag, per unqualified CIK context. Only the
     /// SEC dei namespace counts, and a co-registrant's dimensioned context never answers for the
     /// filer. A fact stated twice with different values is left null rather than chosen by order.
@@ -1399,7 +1424,8 @@ public partial class InlineXbrlParser
         Dictionary<string, string> units,
         Dictionary<string, string> namespaces,
         out ParsedXbrlFact fact,
-        out UnreadableXbrlFigure unreadable
+        out UnreadableXbrlFigure unreadable,
+        bool readPrintedUnit = true
     )
     {
         fact = null;
@@ -1464,7 +1490,9 @@ public partial class InlineXbrlParser
             FiledFormatIsRegistered = formatIsRegistered,
             LoneGroup = loneGroup,
             PrintedUnit =
-                context.Dimensions.Count == 0 && PerShareScale.Judges(taxonomy, tag, unit)
+                readPrintedUnit
+                && context.Dimensions.Count == 0
+                && PerShareScale.Judges(taxonomy, tag, unit)
                     ? PrintedPerShareUnitReader.Read(element, tag, unit)
                     : PrintedPerShareUnit.None,
             EarlierReadValue = earlierReadValue,

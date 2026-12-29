@@ -102,7 +102,8 @@ internal static class MoneyFlowFormulas
             var range = bars.Highs[i] - bars.Lows[i];
             if (range != 0)
             {
-                var multiplier = (2 * bars.Closes[i] - bars.Lows[i] - bars.Highs[i]) / range;
+                var close = SeriesMath.CloseWithin(bars, i, bars.Lows[i], bars.Highs[i]);
+                var multiplier = (2 * close - bars.Lows[i] - bars.Highs[i]) / range;
                 flow[i] = multiplier * bars.Volumes[i];
             }
         }

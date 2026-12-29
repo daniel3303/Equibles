@@ -16,8 +16,9 @@ using Microsoft.Extensions.Logging;
 
 namespace Equibles.DelayedTrades.BusinessLogic.Bars;
 
-// One short transaction per bar: lock the issuer row, revalidate the listing, then insert or overwrite the
-// session's row in the shared price store. Prices stay in the listing's quotation unit, as the daily price feed stores them.
+// One short transaction per bar: lock the issuer row, revalidate the listing, then insert the session's row in the
+// shared price store, re-derive the venue's own, or fill a feed row that holds no trade. Prices stay in the listing's
+// quotation unit, as the daily price feed stores them.
 [Service]
 public class DelayedTradeBarWriter(
     IServiceScopeFactory scopeFactory,
@@ -93,6 +94,15 @@ public class DelayedTradeBarWriter(
             }
             Overwrite(stored, bar, sourceKey);
             outcome = DelayedTradeBarOutcome.Rederived;
+        }
+        // The last trade here is not the closing price a feed bar states, so a session the feed holds as traded keeps its bar.
+        // The prints fill what it lacks: no row, a placeholder without volume, or prices no session can have.
+        else if (IsTradedFeedBar(stored))
+        {
+            await transaction.RollbackAsync(cancellationToken);
+            return MeetsTheDayOf(stored, bar)
+                ? DelayedTradeBarOutcome.KeptFeedBar
+                : DelayedTradeBarOutcome.SkippedBasis;
         }
         else
         {
@@ -175,6 +185,29 @@ public class DelayedTradeBarWriter(
         )
             return null;
         return listing;
+    }
+
+    private static bool IsTradedFeedBar(EquityDailyStockPrice stored) =>
+        stored.Volume > 0
+        && DailyBarGuards.IsValidPublishedCandle(
+            stored.Open,
+            stored.High,
+            stored.Low,
+            stored.Close,
+            stored.Volume
+        );
+
+    // Whether the prints and the feed's bar can be one session on one basis. A last trade and a published close can lie further
+    // apart than two closes on one basis do, so it is the prices of the day that have to meet, not the two closes.
+    private static bool MeetsTheDayOf(EquityDailyStockPrice stored, DelayedTradeSessionBar bar)
+    {
+        if (bar.High is not { } high || bar.Low is not { } low)
+            return false;
+        var lowest = Math.Min(stored.Low, stored.Close);
+        var highest = Math.Max(stored.High, stored.Close);
+        return high >= lowest && low <= highest
+            || DailyBarGuards.IsSameSplitBasis(high, lowest)
+            || DailyBarGuards.IsSameSplitBasis(low, highest);
     }
 
     private static bool IsSameBar(EquityDailyStockPrice stored, DelayedTradeSessionBar bar) =>

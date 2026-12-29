@@ -27,7 +27,8 @@ public sealed class HistoricalEquityDbFixture : ParadeDbFixture
     // filters on it), by RecordSupersededDividendExDate, AddCashDividendKinds, AddCashDividendInKind, AddCashDividendConversion
     // and AddCashDividendRefusal (current
     // dividend inserts write them), by AddGovernmentContractCountry (every contract insert writes it) and by
-    // AddEquityListingWasReferenceListed (the issuer merge carries the mark over in SQL); AddEquityIssuerSuccession's table
+    // AddEquityListingWasReferenceListed (the issuer merge carries the mark over in SQL), as do
+    // AddFiscalYearLabelOffset and AddFiscalYearNamingSource (it carries the naming over); AddEquityIssuerSuccession's table
     // is read by the fails-to-deliver CUSIP seeder and every CUSIP write; MarkRepeatedInsiderReports' column is written by
     // every insider trade insert; AddCrowdfundingOfferingsAndMarketWideFormD's FormDFiling columns are written by every
     // Form D insert; AddEquityIssuerPreviousPresentation's column is read by every US ticker lookup;
@@ -52,6 +53,10 @@ public sealed class HistoricalEquityDbFixture : ParadeDbFixture
         + "ALTER TABLE \"CashDividend\" ADD COLUMN \"InKindPerShare\" numeric NULL;"
         + "ALTER TABLE \"GovernmentContract\" ADD COLUMN \"CountryCode\" character varying(2) NOT NULL DEFAULT 'US';"
         + "ALTER TABLE \"EquityListing\" ADD COLUMN \"WasReferenceListed\" boolean NOT NULL DEFAULT false;"
+        + "ALTER TABLE \"EquityIssuer\" ADD COLUMN \"FiscalYearLabelOffset\" integer NULL;"
+        + "ALTER TABLE \"EquityIssuer\" ADD COLUMN \"FiscalYearLabelOffsetSource\" integer NULL;"
+        + "ALTER TABLE \"EquityIssuer\" ADD COLUMN \"FilingFiscalYearLabelOffset\" integer NULL;"
+        + "ALTER TABLE \"EquityIssuer\" ADD COLUMN \"FilingMajorityFiscalYearLabelOffset\" integer NULL;"
         + "CREATE TABLE \"EquityIssuerSuccession\" (\"Id\" uuid PRIMARY KEY, \"EquityIssuerId\" uuid NOT NULL REFERENCES \"EquityIssuer\" (\"Id\"), "
         + "\"PredecessorCik\" character varying(10) NOT NULL, \"SuccessorCik\" character varying(10) NOT NULL, "
         + "\"Ticker\" character varying(32) NOT NULL, \"HandoverOn\" date NOT NULL, \"ReleasedCusip\" character varying(9) NULL, "

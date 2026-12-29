@@ -113,8 +113,8 @@ public static class CommonEquityReferenceRules
     public static IReadOnlyList<EquityReferenceRule> All { get; } =
     [
         // Facts left after the withdrawn sources are a second governing source beside the survivor's own; the
-        // merge manager drops this rule when the survivor holds none, so the retired issuer's follow it.
-        new("FinancialFact") { RefuseAnyRow = true },
+        // merge manager lifts the refusal when the survivor holds none, so the retired issuer's follow it.
+        new("FinancialFact") { RefuseAnyRow = true, ReportFigures = true },
         // Issuer-scoped observations of another venue would join the survivor's price series.
         new("UnattributedDailyStockPrice") { RefuseAnyRow = true },
         // Listing-bound actions are re-inserted once their security belongs to the survivor; issuer-level
