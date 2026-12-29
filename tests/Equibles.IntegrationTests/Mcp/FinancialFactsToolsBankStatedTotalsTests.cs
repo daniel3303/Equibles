@@ -420,10 +420,14 @@ public class FinancialFactsToolsBankStatedTotalsTests(ParadeDbFixture fixture)
         await SaveRelease(issuer, 30_013, 100_013);
         const string feeNote = "Revenue is left out although the filing tags some";
         (await Statements().GetFinancialStatement("BANK", "income", 2023, "Q4"))
-            .Should().Contain(feeNote);
-        (await Statements(new AsFirstFiledRevenueQuarterOptIn())
-                .GetFinancialStatement("BANK", "income", 2023, "Q4"))
-            .Should().Contain("| Revenue | $30,013,000 |")
+            .Should()
+            .Contain(feeNote);
+        (
+            await Statements(new AsFirstFiledRevenueQuarterOptIn())
+                .GetFinancialStatement("BANK", "income", 2023, "Q4")
+        )
+            .Should()
+            .Contain("| Revenue | $30,013,000 |")
             .And.Contain("Derived quarter (as first filed)")
             .And.NotContain(feeNote);
     }
