@@ -647,10 +647,12 @@ public class FinancialFactsTools
                     );
                 var halfYears = HalfYearRows(picked, asOriginallyReported, formFilter);
                 derived.UnionWith(halfYears.Where(f => f.WorkedOutFrom != null));
+                bool InRequestedDates(DateOnly periodEnd) =>
+                    (fromBound == null || periodEnd >= fromBound.Value)
+                    && (toBound == null || periodEnd <= toBound.Value);
                 bool InRequestedSpan(FinancialFact f) =>
                     (periodFilter == null || f.FiscalPeriod == periodFilter.Value)
-                    && (fromBound == null || f.PeriodEnd >= fromBound.Value)
-                    && (toBound == null || f.PeriodEnd <= toBound.Value);
+                    && InRequestedDates(f.PeriodEnd);
                 // A bank's total only its own statement names fills what is still missing, after every figure is
                 // worked out, and only for periods this request can show (BankStatedTotals).
                 List<FinancialFact> finished = [.. picked, .. halfYears];
@@ -690,8 +692,7 @@ public class FinancialFactsTools
                                 concept
                             )
                             .Where(figure =>
-                                (fromBound == null || figure.PeriodEnd >= fromBound.Value)
-                                && (toBound == null || figure.PeriodEnd <= toBound.Value)
+                                InRequestedDates(figure.PeriodEnd)
                                 && (
                                     periodFilter == null
                                     || ReleaseFigureReader
@@ -759,9 +760,7 @@ public class FinancialFactsTools
                 var emptyQuarters = OtherBasisNote(
                     stock,
                     (bank?.OnAnotherBasis(withheld, facts, picked) ?? []).Where(f =>
-                        (fromBound == null || f.PeriodEnd >= fromBound.Value)
-                        && (toBound == null || f.PeriodEnd <= toBound.Value)
-                        && (periodFilter == null || f.FiscalPeriod == periodFilter.Value)
+                        InRequestedSpan(f)
                         && (
                             printed.Count == perPeriod.Count || f.PeriodEnd >= printed[^1].PeriodEnd
                         )

@@ -257,6 +257,11 @@ public class NotedFigureReleasePrecedenceTests : NotedFigureTestBase
         Assert.Equal(77_000_000m, Assert.Single(form.Capture.NotedRows).Value);
         Assert.Equal(1, form.Capture.TotalPeriods);
 
+        var exactReleaseEnd = await ReadHistory(notes, from: "2024-12-31", to: "2024-12-31");
+        Assert.Contains(Preliminary, exactReleaseEnd.Text);
+        Assert.Contains("| 2024-12-31 | 2024 | FY | $88,000,000", exactReleaseEnd.Text);
+        Assert.Null(exactReleaseEnd.Capture);
+
         var dates = await ReadHistory(notes, from: "2024-12-28", to: "2024-12-28");
         Assert.DoesNotContain(Preliminary, dates.Text);
         Assert.Equal(76_000_000m, Assert.Single(dates.Capture.NotedRows).Value);
