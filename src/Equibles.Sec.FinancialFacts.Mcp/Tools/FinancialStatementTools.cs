@@ -395,7 +395,11 @@ public class FinancialStatementTools
                         concepts,
                         comparable,
                         stock.Id,
-                        firstFiled
+                        firstFiled,
+                        _annualFactsReader is null or { ReadsLaterReports: true }
+                            ? _reportedStatementRepository?.GetAll()
+                            : null,
+                        annual
                     );
                 }
 
@@ -854,16 +858,22 @@ public class FinancialStatementTools
         // Anchored, every fact left ends on one day.
         var periodEnd = facts.Count > 0 ? facts[0].PeriodEnd : notedEnd.Value;
         // A fact stored for the line and period comes before a noted figure even where the statement shows none, because
-        // it is stamped with another period or a rule left it out.
+        // it is stamped with another period or a rule left it out, and on whichever day the host's figures date the period.
+        var label = (selectedYear, selectedPeriod);
+        var (firstEnd, lastEnd) = noted.EndsAround(label, periodEnd);
         var stored = noted.IsEmpty
             ? []
             : await knownFacts
                 .GetConsolidatedByIssuerId(stock.Id)
-                .Where(f => f.PeriodEnd == periodEnd && conceptIds.Contains(f.FinancialConceptId))
+                .Where(f =>
+                    f.PeriodEnd >= firstEnd
+                    && f.PeriodEnd <= lastEnd
+                    && conceptIds.Contains(f.FinancialConceptId)
+                )
                 .ToListAsync();
         FinancialFact NotedFor(StatementLine line) =>
-            noted.For(line, selectedPeriod, periodEnd) is { } figure
-            && !noted.IsStored(figure, line, stored, conceptIdByKey)
+            noted.For(line, label, periodEnd) is { } figure
+            && !noted.IsStored(figure, line, label, periodEnd, stored, conceptIdByKey)
                 ? figure
                 : null;
         // A cash flow statement is its cash flow lines. An issuer whose facts hold only an income
@@ -963,19 +973,27 @@ public class FinancialStatementTools
                 operatingCostsClaimant,
                 derivedOperatingIncomeRounding
             );
-        // A sum picked from the period alone may join two filings. Confirm it before
-        // deciding what is already shown, or it can block a valid first-filed quarter.
-        (FinancialConceptAliases.ConceptRef Concept, FinancialFact Fact) PickRevenue(
+        // A sum picked from the period alone may join two filings, or cite a later report that repeats only one part.
+        // Confirm it before deciding what is already shown, or it can block a valid first-filed quarter. One only two
+        // reports prove is the series' to show, or to leave empty beside a year on another basis, so it stands only
+        // where the series of the same reading shows it.
+        (
+            FinancialConceptAliases.ConceptRef Concept,
+            FinancialFact Fact,
+            bool IsFeeWithheld
+        ) PickRevenue(
             StatementLine line,
             IReadOnlyDictionary<Guid, FinancialFact> factByConceptId,
             List<FinancialFact> bankRows
         )
         {
-            var own = Pick(line, factByConceptId);
+            var (concept, picked) = Pick(line, factByConceptId);
             if (bank == null)
-                return own;
-            own.Fact = bank.Confirm(own.Fact);
-            var series = bankRows.FirstOrDefault(row =>
+                return (concept, picked, false);
+            // Read before the sum its filings prove takes the fee's place, which may leave nothing.
+            var isFeeWithheld = bank.Proof.WithholdsFee(picked, concept);
+            var own = Confirmed(picked, concept);
+            var series = bankRows.Find(row =>
                 row.FiscalYear == selectedYear
                 && row.FiscalPeriod == selectedPeriod
                 && row.PeriodEnd == statementEnd
@@ -984,11 +1002,28 @@ public class FinancialStatementTools
             if (
                 series == null
                 || series.AsFirstFiled
-                    && own.Fact != null
+                    && own != null
                     && StatementLineFacts.StatedBankSum(conceptIdByKey, latestByConcept) != null
             )
-                return own;
-            return (null, bank.Confirm(series));
+                return (concept, own, isFeeWithheld);
+            return (null, Confirmed(series, null), false);
+
+            FinancialFact Confirmed(
+                FinancialFact fact,
+                FinancialConceptAliases.ConceptRef statedAs
+            ) =>
+                bank.Confirm(fact, statedAs) is { } sum
+                && (
+                    !bank.Proof.NeedsTwoReports(sum)
+                    || bankRows.Exists(row =>
+                        row.FiscalYear == selectedYear
+                        && row.FiscalPeriod == selectedPeriod
+                        && row.PeriodEnd == sum.PeriodEnd
+                        && row.Unit == sum.Unit
+                    )
+                )
+                    ? sum
+                    : null;
         }
         if (partialRevenue.Count > 0 && showsWithoutFirstFiled)
         {
@@ -1018,31 +1053,56 @@ public class FinancialStatementTools
         // though it is printed later. Without figures of its own the statement is read from the first-filed ones, and
         // none of those is a figure it shows without them.
         var addsRevenue = false;
+        // The filing tags a fee for the line, so leaving it out is not the filer's silence.
+        var feeWithheld = false;
         (FinancialConceptAliases.ConceptRef Concept, FinancialFact Fact) Revenue(StatementLine line)
         {
-            var today = showsWithoutFirstFiled
-                ? PickRevenue(line, latestByConcept, bankRevenue.Today)
-                : default;
-            if (
-                today.Fact != null
-                && StatementQuarterDerivation.IsDerived(today.Fact)
-                && partialRevenue.ContainsKey(today.Fact.FinancialConceptId)
-            )
-                today = (null, null);
+            var today = TodaysRevenue(line);
             if (firstFiled == null || selectedPeriod != SecFiscalPeriod.Q4)
                 return today;
+            // A figure left out above is not shown, so the quarter as first filed takes its place as an added one.
+            // Known limit: the release is checked against the year and the quarter as their own report filed them, also
+            // for a year a merger or a host's figure has since replaced. A release that had to agree with the
+            // replacement could never confirm a quarter as first filed.
             var withFirstFiled = new Dictionary<Guid, FinancialFact>(latestByConcept);
             foreach (var quarter in revenueAsFirstFiled.Where(f => f.PeriodEnd == statementEnd))
                 withFirstFiled[quarter.FinancialConceptId] = quarter;
-            var asked = PickRevenue(line, withFirstFiled, bankRevenue.WithFirstFiled);
+            var (concept, asked, _) = PickRevenue(line, withFirstFiled, bankRevenue.WithFirstFiled);
             if (
-                asked.Fact is not { AsFirstFiled: true }
-                || !firstFiled.TakesOver(asked.Fact, today.Fact)
+                asked is not { AsFirstFiled: true }
+                || !firstFiled.TakesOver(asked, today.Fact)
                 || today.Fact == null && NotedFor(line) != null
             )
                 return today;
             addsRevenue |= today.Fact == null;
-            return asked;
+            return (concept, asked);
+        }
+        (FinancialConceptAliases.ConceptRef Concept, FinancialFact Fact) TodaysRevenue(
+            StatementLine line
+        )
+        {
+            if (!showsWithoutFirstFiled)
+                return default;
+            var (concept, fact, isFeeWithheld) = PickRevenue(
+                line,
+                latestByConcept,
+                bankRevenue.Today
+            );
+            feeWithheld |= isFeeWithheld;
+            // The two lines can each leave a fourth quarter of a year whose total another figure has since replaced.
+            // The series drops that quarter, and so does the statement.
+            if (
+                selectedPeriod == SecFiscalPeriod.Q4
+                && bankRevenue.ReplacedYears.Contains(selectedYear)
+                && (fact is { WorkedOutFrom: not null } or { Form: null })
+            )
+                return default;
+            return
+                fact != null
+                && StatementQuarterDerivation.IsDerived(fact)
+                && partialRevenue.ContainsKey(fact.FinancialConceptId)
+                ? default
+                : (concept, fact);
         }
         var selected = statementLines
             .Select(line =>
@@ -1106,7 +1166,11 @@ public class FinancialStatementTools
             knownOn,
             annual,
             new FactCalculations(_factCalculationReader, annual, []),
-            noted
+            noted,
+            feeWithheld
+                && selected.Exists(row =>
+                    row.Fact == null && BankTopLine.IsRevenue(row.Line.Concepts)
+                )
         );
         // Counts how often half-years are asked for: the tool's own log line names no company.
         if (table != null && selectedPeriod is SecFiscalPeriod.H1 or SecFiscalPeriod.H2)
@@ -1345,7 +1409,8 @@ public class FinancialStatementTools
         DateOnly? knownOn = null,
         AnnualFactRows annual = null,
         FactCalculations calculations = null,
-        NotedFigureRows noted = null
+        NotedFigureRows noted = null,
+        bool revenueIsPartial = false
     )
     {
         noted ??= NotedFigureRows.Empty;
@@ -1558,6 +1623,12 @@ public class FinancialStatementTools
         if (omitted > 0)
             result.AppendLine(
                 "\n_Line items the filer did not report for this period are omitted._"
+            );
+        if (revenueIsPartial)
+            Note(
+                "Revenue is left out although the filing tags some: that is a fee, only part of the bank's revenue, "
+                    + "and the structured figures on record do not support the total.",
+                "Revenue is left out: the filing tags only a fee that is part of it."
             );
 
         if (esefLinesShown)

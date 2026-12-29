@@ -170,6 +170,15 @@ public static partial class RevenueBreakdownResolver
         }
     }
 
+    /// <summary>
+    /// Whether <see cref="ResolveSigned"/> places a row in a segment group: its segment axis carries that axis's own
+    /// operating-segments qualifier and nothing else. A row it refuses for its context joins none.
+    /// </summary>
+    internal static bool JoinsSignedGroup(
+        DimensionalRevenueEvidence row,
+        RevenueBreakdownMeasure measure
+    ) => PrepareSignedDirect(new(row, row.Fact), measure) is not null;
+
     private static DirectObservation? PrepareSignedDirect(
         Occurrence<DimensionalRevenueEvidence> input,
         RevenueBreakdownMeasure measure

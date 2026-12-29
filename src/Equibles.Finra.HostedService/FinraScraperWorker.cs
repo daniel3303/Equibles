@@ -136,7 +136,7 @@ public class FinraScraperWorker : BaseScraperWorker
     // After the imports, so no refresh failure holds one back; the next cycle's imports read the new
     // starts and former symbols. The attempt is stamped first, so a refresh that keeps failing
     // retries daily, not every cycle, and a database failure keeps the recorded ones. Each refresh
-    // fails alone, so one failing never skips the other.
+    // fails alone, so one failing never skips the others.
     private async Task RefreshListingSymbols(CancellationToken stoppingToken)
     {
         var now = UtcNow();
@@ -144,34 +144,50 @@ public class FinraScraperWorker : BaseScraperWorker
             return;
 
         _symbolStartsRefreshedAt = now;
-        try
-        {
-            await using var scope = ScopeFactory.CreateAsyncScope();
-            var service = scope.ServiceProvider.GetRequiredService<ListingSymbolStartService>();
-            var count = await service.Refresh(stoppingToken);
-            Logger.LogInformation("{Count} listings carry a recorded symbol start", count);
-        }
-        catch (Exception ex)
-            when (ex
-                    is DbException
-                        or DbUpdateException
-                        or InvalidOperationException
-                        or TimeoutException
-            )
-        {
-            Logger.LogError(
-                ex,
-                "Refreshing listing symbol starts failed; keeping the recorded ones"
-            );
-            await ErrorReporter.Report(ErrorSource, "SymbolStarts.Refresh", ex);
-        }
+        // First, so a fund's rows that belong to a known earlier company move there before the symbol
+        // starts could withdraw them.
+        await RefreshAlone(
+            "fund symbol starts",
+            "FundSymbolStarts.Refresh",
+            async services =>
+            {
+                var service = services.GetRequiredService<ReusedFundSymbolService>();
+                var count = await service.Refresh(stoppingToken);
+                Logger.LogInformation("{Count} fund listings carry a recorded start", count);
+            }
+        );
+        await RefreshAlone(
+            "listing symbol starts",
+            "SymbolStarts.Refresh",
+            async services =>
+            {
+                var service = services.GetRequiredService<ListingSymbolStartService>();
+                var count = await service.Refresh(stoppingToken);
+                Logger.LogInformation("{Count} listings carry a recorded symbol start", count);
+            }
+        );
+        await RefreshAlone(
+            "listing former symbols",
+            "FormerSymbols.Refresh",
+            async services =>
+            {
+                var service = services.GetRequiredService<ListingFormerSymbolService>();
+                var count = await service.Refresh(stoppingToken);
+                Logger.LogInformation("{Count} former symbol spans recorded", count);
+            }
+        );
+    }
 
+    private async Task RefreshAlone(
+        string refreshed,
+        string context,
+        Func<IServiceProvider, Task> refresh
+    )
+    {
         try
         {
             await using var scope = ScopeFactory.CreateAsyncScope();
-            var service = scope.ServiceProvider.GetRequiredService<ListingFormerSymbolService>();
-            var count = await service.Refresh(stoppingToken);
-            Logger.LogInformation("{Count} former symbol spans recorded", count);
+            await refresh(scope.ServiceProvider);
         }
         catch (Exception ex)
             when (ex
@@ -183,9 +199,10 @@ public class FinraScraperWorker : BaseScraperWorker
         {
             Logger.LogError(
                 ex,
-                "Refreshing listing former symbols failed; keeping the recorded ones"
+                "Refreshing {Refreshed} failed; keeping the recorded ones",
+                refreshed
             );
-            await ErrorReporter.Report(ErrorSource, "FormerSymbols.Refresh", ex);
+            await ErrorReporter.Report(ErrorSource, context, ex);
         }
     }
 

@@ -6,6 +6,8 @@ using Equibles.CorporateActions.Repositories;
 using Equibles.Data;
 using Equibles.Mcp;
 using Equibles.Sec.Data.Models;
+using Equibles.Sec.FinancialFacts.BusinessLogic.AnnualFacts;
+using Equibles.Sec.FinancialFacts.BusinessLogic.Comparison;
 using Equibles.Sec.FinancialFacts.BusinessLogic.NotedFigures;
 using Equibles.Sec.FinancialFacts.Data;
 using Equibles.Sec.FinancialFacts.Data.Enums;
@@ -685,6 +687,102 @@ public sealed class AsFirstFiledRevenueReadersTests : IDisposable
             );
     }
 
+    // The fourth quarter's report tags a fee and one of the bank's two lines, so nothing on record supports a total.
+    // Asking for quarters as first filed neither fills the line nor hides why it is empty.
+    [Fact]
+    public async Task Statement_OnlyAFeeIsTaggedForTheQuarter_SaysSoWithTheOptionToo()
+    {
+        await SeedRecorded(
+            """
+            0000000001-22-000009 10-K 2022-02-24 2021-10-01 2021-12-31 2021 Q4 NII=127554 FEE=9758 AFTER=137810 COST=92624
+            """
+        );
+
+        var today = await Statements(optedIn: false)
+            .GetFinancialStatement("RECORDED", "income", 2021, "Q4");
+
+        today
+            .Should()
+            .Contain("Revenue is left out although the filing tags some")
+            .And.NotContain("| Revenue |");
+        (await Statements(optedIn: true).GetFinancialStatement("RECORDED", "income", 2021, "Q4"))
+            .Should()
+            .Be(today);
+    }
+
+    // Two reports state the quarter's two lines, one each. Such a sum is the series' alone, and beside a year on another
+    // basis the series shows none, so neither reading of the statement may pick it from the period's own lines.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Statement_ASumOnlyTwoReportsProve_ShowsOnlyWhereTheSeriesDoes(bool otherBasis)
+    {
+        var quarter = RecordedBankQuarters
+            .SplitQuarter.Replace("2011-04-01 2011-06-30 2011 Q2", "2011-10-01 2011-12-31 2011 Q4")
+            .Replace("10-Q 2011-08-08", "10-Q 2012-02-08");
+        await SeedRecorded(
+            otherBasis
+                ? "0000000001-12-000001 10-K 2012-03-12 2011-01-01 2011-12-31 2011 FY REV=90000\n"
+                    + quarter
+                : quarter
+        );
+
+        foreach (var optedIn in new[] { false, true })
+            (await RevenueLine("RECORDED", optedIn, year: 2011))
+                ?.Value.Should()
+                .Be(otherBasis ? null : 17_283_000m);
+        (await RevenueLine("RECORDED", optedIn: true, year: 2011) == null).Should().Be(otherBasis);
+    }
+
+    // The year-end report tags interest income as net in every quarter, so no filing states both lines soundly and the
+    // sums rest on what its other lines prove.
+    [Fact]
+    public async Task BankRevenueSeries_NoFilingStatesBothLines_ReadsTheProvenSums()
+    {
+        var issuer = await SeedRecorded(
+            string.Join(
+                '\n',
+                RecordedBankQuarters
+                    .StBancorpTwoYears.Split('\n')
+                    .Where(row => row.Contains("0001193125-14-063033") && row.Contains(" 2013 Q"))
+            )
+        );
+        var facts = new StatementFactRepository(_db);
+        var concepts = new FinancialConceptRepository(_db);
+        var bank = await BankTopLineFacts.Load(facts, concepts, issuer.Id);
+        bank.StatesBothParts.Should().BeFalse();
+
+        var rows = await BankRevenueSeries.Load(
+            facts,
+            bank,
+            [],
+            ComparableRevenueTotals.None,
+            issuer.Id,
+            FirstFiledReleaseChecks.NoStore,
+            statements: null,
+            AnnualFactRows.Empty
+        );
+
+        foreach (var reading in new[] { rows.Today, rows.WithFirstFiled })
+            reading
+                .Single(row => row.FiscalPeriod == SecFiscalPeriod.Q4)
+                .Value.Should()
+                .Be(46_966_000m);
+        rows.ReplacedYears.Should().BeEmpty();
+        (
+            await BankRevenueSeries.LoadReported(
+                facts,
+                concepts,
+                null,
+                issuer.Id,
+                2013,
+                SecFiscalPeriod.Q4
+            )
+        )
+            .Value.Should()
+            .Be(46_966_000m);
+    }
+
     // A figure the host holds outside its facts is what the statement shows for the quarter without the option, so the
     // quarter as first filed does not take its place, nor hide the period it alone makes a statement of.
     [Fact]
@@ -784,15 +882,32 @@ public sealed class AsFirstFiledRevenueReadersTests : IDisposable
     private async Task<FinancialFactCaptureRow> RevenueLine(
         string ticker,
         bool optedIn,
-        bool provenTotals = false
+        bool provenTotals = false,
+        int year = 2023
     )
     {
         using var captured = McpResultCapture.Begin();
-        await Statements(optedIn, provenTotals).GetFinancialStatement(ticker, "income", 2023, "Q4");
+        await Statements(optedIn, provenTotals).GetFinancialStatement(ticker, "income", year, "Q4");
         return captured
             .Get<FinancialStatementCapture>()
             ?.Lines.SingleOrDefault(line => line.Concept == "revenue")
             ?.Fact;
+    }
+
+    private async Task<EquityIssuer> SeedRecorded(string rows)
+    {
+        var issuer = Issuer("RECORDED");
+        var concepts = new Dictionary<string, FinancialConcept>();
+        foreach (var (tag, fact) in RecordedBankQuarters.Read(rows))
+        {
+            if (!concepts.TryGetValue(tag, out var concept))
+                concepts[tag] = concept = Concept(tag);
+            fact.EquityIssuerId = issuer.Id;
+            fact.FinancialConcept = concept;
+            _db.Add(fact);
+        }
+        await _db.SaveChangesAsync();
+        return issuer;
     }
 
     private async Task SeedRestatedYear()

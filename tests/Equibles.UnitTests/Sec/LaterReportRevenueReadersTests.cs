@@ -314,6 +314,237 @@ public sealed class LaterReportRevenueReadersTests : IDisposable
             );
     }
 
+    // The 2023 report totals the sum of the bank's two lines and its quarters state the lines alone, so the fourth
+    // holds only beside that total. Once a later report presents the year at another figure no reader shows it, unless
+    // the host asks for it as first filed and the release passes it.
+    [Theory]
+    [InlineData(false, null, false)]
+    [InlineData(true, null, true)]
+    [InlineData(true, 25.004, true)]
+    [InlineData(true, 34, false)]
+    public async Task BothReaders_AFourthFromABanksSumsOfAReplacedYear_ShowsOnlyAsFirstFiled(
+        bool optedIn,
+        double? stated,
+        bool shown
+    )
+    {
+        var issuer = SeedBankTotalledByItsYear();
+        Release(issuer, (decimal?)stated, stated == null ? null : 100.013m);
+        await _db.SaveChangesAsync();
+        var option = optedIn ? new AsFirstFiledRevenueQuarterOptIn(ShowsUnchecked: true) : null;
+        foreach (var fourth in await Fourths("BANK", option))
+            fourth.Value.Should().Be(25_004_000m);
+
+        Year(issuer, _contract, 80m, 2024, LaterReport, stamp: 2024);
+        Year(issuer, _contract, 90m, 2023, LaterReport, stamp: 2024);
+        Statement(issuer, 80m, 90m);
+        await _db.SaveChangesAsync();
+
+        (await Fourths("BANK", option))
+            .Select(fourth => (fourth?.Value, fourth?.AsFirstFiled))
+            .Should()
+            .AllBeEquivalentTo((shown ? 25_004_000m : (decimal?)null, shown ? true : (bool?)null));
+    }
+
+    // Later filings revise the quarters and confirm their nine months, so the fourth comes from the year shown and not
+    // from the figures first filed. It leaves with that year, and nothing first filed is there to take its place.
+    [Fact]
+    public async Task BothReaders_AConfirmedFourthOfAReplacedYear_IsEmptyWithTheOptionToo()
+    {
+        var issuer = Issuer("BANK");
+        Release(issuer);
+        // One quarter of its two lines makes the company a bank, whose statement follows the series.
+        foreach (var tag in new[] { "InterestIncomeExpenseNet", "NoninterestIncome" })
+            Fact(issuer, Concept(tag), 9m, "2021-01-01", "2021-03-31", SecFiscalPeriod.Q1, 2021);
+        foreach (var (share, day) in new[] { (0.9m, "2023-11-07"), (1m, "2024-11-12") })
+        {
+            foreach (var (start, end, period, value) in Quarters())
+                Fact(issuer, _revenues, value * share, start, end, period, 2023, filed: day);
+            Fact(
+                issuer,
+                _revenues,
+                90m,
+                "2023-01-01",
+                "2023-09-30",
+                SecFiscalPeriod.Q3,
+                2023,
+                filed: day
+            );
+        }
+        Year(issuer, _revenues, 120m, 2023, OwnReport, stamp: 2023);
+        await _db.SaveChangesAsync();
+        var option = new AsFirstFiledRevenueQuarterOptIn(ShowsUnchecked: true);
+        foreach (var asked in new[] { null, option })
+            (await Fourths("BANK", asked))
+                .Should()
+                .OnlyContain(row =>
+                    row.Value == 30_000_000m
+                    && !row.AsFirstFiled
+                    && row.Filed == new DateOnly(2024, 11, 12)
+                );
+
+        Year(issuer, _contract, 80m, 2024, LaterReport, stamp: 2024);
+        Year(issuer, _contract, 70m, 2023, LaterReport, stamp: 2024);
+        Statement(issuer, 80m, 70m);
+        await _db.SaveChangesAsync();
+
+        foreach (var asked in new[] { null, option })
+            (await Fourths("BANK", asked)).Should().OnlyContain(row => row == null);
+
+        static IEnumerable<(string, string, SecFiscalPeriod, decimal)> Quarters() =>
+            [
+                ("2023-01-01", "2023-03-31", SecFiscalPeriod.Q1, 25m),
+                ("2023-04-01", "2023-06-30", SecFiscalPeriod.Q2, 30m),
+                ("2023-07-01", "2023-09-30", SecFiscalPeriod.Q3, 35m),
+            ];
+    }
+
+    // A host's own figure for the year says nothing of the quarters unless the host names it a restatement and gives
+    // what the year's own report states.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task BothReaders_AHostReplacesTheYearOfABanksSums_OnlyARestatementAllowsTheQuarterFirstFiled(
+        bool restated
+    )
+    {
+        Release(SeedBankTotalledByItsYear());
+        await _db.SaveChangesAsync();
+        var own = HostYear(100.013m);
+        var host = new HostReader(
+            true,
+            HostRevenue(HostYear(90m) with { InOwnReport = restated ? own : null })
+        );
+        var option = new AsFirstFiledRevenueQuarterOptIn(ShowsUnchecked: true);
+
+        (await Fourths("BANK", null, host)).Should().OnlyContain(row => row == null);
+        (await Fourths("BANK", option, host))
+            .Select(row => row?.AsFirstFiled)
+            .Should()
+            .AllBeEquivalentTo(restated ? true : (bool?)null);
+    }
+
+    // Without the option the fourth quarter leaves with its year and the figure the host notes takes its place. The
+    // quarter as first filed is then an added one, so the noted figure stays.
+    [Fact]
+    public async Task BothReaders_AHostNotesTheFourthOfAReplacedYear_KeepItsFigureWithTheOption()
+    {
+        var issuer = SeedBankTotalledByItsYear();
+        Release(issuer);
+        Year(issuer, _contract, 80m, 2024, LaterReport, stamp: 2024);
+        Year(issuer, _contract, 90m, 2023, LaterReport, stamp: 2024);
+        Statement(issuer, 80m, 90m);
+        await _db.SaveChangesAsync();
+        var noted = new NotedRevenueHost(_revenues.Tag, 77m);
+        var option = new AsFirstFiledRevenueQuarterOptIn(ShowsUnchecked: true);
+
+        var history = await Sut(noted: noted).GetFinancialFact("BANK", "revenue");
+        history.Should().Contain($"$77,000,000 {NotedRevenueHost.Marker}");
+        (await Sut(asFirstFiled: option, noted: noted).GetFinancialFact("BANK", "revenue"))
+            .Should()
+            .Be(history);
+        var statement = await Statements(null, null, noted)
+            .GetFinancialStatement("BANK", "income", 2023, "Q4");
+        statement.Should().Contain("| Revenue | $77,000,000 |");
+        (await Statements(option, null, noted).GetFinancialStatement("BANK", "income", 2023, "Q4"))
+            .Should()
+            .Be(statement);
+    }
+
+    // The release states another fourth quarter, which only refuses the reading as first filed.
+    [Fact]
+    public async Task BothReaders_TheReleaseContradictsABanksOrdinaryFourth_KeepIt()
+    {
+        var issuer = SeedBankTotalledByItsYear();
+        Release(issuer, 34m, 109.013m);
+        await _db.SaveChangesAsync();
+
+        foreach (var asked in new[] { null, new AsFirstFiledRevenueQuarterOptIn(false) })
+            (await Fourths("BANK", asked))
+                .Should()
+                .OnlyContain(row => row.Value == 25_004_000m && !row.AsFirstFiled);
+    }
+
+    // Quarters of 25.003M as interest and other income, and a year of 100.013M that is their sum: not round, so that a
+    // release can be compared with them.
+    private EquityIssuer SeedBankTotalledByItsYear()
+    {
+        var issuer = Issuer("BANK");
+        foreach (
+            var (tag, quarter, year) in new[]
+            {
+                ("InterestIncomeExpenseNet", 15.001m, 60.005m),
+                ("NoninterestIncome", 10.002m, 40.008m),
+            }
+        )
+        {
+            var line = Concept(tag);
+            Fact(issuer, line, quarter, "2023-01-01", "2023-03-31", SecFiscalPeriod.Q1, 2023);
+            Fact(issuer, line, quarter, "2023-04-01", "2023-06-30", SecFiscalPeriod.Q2, 2023);
+            Fact(issuer, line, quarter, "2023-07-01", "2023-09-30", SecFiscalPeriod.Q3, 2023);
+            Year(issuer, line, year, 2023, OwnReport, stamp: 2023);
+        }
+        Year(issuer, _revenues, 100.013m, 2023, OwnReport, stamp: 2023);
+        return issuer;
+    }
+
+    private void Release(EquityIssuer issuer, decimal? quarter = null, decimal? year = null) =>
+        _db.Add(
+            new ReleaseStatedRevenue
+            {
+                EquityIssuerId = issuer.Id,
+                PeriodEnd = new(2023, 12, 31),
+                Version = ReleaseStatedRevenue.CurrentVersion,
+                TextsFingerprint = "one",
+                Unit = "USD",
+                Quarter = quarter,
+                Year = year,
+            }
+        );
+
+    private static AnnualFact HostYear(decimal millions) =>
+        new()
+        {
+            FiscalYear = 2023,
+            PeriodStart = new DateOnly(2023, 1, 1),
+            PeriodEnd = new DateOnly(2023, 12, 31),
+            Unit = "USD",
+            FiledValue = millions * 1_000_000m,
+            SplitKind = FactSplitKind.None,
+        };
+
+    private static AnnualFactsReading HostRevenue(AnnualFact year) =>
+        new(
+            new Dictionary<AnnualFactsMetric, IReadOnlyList<AnnualFact>>
+            {
+                [AnnualFactsMetric.Revenue] = [year],
+            }
+        );
+
+    // The revenue of 2023's fourth quarter in the fact history and in the statement; null where it is empty.
+    private async Task<FinancialFactCaptureRow[]> Fourths(
+        string ticker,
+        AsFirstFiledRevenueQuarterOptIn option,
+        IAnnualFinancialFactsReader host = null
+    )
+    {
+        using var captured = McpResultCapture.Begin();
+        await Sut(host, option).GetFinancialFact(ticker, "revenue");
+        await Statements(option, host).GetFinancialStatement(ticker, "income", 2023, "Q4");
+        return
+        [
+            captured
+                .Get<FinancialFactHistoryCapture>()
+                .Rows.SingleOrDefault(row =>
+                    row.FiscalYear == 2023 && row.Period == SecFiscalPeriod.Q4
+                ),
+            captured
+                .Get<FinancialStatementCapture>()
+                ?.Lines.SingleOrDefault(line => line.Concept == "revenue")
+                ?.Fact,
+        ];
+    }
+
     private async Task SeedRestatedYear(bool withFourthQuarter, bool restated = true)
     {
         var issuer = Issuer("SOLD");
@@ -342,6 +573,25 @@ public sealed class LaterReportRevenueReadersTests : IDisposable
             new StockSplitRepository(_db),
             null,
             NullLogger<FinancialFactsTools>.Instance,
+            reportedStatementRepository: new ReportedFinancialStatementRepository(_db),
+            annualFactsReader: host,
+            asFirstFiledRevenueOptIn: asFirstFiled,
+            statedRevenueRepository: new ReleaseStatedRevenueRepository(_db),
+            notedFigureSource: noted
+        );
+
+    private FinancialStatementTools Statements(
+        AsFirstFiledRevenueQuarterOptIn asFirstFiled = null,
+        IAnnualFinancialFactsReader host = null,
+        INotedFigureSource noted = null
+    ) =>
+        new(
+            new StatementFactRepository(_db),
+            new FinancialConceptRepository(_db),
+            new EquityIssuerRepository(_db),
+            new StockSplitRepository(_db),
+            null,
+            NullLogger<FinancialStatementTools>.Instance,
             reportedStatementRepository: new ReportedFinancialStatementRepository(_db),
             annualFactsReader: host,
             asFirstFiledRevenueOptIn: asFirstFiled,
@@ -399,7 +649,8 @@ public sealed class LaterReportRevenueReadersTests : IDisposable
         string end,
         SecFiscalPeriod period,
         int stamp,
-        string accession = null
+        string accession = null,
+        string filed = null
     ) =>
         _db.Add(
             new FinancialFact
@@ -416,10 +667,10 @@ public sealed class LaterReportRevenueReadersTests : IDisposable
                 FiscalPeriod = period,
                 Form = accession == null ? DocumentType.TenQ : DocumentType.TenK,
                 FiledDate =
-                    accession == null
-                        ? DateOnly.Parse(end).AddDays(40)
-                        : new DateOnly(stamp + 1, 2, 14),
-                AccessionNumber = accession ?? $"quarterly-{end}",
+                    filed != null ? DateOnly.Parse(filed)
+                    : accession == null ? DateOnly.Parse(end).AddDays(40)
+                    : new DateOnly(stamp + 1, 2, 14),
+                AccessionNumber = accession ?? $"quarterly-{filed ?? end}",
                 DimensionsKey = "",
             }
         );

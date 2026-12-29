@@ -335,6 +335,57 @@ public sealed class StatementPartialRevenueTests : IDisposable
         (line?.Value).Should().Be(contradicted ? null : 41_182_000m);
     }
 
+    // The annual report alone tags the total. Where that is the sum of the two parts, the year measures the bank's
+    // revenue and the fees within it cannot give its fourth quarter; where it is that sum before interest expense, the
+    // year is on another basis and says nothing against them.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RevenueLine_OnlyTheAnnualReportTagsTheTotal_EmptiesTheFeesOnlyWhereItIsTheBanksSum(
+        bool beforeInterestExpense
+    )
+    {
+        var filed = Without(BankAndItsFees, "2025-03-11") + MovedSecondQuarter;
+        await Seed(
+            filed
+                + (
+                    beforeInterestExpense
+                        ? "\nRevenues 2022-01-01 2022-12-31 158002 2023-03-14"
+                            + "\nInterestExpense 2022-01-01 2022-12-31 9000 2023-03-14"
+                        : "\nRevenues 2022-01-01 2022-12-31 149002 2023-03-14"
+                )
+        );
+
+        foreach (var optIn in new[] { null, new AsFirstFiledRevenueQuarterOptIn(true) })
+        {
+            var line = await RevenueLine(optIn);
+            (line?.Value).Should().Be(beforeInterestExpense ? 7_125_000m : null);
+        }
+    }
+
+    // The second quarter's two lines are filed in two reports. Before the later one the year lacks that quarter, so the
+    // fees' own fourth stays. After it the series shows the quarter, and with it the bank's fourth.
+    [Theory]
+    [InlineData("2013-03-12", 1_200)]
+    [InlineData("2013-03-13", 17_217)]
+    public async Task RevenueLine_AQuarterTwoReportsProve_CountsAsShownFromTheLaterOne(
+        string asOf,
+        int thousands
+    )
+    {
+        await SeedRecorded(
+            """
+            0000000001-11-000010 10-Q 2011-05-09 2011-01-01 2011-03-31 2011 Q1 NII=13500 NONII=3500 FEE=1000
+            0000000001-11-000001 10-Q 2011-08-08 2011-04-01 2011-06-30 2011 Q2 FEE=1000
+            0000000001-11-000012 10-Q 2011-11-08 2011-07-01 2011-09-30 2011 Q3 NII=13900 NONII=3600 FEE=1000
+            0000000001-12-000001 10-K 2012-03-12 2011-01-01 2011-12-31 2011 FY NII=55000 NONII=14000 FEE=4200
+
+            """ + RecordedBankQuarters.SplitQuarter
+        );
+
+        (await CapturedLine("revenue", asOf: asOf)).Fact.Value.Should().Be(thousands * 1_000m);
+    }
+
     // The contradicted sum has to be the year's own quarter, by its dates and unit and not by its stamp alone.
     [Theory]
     [InlineData("own", true)]

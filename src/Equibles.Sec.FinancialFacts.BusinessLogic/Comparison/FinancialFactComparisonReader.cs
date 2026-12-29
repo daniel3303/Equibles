@@ -119,8 +119,10 @@ public class FinancialFactComparisonReader
             && !stocks.Any(stock =>
                 annual.Annual(stock.Id, annualMetric.GetValueOrDefault())?.Count > 0
             );
+        var foldsRevenue = BankTopLine.IsRevenue(conceptRefs);
         if (
             noOwnConcepts
+            && !foldsRevenue
             && !DepreciationTotal.IsFamily(conceptRefs)
             && !AnchoredStandIns
                 .ForAll(conceptRefs)
@@ -137,7 +139,6 @@ public class FinancialFactComparisonReader
         var stockIds = stocks.Select(s => s.Id).ToList();
         // The revenue alias also loads a bank's net interest and noninterest income,
         // which stand in for a missing or partial revenue line (BankTopLine).
-        var foldsRevenue = BankTopLine.IsRevenue(conceptRefs);
         var bankComponentIds = foldsRevenue
             ? await _concepts.ResolveBankTopLineComponentIds()
             : (
@@ -199,6 +200,7 @@ public class FinancialFactComparisonReader
                 }
             }
         }
+        var partialRevenue = new HashSet<Guid>();
         // One fiscal year's pick per company, and the companies whose gross profit that pick proves
         // mis-tagged. A calendar comparison runs it for the two years that can hold the calendar year.
         async Task<(Dictionary<Guid, FinancialFact> Best, HashSet<Guid> Mistagged)> Slice(int year)
@@ -429,8 +431,22 @@ public class FinancialFactComparisonReader
                 .Where(item => item.Fact != null)
                 .ToDictionary(item => item.StockId, item => item.Fact);
             // A period alone never shows the bank's other lines, which can prove or refuse its sum: one read for them all.
-            var banks = best.Where(entry => entry.Value.FinancialConceptId == BankTopLine.ConceptId)
-                .Select(entry => entry.Key)
+            // The two parts can be tagged in separate reports, the later one under its own fiscal year. Such an issuer
+            // has no initial pick at all, but its filings can still prove the exact quarter.
+            var banks = facts
+                .Where(f =>
+                    bankComponentIds.NetInterestIncome.Contains(f.FinancialConceptId)
+                    || bankComponentIds.NoninterestIncome.Contains(f.FinancialConceptId)
+                )
+                .GroupBy(f => f.EquityIssuerId)
+                .Where(g =>
+                    !best.TryGetValue(g.Key, out var selected)
+                    || selected.FinancialConceptId == BankTopLine.ConceptId
+                    || BankTopLine.IsFee(
+                        conceptsById.GetValueOrDefault(selected.FinancialConceptId)
+                    )
+                )
+                .Select(g => g.Key)
                 .ToList();
             if (banks.Count > 0)
             {
@@ -445,10 +461,36 @@ public class FinancialFactComparisonReader
                         [.. bankComponentIds.NoninterestIncome.SelectMany(id => parts[id])],
                         []
                     ).With(proofs.GetValueOrDefault(stockId, BankSumProof.None));
-                    if (bank.Confirm(best[stockId]) is { } confirmed)
+                    var candidate = best.GetValueOrDefault(stockId);
+                    var concept =
+                        candidate == null
+                            ? null
+                            : conceptsById.GetValueOrDefault(candidate.FinancialConceptId);
+                    var confirmed = bank.Confirm(candidate, concept);
+                    // What no filing states in this period is the series' to show, as the statement takes it.
+                    if (
+                        candidate == null
+                            ? bank.Proof.Sums.Any(f =>
+                                f.FiscalYear == year && f.FiscalPeriod == period
+                            )
+                            : bank.Proof.NeedsTwoReports(confirmed)
+                    )
+                        confirmed = await BankRevenueSeries.LoadReported(
+                            _financialFactRepository,
+                            _financialConceptRepository,
+                            _revenueTotalsOptIn,
+                            stockId,
+                            year,
+                            period
+                        );
+                    if (confirmed != null)
                         best[stockId] = confirmed;
                     else
+                    {
                         best.Remove(stockId);
+                        if (bank.Proof.WithholdsFee(candidate, concept))
+                            partialRevenue.Add(stockId);
+                    }
                 }
             }
             if (foldsRevenue && period == SecFiscalPeriod.FullYear)
@@ -525,6 +567,7 @@ public class FinancialFactComparisonReader
         return new FinancialFactComparison(bestByStock, mistaggedStockIds, conceptsById)
         {
             Annual = annual,
+            PartialRevenueIssuerIds = partialRevenue,
             Calculations = new FactCalculations(
                 _factCalculationReader,
                 annual,
