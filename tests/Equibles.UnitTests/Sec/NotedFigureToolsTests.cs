@@ -10,7 +10,6 @@ using Equibles.Sec.FinancialFacts.Data.Models;
 using Equibles.Sec.FinancialFacts.Mcp.Captures;
 using Equibles.Sec.FinancialFacts.Mcp.Tools;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Logging;
 
 namespace Equibles.UnitTests.Sec;
 
@@ -230,7 +229,7 @@ public sealed class NotedFigureToolsTests : NotedFigureTestBase
             .Contain("| 2023 | FY | $50,000,000 | USD |")
             .And.Contain($"$70,000,000 {Marker}")
             .And.NotContain("$71,000,000")
-            .And.Contain("— as originally reported:");
+            .And.Contain("— earliest available filings:");
         original.WithoutNoted.Should().Be((await History(null, asOriginallyReported: true)).Text);
         latest
             .Text.Should()
@@ -798,27 +797,5 @@ public sealed class NotedFigureToolsTests : NotedFigureTestBase
                 .ToList()
         )
             entry.State = EntityState.Detached;
-    }
-
-    private sealed class Warnings<T> : ILogger<T>
-    {
-        public List<string> Said { get; } = [];
-
-        public IDisposable BeginScope<TState>(TState state)
-            where TState : notnull => null;
-
-        public bool IsEnabled(LogLevel logLevel) => true;
-
-        public void Log<TState>(
-            LogLevel logLevel,
-            EventId eventId,
-            TState state,
-            Exception exception,
-            Func<TState, Exception, string> formatter
-        )
-        {
-            if (logLevel == LogLevel.Warning)
-                Said.Add(formatter(state, exception));
-        }
     }
 }

@@ -492,6 +492,7 @@ public partial class DelayedTradeImportService(
         var currencyToken = market.Currency;
         var failures = 0;
         var unchanged = 0;
+        var kept = 0;
         foreach (var bar in aggregation.Bars)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -520,6 +521,8 @@ public partial class DelayedTradeImportService(
                 );
                 if (outcome == DelayedTradeBarOutcome.Unchanged)
                     unchanged++;
+                else if (outcome == DelayedTradeBarOutcome.KeptFeedBar)
+                    kept++;
                 else
                     Count(partition, outcome);
             }
@@ -551,32 +554,6 @@ public partial class DelayedTradeImportService(
             {
                 UnreadFiles = unread,
             };
-        // A session no bar of which reached the store is not settled: unsettled or skipped bars are counted, never marked.
-        var landed =
-            partition.BarsInserted
-            + partition.BarsOverwroteFeedBar
-            + partition.BarsRederived
-            + unchanged;
-        if (landed == 0)
-        {
-            var refusal =
-                $"no bar landed: {partition.BarsUnsettled} unsettled, {partition.BarsSkippedIdentity} identity skips, {partition.BarsSkippedBasis} basis skips, {partition.BarsSkippedInvalid} invalid";
-            logger.LogWarning(
-                "{Market} settle {Date}: {Refusal}; the session stays unmarked",
-                market.Code,
-                sessionDate,
-                refusal
-            );
-            return new DelayedTradeSettleResult(
-                DelayedTradeSettleOutcome.Refused,
-                sessionDate,
-                partition,
-                refusal
-            )
-            {
-                UnreadFiles = unread,
-            };
-        }
         if (failures > 0)
         {
             logger.LogWarning(
@@ -596,15 +573,48 @@ public partial class DelayedTradeImportService(
             };
         }
 
+        // The session marker makes the next ordinary pass skip the file. Leave it unwritten while any matched bar is owed.
+        var settledBars =
+            partition.BarsInserted
+            + partition.BarsOverwroteFeedBar
+            + partition.BarsRederived
+            + unchanged
+            + kept;
+        if (settledBars < partition.MatchedCount)
+        {
+            var progress =
+                settledBars == 0
+                    ? "no bar landed"
+                    : $"{settledBars} of {partition.MatchedCount} matched bars settled";
+            var refusal =
+                $"{progress}: {partition.BarsUnsettled} unsettled, {partition.BarsSkippedIdentity} identity skips, {partition.BarsSkippedBasis} basis skips, {partition.BarsSkippedInvalid} invalid, {kept} kept feed bars";
+            logger.LogWarning(
+                "{Market} settle {Date}: {Refusal}; the session stays unmarked",
+                market.Code,
+                sessionDate,
+                refusal
+            );
+            return new DelayedTradeSettleResult(
+                DelayedTradeSettleOutcome.Refused,
+                sessionDate,
+                partition,
+                refusal
+            )
+            {
+                UnreadFiles = unread,
+            };
+        }
+
         var marker = await MarkImported(partition, existing, cancellationToken);
         logger.LogInformation(
-            "{Market} settle {Date}: {Prints} prints, {Matched} listings, {Inserted} inserted, {Overwrote} replaced feed bars, {Rederived} re-derived, {Basis} basis skips, {Unmatched} unmatched keys",
+            "{Market} settle {Date}: {Prints} prints, {Matched} listings, {Inserted} inserted, {Overwrote} filled feed rows, {Kept} kept feed bars, {Rederived} re-derived, {Basis} basis skips, {Unmatched} unmatched keys",
             market.Code,
             sessionDate,
             partition.PrintCount,
             partition.MatchedCount,
             partition.BarsInserted,
             partition.BarsOverwroteFeedBar,
+            kept,
             partition.BarsRederived,
             partition.BarsSkippedBasis,
             partition.UnmatchedCount

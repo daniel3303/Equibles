@@ -40,4 +40,8 @@ public sealed record FinancialFactCaptureRow(
     // The host's note on a figure it holds outside its facts, null for every other row. Such a row is printed with its
     // mark and nothing is computed with it: no change into or out of its period, no ratio, no sum.
     public NotedFigure Noted { get; init; }
+
+    // Which report the value comes from when the earliest available ones were asked for; null in the latest reading and
+    // for a calculated figure, which no filing states.
+    public SourceReport SourceReport { get; init; }
 }

@@ -379,7 +379,7 @@ internal static class TrendIndicators
             ShortName = "ADX",
             Family = TechnicalIndicatorFamily.Trend,
             Reading =
-                "ADX scores trend strength from 0 to 100, above 25 reads as trending; +DI above -DI reads as an uptrend.",
+                "ADX scores trend strength from 0 to 100, above 25 reads as trending; +DI above -DI reads as an uptrend. A previous close outside its day's traded range counts as at the nearer end.",
             Aliases =
             [
                 "dmi",
@@ -440,7 +440,7 @@ internal static class TrendIndicators
             ShortName = "VI",
             Family = TechnicalIndicatorFamily.Trend,
             Reading =
-                "Upward against downward movement over the period's true range; VI+ crossing above VI- reads as a new uptrend.",
+                "Upward against downward movement over the period's true range; VI+ crossing above VI- reads as a new uptrend. A previous close outside its day's traded range counts as at the nearer end.",
             Aliases = ["vi", "vortexindicator"],
             Parameters = [Period(14, 400)],
             Outputs =

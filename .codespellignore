@@ -67,3 +67,7 @@ zar
 # "Portugues" — Banco Comercial Portugues, a company name in listing-resolution
 # tests.
 portugues
+
+# "milion" — Polish for "million", in the words European reports print their
+# units in. codespell suggests the English spelling.
+milion
