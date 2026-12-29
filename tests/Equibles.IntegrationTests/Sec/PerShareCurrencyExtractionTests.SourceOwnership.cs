@@ -12,6 +12,238 @@ namespace Equibles.IntegrationTests.Sec;
 public partial class PerShareCurrencyExtractionTests
 {
     [Theory]
+    [InlineData("AED", "EUR", false)]
+    [InlineData("AED", "EUR", true)]
+    [InlineData("EUR", "AED", false)]
+    [InlineData("EUR", "AED", true)]
+    public async Task Extract_InlineRefusalMovesCurrency_PreservesTheJsonStatementSlot(
+        string previousCurrency,
+        string currentCurrency,
+        bool jsonFirst
+    )
+    {
+        var page = new EsefPerShareReport().Money("Revenue", 2025, "6");
+        if (currentCurrency == "AED")
+            page.Text("Basic earnings per share (AED)");
+        var inline = await Seed(
+            2025,
+            page.PerShare(Eps, 2025, "0,79", scale: 3).Build(Lei, "EUR", "AED")
+        );
+        var copy = await Seed(2025, Json(Lei, Eps, 2025, "790", "AED"), XbrlType.JsonXbrl);
+        var statement = await SeedInheritedRefusal(inline, copy, previousCurrency + "/shares");
+
+        if (jsonFirst)
+        {
+            await ExtractTwice(copy);
+            await AssertFacts(Facts(copy), statement);
+        }
+
+        await ExtractTwice(inline);
+
+        await AssertFacts(Facts(copy), statement);
+        await DbContext.Entry(copy).ReloadAsync();
+        copy.XbrlFactsVersion.Should().Be(0);
+        copy.XbrlFactsAttempts.Should().Be(0);
+
+        await ExtractTwice(copy);
+        await ExtractTwice(inline);
+
+        await AssertFacts(Facts(copy), statement);
+        var refusals = await DbContext
+            .Set<FinancialFactRefusal>()
+            .AsNoTracking()
+            .OrderBy(row => row.FiledDate)
+            .ToListAsync();
+        refusals
+            .Should()
+            .HaveCount(2)
+            .And.OnlyContain(row =>
+                row.Unit == currentCurrency + "/shares"
+                && row.Source == FinancialFactSource.FilingXbrl
+                && row.Value == 790m
+                && row.Rule == nameof(PerShareScaleRule.UnprovenPerShareScale)
+            );
+        refusals
+            .Select(row => row.DocumentId)
+            .Should()
+            .BeEquivalentTo(new Guid?[] { inline.Id, copy.Id });
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Extract_InlineRefusalBecomesUnreadable_PreservesTheJsonStatementSlot(
+        bool jsonFirst
+    )
+    {
+        var page = new EsefPerShareReport()
+            .Money("Revenue", 2025, "6")
+            .DotDecimal(Eps, 2025, "7,9,0");
+        var inline = await Seed(2025, page.Build(Lei));
+        var copy = await Seed(2025, Json(Lei, Eps, 2025, "790", "EUR"), XbrlType.JsonXbrl);
+        var statement = await SeedInheritedRefusal(inline, copy, "EUR/shares");
+
+        if (jsonFirst)
+        {
+            await ExtractTwice(copy);
+            await AssertFacts(Facts(copy), statement);
+        }
+
+        await ExtractTwice(inline);
+        await AssertFacts(Facts(copy), statement);
+
+        await ExtractTwice(copy);
+        await ExtractTwice(inline);
+
+        await AssertFacts(Facts(copy), statement);
+        var refusal = await DbContext
+            .Set<FinancialFactRefusal>()
+            .AsNoTracking()
+            .SingleAsync(row => row.DocumentId == inline.Id);
+        refusal.Source.Should().Be(FinancialFactSource.FilingXbrl);
+        refusal.Rule.Should().Be(nameof(UnreadableFigureRule.UnreadableFigure));
+    }
+
+    [Fact]
+    public async Task Extract_FormerInlineReportIsReclassified_PreservesTheJsonStatementSlot()
+    {
+        var inline = await Seed(2025, Report().Build(Lei));
+        var copy = await Seed(2025, Json(Lei, Eps, 2025, "790", "AED"), XbrlType.JsonXbrl);
+        var other = await Seed(
+            2026,
+            new EsefPerShareReport().Money("Revenue", 2026, "6").Build(Lei)
+        );
+        var statement = await SeedInheritedRefusal(inline, copy, "AED/shares");
+        var otherCurrency = await Store(
+            copy,
+            Eps,
+            2025,
+            0.79m,
+            "EUR/shares",
+            FinancialFactSource.ReportedStatement
+        );
+        inline.DocumentType = DocumentType.TenK;
+        await DbContext.SaveChangesAsync();
+
+        await ExtractTwice(other);
+        await AssertFacts(Facts(copy), statement, otherCurrency);
+
+        await ExtractTwice(copy);
+        await AssertFacts(Facts(copy), statement, otherCurrency);
+        var refusal = await DbContext
+            .Set<FinancialFactRefusal>()
+            .AsNoTracking()
+            .SingleAsync(row => row.DocumentId == copy.Id);
+        refusal.Unit.Should().Be("EUR/shares");
+        refusal.Rule.Should().Be(nameof(PerShareScaleRule.UnprovenPerShareScale));
+    }
+
+    [Fact]
+    public async Task Extract_InlineVerdictPrecedesFilingFormChange_CannotSettleTheJsonCopy()
+    {
+        var inline = await Seed(2025, Report().Build(Lei));
+        var copy = await Seed(2025, Json(Lei, Eps, 2025, "790", "EUR"), XbrlType.JsonXbrl);
+        var other = await Seed(
+            2026,
+            new EsefPerShareReport().Money("Revenue", 2026, "6").Build(Lei)
+        );
+        var statement = await SeedInheritedRefusal(inline, copy, "EUR/shares");
+        const string evidence =
+            """{"fault":"FiledScale","scale":3,"proof":"OtherFiling","corrected":0.79}""";
+        await DbContext
+            .Set<FinancialFactRefusal>()
+            .Where(row => row.DocumentId == inline.Id)
+            .ExecuteUpdateAsync(setters =>
+                setters
+                    .SetProperty(row => row.Rule, nameof(PerShareScaleRule.CorrectedPerShareScale))
+                    .SetProperty(row => row.Evidence, evidence)
+            );
+        inline.DocumentType = DocumentType.EsefReport;
+        await DbContext.SaveChangesAsync();
+
+        await ExtractTwice(other);
+        await AssertFacts(Facts(copy), statement);
+
+        await ExtractTwice(copy);
+        await AssertFacts(Facts(copy), statement);
+    }
+
+    [Fact]
+    public async Task Extract_LaterFilingProvesInlineCorrection_ReplacesTheJsonStatementSlot()
+    {
+        var inline = await Seed(
+            2025,
+            new EsefPerShareReport().PerShare(Eps, 2025, "0,79", scale: 3).Build(Lei)
+        );
+        var copy = await Seed(2025, Json(Lei, Eps, 2025, "790", "EUR"), XbrlType.JsonXbrl);
+        var later = await Seed(2026, Report().Build(Lei));
+        var statement = await SeedInheritedRefusal(inline, copy, "EUR/shares");
+        await ExtractTwice(copy);
+        await AssertFacts(Facts(copy), statement);
+
+        await ExtractTwice(later);
+
+        var corrected = await Facts(copy).SingleAsync();
+        corrected.Id.Should().Be(statement.Id);
+        corrected.DocumentId.Should().Be(copy.Id);
+        corrected.Source.Should().Be(FinancialFactSource.FilingXbrl);
+        corrected.Value.Should().Be(0.79m);
+        corrected.Form.Should().Be(copy.DocumentType);
+        corrected.FiledDate.Should().Be(copy.ReportingDate);
+        corrected.PeriodType.Should().Be(FactPeriodType.Duration);
+        corrected.FiscalYear.Should().Be(2025);
+        corrected.FiscalPeriod.Should().Be(SecFiscalPeriod.FullYear);
+        corrected.Frame.Should().BeNull();
+        corrected.Decimals.Should().BeNull();
+        await ExtractTwice(copy);
+        await AssertFacts(Facts(copy), corrected);
+    }
+
+    private async Task<FinancialFact> SeedInheritedRefusal(
+        Document inline,
+        Document copy,
+        string unit
+    )
+    {
+        inline.XbrlFactsVersion = XbrlFactExtractionService.CurrentVersion;
+        copy.XbrlFactsVersion = XbrlFactExtractionService.CurrentVersion;
+        copy.XbrlFactsAttempts = 2;
+        await StoreConcept(Eps);
+        var earlier = await Store(inline, Eps, 2025, 790m, unit, FinancialFactSource.FilingXbrl);
+        await Refuse(
+            earlier,
+            nameof(PerShareScaleRule.UnprovenPerShareScale),
+            """{"fault":"FiledScale","scale":3}"""
+        );
+        await Facts(inline).ExecuteDeleteAsync();
+        var statement = await Store(
+            copy,
+            Eps,
+            2025,
+            0.79m,
+            unit,
+            FinancialFactSource.ReportedStatement,
+            fact =>
+            {
+                fact.FiledDate = copy.ReportingDate.AddDays(-1);
+                fact.Frame = "CY2025";
+                fact.Decimals = 4;
+            }
+        );
+        var withheld = statement.Restamped(2025, SecFiscalPeriod.FullYear);
+        withheld.Source = FinancialFactSource.FilingXbrl;
+        withheld.Value = 790m;
+        withheld.Frame = null;
+        withheld.FiledDate = copy.ReportingDate;
+        await Refuse(
+            withheld,
+            nameof(PerShareScaleRule.UnprovenPerShareScale),
+            """{"fault":"FiledScale","scale":3,"proof":"InlineCopy"}"""
+        );
+        return statement;
+    }
+
+    [Theory]
     [InlineData(FinancialFactSource.ReportedStatement)]
     [InlineData(FinancialFactSource.ExchangeDisclosure)]
     [InlineData((FinancialFactSource)99)]

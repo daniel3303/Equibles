@@ -80,12 +80,14 @@ public class PerShareScaleGate
 
         var isJson = document.XbrlType == XbrlType.JsonXbrl;
         var seen = judged.Select(fill => Slot.Of(fill.Fact)).ToHashSet();
-        var standing = recorded
+        var reportRefusals = recorded
             .Where(row =>
                 row.AccessionNumber == document.AccessionNumber
                 && (row.DocumentId == null || row.DocumentId == document.Id)
-                && (!isJson || seen.Contains(Slot.Of(row.ToFact())))
             )
+            .ToList();
+        var standing = reportRefusals
+            .Where(row => !isJson || seen.Contains(Slot.Of(row.ToFact())))
             .ToList();
         var refusals = isJson
             ? await FollowInlineCopy(dbContext, document, judged, recorded, cancellationToken)
@@ -114,6 +116,11 @@ public class PerShareScaleGate
                     && Text(row, "fault") == nameof(PerShareScaleFault.UnscaledCopy)
                 )
                 .ToDictionary(row => Slot.Of(row.ToFact()));
+            // A currency change can move a disputed amount to another slot without settling it.
+            var inherited = reportRefusals
+                .Where(row => isJson && FollowsInline(row))
+                .Select(row => (Slot.Of(row.ToFact()) with { Unit = null }, row.Value))
+                .ToHashSet();
             var candidates = inDoubt
                 .Select(fill =>
                     Candidate(
@@ -122,6 +129,9 @@ public class PerShareScaleGate
                         evidence,
                         document,
                         prior.GetValueOrDefault(Slot.Of(fill.Fact))?.Value == fill.Fact.Value
+                            || inherited.Contains(
+                                (Slot.Of(fill.Fact) with { Unit = null }, fill.Fact.Value)
+                            )
                     )
                 )
                 .ToList();
@@ -579,6 +589,7 @@ public class PerShareScaleGate
                     Inline: recorded
                         .Where(row =>
                             row.AccessionNumber != document.AccessionNumber
+                            && !FollowsInline(row)
                             && SameFigure(row, fill.Fact)
                         )
                         .ToList()
@@ -594,7 +605,7 @@ public class PerShareScaleGate
                 (
                     match.Fact,
                     Inline: match.Inline.FirstOrDefault(row =>
-                        inlineCopies.Contains(row.DocumentId)
+                        inlineCopies.Contains((row.DocumentId, row.AccessionNumber, row.Form))
                     )
                 )
             )
@@ -603,8 +614,7 @@ public class PerShareScaleGate
             .ToList();
     }
 
-    // Brings every JSON copy of the issuer to what its inline copy came to: corrected, withheld, or as filed again once
-    // the inline verdict it followed is gone.
+    // Brings every JSON copy of the issuer to what its inline copy established in the same unit.
     private async Task SettleJsonCopies(
         EquiblesFinancialDbContext dbContext,
         Guid issuerId,
@@ -625,8 +635,11 @@ public class PerShareScaleGate
             .Select(document => new
             {
                 document.Id,
+                document.AccessionNumber,
+                document.DocumentType,
                 document.ReportingForDate,
                 document.XbrlType,
+                document.XbrlStatus,
             })
             .ToListAsync(cancellationToken);
         var reportOf = reports.ToDictionary(
@@ -637,9 +650,21 @@ public class PerShareScaleGate
             .Where(document => document.XbrlType == XbrlType.JsonXbrl)
             .Select(document => (Guid?)document.Id)
             .ToList();
-        // Its report's type tells an inline verdict: a JSON report can be corrected on its own for every fault.
+        var inlineReports = reports
+            .Where(document =>
+                document.XbrlStatus == XbrlCaptureStatus.Captured
+                && document.XbrlType is XbrlType.InlineIxbrl or XbrlType.StandaloneXbrl
+            )
+            .ToDictionary(document => document.Id);
+        // A JSON verdict left behind when the envelope or filing changes cannot confirm another copy.
         var verdicts = recorded
-            .Where(row => row.DocumentId != null && !copyIds.Contains(row.DocumentId))
+            .Where(row =>
+                row.DocumentId is { } id
+                && inlineReports.TryGetValue(id, out var report)
+                && row.AccessionNumber == report.AccessionNumber
+                && row.Form == report.DocumentType
+                && !FollowsInline(row)
+            )
             .ToList();
         if (verdicts.Count == 0 && !recorded.Any(FollowsInline))
             return;
@@ -647,15 +672,14 @@ public class PerShareScaleGate
             .Where(row => copyIds.Contains(row.DocumentId))
             .ToDictionary(row => Slot.Of(row.ToFact()));
         var conceptIds = verdicts.Select(row => row.FinancialConceptId).Distinct().ToList();
-        var stored = await dbContext
+        var owned = dbContext
             .Set<FinancialFact>()
             .AsNoTracking()
             .Where(EsefXbrlOwnership.Fact)
+            .Where(fact => fact.EquityIssuerId == issuerId && fact.DimensionsKey == "");
+        var stored = await owned
             .Where(fact =>
-                fact.EquityIssuerId == issuerId
-                && copyIds.Contains(fact.DocumentId)
-                && fact.DimensionsKey == ""
-                && conceptIds.Contains(fact.FinancialConceptId)
+                copyIds.Contains(fact.DocumentId) && conceptIds.Contains(fact.FinancialConceptId)
             )
             .ToListAsync(cancellationToken);
         // A figure already settled is compared as filed, not as stored.
@@ -688,6 +712,33 @@ public class PerShareScaleGate
             )
                 refusals.Add(Refusal.Following(fact, inline));
         }
+        if (released.Count > 0)
+        {
+            // Losing an inline refusal gives no evidence that the amount is right as filed.
+            var releaseConcepts = released
+                .Select(fact => fact.FinancialConceptId)
+                .Distinct()
+                .ToList();
+            var inlineIds = inlineReports.Keys.Select(id => (Guid?)id).ToList();
+            var published = await owned
+                .Where(fact =>
+                    inlineIds.Contains(fact.DocumentId)
+                    && releaseConcepts.Contains(fact.FinancialConceptId)
+                    && fact.Document.AccessionNumber == fact.AccessionNumber
+                    && fact.Document.DocumentType == fact.Form
+                )
+                .ToListAsync(cancellationToken);
+            var confirmed = published
+                .Select(fact =>
+                    (Slot.Of(fact) with { Accession = null }, fact.Value, reportOf[fact.DocumentId])
+                )
+                .ToHashSet();
+            released.RemoveAll(fact =>
+                !confirmed.Contains(
+                    (Slot.Of(fact) with { Accession = null }, fact.Value, reportOf[fact.DocumentId])
+                )
+            );
+        }
         if (refusals.Count == 0 && released.Count == 0)
             return;
         await Write(
@@ -717,22 +768,37 @@ public class PerShareScaleGate
         && filed.PeriodEnd == fact.PeriodEnd
         && (filed.Value == fact.Value || Number(filed, "earlierRead") == fact.Value);
 
-    // A JSON report's own verdict says nothing about an inline one, so its type decides and never what the verdict says.
-    private static async Task<HashSet<Guid?>> InlineCopies(
+    private static async Task<
+        HashSet<(Guid? Id, string Accession, DocumentType Form)>
+    > InlineCopies(
         EquiblesFinancialDbContext dbContext,
         Document document,
         CancellationToken cancellationToken
-    ) =>
-        await dbContext
+    )
+    {
+        var copies = await dbContext
             .Set<Document>()
             .Where(other =>
                 other.EquityIssuerId == document.EquityIssuerId
                 && other.ReportingForDate == document.ReportingForDate
-                && other.XbrlType != XbrlType.JsonXbrl
+                && other.XbrlStatus == XbrlCaptureStatus.Captured
+                && (
+                    other.XbrlType == XbrlType.InlineIxbrl
+                    || other.XbrlType == XbrlType.StandaloneXbrl
+                )
                 && DocumentType.Esef.Contains(other.DocumentType)
             )
-            .Select(other => (Guid?)other.Id)
-            .ToHashSetAsync(cancellationToken);
+            .Select(other => new
+            {
+                other.Id,
+                other.AccessionNumber,
+                other.DocumentType,
+            })
+            .ToListAsync(cancellationToken);
+        return copies
+            .Select(copy => ((Guid?)copy.Id, copy.AccessionNumber, copy.DocumentType))
+            .ToHashSet();
+    }
 
     private static Task<List<FinancialFactRefusal>> Recorded(
         EquiblesFinancialDbContext dbContext,
