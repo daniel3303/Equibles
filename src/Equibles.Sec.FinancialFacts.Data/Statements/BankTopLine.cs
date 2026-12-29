@@ -277,10 +277,21 @@ public static class BankTopLine
             .ToHashSet();
         if (netBasis.Count == 0)
             return revenue;
-        var replaced = beforeInterest.Concat(revenue.Where(f => componentFees.Contains(f)))
-            .Where(f => netBasis.Contains((f.EquityIssuerId, f.Unit)))
-            .ToHashSet(ReferenceEqualityComparer.Instance);
-        return revenue.Where(f => !replaced.Contains(f)).ToList();
+        var native = revenue.Where(f =>
+            !componentFees.Contains(f) || !netBasis.Contains((f.EquityIssuerId, f.Unit))
+        ).ToList();
+        var gross = beforeInterest.ToHashSet(ReferenceEqualityComparer.Instance);
+        // Keep the entire native year if a surviving row could keep FillYears from adding its net measure.
+        var replacedYears = native.GroupBy(f => (f.EquityIssuerId, f.FiscalYear))
+            .Where(year =>
+                year.All(f => gross.Contains(f) && netBasis.Contains((f.EquityIssuerId, f.Unit)))
+                && year.Where(f => f.FiscalPeriod == SecFiscalPeriod.FullYear).All(f =>
+                    annualSums[(f.EquityIssuerId, f.Unit)].Any(sum => RevenuePeriod.Of(sum) == RevenuePeriod.Of(f))
+                )
+            )
+            .Select(year => year.Key)
+            .ToHashSet();
+        return native.Where(f => !replacedYears.Contains((f.EquityIssuerId, f.FiscalYear))).ToList();
 
         bool CarriesPriorNetYear(FinancialFact gross) =>
             new BankSumEvidence.Column(gross).IsYear

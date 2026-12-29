@@ -1,5 +1,6 @@
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.Data.Models;
+using static Equibles.Sec.FinancialFacts.Data.Statements.BankSumEvidence;
 
 namespace Equibles.Sec.FinancialFacts.Data.Statements;
 
@@ -59,12 +60,22 @@ public sealed class BankStatedTotals
             .Where(total => IsMissing(total, rows, asOriginallyReported))
             .ToList();
         var additions = FlowFactRows.Pick(missing, Priority, asOriginallyReported, formFilter);
-        return additions.Count == 0
-            ? rows
-            : [
-                .. rows.Where(row => !additions.Exists(total => CanReplace(row, total, asOriginallyReported))),
-                .. additions,
-            ];
+        if (additions.Count == 0)
+            return rows;
+
+        // A remainder against a superseded release no longer reconciles with the shown rows.
+        var replaced = rows
+            .Where(row => additions.Exists(total => CanReplace(row, total, asOriginallyReported)))
+            .Select(VersionOf)
+            .ToHashSet();
+        return [.. rows.Where(row => !UsesReplacedFigure(row)), .. additions];
+
+        static (Column Filing, Guid Concept, decimal Value) VersionOf(FinancialFact fact) =>
+            (new Column(fact), fact.FinancialConceptId, fact.Value);
+
+        bool UsesReplacedFigure(FinancialFact fact) =>
+            replaced.Count > 0
+            && (replaced.Contains(VersionOf(fact)) || fact.WorkedOutFrom?.Any(UsesReplacedFigure) == true);
     }
 
     /// <summary>
@@ -85,6 +96,25 @@ public sealed class BankStatedTotals
             && PreventsFill(row, figure)
             && !CanReplace(row, figure, asOriginallyReported)
         );
+
+    /// <summary>
+    /// Include potential replacements for the filed inputs of requested calculations. Callers still
+    /// apply their output filter after filling and removing dependent rows.
+    /// </summary>
+    public static Func<FinancialFact, bool> ScopeWithInputs(
+        IEnumerable<FinancialFact> rows,
+        Func<FinancialFact, bool> inScope,
+        bool asOriginallyReported
+    )
+    {
+        var inputs = rows.Where(inScope).SelectMany(Inputs)
+            .Where(f => f.Form != null && f.FinancialConceptId == BankTopLine.ConceptId)
+            .ToList();
+        return figure => inScope(figure) || inputs.Exists(input => CanReplace(input, figure, asOriginallyReported));
+
+        static IEnumerable<FinancialFact> Inputs(FinancialFact row) =>
+            row.WorkedOutFrom?.SelectMany(input => new[] { input }.Concat(Inputs(input))) ?? [];
+    }
 
     // A lower-priority release can be the earliest evidence but cannot displace a periodic
     // statement in the current reading. The date of the release is never moved.

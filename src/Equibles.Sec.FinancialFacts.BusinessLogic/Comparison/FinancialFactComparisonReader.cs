@@ -461,9 +461,29 @@ public class FinancialFactComparisonReader
                     || BankTopLine.IsFee(
                         conceptsById.GetValueOrDefault(selected.FinancialConceptId)
                     )
+                    || HasComponentWitness(selected, g)
                 )
                 .Select(g => g.Key)
                 .ToList();
+            // Even the standard revenue tag can be a component. Load shared proof only where
+            // this column has both bank parts and the candidate is smaller than its interest line.
+            bool HasComponentWitness(FinancialFact candidate, IEnumerable<FinancialFact> parts)
+            {
+                if (!RevenueFiling.TryOf(candidate, out var filing))
+                    return false;
+                var column = parts.Where(f =>
+                    f.Form == candidate.Form
+                    && f.FiledDate == candidate.FiledDate
+                    && RevenueFiling.TryOf(f, out var own)
+                    && own == filing
+                ).ToList();
+                return column.Exists(f =>
+                        bankComponentIds.NetInterestIncome.Contains(f.FinancialConceptId)
+                        && candidate.Value < Math.Abs(f.Value)
+                    )
+                    && column.Exists(f => bankComponentIds.NoninterestIncome.Contains(f.FinancialConceptId));
+            }
+
             if (banks.Count > 0)
             {
                 var canonical = await BankRevenueSeries.ReadPeriods(

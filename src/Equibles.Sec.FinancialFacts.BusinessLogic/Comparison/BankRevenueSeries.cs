@@ -188,6 +188,7 @@ public static class BankRevenueSeries
         CancellationToken cancellationToken = default
     )
     {
+        var replacedYears = new HashSet<int>();
         var rows = await LoadRows(
             financialFactRepository,
             bank,
@@ -196,12 +197,13 @@ public static class BankRevenueSeries
             issuerId,
             firstFiled,
             cancellationToken,
-            row => statementPeriods.Contains((row.FiscalYear, row.FiscalPeriod))
+            row => statementPeriods.Contains((row.FiscalYear, row.FiscalPeriod)),
+            replacedYears: replacedYears
         );
         // Most series hold no quarter that stands or falls with its year, and need nothing more read.
         var quarters = rows.FindAll(row => row.FiscalPeriod != SecFiscalPeriod.FullYear);
         if (DerivedFourthQuarter.WithoutReplacedYears(quarters).Count == quarters.Count)
-            return (SumsOf(rows), []);
+            return (SumsOf(rows), replacedYears);
 
         var lines = RevenueLines(concepts);
         var shown = annual.ReplaceAnnual(
@@ -226,9 +228,10 @@ public static class BankRevenueSeries
             .WithoutReplacedYears(shown)
             .ToHashSet<FinancialFact>(ReferenceEqualityComparer.Instance);
         var dropped = quarters.FindAll(row => !kept.Contains(row));
+        replacedYears.UnionWith(dropped.Select(row => row.FiscalYear));
         return (
             SumsOf(rows.FindAll(row => !dropped.Contains(row))),
-            dropped.Select(row => row.FiscalYear).ToHashSet()
+            replacedYears
         );
     }
 
@@ -308,7 +311,8 @@ public static class BankRevenueSeries
         CancellationToken cancellationToken,
         Func<FinancialFact, bool> canFill = null,
         bool asOriginallyReported = false,
-        bool includeNative = false
+        bool includeNative = false,
+        HashSet<int> replacedYears = null
     )
     {
         bool InScope(FinancialFact row) => canFill == null || canFill(row);
@@ -342,16 +346,27 @@ public static class BankRevenueSeries
             asOriginallyReported
         );
         // A bank's total only its own statement names fills what the finished series still lacks.
+        Func<FinancialFact, bool> inScopeOrInput = canFill == null
+            ? InScope
+            : BankStatedTotals.ScopeWithInputs(rows, InScope, asOriginallyReported);
         var stated = await BankStatedTotalFacts.Load(
             financialFactRepository,
             [bank.Proof],
             revenue,
             conceptsById,
-            figure => InScope(figure) && BankStatedTotals.IsMissing(figure, rows, asOriginallyReported),
+            figure => inScopeOrInput(figure) && BankStatedTotals.IsMissing(figure, rows, asOriginallyReported),
             asOriginallyReported: asOriginallyReported,
             cancellationToken: cancellationToken
         );
-        return stated.Fill(rows, asOriginallyReported);
+        var filled = stated.Fill(rows, asOriginallyReported);
+        if (replacedYears != null && !ReferenceEquals(rows, filled))
+        {
+            var kept = filled.ToHashSet<FinancialFact>(ReferenceEqualityComparer.Instance);
+            replacedYears.UnionWith(rows
+                .Where(row => row.FiscalPeriod == SecFiscalPeriod.Q4 && row.WorkedOutFrom != null && !kept.Contains(row))
+                .Select(row => row.FiscalYear));
+        }
+        return filled;
     }
 
     private static List<FinancialFact> SelectRows(

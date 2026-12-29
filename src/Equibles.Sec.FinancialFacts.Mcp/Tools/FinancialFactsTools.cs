@@ -654,8 +654,11 @@ public class FinancialFactsTools
                     (periodFilter == null || f.FiscalPeriod == periodFilter.Value)
                     && InRequestedDates(f.PeriodEnd);
                 // A bank's total only its own statement names fills what is still missing, after every figure is
-                // worked out, and only for periods this request can show (BankStatedTotals).
+                // worked out. Request the filings behind shown periods and their calculated inputs.
                 List<FinancialFact> finished = [.. picked, .. halfYears];
+                Func<FinancialFact, bool> bankScope = bank == null
+                    ? InRequestedSpan
+                    : BankStatedTotals.ScopeWithInputs(finished, InRequestedSpan, asOriginallyReported);
                 var bankTotals =
                     bank == null
                         ? BankStatedTotals.None
@@ -666,7 +669,7 @@ public class FinancialFactsTools
                             conceptsById,
                             // A host that states annual figures its own way answers for every year.
                             figure =>
-                                InRequestedSpan(figure)
+                                bankScope(figure)
                                 && (
                                     statedAnnual == null
                                     || figure.FiscalPeriod != SecFiscalPeriod.FullYear
@@ -674,9 +677,15 @@ public class FinancialFactsTools
                                 && BankStatedTotals.IsMissing(figure, finished, asOriginallyReported),
                             asOriginallyReported: asOriginallyReported
                         );
-                picked = bankTotals.Fill(picked, asOriginallyReported, formFilter);
+                var filled = bankTotals.Fill(finished, asOriginallyReported, formFilter);
+                if (!ReferenceEquals(finished, filled))
+                {
+                    var halfYearRows = halfYears.ToHashSet<FinancialFact>(ReferenceEqualityComparer.Instance);
+                    picked = filled.FindAll(f => !halfYearRows.Contains(f));
+                    halfYears = filled.FindAll(halfYearRows.Contains);
+                }
                 var latestStated = picked
-                    .Where(BankStatedTotals.IsStated)
+                    .Where(f => BankStatedTotals.IsStated(f) && InRequestedSpan(f))
                     .Max(f => (DateOnly?)f.PeriodEnd);
                 // Apply the same release selection used in the answer before notes can fill a period.
                 var releaseFigures =

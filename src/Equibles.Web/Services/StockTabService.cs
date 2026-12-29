@@ -895,6 +895,7 @@ public class StockTabService
         // Revenue reads the total its filing proves where a part is tagged above it, the figure the MCP
         // statement tool shows (RevenueTotalProof).
         List<FinancialFact> bankRevenue = null;
+        BankTopLineFacts.Components bank = null;
         if (statementLines.Any(line => BankTopLine.IsRevenue(line.Concepts)))
         {
             facts = (
@@ -905,7 +906,7 @@ public class StockTabService
                     [stock.Id]
                 )
             ).Read(facts);
-            var bank = await BankTopLineFacts.Load(
+            bank = await BankTopLineFacts.Load(
                 _financialFactRepository,
                 _financialConceptRepository,
                 stock.Id
@@ -1052,6 +1053,32 @@ public class StockTabService
         var resolvedRevenue = bankRevenue?.Find(f =>
             f.FiscalYear == fiscalYear && f.FiscalPeriod == fiscalPeriod && f.PeriodEnd == statementEnd
         );
+        // The series can leave an exact net quarter empty beside a before-interest year.
+        // Use the separately confirmed quarter only when both of its spans match the statement.
+        if (resolvedRevenue == null && bankRevenue != null && statementEnd != null)
+        {
+            var standalone = bank.ReadQuartersOnAnotherBasis(bankRevenue)
+                .Where(quarter =>
+                    quarter.Revenue.FiscalYear == fiscalYear
+                    && quarter.Revenue.FiscalPeriod == fiscalPeriod
+                    && quarter.Revenue.PeriodEnd == statementEnd
+                    && !bank.Proof.NeedsTwoReports(quarter.Revenue)
+                    && MatchesStatementSpan(quarter.NetInterestIncome)
+                    && MatchesStatementSpan(quarter.NoninterestIncome)
+                )
+                .Take(2)
+                .ToList();
+            if (standalone is [var quarter])
+                resolvedRevenue = quarter.Revenue;
+        }
+
+        bool MatchesStatementSpan(FinancialFact part) =>
+            latestByConcept.GetValueOrDefault(part.FinancialConceptId) is { } shown
+            && !StatementQuarterDerivation.IsDerived(shown)
+            && shown.Unit == part.Unit
+            && shown.PeriodStart == part.PeriodStart
+            && shown.PeriodEnd == part.PeriodEnd;
+
         FinancialFact Pick(StatementLine line) =>
             bankRevenue != null && BankTopLine.IsRevenue(line.Concepts)
                 ? resolvedRevenue
