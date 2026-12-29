@@ -36,10 +36,10 @@ public class FiledDividendEvidence : IFiledDividendEvidence
         (FactTaxonomy.IfrsFull, "DividendsRecognisedAsDistributionsToOwnersPerShare"),
     ];
 
-    // Totals paid to the entity's owners, read only undimensioned: a class member could be a preference share.
+    // Totals paid to the entity's owners, read only undimensioned: a class member could be a preference share. IFRS's
+    // DividendsPaid is no proof of one, since it also counts what subsidiaries pay their minorities.
     private static readonly HashSet<(FactTaxonomy, string)> OwnerTotals =
     [
-        (FactTaxonomy.IfrsFull, "DividendsPaid"),
         (FactTaxonomy.IfrsFull, "DividendsPaidClassifiedAsFinancingActivities"),
         (
             FactTaxonomy.IfrsFull,

@@ -475,8 +475,12 @@ public static class FinancialConceptAliases
         [
             G("PaymentsOfDividends"),
             G("PaymentsOfDividendsCommonStock"),
+            // Cash paid to the parent's shareholders, so its own line comes before the totals, which can include the
+            // minorities' dividends. IFRS's DividendsPaid is left out: it is the statement of changes in equity's
+            // dividends, declared rather than paid and to every owner.
+            I("DividendsPaidToEquityHoldersOfParentClassifiedAsFinancingActivities"),
             I("DividendsPaidClassifiedAsFinancingActivities"),
-            I("DividendsPaid"),
+            I("DividendsPaidClassifiedAsOperatingActivities"),
         ],
         ["debt-issued"] =
         [

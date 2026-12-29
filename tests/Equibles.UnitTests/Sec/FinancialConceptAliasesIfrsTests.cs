@@ -30,7 +30,10 @@ public class FinancialConceptAliasesIfrsTests
                 "capital-expenditures",
                 "PurchaseOfPropertyPlantAndEquipmentClassifiedAsInvestingActivities"
             },
-            { "dividends-paid", "DividendsPaid" },
+            {
+                "dividends-paid",
+                "DividendsPaidToEquityHoldersOfParentClassifiedAsFinancingActivities"
+            },
             {
                 "current-financial-assets-fvtpl",
                 "CurrentFinancialAssetsAtFairValueThroughProfitOrLoss"
@@ -66,15 +69,21 @@ public class FinancialConceptAliasesIfrsTests
             );
     }
 
+    // The parent's own line comes before a total that can include the minorities' dividends, and the equity
+    // statement's DividendsPaid is no member.
     [Fact]
-    public void DividendsPaid_OrdersCashFlowConceptBeforeGenericEquityMovement()
+    public void DividendsPaid_ReadsOnlyCashFlowLines_TheParentsOwnBeforeTheTotals()
     {
         FinancialConceptAliases.TryResolve("dividends-paid", out var refs).Should().BeTrue();
 
-        var ifrs = refs.Where(reference => reference.Taxonomy == FactTaxonomy.IfrsFull).ToList();
-        ifrs.Select(reference => reference.Tag)
+        refs.Where(reference => reference.Taxonomy == FactTaxonomy.IfrsFull)
+            .Select(reference => reference.Tag)
             .Should()
-            .Equal("DividendsPaidClassifiedAsFinancingActivities", "DividendsPaid");
+            .Equal(
+                "DividendsPaidToEquityHoldersOfParentClassifiedAsFinancingActivities",
+                "DividendsPaidClassifiedAsFinancingActivities",
+                "DividendsPaidClassifiedAsOperatingActivities"
+            );
     }
 
     [Fact]
