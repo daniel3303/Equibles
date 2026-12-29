@@ -18,9 +18,13 @@ public static class NportDebtTerms
     // Every digit a decimal can hold, so a filed rate is never rounded.
     private const string RateFormat = "0.############################";
 
-    /// <summary>Whether any of the rows states a debt section, so the column is worth its width.</summary>
-    public static bool AnyStated(IEnumerable<NportHolding> holdings) =>
-        holdings.Any(holding => holding.DebtSectionStated == true);
+    /// <summary>
+    /// Whether the rows shown need the column: one states a debt section, or rows read as having
+    /// none stand beside rows never read, which <see cref="UnreadNote"/> counts but cannot name.
+    /// </summary>
+    public static bool NeedsColumn(IReadOnlyCollection<NportHolding> shown) =>
+        shown.Any(holding => holding.DebtSectionStated == true)
+        || shown.Select(holding => holding.DebtSectionStated).Distinct().Count() > 1;
 
     /// <summary>
     /// One holding's terms, for example "maturity 2031-01-31, coupon Floating, annualized rate 10.88%,
@@ -40,7 +44,7 @@ public static class NportDebtTerms
             && holding.DebtInterestInArrears == null
             && holding.DebtInterestPaidInKind == null
         )
-            return "stated, but no term is usable";
+            return "terms unavailable";
 
         var maturity = holding.DebtMaturityDate is { } date
             ? date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)
@@ -68,7 +72,7 @@ public static class NportDebtTerms
                     CultureInfo.InvariantCulture,
                     $"{unread} of the {shown.Count} rows shown"
                 );
-        return $"Loan and bond terms have not been read for {rows}, so a row without them may still be debt.";
+        return $"Loan and bond terms have not been read for {rows}, so an unread row may still be debt.";
     }
 
     private static string Flag(bool? value) =>

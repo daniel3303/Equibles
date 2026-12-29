@@ -222,6 +222,79 @@ public class NportDebtSectionParserTests
             .Be(decimal.Parse(expected, System.Globalization.CultureInfo.InvariantCulture));
     }
 
+    // XML Schema's own "this has no value" mark, whatever text or prefix comes with it.
+    [Theory]
+    [InlineData("isDefault", """<isDefault xsi:nil="true">N</isDefault>""")]
+    [InlineData(
+        "areIntrstPmntsInArrs",
+        """<areIntrstPmntsInArrs xsi:nil=" 1 ">Y</areIntrstPmntsInArrs>"""
+    )]
+    [InlineData("isPaidKind", """<isPaidKind xsi:nil="">N</isPaidKind>""")]
+    [InlineData("annualizedRt", """<annualizedRt xsi:nil="1">0</annualizedRt>""")]
+    [InlineData("couponKind", """<couponKind xsi:nil="TRUE">Fixed</couponKind>""")]
+    [InlineData(
+        "maturityDt",
+        """<maturityDt xmlns:i="http://www.w3.org/2001/XMLSchema-instance" i:nil="true">2031-01-31</maturityDt>"""
+    )]
+    public void FieldMarkedNil_IsUnknownAndLeavesTheRestAlone(string field, string filed)
+    {
+        var loan = Single(ParseWithLoanElement(field, filed), LoanTitle);
+
+        loan.DebtSectionStated.Should().BeTrue();
+        Terms(loan).Should().ContainSingle(term => term.Value == null).Which.Key.Should().Be(field);
+    }
+
+    [Theory]
+    [InlineData("""<annualizedRt xsi:nil="false">0</annualizedRt>""")]
+    [InlineData("""<annualizedRt xsi:nil=" 0 ">0</annualizedRt>""")]
+    [InlineData("""<annualizedRt nil="true">0</annualizedRt>""")]
+    [InlineData("""<annualizedRt xmlns:xsi="urn:other" xsi:nil="true">0</annualizedRt>""")]
+    public void FieldNotMarkedNilBySchema_KeepsItsValue(string filed)
+    {
+        var loan = Single(ParseWithLoanElement("annualizedRt", filed), LoanTitle);
+
+        loan.DebtAnnualizedRate.Should().Be(0m);
+        Terms(loan).Values.Should().NotContainNulls();
+    }
+
+    [Theory]
+    [InlineData("""xsi:nil="true" """, false)]
+    [InlineData("""xsi:nil="1" """, false)]
+    [InlineData("""xsi:nil="maybe" """, false)]
+    [InlineData("""xmlns:i="http://www.w3.org/2001/XMLSchema-instance" i:nil="1" """, false)]
+    [InlineData("""xsi:nil="false" """, true)]
+    [InlineData("""xsi:nil="0" """, true)]
+    [InlineData("""nil="true" """, true)]
+    public void SectionMarkedNil_IsStatedWithoutTerms(string attribute, bool kept)
+    {
+        var text = Text(LoanFund);
+        var loanAt = text.IndexOf(LoanTitle, StringComparison.Ordinal);
+        var at = text.IndexOf("<debtSec>", loanAt, StringComparison.Ordinal);
+
+        var filing = ParseText(text.Insert(at + "<debtSec".Length, " " + attribute.Trim()));
+
+        filing.Holdings.Should().HaveCount(4);
+        var loan = Single(filing, LoanTitle);
+        loan.DebtSectionStated.Should().BeTrue();
+        if (kept)
+            Terms(loan).Values.Should().NotContainNulls();
+        else
+            AssertNoTerm(loan);
+    }
+
+    private static NportFiling ParseWithLoanElement(string field, string filed)
+    {
+        var text = Text(LoanFund);
+        var start = text.IndexOf(
+            $"<{field}>",
+            text.IndexOf(LoanTitle, StringComparison.Ordinal),
+            StringComparison.Ordinal
+        );
+        var close = $"</{field}>";
+        var end = text.IndexOf(close, start, StringComparison.Ordinal) + close.Length;
+        return ParseText(text[..start] + filed + text[end..]);
+    }
+
     private static Dictionary<string, object> Terms(NportHolding holding) =>
         new()
         {
@@ -254,14 +327,14 @@ public class NportDebtSectionParserTests
             new FilingData { AccessionNumber = "0000000000-26-000001", Form = "NPORT-P" }
         );
 
+    private static NportFiling ParseText(string text) =>
+        Parse(XDocument.Parse(NportFilingProcessor.SanitizeXml(text)).Root);
+
     private static XElement Root(string file) =>
-        XDocument
-            .Parse(
-                NportFilingProcessor.SanitizeXml(
-                    File.ReadAllText(
-                        Path.Combine(AppContext.BaseDirectory, "TestAssets", "Sec", "Nport", file)
-                    )
-                )
-            )
-            .Root;
+        XDocument.Parse(NportFilingProcessor.SanitizeXml(Text(file))).Root;
+
+    private static string Text(string file) =>
+        File.ReadAllText(
+            Path.Combine(AppContext.BaseDirectory, "TestAssets", "Sec", "Nport", file)
+        );
 }

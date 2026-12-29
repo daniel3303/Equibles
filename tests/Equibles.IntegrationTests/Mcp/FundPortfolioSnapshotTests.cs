@@ -284,6 +284,7 @@ public class FundPortfolioSnapshotTests(ParadeDbFixture fixture) : ParadeDbMcpTe
         var whole = await tools.GetFundProfile(series.Slug);
         var share = await tools.GetFundProfile(series.Slug, maxResults: 1, offset: 2);
         var older = await tools.GetFundProfile(series.Slug, maxResults: 1, offset: 3);
+        var mixed = await tools.GetFundProfile(series.Slug, maxResults: 2, offset: 2);
 
         whole
             .Should()
@@ -308,6 +309,21 @@ public class FundPortfolioSnapshotTests(ParadeDbFixture fixture) : ParadeDbMcpTe
             .Contain("Older row")
             .And.NotContain("Debt terms")
             .And.Contain("not been read for any of the rows shown");
+        var mixedRows = mixed.Split('\n');
+        mixed.Should().Contain("| Category | Country | Debt terms |");
+        mixedRows
+            .Should()
+            .ContainSingle(line => line.StartsWith("| Plain share |"))
+            .Which.TrimEnd()
+            .Should()
+            .EndWith("| no debt section |");
+        mixedRows
+            .Should()
+            .ContainSingle(line => line.StartsWith("| Older row |"))
+            .Which.TrimEnd()
+            .Should()
+            .EndWith("| not read |");
+        mixed.Should().Contain("not been read for 1 of the 2 rows shown");
     }
 
     [Fact]

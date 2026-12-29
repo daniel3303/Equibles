@@ -371,4 +371,54 @@ public class StocksTabsViewRenderingTests
         html.Should().Contain("no debt section");
         html.Should().NotContain("have not been read");
     }
+
+    [Fact]
+    public async Task GetStocksFundHoldings_ReadAndUnreadRowsTogether_SaysWhichIsWhich()
+    {
+        await _fixture.ResetAndSeedAsync(async db =>
+        {
+            EquityIssuer stock = Equibles.TestSupport.EquityIssuerSeed.Create(
+                Cik: "0000320193",
+                Ticker: Ticker,
+                Name: "Apple Inc."
+            );
+            db.Add(stock);
+            db.Add(
+                new NportFiling
+                {
+                    EquityIssuerId = stock.Id,
+                    AccessionNumber = "0000036405-25-000004",
+                    FilingDate = new DateOnly(2025, 1, 31),
+                    ReportPeriodDate = new DateOnly(2024, 12, 31),
+                    ReportPeriodEnd = new DateOnly(2025, 12, 31),
+                    Holdings =
+                    [
+                        new NportHolding
+                        {
+                            Name = "Plain share",
+                            ValueUsd = 2m,
+                            DebtSectionStated = false,
+                        },
+                        new NportHolding { Name = "Older row", ValueUsd = 1m },
+                    ],
+                }
+            );
+            await Task.CompletedTask;
+        });
+
+        var html = await _fixture.Client.GetStringAsync($"/stocks/{Ticker}/fund-holdings");
+
+        html.Should().Contain("Debt terms</th>");
+        var rows = html.Split("<tr>");
+        rows.Should()
+            .ContainSingle(row => row.Contains("Plain share"))
+            .Which.Should()
+            .Contain("no debt section</td>")
+            .And.NotContain("not read</td>");
+        rows.Should()
+            .ContainSingle(row => row.Contains("Older row"))
+            .Which.Should()
+            .Contain("not read</td>");
+        html.Should().Contain("not been read for 1 of the 2 rows shown");
+    }
 }

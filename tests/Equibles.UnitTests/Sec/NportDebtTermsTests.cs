@@ -54,7 +54,33 @@ public class NportDebtTermsTests
                 NportDebtTerms.Describe(new NportHolding { DebtSectionStated = stated })
             )
             .Should()
-            .Equal("not read", "no debt section", "stated, but no term is usable");
+            .Equal("not read", "no debt section", "terms unavailable");
+    }
+
+    [Theory]
+    [InlineData(new[] { "unread", "unread" }, false)]
+    [InlineData(new[] { "none", "none" }, false)]
+    [InlineData(new[] { "none", "unread" }, true)]
+    [InlineData(new[] { "stated", "none" }, true)]
+    [InlineData(new[] { "stated", "unread" }, true)]
+    [InlineData(new string[0], false)]
+    public void NeedsColumn_WhenTheRowsWouldOtherwiseLookAlike(string[] rows, bool expected)
+    {
+        NportDebtTerms
+            .NeedsColumn(
+                rows.Select(row => new NportHolding
+                    {
+                        DebtSectionStated = row switch
+                        {
+                            "stated" => true,
+                            "none" => false,
+                            _ => null,
+                        },
+                    })
+                    .ToList()
+            )
+            .Should()
+            .Be(expected);
     }
 
     [Fact]

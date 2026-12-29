@@ -14,6 +14,9 @@ internal static class NportDebtSectionParser
 {
     private static readonly string[] DateFormats = ["yyyy-MM-dd"];
 
+    private static readonly XName Nil =
+        XNamespace.Get("http://www.w3.org/2001/XMLSchema-instance") + "nil";
+
     // The form's closed list. Free text or a mask such as "XXXX" is not a coupon kind.
     private static readonly HashSet<string> CouponKinds = new(StringComparer.Ordinal)
     {
@@ -28,7 +31,7 @@ internal static class NportDebtSectionParser
         var sections = Els(holding, "debtSec").ToList();
         row.DebtSectionStated = sections.Count > 0;
         // Nothing says which of several sections describes the position.
-        if (sections.Count != 1)
+        if (sections.Count != 1 || IsNil(sections[0]))
             return;
 
         var section = sections[0];
@@ -41,11 +44,18 @@ internal static class NportDebtSectionParser
         row.DebtInterestPaidInKind = Flag(Term(section, "isPaidKind"));
     }
 
-    // Null for a field stated twice, or holding elements where the form has plain text.
+    // XML Schema marks an element as having no value with this attribute, so text beside it is not a
+    // filed value. Only an explicit "not nil" lets the value through; an unreadable mark does not.
+    private static bool IsNil(XElement element) =>
+        element.Attribute(Nil)?.Value.Trim() is not (null or "false" or "0");
+
+    // Null for a field stated twice, marked nil, or holding elements where the form has plain text.
     private static string Term(XElement section, string name)
     {
         var fields = Els(section, name).Take(2).ToList();
-        return fields is [{ HasElements: false } field] ? field.Value.Trim() : null;
+        return fields is [{ HasElements: false } field] && !IsNil(field)
+            ? field.Value.Trim()
+            : null;
     }
 
     private static bool? Flag(string value) =>

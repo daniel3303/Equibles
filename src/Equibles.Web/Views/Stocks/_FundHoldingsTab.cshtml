@@ -42,7 +42,7 @@
         @if (Model.Holdings.Count == 0) {
             <partial name="_EmptyStateCard" model='(IconName: "chart-bar", Heading: "No Positions Reported", Message: "This NPORT-P report lists no portfolio investments.")' />
         } else {
-            var hasDebtTerms = NportDebtTerms.AnyStated(Model.Holdings);
+            var hasDebtTerms = NportDebtTerms.NeedsColumn(Model.Holdings);
             var unreadDebtTerms = NportDebtTerms.UnreadNote(Model.Holdings);
             <div class="card bg-base-100 shadow-sm">
                 @if (Model.TotalHoldings > Model.Holdings.Count) {

@@ -38,7 +38,7 @@ Ask for a month to read an earlier report. Funds report by their own fiscal quar
 
 A fund that lends its securities reinvests the cash borrowers post, and reports that vehicle as a holding. Such a row is labelled "securities-lending collateral" in its category, and one line under the table states how many there are, their value and their share of net assets. Reports stored before this was read carry no label until the fund's newest report is re-read.
 
-When a listed position states a debt section, the table adds one column with its maturity date, coupon kind and annualized rate in percent as filed, and Y, N or unknown for default, for arrears (interest in arrears, or coupon payments the issuer has legally deferred) and for interest paid in kind. These are the report's statements about that position on the report date. "Unknown" is never "no", and a coupon kind of "None" is not a zero rate. Reports imported before these terms were read say so in a line under the table.
+When a listed position states a debt section, the table adds one column with its maturity date, coupon kind and annualized rate in percent as filed, and Y, N or unknown for default, for arrears (interest in arrears, or coupon payments the issuer has legally deferred) and for interest paid in kind. These are the report's statements about that position on the report date. "Unknown" is never "no", and a coupon kind of "None" is not a zero rate. Reports imported before these terms were read say so in a line under the table. When only some of the listed positions were read, the column appears even if none states a debt section, so each row says "no debt section" or "not read". "Terms unavailable" means the report has a debt section with no usable term.
 
 ## What you should see
 

@@ -218,7 +218,7 @@ public class FundDirectoryTools
                 );
                 // Most funds hold no derivative, so only a page with one carries the column.
                 var hasContracts = contracts.Count > 0;
-                var hasDebtTerms = NportDebtTerms.AnyStated(holdings);
+                var hasDebtTerms = NportDebtTerms.NeedsColumn(holdings);
                 var result = MarkdownTable.Start(
                     header,
                     "| Holding | CUSIP | Balance | Units | Value (USD) | % Net Assets | Category | Country |"
