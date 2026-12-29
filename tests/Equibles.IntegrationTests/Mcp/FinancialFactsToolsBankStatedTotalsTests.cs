@@ -623,6 +623,7 @@ public class FinancialFactsToolsBankStatedTotalsTests(ParadeDbFixture fixture)
         await Save();
 
         var periodic = Rows(await Series());
+        var quarters = Rows(await Facts().GetFinancialFact("BANK", "revenue", fiscalPeriod: "Q4"));
         var scoped = Rows(await Facts().GetFinancialFact(
             "BANK", "revenue", fromDate: "2021-12-31", toDate: "2021-12-31", fiscalPeriod: "Q4"
         ));
@@ -632,6 +633,7 @@ public class FinancialFactsToolsBankStatedTotalsTests(ParadeDbFixture fixture)
         {
             periodic.Should().ContainSingle(row => row.Contains("| 2021 | Q4 |"))
                 .Which.Should().Contain("| $24,000,000 | USD | 10-K | 2023-02-21 | 0000000001-23-000001 |");
+            quarters.Should().ContainSingle().Which.Should().Contain("| 2021 | Q4 | $24,000,000 |");
             scoped.Should().ContainSingle().Which.Should().Contain("| 2021 | Q4 | $24,000,000 |");
             statement.Should().Contain("| Revenue | $24,000,000 |");
         }
@@ -639,6 +641,7 @@ public class FinancialFactsToolsBankStatedTotalsTests(ParadeDbFixture fixture)
         {
             release.Should().Contain(row => row.Contains("| 2021 | Q4 | $26,697,000 (derived) |"));
             periodic.Should().NotContain(row => row.Contains("| 2021 | Q4 |"));
+            quarters.Should().BeEmpty();
             scoped.Should().BeEmpty();
             statement.Should().BeNull();
         }
