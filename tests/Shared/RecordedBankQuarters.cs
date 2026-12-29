@@ -40,6 +40,7 @@ public static class RecordedBankQuarters
         ["OTHER"] = "NoninterestIncomeOther",
         ["SALES"] = "GainLossOnSaleOfOtherInvestments",
         ["IMPAIRMENT"] = "ImpairmentOfInvestments",
+        ["NETIMPAIRMENT"] = "ImpairedAssetsToBeDisposedOfByMethodOtherThanSaleAmountOfImpairmentLoss",
         ["REV"] = "Revenues",
         ["FEE"] = "RevenueFromContractWithCustomerExcludingAssessedTax",
         ["FEE2"] = "RevenueFromContractWithCustomerIncludingAssessedTax",

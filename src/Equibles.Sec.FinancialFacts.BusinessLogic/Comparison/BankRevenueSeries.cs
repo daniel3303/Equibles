@@ -235,6 +235,51 @@ public static class BankRevenueSeries
     private static List<FinancialFact> SumsOf(List<FinancialFact> rows) =>
         rows.FindAll(row => row.FinancialConceptId == BankTopLine.ConceptId);
 
+    /// <summary>The selected filed revenue rows for the period, with evidence loaded for the whole batch.</summary>
+    internal static async Task<Dictionary<Guid, FinancialFact>> ReadPeriods(
+        StatementFactRepository repository,
+        FinancialConceptRepository conceptRepository,
+        RevenueTotalsOptIn optIn,
+        IReadOnlyCollection<Guid> issuerIds,
+        int year,
+        SecFiscalPeriod period
+    )
+    {
+        if (issuerIds.Count == 0)
+            return [];
+        FinancialConceptAliases.TryResolve(BankTopLine.RevenueAlias, out var refs);
+        var ranked = RevenueLines(await conceptRepository.Resolve(
+            refs.Select(f => f.Taxonomy).Distinct().ToList(),
+            refs.Select(f => f.Tag).Distinct().ToList()
+        ));
+        var lines = ranked.ConvertAll(line => line.Concept);
+        var concepts = lines.ToDictionary(c => c.Id, c => new FinancialConceptAliases.ConceptRef(c.Taxonomy, c.Tag));
+        var priority = ranked.ToDictionary(line => line.Concept.Id, line => line.Rank);
+        List<FinancialFact> revenue = lines.Count == 0
+            ? []
+            : await repository.GetConsolidatedByIssuerIds(issuerIds, lines).AsNoTracking().ToListAsync();
+        var totals = await RevenueTotalFacts.LoadAlias(optIn, repository, conceptRepository, issuerIds, held: revenue);
+        var banks = await BankTopLineFacts.LoadMany(repository, conceptRepository, issuerIds);
+        var byIssuer = revenue.ToLookup(f => f.EquityIssuerId);
+        var rows = banks.ToDictionary(
+            pair => pair.Key,
+            pair => SelectRows(pair.Value, byIssuer[pair.Key].ToList(), priority, concepts, totals, null, false));
+        var stated = await BankStatedTotalFacts.Load(
+            repository,
+            banks.Values.Select(bank => bank.Proof).ToList(),
+            revenue,
+            concepts,
+            figure =>
+                (figure.FiscalYear, figure.FiscalPeriod) == (year, period)
+                && BankStatedTotals.IsMissing(figure, rows[figure.EquityIssuerId])
+        );
+        return rows
+            .Select(pair => (pair.Key, Row: stated.For(pair.Key).Fill(pair.Value).Find(f =>
+                (f.FiscalYear, f.FiscalPeriod) == (year, period) && !StatementQuarterDerivation.IsDerived(f))))
+            .Where(pair => pair.Row != null)
+            .ToDictionary(pair => pair.Key, pair => pair.Row);
+    }
+
     // The caller's concepts of the revenue alias, each with its rank there.
     private static List<(ConceptKey Concept, int Rank)> RevenueLines(
         IReadOnlyCollection<ConceptKey> concepts
@@ -287,25 +332,14 @@ public static class BankRevenueSeries
             c => c.Id,
             c => new FinancialConceptAliases.ConceptRef(c.Taxonomy, c.Tag)
         );
-        var (facts, priority, withheld) = bank.Read(
+        var rows = SelectRows(
+            bank,
             revenue,
             ranked.ToDictionary(line => line.Concept.Id, line => line.Rank),
             conceptsById,
-            totals
-        );
-        if (!asOriginallyReported)
-            (facts, withheld) = bank.WithoutContradicted(facts, withheld);
-        var rows = asOriginallyReported
-            ? FlowFactRows.Pick(facts, priority, true, null)
-            : FlowFactRows.PickWithDerivedQuarters(
-            facts,
-            priority,
-            StatementQuarterDerivation.IsNonNegative(BankTopLine.RevenueAlias),
             totals,
-            revenue,
-            new HashSet<FinancialFact>(ReferenceEqualityComparer.Instance),
             firstFiled,
-            withheld
+            asOriginallyReported
         );
         // A bank's total only its own statement names fills what the finished series still lacks.
         var stated = await BankStatedTotalFacts.Load(
@@ -318,5 +352,32 @@ public static class BankRevenueSeries
             cancellationToken: cancellationToken
         );
         return stated.Fill(rows, asOriginallyReported);
+    }
+
+    private static List<FinancialFact> SelectRows(
+        BankTopLineFacts.Components bank,
+        List<FinancialFact> revenue,
+        IReadOnlyDictionary<Guid, int> revenuePriority,
+        IReadOnlyDictionary<Guid, FinancialConceptAliases.ConceptRef> conceptsById,
+        ComparableRevenueTotals totals,
+        FirstFiledReleaseChecks firstFiled,
+        bool asOriginallyReported
+    )
+    {
+        var (facts, priority, withheld) = bank.Read(revenue, revenuePriority, conceptsById, totals);
+        if (!asOriginallyReported)
+            (facts, withheld) = bank.WithoutContradicted(facts, withheld);
+        return asOriginallyReported
+            ? FlowFactRows.Pick(facts, priority, true, null)
+            : FlowFactRows.PickWithDerivedQuarters(
+            facts,
+            priority,
+            StatementQuarterDerivation.IsNonNegative(BankTopLine.RevenueAlias),
+            totals,
+            revenue,
+            new HashSet<FinancialFact>(ReferenceEqualityComparer.Instance),
+            firstFiled,
+            withheld
+        );
     }
 }

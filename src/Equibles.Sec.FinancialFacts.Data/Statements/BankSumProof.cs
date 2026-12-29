@@ -112,6 +112,35 @@ public sealed class BankSumProof
     public bool AcceptsRevenue(FinancialFact sum) =>
         sum == null || _noninterest?.Refuses(sum) != true;
 
+    /// <summary>The quarter labels whose tagged component cannot be restored by a remainder.</summary>
+    public IEnumerable<FinancialFact> UnsupportedComponentQuarters =>
+        _noninterest?.UnsupportedQuarters() ?? [];
+
+    /// <summary>Whether the inputs of a local revenue calculation can stand for their full filed lines.</summary>
+    public bool AcceptsRevenueRemainder(FinancialFact fact)
+    {
+        if (fact == null || _noninterest == null)
+            return true;
+        if (fact.WorkedOutFrom is { } sources && !sources.All(AcceptsInput))
+            return false;
+        return fact.BankParts is not { } parts
+            || AcceptsInterest(parts.NetInterestIncome) && AcceptsNoninterest(parts.NoninterestIncome);
+
+        bool AcceptsInput(FinancialFact source) =>
+            source.WorkedOutFrom != null || source.BankParts != null
+                ? AcceptsRevenueRemainder(source)
+                : !_noninterest.IsIncompleteHeadline(source);
+
+        bool AcceptsInterest(FinancialFact source) =>
+            source.WorkedOutFrom is { } earlier
+                ? earlier.All(AcceptsInterest)
+                : !HoldsGrossInterest(source) && _noninterest.ReadInterest(source) != null;
+
+        bool AcceptsNoninterest(FinancialFact source) =>
+            source.WorkedOutFrom is { } earlier
+                ? earlier.All(AcceptsNoninterest)
+                : !_noninterest.IsRejectedComponent(source);
+    }
     /// <summary>The us-gaap tags whose facts <see cref="Of"/> takes.</summary>
     public static IReadOnlyList<string> EvidenceTags { get; } =
         [

@@ -14,8 +14,8 @@ internal sealed class BankNoninterestEvidence
 
     private readonly Dictionary<Column, FinancialFact> _totals = new();
     private readonly Dictionary<Column, FinancialFact> _interest = new();
-    private readonly HashSet<Column> _parts = [];
-    private readonly Dictionary<Column, decimal> _claims = new();
+    private readonly Dictionary<Column, FinancialFact> _parts = new();
+    private readonly Dictionary<Column, (decimal Net, decimal Total)> _claims = new();
     private readonly HashSet<Column> _discarded = [];
 
     private sealed record Suspect(
@@ -62,25 +62,24 @@ internal sealed class BankNoninterestEvidence
                 if (Proves(statement, suspect, out var namesPart))
                     verified.Add((suspect, statement));
                 if (namesPart)
-                    result._parts.Add(suspect.Column);
+                    result._parts[suspect.Column] = suspect.Part;
             }
             // An independently contradicted component can be refused, but its alternative
             // only supplies an amount where the statement names and proves that total.
             if (
-                suspect.Impairment == 0m
-                && suspect.Other == suspect.TotalOther
+                suspect.Other == suspect.TotalOther
                 && suspect.BothInterestChecks
             )
             {
-                result._parts.Add(suspect.Column);
-                result._claims[suspect.Column] = suspect.Net + suspect.TotalOther;
+                result._parts[suspect.Column] = suspect.Part;
+                result._claims[suspect.Column] = (suspect.Net, suspect.Net + suspect.TotalOther);
             }
         }
 
         foreach (var (suspect, statement) in verified)
         {
-            result._parts.Add(suspect.Column);
-            result._claims[suspect.Column] = suspect.Net + suspect.TotalOther;
+            result._parts[suspect.Column] = suspect.Part;
+            result._claims[suspect.Column] = (suspect.Net, suspect.Net + suspect.TotalOther);
             if (suspect.ContrarySign)
             {
                 if (ConfirmsSignError(evidence, suspect, verified))
@@ -112,12 +111,31 @@ internal sealed class BankNoninterestEvidence
     {
         var column = new Column(fact);
         return _totals.TryGetValue(column, out var total) ? total
-            : _parts.Contains(column) ? null
+            : _parts.ContainsKey(column) ? null
             : fact;
     }
 
     internal IEnumerable<(RevenuePeriod Period, decimal Part)> RefusedParts(BankSumEvidence evidence) =>
-        _parts.Select(c => (c.Period, evidence.Amount(c, NetInterest).GetValueOrDefault())).Where(p => p.Item2 > 0m);
+        _parts.Keys.Select(c => (c.Period, evidence.Amount(c, NetInterest).GetValueOrDefault())).Where(p => p.Item2 > 0m);
+
+    // A cumulative remainder must not recreate a rejected exact quarter under its fiscal label.
+    internal IEnumerable<FinancialFact> UnsupportedQuarters() =>
+        _parts
+            .Where(p => p.Key.IsQuarter && !_totals.Keys.Any(whole => whole.Period.IsSamePeriodAs(p.Key.Period)))
+            .Select(p => p.Value);
+
+    internal bool IsRejectedComponent(FinancialFact fact)
+    {
+        var column = new Column(fact);
+        return _parts.ContainsKey(column)
+            && (!_totals.TryGetValue(column, out var total) || fact.Value != total.Value);
+    }
+
+    internal bool IsIncompleteHeadline(FinancialFact fact) =>
+        _claims.TryGetValue(new Column(fact), out var claim)
+        && claim.Total > claim.Net
+        && fact.Value < claim.Net
+        && !FiledBankRevenue.SameWithinRounding(fact.Value, claim.Net);
 
     // A changed component can disprove an older total before its own statement proves a replacement.
     internal bool Refuses(FinancialFact sum)
@@ -128,7 +146,7 @@ internal sealed class BankNoninterestEvidence
             && claim.Key.Rank <= filed.Rank
             && claim.Key.Period.IsSamePeriodAs(filed.Period)
             && !_discarded.Contains(claim.Key)
-            && !FiledBankRevenue.SameWithinRounding(sum.Value, claim.Value)
+            && !FiledBankRevenue.SameWithinRounding(sum.Value, claim.Value.Total)
         );
     }
 
@@ -137,7 +155,7 @@ internal sealed class BankNoninterestEvidence
         foreach (var c in evidence.Columns)
         {
             if (
-                !c.IsPeriodic
+                !c.IsPeriodic && !FinancialFactSourcePriority.IsInterimPeriodicForm(c.Form)
                 || !CurrencyUnits.IsCurrency(c.Period.Unit)
                 || evidence.Amount(c, NetInterest) is not { } netAsFiled
                 || evidence.Amount(c, Noninterest) is not { } otherAsFiled

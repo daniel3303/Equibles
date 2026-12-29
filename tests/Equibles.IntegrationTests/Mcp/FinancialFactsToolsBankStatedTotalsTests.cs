@@ -272,6 +272,86 @@ public class FinancialFactsToolsBankStatedTotalsTests(ParadeDbFixture fixture)
     }
 
     [Fact]
+    public async Task GetFinancialStatement_Q4DoesNotSubtractAnUnverifiedNoninterestComponent()
+    {
+        AddFacts(
+            "PARTS",
+            """
+            0000000001-13-000001 10-Q 2013-04-24 2013-01-01 2013-03-31 2013 Q1 NII=12975 NONII=298
+            0000000001-13-000002 10-Q 2013-07-25 2013-04-01 2013-06-30 2013 Q2 NII=13155 NONII=253
+            0000000001-13-000003 10-Q 2013-10-24 2013-07-01 2013-09-30 2013 Q3 NII=13676 NONII=290
+            0000000001-13-000003 10-Q 2013-10-24 2013-01-01 2013-09-30 2013 Q3 NII=39806 NONII=841
+            0000000001-14-000001 10-K 2014-02-27 2013-01-01 2013-12-31 2013 FY NII=55385 NONII=1183 ALT=37554 GROSS=67071 IE=11686 AFTER=59795 PROV2=-4410 COST=68265 NI=17574 TAX=11510
+            0000000001-14-000001 10-K 2014-02-27 2013-10-01 2013-12-31 2013 FY NII=15579 NI=5114
+            """
+        );
+        await Save();
+
+        var statement = await Statements().GetFinancialStatement("PARTS", "income", 2013, "Q4");
+        statement.Should().Contain("$15,579,000").And.NotContain("| Revenue | $15,921,000 |");
+    }
+
+    [Fact]
+    public async Task GetFinancialFact_RefusedQuarterCannotReturnAsACumulativeRemainder()
+    {
+        AddFacts(
+            "PARTS",
+            """
+            0000000001-11-000001 10-Q 2011-07-29 2010-01-01 2010-06-30 2010 Q2 NII=30614 NONII=471 ALT=17489 GROSS=46420 IE=15806 AFTER=18655 PROV2=-11959 COST=28884 NI=4600 TAX=-874 NETIMPAIRMENT=-1786
+            0000000001-11-000002 10-Q 2011-11-01 2010-01-01 2010-09-30 2010 Q3 NII=45841 NONII=691 ALT=24417 GROSS=68955 IE=23114 AFTER=25877 PROV2=19964 COST=42842 NI=5013 TAX=-653 NETIMPAIRMENT=-1786
+            0000000001-11-000002 10-Q 2011-11-01 2010-07-01 2010-09-30 2010 Q3 NII=15264 NONII=183 ALT=6891 GROSS=22572 IE=7308 AFTER=7259 PROV2=8005 COST=13958 NI=413 TAX=-221
+            """
+        );
+        await Save();
+
+        (await Facts().GetFinancialFact("PARTS", "revenue")).Should().NotContain("$15,447,000");
+        (await Statements().GetFinancialStatement("PARTS", "income", 2010, "Q3"))
+            .Should()
+            .NotContain("| Revenue | $15,447,000 |");
+        (await Facts().CompareFinancialFact(["PARTS"], "revenue", 2010, "Q3"))
+            .Should()
+            .NotContain("$15,447,000");
+    }
+
+    [Fact]
+    public async Task GetFinancialFact_AReportedAnnualComparativeDoesNotValidateItsNoninterestComponent()
+    {
+        AddFacts(
+            "PARTS",
+            "0000000001-13-000001 10-Q 2013-04-24 2012-01-01 2012-12-31 2012 FY "
+                + "NII=13432 NONII=361 ALT=9183 GROSS=17612 IE=4180 PROV2=-2137 AFTER=15569 COST=15016 NI=6657 TAX=3079"
+        );
+        await Save();
+
+        (await Facts().GetFinancialFact("PARTS", "revenue", form: "10-Q"))
+            .Should()
+            .NotContain("$13,793,000");
+        (await Facts().GetFinancialFact("PARTS", "noninterest-income", form: "10-Q"))
+            .Should()
+            .Contain("$361,000");
+    }
+
+    [Fact]
+    public async Task GetFinancialStatement_Q4DoesNotSubtractAnAnnualRevenueFee()
+    {
+        AddFacts(
+            "FEES",
+            """
+            0000000002-23-000001 10-Q 2023-05-12 2023-01-01 2023-03-31 2023 Q1 NII=21091 NONII=1003 FEE=590
+            0000000002-23-000002 10-Q 2023-08-11 2023-04-01 2023-06-30 2023 Q2 NII=19271 NONII=810 FEE=535
+            0000000002-23-000003 10-Q 2023-11-13 2023-07-01 2023-09-30 2023 Q3 NII=18578 NONII=963 FEE=514
+            0000000002-23-000003 10-Q 2023-11-13 2023-01-01 2023-09-30 2023 Q3 NII=58940 NONII=2777 FEE=1639
+            0000000002-24-000001 10-K 2024-03-20 2023-01-01 2023-12-31 2023 FY NII=75947 NONII=3638 FEE=2149
+            """
+        );
+        await Save();
+
+        (await Statements().GetFinancialStatement("FEES", "income", 2023, "Q4"))
+            .Should()
+            .NotContain("| Revenue | $510,000 |");
+    }
+
+    [Fact]
     public async Task RevenueReaders_AStandardTagIsAComponentOfThePrintedTotal_ReadTheFullRevenue()
     {
         const string known = "2020-03-03";
@@ -337,8 +417,7 @@ public class FinancialFactsToolsBankStatedTotalsTests(ParadeDbFixture fixture)
     [Fact]
     public async Task RevenueReaders_AReportedGrossYearDoesNotEraseTheEstablishedNetSeries()
     {
-        var issuer = AddFacts(
-            "BASIS",
+        const string history =
             """
             0000000002-23-000001 10-Q 2023-05-12 2022-01-01 2022-03-31 2022 Q1 NII=15197 NONII=1162
             0000000002-23-000002 10-K 2023-03-23 2022-01-01 2022-12-31 2022 FY NII=70009 NONII=4834 FEE=2420
@@ -352,8 +431,9 @@ public class FinancialFactsToolsBankStatedTotalsTests(ParadeDbFixture fixture)
             0000000002-26-000002 10-Q 2026-05-08 2026-01-01 2026-03-31 2026 Q1 NII=17494 NONII=407
             0000000002-26-000003 10-Q 2026-08-07 2026-04-01 2026-06-30 2026 Q2 NII=18232 NONII=894
             0000000002-26-000004 10-Q 2026-11-09 2026-07-01 2026-09-30 2026 Q3 NII=18776 NONII=671
-            """
-        );
+            """;
+        var issuer = AddFacts("BASIS", history);
+        AddFacts("PEER", history);
         await Save();
 
         (await Facts().GetFinancialFact("BASIS", "revenue"))
@@ -371,6 +451,14 @@ public class FinancialFactsToolsBankStatedTotalsTests(ParadeDbFixture fixture)
         (await Facts().CompareFinancialFact(["BASIS"], "revenue", 2025, "FY"))
             .Should()
             .Contain("$73,572,000");
+        var single = await Count(() => Facts().CompareFinancialFact(["BASIS"], "revenue", 2025, "FY"));
+        var batch = await Count(async () =>
+        {
+            var answer = await Facts().CompareFinancialFact(["BASIS", "PEER"], "revenue", 2025, "FY");
+            answer.Split('\n').Count(row => row.Contains("| $73,572,000 |")).Should().Be(2);
+            return answer;
+        });
+        batch.Should().Be(single);
         (await Statements().GetFinancialStatement("BASIS", "income", 2025, "Q4"))
             .Should()
             .Contain("| Revenue | $18,043,000 |");

@@ -466,6 +466,14 @@ public class FinancialFactComparisonReader
                 .ToList();
             if (banks.Count > 0)
             {
+                var canonical = await BankRevenueSeries.ReadPeriods(
+                    _financialFactRepository,
+                    _financialConceptRepository,
+                    _revenueTotalsOptIn,
+                    beforeInterest,
+                    year,
+                    period
+                );
                 var ordinary = banks.Where(id => !beforeInterest.Contains(id)).ToList();
                 var proofs = ordinary.Count == 0
                     ? []
@@ -476,14 +484,7 @@ public class FinancialFactComparisonReader
                     {
                         // The filing's own basis is known here; its comparable history can
                         // select another measure only after considering the other periods.
-                        var resolved = await BankRevenueSeries.ReadPeriod(
-                            _financialFactRepository,
-                            _financialConceptRepository,
-                            _revenueTotalsOptIn,
-                            stockId,
-                            year,
-                            period
-                        );
+                        var resolved = canonical.GetValueOrDefault(stockId);
                         if (resolved == null)
                             best.Remove(stockId);
                         else

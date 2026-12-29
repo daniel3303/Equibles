@@ -53,6 +53,25 @@ public static class BankTopLine
                     or "RealEstateRevenueNet"
             };
 
+    /// <summary>Whether a local remainder uses a contract fee its own filing states as a component.</summary>
+    public static bool UsesFeeRemainder(
+        FinancialFact fact,
+        FinancialConceptAliases.ConceptRef concept,
+        IReadOnlyCollection<FinancialFact> interest,
+        IReadOnlyCollection<FinancialFact> noninterest
+    )
+    {
+        if (fact?.WorkedOutFrom is not { } sources || !IsFee(concept))
+            return false;
+        var operands = sources.SelectMany(FiledInputs).ToList();
+        var concepts = operands.Select(f => f.FinancialConceptId).Distinct().ToDictionary(id => id, _ => concept);
+        var fees = new BankFeeLines(concepts, interest, noninterest);
+        return operands.Exists(source => fees.AreInside(operands, source));
+
+        static IEnumerable<FinancialFact> FiledInputs(FinancialFact source) =>
+            source.WorkedOutFrom?.SelectMany(FiledInputs) ?? [source];
+    }
+
     /// <summary>
     /// The revenue alias's facts with the bank sum folded in, and the pick priority that goes with
     /// them. A sum pairs the two components one filing states for one exact period. When the newest
