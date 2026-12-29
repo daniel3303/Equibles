@@ -79,19 +79,21 @@ public static class BankRevenueSeries
         FirstFiledReleaseChecks firstFiled,
         bool yearsFromReports,
         CancellationToken cancellationToken = default
-    ) =>
-        SumsOf(
-            await LoadRows(
-                financialFactRepository,
-                bank,
-                concepts,
-                totals,
-                issuerId,
-                firstFiled,
-                yearsFromReports,
-                cancellationToken
-            )
+    )
+    {
+        var (series, _) = await LoadRows(
+            financialFactRepository,
+            bank,
+            concepts,
+            totals,
+            issuerId,
+            firstFiled,
+            includeBaselineFourths: false,
+            yearsFromReports,
+            cancellationToken
         );
+        return SumsOf(series);
+    }
 
     /// <summary>
     /// The same rows, with the fiscal years whose fourth quarter the series drops because another figure took the
@@ -116,36 +118,19 @@ public static class BankRevenueSeries
         CancellationToken cancellationToken = default
     )
     {
-        var series = await LoadRows(
+        var (series, baselineFourths) = await LoadRows(
             financialFactRepository,
             bank,
             concepts,
             totals,
             issuerId,
             firstFiled,
+            includeBaselineFourths: true,
             yearsFromReports,
             cancellationToken
         );
-        // A fourth quarter the series already holds back (LateYearFourthQuarter) still names the year it would fall
-        // with: the statement can work one out of its own lines.
-        var rows = yearsFromReports
-            ?
-            [
-                .. series,
-                .. (
-                    await LoadRows(
-                        financialFactRepository,
-                        bank,
-                        concepts,
-                        totals,
-                        issuerId,
-                        firstFiled,
-                        yearsFromReports: false,
-                        cancellationToken
-                    )
-                ).Where(row => row.FiscalPeriod == SecFiscalPeriod.Q4),
-            ]
-            : series;
+        List<FinancialFact> rows =
+            baselineFourths.Count == 0 ? series : [.. series, .. baselineFourths];
         // Most series hold no quarter that stands or falls with its year, and need nothing more read.
         var quarters = rows.FindAll(row => row.FiscalPeriod != SecFiscalPeriod.FullYear);
         if (DerivedFourthQuarter.WithoutReplacedYears(quarters).Count == quarters.Count)
@@ -201,19 +186,23 @@ public static class BankRevenueSeries
     }
 
     // Every row of the series, the issuer's own tags included.
-    private static async Task<List<FinancialFact>> LoadRows(
+    private static async Task<(
+        List<FinancialFact> Series,
+        List<FinancialFact> BaselineFourths
+    )> LoadRows(
         StatementFactRepository financialFactRepository,
         BankTopLineFacts.Components bank,
         IReadOnlyCollection<ConceptKey> concepts,
         ComparableRevenueTotals totals,
         Guid issuerId,
         FirstFiledReleaseChecks firstFiled,
+        bool includeBaselineFourths,
         bool yearsFromReports,
         CancellationToken cancellationToken
     )
     {
         if (!bank.StatesBothParts && bank.Proof.Sums.Count == 0)
-            return [];
+            return ([], []);
 
         var ranked = RevenueLines(concepts);
         var lines = ranked.ConvertAll(line => line.Concept);
@@ -233,16 +222,26 @@ public static class BankRevenueSeries
             totals
         );
         (facts, withheld) = bank.WithoutContradicted(facts, withheld);
-        return FlowFactRows.PickWithDerivedQuarters(
-            facts,
-            priority,
-            StatementQuarterDerivation.IsNonNegative(BankTopLine.RevenueAlias),
-            totals,
-            revenue,
-            new HashSet<FinancialFact>(ReferenceEqualityComparer.Instance),
-            firstFiled,
-            yearsFromReports: yearsFromReports,
-            withheld: withheld
-        );
+        var series = Pick(yearsFromReports);
+        // The statement can derive the quarter from its own lines, so the replacement check also needs quarters
+        // that the fiscal-year rules hide. Both picks use the same facts.
+        var baselineFourths =
+            includeBaselineFourths && yearsFromReports
+                ? Pick(useReportedYears: false).FindAll(row => row.FiscalPeriod == SecFiscalPeriod.Q4)
+                : [];
+        return (series, baselineFourths);
+
+        List<FinancialFact> Pick(bool useReportedYears) =>
+            FlowFactRows.PickWithDerivedQuarters(
+                facts,
+                priority,
+                StatementQuarterDerivation.IsNonNegative(BankTopLine.RevenueAlias),
+                totals,
+                revenue,
+                new HashSet<FinancialFact>(ReferenceEqualityComparer.Instance),
+                firstFiled,
+                yearsFromReports: useReportedYears,
+                withheld: withheld
+            );
     }
 }
