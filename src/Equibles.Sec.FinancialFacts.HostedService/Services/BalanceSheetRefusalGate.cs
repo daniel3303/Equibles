@@ -370,7 +370,9 @@ public class BalanceSheetRefusalGate
             await dbContext
                 .Set<FinancialFactRefusal>()
                 .Where(refusal =>
-                    refusal.EquityIssuerId == issuerId && OwnRules.Contains(refusal.Rule)
+                    refusal.EquityIssuerId == issuerId
+                    && OwnRules.Contains(refusal.Rule)
+                    && JudgedSources.Contains(refusal.Source)
                 )
                 .ToListAsync(cancellationToken),
             await dbContext
@@ -453,19 +455,22 @@ public class BalanceSheetRefusalGate
         var recorded = known.Recorded.ToDictionary(row =>
             (Key: FactKey.Of(row.ToFact()), row.Rule)
         );
-        dbContext.RemoveRange(known.Stored.Where(fact => refusedKeys.Contains(FactKey.Of(fact))));
-        var added = 0;
+        var newRows = new List<FinancialFactRefusal>();
+        var existingKeys = new HashSet<FactKey>();
         foreach (var refusal in refusals)
         {
             var key = (FactKey.Of(refusal.Fact), refusal.Rule.ToString());
             if (!recorded.Remove(key, out var row))
             {
                 row = new FinancialFactRefusal { RefusedAt = now };
-                dbContext.Add(row);
-                added++;
+                newRows.Add(row);
             }
-            else if (!SameEvidence(row.Evidence, refusal.Evidence))
-                row.RefusedAt = now;
+            else
+            {
+                existingKeys.Add(key.Item1);
+                if (!SameEvidence(row.Evidence, refusal.Evidence))
+                    row.RefusedAt = now;
+            }
             Record(row, refusal);
         }
         var lifted = recorded.Count;
@@ -486,12 +491,25 @@ public class BalanceSheetRefusalGate
         state.EvaluatorVersion = BalanceSheetEvaluator.Version;
         state.Suspected = suspected;
         state.JudgedAt = now;
-        await dbContext
+        var added = await dbContext
             .Database.CreateExecutionStrategy()
             .ExecuteAsync(async () =>
             {
                 await using var transaction = await dbContext.Database.BeginTransactionAsync(
                     cancellationToken
+                );
+                var accepted = new HashSet<FactKey>(existingKeys);
+                var inserted = 0;
+                if (newRows.Count > 0)
+                {
+                    var written = await FinancialFactStorage
+                        .InsertRefusals(dbContext, newRows)
+                        .RunAndReturnAsync(cancellationToken);
+                    inserted = written.Count;
+                    accepted.UnionWith(written.Select(row => FactKey.Of(row.ToFact())));
+                }
+                dbContext.RemoveRange(
+                    known.Stored.Where(fact => accepted.Contains(FactKey.Of(fact)))
                 );
                 await dbContext.SaveChangesAsync(
                     acceptAllChangesOnSuccess: false,
@@ -500,6 +518,7 @@ public class BalanceSheetRefusalGate
                 if (reopenCompanyFacts)
                     await ReopenCompanyFacts(dbContext, issuerId, cancellationToken);
                 await transaction.CommitAsync(cancellationToken);
+                return inserted;
             });
         dbContext.ChangeTracker.AcceptAllChanges();
 

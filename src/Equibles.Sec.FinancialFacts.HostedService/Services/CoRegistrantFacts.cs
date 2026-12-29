@@ -143,10 +143,12 @@ internal sealed class CoRegistrantFacts(IServiceScopeFactory scopeFactory)
                 .Where(row => ids.Contains(row.Id))
                 .ExecuteDeleteAsync(cancellationToken);
 
+        // The refusal ledger also holds other lanes' figures, which this cleanup does not own.
         var refusals = await db.Set<FinancialFactRefusal>()
             .Where(row =>
                 row.EquityIssuerId == document.EquityIssuerId
                 && row.AccessionNumber == document.AccessionNumber
+                && BalanceSheetRefusalGate.JudgedSources.Contains(row.Source)
             )
             .ToListAsync(cancellationToken);
         db.RemoveRange(refusals.Where(row => !IsOwn(row.ToFact())));
