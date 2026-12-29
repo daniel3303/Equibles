@@ -582,9 +582,10 @@ public partial class DelayedTradeImportService(
             + kept;
         if (settledBars < partition.MatchedCount)
         {
-            var progress = settledBars == 0
-                ? "no bar landed"
-                : $"{settledBars} of {partition.MatchedCount} matched bars settled";
+            var progress =
+                settledBars == 0
+                    ? "no bar landed"
+                    : $"{settledBars} of {partition.MatchedCount} matched bars settled";
             var refusal =
                 $"{progress}: {partition.BarsUnsettled} unsettled, {partition.BarsSkippedIdentity} identity skips, {partition.BarsSkippedBasis} basis skips, {partition.BarsSkippedInvalid} invalid, {kept} kept feed bars";
             logger.LogWarning(

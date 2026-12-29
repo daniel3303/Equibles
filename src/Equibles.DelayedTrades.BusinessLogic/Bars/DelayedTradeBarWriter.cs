@@ -201,11 +201,13 @@ public class DelayedTradeBarWriter(
     // apart than two closes on one basis do, so it is the prices of the day that have to meet, not the two closes.
     private static bool MeetsTheDayOf(EquityDailyStockPrice stored, DelayedTradeSessionBar bar)
     {
+        if (bar.High is not { } high || bar.Low is not { } low)
+            return false;
         var lowest = Math.Min(stored.Low, stored.Close);
         var highest = Math.Max(stored.High, stored.Close);
-        return bar.High >= lowest && bar.Low <= highest
-            || DailyBarGuards.IsSameSplitBasis(bar.High.Value, lowest)
-            || DailyBarGuards.IsSameSplitBasis(bar.Low.Value, highest);
+        return high >= lowest && low <= highest
+            || DailyBarGuards.IsSameSplitBasis(high, lowest)
+            || DailyBarGuards.IsSameSplitBasis(low, highest);
     }
 
     private static bool IsSameBar(EquityDailyStockPrice stored, DelayedTradeSessionBar bar) =>

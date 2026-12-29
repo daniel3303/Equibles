@@ -246,6 +246,25 @@ public class DelayedTradeBarWriterTests
         db.Prices(db.ListingOf(issuer).Id).Should().BeEmpty();
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ABarMissingATradedExtreme_IsRejectedBesideATradedFeedRow(bool missingHigh)
+    {
+        var db = new DelayedTradeDbFixture();
+        var issuer = db.SeedListing("PHR", Isin);
+        var listing = db.ListingOf(issuer);
+        db.SeedPrice(listing, Session, close: 0.0892m, sourceTicker: "PHR", volume: 600_000);
+        var bar = missingHigh ? Bar() with { High = null } : Bar() with { Low = null };
+
+        var outcome = await Writer(db)
+            .Write(db.Reference(issuer), bar, "EUR", LocalToday, CancellationToken.None);
+
+        outcome.Should().Be(DelayedTradeBarOutcome.SkippedInvalid);
+        var row = db.Prices(listing.Id).Single();
+        (row.SourceTicker, row.Close, row.Volume).Should().Be(("PHR", 0.0892m, 600_000L));
+    }
+
     [Fact]
     public async Task AStaleIdentity_IsSkipped()
     {
