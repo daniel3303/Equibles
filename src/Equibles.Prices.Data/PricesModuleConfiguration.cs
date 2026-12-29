@@ -28,6 +28,16 @@ public class PricesModuleConfiguration : IFinancialModule
                 price.Volume,
                 price.SourceTicker,
             });
+        // Almost no bar qualifies, so the newest unusable adjusted close of any listing is one probe of a tiny index, kept
+        // current by every write. EquityDailyStockPriceRepository.GetUnusableAdjustedCloses repeats the predicate.
+        builder
+            .Entity<EquityDailyStockPrice>()
+            .HasIndex(
+                price => new { price.EquityListingId, price.Date },
+                "IX_EquityDailyStockPrice_UnusableAdjustedClose"
+            )
+            .HasFilter("\"AdjustedClose\" <= 0 AND \"Close\" > 0")
+            .IsCreatedConcurrently();
         builder
             .Entity<UnattributedDailyStockPrice>()
             .HasOne(price => price.Issuer)

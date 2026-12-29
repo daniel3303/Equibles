@@ -99,7 +99,7 @@ public class StockPriceTools
 
     [McpServerTool(Name = "GetStockPrices", Title = "Price History", ReadOnly = true)]
     [Description(
-        "Get daily, weekly or monthly OHLCV (Open, High, Low, Close, Volume) price history for a stock. Useful for technical analysis, charting, and price trend analysis. Weekly (ISO week) and monthly bars roll up the daily rows, dated by their last session; an incomplete one is marked partial. A US listing is quoted in USD; a listing on another exchange (MIC:TICKER) in its own trading currency, which the output names. Adj Close (shown when it differs from Close) is adjusted for splits and cash dividends. Captured corporate-action changes trigger a full-history refresh of the exact listed series, but the stored rows do not certify which split basis the provider returned. Do not treat reconciliation status alone as proof that a window is a consistent total-return series. Zero-volume carry-forward candles are excluded because they do not establish a traded market price."
+        "Get daily, weekly or monthly OHLCV (Open, High, Low, Close, Volume) price history for a stock. Useful for technical analysis, charting, and price trend analysis. Weekly (ISO week) and monthly bars roll up the daily rows, dated by their last session; an incomplete one is marked partial. A US listing is quoted in USD; a listing on another exchange (MIC:TICKER) in its own trading currency, which the output names. Adj Close (shown when it differs from Close) is adjusted for splits and cash dividends; a dash there means no valid adjusted close is stored, and Close is no substitute. Captured corporate-action changes trigger a full-history refresh of the exact listed series, but the stored rows do not certify which split basis the provider returned. Do not treat reconciliation status alone as proof that a window is a consistent total-return series. Zero-volume carry-forward candles are excluded because they do not establish a traded market price."
     )]
     public Task<string> GetStockPrices(
         [Description(
@@ -147,7 +147,11 @@ public class StockPriceTools
                 var holdNote = ClampToRelease(hold, ref end);
 
                 var rangeQuery = Traded(listing, start, end);
-                var total = await rangeQuery.CountAsync();
+                var (total, records, adjustedCloses) = await ReadRange(
+                    listing,
+                    rangeQuery,
+                    barInterval == PriceBarInterval.Daily ? maxResults : null
+                );
                 if (total == 0)
                     return WithDelistedNotice(
                         WithHoldNote(
@@ -163,14 +167,15 @@ public class StockPriceTools
                     return WithDelistedNotice(
                         WithHoldNote(
                             WithAutoResolveNote(
-                                await RenderAggregated(
+                                RenderAggregated(
                                     listing,
-                                    rangeQuery,
+                                    records,
                                     barInterval,
                                     start,
                                     end,
                                     maxResults,
-                                    holdNote
+                                    holdNote,
+                                    adjustedCloses
                                 ),
                                 listing
                             ),
@@ -179,15 +184,10 @@ public class StockPriceTools
                         delistedNotice
                     );
 
-                var records = await rangeQuery
-                    .OrderByDescending(p => p.Date)
-                    .Take(maxResults)
-                    .ToListAsync();
-
                 // The adjusted series is replaced in full after captured splits and cash
                 // dividends. A differing column is useful evidence, but the provider response does
                 // not certify one universal split basis across every raw window.
-                var hasAdjustment = records.Any(p => p.AdjustedClose != p.Close);
+                var hasAdjustment = records.Any(p => adjustedCloses.Of(p) != p.Close);
                 var listingTitle = ListingTitle(listing);
                 var rawCloses = await RawCloses(records);
                 var rawHeader = rawCloses == null ? "" : " Raw Close |";
@@ -210,7 +210,7 @@ public class StockPriceTools
                     p =>
                         (
                             hasAdjustment
-                                ? $"| {p.Date:yyyy-MM-dd} | {McpFormat.Price(p.Open)} | {McpFormat.Price(p.High)} | {McpFormat.Price(p.Low)} | {McpFormat.Price(p.Close)} | {McpFormat.Price(p.AdjustedClose)} | {McpFormat.WholeNumber(p.Volume)} |"
+                                ? $"| {p.Date:yyyy-MM-dd} | {McpFormat.Price(p.Open)} | {McpFormat.Price(p.High)} | {McpFormat.Price(p.Low)} | {McpFormat.Price(p.Close)} | {McpFormat.PriceOrDash(adjustedCloses.Of(p))} | {McpFormat.WholeNumber(p.Volume)} |"
                                 : $"| {p.Date:yyyy-MM-dd} | {McpFormat.Price(p.Open)} | {McpFormat.Price(p.High)} | {McpFormat.Price(p.Low)} | {McpFormat.Price(p.Close)} | {McpFormat.WholeNumber(p.Volume)} |"
                         )
                         + (
@@ -221,6 +221,10 @@ public class StockPriceTools
                 );
 
                 AppendNewestKeptTruncationNote(result, records.Count, total);
+                AppendCloseOutsideRangeNote(
+                    result,
+                    records.OrderBy(p => p.Date).Select(p => (p.Date, p.High, p.Low, p.Close))
+                );
 
                 result.AppendLine();
                 result.AppendLine(
@@ -228,6 +232,8 @@ public class StockPriceTools
                         ? "_Adj Close is the closing price adjusted for splits and cash dividends. Captured splits and cash dividends trigger a full-history refresh, but stored rows do not certify which split basis the provider returned. Do not infer a consistent total-return window from reconciliation status alone._"
                         : "_Adj Close equals Close on every row shown. Captured splits and cash dividends trigger a full-history refresh, but equality does not prove that a split-spanning window uses one basis._"
                 );
+                if (records.Any(p => adjustedCloses.Of(p) == null))
+                    result.AppendLine(UnusableAdjustedCloseNote(adjustedCloses));
                 if (rawCloses != null)
                     result.AppendLine(
                         "_Raw Close is the recorded as-traded close for that session, before any later split or cash distribution adjustment. A dash means no verified as-traded close is available for that day._"
@@ -240,7 +246,10 @@ public class StockPriceTools
                         start,
                         end,
                         total,
-                        records.OrderBy(p => p.Date).Select(DailyBar).ToList(),
+                        records
+                            .OrderBy(p => p.Date)
+                            .Select(p => DailyBar(p, adjustedCloses))
+                            .ToList(),
                         holdNote,
                         rawCloses
                     )
@@ -1073,7 +1082,7 @@ public class StockPriceTools
                         );
                 }
 
-                var (listing, records, renderFrom, holdNote, error) =
+                var (listing, records, renderFrom, holdNote, adjustedCloses, error) =
                     await LoadAscendingPriceWindow(
                         ticker,
                         startDate,
@@ -1101,7 +1110,15 @@ public class StockPriceTools
                         )
                     )
                     .ToList();
-                RecordIndicators(listing, results, records, renderFrom, maxResults, holdNote);
+                RecordIndicators(
+                    listing,
+                    results,
+                    records,
+                    renderFrom,
+                    maxResults,
+                    holdNote,
+                    adjustedCloses
+                );
 
                 var notes = new List<string>();
                 if (
@@ -1515,7 +1532,45 @@ public class StockPriceTools
             .ToDictionary(pair => pair.Key, pair => pair.Value);
     }
 
-    private static PriceBar DailyBar(EquityDailyStockPrice price) =>
+    // The range's row count, its newest rows (all of them without a limit) and the listing's boundary, from one state of
+    // the series: the importer replaces a whole history at once, and a boundary read before that says nothing about the
+    // rows after it.
+    private Task<(
+        int Total,
+        List<EquityDailyStockPrice> Records,
+        AdjustedCloseBoundary AdjustedCloses
+    )> ReadRange(PricedListing listing, IQueryable<EquityDailyStockPrice> range, int? newest)
+    {
+        IQueryable<EquityDailyStockPrice> rows = range.OrderByDescending(p => p.Date);
+        if (newest is { } limit)
+            rows = rows.Take(limit);
+        return _priceRepository.ReadInOneSnapshot(async token =>
+        {
+            var total = await range.CountAsync(token);
+            if (total == 0)
+                return (0, new List<EquityDailyStockPrice>(), default(AdjustedCloseBoundary));
+            var records = await rows.ToListAsync(token);
+            return (total, records, await AdjustedCloses(listing, token));
+        });
+    }
+
+    private async Task<AdjustedCloseBoundary> AdjustedCloses(
+        PricedListing listing,
+        CancellationToken cancellationToken
+    ) =>
+        listing.SeriesId is { } seriesId
+            ? await _priceRepository.LoadAdjustedCloseBoundary(seriesId, cancellationToken)
+            : default;
+
+    // Why cells are dashes, and that no other column stands in for them. A bar whose close is zero
+    // too is no evidence against the others, so there may be no boundary to name.
+    private static string UnusableAdjustedCloseNote(AdjustedCloseBoundary adjustedCloses) =>
+        $"_Adj Close is unavailable (—){(adjustedCloses.UnusableThrough is { } through ? $" through {through:yyyy-MM-dd}" : " where it shows a dash")}: the stored dividend adjustment gives no valid price there. Close is not adjusted for dividends, so do not use it instead or state a dividend-adjusted return that starts there._";
+
+    private static PriceBar DailyBar(
+        EquityDailyStockPrice price,
+        AdjustedCloseBoundary adjustedCloses
+    ) =>
         new(
             price.Date,
             price.Date,
@@ -1523,7 +1578,7 @@ public class StockPriceTools
             price.High,
             price.Low,
             price.Close,
-            price.AdjustedClose,
+            adjustedCloses.Of(price),
             price.Volume,
             false
         );
@@ -1537,14 +1592,15 @@ public class StockPriceTools
         List<EquityDailyStockPrice> records,
         int renderFrom,
         int maxResults,
-        string holdNote
+        string holdNote,
+        AdjustedCloseBoundary adjustedCloses
     )
     {
         var first = Math.Max(renderFrom, records.Count - maxResults);
         McpResultCapture.Record(
             new StockIndicatorCapture(
                 CaptureListing(listing),
-                records.Skip(first).Select(DailyBar).ToList(),
+                records.Skip(first).Select(price => DailyBar(price, adjustedCloses)).ToList(),
                 results
                     .Select(result =>
                     {
@@ -1676,10 +1732,14 @@ public class StockPriceTools
             ? "GBX (pence; 100 GBX = 1 GBP)"
         : $"units of {McpFormat.Invariant(venue.QuoteUnitMultiplier.Value, "0.######")} {venue.TradingCurrency}";
 
+    // Untracked, so every request reads the rows as they are stored now, never a copy its context already holds.
     private IQueryable<EquityDailyStockPrice> Traded(PricedListing listing) =>
-        listing.Venue != null ? _priceRepository.GetTradedByListing(listing.Venue.Id)
-        : listing.Retired != null ? _priceRepository.GetTradedByListing(listing.Retired.Listing.Id)
-        : _priceRepository.GetTradedByStock(listing.Stock, listing.PriceTicker);
+        (
+            listing.Venue != null ? _priceRepository.GetTradedByListing(listing.Venue.Id)
+            : listing.Retired != null
+                ? _priceRepository.GetTradedByListing(listing.Retired.Listing.Id)
+            : _priceRepository.GetTradedByStock(listing.Stock, listing.PriceTicker)
+        ).AsNoTracking();
 
     private IQueryable<EquityDailyStockPrice> Traded(
         PricedListing listing,
@@ -1952,23 +2012,24 @@ public class StockPriceTools
     // cap "raise maxResults" is impossible advice, so the note names the cap instead.
     // The window's daily rows are bounded by the date range, so they roll up in memory; the newest
     // maxResults bars are kept, oldest first.
-    private static async Task<string> RenderAggregated(
+    private static string RenderAggregated(
         PricedListing listing,
-        IQueryable<EquityDailyStockPrice> rangeQuery,
+        List<EquityDailyStockPrice> daily,
         PriceBarInterval interval,
         DateOnly start,
         DateOnly end,
         int maxResults,
-        string holdNote
+        string holdNote,
+        AdjustedCloseBoundary adjustedCloses
     )
     {
-        var daily = await rangeQuery.OrderBy(p => p.Date).ToListAsync();
         var bars = PriceBarAggregation.Aggregate(
             daily,
             interval,
             start,
             end,
-            DateOnly.FromDateTime(DateTime.UtcNow)
+            DateOnly.FromDateTime(DateTime.UtcNow),
+            adjustedCloses
         );
         if (bars.Count == 0)
             AnswerOutcome.Mark(AnswerOutcome.NoData, listing.Symbol);
@@ -2002,12 +2063,16 @@ public class StockPriceTools
                 var prices =
                     $"{McpFormat.Price(bar.Open)} | {McpFormat.Price(bar.High)} | {McpFormat.Price(bar.Low)} | {McpFormat.Price(bar.Close)}";
                 return hasAdjustment
-                    ? $"| {date} | {periodLabel} | {prices} | {McpFormat.Price(bar.AdjustedClose)} | {McpFormat.WholeNumber(bar.Volume)} |"
+                    ? $"| {date} | {periodLabel} | {prices} | {McpFormat.PriceOrDash(bar.AdjustedClose)} | {McpFormat.WholeNumber(bar.Volume)} |"
                     : $"| {date} | {periodLabel} | {prices} | {McpFormat.WholeNumber(bar.Volume)} |";
             }
         );
 
         AppendNewestKeptTruncationNote(result, shown.Count, bars.Count);
+        AppendCloseOutsideRangeNote(
+            result,
+            shown.Select(bar => (bar.Date, bar.High, bar.Low, bar.Close))
+        );
 
         result.AppendLine();
         if (shown.Any(bar => bar.Partial))
@@ -2017,6 +2082,8 @@ public class StockPriceTools
         result.AppendLine(
             "_Each bar rolls up the stored daily rows (first open, highest high, lowest low, last close and Adj Close, summed volume) and is dated by its last session. Stored rows do not certify one split basis, so a bar spanning a captured split can mix bases._"
         );
+        if (shown.Any(bar => bar.AdjustedClose == null))
+            result.AppendLine(UnusableAdjustedCloseNote(adjustedCloses));
         McpResultCapture.Record(
             new StockPriceHistoryCapture(
                 CaptureListing(listing),
@@ -2029,6 +2096,29 @@ public class StockPriceTools
             )
         );
         return result.ToString();
+    }
+
+    // High and Low are the traded extremes and Close is the exchange's published close, so a reader who takes the close
+    // for a trade of the bar would call such a row an error.
+    private static void AppendCloseOutsideRangeNote(
+        StringBuilder result,
+        IEnumerable<(DateOnly Date, decimal High, decimal Low, decimal Close)> bars
+    )
+    {
+        const int maxDates = 5;
+        var dates = bars.Where(bar => bar.Close > bar.High || bar.Close < bar.Low)
+            .Select(bar => $"{bar.Date:yyyy-MM-dd}")
+            .ToList();
+        if (dates.Count == 0)
+            return;
+        var named =
+            dates.Count <= maxDates
+                ? string.Join(", ", dates)
+                : $"{string.Join(", ", dates.TakeLast(maxDates))} and {dates.Count - maxDates} earlier";
+        result.AppendLine();
+        result.AppendLine(
+            $"_Close lies outside High and Low on {named}: it is the published closing price, which a closing auction or closing quote can set just beyond the prices traded. High and Low are the traded prices._"
+        );
     }
 
     private static void AppendNewestKeptTruncationNote(StringBuilder result, int shown, int total)
@@ -2050,6 +2140,7 @@ public class StockPriceTools
         List<EquityDailyStockPrice> Records,
         int RenderFrom,
         string HoldNote,
+        AdjustedCloseBoundary AdjustedCloses,
         string Error
     )> LoadAscendingPriceWindow(string ticker, string startDate, string endDate, int warmupBars)
     {
@@ -2060,6 +2151,7 @@ public class StockPriceTools
                 null,
                 0,
                 null,
+                default,
                 McpToolExecutor.MarkTickerResolutionError(ticker, stockError)
             );
 
@@ -2071,10 +2163,29 @@ public class StockPriceTools
             out var end
         );
         if (rangeError != null)
-            return (listing, null, 0, null, rangeError);
+            return (listing, null, 0, null, default, rangeError);
 
         var holdNote = ClampToRelease(await GetHold(), ref end);
-        var records = await Traded(listing, start, end).OrderBy(p => p.Date).ToListAsync();
+        // Warm-up look-back: indicators with a lookback window are computed over extra
+        // bars fetched BEFORE the requested start so the early in-range rows aren't
+        // null-padded warm-up dashes; only rows from RenderFrom onward are rendered.
+        var inRange = Traded(listing, start, end).OrderBy(p => p.Date);
+        var before = Traded(listing)
+            .Where(p => p.Date < start)
+            .OrderByDescending(p => p.Date)
+            .Take(warmupBars);
+        // One state of the series for all three, as in ReadRange.
+        var (records, warmup, adjustedCloses) = await _priceRepository.ReadInOneSnapshot(
+            async token =>
+            {
+                var range = await inRange.ToListAsync(token);
+                var earlier =
+                    range.Count > 0 && warmupBars > 0
+                        ? await before.ToListAsync(token)
+                        : new List<EquityDailyStockPrice>();
+                return (range, earlier, await AdjustedCloses(listing, token));
+            }
+        );
 
         if (records.Count == 0)
             AnswerOutcome.Mark(AnswerOutcome.NoData, listing.Symbol);
@@ -2084,32 +2195,17 @@ public class StockPriceTools
                 null,
                 0,
                 holdNote,
+                default,
                 WithHoldNote(
                     $"No price data found for {listing.Symbol} in the specified date range.",
                     holdNote
                 )
             );
 
-        // Warm-up look-back: indicators with a lookback window are computed over extra
-        // bars fetched BEFORE the requested start so the early in-range rows aren't
-        // null-padded warm-up dashes; only rows from RenderFrom onward are rendered.
-        var renderFrom = 0;
-        if (warmupBars > 0)
-        {
-            var warmup = await Traded(listing)
-                .Where(p => p.Date < start)
-                .OrderByDescending(p => p.Date)
-                .Take(warmupBars)
-                .ToListAsync();
-            if (warmup.Count > 0)
-            {
-                warmup.Reverse();
-                records.InsertRange(0, warmup);
-                renderFrom = warmup.Count;
-            }
-        }
+        warmup.Reverse();
+        records.InsertRange(0, warmup);
 
-        return (listing, records, renderFrom, holdNote, null);
+        return (listing, records, warmup.Count, holdNote, adjustedCloses, null);
     }
 
     // The session withheld from the current caller, or null when every stored bar is released.

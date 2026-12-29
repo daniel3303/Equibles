@@ -188,16 +188,18 @@ _(derived): a quarter the filer reports only inside a cumulative figure, worked 
 
 {"Rows":[{"FiscalYear":2024,"Period":"FullYear","PeriodStart":"2024-01-01","PeriodEnd":"2024-12-31","Value":500000000,"Unit":"USD","AsFiled":false,"Summed":false,"Form":"10-K","Filed":"2025-02-14","Derived":false,"WithImpairment":false,"AsFirstFiled":false},{"FiscalYear":2024,"Period":"Q4","PeriodStart":"2024-10-01","PeriodEnd":"2024-12-31","Value":140000000,"Unit":"USD","AsFiled":false,"Summed":false,"Filed":"2025-02-14","Derived":true,"WithImpairment":false,"AsFirstFiled":false},{"FiscalYear":2024,"Period":"Q3","PeriodStart":"2024-07-01","PeriodEnd":"2024-09-30","Value":140000000,"Unit":"USD","AsFiled":false,"Summed":false,"Filed":"2024-11-07","Derived":true,"WithImpairment":false,"AsFirstFiled":false},{"FiscalYear":2024,"Period":"Q2","PeriodStart":"2024-04-01","PeriodEnd":"2024-06-30","Value":120000000,"Unit":"USD","AsFiled":false,"Summed":false,"Filed":"2024-08-08","Derived":true,"WithImpairment":false,"AsFirstFiled":false},{"FiscalYear":2024,"Period":"Q1","PeriodStart":"2024-01-01","PeriodEnd":"2024-03-31","Value":100000000,"Unit":"USD","AsFiled":false,"Summed":false,"Form":"10-Q","Filed":"2024-05-08","Derived":false,"WithImpairment":false,"AsFirstFiled":false},{"FiscalYear":2023,"Period":"FullYear","PeriodStart":"2023-01-01","PeriodEnd":"2023-12-31","Value":500000000,"Unit":"USD","AsFiled":false,"Summed":false,"Form":"10-K","Filed":"2024-02-14","Derived":false,"WithImpairment":false,"AsFirstFiled":false},{"FiscalYear":2023,"Period":"Q4","PeriodStart":"2023-10-01","PeriodEnd":"2023-12-31","Value":140000000,"Unit":"USD","AsFiled":false,"Summed":false,"Filed":"2024-02-14","Derived":true,"WithImpairment":false,"AsFirstFiled":false},{"FiscalYear":2023,"Period":"Q3","PeriodStart":"2023-07-01","PeriodEnd":"2023-09-30","Value":140000000,"Unit":"USD","AsFiled":false,"Summed":false,"Filed":"2023-11-07","Derived":true,"WithImpairment":false,"AsFirstFiled":false},{"FiscalYear":2023,"Period":"Q2","PeriodStart":"2023-04-01","PeriodEnd":"2023-06-30","Value":120000000,"Unit":"USD","AsFiled":false,"Summed":false,"Filed":"2023-08-08","Derived":true,"WithImpairment":false,"AsFirstFiled":false},{"FiscalYear":2023,"Period":"Q1","PeriodStart":"2023-01-01","PeriodEnd":"2023-03-31","Value":100000000,"Unit":"USD","AsFiled":false,"Summed":false,"Form":"10-Q","Filed":"2023-05-08","Derived":false,"WithImpairment":false,"AsFirstFiled":false}],"TotalPeriods":10,"Notes":["A quarter with no form is worked out from its fiscal year\u0027s cumulative figures."]}
 =====
-revenue for ACME (ACME Company) — as originally reported:
+revenue for ACME (ACME Company) — earliest available filings:
 
-| Period Start | Period End | FY | Period | Value | Unit | Form | Filed | Accession |
-|--------------|------------|---:|--------|------:|------|------|-------|-----------|
-| 2024-01-01 | 2024-12-31 | 2024 | FY | $500,000,000 | USD | 10-K | 2025-02-14 | ACME-2025-02-14 |
-| 2024-01-01 | 2024-03-31 | 2024 | Q1 | $100,000,000 | USD | 10-Q | 2024-05-08 | ACME-2024-05-08 |
-| 2023-01-01 | 2023-12-31 | 2023 | FY | $500,000,000 | USD | 10-K | 2024-02-14 | ACME-2024-02-14 |
-| 2023-01-01 | 2023-03-31 | 2023 | Q1 | $100,000,000 | USD | 10-Q | 2023-05-08 | ACME-2023-05-08 |
+| Period Start | Period End | FY | Period | Value | Unit | Form | Filed | Accession | Source Report |
+|--------------|------------|---:|--------|------:|------|------|-------|-----------|---------------|
+| 2024-01-01 | 2024-12-31 | 2024 | FY | $500,000,000 | USD | 10-K | 2025-02-14 | ACME-2025-02-14 | earliest available |
+| 2024-01-01 | 2024-03-31 | 2024 | Q1 | $100,000,000 | USD | 10-Q | 2024-05-08 | ACME-2024-05-08 | earliest available |
+| 2023-01-01 | 2023-12-31 | 2023 | FY | $500,000,000 | USD | 10-K | 2024-02-14 | ACME-2024-02-14 | earliest available |
+| 2023-01-01 | 2023-03-31 | 2023 | Q1 | $100,000,000 | USD | 10-Q | 2023-05-08 | ACME-2023-05-08 | earliest available |
 
-{"Rows":[{"FiscalYear":2024,"Period":"FullYear","PeriodStart":"2024-01-01","PeriodEnd":"2024-12-31","Value":500000000,"Unit":"USD","AsFiled":false,"Summed":false,"Form":"10-K","Filed":"2025-02-14","Derived":false,"WithImpairment":false,"AsFirstFiled":false},{"FiscalYear":2024,"Period":"Q1","PeriodStart":"2024-01-01","PeriodEnd":"2024-03-31","Value":100000000,"Unit":"USD","AsFiled":false,"Summed":false,"Form":"10-Q","Filed":"2024-05-08","Derived":false,"WithImpairment":false,"AsFirstFiled":false},{"FiscalYear":2023,"Period":"FullYear","PeriodStart":"2023-01-01","PeriodEnd":"2023-12-31","Value":500000000,"Unit":"USD","AsFiled":false,"Summed":false,"Form":"10-K","Filed":"2024-02-14","Derived":false,"WithImpairment":false,"AsFirstFiled":false},{"FiscalYear":2023,"Period":"Q1","PeriodStart":"2023-01-01","PeriodEnd":"2023-03-31","Value":100000000,"Unit":"USD","AsFiled":false,"Summed":false,"Form":"10-Q","Filed":"2023-05-08","Derived":false,"WithImpairment":false,"AsFirstFiled":false}],"TotalPeriods":4,"Notes":[]}
+_Each value is from the earliest filing on record that states the period, with that filing's own form and date. Source Report: 'own period' is the report on that period; 'own period, amended' is an amendment of it; 'later report' covers a later period and repeats this one; 'earliest available' means the filing's own period does not settle which it is, so an earlier report may state another figure._
+
+{"Rows":[{"FiscalYear":2024,"Period":"FullYear","PeriodStart":"2024-01-01","PeriodEnd":"2024-12-31","Value":500000000,"Unit":"USD","AsFiled":false,"Summed":false,"Form":"10-K","Filed":"2025-02-14","Derived":false,"WithImpairment":false,"AsFirstFiled":false,"SourceReport":{"Kind":"Unconfirmed"}},{"FiscalYear":2024,"Period":"Q1","PeriodStart":"2024-01-01","PeriodEnd":"2024-03-31","Value":100000000,"Unit":"USD","AsFiled":false,"Summed":false,"Form":"10-Q","Filed":"2024-05-08","Derived":false,"WithImpairment":false,"AsFirstFiled":false,"SourceReport":{"Kind":"Unconfirmed"}},{"FiscalYear":2023,"Period":"FullYear","PeriodStart":"2023-01-01","PeriodEnd":"2023-12-31","Value":500000000,"Unit":"USD","AsFiled":false,"Summed":false,"Form":"10-K","Filed":"2024-02-14","Derived":false,"WithImpairment":false,"AsFirstFiled":false,"SourceReport":{"Kind":"Unconfirmed"}},{"FiscalYear":2023,"Period":"Q1","PeriodStart":"2023-01-01","PeriodEnd":"2023-03-31","Value":100000000,"Unit":"USD","AsFiled":false,"Summed":false,"Form":"10-Q","Filed":"2023-05-08","Derived":false,"WithImpairment":false,"AsFirstFiled":false,"SourceReport":{"Kind":"Unconfirmed"}}],"TotalPeriods":4,"Notes":["Values are the earliest available. Some come from a later or unconfirmed report."]}
 =====
 revenue for ACME (ACME Company) — latest restated:
 
@@ -250,14 +252,16 @@ _(derived): a second half no filing on record states, worked out as the year row
 
 {"Rows":[{"FiscalYear":2024,"Period":"FullYear","PeriodStart":"2024-01-01","PeriodEnd":"2024-12-31","Value":1000000000,"Unit":"USD","AsFiled":false,"Summed":false,"Form":"20-F","Filed":"2025-03-20","Derived":false,"WithImpairment":false,"AsFirstFiled":false},{"FiscalYear":2024,"Period":"H2","PeriodStart":"2024-07-01","PeriodEnd":"2024-12-31","Value":550000000,"Unit":"USD","AsFiled":false,"Summed":false,"Filed":"2025-03-20","Derived":true,"WithImpairment":false,"AsFirstFiled":false},{"FiscalYear":2024,"Period":"H1","PeriodStart":"2024-01-01","PeriodEnd":"2024-06-30","Value":450000000,"Unit":"USD","AsFiled":false,"Summed":false,"Form":"6-K","Filed":"2024-08-10","Derived":false,"WithImpairment":false,"AsFirstFiled":false}],"TotalPeriods":3,"Notes":["A half-year with no form is its fiscal year less the first half."]}
 =====
-revenue for HALF (HALF Company) — as originally reported:
+revenue for HALF (HALF Company) — earliest available filings:
 
-| Period Start | Period End | FY | Period | Value | Unit | Form | Filed | Accession |
-|--------------|------------|---:|--------|------:|------|------|-------|-----------|
-| 2024-01-01 | 2024-12-31 | 2024 | FY | $1,000,000,000 | USD | 20-F | 2025-03-20 | HALF-2025-03-20 |
-| 2024-01-01 | 2024-06-30 | 2024 | H1 | $450,000,000 | USD | 6-K | 2024-08-10 | HALF-2024-08-10 |
+| Period Start | Period End | FY | Period | Value | Unit | Form | Filed | Accession | Source Report |
+|--------------|------------|---:|--------|------:|------|------|-------|-----------|---------------|
+| 2024-01-01 | 2024-12-31 | 2024 | FY | $1,000,000,000 | USD | 20-F | 2025-03-20 | HALF-2025-03-20 | earliest available |
+| 2024-01-01 | 2024-06-30 | 2024 | H1 | $450,000,000 | USD | 6-K | 2024-08-10 | HALF-2024-08-10 | earliest available |
 
-{"Rows":[{"FiscalYear":2024,"Period":"FullYear","PeriodStart":"2024-01-01","PeriodEnd":"2024-12-31","Value":1000000000,"Unit":"USD","AsFiled":false,"Summed":false,"Form":"20-F","Filed":"2025-03-20","Derived":false,"WithImpairment":false,"AsFirstFiled":false},{"FiscalYear":2024,"Period":"H1","PeriodStart":"2024-01-01","PeriodEnd":"2024-06-30","Value":450000000,"Unit":"USD","AsFiled":false,"Summed":false,"Form":"6-K","Filed":"2024-08-10","Derived":false,"WithImpairment":false,"AsFirstFiled":false}],"TotalPeriods":2,"Notes":[]}
+_Each value is from the earliest filing on record that states the period, with that filing's own form and date. Source Report: 'own period' is the report on that period; 'own period, amended' is an amendment of it; 'later report' covers a later period and repeats this one; 'earliest available' means the filing's own period does not settle which it is, so an earlier report may state another figure._
+
+{"Rows":[{"FiscalYear":2024,"Period":"FullYear","PeriodStart":"2024-01-01","PeriodEnd":"2024-12-31","Value":1000000000,"Unit":"USD","AsFiled":false,"Summed":false,"Form":"20-F","Filed":"2025-03-20","Derived":false,"WithImpairment":false,"AsFirstFiled":false,"SourceReport":{"Kind":"Unconfirmed"}},{"FiscalYear":2024,"Period":"H1","PeriodStart":"2024-01-01","PeriodEnd":"2024-06-30","Value":450000000,"Unit":"USD","AsFiled":false,"Summed":false,"Form":"6-K","Filed":"2024-08-10","Derived":false,"WithImpairment":false,"AsFirstFiled":false,"SourceReport":{"Kind":"Unconfirmed"}}],"TotalPeriods":2,"Notes":["Values are the earliest available. Some come from a later or unconfirmed report."]}
 =====
 No 'revenue' data found for HALF with the given filters. Rows on record for 'revenue' have period ends from 2024-06-30 to 2024-12-31 and fiscal periods FY, H1, H2, filed on 20-F, 6-K.
 null
@@ -327,15 +331,17 @@ _(derived): a quarter the filer reports only inside a cumulative figure, worked 
 
 {"Rows":[{"FiscalYear":2024,"Period":"Q1","PeriodStart":"2024-01-01","PeriodEnd":"2024-03-31","Value":11000000.0,"Unit":"USD","AsFiled":false,"Summed":false,"Form":"10-Q","Filed":"2024-05-08","Derived":false,"WithImpairment":false,"AsFirstFiled":false},{"FiscalYear":2023,"Period":"FullYear","PeriodStart":"2023-01-01","PeriodEnd":"2023-12-31","Value":50000000.0,"Unit":"USD","AsFiled":false,"Summed":false,"Form":"10-K","Filed":"2024-02-14","Derived":false,"WithImpairment":false,"AsFirstFiled":false},{"FiscalYear":2023,"Period":"Q4","PeriodStart":"2023-10-01","PeriodEnd":"2023-12-31","Value":14000000.0,"Unit":"USD","AsFiled":false,"Summed":false,"Filed":"2024-02-14","Derived":true,"WithImpairment":false,"AsFirstFiled":false},{"FiscalYear":2023,"Period":"Q3","PeriodStart":"2023-07-01","PeriodEnd":"2023-09-30","Value":14000000.0,"Unit":"USD","AsFiled":false,"Summed":false,"Filed":"2023-11-07","Derived":true,"WithImpairment":false,"AsFirstFiled":false},{"FiscalYear":2023,"Period":"Q2","PeriodStart":"2023-04-01","PeriodEnd":"2023-06-30","Value":12000000.0,"Unit":"USD","AsFiled":false,"Summed":false,"Filed":"2023-08-08","Derived":true,"WithImpairment":false,"AsFirstFiled":false},{"FiscalYear":2023,"Period":"Q1","PeriodStart":"2023-01-01","PeriodEnd":"2023-03-31","Value":10000000.0,"Unit":"USD","AsFiled":false,"Summed":false,"Form":"10-Q","Filed":"2023-05-08","Derived":false,"WithImpairment":false,"AsFirstFiled":false}],"TotalPeriods":6,"Notes":["A quarter with no form is worked out from its fiscal year\u0027s cumulative figures."]}
 =====
-net-income for ACME (ACME Company) — as originally reported:
+net-income for ACME (ACME Company) — earliest available filings:
 
-| Period Start | Period End | FY | Period | Value | Unit | Form | Filed | Accession |
-|--------------|------------|---:|--------|------:|------|------|-------|-----------|
-| 2024-01-01 | 2024-03-31 | 2024 | Q1 | $11,000,000 | USD | 10-Q | 2024-05-08 | ACME-2024-05-08 |
-| 2023-01-01 | 2023-12-31 | 2023 | FY | $50,000,000 | USD | 10-K | 2024-02-14 | ACME-2024-02-14 |
-| 2023-01-01 | 2023-03-31 | 2023 | Q1 | $10,000,000 | USD | 10-Q | 2023-05-08 | ACME-2023-05-08 |
+| Period Start | Period End | FY | Period | Value | Unit | Form | Filed | Accession | Source Report |
+|--------------|------------|---:|--------|------:|------|------|-------|-----------|---------------|
+| 2024-01-01 | 2024-03-31 | 2024 | Q1 | $11,000,000 | USD | 10-Q | 2024-05-08 | ACME-2024-05-08 | earliest available |
+| 2023-01-01 | 2023-12-31 | 2023 | FY | $50,000,000 | USD | 10-K | 2024-02-14 | ACME-2024-02-14 | earliest available |
+| 2023-01-01 | 2023-03-31 | 2023 | Q1 | $10,000,000 | USD | 10-Q | 2023-05-08 | ACME-2023-05-08 | earliest available |
 
-{"Rows":[{"FiscalYear":2024,"Period":"Q1","PeriodStart":"2024-01-01","PeriodEnd":"2024-03-31","Value":11000000.0,"Unit":"USD","AsFiled":false,"Summed":false,"Form":"10-Q","Filed":"2024-05-08","Derived":false,"WithImpairment":false,"AsFirstFiled":false},{"FiscalYear":2023,"Period":"FullYear","PeriodStart":"2023-01-01","PeriodEnd":"2023-12-31","Value":50000000.0,"Unit":"USD","AsFiled":false,"Summed":false,"Form":"10-K","Filed":"2024-02-14","Derived":false,"WithImpairment":false,"AsFirstFiled":false},{"FiscalYear":2023,"Period":"Q1","PeriodStart":"2023-01-01","PeriodEnd":"2023-03-31","Value":10000000.0,"Unit":"USD","AsFiled":false,"Summed":false,"Form":"10-Q","Filed":"2023-05-08","Derived":false,"WithImpairment":false,"AsFirstFiled":false}],"TotalPeriods":3,"Notes":[]}
+_Each value is from the earliest filing on record that states the period, with that filing's own form and date. Source Report: 'own period' is the report on that period; 'own period, amended' is an amendment of it; 'later report' covers a later period and repeats this one; 'earliest available' means the filing's own period does not settle which it is, so an earlier report may state another figure._
+
+{"Rows":[{"FiscalYear":2024,"Period":"Q1","PeriodStart":"2024-01-01","PeriodEnd":"2024-03-31","Value":11000000.0,"Unit":"USD","AsFiled":false,"Summed":false,"Form":"10-Q","Filed":"2024-05-08","Derived":false,"WithImpairment":false,"AsFirstFiled":false,"SourceReport":{"Kind":"Unconfirmed"}},{"FiscalYear":2023,"Period":"FullYear","PeriodStart":"2023-01-01","PeriodEnd":"2023-12-31","Value":50000000.0,"Unit":"USD","AsFiled":false,"Summed":false,"Form":"10-K","Filed":"2024-02-14","Derived":false,"WithImpairment":false,"AsFirstFiled":false,"SourceReport":{"Kind":"Unconfirmed"}},{"FiscalYear":2023,"Period":"Q1","PeriodStart":"2023-01-01","PeriodEnd":"2023-03-31","Value":10000000.0,"Unit":"USD","AsFiled":false,"Summed":false,"Form":"10-Q","Filed":"2023-05-08","Derived":false,"WithImpairment":false,"AsFirstFiled":false,"SourceReport":{"Kind":"Unconfirmed"}}],"TotalPeriods":3,"Notes":["Values are the earliest available. Some come from a later or unconfirmed report."]}
 =====
 net-income for ACME (ACME Company) — latest restated:
 
@@ -384,14 +390,16 @@ _(derived): a second half no filing on record states, worked out as the year row
 
 {"Rows":[{"FiscalYear":2024,"Period":"FullYear","PeriodStart":"2024-01-01","PeriodEnd":"2024-12-31","Value":100000000,"Unit":"USD","AsFiled":false,"Summed":false,"Form":"20-F","Filed":"2025-03-20","Derived":false,"WithImpairment":false,"AsFirstFiled":false},{"FiscalYear":2024,"Period":"H2","PeriodStart":"2024-07-01","PeriodEnd":"2024-12-31","Value":55000000,"Unit":"USD","AsFiled":false,"Summed":false,"Filed":"2025-03-20","Derived":true,"WithImpairment":false,"AsFirstFiled":false},{"FiscalYear":2024,"Period":"H1","PeriodStart":"2024-01-01","PeriodEnd":"2024-06-30","Value":45000000,"Unit":"USD","AsFiled":false,"Summed":false,"Form":"6-K","Filed":"2024-08-10","Derived":false,"WithImpairment":false,"AsFirstFiled":false}],"TotalPeriods":3,"Notes":["A half-year with no form is its fiscal year less the first half."]}
 =====
-net-income for HALF (HALF Company) — as originally reported:
+net-income for HALF (HALF Company) — earliest available filings:
 
-| Period Start | Period End | FY | Period | Value | Unit | Form | Filed | Accession |
-|--------------|------------|---:|--------|------:|------|------|-------|-----------|
-| 2024-01-01 | 2024-12-31 | 2024 | FY | $100,000,000 | USD | 20-F | 2025-03-20 | HALF-2025-03-20 |
-| 2024-01-01 | 2024-06-30 | 2024 | H1 | $45,000,000 | USD | 6-K | 2024-08-10 | HALF-2024-08-10 |
+| Period Start | Period End | FY | Period | Value | Unit | Form | Filed | Accession | Source Report |
+|--------------|------------|---:|--------|------:|------|------|-------|-----------|---------------|
+| 2024-01-01 | 2024-12-31 | 2024 | FY | $100,000,000 | USD | 20-F | 2025-03-20 | HALF-2025-03-20 | earliest available |
+| 2024-01-01 | 2024-06-30 | 2024 | H1 | $45,000,000 | USD | 6-K | 2024-08-10 | HALF-2024-08-10 | earliest available |
 
-{"Rows":[{"FiscalYear":2024,"Period":"FullYear","PeriodStart":"2024-01-01","PeriodEnd":"2024-12-31","Value":100000000,"Unit":"USD","AsFiled":false,"Summed":false,"Form":"20-F","Filed":"2025-03-20","Derived":false,"WithImpairment":false,"AsFirstFiled":false},{"FiscalYear":2024,"Period":"H1","PeriodStart":"2024-01-01","PeriodEnd":"2024-06-30","Value":45000000,"Unit":"USD","AsFiled":false,"Summed":false,"Form":"6-K","Filed":"2024-08-10","Derived":false,"WithImpairment":false,"AsFirstFiled":false}],"TotalPeriods":2,"Notes":[]}
+_Each value is from the earliest filing on record that states the period, with that filing's own form and date. Source Report: 'own period' is the report on that period; 'own period, amended' is an amendment of it; 'later report' covers a later period and repeats this one; 'earliest available' means the filing's own period does not settle which it is, so an earlier report may state another figure._
+
+{"Rows":[{"FiscalYear":2024,"Period":"FullYear","PeriodStart":"2024-01-01","PeriodEnd":"2024-12-31","Value":100000000,"Unit":"USD","AsFiled":false,"Summed":false,"Form":"20-F","Filed":"2025-03-20","Derived":false,"WithImpairment":false,"AsFirstFiled":false,"SourceReport":{"Kind":"Unconfirmed"}},{"FiscalYear":2024,"Period":"H1","PeriodStart":"2024-01-01","PeriodEnd":"2024-06-30","Value":45000000,"Unit":"USD","AsFiled":false,"Summed":false,"Form":"6-K","Filed":"2024-08-10","Derived":false,"WithImpairment":false,"AsFirstFiled":false,"SourceReport":{"Kind":"Unconfirmed"}}],"TotalPeriods":2,"Notes":["Values are the earliest available. Some come from a later or unconfirmed report."]}
 =====
 No 'net-income' data found for HALF with the given filters. Rows on record for 'net-income' have period ends from 2024-06-30 to 2024-12-31 and fiscal periods FY, H1, H2, filed on 20-F, 6-K.
 null
@@ -455,14 +463,16 @@ total-assets for ACME (ACME Company) — latest restated:
 
 {"Rows":[{"FiscalYear":2023,"Period":"FullYear","PeriodStart":"2023-12-31","PeriodEnd":"2023-12-31","Value":900000000,"Unit":"USD","AsFiled":false,"Summed":false,"Form":"10-K","Filed":"2024-02-14","Derived":false,"WithImpairment":false,"AsFirstFiled":false},{"FiscalYear":2022,"Period":"FullYear","PeriodStart":"2022-12-31","PeriodEnd":"2022-12-31","Value":900000000,"Unit":"USD","AsFiled":false,"Summed":false,"Form":"10-K","Filed":"2023-02-14","Derived":false,"WithImpairment":false,"AsFirstFiled":false}],"TotalPeriods":2,"Notes":[]}
 =====
-total-assets for ACME (ACME Company) — as originally reported:
+total-assets for ACME (ACME Company) — earliest available filings:
 
-| Period Start | Period End | FY | Period | Value | Unit | Form | Filed | Accession |
-|--------------|------------|---:|--------|------:|------|------|-------|-----------|
-| 2023-12-31 | 2023-12-31 | 2023 | FY | $900,000,000 | USD | 10-K | 2024-02-14 | ACME-2024-02-14 |
-| 2022-12-31 | 2022-12-31 | 2022 | FY | $900,000,000 | USD | 10-K | 2023-02-14 | ACME-2023-02-14 |
+| Period Start | Period End | FY | Period | Value | Unit | Form | Filed | Accession | Source Report |
+|--------------|------------|---:|--------|------:|------|------|-------|-----------|---------------|
+| 2023-12-31 | 2023-12-31 | 2023 | FY | $900,000,000 | USD | 10-K | 2024-02-14 | ACME-2024-02-14 | earliest available |
+| 2022-12-31 | 2022-12-31 | 2022 | FY | $900,000,000 | USD | 10-K | 2023-02-14 | ACME-2023-02-14 | earliest available |
 
-{"Rows":[{"FiscalYear":2023,"Period":"FullYear","PeriodStart":"2023-12-31","PeriodEnd":"2023-12-31","Value":900000000,"Unit":"USD","AsFiled":false,"Summed":false,"Form":"10-K","Filed":"2024-02-14","Derived":false,"WithImpairment":false,"AsFirstFiled":false},{"FiscalYear":2022,"Period":"FullYear","PeriodStart":"2022-12-31","PeriodEnd":"2022-12-31","Value":900000000,"Unit":"USD","AsFiled":false,"Summed":false,"Form":"10-K","Filed":"2023-02-14","Derived":false,"WithImpairment":false,"AsFirstFiled":false}],"TotalPeriods":2,"Notes":[]}
+_Each value is from the earliest filing on record that states the period, with that filing's own form and date. Source Report: 'own period' is the report on that period; 'own period, amended' is an amendment of it; 'later report' covers a later period and repeats this one; 'earliest available' means the filing's own period does not settle which it is, so an earlier report may state another figure._
+
+{"Rows":[{"FiscalYear":2023,"Period":"FullYear","PeriodStart":"2023-12-31","PeriodEnd":"2023-12-31","Value":900000000,"Unit":"USD","AsFiled":false,"Summed":false,"Form":"10-K","Filed":"2024-02-14","Derived":false,"WithImpairment":false,"AsFirstFiled":false,"SourceReport":{"Kind":"Unconfirmed"}},{"FiscalYear":2022,"Period":"FullYear","PeriodStart":"2022-12-31","PeriodEnd":"2022-12-31","Value":900000000,"Unit":"USD","AsFiled":false,"Summed":false,"Form":"10-K","Filed":"2023-02-14","Derived":false,"WithImpairment":false,"AsFirstFiled":false,"SourceReport":{"Kind":"Unconfirmed"}}],"TotalPeriods":2,"Notes":["Values are the earliest available. Some come from a later or unconfirmed report."]}
 =====
 total-assets for ACME (ACME Company) — latest restated:
 
