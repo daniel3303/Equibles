@@ -58,6 +58,15 @@ internal class PinnedSchemaTestMappings : IModuleConfiguration
         // Added by 20261115031017_NportHoldingLendingCashCollateral.
         builder.Entity<NportHolding>().Ignore(holding => holding.LendingCashCollateralValue);
 
+        // Added by 20261229165411_AddNportHoldingDebtTerms.
+        builder.Entity<NportHolding>().Ignore(holding => holding.DebtSectionStated);
+        builder.Entity<NportHolding>().Ignore(holding => holding.DebtMaturityDate);
+        builder.Entity<NportHolding>().Ignore(holding => holding.DebtCouponKind);
+        builder.Entity<NportHolding>().Ignore(holding => holding.DebtAnnualizedRate);
+        builder.Entity<NportHolding>().Ignore(holding => holding.DebtInDefault);
+        builder.Entity<NportHolding>().Ignore(holding => holding.DebtInterestInArrears);
+        builder.Entity<NportHolding>().Ignore(holding => holding.DebtInterestPaidInKind);
+
         // Added by 20261115153855_AddEquityListingWasReferenceListed.
         builder.Entity<EquityListing>().Ignore(listing => listing.WasReferenceListed);
 
