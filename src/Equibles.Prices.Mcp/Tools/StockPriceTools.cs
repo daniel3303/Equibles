@@ -1835,8 +1835,9 @@ public class StockPriceTools
             .Select(g => new { First = g.Min(p => p.Date), Last = g.Max(p => p.Date) })
             .FirstOrDefaultAsync();
         // Null for a line that still trades, one a ticker change continued on included.
-        var ended =
-            (listing.Venue ?? listing.Retired?.Listing) is { Active: false } line ? line : null;
+        var ended = (listing.Venue ?? listing.Retired?.Listing) is { Active: false } line
+            ? line
+            : null;
         if (span == null)
         {
             AnswerOutcome.Mark(AnswerOutcome.NoData, listing.Symbol);
