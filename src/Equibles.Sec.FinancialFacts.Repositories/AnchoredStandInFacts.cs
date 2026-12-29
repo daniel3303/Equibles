@@ -144,8 +144,8 @@ public static class AnchoredStandInFacts
             asOriginallyReported,
             cancellationToken
         );
-        var splitTotals = standIn.DropsSplitTotals
-            ? await LoadSplitTotals(
+        var splitDrops = standIn.DropsSplits
+            ? await LoadSplitDrops(
                 standIn.Split,
                 financialFactRepository,
                 financialConceptRepository,
@@ -158,7 +158,7 @@ public static class AnchoredStandInFacts
             .. reclassified,
             .. debtDrops,
             .. refused,
-            .. splitTotals,
+            .. splitDrops,
         ];
         var dropped = droppedFacts.Select(AnchoredStandIn.FactKey.Of).ToHashSet();
         var presented = standIn.ReadsPresented
@@ -242,9 +242,9 @@ public static class AnchoredStandInFacts
         return disproved;
     }
 
-    // The totals the issuers' own filings split between the parent and the minorities (OwnersSplit). An issuer's every
-    // period is read, whatever period the caller asks for: a year is judged with its interim totals.
-    private static async Task<List<FinancialFact>> LoadSplitTotals(
+    // The totals and the parent's figures that leave where a payment is split (OwnersSplit). An issuer's every period is
+    // read, whatever period the caller asks for: a year is judged with its interim totals.
+    private static async Task<List<FinancialFact>> LoadSplitDrops(
         OwnersSplit split,
         FinancialFactRepository financialFactRepository,
         FinancialConceptRepository financialConceptRepository,
@@ -269,9 +269,9 @@ public static class AnchoredStandInFacts
                 .AsNoTracking()
                 .ToListAsync(cancellationToken)
         ).ToLookup(f => tagById[f.FinancialConceptId]);
-        return OwnersSplit.ProvenTotals(
-            facts[split.TotalTag],
-            facts[split.ParentTag],
+        return OwnersSplit.Superseded(
+            facts[split.TotalTag].ToList(),
+            facts[split.ParentTag].ToList(),
             facts[split.MinoritiesTag]
         );
     }

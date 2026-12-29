@@ -93,6 +93,42 @@ public class FinancialFactsToolsParentsDividendsTests(ParadeDbFixture fixture)
         facts.Should().Contain("$2,771,287,000,000").And.NotContain("$696,387,000,000");
     }
 
+    // The later report states a parent's line with nothing to add it to, or restates the whole split.
+    [Theory]
+    [InlineData(null, 10, null, "$80,000,000", "$10,000,000")]
+    [InlineData(102, 81, 21, "$81,000,000", "$80,000,000")]
+    public async Task EveryReader_ALaterReportsParentLine_NeedsItsOwnReconciliation(
+        int? total,
+        int parent,
+        int? minorities,
+        string expected,
+        string other
+    )
+    {
+        var issuer = Issuer("LATE");
+        var (start, end) = (new DateOnly(2025, 1, 1), new DateOnly(2025, 12, 31));
+        Add(issuer, Total, 100m, start, end);
+        Add(issuer, Parent, 80m, start, end);
+        Add(issuer, Minorities, 20m, start, end);
+        var later = end.AddYears(1);
+        foreach (
+            var (tag, millions) in new[]
+            {
+                (Total, total),
+                (Parent, parent),
+                (Minorities, minorities),
+            }
+        )
+        {
+            if (millions is { } value)
+                Add(issuer, tag, value, start, end, filed: later);
+        }
+        await DbContext.SaveChangesAsync();
+
+        foreach (var answer in await Answers("LATE"))
+            answer.Should().Contain(expected).And.NotContain(other);
+    }
+
     // A filing that says nothing of its rounding, with no minorities' dividends to explain the difference.
     [Fact]
     public async Task EveryReader_AZeroForTheMinoritiesAndNoStatedPrecision_KeepsTheTotal()

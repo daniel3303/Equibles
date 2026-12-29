@@ -112,18 +112,19 @@ public sealed record AnchoredStandIn(
     public bool DropsUnpresentedParts => FinanceLeaseTags != null;
 
     /// <summary>
-    /// The total, parent's and minorities' lines of the alias's payment, or null. Set, the totals whose own filing adds
-    /// the two parts up to them leave, and the parent's line reads those periods (<see cref="OwnersSplit"/>).
+    /// The total, parent's and minorities' lines of the alias's payment, or null. Set, a period reads either its total or
+    /// the parent's line of a filing whose parts add up to its total, and the other figures leave
+    /// (<see cref="OwnersSplit"/>).
     /// </summary>
     public OwnersSplit Split { get; init; }
 
-    /// <summary>True when the definition drops totals proven to hold the minorities' part.</summary>
-    public bool DropsSplitTotals => Split != null;
+    /// <summary>True when the definition drops figures a split settles.</summary>
+    public bool DropsSplits => Split != null;
 
     /// <summary>True when the definition drops any of the alias's stored figures.</summary>
     public bool DropsFigures =>
         DropsReclassified
-        || DropsSplitTotals
+        || DropsSplits
         || DropsNegative
         || PairedReclassification != null
         || DropsUnpresentedParts;

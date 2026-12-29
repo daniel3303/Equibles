@@ -16,31 +16,52 @@ namespace Equibles.Sec.FinancialFacts.Data.Statements;
 public sealed record OwnersSplit(string TotalTag, string ParentTag, string MinoritiesTag)
 {
     /// <summary>
-    /// The totals that leave: those of a fiscal year in one currency whose every filing states both parts beside its
-    /// total. A year with an unproven total keeps them all, because a quarter worked out from the parent's year and the
-    /// total's months measures nothing (Ecopetrol, 2021: 696B less 1,424B COP).
+    /// The figures that leave, so that each period a total is stated for reads one measure: the total, or the parent's
+    /// line of a filing whose own three figures add up. A fiscal year in one currency reads the parent's only when every
+    /// total stated for it is proven, because a quarter worked out from the parent's year and the total's months measures
+    /// nothing (Ecopetrol, 2021: 696B less 1,424B COP). The latest of several proven filings then reads the period, as a
+    /// restatement does; a parent's line another filing states alone never does.
     /// </summary>
-    public static List<FinancialFact> ProvenTotals(
-        IEnumerable<FinancialFact> totals,
-        IEnumerable<FinancialFact> parents,
+    public static List<FinancialFact> Superseded(
+        IReadOnlyCollection<FinancialFact> totals,
+        IReadOnlyCollection<FinancialFact> parents,
         IEnumerable<FinancialFact> minorities
     )
     {
         var parentOf = parents.ToLookup(PeriodInFiling);
         var minoritiesOf = minorities.ToLookup(PeriodInFiling);
-        return totals
-            .GroupBy(total => (total.EquityIssuerId, total.Unit, total.FiscalYear))
-            .Where(year =>
-                year.All(total =>
-                    parentOf[PeriodInFiling(total)]
-                        .Any(parent =>
-                            minoritiesOf[PeriodInFiling(total)]
-                                .Any(minority => AddsUp(total, parent, minority))
-                        )
-                )
+        // Proven by any filing, whichever fiscal year it stamps: a comparative can carry the next year's stamp.
+        var proven = totals
+            .SelectMany(total =>
+                parentOf[PeriodInFiling(total)]
+                    .Where(parent =>
+                        minoritiesOf[PeriodInFiling(total)]
+                            .Any(minority => AddsUp(total, parent, minority))
+                    )
             )
-            .SelectMany(year => year)
-            .ToList();
+            .ToHashSet();
+
+        var leaving = new List<FinancialFact>();
+        var parentsOn = parents.ToLookup(Period);
+        foreach (
+            var year in totals.GroupBy(total =>
+                (total.EquityIssuerId, total.Unit, total.FiscalYear)
+            )
+        )
+        {
+            var readsTheParents = year.All(total =>
+                parentOf[PeriodInFiling(total)].Any(proven.Contains)
+            );
+            if (readsTheParents)
+                leaving.AddRange(year);
+            leaving.AddRange(
+                year.Select(Period)
+                    .Distinct()
+                    .SelectMany(period => parentsOn[period])
+                    .Where(parent => !readsTheParents || !proven.Contains(parent))
+            );
+        }
+        return leaving;
     }
 
     // Companies tag their outflows with either sign, so the sizes are added. A zero for the minorities explains no
@@ -59,6 +80,10 @@ public sealed record OwnersSplit(string TotalTag, string ParentTag, string Minor
     // A figure whose filing states no precision hides no rounding: trailing zeros can be the amount itself.
     private static decimal? Rounding(FinancialFact fact) =>
         fact.Decimals == null ? 0m : CostSign.HalfUnit(fact.Value, fact.Decimals);
+
+    private static (Guid IssuerId, DateOnly Start, DateOnly End, string Unit) Period(
+        FinancialFact fact
+    ) => (fact.EquityIssuerId, fact.PeriodStart, fact.PeriodEnd, fact.Unit);
 
     private static (
         Guid IssuerId,
