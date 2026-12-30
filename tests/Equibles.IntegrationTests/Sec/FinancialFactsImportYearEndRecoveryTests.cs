@@ -3,25 +3,33 @@ using Equibles.CommonStocks.BusinessLogic;
 using Equibles.CommonStocks.BusinessLogic.Merge;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
+using Equibles.CorporateActions.Repositories;
 using Equibles.Data;
 using Equibles.Errors.BusinessLogic;
+using Equibles.Errors.Repositories;
 using Equibles.Integrations.Sec.Contracts;
 using Equibles.Integrations.Sec.Models.Responses;
 using Equibles.IntegrationTests.Helpers;
 using Equibles.Media.BusinessLogic;
 using Equibles.Media.Data.Models;
+using Equibles.Mcp;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.BusinessLogic;
+using Equibles.Sec.FinancialFacts.BusinessLogic.Comparison;
 using Equibles.Sec.FinancialFacts.BusinessLogic.Parsers;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
+using Equibles.Sec.FinancialFacts.Data.Statements;
 using Equibles.Sec.FinancialFacts.HostedService.Services;
+using Equibles.Sec.FinancialFacts.Mcp.Captures;
+using Equibles.Sec.FinancialFacts.Mcp.Tools;
 using Equibles.Sec.FinancialFacts.Repositories;
 using Equibles.Sec.Repositories;
 using MassTransit;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Newtonsoft.Json;
 using NSubstitute;
 using Xunit;
@@ -329,6 +337,159 @@ public class FinancialFactsImportYearEndRecoveryTests : IAsyncLifetime
             .Select(fact => (fact.Id, fact.FiscalYear, fact.FiscalPeriod))
             .Should()
             .BeEquivalentTo(first.Select(fact => (fact.Id, fact.FiscalYear, fact.FiscalPeriod)));
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public async Task Import_AnnualGrowthUsesTheBasisOfTheExactFilingColumn(
+        bool hasRecordedYearEnd,
+        bool hasLivePriorReport
+    )
+    {
+        var stock = await Seed(
+            month: hasRecordedYearEnd ? 12 : null,
+            day: hasRecordedYearEnd ? 31 : null
+        );
+        string Accession(int report) => $"{Cik}-{(report + 1) % 100:D2}-000005";
+        CompanyFactValue Year(int year, decimal thousands, int report) =>
+            new()
+            {
+                Start = new DateOnly(year, 1, 1),
+                End = new DateOnly(year, 12, 31),
+                Val = thousands * 1_000m,
+                Accn = Accession(report),
+                Fy = report,
+                Fp = "FY",
+                Form = "10-K",
+                Filed = new DateOnly(report + 1, 2, 27),
+            };
+        CompanyFactConcept Line(params CompanyFactValue[] values) =>
+            new() { Label = "Bank line", Units = new() { ["USD"] = [.. values] } };
+
+        if (hasLivePriorReport)
+        {
+            await using var filings = _fixture.CreateDbContext();
+            var own = new Document
+            {
+                EquityIssuerId = stock.Id,
+                Content = new File
+                {
+                    Name = "filing",
+                    Extension = "txt",
+                    ContentType = "text/plain",
+                },
+                DocumentType = DocumentType.TenK,
+                AccessionNumber = Accession(2022),
+                ReportingDate = new DateOnly(2023, 2, 27),
+                ReportingForDate = new DateOnly(2022, 12, 31),
+            };
+            filings.Add(own);
+            await filings.SaveChangesAsync();
+        }
+
+        // The recorded mixed-basis amounts, with the older net year used as the five-year comparison.
+        // The later report repeats the components and changes only the expense tag.
+        var quarterInterest = Year(2022, 31_355, 2022);
+        quarterInterest.End = new DateOnly(2022, 3, 31);
+        quarterInterest.Filed = new DateOnly(2022, 5, 9);
+        quarterInterest.Accn = $"{Cik}-22-000001";
+        quarterInterest.Fp = "Q1";
+        quarterInterest.Form = "10-Q";
+        var quarterFees = Year(2022, 9_218, 2022);
+        quarterFees.End = quarterInterest.End;
+        quarterFees.Filed = quarterInterest.Filed;
+        quarterFees.Accn = quarterInterest.Accn;
+        quarterFees.Fp = "Q1";
+        quarterFees.Form = "10-Q";
+        await Import(
+            stock,
+            new CompanyFactsResponse
+            {
+                Facts = new()
+                {
+                    ["us-gaap"] = new()
+                    {
+                        ["InterestIncomeExpenseNet"] = Line(
+                            Year(2017, 104_749, 2017), Year(2021, 118_205, 2021),
+                            Year(2022, 141_407, 2022), Year(2022, 141_407, 2023),
+                            Year(2023, 157_307, 2023), quarterInterest
+                        ),
+                        ["NoninterestIncome"] = Line(
+                            Year(2017, 29_795, 2017), Year(2021, 32_850, 2021),
+                            Year(2022, 27_281, 2022), Year(2022, 27_281, 2023),
+                            Year(2023, 28_954, 2023), quarterFees
+                        ),
+                        ["InterestExpense"] = Line(Year(2022, 16_133, 2022)),
+                        ["InterestExpenseOperating"] = Line(Year(2022, 16_133, 2023)),
+                        ["Revenues"] = Line(Year(2022, 184_821, 2023)),
+                    },
+                },
+            }
+        );
+        stock.FiscalYearEndFromReports.Should().Be(!hasRecordedYearEnd);
+        await using var reads = _fixture.CreateDbContext();
+        var comparativeAccession = Accession(2023);
+        var column = await reads.Set<FinancialFact>()
+            .Where(fact =>
+                fact.EquityIssuerId == stock.Id
+                && fact.AccessionNumber == comparativeAccession
+                && fact.PeriodEnd == new DateOnly(2022, 12, 31)
+            )
+            .Select(fact => new { fact.FinancialConcept.Tag, fact.FiscalYear })
+            .ToDictionaryAsync(fact => fact.Tag, fact => fact.FiscalYear);
+        column.Should().HaveCount(4);
+        column["InterestExpenseOperating"]
+            .Should()
+            .Be(hasRecordedYearEnd || hasLivePriorReport ? 2022 : 2023);
+        column.Where(row => row.Key != "InterestExpenseOperating")
+            .Should()
+            .OnlyContain(row => row.Value == 2022);
+        var repository = new StatementFactRepository(reads);
+        var concepts = new FinancialConceptRepository(reads);
+        var tools = new FinancialFactsTools(
+            repository,
+            concepts,
+            new EquityIssuerRepository(reads),
+            new StockSplitRepository(reads),
+            new ErrorManager(new ErrorRepository(reads)),
+            NullLogger<FinancialFactsTools>.Instance,
+            new DocumentRepository(reads)
+        );
+
+        foreach (var original in new[] { false, true })
+        {
+            using var capture = McpResultCapture.Begin();
+            var output = await tools.GetFinancialFact(
+                "ADGE",
+                "revenue",
+                fiscalPeriod: "FY",
+                asOriginallyReported: original
+            );
+            var annual = capture.Get<FinancialFactHistoryCapture>()
+                .Rows.Single(row => row.FiscalYear == 2022);
+            annual.Value.Should().Be(184_821_000m);
+            ChangeRefusal? expected = ChangeRefusal.BankRevenueBasisChanged;
+            (annual.YearChangeRefusal, annual.FiveYearChangeRefusal).Should().Be((expected, expected));
+            output.Should().Contain("annual revenue before and after interest expense");
+        }
+
+        var bank = await BankTopLineFacts.Load(repository, concepts, stock.Id);
+        var rows = await BankRevenueSeries.Read(
+            repository,
+            bank,
+            await concepts.Resolve([FactTaxonomy.UsGaap], ["Revenues"]),
+            ComparableRevenueTotals.None,
+            stock.Id,
+            firstFiled: null,
+            yearsFromReports: stock.FiscalYearsFromReports
+        );
+        bank.ReadQuartersOnAnotherBasis(rows)
+            .Should().ContainSingle(row => row.Revenue.FiscalYear == 2022)
+            .Which.Revenue.Value.Should().Be(40_573_000m);
+        (await tools.CompareFinancialFact(["ADGE"], "revenue", 2022, "FY"))
+            .Should().Contain("$184,821,000");
     }
 
     // A filing read on its own states too little to show a change of year end; the annual reports

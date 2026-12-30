@@ -230,7 +230,7 @@ internal sealed class BankNoninterestEvidence
             .OrderByDescending(version => version.Filed)
             .ThenByDescending(version => version.Accession, StringComparer.Ordinal)
             .ToList();
-        return BankSplitQuarter.IdentifyQuarter(evidence, versions) is { } identified
+        return BankSpanLabel.Identify(evidence, versions) is { } identified
             && evidence
                 .Facts(identified, Tags)
                 .Exists(f => (f.FiscalYear, f.FiscalPeriod) == stamp);

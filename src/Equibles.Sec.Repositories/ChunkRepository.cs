@@ -246,10 +246,10 @@ public class ChunkRepository : BaseRepository<Chunk>
         // DocumentType (single-token enum values) is indexed lowercased; a term set is an
         // exact, untokenized match, so the filter value must be lowercased to line up with
         // the indexed token. Ticker takes TickerClause. DocumentId is a UUID and matches
-        // as-is. A venue symbol filters by its issuer's documents instead, as many as a US
+        // as-is. A symbol of one exact listing filters by its issuer's documents instead, as many as a US
         // filer's when the issuer also presents a US line, because their chunks carry
         // whichever presentation ticker they were cut under.
-        if (ticker != null && !DocumentTickerQueryExtensions.IsVenueSymbol(ticker))
+        if (ticker != null && !DocumentTickerQueryExtensions.ScopesByDocument(ticker))
             clauses.Add(TickerClause(ticker));
 
         if (documentId.HasValue)
@@ -290,16 +290,16 @@ public class ChunkRepository : BaseRepository<Chunk>
         deadline.CancelAfter(TimeSpan.FromSeconds(timeoutSeconds));
         try
         {
-            if (ticker != null && DocumentTickerQueryExtensions.IsVenueSymbol(ticker))
+            if (ticker != null && DocumentTickerQueryExtensions.ScopesByDocument(ticker))
             {
-                var venueDocuments = await DbContext
+                var listingDocuments = await DbContext
                     .Set<Document>()
                     .ForListingSymbol(ticker, DbContext)
                     .Select(document => (object)document.Id)
                     .ToArrayAsync(deadline.Token);
-                if (venueDocuments.Length == 0)
+                if (listingDocuments.Length == 0)
                     return [];
-                clauses.Add(ParadeDbJsonQuery.TermSet(nameof(Chunk.DocumentId), venueDocuments));
+                clauses.Add(ParadeDbJsonQuery.TermSet(nameof(Chunk.DocumentId), listingDocuments));
             }
             var dateFilter = ChunkDateScope.IndexFilter(startDate, endDate);
             if (dateFilter != null)
@@ -476,7 +476,7 @@ public class ChunkRepository : BaseRepository<Chunk>
                 .Set<Document>()
                 .ForListingSymbol(ticker, DbContext)
                 .Select(document => document.Id);
-            query = DocumentTickerQueryExtensions.IsVenueSymbol(ticker)
+            query = DocumentTickerQueryExtensions.ScopesByDocument(ticker)
                 ? query.Where(c => documents.Contains(c.DocumentId))
                 : query.Where(c =>
                     c.Ticker == normalizedTicker && documents.Contains(c.DocumentId)

@@ -329,9 +329,13 @@ public static class BankRevenueSeries
         return rows.Select(pair =>
                 (
                     pair.Key,
-                    Row: stated
-                        .For(pair.Key)
-                        .Fill(pair.Value)
+                    Row: banks[pair.Key]
+                        .Proof.FillVerifiedNegativeRevenue(
+                            stated.For(pair.Key).Fill(pair.Value),
+                            concepts,
+                            inScope: figure =>
+                                (figure.FiscalYear, figure.FiscalPeriod) == (year, period)
+                        )
                         .Find(f =>
                             (f.FiscalYear, f.FiscalPeriod) == (year, period)
                             && !StatementQuarterDerivation.IsDerived(f)
@@ -499,8 +503,37 @@ public static class BankRevenueSeries
             asOriginallyReported: asOriginallyReported,
             cancellationToken: cancellationToken
         );
-        var filled = stated.Fill(rows, asOriginallyReported);
+        var statedRows = stated.Fill(rows, asOriginallyReported);
+        var displayed =
+            hostAnnual == null
+                ? statedRows
+                : annual.ReplaceAnnual(issuerId, AnnualFactsMetric.Revenue, statedRows);
+        var candidates =
+            asOriginallyReported || firstFiled == null ? null : Select(firstFiled, yearsFromReports);
+        if (candidates != null && restated.Count > 0)
+            candidates = LaterReportRevenue.MarkFirstFiledQuarters(
+                candidates,
+                restated,
+                facts,
+                firstFiled
+            );
+        var firstFiledFourths = candidates?.Where(row => row.AsFirstFiled) ?? [];
+        var scopedCalculations = statedRows
+            .Concat(baselineFourths)
+            .Concat(firstFiledFourths)
+            .Where(InScope);
+        var (filled, keepingSignedInputs) = bank.Proof.FillVerifiedNegativeRevenueForPeriods(
+            statedRows,
+            displayed,
+            scopedCalculations,
+            conceptsById,
+            asOriginallyReported,
+            formFilter: null,
+            inScope: InScope,
+            eligible: figure => figure.FiscalPeriod != SecFiscalPeriod.FullYear || hostAnnual == null
+        );
         var keepingInputs = BankStatedTotals.KeepingInputs(rows, filled);
+        bool KeepsInputs(FinancialFact row) => keepingInputs(row) && keepingSignedInputs(row);
         if (!ReferenceEquals(rows, filled))
         {
             var kept = filled.ToHashSet<FinancialFact>(ReferenceEqualityComparer.Instance);
@@ -513,21 +546,18 @@ public static class BankRevenueSeries
                     .Select(row => row.FiscalYear)
             );
             replacedYears.UnionWith(
-                baselineFourths.Where(row => !keepingInputs(row)).Select(row => row.FiscalYear)
+                baselineFourths.Where(row => !KeepsInputs(row)).Select(row => row.FiscalYear)
+            );
+            replacedYears.UnionWith(
+                firstFiledFourths
+                    .Where(row => InScope(row) && !keepingSignedInputs(row))
+                    .Select(row => row.FiscalYear)
             );
         }
-        if (asOriginallyReported || firstFiled == null)
+        if (candidates == null)
             return new Rows(filled, filled, replacedYears);
 
-        var candidates = Select(firstFiled, yearsFromReports);
-        if (restated.Count > 0)
-            candidates = LaterReportRevenue.MarkFirstFiledQuarters(
-                candidates,
-                restated,
-                facts,
-                firstFiled
-            );
-        var overlay = OverlayFirstFiled(candidates, filled, firstFiled, keepingInputs);
+        var overlay = OverlayFirstFiled(candidates, filled, firstFiled, KeepsInputs);
         return new Rows(filled, overlay, replacedYears);
     }
 
@@ -541,7 +571,9 @@ public static class BankRevenueSeries
     {
         if (firstFiled == null)
             return current;
-        var stated = current.FindAll(BankStatedTotals.IsStated);
+        var stated = current.FindAll(row =>
+            BankStatedTotals.IsStated(row) || BankSumProof.IsVerifiedNegativeRevenue(row)
+        );
         var rows = current.ToList();
         foreach (
             var candidate in candidates.Where(row =>

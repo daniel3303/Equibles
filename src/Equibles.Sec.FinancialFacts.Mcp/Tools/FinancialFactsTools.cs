@@ -238,7 +238,7 @@ public class FinancialFactsTools
     )]
     public Task<string> GetFinancialFact(
         [Description(
-            "Stock ticker, e.g. AAPL or MSFT, or MIC:TICKER for a non-US listing (XPAR:AIR)"
+            "Stock ticker, e.g. AAPL or MSFT, MIC:TICKER for a non-US listing (XPAR:AIR), or a US listing's ID"
         )]
             string ticker,
         [Description(
@@ -463,9 +463,13 @@ public class FinancialFactsTools
                     && facts.Count == 0
                     && (
                         bank == null
-                        || BankStatedCandidates
-                            .Of([bank.Proof], _ => true, asOriginallyReported)
-                            .IsEmpty
+                        || (
+                            BankStatedCandidates
+                                .Of([bank.Proof], _ => true, asOriginallyReported)
+                                .IsEmpty
+                            && bank.Proof.ReadVerifiedNegativeRevenue(asOriginallyReported).Count
+                                == 0
+                        )
                     )
                 )
                     return NothingIngested();
@@ -743,6 +747,24 @@ public class FinancialFactsTools
                             asOriginallyReported: asOriginallyReported
                         );
                 var filled = bankTotals.Fill(finished, asOriginallyReported, formFilter);
+                Func<FinancialFact, bool> keepingSignedInputs = _ => true;
+                if (bank != null)
+                {
+                    var dependents = filled
+                        .Concat(picked.Where(row => row.AsFirstFiled))
+                        .Where(InRequestedSpan);
+                    (filled, keepingSignedInputs) = bank.Proof.FillVerifiedNegativeRevenueForPeriods(
+                        filled,
+                        filled,
+                        dependents,
+                        conceptsById,
+                        asOriginallyReported,
+                        formFilter,
+                        inScope: InRequestedSpan,
+                        eligible: figure =>
+                            figure.FiscalPeriod != SecFiscalPeriod.FullYear || statedAnnual == null
+                    );
+                }
                 var current = withoutFirstFiled;
                 if (!ReferenceEquals(finished, filled))
                 {
@@ -753,7 +775,10 @@ public class FinancialFactsTools
                     halfYears = filled.FindAll(halfYearRows.Contains);
                 }
                 var latestStated = current
-                    .Where(f => BankStatedTotals.IsStated(f) && InRequestedSpan(f))
+                    .Where(f =>
+                        (BankStatedTotals.IsStated(f) || BankSumProof.IsVerifiedNegativeRevenue(f))
+                        && InRequestedSpan(f)
+                    )
                     .Max(f => (DateOnly?)f.PeriodEnd);
                 // Apply the same release selection used in the answer before notes can fill a period.
                 var releaseFigures =
@@ -779,12 +804,13 @@ public class FinancialFactsTools
                             )
                             .ToList()
                         : [];
+                var keepingInputs = BankStatedTotals.KeepingInputs(finished, filled);
                 picked = BesideNoted(
                     picked,
                     current,
                     halfYears,
                     releaseFigures,
-                    BankStatedTotals.KeepingInputs(finished, filled)
+                    row => keepingInputs(row) && keepingSignedInputs(row)
                 );
                 // Every row is chosen and worked out by here. The noted rows keep to a list of their own, which only
                 // the table and its notes read. A stored fact comes first even where this reading shows none for its
@@ -986,6 +1012,9 @@ public class FinancialFactsTools
                     facts
                 )
                 {
+                    AnnualRevenueBasis = bank is { StatesBothParts: true }
+                        ? bank.ReadAnnualBasis()
+                        : null,
                     ShareBasisChanges =
                         FinancialConceptAliases.Canonical(concept) == RegulatorBalances.SharesIssued
                             // A price-only event leaves both legal counts on the same basis.
@@ -1026,6 +1055,18 @@ public class FinancialFactsTools
                         : null
                 );
                 var notes = capture.Notes.ToList();
+                if (
+                    capture.Rows.Any(row =>
+                        row.YearChangeRefusal == ChangeRefusal.BankRevenueBasisChanged
+                        || row.FiveYearChangeRefusal == ChangeRefusal.BankRevenueBasisChanged
+                    )
+                )
+                {
+                    const string note =
+                        "Growth comparisons are withheld between annual revenue before and after interest expense.";
+                    table += $"\n_{note}_\n";
+                    notes.Add(note);
+                }
                 table += DepreciationFootnotes(shown, notes);
                 var shownStandIns = AnchoredStandIns
                     .All.Where(s => s.IsLabelled && shown.Any(s.IsStandIn))
@@ -1156,7 +1197,8 @@ public class FinancialFactsTools
             "GetFinancialFact",
             $"ticker: {FactMarkdown.Clean(ticker)}, concept: {FactMarkdown.Clean(concept)}, "
                 + $"form: {FactMarkdown.Clean(form)}, "
-                + $"fiscalPeriod: {FactMarkdown.Clean(fiscalPeriod)}"
+                + $"fiscalPeriod: {FactMarkdown.Clean(fiscalPeriod)}",
+            lead: ListingIdLead.For(_commonStockRepository, ticker)
         );
     }
 
@@ -1365,7 +1407,9 @@ public class FinancialFactsTools
         "Compare one financial concept across several companies for the same fiscal period (peer comparison): one row per ticker with the latest restated value (shares-issued stays as filed at each period end, including treasury shares, without split adjustment); tickers with no data are listed separately; a value marked (calculated) is one no filing states. By default fiscal periods follow each company's OWN calendar (e.g. NVDA's fiscal 2025 ended January 2025), so rows can cover very different months; check the Period End column. For a calendar year ('2025 revenue of NVDA, AMD and INTC'), pass basis 'calendar'."
     )]
     public Task<string> CompareFinancialFact(
-        [Description("Up to 25 tickers; MIC:TICKER for a non-US listing (XPAR:AIR)")]
+        [Description(
+            "Up to 25 tickers; MIC:TICKER for a non-US listing (XPAR:AIR), or a US listing's ID"
+        )]
             string[] tickers,
         [Description(
             "Concept alias: 'revenue', 'net-income', 'eps-diluted'; an unknown value lists every alias"
@@ -1439,6 +1483,19 @@ public class FinancialFactsTools
                     stockByTicker.Add(ticker, venueStock);
                     if (stocks.All(stock => stock.Id != venueStock.Id))
                         stocks.Add(venueStock);
+                }
+
+                foreach (
+                    var listingId in requested.Where(ticker => UsListingId.TryParse(ticker, out _))
+                )
+                {
+                    var (company, _) =
+                        await _commonStockRepository.ResolveByTickerIncludingDelisted(listingId);
+                    if (company == null)
+                        continue;
+                    stockByTicker.Add(listingId, company);
+                    if (stocks.All(stock => stock.Id != company.Id))
+                        stocks.Add(company);
                 }
 
                 var comparison = await _comparisonReader.Compare(
@@ -2111,12 +2168,10 @@ public class FinancialFactsTools
         var seenTickers = new HashSet<string>(StringComparer.Ordinal);
         foreach (var segment in segments)
         {
-            var normalizedTicker = EquityListingSymbol.TryParse(
-                segment,
-                out var venueCode,
-                out var venueTicker
-            )
-                ? EquityListingSymbol.Display(venueTicker, null, venueCode)
+            var normalizedTicker =
+                EquityListingSymbol.TryParse(segment, out var venueCode, out var venueTicker)
+                    ? EquityListingSymbol.Display(venueTicker, null, venueCode)
+                : UsListingId.TryParse(segment, out var listingId) ? listingId.ToString()
                 : TickerNormalizer.NormalizeListed(segment);
             if (normalizedTicker == null)
                 return (

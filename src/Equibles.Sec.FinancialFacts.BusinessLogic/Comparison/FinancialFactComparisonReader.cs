@@ -570,6 +570,41 @@ public class FinancialFactComparisonReader
                 // A bank can print the total of the line it never tags in its own statement.
                 foreach (var stated in await StatedBankTotals(proofs, best, year, period))
                     best[stated.EquityIssuerId] = stated;
+
+                // Only an issuer with an eligible loss needs the full series' basis check.
+                var signedIssuers = proofs
+                    .Where(pair =>
+                    {
+                        var selected = best.GetValueOrDefault(pair.Key);
+                        var concept =
+                            selected == null
+                                ? null
+                                : conceptsById.GetValueOrDefault(selected.FinancialConceptId);
+                        return (selected == null || BankTopLine.IsFee(concept))
+                            && pair.Value.ReadVerifiedNegativeRevenue()
+                                .Exists(row =>
+                                    (row.FiscalYear, row.FiscalPeriod) == (year, period)
+                                    && (
+                                        selected == null
+                                        || BankSumProof.ReplacesFee(row, selected, concept)
+                                    )
+                                );
+                    })
+                    .Select(pair => pair.Key)
+                    .ToList();
+                foreach (
+                    var (issuerId, row) in await BankRevenueSeries.ReadPeriods(
+                        _financialFactRepository,
+                        _financialConceptRepository,
+                        _revenueTotalsOptIn,
+                        signedIssuers,
+                        year,
+                        period,
+                        yearsFromReports
+                    )
+                )
+                    if (BankSumProof.IsVerifiedNegativeRevenue(row))
+                        best[issuerId] = row;
             }
             if (foldsRevenue && period == SecFiscalPeriod.FullYear)
                 best = await WithLaterReports(best, conceptPriority.Keys.ToList(), conceptsById);

@@ -219,7 +219,7 @@ public sealed class BankStatedCandidates
             .OrderByDescending(c => c.Filed)
             .ThenByDescending(c => c.Accession, StringComparer.Ordinal)
             .ToList();
-        return BankSplitQuarter.IdentifyQuarter(evidence, versions) is { } identified
+        return BankSpanLabel.Identify(evidence, versions) is { } identified
             && evidence
                 .Facts(identified, Tags)
                 .Exists(f =>

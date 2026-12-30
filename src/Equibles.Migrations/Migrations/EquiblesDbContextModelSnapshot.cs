@@ -5421,6 +5421,11 @@ namespace Equibles.Migrations.Migrations
 
                     b.HasIndex("FilingDate", "AccessionNumber");
 
+                    b.HasIndex(new[] { "InstitutionalHolderId", "ReportDate" }, "IX_InstitutionalFiling_HolderQuarter13F")
+                        .HasDatabaseName("IX_InstitutionalFiling_HolderQuarter13F")
+                        .HasFilter("\"FilingType\" = 0")
+                        .HasAnnotation("Npgsql:CreatedConcurrently", true);
+
                     b.HasIndex(new[] { "ReportDate" }, "IX_InstitutionalFiling_Quarter13F")
                         .HasDatabaseName("IX_InstitutionalFiling_Quarter13F")
                         .HasFilter("\"FilingType\" = 0")
@@ -8735,6 +8740,11 @@ namespace Equibles.Migrations.Migrations
 
                     b.HasIndex("FilerCik", "FilingDate");
 
+                    b.HasIndex("FilingDate", "Id")
+                        .HasDatabaseName("IX_FormDFiling_LatestNotice_FilingDate_Id")
+                        .HasFilter("\"IsLatestNotice\"")
+                        .HasAnnotation("Npgsql:CreatedConcurrently", true);
+
                     b.HasIndex("IsLatestNotice", "FilingDate");
 
                     b.ToTable("FormDFiling");
@@ -8850,6 +8860,9 @@ namespace Equibles.Migrations.Migrations
 
                     b.HasIndex("Slug")
                         .IsUnique();
+
+                    b.HasIndex("LatestNportFilingId", "LatestReportPeriodDate")
+                        .HasDatabaseName("IX_FundSeries_LatestFilingPeriod");
 
                     b.HasIndex("RegistrantCik", "SeriesId");
 
