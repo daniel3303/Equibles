@@ -97,6 +97,17 @@ public partial class FinancialFactsToolsBankStatedTotalsTests
 
         document.ReportedStatementsOwnershipKey = key;
         ReportedStatementsParseWorker.CompleteCurrentParserAttempt(document);
+        await Save();
+        (await stored.AnyAsync()).Should().BeFalse();
+        var completed = await ReadComponentRevenue(issuer);
+        if (omitGrossAndExpense || omitOtherIncome)
+        {
+            completed.Amount.Should().Be(132_267_000m);
+            completed.Reads.Should().OnlyContain(read => read.Contains("$132,267,000"));
+        }
+        else
+            AssertNoComponent(completed, "the filed figures independently rule out the sum");
+
         statement.OwnershipKey = key;
         DbContext.Add(statement);
         await Save();

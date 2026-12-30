@@ -133,7 +133,8 @@ public sealed class ReportedStatementOwnership
         }
     }
 
-    // This gate measures whether ownership or the stored parse is still pending.
+    // A successful parse can leave no income statement. Once ownership and the parse are
+    // current, bank revenue can use the filed tags unless other evidence rules them out.
     internal static IQueryable<Document> AwaitingCurrentStatement(
         IQueryable<ReportedStatementOwnership> tracked
     ) =>

@@ -1,4 +1,4 @@
 ### Fixed
 
 - Show each company's own as-reported statements from combined filings when the filing establishes ownership.
-- Keep unsupported bank revenue components out of the total while a combined filing's statement awaits ownership verification.
+- Withhold suspect bank revenue while a combined filing awaits verification. If processing finishes without a usable income statement, show the sum of the tagged figures unless other evidence rules it out.
