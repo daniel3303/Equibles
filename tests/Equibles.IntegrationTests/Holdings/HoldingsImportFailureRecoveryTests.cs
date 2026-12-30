@@ -1690,8 +1690,11 @@ public class HoldingsImportFailureRecoveryTests(ParadeDbFixture fixture) : IAsyn
                     Arg.Any<CancellationToken>()
                 );
 
-            var failureRow = await db.Set<HoldingsImportFailure>().AsNoTracking().SingleAsync();
-            failureRow.ResolvedAt.Should().NotBeNull();
+            var failureRows = await db.Set<HoldingsImportFailure>()
+                .AsNoTracking()
+                .ToDictionaryAsync(r => r.AccessionNumber);
+            failureRows.Values.Should().OnlyContain(r => r.ResolvedAt != null);
+            failureRows.Should().ContainKey("0001067983-26-000001");
             var holding = await db.Set<InstitutionalHolding>().AsNoTracking().SingleAsync();
             holding.AccessionNumber.Should().Be("0001067983-26-000003");
             holding.Shares.Should().Be(2000);
@@ -1702,4 +1705,529 @@ public class HoldingsImportFailureRecoveryTests(ParadeDbFixture fixture) : IAsyn
                 ctx.Dispose();
         }
     }
+
+    [Fact]
+    public async Task Recovery_InterruptedAfterNeighbourOriginalOverwritesAmendment_RestoresAmendmentOnResumeAndResolvesObligations()
+    {
+        var q1 = new DateOnly(2026, 3, 31);
+        var q2 = new DateOnly(2026, 6, 30);
+        var q3 = new DateOnly(2026, 9, 30);
+        var issuer = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Id: Guid.NewGuid(),
+            Ticker: "AAPL",
+            Name: "Apple Inc",
+            Cik: "0000320193",
+            Cusip: "037833100"
+        );
+        var holder = new InstitutionalHolder { Cik = "1067983", Name = "BIG FUND" };
+        await using (var seed = fixture.CreateDbContext())
+        {
+            seed.AddRange(issuer, holder);
+            // Q2 amendment is already published (5000 shares); Q1 is unstored and pending.
+            seed.Add(
+                new InstitutionalHolding
+                {
+                    EquityIssuerId = issuer.Id,
+                    InstitutionalHolderId = holder.Id,
+                    ReportDate = q2,
+                    FilingDate = new DateOnly(2026, 8, 20),
+                    FilingType = FilingType.Form13F,
+                    AccessionNumber = "0001067983-26-000103",
+                    Shares = 5000,
+                    Value = 500_000,
+                    ShareType = ShareType.Shares,
+                    Cusip = "037833100",
+                    IsAmendment = true,
+                }
+            );
+            seed.AddRange(
+                new ProcessedFiling { AccessionNumber = "0001067983-26-000102" },
+                new ProcessedFiling { AccessionNumber = "0001067983-26-000103" },
+                new ProcessedFiling { AccessionNumber = "0001067983-26-000104" }
+            );
+            await seed.SaveChangesAsync();
+            await new HoldingsImportFailureRepository(seed).EnqueueRecovery(
+                "0001067983-26-000101",
+                "1067983",
+                new DateOnly(2026, 5, 1),
+                CancellationToken.None
+            );
+        }
+
+        var interruptQ2Amendment = true;
+        var edgar = Substitute.For<ISecEdgarClient>();
+        edgar
+            .GetCompanyFilings("1067983", null, Arg.Any<DateOnly?>(), Arg.Any<DateOnly?>())
+            .Returns(
+                new List<FilingData>
+                {
+                    new()
+                    {
+                        AccessionNumber = "0001067983-26-000101",
+                        Form = "13F-HR",
+                        FilingDate = new(2026, 5, 1),
+                        ReportDate = q1,
+                    },
+                    new()
+                    {
+                        AccessionNumber = "0001067983-26-000102",
+                        Form = "13F-HR",
+                        FilingDate = new(2026, 8, 1),
+                        ReportDate = q2,
+                    },
+                    new()
+                    {
+                        AccessionNumber = "0001067983-26-000103",
+                        Form = "13F-HR/A",
+                        FilingDate = new(2026, 8, 20),
+                        ReportDate = q2,
+                    },
+                    new()
+                    {
+                        AccessionNumber = "0001067983-26-000104",
+                        Form = "13F-HR",
+                        FilingDate = new(2026, 11, 1),
+                        ReportDate = q3,
+                    },
+                }
+            );
+        edgar
+            .GetFilingArtifactNames("1067983", Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                var accession = call.ArgAt<string>(1);
+                if (accession == "0001067983-26-000103" && interruptQ2Amendment)
+                    throw new OperationCanceledException();
+                return new List<string> { "primary_doc.xml", "infotable.xml" };
+            });
+        edgar
+            .GetDocumentFileBytes(
+                "1067983",
+                Arg.Any<string>(),
+                Arg.Any<string>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(call =>
+            {
+                var accession = call.ArgAt<string>(1);
+                var file = call.ArgAt<string>(2);
+                var (period, isAmendment, shares) = accession switch
+                {
+                    "0001067983-26-000101" => ("03-31-2026", false, 800),
+                    "0001067983-26-000102" => ("06-30-2026", false, 1000),
+                    "0001067983-26-000103" => ("06-30-2026", true, 5000),
+                    _ => ("09-30-2026", false, 9000),
+                };
+                var xml = file.Equals("primary_doc.xml", StringComparison.OrdinalIgnoreCase)
+                    ? BuildCoverXml("0001067983", period, isAmendment)
+                    : BuildInfoTableXml(shares);
+                return Encoding.UTF8.GetBytes(xml);
+            });
+
+        var contexts = new List<EquiblesFinancialDbContext>();
+        try
+        {
+            var (recoveryFactory, _) = BuildRealRecovery(edgar, contexts);
+            await using (var db1 = fixture.CreateDbContext())
+            {
+                var act = () =>
+                    recoveryFactory(db1).Recover(new DateOnly(2020, 1, 1), CancellationToken.None);
+                await act.Should().ThrowAsync<OperationCanceledException>();
+            }
+
+            await using (var mid = fixture.CreateDbContext())
+            {
+                // Q2-orig already overwrote Q2-amend, and Q1 is now stored in InstitutionalHolding.
+                var q2Holding = await mid.Set<InstitutionalHolding>()
+                    .AsNoTracking()
+                    .SingleAsync(h => h.ReportDate == q2);
+                q2Holding.Shares.Should().Be(1000);
+                (
+                    await mid.Set<InstitutionalHolding>()
+                        .AsNoTracking()
+                        .AnyAsync(h => h.AccessionNumber == "0001067983-26-000101")
+                )
+                    .Should()
+                    .BeTrue();
+
+                // Q2-amend was durably persisted as StoredReplay (leaving GetWithheld clean) and Q3 was not.
+                var midFailures = await mid.Set<HoldingsImportFailure>()
+                    .AsNoTracking()
+                    .ToDictionaryAsync(r => r.AccessionNumber);
+                midFailures.Should().ContainKey("0001067983-26-000103");
+                midFailures["0001067983-26-000103"]
+                    .Reason.Should()
+                    .Be(HoldingsImportFailureReason.StoredReplay);
+                midFailures["0001067983-26-000103"].ResolvedAt.Should().BeNull();
+                midFailures.Should().NotContainKey("0001067983-26-000104");
+                var withheld = await new HoldingsImportFailureRepository(mid)
+                    .GetWithheld()
+                    .Select(r => r.AccessionNumber)
+                    .ToListAsync();
+                withheld.Should().NotContain("0001067983-26-000103");
+
+                // Make rows due again for the resumed cycle.
+                await mid.Set<HoldingsImportFailure>()
+                    .ExecuteUpdateAsync(s =>
+                        s.SetProperty(r => r.NextAttemptAt, DateTime.UtcNow.AddMinutes(-1))
+                    );
+            }
+
+            interruptQ2Amendment = false;
+            await using (var db2 = fixture.CreateDbContext())
+                await recoveryFactory(db2)
+                    .Recover(new DateOnly(2020, 1, 1), CancellationToken.None);
+
+            await using var verify = fixture.CreateDbContext();
+            var restoredQ2 = await verify
+                .Set<InstitutionalHolding>()
+                .AsNoTracking()
+                .SingleAsync(h => h.ReportDate == q2);
+            restoredQ2.AccessionNumber.Should().Be("0001067983-26-000103");
+            restoredQ2.Shares.Should().Be(5000);
+            var finalRows = await verify.Set<HoldingsImportFailure>().AsNoTracking().ToListAsync();
+            finalRows.Should().OnlyContain(r => r.ResolvedAt != null);
+            await edgar
+                .DidNotReceive()
+                .GetFilingArtifactNames(
+                    "1067983",
+                    "0001067983-26-000104",
+                    Arg.Any<CancellationToken>()
+                );
+        }
+        finally
+        {
+            foreach (var ctx in contexts)
+                ctx.Dispose();
+        }
+    }
+
+    [Fact]
+    public async Task Recovery_InterruptedAfterVacatedDateWrite_PersistsAndRestoresVacatedBookOnResume()
+    {
+        var q1 = new DateOnly(2026, 3, 31);
+        var q2 = new DateOnly(2026, 6, 30);
+        var q3 = new DateOnly(2026, 9, 30);
+        var issuer = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Id: Guid.NewGuid(),
+            Ticker: "AAPL",
+            Name: "Apple Inc",
+            Cik: "0000320193",
+            Cusip: "037833100"
+        );
+        var holder = new InstitutionalHolder { Cik = "1067983", Name = "BIG FUND" };
+        await using (var seed = fixture.CreateDbContext())
+        {
+            seed.AddRange(issuer, holder);
+            // Filing 000010 was previously stored under q1 (stale period); its true period is q2.
+            seed.Add(
+                new InstitutionalHolding
+                {
+                    EquityIssuerId = issuer.Id,
+                    InstitutionalHolderId = holder.Id,
+                    ReportDate = q1,
+                    FilingDate = new DateOnly(2026, 5, 1),
+                    FilingType = FilingType.Form13F,
+                    AccessionNumber = "0001067983-26-000010",
+                    Shares = 900,
+                    Value = 90_000,
+                    ShareType = ShareType.Shares,
+                    Cusip = "037833100",
+                }
+            );
+            seed.AddRange(
+                new ProcessedFiling { AccessionNumber = "0001067983-26-000011" },
+                new ProcessedFiling { AccessionNumber = "0001067983-26-000012" }
+            );
+            await seed.SaveChangesAsync();
+            await new HoldingsImportFailureRepository(seed).EnqueueRecovery(
+                "0001067983-26-000010",
+                "1067983",
+                new DateOnly(2026, 5, 1),
+                CancellationToken.None,
+                reason: HoldingsImportFailureReason.StoredReplay
+            );
+        }
+
+        var interruptQ1Amendment = true;
+        var edgar = Substitute.For<ISecEdgarClient>();
+        edgar
+            .GetCompanyFilings("1067983", null, Arg.Any<DateOnly?>(), Arg.Any<DateOnly?>())
+            .Returns(
+                new List<FilingData>
+                {
+                    new()
+                    {
+                        AccessionNumber = "0001067983-26-000010",
+                        Form = "13F-HR",
+                        FilingDate = new(2026, 5, 1),
+                        ReportDate = q2,
+                    },
+                    new()
+                    {
+                        AccessionNumber = "0001067983-26-000011",
+                        Form = "13F-HR/A",
+                        FilingDate = new(2026, 6, 1),
+                        ReportDate = q1,
+                    },
+                    new()
+                    {
+                        AccessionNumber = "0001067983-26-000012",
+                        Form = "13F-HR",
+                        FilingDate = new(2026, 11, 1),
+                        ReportDate = q3,
+                    },
+                }
+            );
+        edgar
+            .GetFilingArtifactNames("1067983", Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                var accession = call.ArgAt<string>(1);
+                if (accession == "0001067983-26-000011" && interruptQ1Amendment)
+                    throw new OperationCanceledException();
+                return new List<string> { "primary_doc.xml", "infotable.xml" };
+            });
+        edgar
+            .GetDocumentFileBytes(
+                "1067983",
+                Arg.Any<string>(),
+                Arg.Any<string>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(call =>
+            {
+                var accession = call.ArgAt<string>(1);
+                var file = call.ArgAt<string>(2);
+                var isQ1Amend = accession == "0001067983-26-000011";
+                var xml = file.Equals("primary_doc.xml", StringComparison.OrdinalIgnoreCase)
+                    ? BuildCoverXml(
+                        "0001067983",
+                        isQ1Amend ? "03-31-2026" : "06-30-2026",
+                        isQ1Amend
+                    )
+                    : BuildInfoTableXml(isQ1Amend ? 4000 : 1200);
+                return Encoding.UTF8.GetBytes(xml);
+            });
+
+        var contexts = new List<EquiblesFinancialDbContext>();
+        try
+        {
+            var (recoveryFactory, _) = BuildRealRecovery(edgar, contexts);
+            await using (var db1 = fixture.CreateDbContext())
+            {
+                var act = () =>
+                    recoveryFactory(db1).Recover(new DateOnly(2020, 1, 1), CancellationToken.None);
+                await act.Should().ThrowAsync<OperationCanceledException>();
+            }
+
+            await using (var mid = fixture.CreateDbContext())
+            {
+                // The stale q1 row is already vacated; q1-amend must be persisted as StoredReplay.
+                (
+                    await mid.Set<InstitutionalHolding>()
+                        .AsNoTracking()
+                        .AnyAsync(h => h.ReportDate == q1)
+                )
+                    .Should()
+                    .BeFalse();
+                var midFailures = await mid.Set<HoldingsImportFailure>()
+                    .AsNoTracking()
+                    .ToDictionaryAsync(r => r.AccessionNumber);
+                midFailures.Should().ContainKey("0001067983-26-000011");
+                midFailures["0001067983-26-000011"]
+                    .Reason.Should()
+                    .Be(HoldingsImportFailureReason.StoredReplay);
+                midFailures["0001067983-26-000011"].ResolvedAt.Should().BeNull();
+                midFailures.Should().NotContainKey("0001067983-26-000012");
+
+                await mid.Set<HoldingsImportFailure>()
+                    .ExecuteUpdateAsync(s =>
+                        s.SetProperty(r => r.NextAttemptAt, DateTime.UtcNow.AddMinutes(-1))
+                    );
+            }
+
+            interruptQ1Amendment = false;
+            await using (var db2 = fixture.CreateDbContext())
+                await recoveryFactory(db2)
+                    .Recover(new DateOnly(2020, 1, 1), CancellationToken.None);
+
+            await using var verify = fixture.CreateDbContext();
+            var q1Restored = await verify
+                .Set<InstitutionalHolding>()
+                .AsNoTracking()
+                .SingleAsync(h => h.ReportDate == q1);
+            q1Restored.AccessionNumber.Should().Be("0001067983-26-000011");
+            q1Restored.Shares.Should().Be(4000);
+            var finalRows = await verify.Set<HoldingsImportFailure>().AsNoTracking().ToListAsync();
+            finalRows.Should().OnlyContain(r => r.ResolvedAt != null);
+            await edgar
+                .DidNotReceive()
+                .GetFilingArtifactNames(
+                    "1067983",
+                    "0001067983-26-000012",
+                    Arg.Any<CancellationToken>()
+                );
+        }
+        finally
+        {
+            foreach (var ctx in contexts)
+                ctx.Dispose();
+        }
+    }
+
+    [Fact]
+    public async Task GetStored13FReportDates_TreatsZeroRestatementRollupAsStored_AndHandlesNullDeclaredTotalValue()
+    {
+        var q1 = new DateOnly(2026, 3, 31);
+        var holder = new InstitutionalHolder { Cik = "123", Name = "Manager" };
+        await using var db = fixture.CreateDbContext();
+        db.Add(holder);
+        db.AddRange(
+            new InstitutionalFiling
+            {
+                InstitutionalHolderId = holder.Id,
+                ReportDate = q1,
+                FilingDate = new DateOnly(2026, 5, 1),
+                AccessionNumber = "zero-restatement",
+                FilingType = FilingType.Form13F,
+                IsAmendment = true,
+                PositionCount = 0,
+                DeclaredPositionCount = 0,
+                DeclaredTotalValue = 0,
+            },
+            new InstitutionalFiling
+            {
+                InstitutionalHolderId = holder.Id,
+                ReportDate = q1,
+                FilingDate = new DateOnly(2026, 5, 2),
+                AccessionNumber = "rollup-null-declared",
+                FilingType = FilingType.Form13F,
+                IsAmendment = true,
+                PositionCount = 0,
+                DeclaredPositionCount = null,
+                DeclaredTotalValue = null,
+            }
+        );
+        await db.SaveChangesAsync();
+
+        var rows = await new InstitutionalHoldingRepository(db).GetStored13FReportDates(
+            ["zero-restatement", "rollup-null-declared"],
+            CancellationToken.None
+        );
+
+        var byAccession = rows.ToDictionary(r => r.AccessionNumber);
+        byAccession["zero-restatement"].ReportDate.Should().Be(q1);
+        byAccession["zero-restatement"]
+            .HasStoredHoldings.Should()
+            .BeTrue("a verified zero-position restatement rollup is already stored");
+        byAccession["rollup-null-declared"].ReportDate.Should().Be(q1);
+        byAccession["rollup-null-declared"].HasStoredHoldings.Should().BeFalse();
+    }
+
+    private (
+        Func<EquiblesFinancialDbContext, HoldingsImportRecoveryService> RecoveryFactory,
+        Realtime13FIngestionService Ingestion
+    ) BuildRealRecovery(ISecEdgarClient edgar, List<EquiblesFinancialDbContext> contexts)
+    {
+        var scopeFactory = Substitute.For<IServiceScopeFactory>();
+        scopeFactory
+            .CreateScope()
+            .Returns(_ =>
+            {
+                var ctx = fixture.CreateDbContext();
+                contexts.Add(ctx);
+                var sp = Substitute.For<IServiceProvider>();
+                sp.GetService(typeof(EquiblesFinancialDbContext)).Returns(ctx);
+                sp.GetService(typeof(EquityIssuerRepository))
+                    .Returns(new EquityIssuerRepository(ctx));
+                sp.GetService(typeof(InstitutionalHolderRepository))
+                    .Returns(new InstitutionalHolderRepository(ctx));
+                sp.GetService(typeof(InstitutionalHoldingRepository))
+                    .Returns(new InstitutionalHoldingRepository(ctx));
+                sp.GetService(typeof(ProcessedFilingRepository))
+                    .Returns(new ProcessedFilingRepository(ctx));
+                sp.GetService(typeof(HoldingsImportFailureRepository))
+                    .Returns(new HoldingsImportFailureRepository(ctx));
+                var scope = Substitute.For<IServiceScope>();
+                scope.ServiceProvider.Returns(sp);
+                return scope;
+            });
+        var prices = Substitute.For<IStockPriceProvider>();
+        prices
+            .GetClosingPrices(
+                Arg.Any<IEnumerable<(Guid, string, DateOnly)>>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(call =>
+            {
+                var dict = new Dictionary<(Guid, string, DateOnly), decimal>();
+                foreach (
+                    var (id, ticker, date) in call.ArgAt<IEnumerable<(Guid, string, DateOnly)>>(0)
+                )
+                    dict[(id, ticker, date)] = 100m;
+                return Task.FromResult(dict);
+            });
+        var importService = new HoldingsImportService(
+            scopeFactory,
+            Substitute.For<ILogger<HoldingsImportService>>(),
+            Options.Create(new WorkerOptions()),
+            prices,
+            Substitute.For<MassTransit.IBus>()
+        );
+        var ingestion = new Realtime13FIngestionService(
+            edgar,
+            new Filing13FXmlParser(),
+            new Realtime13FArchiveBuilder(),
+            importService,
+            scopeFactory,
+            Substitute.For<ILogger<Realtime13FIngestionService>>()
+        );
+        return (
+            db => new HoldingsImportRecoveryService(
+                new HoldingsImportFailureRepository(db),
+                new InstitutionalHoldingRepository(db),
+                new RealtimeSweepStateRepository(db),
+                edgar,
+                ingestion,
+                Substitute.For<ILogger<HoldingsImportRecoveryService>>()
+            ),
+            ingestion
+        );
+    }
+
+    private static string BuildCoverXml(
+        string paddedCik,
+        string reportDateMmDdYyyy,
+        bool isAmendment
+    ) =>
+        $"""
+            <edgarSubmission xmlns="http://www.sec.gov/edgar/thirteenffiler">
+              <headerData><filerInfo><filer><credentials><cik>{paddedCik}</cik></credentials></filer></filerInfo></headerData>
+              <formData><coverPage>
+                <reportCalendarOrQuarter>{reportDateMmDdYyyy}</reportCalendarOrQuarter>
+                <isAmendment>{(isAmendment ? "true" : "false")}</isAmendment>
+                {(
+                isAmendment
+                    ? "<amendmentInfo><amendmentType>RESTATEMENT</amendmentType></amendmentInfo>"
+                    : ""
+            )}
+                <filingManager><name>BIG FUND</name></filingManager>
+                <form13FFileNumber>028-1</form13FFileNumber>
+              </coverPage></formData>
+            </edgarSubmission>
+            """;
+
+    private static string BuildInfoTableXml(long shares) =>
+        $"""
+            <informationTable xmlns="http://www.sec.gov/edgar/document/thirteenf/informationtable">
+              <infoTable>
+                <nameOfIssuer>APPLE INC</nameOfIssuer><titleOfClass>COM</titleOfClass>
+                <cusip>037833100</cusip><value>{shares * 100}</value>
+                <shrsOrPrnAmt><sshPrnamt>{shares}</sshPrnamt><sshPrnamtType>SH</sshPrnamtType></shrsOrPrnAmt>
+                <investmentDiscretion>SOLE</investmentDiscretion>
+                <votingAuthority><Sole>{shares}</Sole><Shared>0</Shared><None>0</None></votingAuthority>
+              </infoTable>
+            </informationTable>
+            """;
 }

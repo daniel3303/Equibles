@@ -2601,7 +2601,7 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
     /// <summary>
     /// All stored 13F report dates for <paramref name="accessions"/> across holdings, filing
     /// rollups, and recorded submissions in one query, tagging accessions that already hold stored
-    /// position rows.
+    /// position rows or verified zero-position restatement rollups.
     /// </summary>
     public Task<List<Stored13FAccessionDate>> GetStored13FReportDates(
         IReadOnlyCollection<string> accessions,
@@ -2621,7 +2621,8 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
                     WHERE "FilingType" = {(int)FilingType.Form13F}
                       AND "AccessionNumber" = ANY({accessionArray})
                     UNION ALL
-                    SELECT "AccessionNumber", "ReportDate", FALSE AS "HasStoredHoldings"
+                    SELECT "AccessionNumber", "ReportDate",
+                           COALESCE("IsAmendment" AND "PositionCount" = 0 AND "DeclaredTotalValue" = 0, FALSE) AS "HasStoredHoldings"
                     FROM "InstitutionalFiling"
                     WHERE "FilingType" = {(int)FilingType.Form13F}
                       AND "AccessionNumber" = ANY({accessionArray})

@@ -219,6 +219,15 @@ public class HoldingsImportRecoveryService(
                     : replay.ClosedWithoutRows.TryGetValue(accession, out var closure) ? closure
                     : null
             );
+        // Walk-enqueued StoredReplay obligations were inserted after startedAt, so each settles
+        // against the timestamp recorded immediately before its own import attempt ran.
+        foreach (var (accession, attemptedAt) in replay.EnqueuedResolvable)
+            await failures.Resolve(
+                accession,
+                cancellationToken,
+                attemptedAt,
+                replay.ClosedWithoutRows.TryGetValue(accession, out var closure) ? closure : null
+            );
         if (resolved.Count == 0)
         {
             logger.LogDebug(
