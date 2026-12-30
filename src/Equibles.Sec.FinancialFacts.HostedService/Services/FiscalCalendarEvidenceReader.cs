@@ -83,13 +83,7 @@ public class FiscalCalendarEvidenceReader(
         IReadOnlyCollection<(DateOnly Start, DateOnly End)> incomingAnnualPeriods,
         CancellationToken cancellationToken
     ) =>
-        Read(
-            document.EquityIssuerId,
-            incomingAnnualPeriods,
-            document,
-            filerCik,
-            cancellationToken
-        );
+        Read(document.EquityIssuerId, incomingAnnualPeriods, document, filerCik, cancellationToken);
 
     private async Task<HistoricalFiscalCalendar> Read(
         Guid issuerId,

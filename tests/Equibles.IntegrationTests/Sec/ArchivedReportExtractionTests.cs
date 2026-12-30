@@ -66,7 +66,12 @@ public class ArchivedReportExtractionTests(ParadeDbFixture fixture) : ParadeDbMc
     [Fact]
     public async Task DoWork_WithoutAnAllowance_LeavesArchivedReportsUnread()
     {
-        var annual = await SeedArchived(await SeedIssuer(), DocumentType.TenK, YearEnd, YearRevenue);
+        var annual = await SeedArchived(
+            await SeedIssuer(),
+            DocumentType.TenK,
+            YearEnd,
+            YearRevenue
+        );
 
         await Sweep(allowance: 0);
 
@@ -650,9 +655,7 @@ public class ArchivedReportExtractionTests(ParadeDbFixture fixture) : ParadeDbMc
     {
         await using var context = Fixture.CreateDbContext();
         return await ArchivedReportExtraction
-            .InReadingOrder(
-                ArchivedReportExtraction.SelectDue(context)
-            )
+            .InReadingOrder(ArchivedReportExtraction.SelectDue(context))
             .Select(due => due.Document.Id)
             .ToListAsync();
     }

@@ -588,21 +588,26 @@ public class XbrlFactExtractionService
             .Select(f => (Start: f.PeriodStart, End: f.PeriodEnd))
             .Distinct()
             .ToArray();
-        var calendar = archived != null
-            ? await ArchivedCalendar(
-                document,
-                archived.FilerCik,
-                incomingAnnualPeriods,
-                cancellationToken
-            )
-            : _calendarReader == null
-                ? new HistoricalFiscalCalendar(
-                    [],
-                    [],
-                    stock.FiscalYearEndMonth,
-                    stock.FiscalYearEndDay
+        var calendar =
+            archived != null
+                ? await ArchivedCalendar(
+                    document,
+                    archived.FilerCik,
+                    incomingAnnualPeriods,
+                    cancellationToken
                 )
-                : await _calendarReader.Read(stock.Id, incomingAnnualPeriods, cancellationToken);
+                : _calendarReader == null
+                    ? new HistoricalFiscalCalendar(
+                        [],
+                        [],
+                        stock.FiscalYearEndMonth,
+                        stock.FiscalYearEndDay
+                    )
+                    : await _calendarReader.Read(
+                        stock.Id,
+                        incomingAnnualPeriods,
+                        cancellationToken
+                    );
         // A calendar read can open other filings. Finish it before taking the issuer and
         // document locks, then keep both through withdrawals, dimensions and consolidated fills.
         await using var reportLock = esef
