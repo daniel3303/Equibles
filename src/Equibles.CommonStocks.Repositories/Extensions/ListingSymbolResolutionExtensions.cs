@@ -443,7 +443,7 @@ public static class ListingSymbolResolutionExtensions
     }
 
     /// <summary>
-    /// <see cref="CommonStockRepositoryExtensions.ResolveByTickerIncludingDelisted"/> that also accepts
+    /// <see cref="CommonStockRepositoryExtensions.ResolveCompanyHistoryIncludingDelisted"/> that also accepts
     /// a venue symbol, for readers keyed by the issuer alone (financial statements and facts).
     /// </summary>
     public static async Task<(EquityIssuer Stock, string Error)> ResolveIssuerIncludingDelisted(
@@ -457,7 +457,7 @@ public static class ListingSymbolResolutionExtensions
             return (venueStock, venueError);
         }
 
-        var (stock, error) = await repository.ResolveByTickerIncludingDelisted(symbol);
+        var (stock, error) = await repository.ResolveCompanyHistoryIncludingDelisted(symbol);
         if (stock != null)
             return (stock, null);
         var suffixed = await repository.ResolveSuffixAfterUsMiss(symbol, error);

@@ -378,6 +378,22 @@ public static class CommonStockRepositoryExtensions
         return delistedMainLine ? (former, main.Ticker, null) : (null, null, error);
     }
 
+    /// <summary>
+    /// A company-level history read keeps the ordinary ticker lookup and checks whether the company can stand for a
+    /// requested US listing ID. Registrant documents can still be found by the unguarded issuer-identity lookup.
+    /// </summary>
+    public static async Task<(
+        EquityIssuer Stock,
+        string Error
+    )> ResolveCompanyHistoryIncludingDelisted(this EquityIssuerRepository repository, string ticker)
+    {
+        if (!UsListingId.TryParse(ticker, out var listingId))
+            return await repository.ResolveByTickerIncludingDelisted(ticker);
+
+        var (stock, _, error) = await repository.ResolveListingForHistory(listingId);
+        return (stock, error);
+    }
+
     private static async Task<(
         EquityIssuer Stock,
         string ReadTicker,
@@ -394,6 +410,7 @@ public static class CommonStockRepositoryExtensions
             main is { MarketCountryCode: "US" }
             && !main.WasReferenceListed
             && !line.WasReferenceListed
+            && !IsFundRegistrant(stock)
             ? (stock, main.Ticker, null)
             : (
                 null,
@@ -401,6 +418,16 @@ public static class CommonStockRepositoryExtensions
                 $"{UsListingId.Describe(stock.Name, line)}: this data is kept for the company as a whole, so it cannot be read for this one listing."
             );
     }
+
+    // A series can leave the market before its own listing ever acquires a reference flag. The SEC's issuer type or
+    // two US reference listings establish a fund registrant even when neither the requested nor main line carries one.
+    private static bool IsFundRegistrant(EquityIssuer stock) =>
+        string.Equals(stock.EntityType, "investment", StringComparison.OrdinalIgnoreCase)
+        || stock
+            .Securities.SelectMany(security => security.Listings)
+            .Where(listing => listing.MarketCountryCode == "US" && listing.IsReferenceListed)
+            .Skip(1)
+            .Any();
 
     /// <summary>
     /// What a bare ticker no current US issuer answers held before, read from retired US listings under the

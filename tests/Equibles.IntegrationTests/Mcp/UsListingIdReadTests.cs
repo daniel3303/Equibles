@@ -25,6 +25,7 @@ using Equibles.Sec.FinancialFacts.Repositories;
 using Equibles.Sec.Mcp.Tools;
 using Equibles.Sec.Repositories;
 using Equibles.TestSupport;
+using FluentAssertions.Execution;
 using Microsoft.EntityFrameworkCore;
 using Xunit;
 
@@ -428,6 +429,83 @@ public class UsListingIdReadTests(ParadeDbFixture fixture) : UsListingIdTestBase
             .Should()
             .Contain("Loan Fund")
             .And.NotContain("Tobacco Fund");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CompanyTools_ById_RefuseAClosedFundWithoutItsOwnReferenceFlag(
+        bool investmentIssuer
+    )
+    {
+        string[] references = investmentIssuer ? [] : ["REFONE", "REFTWO", "REFTHREE"];
+        var issuer = EquityIssuerSeed.Create(
+            Ticker: "MAINF",
+            Name: "Fund registrant",
+            Cik: "4712",
+            SecondaryTickers: [.. references],
+            ReferenceTickers: [.. references]
+        );
+        issuer.EntityType = investmentIssuer ? "investment" : null;
+        var ended = AddLine(issuer, "ENDED", new DateOnly(2020, 6, 9));
+        var siblingHolder = new InstitutionalHolder { Cik = "4713", Name = "Main fund holder" };
+        var holding = Holding(issuer, siblingHolder, new DateOnly(2020, 3, 31));
+        holding.ListedTicker = "MAINF";
+        DbContext.AddRange(issuer, siblingHolder, holding);
+        await DbContext.SaveChangesAsync();
+        DbContext.ChangeTracker.Clear();
+
+        var id = $"{ended.Id}";
+        var opening = UsListingId.Describe(issuer.Name, ended);
+        var refusal =
+            $"{opening}: this data is kept for the company as a whole, so it cannot be read for this one listing.";
+        var statements = new FinancialStatementTools(
+            new StatementFactRepository(DbContext),
+            new FinancialConceptRepository(DbContext),
+            Issuers(),
+            new StockSplitRepository(DbContext),
+            ErrorManager,
+            NullLogger<FinancialStatementTools>()
+        );
+        var facts = new FinancialFactsTools(
+            new StatementFactRepository(DbContext),
+            new FinancialConceptRepository(DbContext),
+            Issuers(),
+            new StockSplitRepository(DbContext),
+            ErrorManager,
+            NullLogger<FinancialFactsTools>()
+        );
+        var insiders = new InsiderTradingTools(
+            new InsiderTransactionRepository(DbContext),
+            new InsiderOwnerRepository(DbContext),
+            new Form144FilingRepository(DbContext),
+            Issuers(),
+            new StockSplitRepository(DbContext),
+            ErrorManager,
+            NullLogger<InsiderTradingTools>()
+        );
+
+        var statement = await statements.GetFinancialStatement(id, statement: "income");
+        var fact = await facts.GetFinancialFact(id, "revenue");
+        var trades = await insiders.GetInsiderTransactions(id);
+        var holders = await Institutions().GetTopHolders(id);
+
+        using var scope = new AssertionScope();
+        foreach (
+            var (reader, answer) in new[]
+            {
+                ("statements", statement),
+                ("facts", fact),
+                ("insider transactions", trades),
+                ("top holders", holders),
+            }
+        )
+            answer
+                .Should()
+                .StartWith(opening, reader)
+                .And.EndWith(refusal, reader)
+                .And.NotContain("MAINF", reader)
+                .And.NotContain("Main fund holder", reader);
     }
 
     [Fact]

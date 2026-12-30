@@ -154,7 +154,7 @@ public class InsiderTradingTools
                 }
 
                 var (stock, stockError) =
-                    await _commonStockRepository.ResolveByTickerIncludingDelisted(ticker);
+                    await _commonStockRepository.ResolveCompanyHistoryIncludingDelisted(ticker);
                 if (stockError != null)
                 {
                     var suffixed = await _commonStockRepository.ResolveSuffixAfterUsMiss(
@@ -488,7 +488,7 @@ public class InsiderTradingTools
             async () =>
             {
                 var (stock, stockError) =
-                    await _commonStockRepository.ResolveByTickerIncludingDelisted(ticker);
+                    await _commonStockRepository.ResolveCompanyHistoryIncludingDelisted(ticker);
                 if (stockError != null)
                     return McpToolExecutor.MarkTickerResolutionError(ticker, stockError);
 
@@ -593,7 +593,7 @@ public class InsiderTradingTools
             async () =>
             {
                 var (stock, stockError) =
-                    await _commonStockRepository.ResolveByTickerIncludingDelisted(ticker);
+                    await _commonStockRepository.ResolveCompanyHistoryIncludingDelisted(ticker);
                 if (stockError != null)
                     return McpToolExecutor.MarkTickerResolutionError(ticker, stockError);
 

@@ -59,9 +59,8 @@ public class InsiderTradingPlanTools
         return _runner.Execute(
             async () =>
             {
-                var (stock, stockError) = await _issuerRepository.ResolveByTickerIncludingDelisted(
-                    ticker
-                );
+                var (stock, stockError) =
+                    await _issuerRepository.ResolveCompanyHistoryIncludingDelisted(ticker);
                 if (stockError != null)
                     return McpToolExecutor.MarkTickerResolutionError(ticker, stockError);
 
