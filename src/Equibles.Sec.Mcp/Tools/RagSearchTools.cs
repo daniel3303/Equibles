@@ -54,6 +54,7 @@ public class RagSearchTools
     private readonly DocumentRepository _documentRepository;
     private readonly IFileManager _fileManager;
     private readonly IDocumentExcerptLinkBuilder _excerptLinkBuilder;
+    private readonly IDocumentMetadataAnnotator _metadataAnnotator;
     private readonly IListingFilingSource _listingFilingSource;
     private readonly ILogger<RagSearchTools> _logger;
     private readonly McpToolRunner _runner;
@@ -64,9 +65,9 @@ public class RagSearchTools
     // Optional: without the fund directory a fund's ticker searches its registrant's filings as a whole.
     private readonly FundSeriesRepository _fundSeriesRepository;
 
-    // The excerpt link builder and listing filing source are optional by design — no framework
-    // registration exists, and the container falls back to null on deployments without a public
-    // viewer or non-US filing registers.
+    // The excerpt link builder, metadata annotator, and listing filing source are optional by design —
+    // no framework registration exists, and the container falls back to null on deployments without a
+    // public viewer, extra document metadata, or non-US filing registers.
     public RagSearchTools(
         IRagManager ragManager,
         ISecDocumentService secDocumentService,
@@ -78,7 +79,8 @@ public class RagSearchTools
         IDocumentExcerptLinkBuilder excerptLinkBuilder = null,
         IListingFilingSource listingFilingSource = null,
         IRetiredTickerSource retiredTickers = null,
-        FundSeriesRepository fundSeriesRepository = null
+        FundSeriesRepository fundSeriesRepository = null,
+        IDocumentMetadataAnnotator metadataAnnotator = null
     )
     {
         _fundSeriesRepository = fundSeriesRepository;
@@ -89,6 +91,7 @@ public class RagSearchTools
         _documentRepository = documentRepository;
         _fileManager = fileManager;
         _excerptLinkBuilder = excerptLinkBuilder;
+        _metadataAnnotator = metadataAnnotator;
         _listingFilingSource = listingFilingSource;
         _logger = logger;
         _runner = new McpToolRunner(logger, errorManager.AsMcpErrorReporter());
@@ -350,7 +353,9 @@ public class RagSearchTools
                         maxResults,
                         _excerptLinkBuilder,
                         maxExcerptChars,
-                        cancellationToken
+                        cancellationToken,
+                        _metadataAnnotator,
+                        _logger
                     );
                     if (!scan.ReadableNoMatch || !DocumentKeywordScan.WarrantsSemanticRescue(query))
                         return scan.Text;

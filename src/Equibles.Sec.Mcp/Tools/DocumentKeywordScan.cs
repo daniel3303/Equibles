@@ -7,6 +7,7 @@ using Equibles.Sec.BusinessLogic.Search;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.Mcp.Captures;
 using Equibles.Sec.Repositories;
+using Microsoft.Extensions.Logging;
 
 namespace Equibles.Sec.Mcp.Tools;
 
@@ -36,7 +37,9 @@ internal static class DocumentKeywordScan
         int maxResults,
         IDocumentExcerptLinkBuilder linkBuilder = null,
         int maxExcerptChars = 0,
-        CancellationToken cancellationToken = default
+        CancellationToken cancellationToken = default,
+        IDocumentMetadataAnnotator metadataAnnotator = null,
+        ILogger logger = null
     ) =>
         (
             await Scan(
@@ -47,7 +50,9 @@ internal static class DocumentKeywordScan
                 maxResults,
                 linkBuilder,
                 maxExcerptChars,
-                cancellationToken
+                cancellationToken,
+                metadataAnnotator,
+                logger
             )
         ).Text;
 
@@ -61,7 +66,9 @@ internal static class DocumentKeywordScan
         int maxResults,
         IDocumentExcerptLinkBuilder linkBuilder = null,
         int maxExcerptChars = 0,
-        CancellationToken cancellationToken = default
+        CancellationToken cancellationToken = default,
+        IDocumentMetadataAnnotator metadataAnnotator = null,
+        ILogger logger = null
     )
     {
         var (document, lines, error) = await LoadDocumentLines(
@@ -103,6 +110,9 @@ internal static class DocumentKeywordScan
         result.AppendLine(
             $"Keyword search for \"{keyword}\" in {DocumentTextFormat.Header(document)} — {McpFormat.WholeNumber(allMatches.Count)} matching line(s):"
         );
+        var annotation = await AnnotateOne(metadataAnnotator, document, logger, cancellationToken);
+        if (annotation != null)
+            result.AppendLine(annotation);
         result.AppendLine();
 
         var (clipped, blocks) = AppendMatchBlocks(
@@ -130,6 +140,38 @@ internal static class DocumentKeywordScan
             )
         );
         return new KeywordScanResult(result.ToString(), false);
+    }
+
+    // Optional host metadata for one opened document; failures degrade to the plain header.
+    internal static async Task<string> AnnotateOne(
+        IDocumentMetadataAnnotator metadataAnnotator,
+        Document document,
+        ILogger logger,
+        CancellationToken cancellationToken
+    )
+    {
+        if (metadataAnnotator == null || document == null)
+            return null;
+        cancellationToken.ThrowIfCancellationRequested();
+        try
+        {
+            var annotations = await metadataAnnotator.Annotate([document], cancellationToken);
+            return
+                annotations != null
+                && annotations.TryGetValue(document.Id, out var line)
+                && !string.IsNullOrWhiteSpace(line)
+                ? line.Trim()
+                : null;
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            logger?.LogWarning(
+                exception,
+                "Annotating document {DocumentId} with host metadata failed",
+                document.Id
+            );
+            return null;
+        }
     }
 
     // A multi-word, OR-joined or currency-signed query is the kind exact mode misses although the
