@@ -66,6 +66,23 @@ public class FinancialFactRepositoryKnownOnTests
         Assert.Equal(3, await all.GetByIssuerId(Issuer).CountAsync());
     }
 
+    [Fact]
+    public async Task KnownOn_PreservesCatalogReferenceOnBothRepositories()
+    {
+        await using var db = await Seeded();
+        using var catalog = new FinancialConceptCatalog(_ =>
+            Task.FromResult<IReadOnlyList<ConceptKey>>([])
+        );
+
+        var factAsOf = new FinancialFactRepository(db, catalog).KnownOn(new DateOnly(2025, 6, 30));
+        var statementAsOf = new StatementFactRepository(db, catalog).KnownOn(
+            new DateOnly(2025, 6, 30)
+        );
+
+        Assert.Same(catalog, factAsOf.Catalog);
+        Assert.Same(catalog, statementAsOf.Catalog);
+    }
+
     private static async Task<EquiblesFinancialDbContext> Seeded()
     {
         var db = new EquiblesFinancialDbContext(

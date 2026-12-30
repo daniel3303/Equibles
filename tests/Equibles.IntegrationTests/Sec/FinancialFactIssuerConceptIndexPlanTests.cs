@@ -101,6 +101,238 @@ public class FinancialFactIssuerConceptIndexPlanTests(ParadeDbFixture fixture) :
             .And.NotContain("Seq Scan on \"FinancialFact\"");
     }
 
+    [Fact]
+    public async Task OperatingIncomeMistagBatchReads_WarmCatalogAndColdFallback_AvoidSeqScanAndKeepOuterIndexOnlyScan()
+    {
+        var issuers = Enumerable
+            .Range(0, 1_000)
+            .Select(index => new EquityIssuer { Name = $"Issuer {index}" })
+            .ToList();
+        var activeConcepts = new[]
+        {
+            (FactTaxonomy.UsGaap, "OperatingIncomeLoss"),
+            (FactTaxonomy.IfrsFull, "ProfitLossFromOperatingActivities"),
+            (FactTaxonomy.UsGaap, "Revenues"),
+            (FactTaxonomy.UsGaap, "GrossProfit"),
+            (FactTaxonomy.UsGaap, "OperatingCostsAndExpenses"),
+            (FactTaxonomy.UsGaap, "CostsAndExpenses"),
+            (FactTaxonomy.UsGaap, "OperatingExpenses"),
+            (FactTaxonomy.UsGaap, "Assets"),
+            (FactTaxonomy.UsGaap, "NetIncomeLoss"),
+            (FactTaxonomy.UsGaap, "Liabilities"),
+        }
+            .Select(pair => new FinancialConcept
+            {
+                Taxonomy = pair.Item1,
+                Tag = pair.Item2,
+                Label = pair.Item2,
+            })
+            .ToList();
+        // Realistic FinancialConcept table cardinality so planner selectivity on tag subqueries
+        // reflects a real taxonomy instead of a 10-row table where every alias matches half the rows.
+        var fillerConcepts = Enumerable
+            .Range(0, 120)
+            .Select(index => new FinancialConcept
+            {
+                Taxonomy = FactTaxonomy.UsGaap,
+                Tag = $"StandardFillerConcept{index:D3}",
+                Label = $"StandardFillerConcept{index:D3}",
+            })
+            .ToList();
+        var byTag = activeConcepts.ToDictionary(c => c.Tag);
+
+        await using (var db = fixture.CreateDbContext())
+        {
+            db.AddRange(issuers);
+            db.AddRange(activeConcepts);
+            db.AddRange(fillerConcepts);
+            var facts = new List<FinancialFact>(issuers.Count * 4 * activeConcepts.Count + 48_000);
+            for (var quarter = 0; quarter < 4; quarter++)
+            {
+                var start = new DateOnly(2023, 1, 1).AddMonths(3 * quarter);
+                var end = start.AddMonths(3).AddDays(-1);
+                var filed = end.AddDays(40);
+                for (var i = 0; i < issuers.Count; i++)
+                {
+                    var issuer = issuers[i];
+                    var accession = $"acc-{i:D4}-{quarter:D2}";
+                    var isMistaggedIssuer = i % 20 == 0;
+                    foreach (var concept in activeConcepts)
+                    {
+                        var value = concept.Tag switch
+                        {
+                            "Revenues" => 1_000m + quarter,
+                            "OperatingCostsAndExpenses" => 300m + quarter,
+                            "OperatingIncomeLoss" => isMistaggedIssuer
+                                ? 300m + quarter
+                                : 700m + quarter,
+                            _ => 500m + quarter,
+                        };
+                        facts.Add(
+                            new FinancialFact
+                            {
+                                EquityIssuerId = issuer.Id,
+                                FinancialConceptId = concept.Id,
+                                Unit = "USD",
+                                Value = value,
+                                PeriodType = FactPeriodType.Duration,
+                                PeriodStart = start,
+                                PeriodEnd = end,
+                                FiscalYear = start.Year,
+                                FiscalPeriod = SecFiscalPeriod.FullYear,
+                                Form = DocumentType.TenQ,
+                                FiledDate = filed,
+                                AccessionNumber = accession,
+                                DimensionsKey = "",
+                            }
+                        );
+                    }
+                }
+            }
+            // Give FinancialFact realistic concept diversity (130 distinct concepts instead of 10)
+            // so ANALYZE does not estimate the 8-tag revenue alias as 80% of the entire table.
+            var fillerStart = new DateOnly(2023, 1, 1);
+            var fillerEnd = new DateOnly(2023, 3, 31);
+            var fillerFiled = new DateOnly(2023, 5, 10);
+            for (var i = 0; i < 400; i++)
+            {
+                var issuer = issuers[i];
+                var accession = $"acc-{i:D4}-00";
+                foreach (var concept in fillerConcepts)
+                {
+                    facts.Add(
+                        new FinancialFact
+                        {
+                            EquityIssuerId = issuer.Id,
+                            FinancialConceptId = concept.Id,
+                            Unit = "USD",
+                            Value = 100m,
+                            PeriodType = FactPeriodType.Duration,
+                            PeriodStart = fillerStart,
+                            PeriodEnd = fillerEnd,
+                            FiscalYear = 2023,
+                            FiscalPeriod = SecFiscalPeriod.FullYear,
+                            Form = DocumentType.TenQ,
+                            FiledDate = fillerFiled,
+                            AccessionNumber = accession,
+                            DimensionsKey = "",
+                        }
+                    );
+                }
+            }
+            db.AddRange(facts);
+            await db.SaveChangesAsync();
+        }
+
+        await fixture.SettleForIndexOnlyReadsAsync("FinancialFact", "FinancialConcept");
+
+        using var catalog = new FinancialConceptCatalog(async ct =>
+        {
+            await using var ctx = fixture.CreateDbContext();
+            var taxonomies = FinancialConceptCatalog.StandardTaxonomies;
+            return await ctx.Set<FinancialConcept>()
+                .AsNoTracking()
+                .Where(c => taxonomies.Contains(c.Taxonomy))
+                .Select(c => new ConceptKey(c.Id, c.Taxonomy, c.Tag))
+                .ToListAsync(ct);
+        });
+        _ = await catalog.GetSnapshotAsync();
+
+        var operatingIncomeLines = new List<ConceptKey>
+        {
+            new(byTag["OperatingIncomeLoss"].Id, FactTaxonomy.UsGaap, "OperatingIncomeLoss"),
+            new(
+                byTag["ProfitLossFromOperatingActivities"].Id,
+                FactTaxonomy.IfrsFull,
+                "ProfitLossFromOperatingActivities"
+            ),
+        };
+        var floor = new DateOnly(2023, 1, 1);
+
+        foreach (var batchSize in new[] { 1, 10, 200 })
+        {
+            var batchIds = issuers.Take(batchSize).Select(i => i.Id).ToList();
+
+            var warmCapture = new CommandCapture();
+            await using var warmContext = fixture.CreateDbContext(options =>
+                options.AddInterceptors(warmCapture)
+            );
+            var warmRows = await new FinancialFactRepository(warmContext, catalog)
+                .GetConsolidatedByIssuerIds(batchIds, operatingIncomeLines)
+                .Where(f => f.PeriodEnd >= floor)
+                .Select(f => new
+                {
+                    f.Id,
+                    f.EquityIssuerId,
+                    f.FinancialConceptId,
+                    f.PeriodStart,
+                    f.PeriodEnd,
+                    f.Value,
+                    f.Unit,
+                    f.FiledDate,
+                    f.Form,
+                })
+                .ToListAsync();
+
+            var coldCapture = new CommandCapture();
+            await using var coldContext = fixture.CreateDbContext(options =>
+                options.AddInterceptors(coldCapture)
+            );
+            var coldRows = await new FinancialFactRepository(coldContext)
+                .GetConsolidatedByIssuerIds(batchIds, operatingIncomeLines)
+                .Where(f => f.PeriodEnd >= floor)
+                .Select(f => new
+                {
+                    f.Id,
+                    f.EquityIssuerId,
+                    f.FinancialConceptId,
+                    f.PeriodStart,
+                    f.PeriodEnd,
+                    f.Value,
+                    f.Unit,
+                    f.FiledDate,
+                    f.Form,
+                })
+                .ToListAsync();
+
+            warmRows.Should().NotBeEmpty();
+            warmRows.Should().BeEquivalentTo(coldRows);
+
+            var warmCommand = warmCapture.Commands.Last();
+            warmCommand.Text.Should().NotContain("\"FinancialConcept\"");
+            var warmPlan = await Explain(warmCommand);
+            warmPlan
+                .Should()
+                .Contain(
+                    "Index Only Scan using \"IX_FinancialFact_IssuerConceptPeriod\"",
+                    $"batchSize={batchSize} warm plan:\n{warmPlan}"
+                )
+                .And.NotContain(
+                    "Seq Scan on \"FinancialFact\"",
+                    $"batchSize={batchSize} warm plan:\n{warmPlan}"
+                )
+                .And.NotContain(
+                    "\"FinancialConcept\"",
+                    $"batchSize={batchSize} warm plan:\n{warmPlan}"
+                )
+                .And.NotContain("Materialize", $"batchSize={batchSize} warm plan:\n{warmPlan}");
+
+            var coldCommand = coldCapture.Commands.Last();
+            coldCommand.Text.Should().Contain("\"FinancialConcept\"");
+            var coldPlan = await Explain(coldCommand);
+            coldPlan
+                .Should()
+                .Contain(
+                    "Index Only Scan using \"IX_FinancialFact_IssuerConceptPeriod\"",
+                    $"batchSize={batchSize} cold plan:\n{coldPlan}"
+                )
+                .And.NotContain(
+                    "Seq Scan on \"FinancialFact\"",
+                    $"batchSize={batchSize} cold plan:\n{coldPlan}"
+                );
+        }
+    }
+
     private async Task<string> Explain(CapturedCommand command)
     {
         await using var connection = new NpgsqlConnection(fixture.ConnectionString);

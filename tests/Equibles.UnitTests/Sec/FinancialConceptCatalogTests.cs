@@ -724,6 +724,96 @@ public sealed class FinancialConceptCatalogTests : IDisposable
     }
 
     [Fact]
+    public async Task TryGetSnapshot_IsNonBlockingAndReflectsWarmAndInvalidatedStates()
+    {
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 6, 1, 12, 0, 0, TimeSpan.Zero));
+        var revenues = Key(FactTaxonomy.UsGaap, "Revenues");
+        var loadCount = 0;
+
+        var catalog = Track(
+            new FinancialConceptCatalog(
+                _ =>
+                {
+                    Interlocked.Increment(ref loadCount);
+                    return Task.FromResult<IReadOnlyList<ConceptKey>>([revenues]);
+                },
+                clock
+            )
+        );
+
+        // Cold: returns false immediately without invoking the loader.
+        catalog.TryGetSnapshot(out var coldSnapshot).Should().BeFalse();
+        coldSnapshot.Should().BeNull();
+        loadCount.Should().Be(0);
+
+        // After GetSnapshotAsync warms it: returns true with the loaded snapshot.
+        _ = await catalog.GetSnapshotAsync();
+        loadCount.Should().Be(1);
+
+        catalog.TryGetSnapshot(out var warmSnapshot).Should().BeTrue();
+        warmSnapshot.Should().ContainKey((FactTaxonomy.UsGaap, "Revenues"));
+        warmSnapshot[(FactTaxonomy.UsGaap, "Revenues")].Should().Be(revenues);
+
+        // Past TTL: still pure/side-effect-free (serves existing snapshot without starting I/O).
+        clock.Advance(TimeSpan.FromSeconds(120));
+        catalog.TryGetSnapshot(out var staleSnapshot).Should().BeTrue();
+        staleSnapshot.Should().BeSameAs(warmSnapshot);
+        loadCount.Should().Be(1);
+
+        // After Invalidate: returns false again without invoking the loader.
+        catalog.Invalidate();
+        catalog.TryGetSnapshot(out var invalidatedSnapshot).Should().BeFalse();
+        invalidatedSnapshot.Should().BeNull();
+        loadCount.Should().Be(1);
+    }
+
+    [Fact]
+    public void FinancialFactRepositories_ConstructorsAndDependencyInjection_PreserveOneArgAndOptionalCatalog()
+    {
+        var db = CreateDb();
+
+        // 1-arg constructors stay intact.
+        new FinancialFactRepository(db)
+            .Catalog.Should()
+            .BeNull();
+        new StatementFactRepository(db).Catalog.Should().BeNull();
+
+        // DI without AddFinancialConceptCatalog resolves both repositories with null catalog.
+        var servicesWithout = new ServiceCollection();
+        RegisterInMemoryFinancialDb(servicesWithout, Guid.NewGuid().ToString());
+        servicesWithout.AddRepositoriesFrom(typeof(FinancialFactRepository).Assembly);
+        using (var spWithout = servicesWithout.BuildServiceProvider(validateScopes: true))
+        using (var scope = spWithout.CreateScope())
+        {
+            scope
+                .ServiceProvider.GetRequiredService<FinancialFactRepository>()
+                .Catalog.Should()
+                .BeNull();
+            scope
+                .ServiceProvider.GetRequiredService<StatementFactRepository>()
+                .Catalog.Should()
+                .BeNull();
+        }
+
+        // DI with AddFinancialConceptCatalog wires the singleton catalog to both repositories.
+        var servicesWith = new ServiceCollection();
+        RegisterInMemoryFinancialDb(servicesWith, Guid.NewGuid().ToString());
+        servicesWith.AddRepositoriesFrom(typeof(FinancialFactRepository).Assembly);
+        servicesWith.AddFinancialConceptCatalog();
+        using var spWith = servicesWith.BuildServiceProvider(validateScopes: true);
+        var catalog = spWith.GetRequiredService<FinancialConceptCatalog>();
+        using var repoScope = spWith.CreateScope();
+        repoScope
+            .ServiceProvider.GetRequiredService<FinancialFactRepository>()
+            .Catalog.Should()
+            .BeSameAs(catalog);
+        repoScope
+            .ServiceProvider.GetRequiredService<StatementFactRepository>()
+            .Catalog.Should()
+            .BeSameAs(catalog);
+    }
+
+    [Fact]
     public async Task Invalidate_WhileLoadInFlight_PreventsStaleLoadFromPublishing()
     {
         var clock = new FakeTimeProvider(new DateTimeOffset(2026, 6, 1, 12, 0, 0, TimeSpan.Zero));

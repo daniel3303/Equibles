@@ -1,3 +1,4 @@
+using System.Transactions;
 using Equibles.CommonStocks.Data;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CorporateActions.Data;
@@ -7,6 +8,7 @@ using Equibles.Sec.Data;
 using Equibles.Sec.FinancialFacts.Data;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
+using Equibles.Sec.FinancialFacts.Data.Statements;
 using Equibles.Sec.FinancialFacts.Repositories;
 using Microsoft.EntityFrameworkCore;
 
@@ -241,6 +243,145 @@ public class FinancialFactRepositoryQueryTranslationTests
             where.Should().Contain("'DistributionCosts'");
             where.Should().Contain("CASE WHEN f.\"FinancialConceptId\" IN (");
         }
+    }
+
+    [Fact]
+    public async Task GetConsolidated_WithWarmCatalog_BindsConceptIdArraysWithoutConceptSubqueries()
+    {
+        var income = new ConceptKey(Guid.NewGuid(), FactTaxonomy.UsGaap, "OperatingIncomeLoss");
+        var total = new ConceptKey(
+            Guid.NewGuid(),
+            FactTaxonomy.UsGaap,
+            "OperatingCostsAndExpenses"
+        );
+        var revenue = new ConceptKey(Guid.NewGuid(), FactTaxonomy.UsGaap, "Revenues");
+        using var catalog = await WarmCatalog(income, total, revenue);
+        using var ctx = CreateContext();
+        var repository = new FinancialFactRepository(ctx, catalog);
+        var issuerIds = new[] { Stock.Id, Guid.NewGuid() };
+
+        foreach (
+            var sql in new[]
+            {
+                repository.GetConsolidatedByIssuerId(Stock.Id, [income]).ToQueryString(),
+                repository.GetConsolidatedByIssuerIds(issuerIds, [income]).ToQueryString(),
+                repository
+                    .KnownOn(new DateOnly(2025, 12, 31))
+                    .GetConsolidatedByIssuerIds(issuerIds, [income])
+                    .ToQueryString(),
+                new StatementFactRepository(ctx, catalog)
+                    .GetConsolidatedByIssuerIds(issuerIds, [income])
+                    .ToQueryString(),
+            }
+        )
+        {
+            var where = WhereClause(sql);
+            where.Should().Contain("CASE WHEN f.\"FinancialConceptId\" = ANY (@incomeIds)");
+            where.Should().Contain(" THEN f.\"Id\" NOT IN (");
+            where.Should().NotContain("\"FinancialConcept\"");
+            where.Should().NotContain(" OR ");
+        }
+
+        // Batch read uses `all.Any` for the expense-total probe, so @issuerIds appears only on
+        // outer `f` and the mistag candidate `c` — never repeated inside the `EXISTS` probe.
+        var batchWhere = WhereClause(
+            repository.GetConsolidatedByIssuerIds(issuerIds, [income]).ToQueryString()
+        );
+        System
+            .Text.RegularExpressions.Regex.Matches(batchWhere, @"= ANY \(@issuerIds\)")
+            .Count.Should()
+            .Be(2);
+
+        // Cold/fallback path keeps the FinancialConcept subquery and repeats @issuerIds inside the
+        // consolidated expense-total probe.
+        var coldWhere = WhereClause(
+            new FinancialFactRepository(ctx)
+                .GetConsolidatedByIssuerIds(issuerIds, [income])
+                .ToQueryString()
+        );
+        coldWhere.Should().Contain("\"FinancialConcept\"");
+        System
+            .Text.RegularExpressions.Regex.Matches(coldWhere, @"= ANY \(@issuerIds\)")
+            .Count.Should()
+            .Be(3);
+    }
+
+    [Fact]
+    public async Task GetConsolidated_WhenCatalogColdIncompleteOrInAmbientTransaction_FallsBackToConceptSubqueries()
+    {
+        var income = new ConceptKey(Guid.NewGuid(), FactTaxonomy.UsGaap, "OperatingIncomeLoss");
+        var total = new ConceptKey(
+            Guid.NewGuid(),
+            FactTaxonomy.UsGaap,
+            "OperatingCostsAndExpenses"
+        );
+        var revenue = new ConceptKey(Guid.NewGuid(), FactTaxonomy.UsGaap, "Revenues");
+        using var ctx = CreateContext();
+
+        // 1. Cold catalog never blocks and falls back to SQL subqueries.
+        using var coldCatalog = new FinancialConceptCatalog(_ =>
+            Task.FromResult<IReadOnlyList<ConceptKey>>([income, total, revenue])
+        );
+        var coldWhere = WhereClause(
+            new FinancialFactRepository(ctx, coldCatalog)
+                .GetConsolidatedByIssuerId(Stock.Id, [income])
+                .ToQueryString()
+        );
+        coldWhere.Should().Contain("CASE WHEN f.\"FinancialConceptId\" IN (");
+        coldWhere.Should().Contain("\"FinancialConcept\"");
+
+        // 2. Warm catalog missing any of the four alias sets falls back to SQL subqueries.
+        using var incompleteCatalog = await WarmCatalog(income, revenue);
+        var incompleteWhere = WhereClause(
+            new FinancialFactRepository(ctx, incompleteCatalog)
+                .GetConsolidatedByIssuerId(Stock.Id, [income])
+                .ToQueryString()
+        );
+        incompleteWhere.Should().Contain("CASE WHEN f.\"FinancialConceptId\" IN (");
+        incompleteWhere.Should().Contain("\"FinancialConcept\"");
+
+        // 3. Ambient TransactionScope bypasses even a warm complete catalog.
+        using var warmCatalog = await WarmCatalog(income, total, revenue);
+        using (new TransactionScope(TransactionScopeAsyncFlowOption.Enabled))
+        {
+            var txWhere = WhereClause(
+                new FinancialFactRepository(ctx, warmCatalog)
+                    .GetConsolidatedByIssuerId(Stock.Id, [income])
+                    .ToQueryString()
+            );
+            txWhere.Should().Contain("CASE WHEN f.\"FinancialConceptId\" IN (");
+            txWhere.Should().Contain("\"FinancialConcept\"");
+        }
+    }
+
+    [Fact]
+    public void OperatingIncomeMistag_PreResolvedIdsWithEmptyArrays_TranslatesCleanly()
+    {
+        using var ctx = CreateContext();
+        var facts = ctx.Set<FinancialFact>();
+        var consolidated = facts.Where(f => f.EquityIssuerId == Stock.Id && f.DimensionsKey == "");
+
+        var sql = OperatingIncomeMistag
+            .Ids(
+                consolidated,
+                facts,
+                new OperatingIncomeMistagConceptIds([Guid.NewGuid()], [], [], [])
+            )
+            .ToQueryString();
+
+        sql.Should().NotContain("\"FinancialConcept\"");
+        sql.Should().Contain("= ANY (@totalIds)");
+        sql.Should().Contain("= ANY (@revenueIds)");
+        sql.Should().Contain("= ANY (@topLineIds)");
+    }
+
+    private static async Task<FinancialConceptCatalog> WarmCatalog(params ConceptKey[] keys)
+    {
+        var catalog = new FinancialConceptCatalog(_ =>
+            Task.FromResult<IReadOnlyList<ConceptKey>>(keys)
+        );
+        _ = await catalog.GetSnapshotAsync();
+        return catalog;
     }
 
     // Only a stored concept has a key.
