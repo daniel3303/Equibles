@@ -160,4 +160,46 @@ public class FinraImportScopeTests
             .Should()
             .NotBe(resolvedScope);
     }
+
+    [Fact]
+    public void ResolveRetiredImportScope_FollowsTheExactAdmittedListings()
+    {
+        var first = new EquityListingReference(Guid.NewGuid(), Guid.NewGuid(), "AAA");
+        var second = new EquityListingReference(Guid.NewGuid(), Guid.NewGuid(), "BBB");
+        var admitted = new Dictionary<string, EquityListingReference>
+        {
+            ["AAA"] = first,
+            ["BBB"] = second,
+        };
+        var reordered = new Dictionary<string, EquityListingReference>
+        {
+            ["BBB"] = second,
+            ["AAA"] = first,
+        };
+        var otherListing = new Dictionary<string, EquityListingReference>(admitted)
+        {
+            ["BBB"] = second with { EquityListingId = Guid.NewGuid() },
+        };
+
+        var scope = FinraImportScope.ResolveRetiredImportScope(admitted, []);
+
+        scope.Should().MatchRegex("^retired:[0-9a-f]{64}$");
+        FinraImportScope.ResolveRetiredImportScope(reordered, null).Should().Be(scope);
+        FinraImportScope.ResolveRetiredImportScope(otherListing, []).Should().NotBe(scope);
+    }
+
+    [Fact]
+    public void ResolveRetiredImportScope_TickerFilter_HasItsOwnScopePerFilter()
+    {
+        var admitted = new Dictionary<string, EquityListingReference>
+        {
+            ["AAA"] = new(Guid.NewGuid(), Guid.NewGuid(), "AAA"),
+        };
+
+        var scope = FinraImportScope.ResolveRetiredImportScope(admitted, [" bbb ", "AAA"]);
+
+        scope.Should().MatchRegex("^retired-filter:[0-9a-f]{64}$");
+        FinraImportScope.ResolveRetiredImportScope(admitted, ["AAA", "BBB"]).Should().Be(scope);
+        FinraImportScope.ResolveRetiredImportScope(admitted, ["AAA"]).Should().NotBe(scope);
+    }
 }

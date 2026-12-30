@@ -104,6 +104,17 @@ public sealed class ListingFormerSymbols
         return overlaid;
     }
 
+    /// <summary>
+    /// Whether a span recorded for another listing covers every day from <paramref name="from"/>
+    /// through <paramref name="through"/> under exactly this symbol. It asks for no map, so a symbol
+    /// <c>Overlay</c> leaves out because two listings claim it still counts as claimed here.
+    /// </summary>
+    public bool NamesAnother(string ticker, Guid listingId, DateOnly from, DateOnly through) =>
+        _spans.TryGetValue(ticker, out var spans)
+        && spans.Any(span =>
+            span.ListingId != listingId && span.From <= from && through <= span.Through
+        );
+
     /// <summary>The former symbols <c>Overlay</c> added to <paramref name="admitted"/>.</summary>
     public static Dictionary<string, EquityListingReference> Recovered(
         Dictionary<string, EquityListingReference> overlaid,
