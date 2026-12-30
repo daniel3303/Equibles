@@ -603,11 +603,12 @@ public class ReleaseStatedRevenueLaneTests : ReleaseStatedRevenueTestBase
         AddQuarters(stock, 228_465, Sales);
         AddYear(stock, 2023, 318_660, new(2024, 3, 4), Sales);
         AddYear(stock, 2023, 317_660, new(2025, 3, 14), Sales);
-        foreach (
-            var fact in DbContext
-                .Set<FinancialFact>()
-                .Local.Where(fact => fact.FinancialConcept == Sales)
-        )
+        // A copy: setting a tracked property while enumerating Local changes the collection under the loop.
+        var sales = DbContext
+            .Set<FinancialFact>()
+            .Local.Where(fact => fact.FinancialConcept == Sales)
+            .ToList();
+        foreach (var fact in sales)
             fact.Unit = unit;
         await DbContext.SaveChangesAsync();
     }
