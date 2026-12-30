@@ -322,6 +322,12 @@ namespace Equibles.Migrations.Migrations
                         .HasMaxLength(32)
                         .HasColumnType("character varying(32)");
 
+                    b.Property<int?>("FilingFiscalYearLabelOffset")
+                        .HasColumnType("integer");
+
+                    b.Property<int?>("FilingMajorityFiscalYearLabelOffset")
+                        .HasColumnType("integer");
+
                     b.Property<int?>("FiscalYearEndDay")
                         .HasColumnType("integer");
 
@@ -335,6 +341,9 @@ namespace Equibles.Migrations.Migrations
                         .HasColumnType("timestamp with time zone");
 
                     b.Property<int?>("FiscalYearLabelOffset")
+                        .HasColumnType("integer");
+
+                    b.Property<int?>("FiscalYearLabelOffsetSource")
                         .HasColumnType("integer");
 
                     b.Property<string>("IdentitySourceUrl")
@@ -656,6 +665,8 @@ namespace Equibles.Migrations.Migrations
                         .HasColumnType("character varying(32)");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("SourceDocumentId");
 
                     b.HasIndex("Ticker", "FiledDate");
 
@@ -9555,6 +9566,28 @@ namespace Equibles.Migrations.Migrations
                     b.Property<string>("Cusip")
                         .HasMaxLength(16)
                         .HasColumnType("character varying(16)");
+
+                    b.Property<decimal?>("DebtAnnualizedRate")
+                        .HasColumnType("numeric");
+
+                    b.Property<string>("DebtCouponKind")
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<bool?>("DebtInDefault")
+                        .HasColumnType("boolean");
+
+                    b.Property<bool?>("DebtInterestInArrears")
+                        .HasColumnType("boolean");
+
+                    b.Property<bool?>("DebtInterestPaidInKind")
+                        .HasColumnType("boolean");
+
+                    b.Property<DateOnly?>("DebtMaturityDate")
+                        .HasColumnType("date");
+
+                    b.Property<bool?>("DebtSectionStated")
+                        .HasColumnType("boolean");
 
                     b.Property<string>("InvestmentCountry")
                         .HasMaxLength(8)

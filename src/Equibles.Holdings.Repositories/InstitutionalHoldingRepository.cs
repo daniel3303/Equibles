@@ -366,14 +366,27 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
             .Where(h => h.InstitutionalHolderId == holder.Id && h.ReportDate == reportDate);
     }
 
-    // Same holder/date filter as GetByHolder, with the CommonStock navigation eagerly loaded
-    // for callers that read stock fields (ticker/name) while projecting or rendering rows.
+    // Reference-only includes for UsEquityDirectory.MainLine so callers do not lazy-load
+    // presentation rows per issuer; Securities is omitted to keep a single SQL query.
+    private static IQueryable<InstitutionalHolding> WithIssuerPresentation(
+        IQueryable<InstitutionalHolding> query
+    ) =>
+        query
+            .Include(h => h.Issuer)
+                .ThenInclude(i => i.Presentation)
+                    .ThenInclude(p => p.Listing)
+            .Include(h => h.Issuer)
+                .ThenInclude(i => i.Presentation)
+                    .ThenInclude(p => p.PreviousListing);
+
+    // Same holder/date filter as GetByHolder, with the issuer and its presentation listings
+    // eagerly loaded for callers that read stock fields (ticker/name) while projecting or rendering rows.
     public IQueryable<InstitutionalHolding> GetByHolderWithStock(
         InstitutionalHolder holder,
         DateOnly reportDate
     )
     {
-        return GetByHolder(holder, reportDate).Include(h => h.Issuer);
+        return WithIssuerPresentation(GetByHolder(holder, reportDate));
     }
 
     // 13F-only holdings for one holder at a quarter end. A holder can file a Schedule 13D/G
@@ -388,14 +401,14 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
         return GetByHolder(holder, reportDate).Where(Is13F);
     }
 
-    // Same holder/date 13F-only filter as Get13FByHolder, with the CommonStock navigation
-    // eagerly loaded for callers that render stock fields (ticker/name) per position.
+    // Same holder/date 13F-only filter as Get13FByHolder, with the issuer and its presentation
+    // listings eagerly loaded for callers that render stock fields (ticker/name) per position.
     public IQueryable<InstitutionalHolding> Get13FByHolderWithStock(
         InstitutionalHolder holder,
         DateOnly reportDate
     )
     {
-        return Get13FByHolder(holder, reportDate).Include(h => h.Issuer);
+        return WithIssuerPresentation(Get13FByHolder(holder, reportDate));
     }
 
     // Get13FByHolderWithStock for several holders in one query, for callers that compare funds'
@@ -406,10 +419,13 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
     )
     {
         var holderIds = holders.Select(h => h.Id).ToList();
-        return GetAll()
-            .Where(h => holderIds.Contains(h.InstitutionalHolderId) && h.ReportDate == reportDate)
-            .Where(Is13F)
-            .Include(h => h.Issuer);
+        return WithIssuerPresentation(
+            GetAll()
+                .Where(h =>
+                    holderIds.Contains(h.InstitutionalHolderId) && h.ReportDate == reportDate
+                )
+                .Where(Is13F)
+        );
     }
 
     // Minimal per-security projection for portfolio-summary maths. Loading thousands of full
@@ -2597,6 +2613,45 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
                     .Where(f => accessions.Contains(f.AccessionNumber))
                     .Select(f => f.AccessionNumber)
             );
+
+    /// <summary>
+    /// All stored 13F report dates for <paramref name="accessions"/> across holdings, filing
+    /// rollups, and recorded submissions in one query, tagging accessions that already hold stored
+    /// position rows or verified zero-position restatement rollups.
+    /// </summary>
+    public Task<List<Stored13FAccessionDate>> GetStored13FReportDates(
+        IReadOnlyCollection<string> accessions,
+        CancellationToken cancellationToken = default
+    )
+    {
+        if (accessions.Count == 0)
+            return Task.FromResult(new List<Stored13FAccessionDate>());
+        var accessionArray = accessions.ToArray();
+        return DbContext
+            .Database.SqlQuery<Stored13FAccessionDate>(
+                $"""
+                SELECT "AccessionNumber", "ReportDate", bool_or("HasStoredHoldings") AS "HasStoredHoldings"
+                FROM (
+                    SELECT "AccessionNumber", "ReportDate", TRUE AS "HasStoredHoldings"
+                    FROM "InstitutionalHolding"
+                    WHERE "FilingType" = {(int)FilingType.Form13F}
+                      AND "AccessionNumber" = ANY({accessionArray})
+                    UNION ALL
+                    SELECT "AccessionNumber", "ReportDate",
+                           COALESCE("IsAmendment" AND "PositionCount" = 0 AND "DeclaredTotalValue" = 0, FALSE) AS "HasStoredHoldings"
+                    FROM "InstitutionalFiling"
+                    WHERE "FilingType" = {(int)FilingType.Form13F}
+                      AND "AccessionNumber" = ANY({accessionArray})
+                    UNION ALL
+                    SELECT "AccessionNumber", "ReportDate", FALSE AS "HasStoredHoldings"
+                    FROM "Form13FSubmission"
+                    WHERE "AccessionNumber" = ANY({accessionArray})
+                ) AS stored
+                GROUP BY "AccessionNumber", "ReportDate"
+                """
+            )
+            .ToListAsync(cancellationToken);
+    }
 
     /// <summary>
     /// The stored 13F positions of the given accessions filed under one of the given CUSIPs.

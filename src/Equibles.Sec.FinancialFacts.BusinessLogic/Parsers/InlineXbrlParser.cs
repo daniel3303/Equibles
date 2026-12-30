@@ -1474,6 +1474,7 @@ public partial class InlineXbrlParser
             Dimensions = context.Dimensions,
             ConsolidatedCik = context.ConsolidatedCik,
             ConsolidatedLei = context.ConsolidatedLei,
+            FilerCik = context.FilerCik,
             Decimals = XbrlValueParser.ParseDecimals(element.GetAttribute("decimals")),
             FiledScale = TryReadScale(element, out var scale) ? scale : null,
             FiledFormat = format,

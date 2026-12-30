@@ -39,7 +39,10 @@ public static class BankStatedTotalFacts
             .Where(f =>
                 f.PeriodType == FactPeriodType.Duration
                 && !proofs.Any(proof =>
-                    proof.WithholdsFee(f, conceptsById.GetValueOrDefault(f.FinancialConceptId))
+                    proof.WithholdsRevenueComponent(
+                        f,
+                        conceptsById.GetValueOrDefault(f.FinancialConceptId)
+                    )
                 )
             )
             .Select(f => (f.EquityIssuerId, f.FiscalYear))
@@ -72,6 +75,18 @@ public static class BankStatedTotalFacts
             return BankStatedTotals.None;
 
         var (issuerIds, accessions) = (candidates.IssuerIds, candidates.Accessions);
+        return candidates.Prove(
+            await LoadStatements(factRepository, issuerIds, accessions, cancellationToken)
+        );
+    }
+
+    internal static async Task<List<PublishedIncomeStatement>> LoadStatements(
+        FinancialFactRepository factRepository,
+        IReadOnlyCollection<Guid> issuerIds,
+        IReadOnlyCollection<string> accessions,
+        CancellationToken cancellationToken
+    )
+    {
         var statements = await factRepository
             .GetReportedStatements()
             .Where(s =>
@@ -100,28 +115,26 @@ public static class BankStatedTotalFacts
                 FilingPeriodEnd = s.Document.ReportingForDate,
             })
             .ToListAsync(cancellationToken);
-        return candidates.Prove(
-            statements.Select(s => new PublishedIncomeStatement(
-                s.EquityIssuerId,
-                s.AccessionNumber,
-                s.Form,
-                s.FiledDate,
-                s.PrimaryPeriodEnd,
-                s.RoleShortName,
-                s.Currency,
-                s.Scale,
-                new(
-                    s.DocumentId,
-                    s.FilingIssuerId,
-                    s.FilingAccession,
-                    s.FilingForm,
-                    s.FilingDate,
-                    s.FilingPeriodEnd
-                ),
-                string.IsNullOrEmpty(s.Payload)
-                    ? null
-                    : JsonSerializer.Deserialize<ReportedStatementPayload>(s.Payload)
-            ))
-        );
+        return statements.ConvertAll(s => new PublishedIncomeStatement(
+            s.EquityIssuerId,
+            s.AccessionNumber,
+            s.Form,
+            s.FiledDate,
+            s.PrimaryPeriodEnd,
+            s.RoleShortName,
+            s.Currency,
+            s.Scale,
+            new(
+                s.DocumentId,
+                s.FilingIssuerId,
+                s.FilingAccession,
+                s.FilingForm,
+                s.FilingDate,
+                s.FilingPeriodEnd
+            ),
+            string.IsNullOrEmpty(s.Payload)
+                ? null
+                : JsonSerializer.Deserialize<ReportedStatementPayload>(s.Payload)
+        ));
     }
 }

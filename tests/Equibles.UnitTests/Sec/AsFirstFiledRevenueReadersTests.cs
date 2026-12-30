@@ -290,6 +290,7 @@ public sealed class AsFirstFiledRevenueReadersTests : IDisposable
         Year(issuer, _revenue, 110m, 2024, "2025-02-14");
         Year(issuer, _revenue, 90m, 2023, "2026-02-14");
         Year(issuer, _revenue, 90m, 2023, "2027-02-14");
+        Year(issuer, _revenue, 90m, 2023, "2027-02-14");
         var other = Concept("RealEstateRevenueNet");
         SeedQuarters(issuer, other, 2023, share: otherYear == 40 ? 0.5m : 1m);
         Year(issuer, other, (decimal)otherYear, 2023, otherFiled);

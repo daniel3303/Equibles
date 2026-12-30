@@ -6,6 +6,9 @@ using Equibles.DelayedTrades.Data;
 using Equibles.DelayedTrades.Repositories;
 using Equibles.EquityMarkets.Data;
 using Equibles.EquityMarkets.Repositories;
+using Equibles.Errors.BusinessLogic;
+using Equibles.Errors.Data;
+using Equibles.Errors.Repositories;
 using Equibles.Prices.Data;
 using Equibles.Prices.Data.Models;
 using Equibles.Prices.Repositories;
@@ -26,6 +29,7 @@ internal sealed class DelayedTradeDbFixture
         new PricesModuleConfiguration(),
         new EquityMarketsModuleConfiguration(),
         new DelayedTradesModuleConfiguration(),
+        new ErrorsModuleConfiguration(),
     ];
 
     public DbContextOptions<EquiblesFinancialDbContext> Options { get; }
@@ -54,6 +58,8 @@ internal sealed class DelayedTradeDbFixture
         services.AddScoped<DelayedTradeFileCaptureRepository>();
         services.AddScoped<DelayedTradePendingVolumeRepository>();
         services.AddScoped<EquityMarketRegistrationRepository>();
+        services.AddScoped<ErrorRepository>();
+        services.AddScoped<ErrorManager>();
         configure?.Invoke(services);
         Services = services.BuildServiceProvider();
         ScopeFactory = Services.GetRequiredService<IServiceScopeFactory>();

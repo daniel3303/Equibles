@@ -198,7 +198,14 @@ public class NportTools
                     );
                 }
 
-                var totalCount = await currentPositions.CountAsync();
+                // Materialize the filtered, ordered holder set once and page in memory: a single
+                // stock's current-holder set is bounded, whereas a separate CountAsync round trip
+                // runs the latest-per-series anti-join a second time.
+                var allPositions = await currentPositions
+                    .OrderByDescending(p => p.ValueUsd)
+                    .ThenBy(p => p.Id)
+                    .ToListAsync();
+                var totalCount = allPositions.Count;
                 if (totalCount == 0)
                 {
                     if (!string.IsNullOrWhiteSpace(registrantOrSeries))
@@ -209,12 +216,7 @@ public class NportTools
                 }
 
                 offset = McpLimit.ClampOffset(offset);
-                var positions = await currentPositions
-                    .OrderByDescending(p => p.ValueUsd)
-                    .ThenBy(p => p.Id)
-                    .Skip(offset)
-                    .Take(McpLimit.Clamp(maxResults))
-                    .ToListAsync();
+                var positions = allPositions.Skip(offset).Take(McpLimit.Clamp(maxResults)).ToList();
                 if (positions.Count == 0 && offset > 0)
                     return $"No results at offset {offset} - only {totalCount} current fund positions match; lower offset.";
 

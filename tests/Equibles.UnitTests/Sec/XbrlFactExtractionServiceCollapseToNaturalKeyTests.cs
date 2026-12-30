@@ -1,3 +1,4 @@
+using System.Globalization;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.BusinessLogic.Models;
@@ -119,7 +120,9 @@ public class XbrlFactExtractionServiceCollapseToNaturalKeyTests
         }
         var (value, decimals) = Rendering(kept);
         collapsed.Should().ContainSingle();
-        collapsed[0].Fact.Value.Should().Be(decimal.Parse(value));
+        // The samples use the decimal point of the filing, whatever the test machine uses.
+        var expected = decimal.Parse(value, CultureInfo.InvariantCulture);
+        collapsed[0].Fact.Value.Should().Be(expected);
         collapsed[0]
             .Fact.Decimals.Should()
             .Be(
@@ -127,7 +130,7 @@ public class XbrlFactExtractionServiceCollapseToNaturalKeyTests
                 {
                     "" => null,
                     "INF" => int.MaxValue,
-                    _ => int.Parse(decimals),
+                    _ => int.Parse(decimals, CultureInfo.InvariantCulture),
                 }
             );
     }

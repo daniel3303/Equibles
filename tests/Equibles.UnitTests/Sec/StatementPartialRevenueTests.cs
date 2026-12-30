@@ -384,6 +384,28 @@ public sealed class StatementPartialRevenueTests : IDisposable
             (await RevenueLine(optIn)).Should().BeNull();
     }
 
+    [Fact]
+    public async Task RevenueLine_ARejectedBankComponentAndAnAnnualOnlyTotalLeaveTheQuarterEmpty()
+    {
+        var filed = Without(BankAndItsFees, "2025-03-11") + MovedSecondQuarter;
+        await Seed(filed + "\n" + """
+            Revenues 2022-01-01 2022-12-31 158002 2023-03-14
+            InterestExpense 2022-01-01 2022-12-31 9000 2023-03-14
+            InterestIncomeExpenseNet 2022-10-01 2022-12-31 33000 2023-03-14
+            NoninterestIncome 2022-10-01 2022-12-31 400 2023-03-14
+            OtherIncome 2022-10-01 2022-12-31 9000 2023-03-14
+            InterestAndDividendIncomeOperating 2022-10-01 2022-12-31 42000 2023-03-14
+            InterestExpense 2022-10-01 2022-12-31 9000 2023-03-14
+            InterestIncomeExpenseAfterProvisionForLoanLoss 2022-10-01 2022-12-31 31500 2023-03-14
+            ProvisionForLoanLeaseAndOtherLosses 2022-10-01 2022-12-31 1500 2023-03-14
+            NoninterestExpense 2022-10-01 2022-12-31 20000 2023-03-14
+            IncomeLossFromContinuingOperationsBeforeIncomeTaxesDomestic 2022-10-01 2022-12-31 20500 2023-03-14
+            """);
+
+        foreach (var option in new[] { null, new AsFirstFiledRevenueQuarterOptIn(true) })
+            (await RevenueLine(option)).Should().BeNull();
+    }
+
     [Theory]
     [InlineData("RevenuesNetOfInterestExpense", 20)]
     [InlineData(Contract, null)]
