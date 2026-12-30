@@ -138,7 +138,9 @@ public class StockPriceToolsSegmentTests : ParadeDbMcpTestBase
         var answer = await Monthly("CONS");
 
         answer.Should().Contain(LatestPart);
-        answer.Should().Contain("| 2026-02-27 | 2026-02 | 1.20 | 1.30 | 1.00 | 1.10 | 400,000 | — |");
+        answer
+            .Should()
+            .Contain("| 2026-02-27 | 2026-02 | 1.20 | 1.30 | 1.00 | 1.10 | 400,000 | — |");
         answer.Should().NotContain("0.0072").And.NotContain("1,401,130,000");
         answer.Should().Contain("call GetStockPrices with includeAllSegments true");
         var capture = scope.Get<StockPriceHistoryCapture>();
@@ -168,7 +170,8 @@ public class StockPriceToolsSegmentTests : ParadeDbMcpTestBase
         var answer = await Monthly("CONS", every: true);
 
         answer.Should().Contain(EarlierPart).And.Contain(LatestPart);
-        answer.IndexOf(EarlierPart, StringComparison.Ordinal)
+        answer
+            .IndexOf(EarlierPart, StringComparison.Ordinal)
             .Should()
             .BeLessThan(answer.IndexOf(LatestPart, StringComparison.Ordinal));
         var capture = scope.Get<StockPriceHistoryCapture>();
@@ -212,7 +215,15 @@ public class StockPriceToolsSegmentTests : ParadeDbMcpTestBase
         await using (var other = Fixture.CreateDbContext())
         {
             var stored = other.Set<StockSplit>().Single();
-            stored.PriceAdjustmentAppliedTime = new DateTime(2026, 3, 25, 0, 0, 0, DateTimeKind.Utc);
+            stored.PriceAdjustmentAppliedTime = new DateTime(
+                2026,
+                3,
+                25,
+                0,
+                0,
+                0,
+                DateTimeKind.Utc
+            );
             await other.SaveChangesAsync();
         }
 
@@ -275,7 +286,9 @@ public class StockPriceToolsSegmentTests : ParadeDbMcpTestBase
                 includeAllSegments: true
             );
 
-        answer.Should().Contain("| 2026-03-20 | 0.0082 | 0.0083 | 0.0072 | 0.0073 | 1,400,000,000 |");
+        answer
+            .Should()
+            .Contain("| 2026-03-20 | 0.0082 | 0.0083 | 0.0072 | 0.0073 | 1,400,000,000 |");
         answer.Should().Contain("| 2026-03-23 | 1.46 | 1.52 | 1.31 | 1.46 | 260,000 |");
         answer.Should().NotContain("Sessions Covered");
     }

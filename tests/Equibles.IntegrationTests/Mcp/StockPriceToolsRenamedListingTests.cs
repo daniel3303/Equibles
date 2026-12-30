@@ -66,7 +66,11 @@ public class StockPriceToolsRenamedListingTests : ParadeDbMcpTestBase
         ).GetStockPrices(ticker, "2026-03-01", "2026-04-30", interval: "monthly");
     }
 
-    private Func<Task> Rename(EquityListing listing, string ticker, EquityListing reusedBy = null) =>
+    private Func<Task> Rename(
+        EquityListing listing,
+        string ticker,
+        EquityListing reusedBy = null
+    ) =>
         async () =>
         {
             await using var other = Fixture.CreateDbContext();

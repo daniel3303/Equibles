@@ -73,17 +73,7 @@ public class PriceBarSegmentTests
             .ContainSingle()
             .Which.Should()
             .Be(
-                new PriceBar(
-                    March(24),
-                    March(1),
-                    1.46m,
-                    1.52m,
-                    1.08m,
-                    1.1m,
-                    1.1m,
-                    630_000,
-                    true
-                )
+                new PriceBar(March(24), March(1), 1.46m, 1.52m, 1.08m, 1.1m, 1.1m, 630_000, true)
                 {
                     Segment = new PriceBarSegment(March(23), 2, 2, Split(March(23)), null),
                 }
@@ -136,7 +126,10 @@ public class PriceBarSegmentTests
             .Should()
             .Equal(
                 (March(5), new PriceBarSegment(March(2), 1, 3, null, Split(March(6)))),
-                (March(16), new PriceBarSegment(March(16), 2, 3, Split(March(12)), Split(March(24)))),
+                (
+                    March(16),
+                    new PriceBarSegment(March(16), 2, 3, Split(March(12)), Split(March(24)))
+                ),
                 (March(26), new PriceBarSegment(March(25), 3, 3, Split(March(24)), null))
             );
         Monthly(daily, splits).Single().Segment.Number.Should().Be(3);
@@ -298,7 +291,9 @@ public class PriceBarSegmentTests
         };
 
         EveryPart(daily, Discrepancy(March(13)), Discrepancy(March(12)))
-            .Select(bar => (bar.Date, bar.Volume, bar.Segment.PrecedingBreak, bar.Segment.FollowingBreak))
+            .Select(bar =>
+                (bar.Date, bar.Volume, bar.Segment.PrecedingBreak, bar.Segment.FollowingBreak)
+            )
             .Should()
             .Equal(
                 (March(11), 70_000L, null, Discrepancy(March(12))),
@@ -316,10 +311,7 @@ public class PriceBarSegmentTests
         EveryPart(daily, Discrepancy(March(9)), Split(March(7)))
             .Select(bar => (bar.Date, bar.Segment.PrecedingBreak, bar.Segment.FollowingBreak))
             .Should()
-            .Equal(
-                (March(6), null, Split(March(7))),
-                (March(10), Split(March(7)), null)
-            );
+            .Equal((March(6), null, Split(March(7))), (March(10), Split(March(7)), null));
     }
 
     [Fact]
