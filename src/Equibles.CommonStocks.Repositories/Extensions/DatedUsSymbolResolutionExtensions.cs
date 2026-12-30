@@ -26,12 +26,7 @@ public static class DatedUsSymbolResolutionExtensions
         var (named, candidates) = await repository.FindDatedUsLines(asked);
         if (named.Count == 1)
         {
-            var stock = await repository
-                .GetAll()
-                .FirstAsync(candidate => candidate.Id == named[0].IssuerId);
-            var line = stock
-                .Securities.SelectMany(security => security.Listings)
-                .First(listing => listing.Id == named[0].LineId);
+            var (stock, line) = await repository.Load(named[0]);
             return (stock, line, null);
         }
 
@@ -47,6 +42,20 @@ public static class DatedUsSymbolResolutionExtensions
                 NameDatedSymbols(CommonStockRepositoryExtensions.NotFound(symbol), candidates)
             );
     }
+
+    /// <summary>
+    /// The retired line a dated symbol names, when <paramref name="read"/>, the line a host answers it from, still
+    /// trades: a ticker change keeps one price series on the line the company trades today. The answer then ends with the
+    /// retired line and prints its dated symbol. Null for any other symbol, and when the read line is the retired one.
+    /// </summary>
+    public static async Task<EquityListing> EndedLineBehind(
+        this EquityIssuerRepository repository,
+        string symbol,
+        EquityListing read
+    ) =>
+        read is { Active: true } && DatedUsSymbol.TryParse(symbol, out _)
+            ? (await repository.ResolveDatedUsLine(symbol)).Line
+            : null;
 
     /// <summary>
     /// The symbol an answer about a line prints, one that always reads that line back:
@@ -81,16 +90,32 @@ public static class DatedUsSymbolResolutionExtensions
         IReadOnlyCollection<string> spellings
     ) => NameDatedSymbols(reply, await repository.ReadDatedUsLines(spellings));
 
-    /// <summary>The company and day of the one line a dated symbol names, or the reply that lists the ones there are.</summary>
-    internal static async Task<(DatedUsLine Line, string Note)> DescribeDatedUsLine(
-        this EquityIssuerRepository repository,
-        DatedUsSymbol asked
-    )
+    /// <summary>The one line a dated symbol names, with its company, or the note that lists the ones there are.</summary>
+    internal static async Task<(
+        EquityIssuer Stock,
+        EquityListing Line,
+        string Note
+    )> DescribeDatedUsLine(this EquityIssuerRepository repository, DatedUsSymbol asked)
     {
         var (named, candidates) = await repository.FindDatedUsLines(asked);
-        return named.Count == 1
-            ? (named[0], null)
-            : (null, NameDatedSymbols("", named.Count > 1 ? named : candidates).Trim());
+        if (named.Count != 1)
+            return (null, null, NameDatedSymbols("", named.Count > 1 ? named : candidates).Trim());
+        var (stock, line) = await repository.Load(named[0]);
+        return (stock, line, null);
+    }
+
+    private static async Task<(EquityIssuer Stock, EquityListing Line)> Load(
+        this EquityIssuerRepository repository,
+        DatedUsLine named
+    )
+    {
+        var stock = await repository
+            .GetAll()
+            .FirstAsync(candidate => candidate.Id == named.IssuerId);
+        var line = stock
+            .Securities.SelectMany(security => security.Listings)
+            .First(listing => listing.Id == named.LineId);
+        return (stock, line);
     }
 
     // The literal spelling answers before its dash form, as on a bare ticker.

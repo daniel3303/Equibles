@@ -399,11 +399,17 @@ public static class CommonStockRepositoryExtensions
             return RetiredUsTickerInfo.None;
         if (DatedUsSymbol.TryParse(ticker, out var asked))
         {
-            var (line, note) = await repository.DescribeDatedUsLine(asked);
+            var (company, line, note) = await repository.DescribeDatedUsLine(asked);
             return line != null
                     ? new RetiredUsTickerInfo(
                         true,
-                        Delisted(line.Symbol, line.CompanyName, line.DelistedOn)
+                        WhereItWent(
+                            DatedUsSymbol.Of(line),
+                            line.Ticker,
+                            company.Name,
+                            UsEquityDirectory.MainLine(company),
+                            line.DelistedOn
+                        )
                     )
                 : note.Length > 0 ? new RetiredUsTickerInfo(true, note)
                 : RetiredUsTickerInfo.None;
@@ -450,13 +456,10 @@ public static class CommonStockRepositoryExtensions
                         .FirstOrDefault(),
                 })
                 .FirstAsync();
-            var current = former.Presentation;
-            if (current is { MarketCountryCode: "US", Active: true } && current.Ticker != spelling)
-                return new RetiredUsTickerInfo(
-                    true,
-                    $"US listing '{shown}' is now listed as '{current.Ticker}' ({former.Name})."
-                );
-            return new RetiredUsTickerInfo(true, Delisted(shown, former.Name, former.DelistedOn));
+            return new RetiredUsTickerInfo(
+                true,
+                WhereItWent(shown, spelling, former.Name, former.Presentation, former.DelistedOn)
+            );
         }
         return RetiredUsTickerInfo.None;
     }
@@ -465,13 +468,19 @@ public static class CommonStockRepositoryExtensions
 
     internal static string Ambiguous(string ticker) => $"Listed security '{ticker}' is ambiguous.";
 
-    private static string Delisted(string symbol, string companyName, DateOnly? delistedOn) =>
-        $"US listing '{symbol}' ({companyName}) was delisted"
-        + (
-            delistedOn is { } day
-                ? $" on {day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)}."
-                : "."
-        );
+    // A company that trades under another US ticker now is named by it; otherwise the line was delisted.
+    private static string WhereItWent(
+        string symbol,
+        string ticker,
+        string companyName,
+        EquityListing main,
+        DateOnly? delistedOn
+    ) =>
+        main is { MarketCountryCode: "US", Active: true } && main.Ticker != ticker
+            ? $"US listing '{symbol}' is now listed as '{main.Ticker}' ({companyName})."
+        : delistedOn is { } day
+            ? $"US listing '{symbol}' ({companyName}) was delisted on {day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)}."
+        : $"US listing '{symbol}' ({companyName}) was delisted.";
 
     // The current US directory owner of a ticker, or Ambiguous when two current issuers claim it.
     private static async Task<(EquityIssuer Stock, bool Ambiguous)> ResolveCurrentByTicker(

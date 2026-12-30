@@ -302,6 +302,42 @@ public class InstitutionalHoldingsToolsGetTopHoldersTests : ParadeDbMcpTestBase
         later.Should().Contain("Straggler Fund");
     }
 
+    // LO trades for a fund now: the dated symbol reads Lorillard's holders and names it by that symbol throughout.
+    [Fact]
+    public async Task GetTopHolders_DatedSymbolOfAReusedTicker_ReadsTheDepartedCompanysHolders()
+    {
+        EquityIssuer departed = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "LO",
+            Active: false,
+            DelistedOn: new DateOnly(2015, 6, 15),
+            Name: "Lorillard, Inc.",
+            Cik: "0001424847"
+        );
+        EquityIssuer fund = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "LO",
+            Name: "Fund trust",
+            Cik: "0001722388"
+        );
+        var then = new InstitutionalHolder { Cik = "401", Name = "Tobacco Fund" };
+        var now = new InstitutionalHolder { Cik = "402", Name = "Loan Fund" };
+        DbContext.AddRange(departed, fund, then, now);
+        DbContext.Add(MakeHolding(departed, then, new DateOnly(2015, 3, 31), shares: 9_000));
+        DbContext.Add(MakeHolding(fund, now, new DateOnly(2025, 9, 30), shares: 1_000));
+        await DbContext.SaveChangesAsync();
+        DbContext.ChangeTracker.Clear();
+
+        await using var verify = Fixture.CreateDbContext();
+        var sut = CreateTools(verify);
+
+        var dated = await sut.GetTopHolders("LO@2015-06-15");
+        var bare = await sut.GetTopHolders("LO");
+
+        dated.Should().Contain("Top institutional holders of Lorillard, Inc. (LO@2015-06-15)");
+        dated.Should().Contain("LO@2015-06-15 was delisted on 2015-06-15; showing 2015-03-31");
+        dated.Should().Contain("Tobacco Fund").And.NotContain("Loan Fund");
+        bare.Should().Contain("Loan Fund").And.NotContain("Tobacco Fund");
+    }
+
     [Fact]
     public async Task GetTopHolders_RetiredWarrantOfACompanyThatTrades_NeverAnswersWithTheCompanysHolders()
     {

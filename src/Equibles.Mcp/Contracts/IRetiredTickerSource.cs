@@ -48,13 +48,15 @@ public enum RetiredTickerRead
 
     /// <summary>
     /// Stored daily bars and dividends. A ticker change keeps one series on the line the company trades today, so the
-    /// host names that line for a former ticker it proves was the same security, and the retired line's own otherwise.
+    /// host names that line for a former ticker it proves was the same security, and the retired line's own otherwise. A
+    /// dated symbol still ends with its own line: the tools read nothing after that line's delisting.
     /// </summary>
     PriceHistory,
 
     /// <summary>
     /// A current close, which only a trading line has: the line the company trades today for a former ticker proven to be
-    /// the same security, else <c>null</c>, and the tool's own miss stands.
+    /// the same security, else <c>null</c>, and the tool's own miss stands. A <see cref="DatedUsSymbol"/> names the ended
+    /// line itself, so it is never asked for one.
     /// </summary>
     LatestPrice,
 }
@@ -87,7 +89,11 @@ public static class RetiredTickerSourceExtensions
         this IRetiredTickerSource source,
         string ticker,
         RetiredTickerRead read
-    ) => !IsBareTicker(source, ticker) ? null : await source.Resolve(ticker, read);
+    ) =>
+        !IsBareTicker(source, ticker)
+        || read == RetiredTickerRead.LatestPrice && DatedUsSymbol.TryParse(ticker, out _)
+            ? null
+            : await source.Resolve(ticker, read);
 
     /// <summary>The live-only refusal after the tool's own miss, or <c>null</c> without a source.</summary>
     public static async Task<string> LiveOnlyMiss(

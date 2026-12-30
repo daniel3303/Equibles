@@ -73,7 +73,7 @@ public class FailToDeliverTools
                     retired?.ReadTicker ?? SecondaryTickerPolicy.ResolveListedTicker(stock, ticker);
                 if (listedTicker == null)
                     return $"Stock '{ticker}' not found.";
-                // The stored rows are read by ticker; the answer names the line by a symbol that reads it back.
+                // The answer names a retired line by a symbol that reads it back.
                 var symbol =
                     retired == null
                         ? listedTicker
@@ -89,9 +89,14 @@ public class FailToDeliverTools
 
                 maxResults = McpLimit.Clamp(maxResults);
 
-                var query = _ftdRepository
-                    .GetByListing(stock, listedTicker)
-                    .Where(f => f.SettlementDate >= start && f.SettlementDate <= end);
+                // A retired line is read by its own id: its company can have listed the ticker again.
+                var history =
+                    retired == null
+                        ? _ftdRepository.GetByListing(stock, listedTicker)
+                        : _ftdRepository.GetByListingId(retired.Listing.Id);
+                var query = history.Where(f =>
+                    f.SettlementDate >= start && f.SettlementDate <= end
+                );
 
                 var total = await query.CountAsync();
 

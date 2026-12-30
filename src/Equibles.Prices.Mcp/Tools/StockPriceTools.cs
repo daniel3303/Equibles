@@ -1739,6 +1739,10 @@ public class StockPriceTools
     private IQueryable<EquityDailyStockPrice> Traded(PricedListing listing) =>
         (
             listing.Venue != null ? _priceRepository.GetTradedByListing(listing.Venue.Id)
+            : listing.EndedLine != null
+                ? _priceRepository
+                    .GetTradedByListing(listing.Retired.Listing.Id)
+                    .Where(p => p.Date <= listing.EndedLine.DelistedOn)
             : listing.Retired != null
                 ? _priceRepository.GetTradedByListing(listing.Retired.Listing.Id)
             : _priceRepository.GetTradedByStock(listing.Stock, listing.PriceTicker)
@@ -1836,8 +1840,9 @@ public class StockPriceTools
             .GroupBy(_ => 1)
             .Select(g => new { First = g.Min(p => p.Date), Last = g.Max(p => p.Date) })
             .FirstOrDefaultAsync();
-        // Null for a line that still trades, one a ticker change continued on included.
-        var ended = (listing.Venue ?? listing.Retired?.Listing) is { Active: false } line
+        // Null for a line that still trades, one a ticker change continued on included unless a dated symbol ends it.
+        var ended = (listing.Venue ?? listing.EndedLine ?? listing.Retired?.Listing)
+            is { Active: false } line
             ? line
             : null;
         if (span == null)
@@ -1913,17 +1918,22 @@ public class StockPriceTools
             if (retired?.Refusal != null)
                 return (null, retired.Refusal, false);
             if (retired?.Listing != null)
+            {
+                var ended = await _commonStockRepository.EndedLineBehind(ticker, retired.Listing);
                 return (
                     new PricedListing(
                         retired.Stock,
                         retired.Listing.Ticker,
                         null,
                         Retired: retired,
-                        RetiredSymbol: await _commonStockRepository.DisplaySymbol(retired.Listing)
+                        RetiredSymbol: DatedUsSymbol.Of(ended)
+                            ?? await _commonStockRepository.DisplaySymbol(retired.Listing),
+                        EndedLine: ended
                     ),
                     null,
                     false
                 );
+            }
             if (ticker == null || !ticker.Contains('.'))
                 return (null, resolved.Error, usMiss);
 
@@ -2469,14 +2479,16 @@ public class StockPriceTools
     }
 
     // The exact series a price tool reads: a US filer's listed symbol, or one venue listing. AutoResolvedFrom
-    // is the bare ticker a caller typed when it read the venue listing because no US listing carries it.
+    // is the bare ticker a caller typed when it read the venue listing because no US listing carries it. EndedLine is the
+    // retired line a dated symbol names when its bars are kept on the line the company trades today: they stop with it.
     private sealed record PricedListing(
         EquityIssuer Stock,
         string PriceTicker,
         EquityListing Venue,
         string AutoResolvedFrom = null,
         RetiredTickerMatch Retired = null,
-        string RetiredSymbol = null
+        string RetiredSymbol = null,
+        EquityListing EndedLine = null
     )
     {
         // What an answer prints: a symbol that reads the same line back.

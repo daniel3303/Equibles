@@ -46,6 +46,47 @@ public class CongressionalTradeRepository : BaseRepository<CongressionalTrade>
         GetByListing(stock, listedTicker)
             .Where(t => t.TransactionDate >= from && t.TransactionDate <= to);
 
+    /// <summary>
+    /// The trades of one retired US line. A trade states its company, the filed ticker and the day, never the line, so
+    /// when the company listed the same ticker more than once the day decides: the line has the trades up to its
+    /// delisting and after the line before it ended. A blank filed ticker is the company's main line, as in
+    /// <see cref="GetByListing(EquityIssuer, string)"/>. Nothing is attributed while another ended line of the ticker has
+    /// no delisting date, because any of the trades could be that line's.
+    /// </summary>
+    public static IQueryable<CongressionalTrade> OfRetiredLine(
+        IQueryable<CongressionalTrade> trades,
+        EquityIssuer stock,
+        EquityListing line
+    )
+    {
+        var isMain = UsEquityDirectory.MainLine(stock)?.Id == line.Id;
+        var ticker = line.Ticker;
+        var filed = trades.Where(t =>
+            t.EquityIssuerId == stock.Id
+            && (t.FiledTicker == ticker || (isMain && t.FiledTicker == ""))
+        );
+        var others = stock
+            .Securities.SelectMany(security => security.Listings)
+            .Where(other =>
+                other.Id != line.Id
+                && other.MarketCountryCode == "US"
+                && string.Equals(other.Ticker, ticker, StringComparison.OrdinalIgnoreCase)
+            )
+            .ToList();
+        if (others.Count == 0)
+            return filed;
+        if (
+            line.DelistedOn is not { } endedOn
+            || others.Any(other => !other.Active && other.DelistedOn == null)
+        )
+            return filed.Where(t => false);
+
+        var previousEnd = others.Where(other => other.DelistedOn < endedOn).Max(o => o.DelistedOn);
+        return filed.Where(t =>
+            t.TransactionDate <= endedOn && (previousEnd == null || t.TransactionDate > previousEnd)
+        );
+    }
+
     public IQueryable<CongressionalTrade> GetByMember(CongressMember member)
     {
         return GetAll().Where(t => t.CongressMemberId == member.Id);

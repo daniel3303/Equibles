@@ -71,11 +71,12 @@ public class DividendTools
                     return $"startDate {McpFormat.Invariant(startDate.Value, "yyyy-MM-dd")} is after endDate {McpFormat.Invariant(endDate.Value, "yyyy-MM-dd")} — swap the values.";
                 }
 
-                var (issuer, listing, label, venue, error, retired) = await ResolveDividendListing(
-                    ticker
-                );
+                var (issuer, listing, label, venue, error, retired, ended) =
+                    await ResolveDividendListing(ticker);
                 if (listing == null)
                     return McpToolExecutor.MarkTickerResolutionError(ticker, error);
+                var symbol =
+                    DatedUsSymbol.Of(ended) ?? await _commonStockRepository.DisplaySymbol(listing);
 
                 var start = startDate.HasValue
                     ? DateOnly.FromDateTime(startDate.Value)
@@ -88,6 +89,8 @@ public class DividendTools
                 var query = _cashDividendRepository.GetHistoryByListing(listing.Id, start, end);
                 if (!venue)
                     query = query.Where(dividend => dividend.Currency == "USD");
+                if (ended != null)
+                    query = query.Where(dividend => dividend.ExDate <= ended.DelistedOn);
                 var total = await query.CountAsync();
                 var dividends = await query.Skip(offset).Take(maxResults).ToListAsync();
 
@@ -97,14 +100,11 @@ public class DividendTools
                         return McpOutput.PagedTruncationNote(0, total, offset);
 
                     if (await IsDividendGap(issuer, listing, venue, start.HasValue || end.HasValue))
-                        AnswerOutcome.Mark(
-                            AnswerOutcome.NoData,
-                            EquityListingSymbol.Display(listing)
-                        );
+                        AnswerOutcome.Mark(AnswerOutcome.NoData, symbol);
                     return retired.Lead(
                         start.HasValue || end.HasValue
-                            ? $"No stored cash-dividend records match the ex-date range for {EquityListingSymbol.Display(listing)}."
-                            : $"No cash-dividend records are stored for {EquityListingSymbol.Display(listing)}."
+                            ? $"No stored cash-dividend records match the ex-date range for {symbol}."
+                            : $"No cash-dividend records are stored for {symbol}."
                     );
                 }
 
@@ -288,7 +288,8 @@ public class DividendTools
         string Label,
         bool Venue,
         string Error,
-        RetiredTickerMatch Retired
+        RetiredTickerMatch Retired,
+        EquityListing Ended
     )> ResolveDividendListing(string ticker)
     {
         if (!ListingSymbolResolutionExtensions.TryParseCallerVenue(ticker, out _, out _))
@@ -308,24 +309,32 @@ public class DividendTools
                         usListing.Id == UsEquityDirectory.MainLine(stock)?.Id
                             ? $"{MarkdownTable.EscapeCell(stock.Name)} ({MarkdownTable.EscapeCell(usListing.Ticker)})"
                             : MarkdownTable.EscapeCell(usListing.Ticker);
-                    return (stock, usListing, usLabel, false, null, null);
+                    return (stock, usListing, usLabel, false, null, null, null);
                 }
             }
             // After a plain US miss the retired US line is tried before a provider suffix, as prices are.
             var retired = await _retiredTickers.AfterMiss(ticker, RetiredTickerRead.PriceHistory);
             if (retired?.Refusal != null)
-                return (null, null, null, false, retired.Refusal, null);
+                return (null, null, null, false, retired.Refusal, null, null);
             if (retired?.Listing != null)
+            {
+                // A dated symbol ends with its own line, even where a ticker change kept one series on the line that trades.
+                var ended = await _commonStockRepository.EndedLineBehind(ticker, retired.Listing);
+                var symbol =
+                    DatedUsSymbol.Of(ended)
+                    ?? await _commonStockRepository.DisplaySymbol(retired.Listing);
                 return (
                     retired.Stock,
                     retired.Listing,
-                    $"{MarkdownTable.EscapeCell(retired.Stock.Name)} ({MarkdownTable.EscapeCell(await _commonStockRepository.DisplaySymbol(retired.Listing))})",
+                    $"{MarkdownTable.EscapeCell(retired.Stock.Name)} ({MarkdownTable.EscapeCell(symbol)})",
                     false,
                     null,
-                    retired
+                    retired,
+                    ended
                 );
+            }
             if (ticker == null || !ticker.Contains('.'))
-                return (null, null, null, false, await NotFoundNamingVenues(ticker), null);
+                return (null, null, null, false, await NotFoundNamingVenues(ticker), null, null);
         }
 
         var (venueStock, venue, error) = await _commonStockRepository.ResolveListing(ticker);
@@ -338,6 +347,7 @@ public class DividendTools
                 ListingSymbolResolutionExtensions.TryParseCallerVenue(ticker, out _, out _)
                     ? error
                     : await NotFoundNamingVenues(ticker),
+                null,
                 null
             );
         return (
@@ -345,6 +355,7 @@ public class DividendTools
             venue,
             $"{MarkdownTable.EscapeCell(venueStock.Name)} ({MarkdownTable.EscapeCell(EquityListingSymbol.Display(venue))})",
             true,
+            null,
             null,
             null
         );

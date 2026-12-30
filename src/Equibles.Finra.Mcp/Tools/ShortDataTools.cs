@@ -110,7 +110,7 @@ public class ShortDataTools
                 stock = retired?.Stock ?? stock;
                 var listedTicker =
                     retired?.ReadTicker ?? SecondaryTickerPolicy.ResolveListedTicker(stock, ticker);
-                // The stored rows are read by ticker; the answer names the line by a symbol that reads it back.
+                // The answer names a retired line by a symbol that reads it back.
                 var symbol =
                     retired == null
                         ? listedTicker
@@ -124,9 +124,12 @@ public class ShortDataTools
                 if (rangeError != null)
                     return rangeError;
 
-                var query = _shortVolumeRepository
-                    .GetHistoryByListing(stock, listedTicker)
-                    .Where(d => d.Date >= start && d.Date <= end);
+                // A retired line is read by its own id: its company can have listed the ticker again.
+                var history =
+                    retired == null
+                        ? _shortVolumeRepository.GetHistoryByListing(stock, listedTicker)
+                        : _shortVolumeRepository.GetHistoryByListingId(retired.Listing.Id);
+                var query = history.Where(d => d.Date >= start && d.Date <= end);
 
                 maxResults = McpLimit.Clamp(maxResults);
 
@@ -142,8 +145,7 @@ public class ShortDataTools
                     // the full-universe FINRA daily files were only loaded from a fixed
                     // floor, so an older range would otherwise read as a false factual
                     // "this stock had no short volume" claim.
-                    var earliest = await _shortVolumeRepository
-                        .GetHistoryByListing(stock, listedTicker)
+                    var earliest = await history
                         .OrderBy(d => d.Date)
                         .Select(d => (DateOnly?)d.Date)
                         .FirstOrDefaultAsync();
@@ -163,6 +165,8 @@ public class ShortDataTools
                 var splits = await _stockSplitRepository
                     .GetEffectiveByStock(stock.Id, DateOnly.FromDateTime(DateTime.UtcNow))
                     .ToListAsync();
+                if (retired != null)
+                    splits = PriceSeriesSplitScope.OfRetiredLine(splits, retired.Listing);
                 var unresolvedBasis = records.Any(row =>
                     PriceSeriesSplitScope.HasUnresolvedBasis(splits, listedTicker, row.Date)
                 );
@@ -273,7 +277,7 @@ public class ShortDataTools
                 stock = retired?.Stock ?? stock;
                 var listedTicker =
                     retired?.ReadTicker ?? SecondaryTickerPolicy.ResolveListedTicker(stock, ticker);
-                // The stored rows are read by ticker; the answer names the line by a symbol that reads it back.
+                // The answer names a retired line by a symbol that reads it back.
                 var symbol =
                     retired == null
                         ? listedTicker
@@ -287,7 +291,11 @@ public class ShortDataTools
                 if (rangeError != null)
                     return rangeError;
 
-                var history = _shortInterestRepository.GetHistoryByListing(stock, listedTicker);
+                // A retired line is read by its own id: its company can have listed the ticker again.
+                var history =
+                    retired == null
+                        ? _shortInterestRepository.GetHistoryByListing(stock, listedTicker)
+                        : _shortInterestRepository.GetHistoryByListingId(retired.Listing.Id);
                 var query = history.Where(s =>
                     s.SettlementDate >= start && s.SettlementDate <= end
                 );
@@ -324,6 +332,8 @@ public class ShortDataTools
                 var splits = await _stockSplitRepository
                     .GetEffectiveByStock(stock.Id, DateOnly.FromDateTime(DateTime.UtcNow))
                     .ToListAsync();
+                if (retired != null)
+                    splits = PriceSeriesSplitScope.OfRetiredLine(splits, retired.Listing);
                 if (
                     calculationRows.Any(row =>
                         PriceSeriesSplitScope.HasUnresolvedBasis(

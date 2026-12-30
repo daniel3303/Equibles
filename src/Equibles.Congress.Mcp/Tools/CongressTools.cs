@@ -93,12 +93,17 @@ public class CongressTools
 
                 var listedTicker =
                     retired?.ReadTicker ?? SecondaryTickerPolicy.ResolveListedTicker(stock, ticker);
-                // The stored rows are read by ticker; the answer names the line by a symbol that reads it back.
+                // The answer names a retired line by a symbol that reads it back.
                 var symbol =
                     retired == null
                         ? listedTicker
                         : await _commonStockRepository.DisplaySymbol(retired.Listing);
-                var query = _tradeRepository.GetByListing(stock, listedTicker, start, end);
+                var query =
+                    retired == null
+                        ? _tradeRepository.GetByListing(stock, listedTicker, start, end)
+                        : CongressionalTradeRepository
+                            .OfRetiredLine(_tradeRepository.GetAll(), stock, retired.Listing)
+                            .Where(t => t.TransactionDate >= start && t.TransactionDate <= end);
                 if (typeFilter != null)
                     query = query.Where(t => t.TransactionType == typeFilter);
 
@@ -214,7 +219,13 @@ public class CongressTools
                     .Where(t => t.TransactionDate >= start && t.TransactionDate <= end);
                 if (typeFilter != null)
                     query = query.Where(t => t.TransactionType == typeFilter);
-                if (stock != null)
+                if (retired != null)
+                    query = CongressionalTradeRepository.OfRetiredLine(
+                        query,
+                        stock,
+                        retired.Listing
+                    );
+                else if (stock != null)
                     query = query.Where(t =>
                         t.EquityIssuerId == stock.Id
                         && (

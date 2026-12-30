@@ -1,3 +1,4 @@
+using Equibles.CommonStocks.Data.Models;
 using Equibles.CorporateActions.Data.Models;
 
 namespace Equibles.CorporateActions.Data;
@@ -44,6 +45,29 @@ public static class PriceSeriesSplitScope
                 .Select(group => group.Single())
                 .ToList();
     }
+
+    /// <summary>
+    /// The splits that can concern one retired US line, for the ticker-keyed reads of this class. A company can list the
+    /// same ticker again on another line, and a split of that line, whether it names the listing or, after this one
+    /// ended, only the ticker, never restates this line's rows. A split of unknown attribution stays, so it is still
+    /// unresolved.
+    /// </summary>
+    public static List<StockSplit> OfRetiredLine(
+        IEnumerable<StockSplit> splits,
+        EquityListing line
+    ) => splits?.Where(split => !IsAnotherLines(split, line)).ToList() ?? [];
+
+    private static bool IsAnotherLines(StockSplit split, EquityListing line) =>
+        split.EquityListingId is { } listingId
+            ? listingId != line.Id
+                && split.Listing is { MarketCountryCode: "US" } other
+                && SameTicker(other.Ticker, line.Ticker)
+            : line.DelistedOn is { } endedOn
+                && split.EffectiveDate > endedOn
+                && SameTicker(split.PriceSeriesTicker, line.Ticker);
+
+    private static bool SameTicker(string left, string right) =>
+        string.Equals(left, right, StringComparison.OrdinalIgnoreCase);
 
     public static List<StockSplit> ForListing(IEnumerable<StockSplit> splits, Guid listingId) =>
         splits?.Where(split => split.EquityListingId == listingId).ToList() ?? [];

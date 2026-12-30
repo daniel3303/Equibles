@@ -86,7 +86,7 @@ public class OffExchangeVolumeTools
                 stock = retired?.Stock ?? stock;
                 var listedTicker =
                     retired?.ReadTicker ?? SecondaryTickerPolicy.ResolveListedTicker(stock, ticker);
-                // The stored rows are read by ticker; the answer names the line by a symbol that reads it back.
+                // The answer names a retired line by a symbol that reads it back.
                 var symbol =
                     retired == null
                         ? listedTicker
@@ -102,9 +102,14 @@ public class OffExchangeVolumeTools
 
                 maxResults = McpLimit.Clamp(maxResults);
 
-                var query = _offExchangeVolumeRepository
-                    .GetHistoryByListing(stock, listedTicker)
-                    .Where(d => d.WeekStartDate >= startWeek && d.WeekStartDate <= endWeek);
+                // A retired line is read by its own id: its company can have listed the ticker again.
+                var history =
+                    retired == null
+                        ? _offExchangeVolumeRepository.GetHistoryByListing(stock, listedTicker)
+                        : _offExchangeVolumeRepository.GetHistoryByListingId(retired.Listing.Id);
+                var query = history.Where(d =>
+                    d.WeekStartDate >= startWeek && d.WeekStartDate <= endWeek
+                );
 
                 var total = await query.CountAsync();
                 var records = await query
@@ -114,6 +119,8 @@ public class OffExchangeVolumeTools
                 var splits = await _stockSplitRepository
                     .GetEffectiveByStock(stock.Id, DateOnly.FromDateTime(DateTime.UtcNow))
                     .ToListAsync();
+                if (retired != null)
+                    splits = PriceSeriesSplitScope.OfRetiredLine(splits, retired.Listing);
                 var unresolvedBasis = records.Any(row =>
                     PriceSeriesSplitScope.HasUnresolvedBasis(
                         splits,

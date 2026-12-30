@@ -266,6 +266,24 @@ public class DatedUsSymbolResolutionTests : IDisposable
         error.Should().Be("Stock 'GONE-WT@2018-02-01' not found.");
     }
 
+    // The company trades on under another ticker, so its former one is told where it went, dated or bare.
+    [Fact]
+    public async Task DescribeRetiredUsTicker_DatedFormerTickerOfACompanyThatTrades_NamesTheTickerItTradesAs()
+    {
+        var renamed = EquityIssuerSeed.Create(Ticker: "NEWT", Name: "Renamed Co", Cik: "4601");
+        var former = UsEquityDirectory.GetOrAddListing(renamed, "OLDT");
+        former.Active = false;
+        former.DelistedOn = new DateOnly(2020, 6, 1);
+        await Seed(renamed);
+
+        (await _repository.DescribeRetiredUsTicker("OLDT@2020"))
+            .Note.Should()
+            .Be("US listing 'OLDT@2020-06-01' is now listed as 'NEWT' (Renamed Co).");
+        (await _repository.DescribeRetiredUsTicker("OLDT"))
+            .Note.Should()
+            .Be("US listing 'OLDT' is now listed as 'NEWT' (Renamed Co).");
+    }
+
     [Fact]
     public async Task DottedClassShare_ReadsTheStoredDashForm()
     {

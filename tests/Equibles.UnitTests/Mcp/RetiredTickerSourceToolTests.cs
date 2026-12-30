@@ -1,4 +1,5 @@
 using Equibles.CommonStocks.Data;
+using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.Congress.Data;
@@ -321,6 +322,69 @@ public class RetiredTickerSourceToolTests
         answer.Should().Contain("| LO | 2026-03-02 | 99.50 |");
         answer.Should().Contain("(Lorillard, Inc.) was delisted on 2015-06-15");
         answer.Should().Contain("(Gone Corp) was delisted on 2019-04-01");
+    }
+
+    // The host proves OLDT became NEWT and names NEWT for a latest close. Only the bare former ticker takes it: a dated
+    // symbol names the line that ended, whatever the host answers.
+    [Fact]
+    public async Task LatestPrice_DatedFormerTicker_IsRefusedThoughTheHostNamesTheCurrentLine()
+    {
+        var options = NewOptions();
+        using var ctx = NewPriceContext(options);
+        var renamed = EquityIssuerSeed.Create(Ticker: "NEWT", Name: "Renamed Corp");
+        var former = UsEquityDirectory.GetOrAddListing(renamed, "OLDT");
+        former.Active = false;
+        former.DelistedOn = new DateOnly(2020, 6, 1);
+        ctx.Add(renamed);
+        ctx.SaveChanges();
+        var current = renamed.Presentation.Listing;
+        ctx.Add(Bar(current.Id, new DateOnly(2026, 3, 2), 12.5m));
+        ctx.SaveChanges();
+        var source = Substitute.For<IRetiredTickerSource>();
+        source
+            .Resolve(Arg.Any<string>(), RetiredTickerRead.LatestPrice)
+            .Returns(new RetiredTickerMatch(renamed, current, "NEWT", "renamed"));
+
+        var dated = await Prices(ctx, source).GetLatestClosingPrices(["OLDT@2020-06-01"]);
+        var bare = await Prices(ctx, source).GetLatestClosingPrices(["OLDT"]);
+
+        dated.Should().Contain("| OLDT@2020-06-01 | — | Not found |").And.NotContain("12.50");
+        dated.Should().Contain("'OLDT@2020-06-01' is now listed as 'NEWT' (Renamed Corp)");
+        bare.Should().Contain("| NEWT | 2026-03-02 | 12.50 |");
+    }
+
+    // Current fund holders need a line that trades, so a dated symbol gets the host's refusal, never the holders of the
+    // fund that trades as LO now.
+    [Fact]
+    public async Task LiveOnlyRead_DatedSymbol_KeepsRefusingWithTheHostsReason()
+    {
+        var (options, _, _) = SeedRetired();
+        using var ctx = NewContext(options);
+        ctx.AddRange(
+            EquityIssuerSeed.Create(
+                Ticker: "LO",
+                Name: "Lorillard, Inc.",
+                Cik: "3",
+                Active: false,
+                DelistedOn: new DateOnly(2015, 6, 15)
+            ),
+            EquityIssuerSeed.Create(Ticker: "LO", Name: "Fund trust", Cik: "4")
+        );
+        ctx.SaveChanges();
+        var source = Substitute.For<IRetiredTickerSource>();
+        source
+            .DescribeLiveOnlyMiss("LO@2015-06-15", "current fund holders")
+            .Returns("'LO@2015-06-15' no longer trades, so it has no current fund holders.");
+
+        var answer = await new NportTools(
+            new NportFilingRepository(ctx),
+            new EquityIssuerRepository(ctx),
+            new ErrorManager(null),
+            NullLogger<NportTools>.Instance,
+            retiredTickers: source
+        ).GetFundsHoldingStock("LO@2015-06-15");
+
+        answer.Should().Contain("no longer trades, so it has no current fund holders");
     }
 
     private static EquityDailyStockPrice Bar(Guid listingId, DateOnly date, decimal close) =>
