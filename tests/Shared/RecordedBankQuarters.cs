@@ -16,6 +16,7 @@ public static class RecordedBankQuarters
     {
         ["NII"] = "InterestIncomeExpenseNet",
         ["NONII"] = "NoninterestIncome",
+        ["ALT"] = "OtherIncome",
         ["GROSS"] = "InterestAndDividendIncomeOperating",
         ["IE"] = "InterestExpense",
         ["IEO"] = "InterestExpenseOperating",
@@ -39,6 +40,8 @@ public static class RecordedBankQuarters
         ["OTHER"] = "NoninterestIncomeOther",
         ["SALES"] = "GainLossOnSaleOfOtherInvestments",
         ["IMPAIRMENT"] = "ImpairmentOfInvestments",
+        ["NETIMPAIRMENT"] =
+            "ImpairedAssetsToBeDisposedOfByMethodOtherThanSaleAmountOfImpairmentLoss",
         ["REV"] = "Revenues",
         ["FEE"] = "RevenueFromContractWithCustomerExcludingAssessedTax",
         ["FEE2"] = "RevenueFromContractWithCustomerIncludingAssessedTax",

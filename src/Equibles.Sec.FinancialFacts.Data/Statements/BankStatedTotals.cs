@@ -1,5 +1,6 @@
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.Data.Models;
+using static Equibles.Sec.FinancialFacts.Data.Statements.BankSumEvidence;
 
 namespace Equibles.Sec.FinancialFacts.Data.Statements;
 
@@ -56,11 +57,29 @@ public sealed class BankStatedTotals
                 p.ContradictedOn is not { } day || asOriginallyReported && day > p.Total.FiledDate
             )
             .Select(p => p.Total)
-            .Where(total => IsMissing(total, rows))
+            .Where(total => IsMissing(total, rows, asOriginallyReported))
             .ToList();
-        return missing.Count == 0
-            ? rows
-            : [.. rows, .. FlowFactRows.Pick(missing, Priority, asOriginallyReported, formFilter)];
+        var additions = FlowFactRows.Pick(missing, Priority, asOriginallyReported, formFilter);
+        if (additions.Count == 0)
+            return rows;
+
+        // A remainder against a superseded release no longer reconciles with the shown rows.
+        var replaced = rows.Where(row =>
+                additions.Exists(total => CanReplace(row, total, asOriginallyReported))
+            )
+            .Select(VersionOf)
+            .ToHashSet();
+        return [.. rows.Where(row => !UsesReplacedFigure(row)), .. additions];
+
+        static (Column Filing, Guid Concept, decimal Value) VersionOf(FinancialFact fact) =>
+            (new Column(fact), fact.FinancialConceptId, fact.Value);
+
+        bool UsesReplacedFigure(FinancialFact fact) =>
+            replaced.Count > 0
+            && (
+                replaced.Contains(VersionOf(fact))
+                || fact.WorkedOutFrom?.Any(UsesReplacedFigure) == true
+            );
     }
 
     /// <summary>
@@ -68,7 +87,57 @@ public sealed class BankStatedTotals
     /// fiscal year, which keeps one measure.
     /// </summary>
     public static bool IsMissing(FinancialFact figure, IEnumerable<FinancialFact> rows) =>
-        !rows.Any(row => row.EquityIssuerId == figure.EquityIssuerId && PreventsFill(row, figure));
+        IsMissing(figure, rows, asOriginallyReported: false);
+
+    /// <summary>Whether the period needs a total or holds only a lower-priority computed sum.</summary>
+    public static bool IsMissing(
+        FinancialFact figure,
+        IEnumerable<FinancialFact> rows,
+        bool asOriginallyReported
+    ) =>
+        !rows.Any(row =>
+            row.EquityIssuerId == figure.EquityIssuerId
+            && PreventsFill(row, figure)
+            && !CanReplace(row, figure, asOriginallyReported)
+        );
+
+    /// <summary>
+    /// Include potential replacements for the filed inputs of requested calculations. Callers still
+    /// apply their output filter after filling and removing dependent rows.
+    /// </summary>
+    public static Func<FinancialFact, bool> ScopeWithInputs(
+        IEnumerable<FinancialFact> rows,
+        Func<FinancialFact, bool> inScope,
+        bool asOriginallyReported
+    )
+    {
+        var inputs = rows.Where(inScope)
+            .SelectMany(Inputs)
+            .Where(f => f.Form != null && f.FinancialConceptId == BankTopLine.ConceptId)
+            .ToList();
+        return figure =>
+            inScope(figure)
+            || inputs.Exists(input => CanReplace(input, figure, asOriginallyReported));
+
+        static IEnumerable<FinancialFact> Inputs(FinancialFact row) =>
+            row.WorkedOutFrom?.SelectMany(input => new[] { input }.Concat(Inputs(input))) ?? [];
+    }
+
+    // A lower-priority release can be the earliest evidence but cannot displace a periodic
+    // statement in the current reading. The date of the release is never moved.
+    private static bool CanReplace(
+        FinancialFact row,
+        FinancialFact figure,
+        bool asOriginallyReported
+    ) =>
+        row.FinancialConceptId == BankTopLine.ConceptId
+        && row.Form != null
+        && RevenuePeriod.Of(row) == RevenuePeriod.Of(figure)
+        && row.FiscalYear == figure.FiscalYear
+        && row.FiscalPeriod == figure.FiscalPeriod
+        && FinancialFactSourcePriority.Rank(row.Form, row.PeriodStart, row.PeriodEnd)
+            > FinancialFactSourcePriority.Rank(figure.Form, figure.PeriodStart, figure.PeriodEnd)
+        && (!asOriginallyReported || figure.FiledDate <= row.FiledDate);
 
     private static bool PreventsFill(FinancialFact row, FinancialFact figure)
     {

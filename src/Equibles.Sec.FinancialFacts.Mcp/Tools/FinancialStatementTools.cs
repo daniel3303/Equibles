@@ -978,12 +978,12 @@ public class FinancialStatementTools
             selected = selected.ConvertAll(row =>
                 BankTopLine.IsRevenue(row.Line.Concepts) ? (row.Line, null, seriesRow) : row
             );
-        // The filing tags a fee for the line, so leaving it out is not the filer's silence.
-        var feeWithheld =
+        // The filing tags a component for the line, so leaving it out is not the filer's silence.
+        var componentWithheld =
             bank != null
             && selected.Exists(row =>
                 BankTopLine.IsRevenue(row.Line.Concepts)
-                && bank.Proof.WithholdsFee(row.Fact, row.Concept)
+                && bank.Proof.WithholdsRevenueComponent(row.Fact, row.Concept)
             );
         // Independent line picks can also cite a later report that repeats only one part. A sum only two reports
         // prove is the series' to show or to leave empty beside a year on another basis.
@@ -1004,6 +1004,25 @@ public class FinancialStatementTools
             selected = selected.ConvertAll(row =>
                 BankTopLine.IsRevenue(row.Line.Concepts)
                     ? (row.Line, row.Concept, Confirmed(row.Fact, row.Concept))
+                    : row
+            );
+        // A reported component was promoted from the statement's explicit total. The
+        // statement's own quarter derivation cannot use unverified component tags beside it.
+        if (
+            selectedPeriod == SecFiscalPeriod.Q4
+            && bankRevenue.Any(row =>
+                row.FiscalYear == selectedYear
+                && row.FiscalPeriod == SecFiscalPeriod.FullYear
+                && row.Source == FinancialFactSource.ReportedStatement
+            )
+            && !bankRevenue.Any(row =>
+                row.FiscalYear == selectedYear && row.FiscalPeriod == selectedPeriod
+            )
+        )
+            selected = selected.ConvertAll(row =>
+                BankTopLine.IsRevenue(row.Line.Concepts)
+                && row.Fact is { WorkedOutFrom: not null } or { Form: null }
+                    ? (row.Line, null, null)
                     : row
             );
         // The two lines can each leave a fourth quarter of a year whose total another figure has since replaced. The
@@ -1067,7 +1086,7 @@ public class FinancialStatementTools
             annual,
             new FactCalculations(_factCalculationReader, annual, []),
             noted,
-            feeWithheld
+            componentWithheld
                 && selected.Exists(row =>
                     row.Fact == null && BankTopLine.IsRevenue(row.Line.Concepts)
                 )
@@ -1451,9 +1470,8 @@ public class FinancialStatementTools
             );
         if (revenueIsPartial)
             Note(
-                "Revenue is left out although the filing tags some: that is a fee, only part of the bank's revenue, "
-                    + "and the structured figures on record do not support the total.",
-                "Revenue is left out: the filing tags only a fee that is part of it."
+                "Revenue is left out although the filing tags some: the structured figures on record do not support the total.",
+                "Revenue is left out because the tagged figure does not cover the total."
             );
 
         if (esefLinesShown)

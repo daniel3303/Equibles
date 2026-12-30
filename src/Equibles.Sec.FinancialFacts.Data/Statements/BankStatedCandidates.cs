@@ -174,13 +174,17 @@ public sealed class BankStatedCandidates
         proof
             .Evidence.Columns.Where(other =>
                 other.Period.IsSamePeriodAs(column.Period)
+                && CanContest(other, column)
                 && proof.Evidence.States(other, Noninterest)
             )
             .Select(other => (DateOnly?)other.Filed)
             .Concat(
                 proof
                     .Sums.Concat(proof.Refused)
-                    .Where(f => RevenuePeriod.Of(f).IsSamePeriodAs(column.Period))
+                    .Where(f =>
+                        RevenuePeriod.Of(f).IsSamePeriodAs(column.Period)
+                        && CanContest(new Column(f), column)
+                    )
                     .Select(f => (DateOnly?)f.FiledDate)
             )
             .Min();
@@ -276,7 +280,7 @@ public sealed class BankStatedCandidates
             .Columns.Where(c => evidence.States(c, NetInterest))
             .Concat(evidence.GrossColumns)
             .Concat(candidate.Totals.Select(own => own.Key))
-            .Where(c => c.Period.IsSamePeriodAs(column.Period))
+            .Where(c => c.Period.IsSamePeriodAs(column.Period) && CanContest(c, column))
             .Distinct()
             .Select(c => new PeriodFiling(
                 c,
@@ -314,4 +318,9 @@ public sealed class BankStatedCandidates
         static List<decimal> Amounts(IEnumerable<FinancialFact> facts) =>
             [.. facts.Select(f => f.Value).Distinct()];
     }
+
+    // A lower-priority filing can show what was known earlier, but it cannot supersede
+    // the periodic statement that already proves the amount and its components.
+    private static bool CanContest(Column other, Column own) =>
+        other.Rank <= own.Rank || other.Filed < own.Filed;
 }
