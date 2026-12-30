@@ -206,11 +206,18 @@ public sealed class BankSumProof
     public static BankSumProof Of(
         IEnumerable<(string Tag, FinancialFact Fact)> facts,
         IReadOnlyCollection<PublishedIncomeStatement> statements
+    ) => Of(facts, statements, null);
+
+    /// <summary>Prove bank sums with the readable statements and pending filings in the reader's scope.</summary>
+    public static BankSumProof Of(
+        IEnumerable<(string Tag, FinancialFact Fact)> facts,
+        IReadOnlyCollection<PublishedIncomeStatement> statements,
+        IReadOnlyCollection<PublishedIncomeStatement.SourceFiling> heldFilings
     )
     {
         var source = facts.ToList();
         var original = new BankSumEvidence(source);
-        var components = BankNoninterestEvidence.Read(original, statements);
+        var components = BankNoninterestEvidence.Read(original, statements, heldFilings);
         var evidence = components.IsEmpty
             ? original
             : new BankSumEvidence(
@@ -402,7 +409,7 @@ public sealed class BankSumProof
     /// gains are income (S&amp;T's 10-K for 2017 leaves 3.617 million out of the noninterest income it tags); gains
     /// on foreclosed property lower costs and never touch income. A line the total already holds closes it without.
     /// </summary>
-    private static decimal? Closed(BankSumEvidence evidence, Column column)
+    internal static decimal? Closed(BankSumEvidence evidence, Column column)
     {
         var spent =
             PretaxOf(evidence, column)

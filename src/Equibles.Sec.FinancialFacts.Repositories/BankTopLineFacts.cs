@@ -405,19 +405,26 @@ public static class BankTopLineFacts
         var candidates = byIssuer
             .Values.SelectMany(BankSumProof.ComponentStatementAccessions)
             .ToList();
-        var statements =
-            candidates.Count == 0
-                ? []
-                : await BankStatedTotalFacts.LoadStatements(
-                    financialFactRepository,
-                    candidates.Select(f => f.Issuer).Distinct().ToList(),
-                    candidates.Select(f => f.Accession).Distinct().ToList(),
-                    cancellationToken
-                );
+        if (candidates.Count == 0)
+            return byIssuer.ToDictionary(pair => pair.Key, pair => BankSumProof.Of(pair.Value));
+
+        var (statements, held) = await BankStatedTotalFacts.LoadStatements(
+            financialFactRepository,
+            candidates.Select(f => f.Issuer).Distinct().ToList(),
+            candidates.Select(f => f.Accession).Distinct().ToList(),
+            cancellationToken,
+            includeHeld: true
+        );
         var byStatementIssuer = statements.ToLookup(s => s.EquityIssuerId);
+        var heldByIssuer = held.ToLookup(filing => filing.EquityIssuerId);
         return byIssuer.ToDictionary(
             pair => pair.Key,
-            pair => BankSumProof.Of(pair.Value, byStatementIssuer[pair.Key].ToList())
+            pair =>
+                BankSumProof.Of(
+                    pair.Value,
+                    byStatementIssuer[pair.Key].ToList(),
+                    heldByIssuer[pair.Key].ToList()
+                )
         );
     }
 

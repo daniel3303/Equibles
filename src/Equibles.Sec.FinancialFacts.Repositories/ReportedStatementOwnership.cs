@@ -133,6 +133,21 @@ public sealed class ReportedStatementOwnership
         }
     }
 
+    // This gate measures whether ownership or the stored parse is still pending.
+    internal static IQueryable<Document> AwaitingCurrentStatement(
+        IQueryable<ReportedStatementOwnership> tracked
+    ) =>
+        tracked
+            .Where(state =>
+                state.Key == null
+                || state.Document.ReportedStatementsOwnershipKey != state.Key
+                || state.Document.ReportedStatementsParseVersion
+                    < Document.ReportedStatementsParserVersion
+                || state.Document.ReportedStatementsParseAttempts != 0
+                || state.HasLegacyRows
+            )
+            .Select(state => state.Document);
+
     internal static IQueryable<ReportedFinancialStatement> Readable(
         EquiblesFinancialDbContext db,
         IQueryable<ReportedFinancialStatement> statements

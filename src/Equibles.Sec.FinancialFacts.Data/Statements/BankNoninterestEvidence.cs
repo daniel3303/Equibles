@@ -17,6 +17,7 @@ internal sealed class BankNoninterestEvidence
     private readonly Dictionary<Column, FinancialFact> _interest = new();
     private readonly Dictionary<Column, FinancialFact> _parts = new();
     private readonly Dictionary<Column, (decimal Net, decimal Total)> _claims = new();
+    private readonly Dictionary<Column, decimal> _headlineFloors = new();
     private readonly HashSet<Column> _discarded = [];
 
     private sealed record Suspect(
@@ -51,23 +52,48 @@ internal sealed class BankNoninterestEvidence
 
     internal static BankNoninterestEvidence Read(
         BankSumEvidence evidence,
-        IReadOnlyCollection<PublishedIncomeStatement> statements
+        IReadOnlyCollection<PublishedIncomeStatement> statements,
+        IReadOnlyCollection<PublishedIncomeStatement.SourceFiling> heldFilings
     )
     {
         var result = new BankNoninterestEvidence();
-        if (statements.Count == 0 && !evidence.Columns.Any(c => evidence.States(c, OtherIncomeTag)))
+        var ownershipScoped = heldFilings != null;
+        heldFilings ??= [];
+        if (
+            statements.Count == 0
+            && heldFilings.Count == 0
+            && !evidence.Columns.Any(c => evidence.States(c, OtherIncomeTag))
+        )
             return result;
         var byFiling = statements.ToLookup(s => (s.EquityIssuerId, s.AccessionNumber));
+        var heldByFiling = heldFilings.ToLookup(f => (f.EquityIssuerId, f.AccessionNumber));
         var verified = new List<(Suspect Column, PublishedIncomeStatement Statement)>();
+        var heldParts = new List<Suspect>();
         foreach (var suspect in Suspects(evidence))
         {
             var key = (suspect.Column.Period.IssuerId, suspect.Column.Accession);
-            if (byFiling[key].ToList() is [var statement])
+            var readable = byFiling[key].ToList();
+            if (readable is [var statement])
             {
-                if (Proves(statement, suspect, out var namesPart))
+                if (Proves(statement, suspect, out var namedTotal))
                     verified.Add((suspect, statement));
-                if (namesPart)
+                if (namedTotal is { } alternative)
+                {
                     result._parts[suspect.Column] = suspect.Part;
+                    if (ownershipScoped)
+                        result.GuardHeadline(suspect, alternative);
+                }
+            }
+            if (
+                heldByFiling[key].Any(filing => Matches(filing, suspect))
+                && !readable.Exists(s => s.IsOfItsReport && Matches(s.Filing, suspect))
+                && BankSumProof.Closed(evidence, suspect.Column)
+                    != suspect.Interest.Value + suspect.Part.Value
+            )
+            {
+                result._parts[suspect.Column] = suspect.Part;
+                heldParts.Add(suspect);
+                result.GuardHeadline(suspect, suspect.TotalOther);
             }
             // An independently contradicted component can be refused, but its alternative
             // only supplies an amount where the statement names and proves that total.
@@ -103,7 +129,49 @@ internal sealed class BankNoninterestEvidence
                 return copy;
             }
         }
+        result.RejectRepeatedParts(evidence, heldParts);
         return result;
+    }
+
+    private static bool Matches(PublishedIncomeStatement.SourceFiling filing, Suspect suspect) =>
+        filing.Form == suspect.Column.Form
+        && filing.FiledDate == suspect.Column.Filed
+        && (suspect.Interest.DocumentId == null || suspect.Interest.DocumentId == filing.DocumentId)
+        && (suspect.Part.DocumentId == null || suspect.Part.DocumentId == filing.DocumentId);
+
+    // A component can rule out a smaller headline even when its alternative total is unproved.
+    private void GuardHeadline(Suspect suspect, decimal alternative)
+    {
+        if (
+            !suspect.ContrarySign
+            && suspect.Net > 0m
+            && suspect.Part.Value >= 0m
+            && alternative > suspect.Part.Value
+            && !FiledBankRevenue.SameWithinRounding(alternative, suspect.Part.Value)
+        )
+            _headlineFloors[suspect.Column] = suspect.Net;
+    }
+
+    // An earlier release repeating both rejected figures supplies the same unsupported sum.
+    private void RejectRepeatedParts(BankSumEvidence evidence, List<Suspect> heldParts)
+    {
+        foreach (var held in heldParts)
+            foreach (var column in evidence.Columns)
+            {
+                if (
+                    column.Rank < held.Column.Rank
+                    || column.Filed > held.Column.Filed
+                    || !column.Period.IsSamePeriodAs(held.Column.Period)
+                    || _parts.ContainsKey(column)
+                    || evidence.Amount(column, NetInterest) is not { } net
+                    || evidence.Amount(column, Noninterest) is not { } part
+                    || !FiledBankRevenue.SameWithinRounding(held.Interest.Value, net)
+                    || !FiledBankRevenue.SameWithinRounding(held.Part.Value, part)
+                    || BankSumProof.Closed(evidence, column) == net + part
+                )
+                    continue;
+                _parts.Add(column, evidence.Facts(column, Noninterest)[0]);
+            }
     }
 
     internal FinancialFact ReadInterest(FinancialFact fact) =>
@@ -140,11 +208,16 @@ internal sealed class BankNoninterestEvidence
             && (!_totals.TryGetValue(column, out var total) || fact.Value != total.Value);
     }
 
-    internal bool IsIncompleteHeadline(FinancialFact fact) =>
-        _claims.TryGetValue(new Column(fact), out var claim)
-        && claim.Total > claim.Net
-        && fact.Value < claim.Net
-        && !FiledBankRevenue.SameWithinRounding(fact.Value, claim.Net);
+    internal bool IsIncompleteHeadline(FinancialFact fact)
+    {
+        var column = new Column(fact);
+        if (_claims.TryGetValue(column, out var claim) && claim.Total > claim.Net && Below(claim.Net))
+            return true;
+        return fact.Value > 0m && _headlineFloors.TryGetValue(column, out var net) && Below(net);
+
+        bool Below(decimal net) =>
+            fact.Value < net && !FiledBankRevenue.SameWithinRounding(fact.Value, net);
+    }
 
     // A changed component can disprove an older total before its own statement proves a replacement.
     internal bool Refuses(FinancialFact sum)
@@ -250,10 +323,10 @@ internal sealed class BankNoninterestEvidence
     private static bool Proves(
         PublishedIncomeStatement statement,
         Suspect candidate,
-        out bool namesPart
+        out decimal? namedTotal
     )
     {
-        namesPart = false;
+        namedTotal = null;
         var (column, period) = (candidate.Column, candidate.Column.Period);
         if (
             !statement.IsOfItsReport
@@ -305,11 +378,13 @@ internal sealed class BankNoninterestEvidence
         )
             return false;
 
-        namesPart =
+        if (
             Value(component) == candidate.Part.Value
             && Value(total) is { } printedOther
-            && printedOther != candidate.Part.Value;
-        return namesPart
+            && printedOther != candidate.Part.Value
+        )
+            namedTotal = printedOther;
+        return namedTotal.HasValue
             && NamesPretax(rows[pretax].Label)
             && (
                 candidate.Impairment == 0m

@@ -57,6 +57,11 @@ public class FinancialFactRepository : BaseRepository<FinancialFact>
     internal IQueryable<Document> GetTrackedReportedStatementFilings(
         IReadOnlyCollection<Guid> issuerIds,
         IReadOnlyCollection<string> accessions
+    ) => GetTrackedReportedStatementOwnership(issuerIds, accessions).Select(state => state.Document);
+
+    internal IQueryable<ReportedStatementOwnership> GetTrackedReportedStatementOwnership(
+        IReadOnlyCollection<Guid> issuerIds,
+        IReadOnlyCollection<string> accessions
     )
     {
         var documents = DbContext
@@ -69,8 +74,7 @@ public class FinancialFactRepository : BaseRepository<FinancialFact>
             documents = documents.Where(document => document.ReportingDate <= day);
         return ReportedStatementOwnership
             .Read(DbContext, documents)
-            .Where(state => state.RequiresProof)
-            .Select(state => state.Document);
+            .Where(state => state.RequiresProof);
     }
 
     /// <summary>

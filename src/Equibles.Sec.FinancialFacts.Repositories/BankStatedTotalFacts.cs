@@ -75,19 +75,27 @@ public static class BankStatedTotalFacts
             return BankStatedTotals.None;
 
         var (issuerIds, accessions) = (candidates.IssuerIds, candidates.Accessions);
-        return candidates.Prove(
-            await LoadStatements(factRepository, issuerIds, accessions, cancellationToken)
+        var (statements, _) = await LoadStatements(
+            factRepository,
+            issuerIds,
+            accessions,
+            cancellationToken
         );
+        return candidates.Prove(statements);
     }
 
-    internal static async Task<List<PublishedIncomeStatement>> LoadStatements(
+    internal static async Task<(
+        List<PublishedIncomeStatement> Statements,
+        List<PublishedIncomeStatement.SourceFiling> HeldFilings
+    )> LoadStatements(
         FinancialFactRepository factRepository,
         IReadOnlyCollection<Guid> issuerIds,
         IReadOnlyCollection<string> accessions,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        bool includeHeld = false
     )
     {
-        var statements = await factRepository
+        var evidence = factRepository
             .GetReportedStatements()
             .Where(s =>
                 issuerIds.Contains(s.EquityIssuerId)
@@ -113,28 +121,70 @@ public static class BankStatedTotalFacts
                 FilingForm = s.Document.DocumentType,
                 FilingDate = s.Document.ReportingDate,
                 FilingPeriodEnd = s.Document.ReportingForDate,
-            })
-            .ToListAsync(cancellationToken);
-        return statements.ConvertAll(s => new PublishedIncomeStatement(
-            s.EquityIssuerId,
-            s.AccessionNumber,
-            s.Form,
-            s.FiledDate,
-            s.PrimaryPeriodEnd,
-            s.RoleShortName,
-            s.Currency,
-            s.Scale,
-            new(
-                s.DocumentId,
-                s.FilingIssuerId,
-                s.FilingAccession,
-                s.FilingForm,
-                s.FilingDate,
-                s.FilingPeriodEnd
-            ),
-            string.IsNullOrEmpty(s.Payload)
-                ? null
-                : JsonSerializer.Deserialize<ReportedStatementPayload>(s.Payload)
-        ));
+                Held = false,
+            });
+        if (includeHeld)
+        {
+            // A pending filing can have no stored rows after a parse attempt. Its marker and
+            // the readable statements have to come from the same snapshot.
+            var pending = ReportedStatementOwnership.AwaitingCurrentStatement(
+                factRepository.GetTrackedReportedStatementOwnership(issuerIds, accessions)
+            );
+            evidence = evidence.Concat(
+                pending.Select(document => new
+                {
+                    document.EquityIssuerId,
+                    document.AccessionNumber,
+                    Form = document.DocumentType,
+                    FiledDate = document.ReportingDate,
+                    PrimaryPeriodEnd = document.ReportingForDate,
+                    RoleShortName = (string)null,
+                    Currency = (string)null,
+                    Scale = 0L,
+                    Payload = (string)null,
+                    DocumentId = document.Id,
+                    FilingIssuerId = document.EquityIssuerId,
+                    FilingAccession = document.AccessionNumber,
+                    FilingForm = document.DocumentType,
+                    FilingDate = document.ReportingDate,
+                    FilingPeriodEnd = document.ReportingForDate,
+                    Held = true,
+                })
+            );
+        }
+
+        var statements = new List<PublishedIncomeStatement>();
+        var held = new List<PublishedIncomeStatement.SourceFiling>();
+        foreach (var row in await evidence.ToListAsync(cancellationToken))
+        {
+            var filing = new PublishedIncomeStatement.SourceFiling(
+                row.DocumentId,
+                row.FilingIssuerId,
+                row.FilingAccession,
+                row.FilingForm,
+                row.FilingDate,
+                row.FilingPeriodEnd
+            );
+            if (row.Held)
+                held.Add(filing);
+            else
+                statements.Add(
+                    new PublishedIncomeStatement(
+                        row.EquityIssuerId,
+                        row.AccessionNumber,
+                        row.Form,
+                        row.FiledDate,
+                        row.PrimaryPeriodEnd,
+                        row.RoleShortName,
+                        row.Currency,
+                        row.Scale,
+                        filing,
+                        string.IsNullOrEmpty(row.Payload)
+                            ? null
+                            : JsonSerializer.Deserialize<ReportedStatementPayload>(row.Payload)
+                    )
+                );
+        }
+        return (statements, held);
     }
 }
