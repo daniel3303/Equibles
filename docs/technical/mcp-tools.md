@@ -190,7 +190,7 @@ never substitutes `BRK-B`; dot share-class spelling such as `BRK.A` resolves to 
 
 - `GetCftcPositioning` — non-commercial / commercial / non-reportable positions over time for a contract.
 - `GetLatestCftcPositioning` — latest weekly snapshot across all tracked contracts.
-- `SearchCftcMarkets` — token-AND search of the curated CFTC contract set by name/code, plus common contract names and standard futures symbols such as WTI/CL and ES.
+- `SearchCftcMarkets` — token-AND search of the curated CFTC contract set by name/code, plus common contract names and standard futures symbols such as WTI/CL and ES. A family word (bitcoin, ether, crypto, treasury) lists every contract of the family, while `GetCftcPositioning` reads "bitcoin" or "ether" as the standard contract.
 
 ### `mcp.AddCboe()` — CBOE indicators
 

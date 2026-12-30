@@ -1,6 +1,7 @@
 using Equibles.Cftc.Data.Models;
 using Equibles.Cftc.Mcp.Tools;
 using Equibles.Cftc.Repositories;
+using Equibles.Core.Contracts;
 using Equibles.IntegrationTests.Helpers;
 using Xunit;
 
@@ -72,6 +73,7 @@ public class CftcToolsTests : ParadeDbMcpTestBase
         // client knows how to discover the right market code when the supplied one doesn't
         // match. CFTC codes are opaque (e.g. "067651" = Crude Oil) — without the cross-
         // reference, an MCP client has no path to recover from a typo.
+        var outcome = AnswerOutcome.Begin();
         var result = await Sut().GetCftcPositioning("999999");
 
         result
@@ -79,6 +81,7 @@ public class CftcToolsTests : ParadeDbMcpTestBase
             .Be(
                 "No match for '999999' in the tracked CFTC contract set. Use SearchCftcMarkets to list that curated set."
             );
+        outcome.Read().Should().Be((AnswerOutcome.UnknownIdentifier, "999999"));
     }
 
     [Fact]
@@ -87,10 +90,12 @@ public class CftcToolsTests : ParadeDbMcpTestBase
         DbContext.Set<CftcContract>().Add(CrudeOilContract());
         await DbContext.SaveChangesAsync();
 
+        var outcome = AnswerOutcome.Begin();
         var result = await Sut()
             .GetCftcPositioning("067651", startDate: "2026-04-01", endDate: "2026-04-30");
 
         result.Should().Contain("No COT reports found for CRUDE OIL, LIGHT SWEET-WTI (067651)");
+        outcome.Read().Should().Be((AnswerOutcome.NoData, "067651"));
     }
 
     [Fact]
@@ -209,16 +214,19 @@ public class CftcToolsTests : ParadeDbMcpTestBase
     [Fact]
     public async Task SearchCftcMarkets_NoMatches_ExplainsCuratedUniverse()
     {
-        // The DB only holds a curated ~35-contract registry, so "no match" must not read
+        // The DB only holds a curated ~39-contract registry, so "no match" must not read
         // as "no such market exists" — the message names the curated coverage and the
         // way to enumerate it, or an LLM reports well-known markets as missing data.
         DbContext.Set<CftcContract>().Add(CrudeOilContract());
         await DbContext.SaveChangesAsync();
 
+        var outcome = AnswerOutcome.Begin();
         var result = await Sut().SearchCftcMarkets("PLATINUM");
 
         result.Should().Contain("No match for 'PLATINUM' in the tracked, curated set");
         result.Should().Contain("curated set");
+        outcome.Read().Should().Be((AnswerOutcome.OutsideCoverage, "PLATINUM"));
+        outcome.Query.Should().Be("PLATINUM");
     }
 
     [Fact]
