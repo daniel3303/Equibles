@@ -314,7 +314,9 @@ public class FinancialFactsToolsLaterReportRevenueTests(ParadeDbFixture fixture)
             new DocumentRepository(DbContext),
             reportedStatementRepository: new ReportedFinancialStatementRepository(DbContext),
             asFirstFiledRevenueOptIn: option,
-            statedRevenueRepository: option == null ? null : new ReleaseStatedRevenueRepository(DbContext)
+            statedRevenueRepository: option == null
+                ? null
+                : new ReleaseStatedRevenueRepository(DbContext)
         );
 
     private static string AnnualReport(int year) => $"0000999077-{year - 1999}-000001";

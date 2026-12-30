@@ -1367,9 +1367,9 @@ public class FinancialFactsToolsBankStatedTotalsTests(ParadeDbFixture fixture)
         var off = await Facts(noted: noted).GetFinancialFact("BANK", "revenue", maxResults: 200);
         var on = await Facts(option, noted).GetFinancialFact("BANK", "revenue", maxResults: 200);
         Rows(off).Should().NotContain(row => row.Contains("| 2023 | Q4 |"));
-        Rows(on).Should().Contain(row =>
-            row.Contains("| 2023 | Q4 | $163,028,000 (derived, as first filed) |")
-        );
+        Rows(on)
+            .Should()
+            .Contain(row => row.Contains("| 2023 | Q4 | $163,028,000 (derived, as first filed) |"));
         foreach (var answer in new[] { off, on })
             Rows(answer)
                 .Should()
@@ -1443,7 +1443,8 @@ public class FinancialFactsToolsBankStatedTotalsTests(ParadeDbFixture fixture)
         return new(QuarterReport, DocumentType.TenK, new(2024, 2, 14), new(2023, 12, 31), payload);
     }
 
-    private sealed class NotedFourthQuarter(bool shifted = false, int year = 2023) : INotedFigureSource
+    private sealed class NotedFourthQuarter(bool shifted = false, int year = 2023)
+        : INotedFigureSource
     {
         public Task<IReadOnlyCollection<NotedFigure>> Read(
             EquityIssuer issuer,

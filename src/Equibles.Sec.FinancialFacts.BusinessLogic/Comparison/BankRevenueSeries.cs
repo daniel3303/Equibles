@@ -527,12 +527,7 @@ public static class BankRevenueSeries
                 facts,
                 firstFiled
             );
-        var overlay = OverlayFirstFiled(
-            candidates,
-            filled,
-            firstFiled,
-            keepingInputs
-        );
+        var overlay = OverlayFirstFiled(candidates, filled, firstFiled, keepingInputs);
         return new Rows(filled, overlay, replacedYears);
     }
 

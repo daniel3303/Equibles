@@ -35,7 +35,17 @@ public static class DerivedFourthQuarter
         FirstFiledReleaseChecks firstFiled = null,
         IReadOnlyCollection<FinancialFact> laterReports = null,
         IReadOnlyCollection<FinancialFact> removed = null
-    ) => Append(picked, rejectNegative, stated, totals, firstFiled, laterReports, removed, keeping: null);
+    ) =>
+        Append(
+            picked,
+            rejectNegative,
+            stated,
+            totals,
+            firstFiled,
+            laterReports,
+            removed,
+            keeping: null
+        );
 
     internal static List<FinancialFact> Append(
         IReadOnlyCollection<FinancialFact> picked,

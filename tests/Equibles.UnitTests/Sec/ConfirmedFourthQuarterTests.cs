@@ -915,7 +915,9 @@ public class ConfirmedFourthQuarterTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void Series_AFirstFiledCandidateCannotEvictTheEligibleOrdinaryQuarter(bool comparativeOnly)
+    public void Series_AFirstFiledCandidateCannotEvictTheEligibleOrdinaryQuarter(
+        bool comparativeOnly
+    )
     {
         // The recorded Xponential amounts from the same-figure release case. One tag holds
         // throughout, while the other moves and moves back. The newer Q3 repeats the same value.
@@ -932,7 +934,9 @@ public class ConfirmedFourthQuarterTests
             fact.FinancialConceptId = stable;
         facts.AddRange(Parse(quarters + "\n" + original + "\n" + current));
         facts.AddRange(Parse("2023-01-01 2023-12-31 317660000 FullYear 2025-03-14 revised"));
-        facts.AddRange(Parse("2023-07-01 2023-09-30 76155000 Q3 2024-02-01 repeat", fiscalYear: 2024));
+        facts.AddRange(
+            Parse("2023-07-01 2023-09-30 76155000 Q3 2024-02-01 repeat", fiscalYear: 2024)
+        );
 
         if (comparativeOnly)
         {
@@ -975,7 +979,9 @@ public class ConfirmedFourthQuarterTests
             );
         static FinancialFact Fourth(List<FinancialFact> rows) =>
             rows.Should()
-                .ContainSingle(row => row.FiscalYear == 2023 && row.FiscalPeriod == SecFiscalPeriod.Q4)
+                .ContainSingle(row =>
+                    row.FiscalYear == 2023 && row.FiscalPeriod == SecFiscalPeriod.Q4
+                )
                 .Which;
 
         var baseline = Fourth(Read(true, null));
