@@ -294,8 +294,8 @@ public partial class FinancialFactsToolsBankStatedTotalsTests
         var (issuer, statement) = await SeedComponentFiling(ComponentFacts);
         if (duplicate)
         {
-            var second =
-                (ReportedFinancialStatement)DbContext.Entry(statement).CurrentValues.ToObject();
+            var second = (ReportedFinancialStatement)
+                DbContext.Entry(statement).CurrentValues.ToObject();
             second.Id = Guid.NewGuid();
             second.RoleUri = "second-operations-statement";
             DbContext.Add(second);
