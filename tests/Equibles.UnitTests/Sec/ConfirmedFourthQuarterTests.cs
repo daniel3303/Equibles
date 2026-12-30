@@ -942,11 +942,13 @@ public class ConfirmedFourthQuarterTests
         {
             // The common filing shows a later year in another currency. It establishes that the USD
             // year is a comparative without making that later amount a USD first-filed witness.
-            var otherCurrency = Parse("""
+            var otherCurrency = Parse(
+                """
                 2023-02-01 2024-01-31 440000000 FullYear 2024-03-04 annual
                 2024-01-01 2024-12-31 440000000 FullYear 2025-03-14 revised
                 2025-01-01 2025-12-31 440000000 FullYear 2026-03-13 current
-                """);
+                """
+            );
             foreach (var fact in otherCurrency)
             {
                 fact.FiscalYear = fact.PeriodEnd.Year;
@@ -978,7 +980,8 @@ public class ConfirmedFourthQuarterTests
                 yearsFromReports: fromReports
             );
         static FinancialFact Fourth(List<FinancialFact> rows) =>
-            rows.Should()
+            rows
+                .Should()
                 .ContainSingle(row =>
                     row.FiscalYear == 2023 && row.FiscalPeriod == SecFiscalPeriod.Q4
                 )

@@ -32,7 +32,8 @@ public static class LateYearFourthQuarter
         IReadOnlyCollection<FinancialFact> shown,
         Func<FinancialFact, bool> keeping
     ) =>
-        shown.Where(fourth => !keeping(fourth))
+        shown
+            .Where(fourth => !keeping(fourth))
             .ToHashSet<FinancialFact>(ReferenceEqualityComparer.Instance);
 
     internal static Func<FinancialFact, bool> Keeping(IReadOnlyCollection<FinancialFact> stated)
