@@ -587,6 +587,8 @@ public sealed class StatementPartialRevenueTests : IDisposable
             line.Basis.Should().Be("Derived quarter");
     }
 
+    // Paired original reports with matching remainders (711 - 657 = 533 - 479 = 54) and no later
+    // annual report dropping Revenues, so the tests isolate OriginalRemainders from redefinition.
     private const string MatchingRemainders = """
         Revenues 2021-01-01 2021-03-31 93 2021-05-14
         Revenues 2021-04-01 2021-06-30 422 2021-08-13
@@ -602,7 +604,6 @@ public sealed class StatementPartialRevenueTests : IDisposable
         RevenueFromContractWithCustomerIncludingAssessedTax 2021-07-01 2021-09-30 120 2021-11-10
         RevenueFromContractWithCustomerIncludingAssessedTax 2021-01-01 2021-09-30 479 2021-11-10
         RevenueFromContractWithCustomerIncludingAssessedTax 2021-01-01 2021-12-31 533 2022-02-24
-        RevenueFromContractWithCustomerIncludingAssessedTax 2021-01-01 2021-12-31 533 2023-03-09
         """;
 
     [Theory]
@@ -874,7 +875,7 @@ public sealed class StatementPartialRevenueTests : IDisposable
             line.Basis.Should().Be("Derived quarter");
     }
 
-    // Later comparatives can carry the filing's own fiscal year stamp and arrive via laterVersions.
+    // Later redefinition filings can carry the filing's own fiscal year stamp and arrive via laterVersions.
     [Theory]
     [InlineData(null, 573_565)]
     [InlineData("2026-02-16", null)]
@@ -886,24 +887,8 @@ public sealed class StatementPartialRevenueTests : IDisposable
         await SeedRecorded(
             RecordedBankQuarters
                 .CoreNaturalResources.Replace(
-                    "2025-05-08 2024-01-01 2024-03-31 2024 Q1",
-                    "2025-05-08 2024-01-01 2024-03-31 2025 Q1"
-                )
-                .Replace(
-                    "2025-08-05 2024-01-01 2024-06-30 2024 Q2",
-                    "2025-08-05 2024-01-01 2024-06-30 2025 Q2"
-                )
-                .Replace(
-                    "2025-08-05 2024-04-01 2024-06-30 2024 Q2",
-                    "2025-08-05 2024-04-01 2024-06-30 2025 Q2"
-                )
-                .Replace(
                     "2025-11-06 2024-01-01 2024-09-30 2024 Q3",
                     "2025-11-06 2024-01-01 2024-09-30 2025 Q3"
-                )
-                .Replace(
-                    "2025-11-06 2024-07-01 2024-09-30 2024 Q3",
-                    "2025-11-06 2024-07-01 2024-09-30 2025 Q3"
                 )
                 .Replace(
                     "2026-02-17 2024-01-01 2024-12-31 2024 FY",
