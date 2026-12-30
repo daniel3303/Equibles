@@ -61,6 +61,8 @@ public class EmbeddingClientBatchFailureTests
     [InlineData("{\"data\":[]}")]
     [InlineData("{\"data\":null}")]
     [InlineData("{}")]
+    [InlineData("{\"data\":[{\"index\":0}]}")]
+    [InlineData("{\"data\":[{\"index\":1,\"embedding\":[0.1]}]}")]
     public async Task GenerateEmbeddings_OpenAiSingleton_MalformedResponse_SendsOneRequestReturnsNullAndLogsOneWarning(
         string responseJson
     )

@@ -1045,7 +1045,7 @@ public class HoldingsImportService
         var audit = context.ValueBasisAudit;
         if (audit.Disagreed == 0)
         {
-            _logger.LogDebug(
+            _logger.LogInformation(
                 "Value basis check: {Compared} common-stock position(s) compared against their filed value, none disagreeing beyond {Multiple}x. Options (tallied apart — filers often report the premium, not the notional we derive): {OptionDisagreed} of {OptionCompared} apart",
                 audit.Compared,
                 ValueBasisAudit.DisagreementMultiple,
@@ -1811,7 +1811,8 @@ public class HoldingsImportService
                     .Where(m => staleIds.Contains(m.Id))
                     .ExecuteDeleteAsync(cancellationToken);
 
-        _logger.LogDebug(
+        _logger.Log(
+            removed > 0 ? LogLevel.Information : LogLevel.Debug,
             "Stored {Count} other-manager row(s) across {Filings} filing(s), removing {Removed} stale row(s)",
             deduped.Count,
             accessions.Count,

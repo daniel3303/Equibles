@@ -171,8 +171,15 @@ public class EmbeddingClient : IEmbeddingClient
             // input position — order by that rather than trusting array order.
             var ordered = new float[batch.Count][];
             foreach (var item in result.Data)
-                if (item.Index >= 0 && item.Index < ordered.Length)
+                if (item != null && item.Index >= 0 && item.Index < ordered.Length)
                     ordered[item.Index] = item.Embedding;
+            if (batch.Count == 1 && ordered[0] == null)
+            {
+                _logger.LogWarning(
+                    "Embedding request returned no embedding vector for singleton input"
+                );
+                return null;
+            }
             return [.. ordered];
         }
         catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
