@@ -127,6 +127,7 @@ internal static class EquityDirectoryListingInputValidator
                 ProvenSecurityId: not null,
                 DirectorySnapshotId: not null,
                 ProvisionalIssuer: false,
+                ConfirmedIssuerByBothSources: false,
                 SecondLine: false,
                 DelistedOn: null
             };

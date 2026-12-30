@@ -998,7 +998,7 @@ public class SourceInstrumentIdentityTests(ParadeDbFixture fixture) : ParadeDbMc
         await using var services = Services();
         var importer = Importer(services);
 
-        // Missing DirectorySnapshotId fails input validation.
+        // Missing DirectorySnapshotId or ConfirmedIssuerByBothSources fails input validation before any write.
         var missingSnapshot = () =>
             importer.ImportListing(
                 CanadianInput(
@@ -1013,6 +1013,20 @@ public class SourceInstrumentIdentityTests(ParadeDbFixture fixture) : ParadeDbMc
                 )
             );
         await missingSnapshot.Should().ThrowAsync<InvalidDataException>();
+
+        var confirmedWithReassignment = CanadianInput(
+            "VRSA",
+            "tmx:PAC0028",
+            "figi:share-vrsa",
+            "figi:line-vrsa",
+            successorSecurityId,
+            new DateOnly(2013, 8, 27),
+            snapshotId: Guid.NewGuid(),
+            expectedFormerIssuerId: former.Id
+        );
+        confirmedWithReassignment.ConfirmedIssuerByBothSources = true;
+        var confirmedReassignment = () => importer.ImportListing(confirmedWithReassignment);
+        await confirmedReassignment.Should().ThrowAsync<InvalidDataException>();
 
         // Random DirectorySnapshotId with no SnapshotState in DB is refused.
         var unrecordedSnapshot = () =>

@@ -435,16 +435,6 @@ public class EquityDirectoryIdentityImporter(IServiceScopeFactory scopeFactory)
             sourceIdentifier.EquityIssuerId = issuer.Id;
             sourceIdentifier.Issuer = issuer;
             sourceIdentifier.SourceRecordId = recordId;
-            scope
-                .ServiceProvider.GetService<ILogger<EquityDirectoryIdentityImporter>>()
-                ?.LogInformation(
-                    "Reassigned directory source issuer identifier {Source}:{Identifier} from former issuer {FormerIssuerId} to successor issuer {SuccessorIssuerId} via proven security {ProvenSecurityId}",
-                    input.Source,
-                    input.SourceIssuerIdentifier,
-                    input.ExpectedFormerIssuerId,
-                    issuer.Id,
-                    input.ProvenSecurityId
-                );
         }
         else if (sourceIdentifier == null && !input.ProvisionalIssuer && !input.SecondLine)
             issuers.AddSourceIdentifier(
@@ -476,6 +466,17 @@ public class EquityDirectoryIdentityImporter(IServiceScopeFactory scopeFactory)
             instruments.Bind(issuers, listing, recordId);
         await issuers.SaveChanges();
         await transaction.CommitAsync(cancellationToken);
+        if (reassignedSourceIdentifier)
+            scope
+                .ServiceProvider.GetService<ILogger<EquityDirectoryIdentityImporter>>()
+                ?.LogInformation(
+                    "Reassigned directory source issuer identifier {Source}:{Identifier} from former issuer {FormerIssuerId} to successor issuer {SuccessorIssuerId} via proven security {ProvenSecurityId}",
+                    input.Source,
+                    input.SourceIssuerIdentifier,
+                    input.ExpectedFormerIssuerId,
+                    issuer.Id,
+                    input.ProvenSecurityId
+                );
         return listing.Id;
     }
 
