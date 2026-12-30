@@ -210,6 +210,11 @@ public class SecModuleConfiguration : Equibles.Data.IFinancialModule
             b.HasIndex(e => e.ClassTickers)
                 .HasDatabaseName("IX_FundSeries_ClassTickers_Gin")
                 .HasMethod("gin");
+            // Fund-owner reads join NportHolding on LatestNportFilingId and filter LatestReportPeriodDate >= floor;
+            // keeping both columns in a plain non-unique composite index lets those probes stay index-only
+            // without altering the existing unique constraint.
+            b.HasIndex(e => new { e.LatestNportFilingId, e.LatestReportPeriodDate })
+                .HasDatabaseName("IX_FundSeries_LatestFilingPeriod");
         });
         builder
             .Entity<NCenFiling>()
