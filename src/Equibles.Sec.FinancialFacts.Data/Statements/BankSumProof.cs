@@ -100,8 +100,10 @@ public sealed class BankSumProof
         && _noninterest.IsIncompleteHeadline(selected);
 
     /// <summary>Whether the bank evidence excludes a candidate from the revenue alias.</summary>
-    public bool WithholdsRevenueComponent(FinancialFact selected, FinancialConceptAliases.ConceptRef concept) =>
-        WithholdsReportedComponent(selected) || WithholdsFee(selected, concept);
+    public bool WithholdsRevenueComponent(
+        FinancialFact selected,
+        FinancialConceptAliases.ConceptRef concept
+    ) => WithholdsReportedComponent(selected) || WithholdsFee(selected, concept);
 
     /// <summary>
     /// Whether the figure is a sum no one filing states (<see cref="BankSplitQuarter"/>). It belongs to the issuer's
@@ -138,7 +140,8 @@ public sealed class BankSumProof
         if (fact.WorkedOutFrom is { } sources && !sources.All(AcceptsInput))
             return false;
         return fact.BankParts is not { } parts
-            || AcceptsInterest(parts.NetInterestIncome) && AcceptsNoninterest(parts.NoninterestIncome);
+            || AcceptsInterest(parts.NetInterestIncome)
+                && AcceptsNoninterest(parts.NoninterestIncome);
 
         bool AcceptsInput(FinancialFact source) =>
             source.WorkedOutFrom != null || source.BankParts != null
@@ -166,12 +169,12 @@ public sealed class BankSumProof
 
     /// <summary>The us-gaap tags whose facts <see cref="Of"/> takes.</summary>
     public static IReadOnlyList<string> EvidenceTags { get; } =
-        [
-            .. Tags,
-            BankNoninterestEvidence.OtherIncomeTag,
-            BankNoninterestEvidence.InterestExpenseOperatingTag,
-            BankNoninterestEvidence.NetImpairmentTag,
-        ];
+    [
+        .. Tags,
+        BankNoninterestEvidence.OtherIncomeTag,
+        BankNoninterestEvidence.InterestExpenseOperatingTag,
+        BankNoninterestEvidence.NetImpairmentTag,
+    ];
 
     /// <summary>
     /// One proven sum a period, dated and sourced as the filing that proves it: where a proof needs two, as the later,
@@ -183,7 +186,9 @@ public sealed class BankSumProof
     public FinancialFact For(FinancialFact selected)
     {
         var period = RevenuePeriod.Of(selected);
-        return Sums.FirstOrDefault(sum => RevenuePeriod.Of(sum).IsSamePeriodAs(period) && AcceptsRevenue(sum))
+        return Sums.FirstOrDefault(sum =>
+                RevenuePeriod.Of(sum).IsSamePeriodAs(period) && AcceptsRevenue(sum)
+            )
             ?.Restamped(selected.FiscalYear, selected.FiscalPeriod);
     }
 
@@ -209,12 +214,17 @@ public sealed class BankSumProof
             ? original
             : new BankSumEvidence(
                 source
-                    .Select(pair => (pair.Tag, Fact: pair.Tag switch
-                    {
-                        NetInterest => components.ReadInterest(pair.Fact),
-                        Noninterest => components.ReadNoninterest(pair.Fact),
-                        _ => pair.Fact,
-                    }))
+                    .Select(pair =>
+                        (
+                            pair.Tag,
+                            Fact: pair.Tag switch
+                            {
+                                NetInterest => components.ReadInterest(pair.Fact),
+                                Noninterest => components.ReadNoninterest(pair.Fact),
+                                _ => pair.Fact,
+                            }
+                        )
+                    )
                     .Where(pair => pair.Fact != null)
             );
         var periods = evidence

@@ -45,7 +45,9 @@ public class BankStatedTotalsTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public void ComponentProof_ReadsASeparatelyPrintedImpairmentWithoutInventingAResidual(bool named)
+    public void ComponentProof_ReadsASeparatelyPrintedImpairmentWithoutInventingAResidual(
+        bool named
+    )
     {
         const string impairmentTag =
             "ImpairedAssetsToBeDisposedOfByMethodOtherThanSaleAmountOfImpairmentLoss";
@@ -66,7 +68,9 @@ public class BankStatedTotalsTests
             0T us-gaap:InterestIncomeExpenseNet | Net interest income | 61843
             0- us-gaap:ProvisionForLoanAndLeaseLosses | Provision for loan losses | 25721
             0T us-gaap:InterestIncomeExpenseAfterProvisionForLoanLoss | Net interest income after provision for loan losses | 36122
-            0- us-gaap:{impairmentTag} | {(named ? "Net impairment losses on investment securities" : "Miscellaneous")} | -7707
+            0- us-gaap:{impairmentTag} | {(
+                named ? "Net impairment losses on investment securities" : "Miscellaneous"
+            )} | -7707
             0A us-gaap:NoninterestIncomeOtherAbstract | Other income: |
             1- us-gaap:NoninterestIncome | Other non-interest income | 824
             0T us-gaap:OtherIncome | Total other income | 33393
@@ -633,7 +637,9 @@ public class BankStatedTotalsTests
     [InlineData("2023-02-21")]
     public void Fill_ALowerPriorityReleaseCannotReplaceThePeriodicComponents(string filed)
     {
-        AddFiling($"0000000001-23-000001 8-K {filed} 2022-07-01 2022-09-30 2022 Q3 NII=146400 NONII=15628");
+        AddFiling(
+            $"0000000001-23-000001 8-K {filed} 2022-07-01 2022-09-30 2022 Q3 NII=146400 NONII=15628"
+        );
 
         var release = BankTopLine.PickForPeriod(null, _facts[^2].Fact, _facts[^1].Fact);
         var q = Shown(selected: [release])

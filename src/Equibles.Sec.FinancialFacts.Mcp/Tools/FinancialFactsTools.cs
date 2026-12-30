@@ -656,9 +656,14 @@ public class FinancialFactsTools
                 // A bank's total only its own statement names fills what is still missing, after every figure is
                 // worked out. Request the filings behind shown periods and their calculated inputs.
                 List<FinancialFact> finished = [.. picked, .. halfYears];
-                Func<FinancialFact, bool> bankScope = bank == null
-                    ? InRequestedSpan
-                    : BankStatedTotals.ScopeWithInputs(finished, InRequestedSpan, asOriginallyReported);
+                Func<FinancialFact, bool> bankScope =
+                    bank == null
+                        ? InRequestedSpan
+                        : BankStatedTotals.ScopeWithInputs(
+                            finished,
+                            InRequestedSpan,
+                            asOriginallyReported
+                        );
                 var bankTotals =
                     bank == null
                         ? BankStatedTotals.None
@@ -674,13 +679,19 @@ public class FinancialFactsTools
                                     statedAnnual == null
                                     || figure.FiscalPeriod != SecFiscalPeriod.FullYear
                                 )
-                                && BankStatedTotals.IsMissing(figure, finished, asOriginallyReported),
+                                && BankStatedTotals.IsMissing(
+                                    figure,
+                                    finished,
+                                    asOriginallyReported
+                                ),
                             asOriginallyReported: asOriginallyReported
                         );
                 var filled = bankTotals.Fill(finished, asOriginallyReported, formFilter);
                 if (!ReferenceEquals(finished, filled))
                 {
-                    var halfYearRows = halfYears.ToHashSet<FinancialFact>(ReferenceEqualityComparer.Instance);
+                    var halfYearRows = halfYears.ToHashSet<FinancialFact>(
+                        ReferenceEqualityComparer.Instance
+                    );
                     picked = filled.FindAll(f => !halfYearRows.Contains(f));
                     halfYears = filled.FindAll(halfYearRows.Contains);
                 }

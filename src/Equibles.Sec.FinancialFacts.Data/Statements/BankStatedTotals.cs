@@ -64,8 +64,9 @@ public sealed class BankStatedTotals
             return rows;
 
         // A remainder against a superseded release no longer reconciles with the shown rows.
-        var replaced = rows
-            .Where(row => additions.Exists(total => CanReplace(row, total, asOriginallyReported)))
+        var replaced = rows.Where(row =>
+                additions.Exists(total => CanReplace(row, total, asOriginallyReported))
+            )
             .Select(VersionOf)
             .ToHashSet();
         return [.. rows.Where(row => !UsesReplacedFigure(row)), .. additions];
@@ -75,7 +76,10 @@ public sealed class BankStatedTotals
 
         bool UsesReplacedFigure(FinancialFact fact) =>
             replaced.Count > 0
-            && (replaced.Contains(VersionOf(fact)) || fact.WorkedOutFrom?.Any(UsesReplacedFigure) == true);
+            && (
+                replaced.Contains(VersionOf(fact))
+                || fact.WorkedOutFrom?.Any(UsesReplacedFigure) == true
+            );
     }
 
     /// <summary>
@@ -107,10 +111,13 @@ public sealed class BankStatedTotals
         bool asOriginallyReported
     )
     {
-        var inputs = rows.Where(inScope).SelectMany(Inputs)
+        var inputs = rows.Where(inScope)
+            .SelectMany(Inputs)
             .Where(f => f.Form != null && f.FinancialConceptId == BankTopLine.ConceptId)
             .ToList();
-        return figure => inScope(figure) || inputs.Exists(input => CanReplace(input, figure, asOriginallyReported));
+        return figure =>
+            inScope(figure)
+            || inputs.Exists(input => CanReplace(input, figure, asOriginallyReported));
 
         static IEnumerable<FinancialFact> Inputs(FinancialFact row) =>
             row.WorkedOutFrom?.SelectMany(input => new[] { input }.Concat(Inputs(input))) ?? [];
@@ -118,7 +125,11 @@ public sealed class BankStatedTotals
 
     // A lower-priority release can be the earliest evidence but cannot displace a periodic
     // statement in the current reading. The date of the release is never moved.
-    private static bool CanReplace(FinancialFact row, FinancialFact figure, bool asOriginallyReported) =>
+    private static bool CanReplace(
+        FinancialFact row,
+        FinancialFact figure,
+        bool asOriginallyReported
+    ) =>
         row.FinancialConceptId == BankTopLine.ConceptId
         && row.Form != null
         && RevenuePeriod.Of(row) == RevenuePeriod.Of(figure)

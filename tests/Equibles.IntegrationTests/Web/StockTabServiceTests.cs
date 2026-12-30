@@ -90,9 +90,17 @@ public class StockTabServiceTests : IDisposable
             0000000001-25-000001 10-K 2025-02-28 2022-01-01 2022-12-31 2022 FY NII=141407 NONII=27281 GROSS=157540 IEO=16133 AFTER=133765 PROV2=7642 COST=92970 REV=184821
             """
         );
-        var concepts = rows.Select(row => row.Tag).Distinct().ToDictionary(
-            tag => tag, tag => new FinancialConcept { Taxonomy = FactTaxonomy.UsGaap, Tag = tag, Label = tag }
-        );
+        var concepts = rows.Select(row => row.Tag)
+            .Distinct()
+            .ToDictionary(
+                tag => tag,
+                tag => new FinancialConcept
+                {
+                    Taxonomy = FactTaxonomy.UsGaap,
+                    Tag = tag,
+                    Label = tag,
+                }
+            );
         foreach (var (tag, fact) in rows)
         {
             fact.EquityIssuerId = issuer.Id;
@@ -101,15 +109,29 @@ public class StockTabServiceTests : IDisposable
         }
         await _dbContext.SaveChangesAsync();
 
-        var quarter = await _service.LoadFinancialsTab(issuer, FinancialStatementType.IncomeStatement, 2022, SecFiscalPeriod.Q1);
+        var quarter = await _service.LoadFinancialsTab(
+            issuer,
+            FinancialStatementType.IncomeStatement,
+            2022,
+            SecFiscalPeriod.Q1
+        );
         var revenue = quarter.Lines.Should().ContainSingle(line => line.Label == "Revenue").Which;
         revenue.HasValue.Should().BeTrue();
         revenue.Value.Should().Be(39_490_000m);
         revenue.FiledDate.Should().Be(new DateOnly(2023, 5, 9));
         revenue.Unit.Should().Be("USD");
         revenue.Derived.Should().BeFalse();
-        var annual = await _service.LoadFinancialsTab(issuer, FinancialStatementType.IncomeStatement, 2022, SecFiscalPeriod.FullYear);
-        annual.Lines.Should().ContainSingle(line => line.Label == "Revenue").Which.Value.Should().Be(184_821_000m);
+        var annual = await _service.LoadFinancialsTab(
+            issuer,
+            FinancialStatementType.IncomeStatement,
+            2022,
+            SecFiscalPeriod.FullYear
+        );
+        annual
+            .Lines.Should()
+            .ContainSingle(line => line.Label == "Revenue")
+            .Which.Value.Should()
+            .Be(184_821_000m);
     }
 
     // ── Helpers ─────────────────────────────────────────────────────────

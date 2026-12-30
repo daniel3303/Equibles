@@ -441,9 +441,18 @@ public class FinancialFactComparisonReader
                     && selected.FinancialConceptId != BankTopLine.ConceptId
                     && BankTopLine.IsReportedBeforeInterest(
                         selected,
-                        g.Where(f => bankComponentIds.NetInterestIncome.Contains(f.FinancialConceptId)).ToList(),
-                        g.Where(f => bankComponentIds.NoninterestIncome.Contains(f.FinancialConceptId)).ToList(),
-                        g.Where(f => bankComponentIds.InterestExpense.Contains(f.FinancialConceptId)).ToList()
+                        g.Where(f =>
+                                bankComponentIds.NetInterestIncome.Contains(f.FinancialConceptId)
+                            )
+                            .ToList(),
+                        g.Where(f =>
+                                bankComponentIds.NoninterestIncome.Contains(f.FinancialConceptId)
+                            )
+                            .ToList(),
+                        g.Where(f =>
+                                bankComponentIds.InterestExpense.Contains(f.FinancialConceptId)
+                            )
+                            .ToList()
                     )
                 )
                 .Select(g => g.Key)
@@ -471,17 +480,21 @@ public class FinancialFactComparisonReader
             {
                 if (!RevenueFiling.TryOf(candidate, out var filing))
                     return false;
-                var column = parts.Where(f =>
-                    f.Form == candidate.Form
-                    && f.FiledDate == candidate.FiledDate
-                    && RevenueFiling.TryOf(f, out var own)
-                    && own == filing
-                ).ToList();
+                var column = parts
+                    .Where(f =>
+                        f.Form == candidate.Form
+                        && f.FiledDate == candidate.FiledDate
+                        && RevenueFiling.TryOf(f, out var own)
+                        && own == filing
+                    )
+                    .ToList();
                 return column.Exists(f =>
                         bankComponentIds.NetInterestIncome.Contains(f.FinancialConceptId)
                         && candidate.Value < Math.Abs(f.Value)
                     )
-                    && column.Exists(f => bankComponentIds.NoninterestIncome.Contains(f.FinancialConceptId));
+                    && column.Exists(f =>
+                        bankComponentIds.NoninterestIncome.Contains(f.FinancialConceptId)
+                    );
             }
 
             if (banks.Count > 0)
@@ -495,9 +508,10 @@ public class FinancialFactComparisonReader
                     period
                 );
                 var ordinary = banks.Where(id => !beforeInterest.Contains(id)).ToList();
-                var proofs = ordinary.Count == 0
-                    ? []
-                    : await BankTopLineFacts.LoadProofs(_financialFactRepository, ordinary);
+                var proofs =
+                    ordinary.Count == 0
+                        ? []
+                        : await BankTopLineFacts.LoadProofs(_financialFactRepository, ordinary);
                 foreach (var stockId in banks)
                 {
                     if (beforeInterest.Contains(stockId))

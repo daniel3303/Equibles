@@ -1047,11 +1047,13 @@ public class StockTabService
                 .ToListAsync()
         ).ToHashSet();
 
-        var statementEnd = latestByConcept.Values
-            .Where(f => f.PeriodType == FactPeriodType.Duration)
+        var statementEnd = latestByConcept
+            .Values.Where(f => f.PeriodType == FactPeriodType.Duration)
             .Max(f => (DateOnly?)f.PeriodEnd);
         var resolvedRevenue = bankRevenue?.Find(f =>
-            f.FiscalYear == fiscalYear && f.FiscalPeriod == fiscalPeriod && f.PeriodEnd == statementEnd
+            f.FiscalYear == fiscalYear
+            && f.FiscalPeriod == fiscalPeriod
+            && f.PeriodEnd == statementEnd
         );
         // The series can leave an exact net quarter empty beside a before-interest year.
         // Use the separately confirmed quarter only when both of its spans match the statement.

@@ -46,8 +46,13 @@ public static class BankRevenueSeries
             asOriginallyReported: asOriginallyReported,
             includeNative: true
         );
-        if (asOriginallyReported || !rows.Exists(row =>
-            row.FiscalPeriod == SecFiscalPeriod.FullYear && row.FinancialConceptId != BankTopLine.ConceptId))
+        if (
+            asOriginallyReported
+            || !rows.Exists(row =>
+                row.FiscalPeriod == SecFiscalPeriod.FullYear
+                && row.FinancialConceptId != BankTopLine.ConceptId
+            )
+        )
             return rows;
 
         var lines = RevenueLines(concepts);
@@ -59,7 +64,10 @@ public static class BankRevenueSeries
                 lines.Select(line => line.Concept.Id).ToList(),
                 lines.ToDictionary(
                     line => line.Concept.Id,
-                    line => new FinancialConceptAliases.ConceptRef(line.Concept.Taxonomy, line.Concept.Tag)
+                    line => new FinancialConceptAliases.ConceptRef(
+                        line.Concept.Taxonomy,
+                        line.Concept.Tag
+                    )
                 ),
                 cancellationToken
             )
@@ -229,10 +237,7 @@ public static class BankRevenueSeries
             .ToHashSet<FinancialFact>(ReferenceEqualityComparer.Instance);
         var dropped = quarters.FindAll(row => !kept.Contains(row));
         replacedYears.UnionWith(dropped.Select(row => row.FiscalYear));
-        return (
-            SumsOf(rows.FindAll(row => !dropped.Contains(row))),
-            replacedYears
-        );
+        return (SumsOf(rows.FindAll(row => !dropped.Contains(row))), replacedYears);
     }
 
     private static List<FinancialFact> SumsOf(List<FinancialFact> rows) =>
@@ -251,22 +256,47 @@ public static class BankRevenueSeries
         if (issuerIds.Count == 0)
             return [];
         FinancialConceptAliases.TryResolve(BankTopLine.RevenueAlias, out var refs);
-        var ranked = RevenueLines(await conceptRepository.Resolve(
-            refs.Select(f => f.Taxonomy).Distinct().ToList(),
-            refs.Select(f => f.Tag).Distinct().ToList()
-        ));
+        var ranked = RevenueLines(
+            await conceptRepository.Resolve(
+                refs.Select(f => f.Taxonomy).Distinct().ToList(),
+                refs.Select(f => f.Tag).Distinct().ToList()
+            )
+        );
         var lines = ranked.ConvertAll(line => line.Concept);
-        var concepts = lines.ToDictionary(c => c.Id, c => new FinancialConceptAliases.ConceptRef(c.Taxonomy, c.Tag));
+        var concepts = lines.ToDictionary(
+            c => c.Id,
+            c => new FinancialConceptAliases.ConceptRef(c.Taxonomy, c.Tag)
+        );
         var priority = ranked.ToDictionary(line => line.Concept.Id, line => line.Rank);
-        List<FinancialFact> revenue = lines.Count == 0
-            ? []
-            : await repository.GetConsolidatedByIssuerIds(issuerIds, lines).AsNoTracking().ToListAsync();
-        var totals = await RevenueTotalFacts.LoadAlias(optIn, repository, conceptRepository, issuerIds, held: revenue);
+        List<FinancialFact> revenue =
+            lines.Count == 0
+                ? []
+                : await repository
+                    .GetConsolidatedByIssuerIds(issuerIds, lines)
+                    .AsNoTracking()
+                    .ToListAsync();
+        var totals = await RevenueTotalFacts.LoadAlias(
+            optIn,
+            repository,
+            conceptRepository,
+            issuerIds,
+            held: revenue
+        );
         var banks = await BankTopLineFacts.LoadMany(repository, conceptRepository, issuerIds);
         var byIssuer = revenue.ToLookup(f => f.EquityIssuerId);
         var rows = banks.ToDictionary(
             pair => pair.Key,
-            pair => SelectRows(pair.Value, byIssuer[pair.Key].ToList(), priority, concepts, totals, null, false));
+            pair =>
+                SelectRows(
+                    pair.Value,
+                    byIssuer[pair.Key].ToList(),
+                    priority,
+                    concepts,
+                    totals,
+                    null,
+                    false
+                )
+        );
         var stated = await BankStatedTotalFacts.Load(
             repository,
             banks.Values.Select(bank => bank.Proof).ToList(),
@@ -276,9 +306,18 @@ public static class BankRevenueSeries
                 (figure.FiscalYear, figure.FiscalPeriod) == (year, period)
                 && BankStatedTotals.IsMissing(figure, rows[figure.EquityIssuerId])
         );
-        return rows
-            .Select(pair => (pair.Key, Row: stated.For(pair.Key).Fill(pair.Value).Find(f =>
-                (f.FiscalYear, f.FiscalPeriod) == (year, period) && !StatementQuarterDerivation.IsDerived(f))))
+        return rows.Select(pair =>
+                (
+                    pair.Key,
+                    Row: stated
+                        .For(pair.Key)
+                        .Fill(pair.Value)
+                        .Find(f =>
+                            (f.FiscalYear, f.FiscalPeriod) == (year, period)
+                            && !StatementQuarterDerivation.IsDerived(f)
+                        )
+                )
+            )
             .Where(pair => pair.Row != null)
             .ToDictionary(pair => pair.Key, pair => pair.Row);
     }
@@ -346,15 +385,18 @@ public static class BankRevenueSeries
             asOriginallyReported
         );
         // A bank's total only its own statement names fills what the finished series still lacks.
-        Func<FinancialFact, bool> inScopeOrInput = canFill == null
-            ? InScope
-            : BankStatedTotals.ScopeWithInputs(rows, InScope, asOriginallyReported);
+        Func<FinancialFact, bool> inScopeOrInput =
+            canFill == null
+                ? InScope
+                : BankStatedTotals.ScopeWithInputs(rows, InScope, asOriginallyReported);
         var stated = await BankStatedTotalFacts.Load(
             financialFactRepository,
             [bank.Proof],
             revenue,
             conceptsById,
-            figure => inScopeOrInput(figure) && BankStatedTotals.IsMissing(figure, rows, asOriginallyReported),
+            figure =>
+                inScopeOrInput(figure)
+                && BankStatedTotals.IsMissing(figure, rows, asOriginallyReported),
             asOriginallyReported: asOriginallyReported,
             cancellationToken: cancellationToken
         );
@@ -362,9 +404,14 @@ public static class BankRevenueSeries
         if (replacedYears != null && !ReferenceEquals(rows, filled))
         {
             var kept = filled.ToHashSet<FinancialFact>(ReferenceEqualityComparer.Instance);
-            replacedYears.UnionWith(rows
-                .Where(row => row.FiscalPeriod == SecFiscalPeriod.Q4 && row.WorkedOutFrom != null && !kept.Contains(row))
-                .Select(row => row.FiscalYear));
+            replacedYears.UnionWith(
+                rows.Where(row =>
+                        row.FiscalPeriod == SecFiscalPeriod.Q4
+                        && row.WorkedOutFrom != null
+                        && !kept.Contains(row)
+                    )
+                    .Select(row => row.FiscalYear)
+            );
         }
         return filled;
     }
@@ -385,14 +432,14 @@ public static class BankRevenueSeries
         return asOriginallyReported
             ? FlowFactRows.Pick(facts, priority, true, null)
             : FlowFactRows.PickWithDerivedQuarters(
-            facts,
-            priority,
-            StatementQuarterDerivation.IsNonNegative(BankTopLine.RevenueAlias),
-            totals,
-            revenue,
-            new HashSet<FinancialFact>(ReferenceEqualityComparer.Instance),
-            firstFiled,
-            withheld
-        );
+                facts,
+                priority,
+                StatementQuarterDerivation.IsNonNegative(BankTopLine.RevenueAlias),
+                totals,
+                revenue,
+                new HashSet<FinancialFact>(ReferenceEqualityComparer.Instance),
+                firstFiled,
+                withheld
+            );
     }
 }

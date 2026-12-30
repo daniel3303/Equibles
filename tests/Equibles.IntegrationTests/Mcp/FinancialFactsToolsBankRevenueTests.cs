@@ -666,7 +666,9 @@ public class FinancialFactsToolsBankRevenueTests : ParadeDbMcpTestBase
         (await FactsSut().GetFinancialFact("BANK", "revenue", form: "10-K"))
             .Should()
             .NotContain("tag no 'revenue'")
-            .And.Contain("No revenue is shown for FY2021 Q2: the filing's tagged figure does not cover total bank revenue");
+            .And.Contain(
+                "No revenue is shown for FY2021 Q2: the filing's tagged figure does not cover total bank revenue"
+            );
     }
 
     // Banner's 10-Q of 2022-08-04 tags a contract fee as revenue in both quarters and never tags its noninterest income.
@@ -704,7 +706,9 @@ public class FinancialFactsToolsBankRevenueTests : ParadeDbMcpTestBase
                 );
             one.Should()
                 .Contain("No supported 'revenue' total is on record for BANK")
-                .And.Contain("No revenue is shown for FY2021 Q2: the filing's tagged figure does not cover total bank revenue");
+                .And.Contain(
+                    "No revenue is shown for FY2021 Q2: the filing's tagged figure does not cover total bank revenue"
+                );
             foreach (var answer in new[] { all, one })
                 answer
                     .Should()

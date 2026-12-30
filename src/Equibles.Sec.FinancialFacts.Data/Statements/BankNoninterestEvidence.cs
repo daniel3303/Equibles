@@ -9,7 +9,8 @@ internal sealed class BankNoninterestEvidence
 {
     internal const string OtherIncomeTag = "OtherIncome";
     internal const string InterestExpenseOperatingTag = "InterestExpenseOperating";
-    internal const string NetImpairmentTag = "ImpairedAssetsToBeDisposedOfByMethodOtherThanSaleAmountOfImpairmentLoss";
+    internal const string NetImpairmentTag =
+        "ImpairedAssetsToBeDisposedOfByMethodOtherThanSaleAmountOfImpairmentLoss";
     private const string UsGaap = "us-gaap";
 
     private readonly Dictionary<Column, FinancialFact> _totals = new();
@@ -36,13 +37,17 @@ internal sealed class BankNoninterestEvidence
         public decimal TotalOther => Pretax + Costs - After - Impairment;
         public bool ContrarySign => Interest.Value != Net;
         public bool BothInterestChecks =>
-            Gross is { } gross && InterestCost is { } expense && expense >= 0m && gross - expense == Net;
+            Gross is { } gross
+            && InterestCost is { } expense
+            && expense >= 0m
+            && gross - expense == Net;
     }
 
     internal bool IsEmpty => _parts.Count == 0;
 
-    internal static IEnumerable<(Guid Issuer, string Accession)> Accessions(BankSumEvidence evidence) =>
-        Suspects(evidence).Select(s => (s.Column.Period.IssuerId, s.Column.Accession)).Distinct();
+    internal static IEnumerable<(Guid Issuer, string Accession)> Accessions(
+        BankSumEvidence evidence
+    ) => Suspects(evidence).Select(s => (s.Column.Period.IssuerId, s.Column.Accession)).Distinct();
 
     internal static BankNoninterestEvidence Read(
         BankSumEvidence evidence,
@@ -66,10 +71,7 @@ internal sealed class BankNoninterestEvidence
             }
             // An independently contradicted component can be refused, but its alternative
             // only supplies an amount where the statement names and proves that total.
-            if (
-                suspect.Other == suspect.TotalOther
-                && suspect.BothInterestChecks
-            )
+            if (suspect.Other == suspect.TotalOther && suspect.BothInterestChecks)
             {
                 result._parts[suspect.Column] = suspect.Part;
                 result._claims[suspect.Column] = (suspect.Net, suspect.Net + suspect.TotalOther);
@@ -115,13 +117,20 @@ internal sealed class BankNoninterestEvidence
             : fact;
     }
 
-    internal IEnumerable<(RevenuePeriod Period, decimal Part)> RefusedParts(BankSumEvidence evidence) =>
-        _parts.Keys.Select(c => (c.Period, evidence.Amount(c, NetInterest).GetValueOrDefault())).Where(p => p.Item2 > 0m);
+    internal IEnumerable<(RevenuePeriod Period, decimal Part)> RefusedParts(
+        BankSumEvidence evidence
+    ) =>
+        _parts
+            .Keys.Select(c => (c.Period, evidence.Amount(c, NetInterest).GetValueOrDefault()))
+            .Where(p => p.Item2 > 0m);
 
     // A cumulative remainder must not recreate a rejected exact quarter under its fiscal label.
     internal IEnumerable<FinancialFact> UnsupportedQuarters() =>
         _parts
-            .Where(p => p.Key.IsQuarter && !_totals.Keys.Any(whole => whole.Period.IsSamePeriodAs(p.Key.Period)))
+            .Where(p =>
+                p.Key.IsQuarter
+                && !_totals.Keys.Any(whole => whole.Period.IsSamePeriodAs(p.Key.Period))
+            )
             .Select(p => p.Value);
 
     internal bool IsRejectedComponent(FinancialFact fact)
@@ -170,7 +179,8 @@ internal sealed class BankNoninterestEvidence
 
             var other = evidence.Amount(c, OtherIncomeTag);
             var simple = pretax + costs - after;
-            var impairment = other is { } printedOther
+            var impairment =
+                other is { } printedOther
                 && evidence.Amount(c, NetImpairmentTag) is < 0m and var loss
                 && simple - loss == printedOther
                     ? loss
@@ -211,13 +221,18 @@ internal sealed class BankNoninterestEvidence
         if (!column.IsQuarter)
             return stamp.FiscalPeriod is SecFiscalPeriod.Q2 or SecFiscalPeriod.Q3;
 
-        var versions = evidence.Columns
-            .Where(version => version.IsPeriodic && version.Period == column.Period && version.Filed <= column.Filed)
+        var versions = evidence
+            .Columns.Where(version =>
+                version.IsPeriodic
+                && version.Period == column.Period
+                && version.Filed <= column.Filed
+            )
             .OrderByDescending(version => version.Filed)
             .ThenByDescending(version => version.Accession, StringComparer.Ordinal)
             .ToList();
         return BankSplitQuarter.IdentifyQuarter(evidence, versions) is { } identified
-            && evidence.Facts(identified, Tags)
+            && evidence
+                .Facts(identified, Tags)
                 .Exists(f => (f.FiscalYear, f.FiscalPeriod) == stamp);
     }
 
@@ -232,7 +247,11 @@ internal sealed class BankNoninterestEvidence
             : tagged ?? incomeAndTax;
     }
 
-    private static bool Proves(PublishedIncomeStatement statement, Suspect candidate, out bool namesPart)
+    private static bool Proves(
+        PublishedIncomeStatement statement,
+        Suspect candidate,
+        out bool namesPart
+    )
     {
         namesPart = false;
         var (column, period) = (candidate.Column, candidate.Column.Period);
@@ -243,8 +262,10 @@ internal sealed class BankNoninterestEvidence
             || statement.Currency != period.Unit
             || statement.Scale <= 0
             || statement.Payload == null
-            || candidate.Interest.DocumentId is { } netDocument && netDocument != statement.Filing.DocumentId
-            || candidate.Part.DocumentId is { } otherDocument && otherDocument != statement.Filing.DocumentId
+            || candidate.Interest.DocumentId is { } netDocument
+                && netDocument != statement.Filing.DocumentId
+            || candidate.Part.DocumentId is { } otherDocument
+                && otherDocument != statement.Filing.DocumentId
         )
             return false;
 
@@ -284,25 +305,32 @@ internal sealed class BankNoninterestEvidence
         )
             return false;
 
-        namesPart = Value(component) == candidate.Part.Value
+        namesPart =
+            Value(component) == candidate.Part.Value
             && Value(total) is { } printedOther
             && printedOther != candidate.Part.Value;
         return namesPart
             && NamesPretax(rows[pretax].Label)
-            && (candidate.Impairment == 0m
+            && (
+                candidate.Impairment == 0m
                 || impairment > after
                     && Value(impairment) == candidate.Impairment
-                    && Letters(rows[impairment].Label) == "netimpairmentlossesoninvestmentsecurities")
+                    && Letters(rows[impairment].Label)
+                        == "netimpairmentlossesoninvestmentsecurities"
+            )
             && Value(net) == candidate.Interest.Value
             && Value(provision) == candidate.Provision
             && Value(after) == candidate.After
             && Value(total) == candidate.TotalOther
             && Value(costs) == candidate.Costs
             && Value(pretax) == candidate.Pretax
-            && (!candidate.ContrarySign
+            && (
+                !candidate.ContrarySign
                 || candidate.BothInterestChecks
                     && Value(Only(GrossInterest)) == candidate.Gross
-                    && Value(Only(InterestExpense, InterestExpenseOperatingTag)) == candidate.InterestCost);
+                    && Value(Only(InterestExpense, InterestExpenseOperatingTag))
+                        == candidate.InterestCost
+            );
 
         bool Matches(ReportedStatementColumn header) =>
             !header.IsInstant
@@ -322,9 +350,7 @@ internal sealed class BankNoninterestEvidence
         }
 
         decimal? Value(int row) =>
-            row >= 0 && rows[row].Values.Count > at
-                ? rows[row].Values[at] * statement.Scale
-                : null;
+            row >= 0 && rows[row].Values.Count > at ? rows[row].Values[at] * statement.Scale : null;
     }
 
     private static bool ConfirmsSignError(
@@ -344,10 +370,18 @@ internal sealed class BankNoninterestEvidence
         if (earlier.Count == 0)
             return false;
         var since = earlier.Max(s => s.Column.Column.Filed);
-        return evidence.Columns.Where(c => c.IsPeriodic && c.Period == span && c.Filed >= since)
+        return evidence
+            .Columns.Where(c => c.IsPeriodic && c.Period == span && c.Filed >= since)
             .All(c =>
-                (evidence.Amount(c, NetInterest) is not { } net || net == suspect.Net || c == suspect.Column)
-                && (evidence.Amount(c, OtherIncomeTag) is not { } other || other == suspect.TotalOther)
+                (
+                    evidence.Amount(c, NetInterest) is not { } net
+                    || net == suspect.Net
+                    || c == suspect.Column
+                )
+                && (
+                    evidence.Amount(c, OtherIncomeTag) is not { } other
+                    || other == suspect.TotalOther
+                )
                 && (
                     evidence.Amount(c, Noninterest) is not { } tagged
                     || tagged == suspect.Part.Value
@@ -357,7 +391,10 @@ internal sealed class BankNoninterestEvidence
     }
 
     private static bool NamesPretax(string label) =>
-        Letters(label) is "incomebeforeincometaxes" or "incomelossbeforeincometaxes" or "incomebeforetaxes";
+        Letters(label)
+            is "incomebeforeincometaxes"
+                or "incomelossbeforeincometaxes"
+                or "incomebeforetaxes";
 
     private static bool NamesNoninterestTotal(string label)
     {
@@ -369,7 +406,10 @@ internal sealed class BankNoninterestEvidence
 
     private static bool NamesSection(string heading, string total) =>
         (Letters(heading), Letters(total))
-            is ("noninterestincome", "totalnoninterestincome") or ("otherincome", "totalotherincome");
+            is
+                ("noninterestincome", "totalnoninterestincome")
+                or
+                ("otherincome", "totalotherincome");
 
     private static string Letters(string label) =>
         string.Concat((label ?? "").Where(char.IsLetter)).ToLowerInvariant();

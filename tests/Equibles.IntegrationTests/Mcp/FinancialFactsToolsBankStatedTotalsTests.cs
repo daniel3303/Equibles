@@ -354,7 +354,9 @@ public class FinancialFactsToolsBankStatedTotalsTests(ParadeDbFixture fixture)
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task RevenueReaders_AStandardRevenueTagForAReceivableDoesNotFillAnUnprovedQuarter(bool original)
+    public async Task RevenueReaders_AStandardRevenueTagForAReceivableDoesNotFillAnUnprovedQuarter(
+        bool original
+    )
     {
         var issuer = AddFacts(
             "PARTS",
@@ -366,21 +368,25 @@ public class FinancialFactsToolsBankStatedTotalsTests(ParadeDbFixture fixture)
             0000000001-20-000002 10-Q 2020-05-06 2019-01-01 2019-03-31 2019 Q1 NII=33914 NONII=1101 ALT=15429 GROSS=40576 IE=6662 AFTER=34177 PROV2=-263 COST=31860 OPINC=17746 NI=14369 TAX=3377 FEE=13378
             """
         );
-        AddStatement(issuer, RecordedBankStatements.Read(
-            """
-            0000000001-20-000002 10-Q 2020-05-06 2020-03-31 : 2019-03-31/3
-            0T us-gaap:InterestAndDividendIncomeOperating | Total interest income | 40576
-            0T us-gaap:InterestExpense | Total interest expense | 6662
-            0T us-gaap:InterestIncomeExpenseNet | Net interest income | 33914
-            0- us-gaap:ProvisionForLoanLeaseAndOtherLosses | Recovery of provision for loan losses | -263
-            0T us-gaap:InterestIncomeExpenseAfterProvisionForLoanLoss | Net interest income after provision for loan losses | 34177
-            0A us-gaap:NoninterestIncomeOtherAbstract | Non-interest income: |
-            1- us-gaap:NoninterestIncome | Other non-interest income | 1101
-            0T us-gaap:OtherIncome | Total non-interest income | 15429
-            0T us-gaap:NoninterestExpense | Total non-interest expense | 31860
-            0- us-gaap:OperatingIncomeLoss | Income before income taxes | 17746
-            """
-        ), hasScope: false);
+        AddStatement(
+            issuer,
+            RecordedBankStatements.Read(
+                """
+                0000000001-20-000002 10-Q 2020-05-06 2020-03-31 : 2019-03-31/3
+                0T us-gaap:InterestAndDividendIncomeOperating | Total interest income | 40576
+                0T us-gaap:InterestExpense | Total interest expense | 6662
+                0T us-gaap:InterestIncomeExpenseNet | Net interest income | 33914
+                0- us-gaap:ProvisionForLoanLeaseAndOtherLosses | Recovery of provision for loan losses | -263
+                0T us-gaap:InterestIncomeExpenseAfterProvisionForLoanLoss | Net interest income after provision for loan losses | 34177
+                0A us-gaap:NoninterestIncomeOtherAbstract | Non-interest income: |
+                1- us-gaap:NoninterestIncome | Other non-interest income | 1101
+                0T us-gaap:OtherIncome | Total non-interest income | 15429
+                0T us-gaap:NoninterestExpense | Total non-interest expense | 31860
+                0- us-gaap:OperatingIncomeLoss | Income before income taxes | 17746
+                """
+            ),
+            hasScope: false
+        );
         await Save();
 
         var repository = new StatementFactRepository(Reads).KnownOn(new(2020, 12, 29));
@@ -388,7 +394,10 @@ public class FinancialFactsToolsBankStatedTotalsTests(ParadeDbFixture fixture)
         var single = await BankRevenueSeries.Read(
             repository,
             await BankTopLineFacts.Load(repository, concepts, issuer.Id),
-            await concepts.Resolve([FactTaxonomy.UsGaap], ["Revenues", "RevenueFromContractWithCustomerExcludingAssessedTax"]),
+            await concepts.Resolve(
+                [FactTaxonomy.UsGaap],
+                ["Revenues", "RevenueFromContractWithCustomerExcludingAssessedTax"]
+            ),
             ComparableRevenueTotals.None,
             issuer.Id,
             firstFiled: null,
@@ -399,7 +408,8 @@ public class FinancialFactsToolsBankStatedTotalsTests(ParadeDbFixture fixture)
             .Should()
             .NotContain("| Revenue | $80,000 |");
         var rawRevenue = await concepts.Resolve([FactTaxonomy.UsGaap], ["Revenues"]);
-        var originalTag = await repository.GetConsolidatedByIssuerId(issuer.Id, rawRevenue)
+        var originalTag = await repository
+            .GetConsolidatedByIssuerId(issuer.Id, rawRevenue)
             .SingleAsync(f => f.AccessionNumber == "0000000001-19-000001");
         originalTag.Value.Should().Be(90_000m);
     }
@@ -445,23 +455,37 @@ public class FinancialFactsToolsBankStatedTotalsTests(ParadeDbFixture fixture)
         var repository = new StatementFactRepository(Reads);
         var concepts = new FinancialConceptRepository(Reads);
         var revenue = await concepts.Resolve(
-            [FactTaxonomy.UsGaap], ["Revenues", "RevenueFromContractWithCustomerExcludingAssessedTax"]
+            [FactTaxonomy.UsGaap],
+            ["Revenues", "RevenueFromContractWithCustomerExcludingAssessedTax"]
         );
         async Task<List<FinancialFact>> Read(DateOnly day, bool original)
         {
             var known = repository.KnownOn(day);
             var bank = await BankTopLineFacts.Load(known, concepts, issuer.Id);
             return await BankRevenueSeries.Read(
-                known, bank, revenue, ComparableRevenueTotals.None, issuer.Id, firstFiled: null, asOriginallyReported: original
+                known,
+                bank,
+                revenue,
+                ComparableRevenueTotals.None,
+                issuer.Id,
+                firstFiled: null,
+                asOriginallyReported: original
             );
         }
 
         foreach (var original in new[] { false, true })
         {
             (await Read(new(2020, 3, 2), original)).Should().BeEmpty();
-            (await Read(new(2020, 12, 29), original)).Should().ContainSingle().Which.Should().Match<FinancialFact>(f =>
-                f.Value == 186_366_000m && f.FiledDate == new DateOnly(2020, 3, 3)
-                && f.AccessionNumber == "0000000001-20-000001" && f.DocumentId != null);
+            (await Read(new(2020, 12, 29), original))
+                .Should()
+                .ContainSingle()
+                .Which.Should()
+                .Match<FinancialFact>(f =>
+                    f.Value == 186_366_000m
+                    && f.FiledDate == new DateOnly(2020, 3, 3)
+                    && f.AccessionNumber == "0000000001-20-000001"
+                    && f.DocumentId != null
+                );
         }
     }
 
@@ -492,10 +516,11 @@ public class FinancialFactsToolsBankStatedTotalsTests(ParadeDbFixture fixture)
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task RevenueReaders_AReportedGrossYearDoesNotEraseTheEstablishedNetSeries(bool tagsQuarterExpense)
+    public async Task RevenueReaders_AReportedGrossYearDoesNotEraseTheEstablishedNetSeries(
+        bool tagsQuarterExpense
+    )
     {
-        const string history =
-            """
+        const string history = """
             0000000002-23-000001 10-Q 2023-05-12 2022-01-01 2022-03-31 2022 Q1 NII=15197 NONII=1162
             0000000002-23-000002 10-K 2023-03-23 2022-01-01 2022-12-31 2022 FY NII=70009 NONII=4834 FEE=2420
             0000000002-24-000001 10-K 2024-03-20 2023-01-01 2023-12-31 2023 FY NII=75947 NONII=3638 FEE=2149
@@ -509,7 +534,9 @@ public class FinancialFactsToolsBankStatedTotalsTests(ParadeDbFixture fixture)
             0000000002-26-000003 10-Q 2026-08-07 2026-04-01 2026-06-30 2026 Q2 NII=18232 NONII=894
             0000000002-26-000004 10-Q 2026-11-09 2026-07-01 2026-09-30 2026 Q3 NII=18776 NONII=671
             """;
-        var filings = tagsQuarterExpense ? history : history.Replace(" IEO=16453", "", StringComparison.Ordinal);
+        var filings = tagsQuarterExpense
+            ? history
+            : history.Replace(" IEO=16453", "", StringComparison.Ordinal);
         var issuer = AddFacts("BASIS", filings);
         AddFacts("PEER", filings);
         await Save();
@@ -519,29 +546,41 @@ public class FinancialFactsToolsBankStatedTotalsTests(ParadeDbFixture fixture)
         var repository = new StatementFactRepository(Reads);
         var concepts = new FinancialConceptRepository(Reads);
         var revenueTags = await concepts.Resolve([FactTaxonomy.UsGaap], ["Revenues"]);
-        (await repository.GetConsolidatedByIssuerId(issuer.Id, revenueTags)
-            .AnyAsync(row => row.FiscalYear == 2025
-                && row.FiscalPeriod == SecFiscalPeriod.FullYear && row.Value == 135_615_000m))
+        (
+            await repository
+                .GetConsolidatedByIssuerId(issuer.Id, revenueTags)
+                .AnyAsync(row =>
+                    row.FiscalYear == 2025
+                    && row.FiscalPeriod == SecFiscalPeriod.FullYear
+                    && row.Value == 135_615_000m
+                )
+        )
             .Should()
             .BeTrue();
         if (!tagsQuarterExpense)
         {
-            series.Should().Contain("| 2025 | FY | $135,615,000 |")
+            series
+                .Should()
+                .Contain("| 2025 | FY | $135,615,000 |")
                 .And.Contain("| 2025 | Q1 | $33,902,000 |")
                 .And.Contain("| 2025 | Q2 | $35,352,000 |")
                 .And.Contain("| 2025 | Q3 | $33,586,000 |");
             (await Facts().CompareFinancialFact(["BASIS"], "revenue", 2025, "FY"))
-                .Should().Contain("$135,615,000");
+                .Should()
+                .Contain("$135,615,000");
             return;
         }
         series.Should().Contain("| 2025 | FY | $73,572,000 |");
         (await Facts().CompareFinancialFact(["BASIS"], "revenue", 2025, "FY"))
             .Should()
             .Contain("$73,572,000");
-        var single = await Count(() => Facts().CompareFinancialFact(["BASIS"], "revenue", 2025, "FY"));
+        var single = await Count(() =>
+            Facts().CompareFinancialFact(["BASIS"], "revenue", 2025, "FY")
+        );
         var batch = await Count(async () =>
         {
-            var answer = await Facts().CompareFinancialFact(["BASIS", "PEER"], "revenue", 2025, "FY");
+            var answer = await Facts()
+                .CompareFinancialFact(["BASIS", "PEER"], "revenue", 2025, "FY");
             answer.Split('\n').Count(row => row.Contains("| $73,572,000 |")).Should().Be(2);
             return answer;
         });
@@ -562,14 +601,19 @@ public class FinancialFactsToolsBankStatedTotalsTests(ParadeDbFixture fixture)
             .OrderByDescending(f => f.PeriodEnd)
             .Take(4)
             .ToList();
-        trailing.Should().HaveCount(4).And.OnlyContain(f => f.FinancialConceptId == BankTopLine.ConceptId);
+        trailing
+            .Should()
+            .HaveCount(4)
+            .And.OnlyContain(f => f.FinancialConceptId == BankTopLine.ConceptId);
         trailing.Sum(f => f.Value).Should().Be(74_517_000m);
     }
 
     [Theory]
     [InlineData(-129612)]
     [InlineData(129612)]
-    public async Task CompareFinancialFact_AnInterestSignDoesNotMakeARevenueComponentATotal(int netInterest)
+    public async Task CompareFinancialFact_AnInterestSignDoesNotMakeARevenueComponentATotal(
+        int netInterest
+    )
     {
         var filing =
             "0000000001-21-000001 10-K 2021-03-01 2018-01-01 2018-12-31 2018 FY "
@@ -580,7 +624,8 @@ public class FinancialFactsToolsBankStatedTotalsTests(ParadeDbFixture fixture)
 
         (await Facts().GetFinancialFact("PARTS", "revenue")).Should().NotContain("$207,000");
         (await Statements().GetFinancialStatement("PARTS", "income", 2018, "FY"))
-            .Should().NotContain("| Revenue | $207,000 |");
+            .Should()
+            .NotContain("| Revenue | $207,000 |");
         var oneIssuer = await Count(async () =>
         {
             var answer = await Facts().CompareFinancialFact(["PARTS"], "revenue", 2018, "FY");
@@ -589,22 +634,28 @@ public class FinancialFactsToolsBankStatedTotalsTests(ParadeDbFixture fixture)
         });
         var twoIssuers = await Count(async () =>
         {
-            var answer = await Facts().CompareFinancialFact(["PARTS", "PEER"], "revenue", 2018, "FY");
+            var answer = await Facts()
+                .CompareFinancialFact(["PARTS", "PEER"], "revenue", 2018, "FY");
             answer.Should().NotContain("$207,000");
             return answer;
         });
         twoIssuers.Should().Be(oneIssuer);
         FinancialConceptAliases.TryResolve(BankTopLine.RevenueAlias, out var refs);
-        var before = (StatementFactRepository)new StatementFactRepository(Reads).KnownOn(new(2021, 2, 28));
-        var comparison = await new FinancialFactComparisonReader(before, new FinancialConceptRepository(Reads))
-            .Compare(refs, [issuer], 2018, SecFiscalPeriod.FullYear, calendar: false);
+        var before = (StatementFactRepository)
+            new StatementFactRepository(Reads).KnownOn(new(2021, 2, 28));
+        var comparison = await new FinancialFactComparisonReader(
+            before,
+            new FinancialConceptRepository(Reads)
+        ).Compare(refs, [issuer], 2018, SecFiscalPeriod.FullYear, calendar: false);
         comparison?.BestByIssuer.GetValueOrDefault(issuer.Id).Should().BeNull();
     }
 
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task GetFinancialFact_AStatedAnnualTotalLeavesOnlyIndependentlyFiledFourthQuarters(bool reportedFourth)
+    public async Task GetFinancialFact_AStatedAnnualTotalLeavesOnlyIndependentlyFiledFourthQuarters(
+        bool reportedFourth
+    )
     {
         var issuer = AddFacts(
             "BANK",
@@ -614,10 +665,13 @@ public class FinancialFactsToolsBankStatedTotalsTests(ParadeDbFixture fixture)
             0000000001-21-000003 10-Q 2021-11-04 2021-07-01 2021-09-30 2021 Q3 NII=130146 NONII=25334
             0000000001-23-000002 8-K 2023-02-21 2021-01-01 2021-12-31 2021 FY NII=375361 NONII=98639
             """
-            + "\n" + RecordedBankStatements.YearFacts
-            + (reportedFourth
-                ? "\n0000000001-23-000001 10-K 2023-02-21 2021-10-01 2021-12-31 2021 Q4 NII=20000 NONII=4000"
-                : "")
+                + "\n"
+                + RecordedBankStatements.YearFacts
+                + (
+                    reportedFourth
+                        ? "\n0000000001-23-000001 10-K 2023-02-21 2021-10-01 2021-12-31 2021 Q4 NII=20000 NONII=4000"
+                        : ""
+                )
         );
         await Save();
         var release = Rows(await Series());
@@ -626,15 +680,25 @@ public class FinancialFactsToolsBankStatedTotalsTests(ParadeDbFixture fixture)
 
         var periodic = Rows(await Series());
         var quarters = Rows(await Facts().GetFinancialFact("BANK", "revenue", fiscalPeriod: "Q4"));
-        var scoped = Rows(await Facts().GetFinancialFact(
-            "BANK", "revenue", fromDate: "2021-12-31", toDate: "2021-12-31", fiscalPeriod: "Q4"
-        ));
+        var scoped = Rows(
+            await Facts()
+                .GetFinancialFact(
+                    "BANK",
+                    "revenue",
+                    fromDate: "2021-12-31",
+                    toDate: "2021-12-31",
+                    fiscalPeriod: "Q4"
+                )
+        );
         var statement = await StatementRevenue(2021, "Q4");
         periodic.Should().Contain(row => row.Contains("| 2021 | FY | $447,303,000 |"));
         if (reportedFourth)
         {
-            periodic.Should().ContainSingle(row => row.Contains("| 2021 | Q4 |"))
-                .Which.Should().Contain("| $24,000,000 | USD | 10-K | 2023-02-21 | 0000000001-23-000001 |");
+            periodic
+                .Should()
+                .ContainSingle(row => row.Contains("| 2021 | Q4 |"))
+                .Which.Should()
+                .Contain("| $24,000,000 | USD | 10-K | 2023-02-21 | 0000000001-23-000001 |");
             quarters.Should().ContainSingle().Which.Should().Contain("| 2021 | Q4 | $24,000,000 |");
             scoped.Should().ContainSingle().Which.Should().Contain("| 2021 | Q4 | $24,000,000 |");
             statement.Should().Contain("| Revenue | $24,000,000 |");
@@ -653,7 +717,10 @@ public class FinancialFactsToolsBankStatedTotalsTests(ParadeDbFixture fixture)
     [InlineData(true, 40573, "2022-05-09", "0000000001-22-000001")]
     [InlineData(false, 39490, "2023-05-09", "0000000001-23-000001")]
     public async Task PeriodRevenue_AFiledNetQuarterCanBeReadBesideTheGrossSeries(
-        bool original, int thousands, string filed, string accession
+        bool original,
+        int thousands,
+        string filed,
+        string accession
     )
     {
         var issuer = AddFacts(
@@ -671,14 +738,21 @@ public class FinancialFactsToolsBankStatedTotalsTests(ParadeDbFixture fixture)
         var rows = await BankRevenueSeries.Read(
             known,
             parts,
-            await concepts.Resolve([FactTaxonomy.UsGaap], ["Revenues", "RevenueFromContractWithCustomerIncludingAssessedTax"]),
+            await concepts.Resolve(
+                [FactTaxonomy.UsGaap],
+                ["Revenues", "RevenueFromContractWithCustomerIncludingAssessedTax"]
+            ),
             ComparableRevenueTotals.None,
             issuer.Id,
             firstFiled: null,
             asOriginallyReported: original
         );
         rows.Should().ContainSingle().Which.Value.Should().Be(184_821_000m);
-        var separate = parts.ReadQuartersOnAnotherBasis(rows, original).Should().ContainSingle().Which;
+        var separate = parts
+            .ReadQuartersOnAnotherBasis(rows, original)
+            .Should()
+            .ContainSingle()
+            .Which;
         separate.Revenue.Value.Should().Be(thousands * 1_000m);
         separate.Revenue.FiledDate.Should().Be(DateOnly.Parse(filed));
         separate.Revenue.AccessionNumber.Should().Be(accession);
@@ -686,7 +760,9 @@ public class FinancialFactsToolsBankStatedTotalsTests(ParadeDbFixture fixture)
         separate.NetInterestIncome.AccessionNumber.Should().Be(accession);
         separate.NoninterestIncome.AccessionNumber.Should().Be(accession);
         separate.NetInterestIncome.Value.Should().Be(31_355_000m);
-        separate.NetInterestIncome.Value.Should().Be(separate.Revenue.Value - separate.NoninterestIncome.Value);
+        separate
+            .NetInterestIncome.Value.Should()
+            .Be(separate.Revenue.Value - separate.NoninterestIncome.Value);
         separate.AnnualRevenue.Value.Should().Be(184_821_000m);
     }
 
@@ -720,7 +796,11 @@ public class FinancialFactsToolsBankStatedTotalsTests(ParadeDbFixture fixture)
         await Save();
     }
 
-    private void AddStatement(EquityIssuer issuer, RecordedBankStatements.Statement own, bool hasScope = true)
+    private void AddStatement(
+        EquityIssuer issuer,
+        RecordedBankStatements.Statement own,
+        bool hasScope = true
+    )
     {
         var document = FactDocumentSeed.Filing(issuer, own.Form, "Statements of operations");
         document.AccessionNumber = own.Accession;

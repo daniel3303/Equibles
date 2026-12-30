@@ -1015,7 +1015,9 @@ public class FinancialStatementTools
                 && row.FiscalPeriod == SecFiscalPeriod.FullYear
                 && row.Source == FinancialFactSource.ReportedStatement
             )
-            && !bankRevenue.Any(row => row.FiscalYear == selectedYear && row.FiscalPeriod == selectedPeriod)
+            && !bankRevenue.Any(row =>
+                row.FiscalYear == selectedYear && row.FiscalPeriod == selectedPeriod
+            )
         )
             selected = selected.ConvertAll(row =>
                 BankTopLine.IsRevenue(row.Line.Concepts)

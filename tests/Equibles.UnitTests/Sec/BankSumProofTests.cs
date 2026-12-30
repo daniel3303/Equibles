@@ -80,18 +80,34 @@ public class BankSumProofTests
 
         var all = BankSumProof.Of(facts);
         var candidates = facts.Where(f => f.Tag == "Revenues").Select(f => f.Fact).ToList();
-        var anchored = facts.Where(f => f.Tag == BankSumProof.ReportedComponentFactAnchor)
-            .Select(f => f.Fact.AccessionNumber).ToHashSet();
-        var spans = candidates.Where(f => anchored.Contains(f.AccessionNumber)).Select(SpanOf).ToHashSet();
+        var anchored = facts
+            .Where(f => f.Tag == BankSumProof.ReportedComponentFactAnchor)
+            .Select(f => f.Fact.AccessionNumber)
+            .ToHashSet();
+        var spans = candidates
+            .Where(f => anchored.Contains(f.AccessionNumber))
+            .Select(SpanOf)
+            .ToHashSet();
         var scoped = BankSumProof.Of(facts.Where(f => spans.Contains(SpanOf(f.Fact))));
 
-        candidates.Where(all.WithholdsReportedComponent).Select(f => f.Value).Should().Equal(90_000m);
-        candidates.Where(f => anchored.Contains(f.AccessionNumber) && scoped.WithholdsReportedComponent(f))
-            .Should().Equal(candidates.Where(all.WithholdsReportedComponent));
+        candidates
+            .Where(all.WithholdsReportedComponent)
+            .Select(f => f.Value)
+            .Should()
+            .Equal(90_000m);
+        candidates
+            .Where(f =>
+                anchored.Contains(f.AccessionNumber) && scoped.WithholdsReportedComponent(f)
+            )
+            .Should()
+            .Equal(candidates.Where(all.WithholdsReportedComponent));
         scoped.Sums.Should().BeEmpty();
         // Removing the earlier unanchored label would make the later comparative look like its own Q1.
-        BankSumProof.Of(facts.Where(f => anchored.Contains(f.Fact.AccessionNumber)))
-            .WithholdsReportedComponent(candidates[^1]).Should().BeTrue();
+        BankSumProof
+            .Of(facts.Where(f => anchored.Contains(f.Fact.AccessionNumber)))
+            .WithholdsReportedComponent(candidates[^1])
+            .Should()
+            .BeTrue();
     }
 
     // The later report proves what the figure is, whichever filing repeats it.
