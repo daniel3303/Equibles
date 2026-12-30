@@ -77,10 +77,16 @@ public sealed class BankAnnualBasisTests
         var basis = BankTopLine.ReadAnnualBasis([interest], [other], [expense]);
 
         basis(gross).Should().Be(BankRevenueBasis.BeforeInterest);
-        BankTopLine.IsReportedBeforeInterest(gross, [interest], [other], [expense]).Should().BeTrue();
+        BankTopLine
+            .IsReportedBeforeInterest(gross, [interest], [other], [expense])
+            .Should()
+            .BeTrue();
         expense.FiscalPeriod = SecFiscalPeriod.Q4;
         basis(gross).Should().BeNull();
-        BankTopLine.IsReportedBeforeInterest(gross, [interest], [other], [expense]).Should().BeFalse();
+        BankTopLine
+            .IsReportedBeforeInterest(gross, [interest], [other], [expense])
+            .Should()
+            .BeFalse();
     }
 
     [Fact]

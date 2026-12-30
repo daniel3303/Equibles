@@ -383,17 +383,19 @@ public sealed class BankSumProof
     /// Uses the displayed basis for conflicts and lets a verified loss displace a fee input
     /// of a requested calculation. Only a loss in scope is added to the rows.
     /// </summary>
-    public (List<FinancialFact> Rows, Func<FinancialFact, bool> KeepingInputs)
-        FillVerifiedNegativeRevenueForPeriods(
-            List<FinancialFact> rows,
-            List<FinancialFact> displayed,
-            IEnumerable<FinancialFact> dependents,
-            IReadOnlyDictionary<Guid, FinancialConceptAliases.ConceptRef> concepts,
-            bool asOriginallyReported,
-            Equibles.Sec.Data.Models.DocumentType formFilter,
-            Func<FinancialFact, bool> inScope,
-            Func<FinancialFact, bool> eligible
-        )
+    public (
+        List<FinancialFact> Rows,
+        Func<FinancialFact, bool> KeepingInputs
+    ) FillVerifiedNegativeRevenueForPeriods(
+        List<FinancialFact> rows,
+        List<FinancialFact> displayed,
+        IEnumerable<FinancialFact> dependents,
+        IReadOnlyDictionary<Guid, FinancialConceptAliases.ConceptRef> concepts,
+        bool asOriginallyReported,
+        Equibles.Sec.Data.Models.DocumentType formFilter,
+        Func<FinancialFact, bool> inScope,
+        Func<FinancialFact, bool> eligible
+    )
     {
         if (_negative.Count == 0)
             return (rows, _ => true);

@@ -509,7 +509,9 @@ public static class BankRevenueSeries
                 ? statedRows
                 : annual.ReplaceAnnual(issuerId, AnnualFactsMetric.Revenue, statedRows);
         var candidates =
-            asOriginallyReported || firstFiled == null ? null : Select(firstFiled, yearsFromReports);
+            asOriginallyReported || firstFiled == null
+                ? null
+                : Select(firstFiled, yearsFromReports);
         if (candidates != null && restated.Count > 0)
             candidates = LaterReportRevenue.MarkFirstFiledQuarters(
                 candidates,
@@ -530,7 +532,8 @@ public static class BankRevenueSeries
             asOriginallyReported,
             formFilter: null,
             inScope: InScope,
-            eligible: figure => figure.FiscalPeriod != SecFiscalPeriod.FullYear || hostAnnual == null
+            eligible: figure =>
+                figure.FiscalPeriod != SecFiscalPeriod.FullYear || hostAnnual == null
         );
         var keepingInputs = BankStatedTotals.KeepingInputs(rows, filled);
         bool KeepsInputs(FinancialFact row) => keepingInputs(row) && keepingSignedInputs(row);

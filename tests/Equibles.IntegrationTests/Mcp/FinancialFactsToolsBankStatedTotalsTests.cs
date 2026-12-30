@@ -1798,9 +1798,12 @@ public class FinancialFactsToolsBankStatedTotalsTests(ParadeDbFixture fixture)
             {SignedAccession} 10-K 2025-03-11 2024-01-01 2024-12-31 2024 FY NII=182011 NONII=-57445 FEE2=6947
             {SignedAccession} 10-K 2025-03-11 2024-10-01 2024-12-31 2024 Q4 {SignedLines}
             0000000001-26-000001 10-K 2026-03-06 2024-01-01 2024-12-31 2024 FY NII=182011 NONII=-57445 FEE2=6947
-            """ + (hasNativeYear
-                ? "\n0000000001-26-000002 10-K 2026-03-06 2024-01-01 2024-12-31 2024 FY REV=200000"
-                : "")
+            """
+                + (
+                    hasNativeYear
+                        ? "\n0000000001-26-000002 10-K 2026-03-06 2024-01-01 2024-12-31 2024 FY REV=200000"
+                        : ""
+                )
         );
         AddSignedFiling(issuer);
         var concept = basis switch
@@ -1819,11 +1822,15 @@ public class FinancialFactsToolsBankStatedTotalsTests(ParadeDbFixture fixture)
             _ => new FakeAnnualFactsReader().States(
                 issuer.Id,
                 AnnualFactsMetric.Revenue,
-                FakeAnnualFactsReader.Figure(2024, 125_000_000m) with { FinancialConceptId = concept }
+                FakeAnnualFactsReader.Figure(2024, 125_000_000m) with
+                {
+                    FinancialConceptId = concept,
+                }
             ),
         };
         var facts = await Facts(annual: host).GetFinancialFact("BANK", "revenue");
-        var statement = await Statements(annual: host).GetFinancialStatement("BANK", "income", 2024, "Q4");
+        var statement = await Statements(annual: host)
+            .GetFinancialStatement("BANK", "income", 2024, "Q4");
 
         if (showsLoss)
         {
@@ -1864,7 +1871,10 @@ public class FinancialFactsToolsBankStatedTotalsTests(ParadeDbFixture fixture)
         (await Series()).Should().Contain("| 2024 | Q4 | $2,180,000 (derived) |");
         AddSignedFiling(issuer);
         await Save();
-        (await Series()).Should().Contain("| 2024 | FY | -$59,361,000 |").And.NotContain("$2,180,000");
+        (await Series())
+            .Should()
+            .Contain("| 2024 | FY | -$59,361,000 |")
+            .And.NotContain("$2,180,000");
 
         var empty = new FakeAnnualFactsReader().States(issuer.Id, AnnualFactsMetric.Revenue);
         (await Facts(annual: empty).GetFinancialFact("BANK", "revenue", fiscalPeriod: "FY"))
@@ -1903,7 +1913,8 @@ public class FinancialFactsToolsBankStatedTotalsTests(ParadeDbFixture fixture)
         AddSignedFiling(issuer);
         await Save();
 
-        (await Series()).Should()
+        (await Series())
+            .Should()
             .Contain("| 2024 | FY | -$59,361,000 |")
             .And.Contain("| 2024 | Q4 | $55,000,000 |");
         (await Facts().GetFinancialFact("BANK", "revenue", fiscalPeriod: "Q4"))
@@ -2027,7 +2038,8 @@ public class FinancialFactsToolsBankStatedTotalsTests(ParadeDbFixture fixture)
         var comparison = await Facts()
             .CompareFinancialFact([id, "BANK", "PLAIN"], "revenue", 2024, "Q4");
         comparison.Should().Contain($"BANK (same company as {id})");
-        comparison.Split('\n')
+        comparison
+            .Split('\n')
             .Where(line => line.Contains("| -$19,787,000 |"))
             .Should()
             .HaveCount(2)

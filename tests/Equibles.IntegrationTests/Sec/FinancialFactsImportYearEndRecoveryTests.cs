@@ -366,7 +366,11 @@ public class FinancialFactsImportYearEndRecoveryTests : IAsyncLifetime
                 Filed = new DateOnly(report + 1, 2, 27),
             };
         CompanyFactConcept Line(params CompanyFactValue[] values) =>
-            new() { Label = "Bank line", Units = new() { ["USD"] = [.. values] } };
+            new()
+            {
+                Label = "Bank line",
+                Units = new() { ["USD"] = [.. values] },
+            };
 
         if (hasLivePriorReport)
         {
@@ -412,14 +416,20 @@ public class FinancialFactsImportYearEndRecoveryTests : IAsyncLifetime
                     ["us-gaap"] = new()
                     {
                         ["InterestIncomeExpenseNet"] = Line(
-                            Year(2017, 104_749, 2017), Year(2021, 118_205, 2021),
-                            Year(2022, 141_407, 2022), Year(2022, 141_407, 2023),
-                            Year(2023, 157_307, 2023), quarterInterest
+                            Year(2017, 104_749, 2017),
+                            Year(2021, 118_205, 2021),
+                            Year(2022, 141_407, 2022),
+                            Year(2022, 141_407, 2023),
+                            Year(2023, 157_307, 2023),
+                            quarterInterest
                         ),
                         ["NoninterestIncome"] = Line(
-                            Year(2017, 29_795, 2017), Year(2021, 32_850, 2021),
-                            Year(2022, 27_281, 2022), Year(2022, 27_281, 2023),
-                            Year(2023, 28_954, 2023), quarterFees
+                            Year(2017, 29_795, 2017),
+                            Year(2021, 32_850, 2021),
+                            Year(2022, 27_281, 2022),
+                            Year(2022, 27_281, 2023),
+                            Year(2023, 28_954, 2023),
+                            quarterFees
                         ),
                         ["InterestExpense"] = Line(Year(2022, 16_133, 2022)),
                         ["InterestExpenseOperating"] = Line(Year(2022, 16_133, 2023)),
@@ -431,7 +441,8 @@ public class FinancialFactsImportYearEndRecoveryTests : IAsyncLifetime
         stock.FiscalYearEndFromReports.Should().Be(!hasRecordedYearEnd);
         await using var reads = _fixture.CreateDbContext();
         var comparativeAccession = Accession(2023);
-        var column = await reads.Set<FinancialFact>()
+        var column = await reads
+            .Set<FinancialFact>()
             .Where(fact =>
                 fact.EquityIssuerId == stock.Id
                 && fact.AccessionNumber == comparativeAccession
@@ -443,7 +454,8 @@ public class FinancialFactsImportYearEndRecoveryTests : IAsyncLifetime
         column["InterestExpenseOperating"]
             .Should()
             .Be(hasRecordedYearEnd || hasLivePriorReport ? 2022 : 2023);
-        column.Where(row => row.Key != "InterestExpenseOperating")
+        column
+            .Where(row => row.Key != "InterestExpenseOperating")
             .Should()
             .OnlyContain(row => row.Value == 2022);
         var repository = new StatementFactRepository(reads);
@@ -467,11 +479,14 @@ public class FinancialFactsImportYearEndRecoveryTests : IAsyncLifetime
                 fiscalPeriod: "FY",
                 asOriginallyReported: original
             );
-            var annual = capture.Get<FinancialFactHistoryCapture>()
+            var annual = capture
+                .Get<FinancialFactHistoryCapture>()
                 .Rows.Single(row => row.FiscalYear == 2022);
             annual.Value.Should().Be(184_821_000m);
             ChangeRefusal? expected = ChangeRefusal.BankRevenueBasisChanged;
-            (annual.YearChangeRefusal, annual.FiveYearChangeRefusal).Should().Be((expected, expected));
+            (annual.YearChangeRefusal, annual.FiveYearChangeRefusal)
+                .Should()
+                .Be((expected, expected));
             output.Should().Contain("annual revenue before and after interest expense");
         }
 
@@ -485,11 +500,15 @@ public class FinancialFactsImportYearEndRecoveryTests : IAsyncLifetime
             firstFiled: null,
             yearsFromReports: stock.FiscalYearsFromReports
         );
-        bank.ReadQuartersOnAnotherBasis(rows)
-            .Should().ContainSingle(row => row.Revenue.FiscalYear == 2022)
-            .Which.Revenue.Value.Should().Be(40_573_000m);
+        bank
+            .ReadQuartersOnAnotherBasis(rows)
+            .Should()
+            .ContainSingle(row => row.Revenue.FiscalYear == 2022)
+            .Which.Revenue.Value.Should()
+            .Be(40_573_000m);
         (await tools.CompareFinancialFact(["ADGE"], "revenue", 2022, "FY"))
-            .Should().Contain("$184,821,000");
+            .Should()
+            .Contain("$184,821,000");
     }
 
     // A filing read on its own states too little to show a change of year end; the annual reports

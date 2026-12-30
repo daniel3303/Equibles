@@ -74,7 +74,8 @@ internal sealed class BankAnnualBasis(
 
         var expenses = _expense[new Column(fact)];
         if (Single(expenses, fact) is > 0m and var expense)
-            return fact.Value > sum && FiledBankRevenue.SameWithinRounding(sum + expense, fact.Value);
+            return fact.Value > sum
+                && FiledBankRevenue.SameWithinRounding(sum + expense, fact.Value);
 
         return fact.FiscalPeriod == SecFiscalPeriod.FullYear
             && expenses.Any(part => part.FiscalYear != fact.FiscalYear)

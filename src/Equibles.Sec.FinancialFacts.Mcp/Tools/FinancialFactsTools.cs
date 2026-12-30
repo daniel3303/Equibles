@@ -753,17 +753,19 @@ public class FinancialFactsTools
                     var dependents = filled
                         .Concat(picked.Where(row => row.AsFirstFiled))
                         .Where(InRequestedSpan);
-                    (filled, keepingSignedInputs) = bank.Proof.FillVerifiedNegativeRevenueForPeriods(
-                        filled,
-                        filled,
-                        dependents,
-                        conceptsById,
-                        asOriginallyReported,
-                        formFilter,
-                        inScope: InRequestedSpan,
-                        eligible: figure =>
-                            figure.FiscalPeriod != SecFiscalPeriod.FullYear || statedAnnual == null
-                    );
+                    (filled, keepingSignedInputs) =
+                        bank.Proof.FillVerifiedNegativeRevenueForPeriods(
+                            filled,
+                            filled,
+                            dependents,
+                            conceptsById,
+                            asOriginallyReported,
+                            formFilter,
+                            inScope: InRequestedSpan,
+                            eligible: figure =>
+                                figure.FiscalPeriod != SecFiscalPeriod.FullYear
+                                || statedAnnual == null
+                        );
                 }
                 var current = withoutFirstFiled;
                 if (!ReferenceEquals(finished, filled))
