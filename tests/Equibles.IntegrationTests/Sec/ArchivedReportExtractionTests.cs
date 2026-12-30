@@ -525,9 +525,25 @@ public class ArchivedReportExtractionTests(ParadeDbFixture fixture) : ParadeDbMc
         facts
             .Single(fact => fact.DocumentId == live.Id)
             .Should()
-            .BeEquivalentTo(new { liveFact.Id, liveFact.Value, liveFact.Source });
+            .BeEquivalentTo(
+                new
+                {
+                    liveFact.Id,
+                    liveFact.Value,
+                    liveFact.Source,
+                }
+            );
         var ledger = await DbContext.Set<FinancialFactRefusal>().AsNoTracking().SingleAsync();
-        ledger.Should().BeEquivalentTo(new { refusal.Id, refusal.Value, refusal.Source });
+        ledger
+            .Should()
+            .BeEquivalentTo(
+                new
+                {
+                    refusal.Id,
+                    refusal.Value,
+                    refusal.Source,
+                }
+            );
     }
 
     [Fact]
