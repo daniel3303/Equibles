@@ -131,11 +131,10 @@ internal sealed class ArchivedReportExtraction(
                 ex.DeferredCount
             );
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            throw;
-        }
         catch (Exception ex)
+            when (ex is not OperationCanceledException
+                || !cancellationToken.IsCancellationRequested
+            )
         {
             logger.LogWarning(
                 ex,
@@ -185,48 +184,53 @@ internal sealed class ArchivedReportExtraction(
                 Evidence =
                     "archive-1:"
                     + held.Count(other =>
-                            other.EquityIssuerId == d.EquityIssuerId
-                            && other.Id != d.Id
-                            && other.ReportingForDate
-                                >= d.ReportingForDate.AddYears(
-                                    -FiscalCalendarEvidenceReader.ArchivedEvidenceYearsBefore
-                                )
-                            && other.ReportingForDate
-                                <= d.ReportingForDate.AddYears(
-                                    FiscalCalendarEvidenceReader.ArchivedEvidenceYearsAfter
-                                )
-                        )
-                        .ToString()
+                        other.EquityIssuerId == d.EquityIssuerId
+                        && other.Id != d.Id
+                        && other.ReportingForDate
+                            >= d.ReportingForDate.AddYears(
+                                -FiscalCalendarEvidenceReader.ArchivedEvidenceYearsBefore
+                            )
+                        && other.ReportingForDate
+                            <= d.ReportingForDate.AddYears(
+                                FiscalCalendarEvidenceReader.ArchivedEvidenceYearsAfter
+                            )
+                    )
                     + ":"
                     + held.Count(other =>
-                            other.EquityIssuerId == d.EquityIssuerId
-                            && other.Id != d.Id
-                            && annualForms.Contains(other.DocumentType)
-                            && other.XbrlFactsVersion > 0
-                            && other.ReportingForDate
-                                >= d.ReportingForDate.AddYears(
-                                    -FiscalCalendarEvidenceReader.ArchivedEvidenceYearsBefore
-                                )
-                            && other.ReportingForDate
-                                <= d.ReportingForDate.AddYears(
-                                    FiscalCalendarEvidenceReader.ArchivedEvidenceYearsAfter
-                                )
-                        )
-                        .ToString()
+                        other.EquityIssuerId == d.EquityIssuerId
+                        && other.Id != d.Id
+                        && annualForms.Contains(other.DocumentType)
+                        && other.XbrlFactsVersion > 0
+                        && other.ReportingForDate
+                            >= d.ReportingForDate.AddYears(
+                                -FiscalCalendarEvidenceReader.ArchivedEvidenceYearsBefore
+                            )
+                        && other.ReportingForDate
+                            <= d.ReportingForDate.AddYears(
+                                FiscalCalendarEvidenceReader.ArchivedEvidenceYearsAfter
+                            )
+                    )
                     + ":"
                     + (
                         checkpoints
                             .Where(s =>
                                 s.EquityIssuerId == d.EquityIssuerId && s.LastFiledDateSeen != null
                             )
+                            .Select(s => new
+                            {
+                                s.ImporterVersion,
+                                s.CalendarEvidenceFingerprint,
+                                // Never the default, which the filter leaves out. GetValueOrDefault has no SQL form.
+                                LastFiled = s.LastFiledDateSeen ?? DateOnly.MinValue,
+                            })
                             .Select(s =>
-                                s.ImporterVersion.ToString()
+                                s.ImporterVersion
                                 + ":"
                                 + (
-                                    s.LastFiledDateSeen.Value.Year * 10000
-                                    + s.LastFiledDateSeen.Value.Month * 100
-                                    + s.LastFiledDateSeen.Value.Day
-                                ).ToString()
+                                    s.LastFiled.Year * 10000
+                                    + s.LastFiled.Month * 100
+                                    + s.LastFiled.Day
+                                )
                                 + ":"
                                 + (s.CalendarEvidenceFingerprint ?? "").Substring(0, 12)
                             )

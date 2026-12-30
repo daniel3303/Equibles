@@ -651,6 +651,90 @@ public class ArchivedReportExtractionTests(ParadeDbFixture fixture) : ParadeDbMc
         (await Due()).Should().Equal(due.Id);
     }
 
+    // The text is stored on every report read, so a changed spelling would read the whole archive again.
+    [Theory]
+    [InlineData("2012-03-05", "ABCDEF0123456789", "7:20120305:ABCDEF012345")]
+    [InlineData("2012-11-30", null, "7:20121130:")]
+    [InlineData(null, "ABCDEF0123456789", "-")]
+    public async Task SelectDue_CompanyFactsCheckpoint_KeepsTheEvidenceTextStoredReportsHold(
+        string lastFiled,
+        string fingerprint,
+        string checkpointText
+    )
+    {
+        var issuer = await SeedIssuer();
+        var quarter = await SeedArchived(issuer, DocumentType.TenQ, QuarterEnd, QuarterRevenue);
+        await SeedArchived(issuer, DocumentType.TenQ, QuarterEnd.AddYears(-1), QuarterRevenue);
+        var annual = await SeedArchived(issuer, DocumentType.TenK, YearEnd, YearRevenue);
+        annual.XbrlFactsVersion = XbrlFactExtractionService.CurrentVersion;
+        DbContext.Add(
+            new FinancialFactsSyncStatus
+            {
+                EquityIssuerId = issuer.Id,
+                ImporterVersion = 7,
+                LastFiledDateSeen = lastFiled == null ? null : DateOnly.Parse(lastFiled),
+                CalendarEvidenceFingerprint = fingerprint,
+            }
+        );
+        await DbContext.SaveChangesAsync();
+
+        await using (var context = Fixture.CreateDbContext())
+            (
+                await ArchivedReportExtraction
+                    .SelectDue(context)
+                    .Where(due => due.Document.Id == quarter.Id)
+                    .Select(due => due.Evidence)
+                    .SingleAsync()
+            )
+                .Should()
+                .Be($"archive-1:2:1:{checkpointText}");
+
+        quarter.XbrlFactsVersion = XbrlFactExtractionService.CurrentVersion;
+        quarter.XbrlCalendarEvidenceFingerprint = $"archive-1:2:1:{checkpointText}";
+        await DbContext.SaveChangesAsync();
+        (await Due()).Should().NotContain(quarter.Id);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Run_ReadIsCancelled_StopsOnlyWhenTheRunItselfWasCancelled(bool isShutdown)
+    {
+        var annual = await SeedArchived(
+            await SeedIssuer(),
+            DocumentType.TenK,
+            YearEnd,
+            YearRevenue
+        );
+        using var shutdown = new CancellationTokenSource();
+        var files = Substitute.For<IFileManager>();
+        files
+            .GetContent(Arg.Any<File>())
+            .Returns<byte[]>(_ =>
+            {
+                if (isShutdown)
+                    shutdown.Cancel();
+                throw new OperationCanceledException();
+            });
+        await using var context = Fixture.CreateDbContext();
+        await using var writes = Fixture.CreateDbContext();
+        var extraction = new ArchivedReportExtraction(
+            Scopes(context, writes, files),
+            NullLogger<XbrlFactsExtractionWorker>(),
+            Reporter(writes),
+            ErrorSource.FinancialFactsScraper
+        );
+
+        var run = () => extraction.Run(5, shutdown.Token);
+
+        if (isShutdown)
+            await run.Should().ThrowAsync<OperationCanceledException>();
+        else
+            await run.Should().NotThrowAsync();
+        (await Stored(annual)).XbrlFactsAttempts.Should().Be(1);
+        (await Due()).Should().Equal(annual.Id);
+    }
+
     private async Task<List<Guid>> Due()
     {
         await using var context = Fixture.CreateDbContext();
@@ -691,12 +775,13 @@ public class ArchivedReportExtractionTests(ParadeDbFixture fixture) : ParadeDbMc
 
     private static IServiceScopeFactory Scopes(
         EquiblesFinancialDbContext context,
-        EquiblesFinancialDbContext writes
+        EquiblesFinancialDbContext writes,
+        IFileManager files = null
     ) =>
         ServiceScopeSubstitute.Create(
             (typeof(EquiblesFinancialDbContext), context),
             (typeof(DocumentRepository), new DocumentRepository(context)),
-            (typeof(XbrlFactExtractionService), Service(writes)),
+            (typeof(XbrlFactExtractionService), Service(writes, files)),
             (
                 typeof(BalanceSheetRefusalGate),
                 new BalanceSheetRefusalGate(
@@ -714,14 +799,20 @@ public class ArchivedReportExtractionTests(ParadeDbFixture fixture) : ParadeDbMc
             NullLogger<ErrorReporter>()
         );
 
-    private static XbrlFactExtractionService Service(EquiblesFinancialDbContext context)
+    private static XbrlFactExtractionService Service(
+        EquiblesFinancialDbContext context,
+        IFileManager files = null
+    )
     {
         var scopes = ServiceScopeSubstitute.Create(
             (typeof(EquiblesFinancialDbContext), context),
             (typeof(FinancialConceptRepository), new FinancialConceptRepository(context))
         );
-        var files = Substitute.For<IFileManager>();
-        files.GetContent(Arg.Any<File>()).Returns(call => ((File)call[0]).FileContent.Bytes);
+        if (files == null)
+        {
+            files = Substitute.For<IFileManager>();
+            files.GetContent(Arg.Any<File>()).Returns(call => ((File)call[0]).FileContent.Bytes);
+        }
         return new XbrlFactExtractionService(
             scopes,
             new InlineXbrlParser(),

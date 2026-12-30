@@ -117,20 +117,21 @@ public class FiscalCalendarEvidenceReader(
             .Where(r => !r.Fund)
             .Select(r => r.ReportingForDate)
             .ToHashSet();
-        IQueryable<FinancialFact> facts = db.Set<FinancialFact>();
-        // An archived report can state a year a live one also states, a day apart; its span would change the live
+        // Live: an archived report can state a year a live one also states, a day apart; its span would change the live
         // calendar's fingerprint and send every report of the issuer back.
-        if (archived == null)
-            facts = facts.Where(f =>
-                !db.Set<SecArchiveDocument>().Any(a => a.DocumentId == f.DocumentId)
-            );
-        // A filer's own concept is stored without a check of whose it is, so its span proves no year here. What this
-        // report stated at an earlier read is restated by the periods it brings.
-        else
-            facts = facts.Where(f =>
-                f.FinancialConcept.Taxonomy != FactTaxonomy.Custom
-                && (f.DocumentId == null || f.DocumentId != archived.Id)
-            );
+        // Archived: a filer's own concept is stored without a check of whose it is, so its span proves no year here.
+        // What this report stated at an earlier read is restated by the periods it brings.
+        var facts =
+            archived == null
+                ? db.Set<FinancialFact>()
+                    .Where(f =>
+                        !db.Set<SecArchiveDocument>().Any(a => a.DocumentId == f.DocumentId)
+                    )
+                : db.Set<FinancialFact>()
+                    .Where(f =>
+                        f.FinancialConcept.Taxonomy != FactTaxonomy.Custom
+                        && (f.DocumentId == null || f.DocumentId != archived.Id)
+                    );
         var stored = await facts
             .Where(f =>
                 f.EquityIssuerId == stock.Id
