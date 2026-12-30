@@ -560,14 +560,15 @@ public class FinancialFactsTools
                 // the year) is worked out from that fiscal year's own figures and marked; a form filter
                 // or the as-originally-reported reading asks for filed figures only.
                 var derived = new HashSet<FinancialFact>(ReferenceEqualityComparer.Instance);
-                var firstFiled = BankTopLine.IsRevenue(conceptRefs)
-                    ? await FirstFiledReleaseCheckReader.Load(
-                        _asFirstFiledRevenueOptIn,
-                        _statedRevenueRepository,
-                        _releaseFigureRepository,
-                        stock.Id
-                    )
-                    : null;
+                var firstFiled =
+                    !asOriginallyReported && BankTopLine.IsRevenue(conceptRefs)
+                        ? await FirstFiledReleaseCheckReader.Load(
+                            _asFirstFiledRevenueOptIn,
+                            _statedRevenueRepository,
+                            _releaseFigureRepository,
+                            stock.Id
+                        )
+                        : null;
                 var picked = PickRows(
                     concept,
                     facts,
@@ -622,7 +623,8 @@ public class FinancialFactsTools
                     picked = LaterReportRevenue.MarkFirstFiledQuarters(
                         picked,
                         restatedYears.Keys,
-                        facts
+                        facts,
+                        firstFiled
                     );
                     derived.UnionWith(picked.Where(f => f.AsFirstFiled));
                 }
@@ -645,7 +647,59 @@ public class FinancialFactsTools
                         original,
                         onForm
                     );
-                var halfYears = HalfYearRows(picked, asOriginallyReported, formFilter);
+                List<FinancialFact> ReadWithoutFirstFiled(List<FinancialFact> rows)
+                {
+                    if (!rows.Exists(f => f.AsFirstFiled))
+                        return rows;
+                    // Rendering tracks derived facts by reference, including the freshly picked baseline rows.
+                    var without = PickRows(
+                        concept,
+                        facts,
+                        conceptPriority,
+                        hostNetIncome,
+                        revenueTotals,
+                        filedFacts,
+                        false,
+                        null,
+                        derived,
+                        firstFiled: null,
+                        withheld
+                    );
+                    return DerivedFourthQuarter.WithoutReplacedYears([
+                        .. without.Where(f => f.FiscalPeriod != SecFiscalPeriod.FullYear),
+                        .. rows.Where(f => f.FiscalPeriod == SecFiscalPeriod.FullYear),
+                    ]);
+                }
+
+                // Notes see the filled reading before they can decide whether a first-filed quarter is an addition.
+                List<FinancialFact> BesideNoted(
+                    List<FinancialFact> candidates,
+                    List<FinancialFact> current,
+                    IReadOnlyCollection<FinancialFact> halfYearRows,
+                    IReadOnlyCollection<ReleaseStatementFigure> releases,
+                    Func<FinancialFact, bool> keepingInputs
+                )
+                {
+                    if (!candidates.Exists(f => f.AsFirstFiled))
+                        return current;
+                    var notes = noted.Beside(
+                        [.. current, .. halfYearRows],
+                        filedFacts,
+                        conceptRefs,
+                        form: null,
+                        earliestFiled: false,
+                        releases
+                    );
+                    return BankRevenueSeries.OverlayFirstFiled(
+                        candidates,
+                        current,
+                        firstFiled,
+                        keepingInputs,
+                        f => !notes.Exists(row => noted.Fills(f, row))
+                    );
+                }
+                var withoutFirstFiled = ReadWithoutFirstFiled(picked);
+                var halfYears = HalfYearRows(withoutFirstFiled, asOriginallyReported, formFilter);
                 derived.UnionWith(halfYears.Where(f => f.WorkedOutFrom != null));
                 bool InRequestedDates(DateOnly periodEnd) =>
                     (fromBound == null || periodEnd >= fromBound.Value)
@@ -655,7 +709,7 @@ public class FinancialFactsTools
                     && InRequestedDates(f.PeriodEnd);
                 // A bank's total only its own statement names fills what is still missing, after every figure is
                 // worked out. Request the filings behind shown periods and their calculated inputs.
-                List<FinancialFact> finished = [.. picked, .. halfYears];
+                List<FinancialFact> finished = [.. withoutFirstFiled, .. halfYears];
                 Func<FinancialFact, bool> bankScope =
                     bank == null
                         ? InRequestedSpan
@@ -687,15 +741,16 @@ public class FinancialFactsTools
                             asOriginallyReported: asOriginallyReported
                         );
                 var filled = bankTotals.Fill(finished, asOriginallyReported, formFilter);
+                var current = withoutFirstFiled;
                 if (!ReferenceEquals(finished, filled))
                 {
                     var halfYearRows = halfYears.ToHashSet<FinancialFact>(
                         ReferenceEqualityComparer.Instance
                     );
-                    picked = filled.FindAll(f => !halfYearRows.Contains(f));
+                    current = filled.FindAll(f => !halfYearRows.Contains(f));
                     halfYears = filled.FindAll(halfYearRows.Contains);
                 }
-                var latestStated = picked
+                var latestStated = current
                     .Where(f => BankStatedTotals.IsStated(f) && InRequestedSpan(f))
                     .Max(f => (DateOnly?)f.PeriodEnd);
                 // Apply the same release selection used in the answer before notes can fill a period.
@@ -722,6 +777,13 @@ public class FinancialFactsTools
                             )
                             .ToList()
                         : [];
+                picked = BesideNoted(
+                    picked,
+                    current,
+                    halfYears,
+                    releaseFigures,
+                    BankStatedTotals.KeepingInputs(finished, filled)
+                );
                 // Every row is chosen and worked out by here. The noted rows keep to a list of their own, which only
                 // the table and its notes read. A stored fact comes first even where this reading shows none for its
                 // period, because a form filter or a rule left it out.
@@ -854,11 +916,20 @@ public class FinancialFactsTools
                             firstFiled,
                             withheld
                         );
-                        onRecord =
+                        var without = ReadWithoutFirstFiled(onRecord);
+                        List<FinancialFact> onRecordBeforeFill =
                         [
-                            .. bankTotals.Fill(onRecord),
-                            .. HalfYearRows(onRecord, false, null),
+                            .. without,
+                            .. HalfYearRows(without, false, null),
                         ];
+                        var onRecordFilled = bankTotals.Fill(onRecordBeforeFill);
+                        onRecord = BesideNoted(
+                            onRecord,
+                            onRecordFilled,
+                            [],
+                            releaseFigures,
+                            BankStatedTotals.KeepingInputs(onRecordBeforeFill, onRecordFilled)
+                        );
                     }
                     var onRecordNotes = noted.Beside(
                         onRecord,

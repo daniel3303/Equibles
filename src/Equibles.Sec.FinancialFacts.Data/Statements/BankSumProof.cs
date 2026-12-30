@@ -638,6 +638,17 @@ public sealed class BankSumProof
         var sum = operands[0].RestampedAsComputed(operands[0].FiscalYear, operands[0].FiscalPeriod);
         sum.FinancialConceptId = BankTopLine.ConceptId;
         sum.Value = total;
+        // A total proved by other lines (or a refused period) has no two reported parts.
+        sum.BankParts = null;
+        sum.Decimals = null;
+        if (
+            total > 0m
+            && !evidence.GrossColumns.Contains(column)
+            && evidence.Facts(column, NetInterest) is [var net]
+            && evidence.Facts(column, Noninterest) is [var other]
+            && net.Value + other.Value == total
+        )
+            BankTopLine.SetParts(sum, net, other);
         // One report's lines can be stored under several documents; then none is cited.
         if (operands.Exists(f => f.DocumentId != sum.DocumentId))
             sum.DocumentId = null;

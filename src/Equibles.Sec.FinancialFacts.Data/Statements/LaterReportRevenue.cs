@@ -109,14 +109,16 @@ public static class LaterReportRevenue
     /// <summary>
     /// <paramref name="rows"/> with the worked-out fourth quarter of each year in
     /// <paramref name="restated"/> marked <see cref="FinancialFact.AsFirstFiled"/>, where the year's own
-    /// report and the quarters of that day prove it (<see cref="FourthQuarterProof.IsAsFirstFiled"/>): it was
-    /// worked out before the year was replaced. <paramref name="stated"/> is the alias's facts, every fiscal
-    /// stamp included.
+    /// report and the quarters of that day prove it (<see cref="FourthQuarterProof.AsFirstFiled"/>): it was
+    /// worked out before the year was replaced. One the company's releases do not pass
+    /// (<see cref="FirstFiledReleaseChecks.Passes"/>) keeps its figure without the mark.
+    /// <paramref name="stated"/> is the alias's facts, every fiscal stamp included.
     /// </summary>
     public static List<FinancialFact> MarkFirstFiledQuarters(
         IEnumerable<FinancialFact> rows,
         IReadOnlyCollection<FinancialFact> restated,
-        IReadOnlyCollection<FinancialFact> stated
+        IReadOnlyCollection<FinancialFact> stated,
+        FirstFiledReleaseChecks firstFiled
     ) =>
         [
             .. rows.Select(row =>
@@ -127,7 +129,8 @@ public static class LaterReportRevenue
                     && year.PeriodStart <= row.PeriodStart
                     && year.Unit == row.Unit
                 )
-                && FourthQuarterProof.IsAsFirstFiled(row, stated)
+                && FourthQuarterProof.AsFirstFiled(row, stated) is { } first
+                && firstFiled.Passes(first)
                     ? row.MarkedAsFirstFiled()
                     : row
             ),
