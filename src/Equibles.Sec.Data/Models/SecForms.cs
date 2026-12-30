@@ -72,6 +72,29 @@ public static class SecForms
             DocumentType.TenQT,
             SyncedByDefault: false
         ),
+        // Retired report forms, for a caller that asks for old filings by form. No filer makes them any more, so
+        // syncing them would only add requests that find nothing.
+        new(DocumentType.TenK405, SecFormFamily.Periodic, SyncedByDefault: false),
+        new(
+            DocumentType.TenK405a,
+            SecFormFamily.Periodic,
+            DocumentType.TenK405,
+            SyncedByDefault: false
+        ),
+        new(DocumentType.TenKsb, SecFormFamily.Periodic, SyncedByDefault: false),
+        new(
+            DocumentType.TenKsba,
+            SecFormFamily.Periodic,
+            DocumentType.TenKsb,
+            SyncedByDefault: false
+        ),
+        new(DocumentType.TenQsb, SecFormFamily.Periodic, SyncedByDefault: false),
+        new(
+            DocumentType.TenQsba,
+            SecFormFamily.Periodic,
+            DocumentType.TenQsb,
+            SyncedByDefault: false
+        ),
         new(DocumentType.TwentyF, SecFormFamily.Periodic),
         new(DocumentType.TwentyFa, SecFormFamily.Periodic, DocumentType.TwentyF),
         new(DocumentType.FortyF, SecFormFamily.Periodic),

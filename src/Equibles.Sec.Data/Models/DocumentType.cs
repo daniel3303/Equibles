@@ -50,6 +50,16 @@ public sealed class DocumentType
     public static readonly DocumentType TenKTa = new("TenKTa", "10-KT/A");
     public static readonly DocumentType TenQT = new("TenQT", "10-QT");
     public static readonly DocumentType TenQTa = new("TenQTa", "10-QT/A");
+
+    // Report forms EDGAR no longer accepts: the annual report whose cover ticked the Item 405 box (until 2003)
+    // and the small business issuer's annual and quarterly reports (until 2009).
+    public static readonly DocumentType TenK405 = new("TenK405", "10-K405");
+    public static readonly DocumentType TenK405a = new("TenK405a", "10-K405/A");
+    public static readonly DocumentType TenKsb = new("TenKsb", "10-KSB");
+    public static readonly DocumentType TenKsba = new("TenKsba", "10-KSB/A");
+    public static readonly DocumentType TenQsb = new("TenQsb", "10-QSB");
+    public static readonly DocumentType TenQsba = new("TenQsba", "10-QSB/A");
+
     public static readonly DocumentType EightKa = new("EightKa", "8-K/A");
     public static readonly DocumentType TwentyF = new("TwentyF", "20-F");
     public static readonly DocumentType SixK = new("SixK", "6-K");
@@ -186,6 +196,12 @@ public sealed class DocumentType
         TenKTa,
         TenQT,
         TenQTa,
+        TenK405,
+        TenK405a,
+        TenKsb,
+        TenKsba,
+        TenQsb,
+        TenQsba,
         EightKa,
         TwentyF,
         SixK,
