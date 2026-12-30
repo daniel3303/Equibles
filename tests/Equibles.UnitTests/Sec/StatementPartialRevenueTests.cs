@@ -402,19 +402,24 @@ public sealed class StatementPartialRevenueTests : IDisposable
         (await CapturedLine("revenue", asOf: asOf)).Fact.Value.Should().Be(thousands * 1_000m);
     }
 
-    // Keep-side controls for HasContradictedQuarter on a non-fee tag that plain main shows:
-    // the contradicted sum has to be the year's own quarter, by its dates, unit and length, not by its stamp alone.
+    // Keep-side controls for WithheldYears on a non-fee tag that plain main shows: a quarter's sum, shown or
+    // contradicted, has to be the year's own quarter, by its dates, unit and length, not by its stamp alone.
     [Theory]
-    [InlineData("own", true)]
-    [InlineData("dates", false)]
-    [InlineData("currency", false)]
-    [InlineData("stub", false)]
-    public async Task RevenueLine_AContradictedSumCountsOnlyAsAQuarterOfItsYearForNonFeeTag(
+    [InlineData("own", true, true)]
+    [InlineData("dates", true, false)]
+    [InlineData("currency", true, false)]
+    [InlineData("stub", true, false)]
+    [InlineData("own", false, true)]
+    [InlineData("dates", false, false)]
+    [InlineData("currency", false, false)]
+    [InlineData("stub", false, false)]
+    public async Task RevenueLine_ABankSumCountsOnlyAsAQuarterOfItsYearForNonFeeTag(
         string difference,
+        bool contradicted,
         bool hidden
     )
     {
-        await Seed(BankAndItsOtherTag + MovedSecondQuarter);
+        await Seed(contradicted ? BankAndItsOtherTag + MovedSecondQuarter : BankAndItsOtherTag);
         foreach (
             var part in _db.Set<FinancialFact>()
                 .Local.Where(f =>

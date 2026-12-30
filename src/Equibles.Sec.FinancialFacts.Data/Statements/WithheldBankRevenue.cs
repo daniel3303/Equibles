@@ -136,17 +136,24 @@ public sealed class WithheldBankRevenue
         List<FinancialFact> facts
     ) =>
         Quarters(facts)
-            .Exists(q =>
-                q.BankParts != null
-                && q.Value > 0m
-                && q.FiscalYear == year.FiscalYear
-                && q.FiscalPeriod == period
-                && q.Unit == year.Unit
-                && q.PeriodStart >= year.PeriodStart
-                && q.PeriodEnd < year.PeriodEnd
-                && q.PeriodEnd.DayNumber - q.PeriodStart.DayNumber
-                    >= FiscalPeriodSpanDays.MinQuarter
-            );
+            .Exists(q => q.BankParts != null && q.Value > 0m && IsQuarterOf(q, year, period));
+
+    /// <summary>
+    /// Whether a figure is this quarter of the year by its dates, unit and length too. A report can stamp the prior
+    /// year's quarter with its own year, so the stamp alone does not say so.
+    /// </summary>
+    public static bool IsQuarterOf(
+        FinancialFact quarter,
+        FinancialFact year,
+        SecFiscalPeriod period
+    ) =>
+        quarter.FiscalYear == year.FiscalYear
+        && quarter.FiscalPeriod == period
+        && quarter.Unit == year.Unit
+        && quarter.PeriodStart >= year.PeriodStart
+        && quarter.PeriodEnd < year.PeriodEnd
+        && quarter.PeriodEnd.DayNumber - quarter.PeriodStart.DayNumber
+            >= FiscalPeriodSpanDays.MinQuarter;
 
     /// <summary>A derived quarter cannot fill a withheld span, nor an older comparative take its label.</summary>
     public List<FinancialFact> Filter(List<FinancialFact> rows, List<FinancialFact> facts)

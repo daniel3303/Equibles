@@ -323,6 +323,7 @@ public static class StatementFourthQuarter
         // annual report repeats only the fallback at the year's amount, a later interim report
         // restates the preferred nine months down to the fallback's filed nine months, and no
         // filing after the higher annual figure states another amount for either span under either tag.
+        // Later filings are the ones laterVersions holds, those of the next two fiscal years.
         bool RedefinedTo(FinancialFact quarter, Guid preferredId)
         {
             if (preferredId == BankTopLine.ConceptId)

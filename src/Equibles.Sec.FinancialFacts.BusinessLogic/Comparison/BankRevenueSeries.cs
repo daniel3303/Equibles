@@ -510,7 +510,7 @@ public static class BankRevenueSeries
                         is { } annual
                     && WithheldBankRevenue.ShowsTheSum(annual, facts)
                     && others.All(period =>
-                        year.Any(row => row.FiscalPeriod == period)
+                        year.Any(row => WithheldBankRevenue.IsQuarterOf(row, annual, period))
                         || withheld.HasContradictedQuarter(annual, period, facts)
                     )
                 )
