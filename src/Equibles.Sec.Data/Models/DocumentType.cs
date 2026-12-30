@@ -50,6 +50,16 @@ public sealed class DocumentType
     public static readonly DocumentType TenKTa = new("TenKTa", "10-KT/A");
     public static readonly DocumentType TenQT = new("TenQT", "10-QT");
     public static readonly DocumentType TenQTa = new("TenQTa", "10-QT/A");
+
+    // Report forms EDGAR no longer accepts: the annual report whose cover ticked the Item 405 box (until 2003)
+    // and the small business issuer's annual and quarterly reports (until 2009).
+    public static readonly DocumentType TenK405 = new("TenK405", "10-K405");
+    public static readonly DocumentType TenK405a = new("TenK405a", "10-K405/A");
+    public static readonly DocumentType TenKsb = new("TenKsb", "10-KSB");
+    public static readonly DocumentType TenKsba = new("TenKsba", "10-KSB/A");
+    public static readonly DocumentType TenQsb = new("TenQsb", "10-QSB");
+    public static readonly DocumentType TenQsba = new("TenQsba", "10-QSB/A");
+
     public static readonly DocumentType EightKa = new("EightKa", "8-K/A");
     public static readonly DocumentType TwentyF = new("TwentyF", "20-F");
     public static readonly DocumentType SixK = new("SixK", "6-K");
@@ -139,6 +149,19 @@ public sealed class DocumentType
     public static readonly DocumentType LateTwentyF = new("LateTwentyF", "NT 20-F");
     public static readonly DocumentType AnnualReportToHolders = new("AnnualReportToHolders", "ARS");
 
+    // An issuer's own notice that it withdraws a class of securities from an exchange (25) or ends its
+    // registration under Section 12(b) or 12(g) or its reporting duty under Section 15(d) (Form 15). An
+    // exchange's removal is another form, 25-NSE, filed by the exchange about the issuer: it is no type
+    // here, so it is never stored as a filing of the issuer.
+    public static readonly DocumentType Form25 = new("Form25", "25");
+    public static readonly DocumentType Form25A = new("Form25A", "25/A");
+    public static readonly DocumentType Form15Section12B = new("Form15Section12B", "15-12B");
+    public static readonly DocumentType Form15Section12Ba = new("Form15Section12Ba", "15-12B/A");
+    public static readonly DocumentType Form15Section12G = new("Form15Section12G", "15-12G");
+    public static readonly DocumentType Form15Section12Ga = new("Form15Section12Ga", "15-12G/A");
+    public static readonly DocumentType Form15Section15D = new("Form15Section15D", "15-15D");
+    public static readonly DocumentType Form15Section15Da = new("Form15Section15Da", "15-15D/A");
+
     // The annual financial report a European issuer files under the ESEF regulation. It is not an SEC filing,
     // so it stays out of unfiltered filing lists the way registered non-filing types do.
     public static readonly DocumentType EsefAnnualReport = new(
@@ -173,6 +196,12 @@ public sealed class DocumentType
         TenKTa,
         TenQT,
         TenQTa,
+        TenK405,
+        TenK405a,
+        TenKsb,
+        TenKsba,
+        TenQsb,
+        TenQsba,
         EightKa,
         TwentyF,
         SixK,
@@ -238,6 +267,14 @@ public sealed class DocumentType
         LateTenQ,
         LateTwentyF,
         AnnualReportToHolders,
+        Form25,
+        Form25A,
+        Form15Section12B,
+        Form15Section12Ba,
+        Form15Section12G,
+        Form15Section12Ga,
+        Form15Section15D,
+        Form15Section15Da,
         EsefAnnualReport,
         EsefReport,
         Other,

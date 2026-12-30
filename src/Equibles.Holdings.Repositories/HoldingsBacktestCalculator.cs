@@ -192,18 +192,35 @@ public static class HoldingsBacktestCalculator
 
         var holdings = new List<(IBacktestPriceSeries Series, decimal Shares)>();
         var portfolioValue = InitialValue;
+        var exits = new List<BacktestUnresolvedExit>();
+        var maximumCarried = 0m;
 
         Rebalance(holdings, ordered[snapshotIdx].Snapshot, startDate, portfolioValue, seriesOf);
+        var ending = Ending(holdings);
 
         for (var day = startDate; ; day = day.AddDays(1))
         {
+            // Read before this day's rebalance: selling a listing after its end is no known exit either.
+            if (day > startDate && ending.Count > 0)
+            {
+                var heldUntil =
+                    snapshotIdx + 1 < ordered.Count && ordered[snapshotIdx + 1].RebalanceDate < to
+                        ? ordered[snapshotIdx + 1].RebalanceDate
+                        : to;
+                var yesterday = day.AddDays(-1);
+                exits.AddRange(EndedOn(yesterday, ending, portfolioValue, heldUntil));
+                CountCarried(yesterday, endedBy: yesterday);
+            }
+
             // Advance through any rebalance dates that fall on/before `day`. Mark to market
             // with the prior holdings first so the rebalance uses an honest portfolio value.
             while (snapshotIdx + 1 < ordered.Count && ordered[snapshotIdx + 1].RebalanceDate <= day)
             {
                 snapshotIdx++;
                 portfolioValue = MarkToMarket(holdings, day, portfolioValue);
+                CountCarried(day, endedBy: day.AddDays(-1));
                 Rebalance(holdings, ordered[snapshotIdx].Snapshot, day, portfolioValue, seriesOf);
+                ending = Ending(holdings);
             }
 
             portfolioValue = MarkToMarket(holdings, day, portfolioValue);
@@ -221,7 +238,22 @@ public static class HoldingsBacktestCalculator
             );
 
             if (day >= to)
+            {
+                if (day > startDate)
+                    CountCarried(day, endedBy: day.AddDays(-1));
                 break;
+            }
+        }
+
+        // The last day a holding is carried is valued before its sale, so its rebalance counts too. A
+        // listing that ends on the sale day itself was sold in its last session and is not carried.
+        void CountCarried(DateOnly day, DateOnly endedBy)
+        {
+            if (ending.Count > 0)
+                maximumCarried = Math.Max(
+                    maximumCarried,
+                    CarriedPercent(ending, endedBy, day, portfolioValue)
+                );
         }
 
         if (result.Points.Count > 0)
@@ -229,6 +261,8 @@ public static class HoldingsBacktestCalculator
             result.PortfolioSummary = ComputeSummary(result.Points.Select(p => p.PortfolioValue));
             result.BenchmarkSummary = ComputeSummary(result.Points.Select(p => p.BenchmarkValue));
         }
+
+        result.UnresolvedExits = Summarize(exits, maximumCarried);
 
         // Measured over the snapshots the simulation actually rebalanced on, not every snapshot
         // handed in — a quarter before the start or after the end says nothing about what this
@@ -247,7 +281,8 @@ public static class HoldingsBacktestCalculator
     /// Every uncertified split the simulation would cross. A purchase, a sale and the benchmark are
     /// measured on their day, so a split counts from its effective date even while the last close
     /// is an older one. The last portfolio is only kept, so what counts for it are the closes it is
-    /// valued at: until one follows the split, nothing was compared across it.
+    /// valued at: until one follows the split, nothing was compared across it. A listing states no
+    /// close after its verified end, so a later split of its ticker or issuer never reaches it.
     /// </summary>
     private static List<SplitCrossing> FindSplitCrossings(
         List<(BacktestQuarterSnapshot Snapshot, DateOnly RebalanceDate)> portfolios,
@@ -276,6 +311,8 @@ public static class HoldingsBacktestCalculator
                     continue;
                 var lastClose = series.CloseDateOn(to);
                 var heldUntil = sold ?? (lastClose > bought ? lastClose.Value : bought);
+                if (series.ListingEnd?.EndedOn < heldUntil)
+                    heldUntil = series.ListingEnd.EndedOn;
                 crossings.AddRange(
                     series
                         .UncertifiedSplits(bought, heldUntil)
@@ -430,6 +467,62 @@ public static class HoldingsBacktestCalculator
         }
     }
 
+    // The few holdings with a verified end, so no other is looked at again every day.
+    private static List<(IBacktestPriceSeries Series, decimal Shares)> Ending(
+        List<(IBacktestPriceSeries Series, decimal Shares)> holdings
+    ) => holdings.Where(holding => holding.Series.ListingEnd != null).ToList();
+
+    // The holdings whose listing ended on `day`, at their share of what the clone was worth that day.
+    private static IEnumerable<BacktestUnresolvedExit> EndedOn(
+        DateOnly day,
+        List<(IBacktestPriceSeries Series, decimal Shares)> ending,
+        decimal portfolioValue,
+        DateOnly heldUntil
+    ) =>
+        // A filing can name one listing both by its ticker and as the primary, which is one holding.
+        ending
+            .Where(holding => holding.Series.ListingEnd.EndedOn == day)
+            .GroupBy(holding => holding.Series)
+            .Select(group => new BacktestUnresolvedExit(
+                group.Key.ListingEnd.ListedTicker,
+                day,
+                group.Key.CloseDateOn(day) ?? day,
+                heldUntil,
+                CarriedPercent(group, day, day, portfolioValue),
+                group.Key.ListingEnd.RenamedTo
+            ));
+
+    // What the holdings whose listing ended by `endedBy` make up of the clone's value on `day`. Both
+    // sides are of that one day: shares of different days do not add up to a share of anything.
+    private static decimal CarriedPercent(
+        IEnumerable<(IBacktestPriceSeries Series, decimal Shares)> ending,
+        DateOnly endedBy,
+        DateOnly day,
+        decimal portfolioValue
+    )
+    {
+        if (portfolioValue <= 0)
+            return 0;
+        var carried = ending
+            .Where(holding => holding.Series.ListingEnd.EndedOn <= endedBy)
+            .Sum(holding => holding.Shares * Math.Max(holding.Series.PriceOn(day) ?? 0, 0));
+        return Math.Round(carried / portfolioValue * 100m, 4);
+    }
+
+    private static BacktestUnresolvedExits Summarize(
+        List<BacktestUnresolvedExit> exits,
+        decimal maximumPercent
+    ) =>
+        exits.Count == 0
+            ? null
+            : new BacktestUnresolvedExits(
+                exits
+                    .OrderBy(exit => exit.EndedOn)
+                    .ThenBy(exit => exit.ListedTicker, StringComparer.Ordinal)
+                    .ToList(),
+                Math.Ceiling(maximumPercent * 100m) / 100m
+            );
+
     private static decimal MarkToMarket(
         List<(IBacktestPriceSeries Series, decimal Shares)> holdings,
         DateOnly date,
@@ -459,12 +552,15 @@ public static class HoldingsBacktestCalculator
         var coverage = new BacktestCoverage();
         var shares = new List<decimal>();
         var unpricedShares = new List<decimal>();
+        var endedShares = new List<decimal>();
+        var ended = new HashSet<BacktestSecurityKey>();
 
         foreach (var snapshot in snapshots)
         {
             decimal total = 0;
             decimal longValue = 0;
             decimal unpricedValue = 0;
+            decimal endedValue = 0;
             foreach (var position in snapshot.Positions)
             {
                 if (position.Value <= 0)
@@ -473,7 +569,14 @@ public static class HoldingsBacktestCalculator
                 if (position.IsCloneable)
                     longValue += position.Value;
                 else if (position.Unpriced && !position.IsOption)
+                {
                     unpricedValue += position.Value;
+                    if (position.ListingEnded)
+                    {
+                        endedValue += position.Value;
+                        ended.Add(KeyOf(position));
+                    }
+                }
             }
 
             if (total <= 0)
@@ -481,6 +584,7 @@ public static class HoldingsBacktestCalculator
 
             shares.Add(longValue / total * 100m);
             unpricedShares.Add(unpricedValue / total * 100m);
+            endedShares.Add(endedValue / total * 100m);
         }
 
         if (shares.Count == 0)
@@ -493,6 +597,8 @@ public static class HoldingsBacktestCalculator
             unpricedShares.Sum() / unpricedShares.Count,
             2
         );
+        coverage.AverageEndedPercent = Math.Round(endedShares.Sum() / endedShares.Count, 2);
+        coverage.EndedHoldings = ended.Count;
         return coverage;
     }
 

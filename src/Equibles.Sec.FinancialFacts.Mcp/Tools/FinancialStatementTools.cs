@@ -295,6 +295,29 @@ public class FinancialStatementTools
                 var storedYear = year is { } typed
                     ? FiscalYearLabel.Stored(typed, stock)
                     : (int?)null;
+                // Only releases this answer can print can stop a note from offering or dating a period.
+                var releaseFigures = ReleaseFigureReader
+                    .ForStatement(
+                        await PreliminaryReleaseFigures.Load(
+                            _releaseFigureRepository,
+                            knownFacts,
+                            _stockSplitRepository,
+                            stock.Id,
+                            knownOn
+                        ),
+                        statementType
+                    )
+                    .Where(row =>
+                        (storedYear == null || row.Figure.FiscalYear == storedYear.Value)
+                        && (
+                            requestedPeriod == null
+                            || ReleaseFigureReader
+                                .PeriodOf(row.Figure)
+                                .Answers(requestedPeriod.Value)
+                        )
+                    )
+                    .ToList();
+                noted.ExcludeReleases(statementLines, releaseFigures);
                 var (candidates, halfYears, periodError) = await ResolveStatementPeriods(
                     knownFacts,
                     stock,
@@ -314,31 +337,8 @@ public class FinancialStatementTools
                     stock.Id,
                     knownOn
                 );
-                // The release's own figures for this statement's lines where the lane placed
-                // them, in statement order, else the pointer to the release.
                 var preliminary = PreliminaryReleaseFigures.Render(
-                    ReleaseFigureReader
-                        .ForStatement(
-                            await PreliminaryReleaseFigures.Load(
-                                _releaseFigureRepository,
-                                knownFacts,
-                                _stockSplitRepository,
-                                stock.Id,
-                                knownOn
-                            ),
-                            statementType
-                        )
-                        .Where(row =>
-                            (storedYear == null || row.Figure.FiscalYear == storedYear.Value)
-                            && (
-                                requestedPeriod == null
-                                || ReleaseFigureReader
-                                    .PeriodOf(row.Figure)
-                                    .Answers(requestedPeriod.Value)
-                            )
-                        )
-                        .Select(row => (row.Line.Label, row.Figure))
-                        .ToList(),
+                    releaseFigures.Select(row => (row.Line.Label, row.Figure)).ToList(),
                     stock
                 );
                 var releaseNote =
@@ -377,12 +377,12 @@ public class FinancialStatementTools
                 FirstFiledReleaseChecks firstFiled = null;
                 if (statementLines.Any(line => BankTopLine.IsRevenue(line.Concepts)))
                 {
-                    firstFiled = await FirstFiledReleaseCheckReader.Load(
+                    firstFiled = knownOn == null ? await FirstFiledReleaseCheckReader.Load(
                         _asFirstFiledRevenueOptIn,
                         _statedRevenueRepository,
                         _releaseFigureRepository,
                         stock.Id
-                    );
+                    ) : null;
                     bank = await BankTopLineFacts.Load(knownFacts, concepts, stock.Id);
                     var comparable = await RevenueTotalFacts.LoadAlias(
                         _revenueTotalsOptIn,
@@ -670,9 +670,9 @@ public class FinancialStatementTools
             .DistinctBy(line => line.Id)
             .ToDictionary(line => line.Id, line => line.Concept);
         var revenueConceptIds = revenueConcepts.Keys.ToHashSet();
-        bool IsUnconfirmedFee(FinancialFact fact) =>
+        bool IsUnconfirmedComponent(FinancialFact fact) =>
             bank != null
-            && bank.Proof.WithholdsFee(
+            && bank.Proof.WithholdsRevenueComponent(
                 fact,
                 revenueConcepts.GetValueOrDefault(fact.FinancialConceptId)
             )
@@ -778,12 +778,12 @@ public class FinancialStatementTools
                 {
                     // Concepts that may not take the revenue line's place where its own quarter is withheld.
                     var refused = new HashSet<Guid>();
-                    // A reported fee without a proven total leaves the revenue line empty and cannot bar its
+                    // A reported component without a proven total leaves the revenue line empty and cannot bar its
                     // independently proven quarter as first filed.
                     var firstFiledInputs =
                         bank == null
                             ? withQuarters
-                            : withQuarters.FindAll(f => !IsUnconfirmedFee(f));
+                            : withQuarters.FindAll(f => !IsUnconfirmedComponent(f));
                     revenueAsFirstFiled = StatementFourthQuarter
                         .Append(
                             firstFiledInputs,
@@ -992,7 +992,7 @@ public class FinancialStatementTools
         (
             FinancialConceptAliases.ConceptRef Concept,
             FinancialFact Fact,
-            bool IsFeeWithheld
+            bool IsComponentWithheld
         ) PickRevenue(
             StatementLine line,
             IReadOnlyDictionary<Guid, FinancialFact> factByConceptId,
@@ -1002,8 +1002,8 @@ public class FinancialStatementTools
             var (concept, picked) = Pick(line, factByConceptId);
             if (bank == null)
                 return (concept, picked, false);
-            // Read before the sum its filings prove takes the fee's place, which may leave nothing.
-            var isFeeWithheld = bank.Proof.WithholdsFee(picked, concept);
+            // Read before the sum its filings prove takes the component's place, which may leave nothing.
+            var isComponentWithheld = bank.Proof.WithholdsRevenueComponent(picked, concept);
             var own = Confirmed(picked, concept);
             var series = bankRows.Find(row =>
                 row.FiscalYear == selectedYear
@@ -1017,7 +1017,7 @@ public class FinancialStatementTools
                     && own != null
                     && StatementLineFacts.StatedBankSum(conceptIdByKey, latestByConcept) != null
             )
-                return (concept, own, isFeeWithheld);
+                return (concept, own, isComponentWithheld);
             return (null, Confirmed(series, null), false);
 
             FinancialFact Confirmed(
@@ -1042,8 +1042,8 @@ public class FinancialStatementTools
         // though it is printed later. Without figures of its own the statement is read from the first-filed ones, and
         // none of those is a figure it shows without them.
         var addsRevenue = false;
-        // The filing tags a fee for the line, so leaving it out is not the filer's silence.
-        var feeWithheld = false;
+        // The filing tags a component for the line, so leaving it out is not the filer's silence.
+        var componentWithheld = false;
         (FinancialConceptAliases.ConceptRef Concept, FinancialFact Fact) Revenue(StatementLine line)
         {
             var today = TodaysRevenue(line);
@@ -1058,13 +1058,18 @@ public class FinancialStatementTools
             // for a year a merger or a host's figure has since replaced. A release that had to agree with the
             // replacement could never confirm a quarter as first filed.
             var withFirstFiled = latestByConcept
-                .Where(row => !IsUnconfirmedFee(row.Value))
+                .Where(row => !IsUnconfirmedComponent(row.Value))
                 .ToDictionary(row => row.Key, row => row.Value);
             foreach (var quarter in revenueAsFirstFiled.Where(f => f.PeriodEnd == statementEnd))
                 withFirstFiled[quarter.FinancialConceptId] = quarter;
             var (concept, asked, _) = PickRevenue(line, withFirstFiled, bankRevenue.WithFirstFiled);
             if (
                 asked is not { AsFirstFiled: true }
+                || FallsWithSeriesYear(asked, bankRevenue.WithFirstFiled)
+                || bankRevenue.ReplacedYears.Contains(selectedYear)
+                    && !bankRevenue.WithFirstFiled.Exists(row => row.AsFirstFiled
+                        && (row.FiscalYear, row.FiscalPeriod, row.PeriodEnd, row.Unit, row.Value)
+                            == (asked.FiscalYear, asked.FiscalPeriod, asked.PeriodEnd, asked.Unit, asked.Value))
                 || !firstFiled.TakesOver(asked, today.Fact)
                 || today.Fact == null && NotedFor(line) != null
             )
@@ -1078,22 +1083,30 @@ public class FinancialStatementTools
         {
             if (!showsWithoutFirstFiled)
                 return default;
-            var (concept, fact, isFeeWithheld) = PickRevenue(
+            var (concept, fact, isComponentWithheld) = PickRevenue(
                 line,
                 latestByConcept,
                 bankRevenue.Today
             );
-            feeWithheld |= isFeeWithheld;
+            componentWithheld |= isComponentWithheld;
             // The two lines can each leave a fourth quarter of a year whose total another figure has since replaced.
             // The series drops that quarter, and so does the statement.
-            return
-                selectedPeriod == SecFiscalPeriod.Q4
-                && bankRevenue.ReplacedYears.Contains(selectedYear)
-                && !BankStatedTotals.IsStated(fact)
-                && (fact is { WorkedOutFrom: not null } or { Form: null })
+            return FallsWithSeriesYear(fact, bankRevenue.Today)
+                || selectedPeriod == SecFiscalPeriod.Q4
+                    && bankRevenue.ReplacedYears.Contains(selectedYear)
+                    && !BankStatedTotals.IsStated(fact)
+                    && (fact is { WorkedOutFrom: not null } or { Form: null })
                 ? default
                 : (concept, fact);
         }
+        // A year proved by the printed statement cannot have a quarter rebuilt from unverified component tags.
+        bool FallsWithSeriesYear(FinancialFact fact, List<FinancialFact> rows) =>
+            selectedPeriod == SecFiscalPeriod.Q4
+            && (fact is { WorkedOutFrom: not null } or { Form: null })
+            && rows.Exists(row => row.FiscalYear == selectedYear
+                && row.FiscalPeriod == SecFiscalPeriod.FullYear
+                && row.Source == FinancialFactSource.ReportedStatement)
+            && !rows.Exists(row => row.FiscalYear == selectedYear && row.FiscalPeriod == selectedPeriod);
         var selected = statementLines
             .Select(line =>
             {
@@ -1157,7 +1170,7 @@ public class FinancialStatementTools
             annual,
             new FactCalculations(_factCalculationReader, annual, []),
             noted,
-            feeWithheld
+            componentWithheld
                 && selected.Exists(row =>
                     row.Fact == null && BankTopLine.IsRevenue(row.Line.Concepts)
                 )
@@ -1541,9 +1554,8 @@ public class FinancialStatementTools
             );
         if (revenueIsPartial)
             Note(
-                "Revenue is left out although the filing tags some: that is a fee, only part of the bank's revenue, "
-                    + "and the structured figures on record do not support the total.",
-                "Revenue is left out: the filing tags only a fee that is part of it."
+                "Revenue is left out although the filing tags some: the structured figures on record do not support the total.",
+                "Revenue is left out because the tagged figure does not cover the total."
             );
 
         if (esefLinesShown)

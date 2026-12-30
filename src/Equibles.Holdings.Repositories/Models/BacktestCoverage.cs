@@ -42,10 +42,22 @@ public class BacktestCoverage
 
     /// <summary>
     /// Mean share of reported value in long holdings the clone left out because their listing has
-    /// no stored price on the rebalance date; part of what the two figures above do not cover, so a
-    /// surface can say why.
+    /// no stored price on the rebalance date, or had ended before it; part of what the two figures
+    /// above do not cover, so a surface can say why.
     /// </summary>
     public decimal AverageUnpricedPercent { get; set; }
+
+    /// <summary>
+    /// The part of <see cref="AverageUnpricedPercent"/> whose listing had verifiably ended before
+    /// the rebalance.
+    /// </summary>
+    public decimal AverageEndedPercent { get; set; }
+
+    /// <summary>
+    /// How many different holdings <see cref="AverageEndedPercent"/> is about; one reported in
+    /// several quarters after its end counts once.
+    /// </summary>
+    public int EndedHoldings { get; set; }
 
     /// <summary>Quarters with any reported value, i.e. how many the figures above are over.</summary>
     public int QuartersMeasured { get; set; }
