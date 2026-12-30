@@ -28,6 +28,18 @@ public class FinraImportPartitionTracker
             .ToDictionaryAsync(partition => partition.PartitionDate, cancellationToken);
     }
 
+    public Task<bool> IsCompleted(
+        string dataset,
+        string scopeKey,
+        DateOnly partitionDate,
+        CancellationToken cancellationToken
+    )
+    {
+        return _repository
+            .GetPartition(dataset, scopeKey, partitionDate)
+            .AnyAsync(cancellationToken);
+    }
+
     public async Task MarkImported(
         string dataset,
         string scopeKey,
@@ -47,12 +59,14 @@ public class FinraImportPartitionTracker
                     Dataset = dataset,
                     ScopeKey = scopeKey,
                     PartitionDate = partitionDate,
+                    FirstImportedAt = importedAt,
                     ImportedAt = importedAt,
                 }
             );
         }
         else
         {
+            partition.FirstImportedAt ??= partition.ImportedAt;
             partition.ImportedAt = importedAt;
         }
 

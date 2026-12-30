@@ -2,6 +2,7 @@ using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.CommonStocks.Repositories.Extensions;
 using Equibles.Core.AutoWiring;
+using Equibles.Core.Calendars;
 using Equibles.Core.Configuration;
 using Equibles.Errors.BusinessLogic;
 using Equibles.Errors.Data.Models;
@@ -33,6 +34,20 @@ public class OffExchangeVolumeImportService
     private static readonly HashSet<string> CompletePublicationTiers = new(
         ["T1", "T2", "OTCE"],
         StringComparer.OrdinalIgnoreCase
+    );
+
+    private enum WeekImportOutcome
+    {
+        Succeeded,
+        NotPublished,
+        TransportError,
+        Failed,
+    }
+
+    private sealed record AttributionConflict(
+        Guid EquityListingId,
+        string StoredTicker,
+        string IncomingTicker
     );
 
     private readonly IServiceScopeFactory _scopeFactory;
@@ -68,7 +83,7 @@ public class OffExchangeVolumeImportService
     public async Task Import(CancellationToken cancellationToken)
     {
         var now = _timeProvider.GetUtcNow();
-        var today = DateOnly.FromDateTime(now.UtcDateTime);
+        var today = UsMarketCalendar.EasternDate(now);
         var configuredFloor = ToWeekStart(SyncDateResolver.Resolve(default, _workerOptions));
         var currentDatasetFloor = ToWeekStart(today.AddYears(-1).AddDays(7));
         var startWeek =
@@ -86,8 +101,7 @@ public class OffExchangeVolumeImportService
 
         // Ordinal for the same reason as the daily lane: FINRA symbol casing is identity
         // (lowercase suffix = a different security), so a case-insensitive map merges two
-        // securities' weekly volumes. The dataset-key bump above re-imports every week FINRA
-        // still publishes; only weeks that have aged out of the rolling window stay corrupt.
+        // securities' weekly volumes.
         var tickerMap = await _tickerMapService.BuildNativeListed(
             _workerOptions.TickersToSync,
             cancellationToken,
@@ -101,15 +115,33 @@ public class OffExchangeVolumeImportService
         );
         foreach (var (ticker, listing) in secondaryListings)
             tickerMap.TryAdd(ticker, listing);
+        if (tickerMap.Count == 0)
+        {
+            _logger.LogInformation(
+                "No common stocks resolved for FINRA off-exchange volume import; leaving partitions retryable"
+            );
+            return;
+        }
+
         var compressedIndex = FinraClassShareSymbols.BuildCompressedIndex(
             tickerMap,
             StringComparer.Ordinal,
             secondaryListings
         );
-        var scopeKey = FinraImportScope.ResolveListingImportScope(
-            tickerMap,
-            _workerOptions.TickersToSync
-        );
+        var isFiltered = FinraImportScope.IsFiltered(_workerOptions.TickersToSync);
+        var scopeKey = isFiltered
+            ? FinraImportScope.ResolveListingImportScope(tickerMap, _workerOptions.TickersToSync)
+            : FinraImportScope.WholeUniverseKey;
+
+        if (!isFiltered)
+            await AdoptAndReconcile(
+                tickerMap,
+                startWeek,
+                endWeek,
+                now.UtcDateTime,
+                cancellationToken
+            );
+
         var completed = await _partitionTracker.GetCompleted(
             Dataset,
             scopeKey,
@@ -117,7 +149,21 @@ public class OffExchangeVolumeImportService
             endWeek,
             cancellationToken
         );
-        var weeks = CandidateWeeks(startWeek, endWeek, now.UtcDateTime, completed).ToList();
+        var owedRows = isFiltered
+            ? []
+            : await LoadAndPruneOwedRows(startWeek, endWeek, now.UtcDateTime, cancellationToken);
+
+        var refreshCutoff = endWeek.AddDays(-7 * CorrectionLookbackWeeks);
+        var refreshBefore = now.UtcDateTime - RecentPartitionRefreshInterval;
+        var weeks = CandidateWeeks(
+                startWeek,
+                endWeek,
+                refreshCutoff,
+                refreshBefore,
+                completed,
+                owedRows
+            )
+            .ToList();
 
         _logger.LogInformation(
             "Reconciling {Attempted} FINRA off-exchange weekly partitions in {Start}..{End}; {Completed} already complete for scope {Scope}",
@@ -127,63 +173,175 @@ public class OffExchangeVolumeImportService
             completed.Count,
             scopeKey
         );
+        if (weeks.Count == 0)
+            return;
+
         // A week's rows count for a listing once any of its days falls on or after the date its
         // symbol started naming the listing; earlier weeks belonged to the symbol's earlier holder.
         var symbolStarts = await _tickerMapService.LoadSymbolStarts(cancellationToken);
         // A former symbol names a renamed listing's week only when its recorded span holds every
-        // day of it. Kept out of the scope hash like the starts.
+        // day of it.
         var formerSymbols = await _tickerMapService.LoadFormerSymbols(cancellationToken);
         var universe = ListingFormerSymbols.Universe(tickerMap);
         // A former symbol yields to every current line that holds it or its class-share spelling,
         // so a filtered import still leaves it to a holder outside the filter.
-        var (holders, holderSecondary) =
-            _workerOptions.TickersToSync?.Count > 0
-                ? await _tickerMapService.BuildUnfilteredNativeListed(
-                    cancellationToken,
-                    StringComparer.Ordinal
-                )
-                : (tickerMap, secondaryListings);
+        var (holders, holderSecondary) = isFiltered
+            ? await _tickerMapService.BuildUnfilteredNativeListed(
+                cancellationToken,
+                StringComparer.Ordinal
+            )
+            : (tickerMap, secondaryListings);
         var heldSpellings = FinraClassShareSymbols.WithCompressedSpellings(
             holders,
             StringComparer.Ordinal,
             holderSecondary
         );
+
         foreach (var week in weeks)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var lastDay = week.AddDays(6);
             var admitted = symbolStarts.Admitted(tickerMap, lastDay);
-            await ImportWeek(
-                week,
-                admitted,
-                symbolStarts.Admitted(compressedIndex, lastDay),
-                ListingFormerSymbols.Recovered(
-                    formerSymbols.Overlay(
-                        admitted,
-                        universe,
-                        symbolStarts.Admitted(heldSpellings, lastDay),
-                        week,
-                        lastDay
-                    ),
-                    admitted
+            var admittedCompressed = symbolStarts.Admitted(compressedIndex, lastDay);
+            var recovered = ListingFormerSymbols.Recovered(
+                formerSymbols.Overlay(
+                    admitted,
+                    universe,
+                    symbolStarts.Admitted(heldSpellings, lastDay),
+                    week,
+                    lastDay
                 ),
-                scopeKey,
-                now.UtcDateTime,
-                cancellationToken
+                admitted
             );
+
+            var isMarked = completed.ContainsKey(week);
+            var needsWholeMarket = !isMarked || isFiltered || week >= refreshCutoff;
+
+            if (needsWholeMarket)
+            {
+                var outcome = await ImportWeek(
+                    week,
+                    admitted,
+                    admittedCompressed,
+                    recovered,
+                    scopeKey,
+                    now.UtcDateTime,
+                    alreadyMarked: isMarked,
+                    isUnfiltered: !isFiltered,
+                    cancellationToken
+                );
+                if (outcome == WeekImportOutcome.Succeeded && !isFiltered)
+                    await AdvanceOwedCursorsForWholeMarketWeek(
+                        week,
+                        startWeek,
+                        now.UtcDateTime,
+                        cancellationToken
+                    );
+            }
+            else
+            {
+                var outcome = await ImportWeekDelta(
+                    week,
+                    admitted,
+                    admittedCompressed,
+                    recovered,
+                    startWeek,
+                    now.UtcDateTime,
+                    cancellationToken
+                );
+                if (outcome == WeekImportOutcome.TransportError)
+                    return;
+            }
         }
     }
 
-    private static IEnumerable<DateOnly> CandidateWeeks(
+    private async Task AdoptAndReconcile(
+        IReadOnlyDictionary<string, EquityListingReference> tickerMap,
         DateOnly startWeek,
         DateOnly endWeek,
         DateTime now,
-        IReadOnlyDictionary<DateOnly, FinraImportPartition> completed
+        CancellationToken cancellationToken
     )
     {
-        var refreshCutoff = endWeek.AddDays(-7 * CorrectionLookbackWeeks);
-        var refreshBefore = now - RecentPartitionRefreshInterval;
+        using var scope = _scopeFactory.CreateScope();
+        var coverageRepo =
+            scope.ServiceProvider.GetRequiredService<FinraListingCoverageRepository>();
+        var partitionRepo =
+            scope.ServiceProvider.GetRequiredService<FinraImportPartitionRepository>();
+        await FinraListingCoverageCoordinator.AdoptAndReconcile(
+            coverageRepo,
+            partitionRepo,
+            Dataset,
+            tickerMap,
+            startWeek,
+            endWeek,
+            now,
+            isWeekly: true,
+            cancellationToken
+        );
+    }
 
+    private async Task<List<FinraListingCoverage>> LoadAndPruneOwedRows(
+        DateOnly startWeek,
+        DateOnly endWeek,
+        DateTime now,
+        CancellationToken cancellationToken
+    )
+    {
+        using var scope = _scopeFactory.CreateScope();
+        var coverageRepo =
+            scope.ServiceProvider.GetRequiredService<FinraListingCoverageRepository>();
+        var rows = await coverageRepo.GetOwed(Dataset).ToListAsync(cancellationToken);
+        var pruned = false;
+        var remaining = new List<FinraListingCoverage>(rows.Count);
+        foreach (var row in rows)
+        {
+            if (FinraListingCoverageCoordinator.PruneEmptyWeeklyRange(row, startWeek, endWeek, now))
+                pruned = true;
+            else
+                remaining.Add(row);
+        }
+
+        if (pruned)
+            await coverageRepo.SaveChanges();
+        return remaining;
+    }
+
+    private async Task AdvanceOwedCursorsForWholeMarketWeek(
+        DateOnly week,
+        DateOnly startWeek,
+        DateTime now,
+        CancellationToken cancellationToken
+    )
+    {
+        using var scope = _scopeFactory.CreateScope();
+        var coverageRepo =
+            scope.ServiceProvider.GetRequiredService<FinraListingCoverageRepository>();
+        var owedRows = await coverageRepo
+            .GetOwed(Dataset)
+            .Where(row => row.OwedFrom <= week && row.OwedThrough >= week)
+            .ToListAsync(cancellationToken);
+        var changed = false;
+        foreach (var row in owedRows)
+        {
+            if (FinraListingCoverageCoordinator.AdvanceWeeklyCursor(row, week, startWeek, now))
+                changed = true;
+        }
+        if (changed)
+            await coverageRepo.SaveChanges();
+    }
+
+    // Weekly off-exchange always drains owed weeks immediately on normal cycles: FINRA's ~1-year
+    // rolling window drops old weeks, so holding them back risks permanently losing them.
+    private static IEnumerable<DateOnly> CandidateWeeks(
+        DateOnly startWeek,
+        DateOnly endWeek,
+        DateOnly refreshCutoff,
+        DateTime refreshBefore,
+        IReadOnlyDictionary<DateOnly, FinraImportPartition> completed,
+        IReadOnlyCollection<FinraListingCoverage> owedRows
+    )
+    {
         for (var week = endWeek; week >= startWeek; week = week.AddDays(-7))
         {
             if (!completed.TryGetValue(week, out var partition))
@@ -193,18 +351,33 @@ public class OffExchangeVolumeImportService
             }
 
             if (week >= refreshCutoff && partition.ImportedAt <= refreshBefore)
+            {
+                yield return week;
+                continue;
+            }
+
+            if (
+                owedRows.Any(row =>
+                    row.OwedFrom is { } from
+                    && row.OwedThrough is { } through
+                    && from <= week
+                    && week <= through
+                )
+            )
                 yield return week;
         }
     }
 
     /// <param name="formerSymbols">The former symbols that name a listing of the map all week.</param>
-    private async Task ImportWeek(
+    private async Task<WeekImportOutcome> ImportWeek(
         DateOnly weekStartDate,
         IReadOnlyDictionary<string, EquityListingReference> tickerMap,
         IReadOnlyDictionary<string, EquityListingReference> compressedIndex,
         IReadOnlyDictionary<string, EquityListingReference> formerSymbols,
         string scopeKey,
         DateTime importedAt,
+        bool alreadyMarked,
+        bool isUnfiltered,
         CancellationToken cancellationToken
     )
     {
@@ -217,14 +390,14 @@ public class OffExchangeVolumeImportService
                     "No off-exchange volume data for week {Week}, leaving it retryable",
                     weekStartDate
                 );
-                return;
+                return WeekImportOutcome.NotPublished;
             }
 
             var publishedTiers = PublishedTiers(records);
             if (!CompletePublicationTiers.IsSubsetOf(publishedTiers))
             {
                 LogMissingPublicationTiers(weekStartDate, publishedTiers);
-                return;
+                return WeekImportOutcome.NotPublished;
             }
 
             var merged = OffExchangeVolumeMerger.Merge(
@@ -252,10 +425,12 @@ public class OffExchangeVolumeImportService
                 )
                 .Values.Where(volume => !merged.ContainsKey(volume.EquityListingId))
                 .ToList();
-            var imported = await UpsertWeek(
+            var (imported, newConflicts) = await UpsertWeek(
                 merged.Values,
                 recovered,
                 weekStartDate,
+                isolateConflicts: alreadyMarked && isUnfiltered,
+                importedAt,
                 cancellationToken
             );
             await _partitionTracker.MarkImported(
@@ -265,12 +440,14 @@ public class OffExchangeVolumeImportService
                 importedAt,
                 cancellationToken
             );
+            await ReportAttributionConflicts(weekStartDate, newConflicts);
 
             _logger.LogInformation(
                 "Imported {Count} off-exchange volume records for week {Week}",
                 imported,
                 weekStartDate
             );
+            return WeekImportOutcome.Succeeded;
         }
         catch (HttpRequestException ex)
         {
@@ -279,6 +456,7 @@ public class OffExchangeVolumeImportService
                 "Failed to fetch off-exchange volume for week {Week}, leaving it retryable",
                 weekStartDate
             );
+            return WeekImportOutcome.TransportError;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -297,6 +475,105 @@ public class OffExchangeVolumeImportService
                 ex,
                 $"week: {weekStartDate}"
             );
+            return WeekImportOutcome.Failed;
+        }
+    }
+
+    private async Task<WeekImportOutcome> ImportWeekDelta(
+        DateOnly weekStartDate,
+        IReadOnlyDictionary<string, EquityListingReference> tickerMap,
+        IReadOnlyDictionary<string, EquityListingReference> compressedIndex,
+        IReadOnlyDictionary<string, EquityListingReference> formerSymbols,
+        DateOnly startWeek,
+        DateTime now,
+        CancellationToken cancellationToken
+    )
+    {
+        try
+        {
+            var records = await _finraClient.GetWeeklyOffExchangeVolume(weekStartDate);
+            if (records.Count == 0)
+            {
+                _logger.LogDebug(
+                    "No off-exchange volume data for owed backfill week {Week}, leaving it retryable",
+                    weekStartDate
+                );
+                return WeekImportOutcome.NotPublished;
+            }
+
+            var publishedTiers = PublishedTiers(records);
+            if (!CompletePublicationTiers.IsSubsetOf(publishedTiers))
+            {
+                LogMissingPublicationTiers(weekStartDate, publishedTiers);
+                return WeekImportOutcome.NotPublished;
+            }
+
+            var merged = OffExchangeVolumeMerger.Merge(
+                records,
+                tickerMap,
+                compressedIndex,
+                weekStartDate
+            );
+            var recovered = OffExchangeVolumeMerger
+                .Merge(
+                    records.Where(record =>
+                        !FinraClassShareSymbols.TryResolve(
+                            tickerMap,
+                            compressedIndex,
+                            record.Symbol,
+                            out _
+                        )
+                    ),
+                    formerSymbols,
+                    new Dictionary<string, EquityListingReference>(),
+                    weekStartDate
+                )
+                .Values.Where(volume => !merged.ContainsKey(volume.EquityListingId))
+                .ToList();
+            var (imported, newConflicts) = await UpsertWeekDelta(
+                merged.Values,
+                recovered,
+                weekStartDate,
+                startWeek,
+                now,
+                cancellationToken
+            );
+            await ReportAttributionConflicts(weekStartDate, newConflicts);
+
+            _logger.LogInformation(
+                "Backfilled {Count} owed off-exchange volume records for week {Week}",
+                imported,
+                weekStartDate
+            );
+            return WeekImportOutcome.Succeeded;
+        }
+        catch (HttpRequestException ex)
+        {
+            _logger.LogWarning(
+                ex,
+                "Failed to fetch off-exchange volume for owed backfill week {Week}; stopping drain",
+                weekStartDate
+            );
+            return WeekImportOutcome.TransportError;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(
+                ex,
+                "Error backfilling owed off-exchange volume for week {Week}",
+                weekStartDate
+            );
+            await _errorReporter.Report(
+                ErrorSource.FinraScraper,
+                "OffExchangeVolume.BackfillOwedWeek",
+                ex,
+                $"week: {weekStartDate}"
+            );
+            return WeekImportOutcome.Failed;
         }
     }
 
@@ -324,10 +601,12 @@ public class OffExchangeVolumeImportService
         );
     }
 
-    private async Task<int> UpsertWeek(
+    private async Task<(int Imported, List<AttributionConflict> NewConflicts)> UpsertWeek(
         IEnumerable<OffExchangeVolume> volumes,
         IEnumerable<OffExchangeVolume> recovered,
         DateOnly weekStartDate,
+        bool isolateConflicts,
+        DateTime now,
         CancellationToken cancellationToken
     )
     {
@@ -360,9 +639,12 @@ public class OffExchangeVolumeImportService
 
         var existing = await repo.GetByWeek(weekStartDate)
             .ToDictionaryAsync(volume => volume.EquityListingId, cancellationToken);
-        // A current symbol map cannot prove another historical source spelling was the same instrument.
-        // Validate the whole batch before changing tracked observations or marking the partition complete.
+        var newConflicts = new List<AttributionConflict>();
+        var writableBatch = new List<OffExchangeVolume>(validBatch.Count);
+        var conflictedVolumes = new List<(OffExchangeVolume Volume, string StoredTicker)>();
+
         foreach (var volume in validBatch)
+        {
             if (
                 existing.TryGetValue(volume.EquityListingId, out var stored)
                 && !string.Equals(
@@ -371,9 +653,38 @@ public class OffExchangeVolumeImportService
                     StringComparison.Ordinal
                 )
             )
-                throw new InvalidOperationException(
-                    $"FINRA source attribution disagrees for listing {volume.EquityListingId}; original observations were retained."
-                );
+            {
+                if (!isolateConflicts)
+                    throw new InvalidOperationException(
+                        $"FINRA source attribution disagrees for listing {volume.EquityListingId}; original observations were retained."
+                    );
+                conflictedVolumes.Add((volume, stored.ListedTicker));
+                continue;
+            }
+            writableBatch.Add(volume);
+        }
+
+        if (conflictedVolumes.Count > 0)
+        {
+            var coverageRepo =
+                scope.ServiceProvider.GetRequiredService<FinraListingCoverageRepository>();
+            var conflictIds = conflictedVolumes
+                .Select(entry => entry.Volume.EquityListingId)
+                .Distinct()
+                .ToList();
+            var coverageRows = await coverageRepo
+                .GetByDataset(Dataset)
+                .Where(row => conflictIds.Contains(row.EquityListingId))
+                .ToListAsync(cancellationToken);
+            RecordConflictsOnCoverage(
+                coverageRows,
+                conflictedVolumes,
+                weekStartDate,
+                now,
+                newConflicts
+            );
+        }
+
         // A former symbol's record never replaces a row stored under another symbol: the stored
         // row stands and the week still completes.
         var filedRecovered = validRecovered
@@ -382,11 +693,182 @@ public class OffExchangeVolumeImportService
                 || string.Equals(stored.ListedTicker, volume.ListedTicker, StringComparison.Ordinal)
             )
             .ToList();
-        foreach (var volume in validBatch.Concat(filedRecovered))
+        foreach (var volume in writableBatch.Concat(filedRecovered))
             UpsertVolume(repo, existing, volume);
 
         await repo.SaveChanges();
-        return validBatch.Count + filedRecovered.Count;
+        return (writableBatch.Count + filedRecovered.Count, newConflicts);
+    }
+
+    private async Task<(int Imported, List<AttributionConflict> NewConflicts)> UpsertWeekDelta(
+        IEnumerable<OffExchangeVolume> volumes,
+        IEnumerable<OffExchangeVolume> recovered,
+        DateOnly weekStartDate,
+        DateOnly startWeek,
+        DateTime now,
+        CancellationToken cancellationToken
+    )
+    {
+        using var scope = _scopeFactory.CreateScope();
+        var listingRepo = scope.ServiceProvider.GetRequiredService<EquityListingRepository>();
+        var repo = scope.ServiceProvider.GetRequiredService<OffExchangeVolumeRepository>();
+        var coverageRepo =
+            scope.ServiceProvider.GetRequiredService<FinraListingCoverageRepository>();
+
+        var owedRows = await coverageRepo
+            .GetOwed(Dataset)
+            .Where(row => row.OwedFrom <= weekStartDate && row.OwedThrough >= weekStartDate)
+            .ToListAsync(cancellationToken);
+        if (owedRows.Count == 0)
+            return (0, []);
+
+        var owedListingIds = owedRows.Select(row => row.EquityListingId).ToHashSet();
+        var batch = volumes.Where(row => owedListingIds.Contains(row.EquityListingId)).ToList();
+        var recoveredBatch = recovered
+            .Where(row => owedListingIds.Contains(row.EquityListingId))
+            .ToList();
+        var listingIds = batch
+            .Concat(recoveredBatch)
+            .Select(row => row.EquityListingId)
+            .Distinct()
+            .ToList();
+        var retainedIds =
+            listingIds.Count == 0
+                ? new HashSet<Guid>()
+                : (
+                    await listingRepo
+                        .GetAll()
+                        .Where(row => listingIds.Contains(row.Id))
+                        .Select(row => row.Id)
+                        .ToListAsync(cancellationToken)
+                ).ToHashSet();
+        var validBatch = batch.Where(row => retainedIds.Contains(row.EquityListingId)).ToList();
+        var validRecovered = recoveredBatch
+            .Where(row => retainedIds.Contains(row.EquityListingId))
+            .ToList();
+        LogDroppedRows(
+            batch.Count + recoveredBatch.Count - validBatch.Count - validRecovered.Count,
+            weekStartDate
+        );
+
+        var existing = await repo.GetByWeek(weekStartDate)
+            .Where(volume => owedListingIds.Contains(volume.EquityListingId))
+            .ToDictionaryAsync(volume => volume.EquityListingId, cancellationToken);
+
+        var newConflicts = new List<AttributionConflict>();
+        var writableBatch = new List<OffExchangeVolume>(validBatch.Count);
+        var conflictedVolumes = new List<(OffExchangeVolume Volume, string StoredTicker)>();
+        foreach (var volume in validBatch)
+        {
+            if (
+                existing.TryGetValue(volume.EquityListingId, out var stored)
+                && !string.Equals(
+                    stored.ListedTicker,
+                    volume.ListedTicker,
+                    StringComparison.Ordinal
+                )
+            )
+            {
+                conflictedVolumes.Add((volume, stored.ListedTicker));
+                continue;
+            }
+            writableBatch.Add(volume);
+        }
+
+        if (conflictedVolumes.Count > 0)
+            RecordConflictsOnCoverage(
+                owedRows,
+                conflictedVolumes,
+                weekStartDate,
+                now,
+                newConflicts
+            );
+
+        var filedRecovered = validRecovered
+            .Where(volume =>
+                !existing.TryGetValue(volume.EquityListingId, out var stored)
+                || string.Equals(stored.ListedTicker, volume.ListedTicker, StringComparison.Ordinal)
+            )
+            .ToList();
+        foreach (var volume in writableBatch.Concat(filedRecovered))
+            UpsertVolume(repo, existing, volume);
+
+        foreach (var row in owedRows)
+            FinraListingCoverageCoordinator.AdvanceWeeklyCursor(row, weekStartDate, startWeek, now);
+
+        // Upserts and cursor advances share the same scoped DbContext and commit atomically.
+        await repo.SaveChanges();
+        return (writableBatch.Count + filedRecovered.Count, newConflicts);
+    }
+
+    private static void RecordConflictsOnCoverage(
+        List<FinraListingCoverage> coverageRows,
+        List<(OffExchangeVolume Volume, string StoredTicker)> conflicts,
+        DateOnly weekStartDate,
+        DateTime now,
+        List<AttributionConflict> newConflicts
+    )
+    {
+        foreach (var (volume, storedTicker) in conflicts)
+        {
+            var matching = coverageRows
+                .Where(row =>
+                    row.EquityListingId == volume.EquityListingId
+                    && string.Equals(
+                        row.SourceTicker,
+                        volume.ListedTicker,
+                        StringComparison.Ordinal
+                    )
+                )
+                .ToList();
+            if (matching.Count == 0)
+                matching = coverageRows
+                    .Where(row => row.EquityListingId == volume.EquityListingId)
+                    .ToList();
+
+            var alreadyRecorded =
+                matching.Count > 0 && matching.All(row => row.LastConflictDate == weekStartDate);
+            foreach (var row in matching)
+            {
+                row.LastConflictDate = weekStartDate;
+                row.UpdatedAt = now;
+            }
+
+            if (!alreadyRecorded)
+                newConflicts.Add(
+                    new AttributionConflict(
+                        volume.EquityListingId,
+                        storedTicker,
+                        volume.ListedTicker
+                    )
+                );
+        }
+    }
+
+    private async Task ReportAttributionConflicts(
+        DateOnly weekStartDate,
+        List<AttributionConflict> conflicts
+    )
+    {
+        foreach (var conflict in conflicts)
+        {
+            var message =
+                $"FINRA source attribution disagrees for listing {conflict.EquityListingId} on week {weekStartDate}: stored {conflict.StoredTicker}, incoming {conflict.IncomingTicker}; original observations were retained.";
+            _logger.LogWarning(
+                "FINRA source attribution disagrees for listing {ListingId} on week {Week}: stored {StoredTicker}, incoming {IncomingTicker}; original observations were retained",
+                conflict.EquityListingId,
+                weekStartDate,
+                conflict.StoredTicker,
+                conflict.IncomingTicker
+            );
+            await _errorReporter.Report(
+                ErrorSource.FinraScraper,
+                "OffExchangeVolume.AttributionConflict",
+                message,
+                stackTrace: null,
+                requestSummary: $"week: {weekStartDate}, listing: {conflict.EquityListingId}"
+            );
+        }
     }
 
     private void LogDroppedRows(int dropped, DateOnly weekStartDate)
@@ -420,9 +902,6 @@ public class OffExchangeVolumeImportService
         current.NonAtsOtcTradeCount = volume.NonAtsOtcTradeCount;
     }
 
-    private static DateOnly ToWeekStart(DateOnly date)
-    {
-        var offset = ((int)date.DayOfWeek + 6) % 7;
-        return date.AddDays(-offset);
-    }
+    private static DateOnly ToWeekStart(DateOnly date) =>
+        FinraListingCoverageCoordinator.ToWeekStart(date);
 }

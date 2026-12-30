@@ -9,7 +9,12 @@ public static class FinraImportScope
     // The scopes the listing importers write; the older "all", "tickers:" and "stocks:" markers are
     // retired, though the nowcast still admits "all".
     public const string ListingUniversePrefix = "listings:";
+    public const string WholeUniverseKey = "listings:us";
     public const string ListingFilterPrefix = "listing-filter:";
+
+    public static bool IsFiltered(IReadOnlyCollection<string> configuredTickers) =>
+        configuredTickers != null
+        && configuredTickers.Any(ticker => !string.IsNullOrWhiteSpace(ticker));
 
     public static string ResolveListingUniverse(
         IReadOnlyDictionary<string, EquityListingReference> listings

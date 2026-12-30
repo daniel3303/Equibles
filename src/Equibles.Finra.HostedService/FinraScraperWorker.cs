@@ -61,15 +61,16 @@ public class FinraScraperWorker : BaseScraperWorker
         return true;
     }
 
+    private static readonly TimeSpan EveningWindowLeadBuffer = TimeSpan.FromMinutes(15);
+
     protected override async Task DoWork(CancellationToken stoppingToken)
     {
         _pollWaitRequested = false;
 
-        // Short volume is always attempted first — its importer scans [floor, today] and
-        // stores nothing for a day FINRA hasn't published, so an unpublished day leaves the
-        // DB short of today's session and ShortVolumeOutstanding stays true.
-        await RunShortVolumeImport(stoppingToken);
-        var shortVolumeOutstanding = await ShortVolumeOutstanding(stoppingToken);
+        var etDate = EveningWindowDate();
+        var inTradingEveningWindow = etDate != null && UsMarketCalendar.IsTradingDay(etDate.Value);
+        var shortVolumeOutstanding =
+            inTradingEveningWindow && await ShortVolumeOutstanding(etDate.Value, stoppingToken);
 
         // On one of the ~24 publication evenings a year, the semi-monthly short-interest file is
         // what we are waiting for, so it is imported even while today's short-volume file is
@@ -82,31 +83,44 @@ public class FinraScraperWorker : BaseScraperWorker
             publishingCycle != null
             && !await SettlementDateStored(publishingCycle.SettlementDate, stoppingToken);
 
-        if (awaitingPublication || !shortVolumeOutstanding)
-            await RunShortInterestImport(stoppingToken);
-
-        var shortInterestOutstanding =
-            awaitingPublication
-            && !await SettlementDateStored(publishingCycle.SettlementDate, stoppingToken);
-
-        if (shortVolumeOutstanding || shortInterestOutstanding)
+        if (shortVolumeOutstanding || awaitingPublication)
         {
-            Logger.LogInformation(
-                "FINRA has not published {Pending} yet; polling again in {Minutes} min",
-                PendingDescription(
-                    shortVolumeOutstanding,
-                    shortInterestOutstanding,
-                    publishingCycle
-                ),
-                _options.ShortVolumePollIntervalMinutes
-            );
-            _pollWaitRequested = true;
-            RequestRetrySoon();
-            await RefreshListingSymbols(stoppingToken);
-            // Skip the slow-cadence import while minute-polling so we don't hammer it.
-            return;
+            if (shortVolumeOutstanding)
+            {
+                await RunShortVolumeImportToday(stoppingToken);
+                shortVolumeOutstanding = await ShortVolumeOutstanding(etDate.Value, stoppingToken);
+            }
+
+            if (awaitingPublication)
+                await RunShortInterestImport(stoppingToken);
+
+            var shortInterestOutstanding =
+                awaitingPublication
+                && !await SettlementDateStored(publishingCycle.SettlementDate, stoppingToken);
+
+            if (shortVolumeOutstanding || shortInterestOutstanding)
+            {
+                Logger.LogInformation(
+                    "FINRA has not published {Pending} yet; polling again in {Minutes} min",
+                    PendingDescription(
+                        shortVolumeOutstanding,
+                        shortInterestOutstanding,
+                        publishingCycle
+                    ),
+                    _options.ShortVolumePollIntervalMinutes
+                );
+                _pollWaitRequested = true;
+                RequestRetrySoon();
+                await RefreshListingSymbols(stoppingToken);
+                // Keep evening minute-polling strictly isolated from historical backfill and
+                // slow-cadence imports.
+                return;
+            }
         }
 
+        await RunShortVolumeReconcileRecent(stoppingToken);
+        if (!awaitingPublication)
+            await RunShortInterestImport(stoppingToken);
         await RunOffExchangeVolumeImport(stoppingToken);
         await RefreshListingSymbols(stoppingToken);
         if (_options.DailyListEnabled)
@@ -115,6 +129,8 @@ public class FinraScraperWorker : BaseScraperWorker
             var service = scope.ServiceProvider.GetRequiredService<FinraDailyListImportService>();
             await service.Import(stoppingToken);
         }
+
+        await RunShortVolumeDrainOwed(stoppingToken);
     }
 
     // What the poll is still waiting on, for the log line. shortInterestOutstanding implies a
@@ -206,12 +222,39 @@ public class FinraScraperWorker : BaseScraperWorker
         }
     }
 
-    private async Task RunShortVolumeImport(CancellationToken stoppingToken)
+    private async Task RunShortVolumeImportToday(CancellationToken stoppingToken)
     {
-        Logger.LogInformation("Starting daily short volume import");
+        Logger.LogInformation("Polling today's daily short volume file");
         await using var scope = ScopeFactory.CreateAsyncScope();
         var service = scope.ServiceProvider.GetRequiredService<ShortVolumeImportService>();
-        await service.Import(stoppingToken);
+        await service.ImportToday(stoppingToken);
+    }
+
+    private async Task RunShortVolumeReconcileRecent(CancellationToken stoppingToken)
+    {
+        Logger.LogInformation("Starting recent daily short volume reconciliation");
+        await using var scope = ScopeFactory.CreateAsyncScope();
+        var service = scope.ServiceProvider.GetRequiredService<ShortVolumeImportService>();
+        await service.ReconcileRecent(stoppingToken);
+    }
+
+    private async Task RunShortVolumeDrainOwed(CancellationToken stoppingToken)
+    {
+        DateTimeOffset? stopBeforeUtc = null;
+        if (_options.EveningPollEnabled)
+        {
+            var now = UtcNow();
+            var untilWindow = UsMarketCalendar.TimeUntilNextWindowStart(
+                now,
+                TimeSpan.FromHours(_options.WindowStartHourEt)
+            );
+            stopBeforeUtc = now + untilWindow - EveningWindowLeadBuffer;
+        }
+
+        Logger.LogInformation("Starting daily short volume owed backfill drain");
+        await using var scope = ScopeFactory.CreateAsyncScope();
+        var service = scope.ServiceProvider.GetRequiredService<ShortVolumeImportService>();
+        await service.DrainOwed(stoppingToken, stopBeforeUtc);
     }
 
     private async Task RunShortInterestImport(CancellationToken stoppingToken)
@@ -230,18 +273,17 @@ public class FinraScraperWorker : BaseScraperWorker
         await service.Import(stoppingToken);
     }
 
-    // True while we should keep minute-polling for today's short-volume file: ET-now is inside
-    // the post-close window on an NYSE trading day and today's session row is not yet stored.
-    private async Task<bool> ShortVolumeOutstanding(CancellationToken stoppingToken)
+    // True while today's exact scope partition marker is still missing during the post-close
+    // trading-day window.
+    private async Task<bool> ShortVolumeOutstanding(
+        DateOnly etDate,
+        CancellationToken stoppingToken
+    )
     {
-        var etDate = EveningWindowDate();
-        if (etDate == null || !UsMarketCalendar.IsTradingDay(etDate.Value))
-            return false;
-
         await using var scope = ScopeFactory.CreateAsyncScope();
-        var repo = scope.ServiceProvider.GetRequiredService<DailyShortVolumeRepository>();
-        var alreadyStored = await repo.GetByDate(etDate.Value).AnyAsync(stoppingToken);
-        return !alreadyStored;
+        var service = scope.ServiceProvider.GetRequiredService<ShortVolumeImportService>();
+        var completed = await service.IsDateCompleted(etDate, stoppingToken);
+        return !completed;
     }
 
     // The short-interest cycle FINRA publishes today, when ET-now is inside the post-close

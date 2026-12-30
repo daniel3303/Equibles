@@ -14,9 +14,9 @@ namespace Equibles.Finra.HostedService.Services;
 /// span each did (<see cref="ListingFormerSymbolRule"/>). The FINRA imports map today's symbols
 /// onto every historical file, so without the spans a renamed listing carries no daily
 /// short-volume, short-interest or weekly off-exchange rows from before its rename. Newly recorded
-/// spans are read on the importers' next universe replay, and no import marker is touched. Rows
-/// already filed under a former symbol are never deleted here: a span whose proof goes only stops
-/// further filing.
+/// or expanded spans mark their newly covered dates owed on <see cref="Finra.Data.Models.FinraListingCoverage"/>
+/// so delta backfill picks them up without invalidating whole-universe markers. Rows already filed
+/// under a former symbol are never deleted here: a span whose proof goes only stops further filing.
 /// </summary>
 [Service]
 public class ListingFormerSymbolService
@@ -28,6 +28,8 @@ public class ListingFormerSymbolService
     private readonly IssuerSecurityRegistrationRepository _registrations;
     private readonly EquityListingFormerSymbolRepository _formerSymbols;
     private readonly DailyShortVolumeRepository _shortVolumes;
+    private readonly FinraListingCoverageRepository _coverage;
+    private readonly FinraImportPartitionRepository _partitions;
     private readonly TimeProvider _timeProvider;
     private readonly ILogger<ListingFormerSymbolService> _logger;
 
@@ -37,6 +39,8 @@ public class ListingFormerSymbolService
         IssuerSecurityRegistrationRepository registrations,
         EquityListingFormerSymbolRepository formerSymbols,
         DailyShortVolumeRepository shortVolumes,
+        FinraListingCoverageRepository coverage,
+        FinraImportPartitionRepository partitions,
         TimeProvider timeProvider,
         ILogger<ListingFormerSymbolService> logger
     )
@@ -46,6 +50,8 @@ public class ListingFormerSymbolService
         _registrations = registrations;
         _formerSymbols = formerSymbols;
         _shortVolumes = shortVolumes;
+        _coverage = coverage;
+        _partitions = partitions;
         _timeProvider = timeProvider;
         _logger = logger;
     }
@@ -57,6 +63,18 @@ public class ListingFormerSymbolService
     /// <returns>The number of recorded spans after the refresh.</returns>
     public async Task<int> Refresh(CancellationToken cancellationToken)
     {
+        // ListingFormerSymbolRule anchors on the first stored daily row under the listing's
+        // current ticker; skip listings whose current ticker still has an unresolved owed daily
+        // backfill so partial history cannot skew span bounds (without blocking on former-symbol
+        // debt created by this service itself).
+        var unresolvedClaims = (
+            await _coverage
+                .GetOwed(ShortVolumeImportService.Dataset)
+                .Select(row => new { row.EquityListingId, row.SourceTicker })
+                .ToListAsync(cancellationToken)
+        )
+            .Select(row => (row.EquityListingId, row.SourceTicker))
+            .ToHashSet();
         var recorded = (
             await _formerSymbols.GetBySource(EvidenceSource).ToListAsync(cancellationToken)
         ).ToDictionary(row => (row.EquityListingId, row.Ticker));
@@ -102,10 +120,15 @@ public class ListingFormerSymbolService
                 listing.Ticker,
             })
             .ToListAsync(cancellationToken);
+        var unresolvedListings = listings
+            .Where(listing => unresolvedClaims.Contains((listing.Id, listing.Ticker)))
+            .Select(listing => listing.Id)
+            .ToHashSet();
 
         // Only a symbol the issuer registered under the same title as its current one can be the
         // same security's earlier symbol; its warrants, units or notes carry titles of their own.
         var candidates = listings
+            .Where(listing => !unresolvedListings.Contains(listing.Id))
             .Select(listing =>
             {
                 var symbol = TickerNormalizer.NormalizeIdentity(listing.Ticker);
@@ -153,18 +176,25 @@ public class ListingFormerSymbolService
             }
         }
 
-        await Store(derived, recorded);
-        return derived.Count;
+        await Store(derived, recorded, unresolvedListings, cancellationToken);
+        return derived.Count
+            + recorded.Values.Count(row => unresolvedListings.Contains(row.EquityListingId));
     }
 
     private async Task Store(
         IReadOnlyDictionary<(Guid, string), ListingFormerSymbolRule.Span> derived,
-        IReadOnlyDictionary<(Guid, string), EquityListingFormerSymbol> recorded
+        IReadOnlyDictionary<(Guid, string), EquityListingFormerSymbol> recorded,
+        IReadOnlySet<Guid> unresolvedListings,
+        CancellationToken cancellationToken
     )
     {
         var now = _timeProvider.GetUtcNow().UtcDateTime;
+        await using var transaction = await _formerSymbols.BeginTransaction(cancellationToken);
+
         var lapsed = recorded
-            .Where(entry => !derived.ContainsKey(entry.Key))
+            .Where(entry =>
+                !unresolvedListings.Contains(entry.Key.Item1) && !derived.ContainsKey(entry.Key)
+            )
             .Select(entry => entry.Value)
             .ToList();
         _formerSymbols.Delete(lapsed);
@@ -181,7 +211,7 @@ public class ListingFormerSymbolService
         {
             if (recorded.TryGetValue((listingId, ticker), out var row))
             {
-                Move(row, span, now);
+                await Move(row, span, now, cancellationToken);
             }
             else
             {
@@ -196,6 +226,14 @@ public class ListingFormerSymbolService
                         RecordedAt = now,
                     }
                 );
+                await OweSpan(
+                    listingId,
+                    ticker,
+                    span.HeldFrom,
+                    span.HeldThrough,
+                    now,
+                    cancellationToken
+                );
                 _logger.LogInformation(
                     "Former symbol {Ticker} names listing {ListingId} from {HeldFrom} through {HeldThrough}",
                     ticker,
@@ -207,18 +245,77 @@ public class ListingFormerSymbolService
         }
 
         await _formerSymbols.SaveChanges();
+        await transaction.CommitAsync(cancellationToken);
     }
 
-    private static void Move(
+    private async Task Move(
         EquityListingFormerSymbol row,
         ListingFormerSymbolRule.Span span,
-        DateTime now
+        DateTime now,
+        CancellationToken cancellationToken
     )
     {
         if (row.HeldFrom == span.HeldFrom && row.HeldThrough == span.HeldThrough)
             return;
+
+        var oldFrom = row.HeldFrom;
+        var oldThrough = row.HeldThrough;
         row.HeldFrom = span.HeldFrom;
         row.HeldThrough = span.HeldThrough;
         row.RecordedAt = now;
+
+        if (span.HeldThrough < oldFrom || span.HeldFrom > oldThrough)
+        {
+            await OweSpan(
+                row.EquityListingId,
+                row.Ticker,
+                span.HeldFrom,
+                span.HeldThrough,
+                now,
+                cancellationToken
+            );
+            return;
+        }
+
+        if (span.HeldFrom < oldFrom)
+            await OweSpan(
+                row.EquityListingId,
+                row.Ticker,
+                span.HeldFrom,
+                oldFrom.AddDays(-1),
+                now,
+                cancellationToken
+            );
+        if (span.HeldThrough > oldThrough)
+            await OweSpan(
+                row.EquityListingId,
+                row.Ticker,
+                oldThrough.AddDays(1),
+                span.HeldThrough,
+                now,
+                cancellationToken
+            );
+    }
+
+    private async Task OweSpan(
+        Guid listingId,
+        string ticker,
+        DateOnly from,
+        DateOnly through,
+        DateTime now,
+        CancellationToken cancellationToken
+    )
+    {
+        await SymbolStartPartitions.Owe(
+            _coverage,
+            listingId,
+            ticker,
+            from,
+            through,
+            now,
+            cancellationToken,
+            markAbsentIfNew: true
+        );
+        await SymbolStartPartitions.ReopenFiltered(_partitions, from, through, cancellationToken);
     }
 }

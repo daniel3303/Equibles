@@ -17,6 +17,18 @@ public class FinraScraperOptions : ScraperOptions
     public int ShortVolumeBackfillDatesPerCycle { get; set; } = 100;
 
     /// <summary>
+    /// Number of most recent trading sessions whose newly owed per-listing daily short-volume
+    /// history drains immediately on idle cycles without waiting for deep-history coalescing.
+    /// </summary>
+    public int OwedRecentSessions { get; set; } = 45;
+
+    /// <summary>
+    /// Days to coalesce older per-listing owed daily short-volume history before running a
+    /// combined deep sweep across all owed listings.
+    /// </summary>
+    public int OwedHistoryCoalesceDays { get; set; } = 7;
+
+    /// <summary>
     /// When true (default), the worker minute-polls for the daily short-volume file during
     /// the post-close ET window on NYSE trading days so it syncs the moment FINRA publishes
     /// it, instead of waiting the full <see cref="ScraperOptions.SleepIntervalHours"/> cycle.

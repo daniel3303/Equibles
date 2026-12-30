@@ -1,3 +1,4 @@
+using System.Net;
 using Equibles.CommonStocks.Data;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
@@ -50,8 +51,10 @@ public class FinraScraperWorkerPollingTests : IDisposable
         _stockRepo = new EquityIssuerRepository(_dbContext);
         _finraClient = Substitute.For<IFinraClient>();
         _finraClient
-            .GetDailyShortVolume(Arg.Any<DateOnly>())
-            .Returns(new List<ShortVolumeRecord>());
+            .GetDailyShortVolume(Arg.Any<DateOnly>(), Arg.Any<CancellationToken>())
+            .Returns<List<ShortVolumeRecord>>(_ =>
+                throw new HttpRequestException("Not Found", null, HttpStatusCode.NotFound)
+            );
         // Discovery has three entry points — empty store, forward-from-newest, and backfill —
         // and the importer picks between them by what is already stored, so all three are
         // stubbed and the tests observe whichever one their seed data selects.
@@ -119,6 +122,18 @@ public class FinraScraperWorkerPollingTests : IDisposable
                     TotalVolume = 1,
                 }
             );
+        _dbContext
+            .Set<FinraImportPartition>()
+            .Add(
+                new FinraImportPartition
+                {
+                    Dataset = ShortVolumeImportService.Dataset,
+                    PartitionDate = date,
+                    ScopeKey = FinraImportScope.WholeUniverseKey,
+                    FirstImportedAt = DateTime.UtcNow,
+                    ImportedAt = DateTime.UtcNow,
+                }
+            );
         await _dbContext.SaveChangesAsync();
         _dbContext.ChangeTracker.Clear();
     }
@@ -135,6 +150,14 @@ public class FinraScraperWorkerPollingTests : IDisposable
             (typeof(DailyShortVolumeRepository), new DailyShortVolumeRepository(_dbContext)),
             (typeof(ShortInterestRepository), new ShortInterestRepository(_dbContext)),
             (typeof(OffExchangeVolumeRepository), new OffExchangeVolumeRepository(_dbContext)),
+            (
+                typeof(FinraImportPartitionRepository),
+                new FinraImportPartitionRepository(_dbContext)
+            ),
+            (
+                typeof(FinraListingCoverageRepository),
+                new FinraListingCoverageRepository(_dbContext)
+            ),
             OverTheCounterLineSeed.Registration(_dbContext)
         );
         var tickerMapService = new TickerMapService(importScopeFactory);

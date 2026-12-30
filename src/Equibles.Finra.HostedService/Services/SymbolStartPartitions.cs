@@ -1,25 +1,85 @@
+using Equibles.Finra.Data.Models;
 using Equibles.Finra.Repositories;
 using Microsoft.EntityFrameworkCore;
 
 namespace Equibles.Finra.HostedService.Services;
 
 /// <summary>
-/// Reopens the FINRA dates a symbol start kept from its listing, once they are the listing's again.
+/// Records per-listing FINRA coverage debt for dates a symbol start or former symbol newly admits
+/// under the stable whole-universe marker, while still reopening legacy filtered-scope partitions.
 /// </summary>
 internal static class SymbolStartPartitions
 {
-    /// <summary>Drops the complete markers of every daily and weekly file of the dates.</summary>
-    /// <returns>The number of daily and weekly partitions the next imports read again.</returns>
-    public static async Task<int> Reopen(
+    /// <summary>
+    /// Marks <paramref name="from"/>..<paramref name="through"/> as owed on
+    /// <see cref="FinraListingCoverage"/> for both the daily short-volume and weekly off-exchange
+    /// datasets (including the 6-day weekly overlap) without saving, so callers commit it in their
+    /// own transaction.
+    /// </summary>
+    public static async Task Owe(
+        FinraListingCoverageRepository coverage,
+        Guid equityListingId,
+        string ticker,
+        DateOnly from,
+        DateOnly through,
+        DateTime now,
+        CancellationToken cancellationToken,
+        bool markAbsentIfNew = false
+    )
+    {
+        if (from > through)
+            return;
+
+        // Short interest needs none: its import re-fetches every stored date's missing listings.
+        // A weekly partition is keyed by its week's first day, which may fall up to 6 days before
+        // the first newly admitted date.
+        foreach (
+            var (dataset, owedFrom) in new[]
+            {
+                (ShortVolumeImportService.Dataset, from),
+                (OffExchangeVolumeImportService.Dataset, from.AddDays(-6)),
+            }
+        )
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var existing = await coverage.Get(dataset, equityListingId, ticker);
+            if (existing == null)
+            {
+                coverage.Add(
+                    new FinraListingCoverage
+                    {
+                        Dataset = dataset,
+                        EquityListingId = equityListingId,
+                        SourceTicker = ticker,
+                        OwedFrom = owedFrom,
+                        OwedThrough = through,
+                        OwedSince = now,
+                        AbsentSince = markAbsentIfNew ? now : null,
+                        UpdatedAt = now,
+                    }
+                );
+            }
+            else
+            {
+                FinraListingCoverageCoordinator.OweRange(existing, owedFrom, through, now);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Drops only <c>listing-filter:</c> partition markers for filtered deployments; whole-universe
+    /// <c>listings:</c> markers are never deleted.
+    /// </summary>
+    public static async Task<int> ReopenFiltered(
         FinraImportPartitionRepository partitions,
         DateOnly from,
         DateOnly through,
         CancellationToken cancellationToken
     )
     {
-        // Short interest needs none: its import re-fetches every stored date's missing listings.
-        // A weekly partition is keyed by its week's first day, which may fall before the first
-        // withdrawn date; the import reads only the weeks FINRA still publishes.
+        if (from > through)
+            return 0;
+
         var reopened = 0;
         foreach (
             var (dataset, first) in new[]
@@ -29,18 +89,14 @@ internal static class SymbolStartPartitions
             }
         )
         {
-            foreach (
-                var prefix in new[]
-                {
-                    FinraImportScope.ListingUniversePrefix,
+            reopened += await partitions
+                .GetRangeByScopePrefix(
+                    dataset,
                     FinraImportScope.ListingFilterPrefix,
-                }
-            )
-            {
-                reopened += await partitions
-                    .GetRangeByScopePrefix(dataset, prefix, first, through)
-                    .ExecuteDeleteAsync(cancellationToken);
-            }
+                    first,
+                    through
+                )
+                .ExecuteDeleteAsync(cancellationToken);
         }
         return reopened;
     }
