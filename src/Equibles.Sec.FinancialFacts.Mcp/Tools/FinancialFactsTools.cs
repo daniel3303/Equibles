@@ -650,6 +650,7 @@ public class FinancialFactsTools
                 {
                     if (!rows.Exists(f => f.AsFirstFiled))
                         return rows;
+                    // Rendering tracks derived facts by reference, including the freshly picked baseline rows.
                     var without = PickRows(
                         concept,
                         facts,
@@ -659,7 +660,7 @@ public class FinancialFactsTools
                         filedFacts,
                         false,
                         null,
-                        new HashSet<FinancialFact>(ReferenceEqualityComparer.Instance),
+                        derived,
                         firstFiled: null,
                         withheld
                     );

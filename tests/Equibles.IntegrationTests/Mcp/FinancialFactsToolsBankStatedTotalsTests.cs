@@ -1046,6 +1046,66 @@ public class FinancialFactsToolsBankStatedTotalsTests(ParadeDbFixture fixture)
     }
 
     [Fact]
+    public async Task Tools_AQuarterAsFirstFiledKeepsTheDerivedBasisOfOtherQuarters()
+    {
+        await SeedRestatedQuarter(
+            false,
+            163_028,
+            """
+            0000000001-17-000001 10-Q 2017-05-10 2017-01-01 2017-03-31 2017 Q1 NII=12000 NONII=3000
+            0000000001-17-000002 10-Q 2017-08-10 2017-04-01 2017-06-30 2017 Q2 NII=12500 NONII=3200
+            0000000001-17-000003 10-Q 2017-11-10 2017-07-01 2017-09-30 2017 Q3 NII=13000 NONII=3400
+            0000000001-18-000009 10-K 2018-02-14 2017-01-01 2017-12-31 2017 FY NII=52000 NONII=14000
+            0000000001-18-000001 10-Q 2018-05-10 2018-01-01 2018-03-31 2018 Q1 NII=13000 NONII=3300
+            0000000001-18-000002 10-Q 2018-08-10 2018-04-01 2018-06-30 2018 Q2 NII=13400 NONII=3500
+            0000000001-18-000003 10-Q 2018-11-10 2018-07-01 2018-09-30 2018 Q3 NII=14000 NONII=3600
+            0000000001-19-000009 10-K 2019-02-14 2018-01-01 2018-12-31 2018 FY NII=55000 NONII=14400
+            """
+        );
+        var option = new AsFirstFiledRevenueQuarterOptIn();
+        var current = await CapturedQuarters(null);
+        var withFirstFiled = await CapturedQuarters(option);
+        current.Should().NotContain(row => row.FiscalYear == 2023);
+        var added = withFirstFiled.Should().ContainSingle(row => row.AsFirstFiled).Which;
+        (added.FiscalYear, added.Period, added.Value, added.Derived).Should()
+            .Be((2023, SecFiscalPeriod.Q4, 163_028_000m, true));
+
+        foreach (var (year, value) in new[] { (2017, 18_900_000m), (2018, 18_600_000m) })
+        {
+            var baseline = current.Single(row => row.FiscalYear == year);
+            (baseline.Value, baseline.Derived, baseline.AsFirstFiled, baseline.Filed).Should()
+                .Be((value, true, false, (DateOnly?)new DateOnly(year + 1, 2, 14)));
+            var kept = withFirstFiled.Single(row => row.FiscalYear == year);
+            kept.Derived.Should().BeTrue("the first-filed option keeps ordinary quarters derived");
+            kept.Should().Be(baseline);
+
+            var statement = await CapturedRevenue(null, year);
+            statement.Basis.Should().Be("Derived quarter");
+            (await CapturedRevenue(option, year)).Should().Be(statement);
+        }
+
+        async Task<FinancialFactCaptureRow[]> CapturedQuarters(
+            AsFirstFiledRevenueQuarterOptIn reading
+        )
+        {
+            using var capture = McpResultCapture.Begin();
+            await Facts(reading).GetFinancialFact("BANK", "revenue");
+            return capture.Get<FinancialFactHistoryCapture>().Rows
+                .Where(row => row.Period == SecFiscalPeriod.Q4).ToArray();
+        }
+
+        async Task<FinancialStatementCaptureLine> CapturedRevenue(
+            AsFirstFiledRevenueQuarterOptIn reading,
+            int year
+        )
+        {
+            using var capture = McpResultCapture.Begin();
+            await Statements(reading).GetFinancialStatement("BANK", "income", year, "Q4");
+            return capture.Get<FinancialStatementCapture>().Lines.Single(row => row.Concept == "revenue");
+        }
+    }
+
+    [Fact]
     public async Task Tools_TheFirstFiledOptionLeavesOriginalAndKnowledgeDateReadingsAlone()
     {
         await SeedRestatedQuarter(false, 162_028);
@@ -1065,7 +1125,11 @@ public class FinancialFactsToolsBankStatedTotalsTests(ParadeDbFixture fixture)
         + " 10-K 2024-02-14 2023-10-01 2023-12-31 2023 Q4 "
         + "NII=146443 OPINC=15585 AFTER=140356 COST=95034 PROV2=6087 DOMESTIC=60907";
 
-    private async Task<EquityIssuer> SeedRestatedQuarter(bool printed, int firstFiled)
+    private async Task<EquityIssuer> SeedRestatedQuarter(
+        bool printed,
+        int firstFiled,
+        string more = ""
+    )
     {
         var initialInterest = 270_000 + firstFiled;
         var rows = $"""
@@ -1076,7 +1140,7 @@ public class FinancialFactsToolsBankStatedTotalsTests(ParadeDbFixture fixture)
             0000000001-25-000001 10-K 2025-02-14 2023-01-01 2023-12-31 2023 FY NII=500000 NONII=160000
             {FourthQuarterFacts}
             """;
-        var issuer = await Seed(rows, printed ? [PrintedFourth()] : []);
+        var issuer = await Seed(rows + "\n" + more, printed ? [PrintedFourth()] : []);
         await SaveRelease(issuer, firstFiled, 420_000 + firstFiled);
         return issuer;
     }
