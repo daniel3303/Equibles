@@ -225,7 +225,8 @@ public class CoRegistrantFiguresTests(ParadeDbFixture fixture) : IAsyncLifetime
                         archiveEvidence
                     )
                 );
-            var due = await ArchivedReportExtraction.SelectDue(archiveDb)
+            var due = await ArchivedReportExtraction
+                .SelectDue(archiveDb)
                 .Select(report => report.Document.Id)
                 .ToListAsync();
             due.Should().Equal(subsidiaryCopy);

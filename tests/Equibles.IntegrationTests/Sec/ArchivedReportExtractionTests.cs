@@ -523,9 +523,10 @@ public class ArchivedReportExtractionTests(ParadeDbFixture fixture) : ParadeDbMc
         stored.Should().Be(1);
         var facts = await Facts();
         facts.Single(fact => fact.DocumentId == report.Id).Value.Should().Be(assets.Value);
-        facts.Single(fact => fact.DocumentId == live.Id).Should().BeEquivalentTo(
-            new { liveFact.Id, liveFact.Value, liveFact.Source }
-        );
+        facts
+            .Single(fact => fact.DocumentId == live.Id)
+            .Should()
+            .BeEquivalentTo(new { liveFact.Id, liveFact.Value, liveFact.Source });
         var ledger = await DbContext.Set<FinancialFactRefusal>().AsNoTracking().SingleAsync();
         ledger.Should().BeEquivalentTo(new { refusal.Id, refusal.Value, refusal.Source });
     }
@@ -715,9 +716,15 @@ public class ArchivedReportExtractionTests(ParadeDbFixture fixture) : ParadeDbMc
         for (var index = 1; index < contexts.Length; index++)
             contexts[index].Descendants(xbrldi + "explicitMember").Single().Value =
                 $"co:Member{index}";
-        contexts[2].Descendants(xbrli + "segment").Single().Add(
-            new XElement(xbrldi + "typedMember", new XAttribute("dimension", "co:TerritoryAxis"))
-        );
+        contexts[2]
+            .Descendants(xbrli + "segment")
+            .Single()
+            .Add(
+                new XElement(
+                    xbrldi + "typedMember",
+                    new XAttribute("dimension", "co:TerritoryAxis")
+                )
+            );
         contexts[3].Descendants(xbrldi + "explicitMember").Single().Attribute("dimension").Remove();
         var before = new XElement(contexts[4]);
         before.Element(xbrli + "period").Remove();
@@ -728,9 +735,10 @@ public class ArchivedReportExtractionTests(ParadeDbFixture fixture) : ParadeDbMc
 
         var captured =
             type == XbrlType.StandaloneXbrl ? AsStandalone(envelope) : envelope.ToString();
-        var parsed = type == XbrlType.StandaloneXbrl
-            ? new StandaloneXbrlParser().Parse(captured)
-            : new InlineXbrlParser().Parse(captured);
+        var parsed =
+            type == XbrlType.StandaloneXbrl
+                ? new StandaloneXbrlParser().Parse(captured)
+                : new InlineXbrlParser().Parse(captured);
         parsed.Should().HaveCount(6);
         parsed.Count(fact => fact.HasUnparsedContext).Should().Be(4);
         parsed.Count(fact => fact.FilerCik == null).Should().Be(2);
@@ -748,10 +756,15 @@ public class ArchivedReportExtractionTests(ParadeDbFixture fixture) : ParadeDbMc
         facts.Should().HaveCount(2).And.OnlyContain(fact => fact.Value == annual.Value);
         facts.Should().ContainSingle(fact => fact.DimensionsKey == "");
         var dimensionKey = facts.Single(fact => fact.DimensionsKey != "").DimensionsKey;
-        (await DbContext.Set<FinancialDimensionSetMember>()
-            .Where(member => member.DimensionSetKey == dimensionKey)
-            .Select(member => member.Member)
-            .ToListAsync()).Should().Equal("co:Member1");
+        (
+            await DbContext
+                .Set<FinancialDimensionSetMember>()
+                .Where(member => member.DimensionSetKey == dimensionKey)
+                .Select(member => member.Member)
+                .ToListAsync()
+        )
+            .Should()
+            .Equal("co:Member1");
     }
 
     private static string AsStandalone(XDocument envelope)
