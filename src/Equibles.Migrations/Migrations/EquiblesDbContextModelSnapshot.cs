@@ -666,6 +666,8 @@ namespace Equibles.Migrations.Migrations
 
                     b.HasKey("Id");
 
+                    b.HasIndex("SourceDocumentId");
+
                     b.HasIndex("Ticker", "FiledDate");
 
                     b.HasIndex("EquityIssuerId", "Ticker", "SourceDocumentId")
