@@ -778,9 +778,13 @@ public class FinancialStatementTools
                     removed: removed,
                     revenueTotals: revenueTotals,
                     laterVersions: laterVersions,
-                    withheldBankYears: bankRevenue.WithheldYears.FindAll(f => f.FiscalYear == selectedYear),
+                    withheldBankYears: bankRevenue.WithheldYears.FindAll(f =>
+                        f.FiscalYear == selectedYear
+                    ),
                     partialRevenue: partialRevenue,
-                    bankParts: bank == null ? null : (bank.NetInterestIncome, bank.NoninterestIncome)
+                    bankParts: bank == null
+                        ? null
+                        : (bank.NetInterestIncome, bank.NoninterestIncome)
                 );
                 if (firstFiled != null && revenueConceptIds.Count > 0)
                 {

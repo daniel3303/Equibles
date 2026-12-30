@@ -489,8 +489,7 @@ public static class BankRevenueSeries
             SecFiscalPeriod[] others = [SecFiscalPeriod.Q1, SecFiscalPeriod.Q2, SecFiscalPeriod.Q3];
             // A contradicted quarter counts: the bank filed it, so its year still measures revenue though no fourth can
             // be worked out. A refused marker does not: no filing states that sum.
-            var years = rows
-                .GroupBy(row => row.FiscalYear)
+            var years = rows.GroupBy(row => row.FiscalYear)
                 .Where(year =>
                     year.All(row => row.FiscalPeriod != SecFiscalPeriod.Q4)
                     && year.FirstOrDefault(row => row.FiscalPeriod == SecFiscalPeriod.FullYear)
