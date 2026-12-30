@@ -26,13 +26,30 @@ public class QuarterFilersReader(
         CancellationToken cancellationToken = default
     )
     {
-        var revision = await ReadRevision(cancellationToken);
-        var filers = Shared(reportDates, revision);
-        var read = await ReadMissing(reportDates, filers, cancellationToken);
+        var dates = reportDates.Distinct().ToArray();
+        if (dates.Length == 0)
+            return new Dictionary<DateOnly, QuarterFilers>();
+        var revisions = await ReadRevisions(dates, cancellationToken);
+        var filers = Shared(dates, revisions);
+        var read = await ReadMissing(dates, filers, cancellationToken);
         // A 13F that commits between the two statements can be in the rows but not in the revision. Under that revision
         // a reader of the older positions would find the filing without them and call the position sold.
-        if (read.Count > 0 && revision != null && revision == await ReadRevision(cancellationToken))
-            Share(read, revision);
+        if (read.Count > 0 && revisions != null)
+        {
+            var after = await ReadRevisions(read.Keys.ToArray(), cancellationToken);
+            if (after != null)
+            {
+                foreach (var (date, quarter) in read)
+                {
+                    if (
+                        revisions.TryGetValue(date, out var beforeRevision)
+                        && after.TryGetValue(date, out var afterRevision)
+                        && beforeRevision == afterRevision
+                    )
+                        ChangeGatedMemo.Set(memoryCache, Key(date), beforeRevision, quarter);
+                }
+            }
+        }
         return filers;
     }
 
@@ -45,39 +62,100 @@ public class QuarterFilersReader(
         CancellationToken cancellationToken
     )
     {
-        var revision = Revision(digests);
-        var filers = Shared(reportDates, revision);
-        var read = await ReadMissing(reportDates, filers, cancellationToken);
-        if (revision != null)
-            Share(read, revision);
+        var dates = reportDates.Distinct().ToArray();
+        if (dates.Length == 0)
+            return new Dictionary<DateOnly, QuarterFilers>();
+        var revisions = Revisions(digests, dates);
+        var filers = Shared(dates, revisions);
+        var read = await ReadMissing(dates, filers, cancellationToken);
+        if (revisions != null)
+            Share(read, revisions);
         return filers;
     }
 
-    private async Task<string> ReadRevision(CancellationToken cancellationToken) =>
-        changeRepository == null || memoryCache == null || KeepNothingRead.Active
-            ? null
-            : Revision(
-                await changeRepository.GetDigests([HolderListChangeKeys.Filings], cancellationToken)
-            );
-
-    private string Revision(IReadOnlyDictionary<string, long> digests)
+    private async Task<Dictionary<DateOnly, string>> ReadRevisions(
+        DateOnly[] dates,
+        CancellationToken cancellationToken
+    )
     {
-        if (memoryCache == null || KeepNothingRead.Active)
+        if (changeRepository == null || memoryCache == null || KeepNothingRead.Active)
             return null;
-        var filings = ChangeGatedMemo.Digest(digests, HolderListChangeKeys.Filings);
-        var triggers = ChangeGatedMemo.TriggerGeneration(digests);
-        return filings == null || triggers == null ? null : triggers + "/" + filings;
+        var keys = new string[dates.Length + 2];
+        keys[0] = HolderListChangeKeys.Filings;
+        keys[1] = HolderListChangeKeys.FilingsTruncated;
+        for (var i = 0; i < dates.Length; i++)
+            keys[i + 2] = HolderListChangeKeys.QuarterFilings(dates[i]);
+        return Revisions(await changeRepository.GetDigests(keys, cancellationToken), dates);
+    }
+
+    // Prefer per-quarter keys gated by the distinct QuarterFilersChange_ trigger generation so
+    // writes to a newer quarter keep older quarters cached; fall back to the legacy global
+    // institutional_filings key whenever those triggers are absent, disabled or not in digests.
+    private Dictionary<DateOnly, string> Revisions(
+        IReadOnlyDictionary<string, long> digests,
+        DateOnly[] dates
+    )
+    {
+        if (digests == null || memoryCache == null || KeepNothingRead.Active)
+            return null;
+        var positionTriggers = ChangeGatedMemo.TriggerGeneration(digests);
+        if (positionTriggers == null)
+            return null;
+        var quarterTriggers = ChangeGatedMemo.TriggerGeneration(
+            digests,
+            HolderListChangeKeys.QuarterFilersTriggerGeneration
+        );
+        var revisions = new Dictionary<DateOnly, string>(dates.Length);
+        foreach (var date in dates)
+        {
+            var revision = RevisionFor(digests, positionTriggers, quarterTriggers, date);
+            if (revision != null)
+                revisions[date] = revision;
+        }
+        return revisions.Count == 0 ? null : revisions;
+    }
+
+    private static string RevisionFor(
+        IReadOnlyDictionary<string, long> digests,
+        string positionTriggers,
+        string quarterTriggers,
+        DateOnly date
+    )
+    {
+        if (quarterTriggers != null)
+        {
+            var perQuarter = ChangeGatedMemo.Digest(
+                digests,
+                HolderListChangeKeys.QuarterFilings(date),
+                HolderListChangeKeys.FilingsTruncated
+            );
+            if (perQuarter != null)
+                return positionTriggers + "/" + quarterTriggers + "/" + perQuarter;
+        }
+
+        var globalFilings = ChangeGatedMemo.Digest(digests, HolderListChangeKeys.Filings);
+        return globalFilings == null ? null : positionTriggers + "/" + globalFilings;
     }
 
     private Dictionary<DateOnly, QuarterFilers> Shared(
-        IReadOnlyCollection<DateOnly> reportDates,
-        string revision
+        DateOnly[] reportDates,
+        Dictionary<DateOnly, string> revisions
     )
     {
         var filers = new Dictionary<DateOnly, QuarterFilers>();
+        if (revisions == null)
+            return filers;
         foreach (var date in reportDates)
         {
-            if (ChangeGatedMemo.TryGet(memoryCache, Key(date), revision, out QuarterFilers shared))
+            if (
+                revisions.TryGetValue(date, out var revision)
+                && ChangeGatedMemo.TryGet(
+                    memoryCache,
+                    Key(date),
+                    revision,
+                    out QuarterFilers shared
+                )
+            )
                 filers[date] = shared;
         }
         return filers;
@@ -85,12 +163,12 @@ public class QuarterFilersReader(
 
     // Reads the quarters not in filers yet, adds them to it and returns them.
     private async Task<Dictionary<DateOnly, QuarterFilers>> ReadMissing(
-        IReadOnlyCollection<DateOnly> reportDates,
+        DateOnly[] reportDates,
         Dictionary<DateOnly, QuarterFilers> filers,
         CancellationToken cancellationToken
     )
     {
-        var missing = reportDates.Where(date => !filers.ContainsKey(date)).Distinct().ToArray();
+        var missing = reportDates.Where(date => !filers.ContainsKey(date)).ToArray();
         if (missing.Length == 0)
             return [];
         var evidence = (
@@ -104,10 +182,16 @@ public class QuarterFilersReader(
 
     // Every quarter is shared under its own key; memory stays bounded by the stored 13F quarter dates and
     // ChangeGatedMemo's expiry.
-    private void Share(Dictionary<DateOnly, QuarterFilers> read, string revision)
+    private void Share(
+        Dictionary<DateOnly, QuarterFilers> read,
+        Dictionary<DateOnly, string> revisions
+    )
     {
         foreach (var (date, quarter) in read)
-            ChangeGatedMemo.Set(memoryCache, Key(date), revision, quarter);
+        {
+            if (revisions.TryGetValue(date, out var revision))
+                ChangeGatedMemo.Set(memoryCache, Key(date), revision, quarter);
+        }
     }
 
     private static string Key(DateOnly date) =>

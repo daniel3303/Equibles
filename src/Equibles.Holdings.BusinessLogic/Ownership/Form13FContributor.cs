@@ -44,7 +44,18 @@ public class Form13FContributor : IVersionedHolderSourceContributor
     }
 
     public IEnumerable<string> ChangeKeys(StockOwnershipScope scope) =>
-        new[] { HolderListChangeKeys.Filings }.Concat(PositionKeys(scope));
+        new[] { HolderListChangeKeys.Filings }
+            .Concat(QuarterFilingKeys(scope))
+            .Concat(PositionKeys(scope));
+
+    private static IEnumerable<string> QuarterFilingKeys(StockOwnershipScope scope)
+    {
+        if (scope.Anchor is not { } anchor)
+            return [];
+        return FingerprintDates(anchor)
+            .Select(HolderListChangeKeys.QuarterFilings)
+            .Prepend(HolderListChangeKeys.FilingsTruncated);
+    }
 
     // The lane's rows at every quarter it reads: one listing's stored labels when it reads only
     // those, else the whole issuer's, so a fund trust's series keeps its key through its siblings'.
@@ -119,13 +130,36 @@ public class Form13FContributor : IVersionedHolderSourceContributor
                     ",",
                     dates.Select(date => date.ToString("O", CultureInfo.InvariantCulture))
                 ),
-            ChangeGatedMemo.Digest(digests, HolderListChangeKeys.Filings),
+            QuarterFilingsDigest(digests, dates),
             () => _holdingRepository.GetQuarterFilingsHash(dates, cancellationToken)
         );
         return string.Create(
             CultureInfo.InvariantCulture,
             $"{triggerGeneration}/{string.Join("|", keys.Select(key => digests[key]))}/{withheld}/{filings}"
         );
+    }
+
+    private static string QuarterFilingsDigest(
+        IReadOnlyDictionary<string, long> digests,
+        DateOnly[] dates
+    )
+    {
+        var quarterTriggers = ChangeGatedMemo.TriggerGeneration(
+            digests,
+            HolderListChangeKeys.QuarterFilersTriggerGeneration
+        );
+        if (quarterTriggers != null)
+        {
+            var keys = new string[dates.Length + 1];
+            keys[0] = HolderListChangeKeys.FilingsTruncated;
+            for (var i = 0; i < dates.Length; i++)
+                keys[i + 1] = HolderListChangeKeys.QuarterFilings(dates[i]);
+            var perQuarter = ChangeGatedMemo.Digest(digests, keys);
+            if (perQuarter != null)
+                return quarterTriggers + "/" + perQuarter;
+        }
+
+        return ChangeGatedMemo.Digest(digests, HolderListChangeKeys.Filings);
     }
 
     // Every quarter the lane reads: the presented ones (the carried quarter too in the combined
