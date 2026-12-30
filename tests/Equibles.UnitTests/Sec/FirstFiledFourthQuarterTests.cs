@@ -531,7 +531,7 @@ public class FirstFiledFourthQuarterTests
         "2025-02-20",
         false
     )]
-    public void IsAsFirstFiled_AWorkedOutQuarter_NeedsItsOwnReportsFigures(
+    public void AsFirstFiled_AWorkedOutQuarter_NeedsItsOwnReportsFigures(
         string filings,
         string rows,
         string yearFiled,
@@ -549,15 +549,15 @@ public class FirstFiledFourthQuarterTests
             .OrderBy(f => f.PeriodStart);
         var fourth = Fourth(2024, [year, .. quarters]);
 
-        FourthQuarterProof.IsAsFirstFiled(fourth, stated).Should().Be(expected, filings);
+        (FourthQuarterProof.AsFirstFiled(fourth, stated) != null).Should().Be(expected, filings);
     }
 
     [Fact]
-    public void IsAsFirstFiled_AStatedQuarter_IsNone()
+    public void AsFirstFiled_AStatedQuarter_IsNone()
     {
         var stated = Read(Quarters + Original + "Q4 300 2025-02-20");
 
-        FourthQuarterProof.IsAsFirstFiled(stated[^1], stated).Should().BeFalse();
+        FourthQuarterProof.AsFirstFiled(stated[^1], stated).Should().BeNull();
     }
 
     // A different unit, accounting basis or tag on the original states another measure, not this one.
@@ -594,6 +594,45 @@ public class FirstFiledFourthQuarterTests
         stated.AddRange(old);
 
         Answer(stated, asFirstFiled).Should().Be(expected);
+    }
+
+    // Today's quarter comes from the shown tag and the one first filed from the old one. Whatever a release says of
+    // the second, the first stays, and it is no quarter as first filed.
+    [Theory]
+    [InlineData("300", "1000")]
+    [InlineData("310", "1000")]
+    [InlineData(null, null)]
+    public void Append_TodaysQuarterIsAnotherFigure_StaysWhateverTheReleaseStates(
+        string quarter,
+        string year
+    )
+    {
+        var stated = Read(Quarters + Next + "FY24 900 2026-02-20");
+        var old = Read(Quarters + Original + "FY24 900 2026-02-20");
+        var oldTag = Guid.NewGuid();
+        old.ForEach(f => f.FinancialConceptId = oldTag);
+        stated.AddRange(old);
+        var release = new ReleaseStatedRevenue
+        {
+            PeriodEnd = new(2024, 12, 31),
+            Unit = stated[0].Unit,
+            Quarter = quarter == null ? null : decimal.Parse(quarter),
+            Year = year == null ? null : decimal.Parse(year),
+        };
+        var shown = Shown(stated);
+
+        DerivedFourthQuarter
+            .Append(
+                shown,
+                rejectNegative: true,
+                stated,
+                firstFiled: new FirstFiledReleaseChecks([release], showsUnchecked: true)
+            )
+            .Skip(shown.Count)
+            .Should()
+            .ContainSingle()
+            .Which.Should()
+            .Match<FinancialFact>(f => f.Value == 200m && !f.AsFirstFiled);
     }
 
     // Filed figures, in thousands: a 10-K tags its year 30,290 under one tag, a slip of the 3,029 under

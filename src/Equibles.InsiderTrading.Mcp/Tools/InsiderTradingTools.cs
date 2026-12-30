@@ -97,7 +97,9 @@ public class InsiderTradingTools
         "Get a stock's insider transactions, newest first. A US ticker reads SEC Forms 4 and 5 (Form 3 supplies initial ownership, not a transaction); MIC:TICKER outside the US reads the insider regimes covered for that listing, and says so where none is. SEC Type is the transaction code: 'Buy'/'Sell' are open-market purchases/sales only, while Award, Exercise/Conversion (code M, mostly option exercises; filter value Conversion), Exercise (code X), Tax Payment, Expiration, Gift, Inheritance, Discretionary and Other are pay or derivative mechanics, not conviction trades. 10b5-1 is the filing's one plan checkbox, not a mark on a trade ('-' = predates the 2023 box). Filed is the day the form reached the SEC. Shares/Price/Value are as filed; Owned After is the balance after the trade on today's split basis, per security, ownership form and Holding (the trust, LLC or fund an indirect row is held through). Totals by type of all matches stand above the rows. Continue at the offset each answer states."
     )]
     public Task<string> GetInsiderTransactions(
-        [Description("Stock ticker, e.g. AAPL, or MIC:TICKER for a non-US listing (XTSE:RY)")]
+        [Description(
+            "Stock ticker, e.g. AAPL, MIC:TICKER for a non-US listing (XTSE:RY), or a US listing's ID"
+        )]
             string ticker,
         [Description(
             "Transactions per page (default 50; clamped to 1-500). A page ends on a whole trade day, so it can run up to 200 rows over"
@@ -386,7 +388,8 @@ public class InsiderTradingTools
                 return sb.ToString();
             },
             "GetInsiderTransactions",
-            $"ticker: {ticker}, fromDate: {fromDate}, toDate: {toDate}, transactionType: {transactionType}, insiderName: {insiderName}, offset: {offset}, monthlyTotals: {monthlyTotals}"
+            $"ticker: {ticker}, fromDate: {fromDate}, toDate: {toDate}, transactionType: {transactionType}, insiderName: {insiderName}, offset: {offset}, monthlyTotals: {monthlyTotals}",
+            lead: ListingIdLead.For(_commonStockRepository, ticker)
         );
     }
 
@@ -473,7 +476,7 @@ public class InsiderTradingTools
         "Get a summary of insider ownership for a stock, ranked by total shares held, from each insider's most recent SEC Form 3/4/5: closing balances summed into Direct and Indirect columns (each trust, partnership or LLC the filing names), actual shares only (options and other derivatives excluded), on today's split basis, so they can differ from older filings' raw figures. A vehicle the newest filing does not list is not counted. Last Transaction is the newest trade that filing reports, or Holding when it reports positions only. Former insiders may linger with stale dates or zero shares. For the underlying trades use GetInsiderTransactions."
     )]
     public Task<string> GetInsiderOwnership(
-        [Description("Stock ticker, e.g. AAPL")] string ticker,
+        [Description("Stock ticker, e.g. AAPL, or a US listing's ID")] string ticker,
         [Description("Insiders to return (default 30; clamped to 1-500)")] int maxResults = 30,
         [Description(
             "Insiders to skip, for paging (max 100000). Stop at the answer's total, or when a page has fewer rows than maxResults (capped at 500)"
@@ -565,7 +568,8 @@ public class InsiderTradingTools
                 return sb.ToString();
             },
             "GetInsiderOwnership",
-            $"ticker: {ticker}, offset: {offset}"
+            $"ticker: {ticker}, offset: {offset}",
+            lead: ListingIdLead.For(_commonStockRepository, ticker)
         );
     }
 
@@ -578,7 +582,7 @@ public class InsiderTradingTools
         "Get recent proposed insider sales for a stock from SEC Form 144 notices, newest first: an affiliate's declared intent to sell restricted or control securities, with the seller, relationship to the company, shares and aggregate market value to be sold, the sale as a share of current shares outstanding, approximate sale date, broker, and remarks (including any stated 10b5-1 plan). Use fromDate/toDate to scope a period: heavy 10b5-1 filers can crowd the newest rows with small daily notices. A proposal may never execute; a completed sale may later appear on Form 4 or 5 only when it is reportable there."
     )]
     public Task<string> GetForm144ProposedSales(
-        [Description("Stock ticker, e.g. AAPL")] string ticker,
+        [Description("Stock ticker, e.g. AAPL, or a US listing's ID")] string ticker,
         [Description("Notices to return (default 50; clamped to 1-500)")] int maxResults = 50,
         [Description("Earliest filing date, YYYY-MM-DD")] string fromDate = null,
         [Description("Latest filing date, YYYY-MM-DD")] string toDate = null,
@@ -715,7 +719,8 @@ public class InsiderTradingTools
                 return result.ToString();
             },
             "GetForm144ProposedSales",
-            $"ticker: {ticker}, fromDate: {fromDate}, toDate: {toDate}, offset: {offset}"
+            $"ticker: {ticker}, fromDate: {fromDate}, toDate: {toDate}, offset: {offset}",
+            lead: ListingIdLead.For(_commonStockRepository, ticker)
         );
     }
 

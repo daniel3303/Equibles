@@ -239,7 +239,9 @@ public class CommonStockRepositoryExtensionsResolveByTickerTests : IDisposable
         var (stock, error) = await _repository.ResolveByTickerIncludingDelisted("TWICE");
 
         stock.Should().BeNull();
-        error.Should().Be("Listed security 'TWICE' is ambiguous.");
+        error
+            .Should()
+            .StartWith("Listed security 'TWICE' is ambiguous. Name the listing by its ID: ");
     }
 
     [Fact]

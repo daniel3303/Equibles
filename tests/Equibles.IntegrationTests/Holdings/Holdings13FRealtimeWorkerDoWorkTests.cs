@@ -541,6 +541,88 @@ public class Holdings13FRealtimeWorkerDoWorkTests : IAsyncLifetime
         logger.Messages.Should().NotBeEmpty();
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task DoWork_CooledUnstoredBacklogAllowsDailyIndexSweep_WhileDueBacklogDefersIt(
+        bool cooled
+    )
+    {
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        var rewound = today.AddDays(-60);
+        await using (var seed = _fixture.CreateDbContext())
+        {
+            seed.Set<RealtimeSweepState>()
+                .Add(
+                    new RealtimeSweepState
+                    {
+                        WorkerName = Holdings13FRealtimeWorker.WorkerStateName,
+                        SweptThrough = rewound,
+                    }
+                );
+            await seed.SaveChangesAsync();
+            var failures = new HoldingsImportFailureRepository(seed);
+            var count = cooled ? 1 : 11;
+            for (var i = 0; i < count; i++)
+                await failures.Record(
+                    $"unstored-{i}",
+                    $"{2000 + i}",
+                    today.AddDays(-2),
+                    new DateOnly(2026, 6, 30),
+                    HoldingsImportFailureReason.Incomplete,
+                    CancellationToken.None
+                );
+            if (cooled)
+                await failures
+                    .GetAll()
+                    .ExecuteUpdateAsync(s =>
+                        s.SetProperty(r => r.NextAttemptAt, DateTime.UtcNow.AddHours(24))
+                    );
+        }
+
+        var edgarClient = Substitute.For<ISecEdgarClient>();
+        edgarClient
+            .GetCompanyFilings(Arg.Any<string>(), null, Arg.Any<DateOnly?>(), Arg.Any<DateOnly?>())
+            .Returns([]);
+        edgarClient
+            .FilingExists(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(true);
+        edgarClient
+            .GetDailyIndex(Arg.Any<DateOnly>(), Arg.Any<CancellationToken>())
+            .Returns(new List<EdgarDailyIndexEntry>());
+
+        var logger = new CapturingLogger<Holdings13FRealtimeWorker>();
+        var worker = Worker(edgarClient, logger);
+
+        await worker.InvokeDoWork(CancellationToken.None);
+
+        await using var verify = _fixture.CreateDbContext();
+        var state = await SweepState(verify);
+        if (cooled)
+        {
+            state
+                .SweptThrough.Should()
+                .Be(
+                    Holdings13FRealtimeWorker.ComputeWindowEnd(today, rewound),
+                    "a cooled unstored backlog is not due and must not block the daily-index sweep"
+                );
+            logger
+                .Messages.Should()
+                .Contain(m => m.Contains("13F real-time ingestion cycle complete"));
+        }
+        else
+        {
+            state
+                .SweptThrough.Should()
+                .Be(rewound, "a due unstored backlog defers the daily-index sweep");
+            logger
+                .Messages.Should()
+                .Contain(m =>
+                    m.Contains("13F due recovery remains; deferring daily-index catch-up")
+                );
+        }
+    }
+
     private static HoldingsImportFailure Failure(
         string accession,
         DateTime nextAttemptAt,

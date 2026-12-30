@@ -34,6 +34,7 @@ using Equibles.Prices.Data.Extensions;
 using Equibles.Sec.Data.Extensions;
 using Equibles.Sec.FinancialFacts.HostedService.Configuration;
 using Equibles.Sec.FinancialFacts.HostedService.Extensions;
+using Equibles.Sec.FinancialFacts.Repositories.Extensions;
 using Equibles.Sec.HostedService.Configuration;
 using Equibles.Sec.HostedService.Extensions;
 using Equibles.Worker.Extensions;
@@ -63,6 +64,7 @@ builder.Services.AddEquiblesFinancialDbContext(
     modules => modules.AddAllModules()
 );
 builder.Services.AddAllRepositories();
+builder.Services.AddFinancialConceptCatalog();
 
 // MassTransit (Postgres SQL transport, no outbox in OSS — consumers publish
 // directly and must be idempotent).

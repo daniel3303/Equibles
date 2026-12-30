@@ -13,6 +13,7 @@ using Equibles.Errors.Data.Models;
 using Equibles.Mcp;
 using Equibles.Mcp.Contracts;
 using Equibles.Mcp.Helpers;
+using Equibles.Prices.Mcp.Captures;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using ModelContextProtocol.Server;
@@ -54,7 +55,7 @@ public class DividendTools
     )]
     public Task<string> GetDividendHistory(
         [Description(
-            "Stock or ETF ticker (AAPL, BRK-A, SCHD), or MIC:TICKER for a non-US listing (XPAR:AIR)"
+            "Stock or ETF ticker (AAPL, BRK-A, SCHD), MIC:TICKER for a non-US listing (XPAR:AIR), or a US listing's ID"
         )]
             string ticker,
         [Description("Earliest ex-dividend date, YYYY-MM-DD")] DateTime? startDate = null,
@@ -88,6 +89,8 @@ public class DividendTools
                 var query = _cashDividendRepository.GetHistoryByListing(listing.Id, start, end);
                 if (!venue)
                     query = query.Where(dividend => dividend.Currency == "USD");
+                if (retired?.Days is { } days)
+                    query = days.Own(query, dividend => dividend.ExDate);
                 var total = await query.CountAsync();
                 var dividends = await query.Skip(offset).Take(maxResults).ToListAsync();
 
@@ -211,10 +214,26 @@ public class DividendTools
                     result.AppendLine(pagingNote);
                 }
 
+                McpResultCapture.Record(
+                    new DividendHistoryCapture(
+                        listing.Id,
+                        EquityListingSymbol.Display(listing),
+                        label,
+                        venue,
+                        dividends,
+                        total,
+                        offset,
+                        start,
+                        end,
+                        retired?.Note
+                    )
+                );
+
                 return retired.Lead(result.ToString());
             },
             "GetDividendHistory",
-            $"ticker: {ticker}"
+            $"ticker: {ticker}",
+            lead: ListingIdLead.For(_commonStockRepository, ticker)
         );
     }
 
@@ -312,7 +331,11 @@ public class DividendTools
                 }
             }
             // After a plain US miss the retired US line is tried before a provider suffix, as prices are.
-            var retired = await _retiredTickers.AfterMiss(ticker, RetiredTickerRead.PriceHistory);
+            var retired = await _retiredTickers.AfterMiss(
+                _commonStockRepository,
+                ticker,
+                RetiredTickerRead.PriceHistory
+            );
             if (retired?.Refusal != null)
                 return (null, null, null, false, retired.Refusal, null);
             if (retired?.Listing != null)

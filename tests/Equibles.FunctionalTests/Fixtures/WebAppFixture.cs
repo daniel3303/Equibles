@@ -158,6 +158,8 @@ public class WebAppFixture : IAsyncLifetime
         // list cached by one test leaks into the next (the export 404 test would see a
         // previous test's two-quarter list and serve a CSV instead).
         Equibles.Holdings.Repositories.InstitutionalHoldingRepository.ResetProcessWideCaches();
+        _app.Services.GetService<Equibles.Sec.FinancialFacts.Repositories.FinancialConceptCatalog>()
+            ?.Invalidate();
 
         if (seed is null)
             return;

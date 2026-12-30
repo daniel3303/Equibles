@@ -19,6 +19,8 @@ internal sealed record BankSumParts(
     /// </summary>
     public bool IsStated { get; init; }
 
+    internal bool IsVerifiedNegative { get; init; }
+
     /// <summary>
     /// Whether each line by itself confirms the nine months a sum is taken from its year by
     /// (<see cref="FilingVintage.ConfirmedNineMonths{T}"/>). Then only the addition is ours, and the sum's
@@ -65,7 +67,12 @@ internal sealed record BankSumParts(
 
     private static bool IsSumOfOneFiling(FinancialFact sum) =>
         sum.BankParts
-            is { IsStated: false, NetInterestIncome: { } interest, NoninterestIncome: { } other }
+            is {
+                IsStated: false,
+                IsVerifiedNegative: false,
+                NetInterestIncome: { } interest,
+                NoninterestIncome: { } other
+            }
         && interest.FinancialConceptId != other.FinancialConceptId
         && interest.Value + other.Value == sum.Value
         && IsStored(interest)

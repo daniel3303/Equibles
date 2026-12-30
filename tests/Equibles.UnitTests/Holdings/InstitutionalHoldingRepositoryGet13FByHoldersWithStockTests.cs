@@ -82,5 +82,11 @@ public class InstitutionalHoldingRepositoryGet13FByHoldersWithStockTests
         rows.Should()
             .OnlyContain(r => r.FilingType == FilingType.Form13F && r.ReportDate == Quarter);
         rows.Should().OnlyContain(r => r.Issuer != null && r.Issuer.Id == stock.Id);
+        rows.Should()
+            .OnlyContain(r =>
+                r.Issuer.Presentation != null
+                && r.Issuer.Presentation.Listing != null
+                && r.Issuer.Presentation.Listing.Ticker == "MSFT"
+            );
     }
 }
