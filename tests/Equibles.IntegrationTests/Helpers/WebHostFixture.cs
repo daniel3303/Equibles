@@ -1,6 +1,7 @@
 using Equibles.Data;
 using Equibles.Holdings.Repositories;
 using Equibles.ParadeDB.EntityFrameworkCore;
+using Equibles.Sec.FinancialFacts.Repositories;
 using Equibles.Web;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.EntityFrameworkCore;
@@ -171,6 +172,7 @@ public class WebHostFixture : IAsyncLifetime
         // list cached by one test leaks into the next (the export/screener "fewer than two
         // quarters" 404 tests would see a previous test's multi-quarter list).
         InstitutionalHoldingRepository.ResetProcessWideCaches();
+        _app.Services.GetService<FinancialConceptCatalog>()?.Invalidate();
 
         if (seed is null)
             return;
