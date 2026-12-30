@@ -23,8 +23,7 @@ internal static class SymbolStartPartitions
         DateOnly from,
         DateOnly through,
         DateTime now,
-        CancellationToken cancellationToken,
-        bool markAbsentIfNew = false
+        CancellationToken cancellationToken
     )
     {
         if (from > through)
@@ -54,7 +53,7 @@ internal static class SymbolStartPartitions
                         OwedFrom = owedFrom,
                         OwedThrough = through,
                         OwedSince = now,
-                        AbsentSince = markAbsentIfNew ? now : null,
+                        AbsentSince = null,
                         UpdatedAt = now,
                     }
                 );

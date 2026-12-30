@@ -17,7 +17,10 @@ public class FinraListingCoverageRepository : BaseRepository<FinraListingCoverag
     {
         return GetAll()
             .Where(row =>
-                row.Dataset == dataset && row.OwedFrom != null && row.OwedThrough != null
+                row.Dataset == dataset
+                && row.AbsentSince == null
+                && row.OwedFrom != null
+                && row.OwedThrough != null
             );
     }
 
@@ -43,7 +46,9 @@ public class FinraListingCoverageRepository : BaseRepository<FinraListingCoverag
     public IQueryable<Guid> GetAllUnresolvedListingIds()
     {
         return GetAll()
-            .Where(row => row.OwedFrom != null && row.OwedThrough != null)
+            .Where(row =>
+                row.AbsentSince == null && row.OwedFrom != null && row.OwedThrough != null
+            )
             .Select(row => row.EquityListingId)
             .Distinct();
     }

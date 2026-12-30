@@ -151,4 +151,24 @@ public class FinraListingCoverageCoordinatorTests
         row.OwedThrough.Should().BeNull();
         row.OwedSince.Should().BeNull();
     }
+
+    [Fact]
+    public void AdvanceWeeklyCursor_SkipsUnpublishedTrailingWeeksWithoutPinning()
+    {
+        var now = new DateTime(2026, 3, 30, 20, 0, 0, DateTimeKind.Utc);
+        var startWeek = new DateOnly(2026, 3, 2);
+        var row = new FinraListingCoverage
+        {
+            OwedFrom = new DateOnly(2026, 3, 2),
+            OwedThrough = new DateOnly(2026, 3, 30),
+            OwedSince = now,
+        };
+        var unpublished = new HashSet<DateOnly> { new(2026, 3, 30), new(2026, 3, 23) };
+
+        FinraListingCoverageCoordinator
+            .AdvanceWeeklyCursor(row, new DateOnly(2026, 3, 16), startWeek, now, unpublished)
+            .Should()
+            .BeTrue();
+        row.OwedThrough.Should().Be(new DateOnly(2026, 3, 9));
+    }
 }

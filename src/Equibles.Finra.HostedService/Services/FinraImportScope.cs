@@ -8,6 +8,7 @@ public static class FinraImportScope
 {
     // The scopes the listing importers write; the older "all", "tickers:" and "stocks:" markers are
     // retired, though the nowcast still admits "all".
+    public const string AllTickersScope = "all";
     public const string ListingUniversePrefix = "listings:";
     public const string WholeUniverseKey = "listings:us";
     public const string ListingFilterPrefix = "listing-filter:";
@@ -43,7 +44,7 @@ public static class FinraImportScope
     public static string Resolve(IReadOnlyCollection<string> tickers)
     {
         if (tickers == null || tickers.Count == 0)
-            return "all";
+            return AllTickersScope;
 
         var normalized = tickers
             .Select(ticker => ticker?.Trim().ToUpperInvariant())
@@ -52,7 +53,7 @@ public static class FinraImportScope
             .OrderBy(ticker => ticker, StringComparer.Ordinal)
             .ToList();
         if (normalized.Count == 0)
-            return "all";
+            return AllTickersScope;
 
         var payload = string.Join('\n', normalized);
         var hash = SHA256.HashData(Encoding.UTF8.GetBytes(payload));

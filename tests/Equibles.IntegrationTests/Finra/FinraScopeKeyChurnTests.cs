@@ -790,6 +790,522 @@ public class FinraScopeKeyChurnTests : IDisposable
         oldRows.Single(r => r.EquityListingId == appleListing.Id).AtsVolume.Should().Be(1_000);
     }
 
+    [Fact]
+    public async Task FirstRunAdoption_LegacyAllMarkers_AdoptsIntoListingsUsAndSkipsStoredListings()
+    {
+        var (_, appleListing) = await SeedStock("AAPL");
+        var (_, msftListing) = await SeedStock("MSFT");
+        var d26 = new DateOnly(2026, 3, 26);
+        var d27 = new DateOnly(2026, 3, 27);
+        var d30 = new DateOnly(2026, 3, 30);
+        var firstImport = BaseNow.UtcDateTime.AddHours(-4);
+        var latestImport = BaseNow.UtcDateTime.AddHours(-1);
+
+        _shortVolumeRepo.Add(
+            new DailyShortVolume
+            {
+                EquityListingId = appleListing.Id,
+                ListedTicker = "AAPL",
+                Date = d26,
+                ShortVolume = 100,
+                TotalVolume = 200,
+            }
+        );
+        await _shortVolumeRepo.SaveChanges();
+
+        _partitionRepo.AddRange([
+            new FinraImportPartition
+            {
+                Dataset = ShortVolumeImportService.Dataset,
+                PartitionDate = d26,
+                ScopeKey = FinraImportScope.AllTickersScope,
+                ImportedAt = firstImport,
+            },
+            new FinraImportPartition
+            {
+                Dataset = ShortVolumeImportService.Dataset,
+                PartitionDate = d27,
+                ScopeKey = FinraImportScope.AllTickersScope,
+                ImportedAt = latestImport,
+            },
+            new FinraImportPartition
+            {
+                Dataset = ShortVolumeImportService.Dataset,
+                PartitionDate = d30,
+                ScopeKey = FinraImportScope.AllTickersScope,
+                ImportedAt = latestImport,
+            },
+        ]);
+        await _partitionRepo.SaveChanges();
+        _dbContext.ChangeTracker.Clear();
+
+        _workerOptions.MinSyncDate = d26.ToDateTime(TimeOnly.MinValue);
+        await CreateShortVolumeService().EnsureAdoptedIfLegacyExists(CancellationToken.None);
+
+        var adopted = await _partitionRepo
+            .GetRange(ShortVolumeImportService.Dataset, FinraImportScope.WholeUniverseKey, d26, d30)
+            .ToDictionaryAsync(p => p.PartitionDate);
+        adopted.Keys.Should().BeEquivalentTo([d26, d27, d30]);
+        adopted[d26].FirstImportedAt.Should().Be(firstImport);
+        adopted[d26].ImportedAt.Should().Be(firstImport);
+
+        var appleCov = await _coverageRepo
+            .GetRow(ShortVolumeImportService.Dataset, appleListing.Id, "AAPL")
+            .SingleAsync();
+        appleCov
+            .OwedFrom.Should()
+            .BeNull("AAPL already has stored rows under the adopted all scope");
+        appleCov.OwedThrough.Should().BeNull();
+
+        var msftCov = await _coverageRepo
+            .GetRow(ShortVolumeImportService.Dataset, msftListing.Id, "MSFT")
+            .SingleAsync();
+        msftCov.OwedFrom.Should().Be(d26);
+        msftCov.OwedThrough.Should().Be(d30);
+    }
+
+    [Fact]
+    public async Task FirstRunAdoption_MatchingLegacyHashWithInteriorGap_OwesInteriorGap()
+    {
+        var (apple, _) = await SeedStock("AAPL");
+        var d24 = new DateOnly(2026, 3, 24);
+        var d25 = new DateOnly(2026, 3, 25);
+        var d26 = new DateOnly(2026, 3, 26);
+        var d27 = new DateOnly(2026, 3, 27);
+        var d30 = new DateOnly(2026, 3, 30);
+        var oldHash = "listings:older-hash";
+        var currentHash = LegacyScope((apple, "AAPL"));
+        var recentImport = BaseNow.UtcDateTime.AddHours(-1);
+
+        // currentHash covers d24, d26, d27, d30, leaving an interior gap at d25.
+        _partitionRepo.AddRange([
+            new FinraImportPartition
+            {
+                Dataset = ShortVolumeImportService.Dataset,
+                PartitionDate = d24,
+                ScopeKey = currentHash,
+                ImportedAt = recentImport,
+            },
+            new FinraImportPartition
+            {
+                Dataset = ShortVolumeImportService.Dataset,
+                PartitionDate = d25,
+                ScopeKey = oldHash,
+                ImportedAt = recentImport,
+            },
+            new FinraImportPartition
+            {
+                Dataset = ShortVolumeImportService.Dataset,
+                PartitionDate = d26,
+                ScopeKey = currentHash,
+                ImportedAt = recentImport,
+            },
+            new FinraImportPartition
+            {
+                Dataset = ShortVolumeImportService.Dataset,
+                PartitionDate = d27,
+                ScopeKey = currentHash,
+                ImportedAt = recentImport,
+            },
+            new FinraImportPartition
+            {
+                Dataset = ShortVolumeImportService.Dataset,
+                PartitionDate = d30,
+                ScopeKey = currentHash,
+                ImportedAt = recentImport,
+            },
+        ]);
+        await _partitionRepo.SaveChanges();
+        _dbContext.ChangeTracker.Clear();
+
+        _workerOptions.MinSyncDate = d24.ToDateTime(TimeOnly.MinValue);
+        _finraClient
+            .GetDailyShortVolume(Arg.Any<DateOnly>(), Arg.Any<CancellationToken>())
+            .Returns(DailyRecords(("AAPL", 500)));
+
+        await CreateShortVolumeService().Import(CancellationToken.None);
+
+        await _finraClient.Received(1).GetDailyShortVolume(d25, Arg.Any<CancellationToken>());
+        await _finraClient.DidNotReceive().GetDailyShortVolume(d24, Arg.Any<CancellationToken>());
+        await _finraClient.DidNotReceive().GetDailyShortVolume(d26, Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task FirstRunAdoption_DirectoryChurnNoExactHashMatch_OwesOnlyUnstoredAndMostRecentGap()
+    {
+        var (_, appleListing) = await SeedStock("AAPL");
+        var (_, newcoListing) = await SeedStock("NEWC");
+        var d24 = new DateOnly(2026, 3, 24);
+        var d25 = new DateOnly(2026, 3, 25);
+        var d26 = new DateOnly(2026, 3, 26);
+        var d27 = new DateOnly(2026, 3, 27);
+        var d30 = new DateOnly(2026, 3, 30);
+
+        _shortVolumeRepo.Add(
+            new DailyShortVolume
+            {
+                EquityListingId = appleListing.Id,
+                ListedTicker = "AAPL",
+                Date = d30,
+                ShortVolume = 100,
+                TotalVolume = 200,
+            }
+        );
+        await _shortVolumeRepo.SaveChanges();
+
+        // Neither hash matches current {AAPL, NEWC}. mostRecentHash covered [d26..d30], leaving
+        // only [d24..d25] uncovered for already-stored AAPL, while unstored NEWC owes [d24..d30].
+        _partitionRepo.AddRange([
+            new FinraImportPartition
+            {
+                Dataset = ShortVolumeImportService.Dataset,
+                PartitionDate = d24,
+                ScopeKey = "listings:older",
+                ImportedAt = BaseNow.UtcDateTime.AddHours(-6),
+            },
+            new FinraImportPartition
+            {
+                Dataset = ShortVolumeImportService.Dataset,
+                PartitionDate = d25,
+                ScopeKey = "listings:older",
+                ImportedAt = BaseNow.UtcDateTime.AddHours(-6),
+            },
+            new FinraImportPartition
+            {
+                Dataset = ShortVolumeImportService.Dataset,
+                PartitionDate = d26,
+                ScopeKey = "listings:most-recent",
+                ImportedAt = BaseNow.UtcDateTime.AddHours(-1),
+            },
+            new FinraImportPartition
+            {
+                Dataset = ShortVolumeImportService.Dataset,
+                PartitionDate = d27,
+                ScopeKey = "listings:most-recent",
+                ImportedAt = BaseNow.UtcDateTime.AddHours(-1),
+            },
+            new FinraImportPartition
+            {
+                Dataset = ShortVolumeImportService.Dataset,
+                PartitionDate = d30,
+                ScopeKey = "listings:most-recent",
+                ImportedAt = BaseNow.UtcDateTime.AddHours(-1),
+            },
+        ]);
+        await _partitionRepo.SaveChanges();
+        _dbContext.ChangeTracker.Clear();
+
+        _workerOptions.MinSyncDate = d24.ToDateTime(TimeOnly.MinValue);
+        await CreateShortVolumeService().EnsureAdoptedIfLegacyExists(CancellationToken.None);
+
+        var appleCov = await _coverageRepo
+            .GetRow(ShortVolumeImportService.Dataset, appleListing.Id, "AAPL")
+            .SingleAsync();
+        appleCov.OwedFrom.Should().Be(d24);
+        appleCov.OwedThrough.Should().Be(d25);
+
+        var newcoCov = await _coverageRepo
+            .GetRow(ShortVolumeImportService.Dataset, newcoListing.Id, "NEWC")
+            .SingleAsync();
+        newcoCov.OwedFrom.Should().Be(d24);
+        newcoCov.OwedThrough.Should().Be(d30);
+    }
+
+    [Fact]
+    public async Task FirstRunAdoption_PreExistingCoverageRowBeforeAdoption_StillAdoptsAndPreservesDebt()
+    {
+        var (apple, appleListing) = await SeedStock("AAPL");
+        var (msft, msftListing) = await SeedStock("MSFT");
+        var d24 = new DateOnly(2026, 3, 24);
+        var d25 = new DateOnly(2026, 3, 25);
+        var d26 = new DateOnly(2026, 3, 26);
+        var currentHash = LegacyScope((apple, "AAPL"), (msft, "MSFT"));
+        var recentImport = BaseNow.UtcDateTime.AddHours(-1);
+
+        // Legacy partitions exist alongside a pre-existing FinraListingCoverage row (e.g. written
+        // by SymbolStartPartitions prior to adoption).
+        _partitionRepo.AddRange([
+            new FinraImportPartition
+            {
+                Dataset = ShortVolumeImportService.Dataset,
+                PartitionDate = d24,
+                ScopeKey = currentHash,
+                ImportedAt = recentImport,
+            },
+            new FinraImportPartition
+            {
+                Dataset = ShortVolumeImportService.Dataset,
+                PartitionDate = d25,
+                ScopeKey = currentHash,
+                ImportedAt = recentImport,
+            },
+            new FinraImportPartition
+            {
+                Dataset = ShortVolumeImportService.Dataset,
+                PartitionDate = d26,
+                ScopeKey = currentHash,
+                ImportedAt = recentImport,
+            },
+        ]);
+        _coverageRepo.Add(
+            new FinraListingCoverage
+            {
+                Dataset = ShortVolumeImportService.Dataset,
+                EquityListingId = appleListing.Id,
+                SourceTicker = "AAPL",
+                OwedFrom = d24,
+                OwedThrough = d25,
+                OwedSince = recentImport,
+                UpdatedAt = recentImport,
+            }
+        );
+        await _partitionRepo.SaveChanges();
+        _dbContext.ChangeTracker.Clear();
+
+        _workerOptions.MinSyncDate = d24.ToDateTime(TimeOnly.MinValue);
+        await CreateShortVolumeService().EnsureAdoptedIfLegacyExists(CancellationToken.None);
+
+        var adopted = await _partitionRepo
+            .GetRange(ShortVolumeImportService.Dataset, FinraImportScope.WholeUniverseKey, d24, d26)
+            .Select(p => p.PartitionDate)
+            .ToListAsync();
+        adopted.Should().BeEquivalentTo([d24, d25, d26]);
+
+        var appleCov = await _coverageRepo
+            .GetRow(ShortVolumeImportService.Dataset, appleListing.Id, "AAPL")
+            .SingleAsync();
+        appleCov.OwedFrom.Should().Be(d24);
+        appleCov.OwedThrough.Should().Be(d25);
+
+        var msftCov = await _coverageRepo
+            .GetRow(ShortVolumeImportService.Dataset, msftListing.Id, "MSFT")
+            .SingleAsync();
+        msftCov.OwedFrom.Should().BeNull();
+        msftCov.OwedThrough.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task DrainOwed_NewestOwedDateFails_PinsListingWithoutRefetchingOlderDates()
+    {
+        await SeedStock("AAPL");
+        var d16 = new DateOnly(2026, 3, 16);
+        var d17 = new DateOnly(2026, 3, 17);
+        var d18 = new DateOnly(2026, 3, 18);
+        var d19 = new DateOnly(2026, 3, 19);
+        var d20 = new DateOnly(2026, 3, 20);
+        _workerOptions.MinSyncDate = d16.ToDateTime(TimeOnly.MinValue);
+        _finraOptions.OwedHistoryCoalesceDays = 0;
+
+        _finraClient
+            .GetDailyShortVolume(Arg.Any<DateOnly>(), Arg.Any<CancellationToken>())
+            .Returns(DailyRecords(("AAPL", 100)));
+        await CreateShortVolumeService().Import(CancellationToken.None);
+
+        var (_, msftListing) = await SeedStock("MSFT");
+        var (_, nvdaListing) = await SeedStock("NVDA");
+        // Seed explicit owed ranges: MSFT owes d16..d20 (will fail on d20 and pin); NVDA owes d16..d18 (not pinned!).
+        _coverageRepo.AddRange([
+            new FinraListingCoverage
+            {
+                Dataset = ShortVolumeImportService.Dataset,
+                EquityListingId = msftListing.Id,
+                SourceTicker = "MSFT",
+                OwedFrom = d16,
+                OwedThrough = d20,
+                OwedSince = BaseNow.UtcDateTime.AddDays(-1),
+                UpdatedAt = BaseNow.UtcDateTime,
+            },
+            new FinraListingCoverage
+            {
+                Dataset = ShortVolumeImportService.Dataset,
+                EquityListingId = nvdaListing.Id,
+                SourceTicker = "NVDA",
+                OwedFrom = d16,
+                OwedThrough = d18,
+                OwedSince = BaseNow.UtcDateTime.AddDays(-1),
+                UpdatedAt = BaseNow.UtcDateTime,
+            },
+        ]);
+        await _coverageRepo.SaveChanges();
+        _dbContext.ChangeTracker.Clear();
+
+        _finraOptions.ShortVolumeBackfillDatesPerCycle = 2;
+        _finraClient.ClearReceivedCalls();
+        _finraClient
+            .GetDailyShortVolume(Arg.Any<DateOnly>(), Arg.Any<CancellationToken>())
+            .Returns(DailyRecords(("MSFT", 200), ("NVDA", 300)));
+        _finraClient
+            .GetDailyShortVolume(d20, Arg.Any<CancellationToken>())
+            .Returns<List<ShortVolumeRecord>>(_ =>
+                throw new InvalidOperationException("Corrupt payload")
+            );
+
+        await CreateShortVolumeService().DrainOwed(CancellationToken.None);
+
+        // d20 failed once -> pinned MSFT -> d19 (only owed by MSFT) was NEVER fetched!
+        await _finraClient.Received(1).GetDailyShortVolume(d20, Arg.Any<CancellationToken>());
+        await _finraClient.DidNotReceive().GetDailyShortVolume(d19, Arg.Any<CancellationToken>());
+        // NVDA (unpinned) still drained d18..d16 once each without infinite spin!
+        await _finraClient.Received(1).GetDailyShortVolume(d18, Arg.Any<CancellationToken>());
+        await _finraClient.Received(1).GetDailyShortVolume(d17, Arg.Any<CancellationToken>());
+        await _finraClient.Received(1).GetDailyShortVolume(d16, Arg.Any<CancellationToken>());
+
+        var msftCov = await _coverageRepo
+            .GetRow(ShortVolumeImportService.Dataset, msftListing.Id, "MSFT")
+            .SingleAsync();
+        msftCov.OwedThrough.Should().Be(d20);
+
+        var nvdaCov = await _coverageRepo
+            .GetRow(ShortVolumeImportService.Dataset, nvdaListing.Id, "NVDA")
+            .SingleAsync();
+        nvdaCov.OwedFrom.Should().BeNull();
+        nvdaCov.OwedThrough.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task OffExchangeImport_UnpublishedCurrentWeeks_CapsNewClaimAndAdvancesPreExistingOwed()
+    {
+        await SeedStock("AAPL");
+        var w0 = new DateOnly(2026, 3, 30); // unpublished current week
+        var w1 = w0.AddDays(-7); // unpublished prior week
+        var w2 = w0.AddDays(-14); // latest published week
+        var w3 = w0.AddDays(-21);
+        var w4 = w0.AddDays(-28);
+        _workerOptions.MinSyncDate = w4.ToDateTime(TimeOnly.MinValue);
+
+        _finraClient
+            .GetWeeklyOffExchangeVolume(Arg.Any<DateOnly>())
+            .Returns(call =>
+            {
+                var week = call.Arg<DateOnly>();
+                return week >= w1 ? [] : WeeklyRecords(("AAPL", 1_000));
+            });
+
+        await CreateOffExchangeService().Import(CancellationToken.None);
+
+        // Add MSFT -> new claim must be capped at latest marked week (w2), NOT unpublished w0!
+        var (_, msftListing) = await SeedStock("MSFT");
+        // Also add NVDA with a pre-existing owed range reaching unpublished w0 (e.g. from SymbolStartPartitions).
+        var (_, nvdaListing) = await SeedStock("NVDA");
+        _coverageRepo.Add(
+            new FinraListingCoverage
+            {
+                Dataset = OffExchangeVolumeImportService.Dataset,
+                EquityListingId = nvdaListing.Id,
+                SourceTicker = "NVDA",
+                OwedFrom = w4,
+                OwedThrough = w0,
+                OwedSince = BaseNow.UtcDateTime.AddDays(-1),
+                UpdatedAt = BaseNow.UtcDateTime,
+            }
+        );
+        await _coverageRepo.SaveChanges();
+        _dbContext.ChangeTracker.Clear();
+
+        _finraClient
+            .GetWeeklyOffExchangeVolume(Arg.Any<DateOnly>())
+            .Returns(call =>
+            {
+                var week = call.Arg<DateOnly>();
+                return week >= w1
+                    ? []
+                    : WeeklyRecords(("AAPL", 1_000), ("MSFT", 500), ("NVDA", 700));
+            });
+
+        await CreateOffExchangeService().Import(CancellationToken.None);
+
+        // Both MSFT and NVDA must have fully cleared their owed ranges despite w0/w1 being unpublished!
+        var msftCov = await _coverageRepo
+            .GetRow(OffExchangeVolumeImportService.Dataset, msftListing.Id, "MSFT")
+            .SingleAsync();
+        msftCov.OwedFrom.Should().BeNull();
+        msftCov.OwedThrough.Should().BeNull();
+
+        var nvdaCov = await _coverageRepo
+            .GetRow(OffExchangeVolumeImportService.Dataset, nvdaListing.Id, "NVDA")
+            .SingleAsync();
+        nvdaCov.OwedFrom.Should().BeNull();
+        nvdaCov.OwedThrough.Should().BeNull();
+
+        // A subsequent cycle must NOT re-download w2..w4!
+        _finraClient.ClearReceivedCalls();
+        await CreateOffExchangeService().Import(CancellationToken.None);
+
+        await _finraClient.DidNotReceive().GetWeeklyOffExchangeVolume(w2);
+        await _finraClient.DidNotReceive().GetWeeklyOffExchangeVolume(w3);
+        await _finraClient.DidNotReceive().GetWeeklyOffExchangeVolume(w4);
+    }
+
+    [Fact]
+    public async Task AbsentListing_PreservesUnfinishedDeepDebtAcrossAbsenceAndUnionsOnReturn()
+    {
+        await SeedStock("AAPL");
+        var (_, msftListing) = await SeedStock("MSFT");
+        var d16 = new DateOnly(2026, 3, 16);
+        var d20 = new DateOnly(2026, 3, 20);
+        var d30 = new DateOnly(2026, 3, 30);
+        _workerOptions.MinSyncDate = d16.ToDateTime(TimeOnly.MinValue);
+        _finraOptions.OwedHistoryCoalesceDays = 7;
+
+        _finraClient
+            .GetDailyShortVolume(Arg.Any<DateOnly>(), Arg.Any<CancellationToken>())
+            .Returns(DailyRecords(("AAPL", 100), ("MSFT", 200)));
+        await CreateShortVolumeService().Import(CancellationToken.None);
+
+        // Give MSFT mature unfinished deep debt [d16..d20] and delist MSFT.
+        var originalOwedSince = BaseNow.UtcDateTime.AddDays(-10);
+        var msftCov = await _coverageRepo
+            .GetRow(ShortVolumeImportService.Dataset, msftListing.Id, "MSFT")
+            .SingleAsync();
+        msftCov.OwedFrom = d16;
+        msftCov.OwedThrough = d20;
+        msftCov.OwedSince = originalOwedSince;
+        var delisted = await _listingRepo.GetAll().SingleAsync(l => l.Id == msftListing.Id);
+        delisted.Active = false;
+        delisted.DelistedOn = d30;
+        await _listingRepo.SaveChanges();
+        _dbContext.ChangeTracker.Clear();
+
+        _finraClient.ClearReceivedCalls();
+        await CreateShortVolumeService().Import(CancellationToken.None);
+
+        // Absent MSFT must NOT be drained and its earlier unfinished debt [d16..d20] must stay intact!
+        await _finraClient
+            .DidNotReceive()
+            .GetDailyShortVolume(Arg.Any<DateOnly>(), Arg.Any<CancellationToken>());
+        var absentCov = await _coverageRepo
+            .GetRow(ShortVolumeImportService.Dataset, msftListing.Id, "MSFT")
+            .AsNoTracking()
+            .SingleAsync();
+        absentCov.AbsentSince.Should().Be(BaseNow.UtcDateTime);
+        absentCov.OwedFrom.Should().Be(d16);
+        absentCov.OwedThrough.Should().Be(d20);
+        absentCov.OwedSince.Should().Be(originalOwedSince);
+
+        // Re-list MSFT -> ReconcileClaims unions [AbsentSince - 7d .. today] with preserved [d16..d20],
+        // keeping originalOwedSince so deep drain runs and backfills d16!
+        var relisted = await _listingRepo.GetAll().SingleAsync(l => l.Id == msftListing.Id);
+        relisted.Active = true;
+        relisted.DelistedOn = null;
+        await _listingRepo.SaveChanges();
+        _dbContext.ChangeTracker.Clear();
+
+        _now = BaseNow.AddHours(2);
+        _finraClient
+            .GetDailyShortVolume(Arg.Any<DateOnly>(), Arg.Any<CancellationToken>())
+            .Returns(DailyRecords(("MSFT", 777)));
+        await CreateShortVolumeService().DrainOwed(CancellationToken.None);
+
+        await _finraClient.Received(1).GetDailyShortVolume(d16, Arg.Any<CancellationToken>());
+        var restoredCov = await _coverageRepo
+            .GetRow(ShortVolumeImportService.Dataset, msftListing.Id, "MSFT")
+            .AsNoTracking()
+            .SingleAsync();
+        restoredCov.AbsentSince.Should().BeNull();
+        restoredCov.OwedFrom.Should().BeNull();
+        restoredCov.OwedThrough.Should().BeNull();
+    }
+
     private sealed class TestableWorker(
         IServiceScopeFactory scopeFactory,
         ErrorReporter errorReporter,

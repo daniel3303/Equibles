@@ -80,15 +80,57 @@ public class OffExchangeVolumeImportService
         _timeProvider = timeProvider;
     }
 
+    /// <summary>
+    /// Adopts legacy <c>all</c> and <c>listings:*</c> partitions onto
+    /// <see cref="FinraImportScope.WholeUniverseKey"/> when any remain unadopted. No-op with zero
+    /// ticker-map queries once adopted.
+    /// </summary>
+    public async Task EnsureAdoptedIfLegacyExists(CancellationToken cancellationToken)
+    {
+        if (FinraImportScope.IsFiltered(_workerOptions.TickersToSync))
+            return;
+
+        var now = _timeProvider.GetUtcNow();
+        var (startWeek, endWeek) = ResolveWeekBounds(now);
+        if (startWeek > endWeek)
+            return;
+
+        using (var checkScope = _scopeFactory.CreateScope())
+        {
+            var partitionRepo =
+                checkScope.ServiceProvider.GetRequiredService<FinraImportPartitionRepository>();
+            if (
+                !await FinraListingCoverageCoordinator.HasUnadoptedLegacyPartitions(
+                    partitionRepo,
+                    Dataset,
+                    cancellationToken
+                )
+            )
+                return;
+        }
+
+        var (tickerMap, _) = await BuildTickerMap(cancellationToken);
+        if (tickerMap.Count == 0)
+            return;
+
+        var formerSymbols = await _tickerMapService.LoadFormerSymbols(cancellationToken);
+        var activeFormerClaims = formerSymbols.ActiveClaims(
+            ListingFormerSymbols.Universe(tickerMap)
+        );
+        await AdoptAndReconcile(
+            tickerMap,
+            activeFormerClaims,
+            startWeek,
+            endWeek,
+            now.UtcDateTime,
+            cancellationToken
+        );
+    }
+
     public async Task Import(CancellationToken cancellationToken)
     {
         var now = _timeProvider.GetUtcNow();
-        var today = UsMarketCalendar.EasternDate(now);
-        var configuredFloor = ToWeekStart(SyncDateResolver.Resolve(default, _workerOptions));
-        var currentDatasetFloor = ToWeekStart(today.AddYears(-1).AddDays(7));
-        var startWeek =
-            configuredFloor > currentDatasetFloor ? configuredFloor : currentDatasetFloor;
-        var endWeek = ToWeekStart(today);
+        var (startWeek, endWeek) = ResolveWeekBounds(now);
 
         if (startWeek > endWeek)
         {
@@ -102,19 +144,7 @@ public class OffExchangeVolumeImportService
         // Ordinal for the same reason as the daily lane: FINRA symbol casing is identity
         // (lowercase suffix = a different security), so a case-insensitive map merges two
         // securities' weekly volumes.
-        var tickerMap = await _tickerMapService.BuildNativeListed(
-            _workerOptions.TickersToSync,
-            cancellationToken,
-            StringComparer.Ordinal
-        );
-        var secondaryListings = await _tickerMapService.BuildSecondaryNativeListed(
-            tickerMap.Keys,
-            _workerOptions.TickersToSync,
-            cancellationToken,
-            StringComparer.Ordinal
-        );
-        foreach (var (ticker, listing) in secondaryListings)
-            tickerMap.TryAdd(ticker, listing);
+        var (tickerMap, secondaryListings) = await BuildTickerMap(cancellationToken);
         if (tickerMap.Count == 0)
         {
             _logger.LogInformation(
@@ -133,9 +163,15 @@ public class OffExchangeVolumeImportService
             ? FinraImportScope.ResolveListingImportScope(tickerMap, _workerOptions.TickersToSync)
             : FinraImportScope.WholeUniverseKey;
 
+        var universe = ListingFormerSymbols.Universe(tickerMap);
+        var formerSymbols = await _tickerMapService.LoadFormerSymbols(cancellationToken);
+        var activeFormerClaims = formerSymbols.ActiveClaims(universe);
+        var eligibleClaimKeys = BuildEligibleClaimKeys(tickerMap, activeFormerClaims);
+
         if (!isFiltered)
             await AdoptAndReconcile(
                 tickerMap,
+                activeFormerClaims,
                 startWeek,
                 endWeek,
                 now.UtcDateTime,
@@ -151,7 +187,13 @@ public class OffExchangeVolumeImportService
         );
         var owedRows = isFiltered
             ? []
-            : await LoadAndPruneOwedRows(startWeek, endWeek, now.UtcDateTime, cancellationToken);
+            : await LoadAndPruneOwedRows(
+                eligibleClaimKeys,
+                startWeek,
+                endWeek,
+                now.UtcDateTime,
+                cancellationToken
+            );
 
         var refreshCutoff = endWeek.AddDays(-7 * CorrectionLookbackWeeks);
         var refreshBefore = now.UtcDateTime - RecentPartitionRefreshInterval;
@@ -179,10 +221,6 @@ public class OffExchangeVolumeImportService
         // A week's rows count for a listing once any of its days falls on or after the date its
         // symbol started naming the listing; earlier weeks belonged to the symbol's earlier holder.
         var symbolStarts = await _tickerMapService.LoadSymbolStarts(cancellationToken);
-        // A former symbol names a renamed listing's week only when its recorded span holds every
-        // day of it.
-        var formerSymbols = await _tickerMapService.LoadFormerSymbols(cancellationToken);
-        var universe = ListingFormerSymbols.Universe(tickerMap);
         // A former symbol yields to every current line that holds it or its class-share spelling,
         // so a filtered import still leaves it to a holder outside the filter.
         var (holders, holderSecondary) = isFiltered
@@ -196,6 +234,8 @@ public class OffExchangeVolumeImportService
             StringComparer.Ordinal,
             holderSecondary
         );
+
+        var unpublishedWeeks = new HashSet<DateOnly>();
 
         foreach (var week in weeks)
         {
@@ -230,8 +270,12 @@ public class OffExchangeVolumeImportService
                     isUnfiltered: !isFiltered,
                     cancellationToken
                 );
-                if (outcome == WeekImportOutcome.Succeeded && !isFiltered)
+                if (outcome == WeekImportOutcome.NotPublished && !isMarked)
+                    unpublishedWeeks.Add(week);
+                else if (outcome == WeekImportOutcome.Succeeded && !isFiltered)
                     await AdvanceOwedCursorsForWholeMarketWeek(
+                        eligibleClaimKeys,
+                        unpublishedWeeks,
                         week,
                         startWeek,
                         now.UtcDateTime,
@@ -245,6 +289,8 @@ public class OffExchangeVolumeImportService
                     admitted,
                     admittedCompressed,
                     recovered,
+                    eligibleClaimKeys,
+                    unpublishedWeeks,
                     startWeek,
                     now.UtcDateTime,
                     cancellationToken
@@ -255,8 +301,54 @@ public class OffExchangeVolumeImportService
         }
     }
 
+    private (DateOnly StartWeek, DateOnly EndWeek) ResolveWeekBounds(DateTimeOffset now)
+    {
+        var today = UsMarketCalendar.EasternDate(now);
+        var configuredFloor = ToWeekStart(SyncDateResolver.Resolve(default, _workerOptions));
+        var currentDatasetFloor = ToWeekStart(today.AddYears(-1).AddDays(7));
+        var startWeek =
+            configuredFloor > currentDatasetFloor ? configuredFloor : currentDatasetFloor;
+        var endWeek = ToWeekStart(today);
+        return (startWeek, endWeek);
+    }
+
+    private async Task<(
+        Dictionary<string, EquityListingReference> TickerMap,
+        Dictionary<string, EquityListingReference> SecondaryListings
+    )> BuildTickerMap(CancellationToken cancellationToken)
+    {
+        var tickerMap = await _tickerMapService.BuildNativeListed(
+            _workerOptions.TickersToSync,
+            cancellationToken,
+            StringComparer.Ordinal
+        );
+        var secondaryListings = await _tickerMapService.BuildSecondaryNativeListed(
+            tickerMap.Keys,
+            _workerOptions.TickersToSync,
+            cancellationToken,
+            StringComparer.Ordinal
+        );
+        foreach (var (ticker, listing) in secondaryListings)
+            tickerMap.TryAdd(ticker, listing);
+        return (tickerMap, secondaryListings);
+    }
+
+    private static HashSet<(Guid EquityListingId, string SourceTicker)> BuildEligibleClaimKeys(
+        IReadOnlyDictionary<string, EquityListingReference> tickerMap,
+        IReadOnlySet<(Guid EquityListingId, string SourceTicker)> activeFormerClaims
+    )
+    {
+        var keys = new HashSet<(Guid, string)>(tickerMap.Count + activeFormerClaims.Count);
+        foreach (var (ticker, listing) in tickerMap)
+            keys.Add((listing.EquityListingId, ticker));
+        foreach (var claim in activeFormerClaims)
+            keys.Add(claim);
+        return keys;
+    }
+
     private async Task AdoptAndReconcile(
         IReadOnlyDictionary<string, EquityListingReference> tickerMap,
+        IReadOnlySet<(Guid EquityListingId, string SourceTicker)> activeFormerClaims,
         DateOnly startWeek,
         DateOnly endWeek,
         DateTime now,
@@ -268,11 +360,21 @@ public class OffExchangeVolumeImportService
             scope.ServiceProvider.GetRequiredService<FinraListingCoverageRepository>();
         var partitionRepo =
             scope.ServiceProvider.GetRequiredService<FinraImportPartitionRepository>();
+        var volumeRepo = scope.ServiceProvider.GetRequiredService<OffExchangeVolumeRepository>();
         await FinraListingCoverageCoordinator.AdoptAndReconcile(
             coverageRepo,
             partitionRepo,
             Dataset,
             tickerMap,
+            activeFormerClaims,
+            async ct =>
+                (
+                    await volumeRepo
+                        .GetAll()
+                        .Select(row => row.EquityListingId)
+                        .Distinct()
+                        .ToListAsync(ct)
+                ).ToHashSet(),
             startWeek,
             endWeek,
             now,
@@ -282,6 +384,7 @@ public class OffExchangeVolumeImportService
     }
 
     private async Task<List<FinraListingCoverage>> LoadAndPruneOwedRows(
+        IReadOnlySet<(Guid EquityListingId, string SourceTicker)> eligibleClaimKeys,
         DateOnly startWeek,
         DateOnly endWeek,
         DateTime now,
@@ -296,6 +399,8 @@ public class OffExchangeVolumeImportService
         var remaining = new List<FinraListingCoverage>(rows.Count);
         foreach (var row in rows)
         {
+            if (!eligibleClaimKeys.Contains((row.EquityListingId, row.SourceTicker)))
+                continue;
             if (FinraListingCoverageCoordinator.PruneEmptyWeeklyRange(row, startWeek, endWeek, now))
                 pruned = true;
             else
@@ -308,6 +413,8 @@ public class OffExchangeVolumeImportService
     }
 
     private async Task AdvanceOwedCursorsForWholeMarketWeek(
+        IReadOnlySet<(Guid EquityListingId, string SourceTicker)> eligibleClaimKeys,
+        IReadOnlySet<DateOnly> unpublishedWeeks,
         DateOnly week,
         DateOnly startWeek,
         DateTime now,
@@ -324,7 +431,17 @@ public class OffExchangeVolumeImportService
         var changed = false;
         foreach (var row in owedRows)
         {
-            if (FinraListingCoverageCoordinator.AdvanceWeeklyCursor(row, week, startWeek, now))
+            if (!eligibleClaimKeys.Contains((row.EquityListingId, row.SourceTicker)))
+                continue;
+            if (
+                FinraListingCoverageCoordinator.AdvanceWeeklyCursor(
+                    row,
+                    week,
+                    startWeek,
+                    now,
+                    unpublishedWeeks
+                )
+            )
                 changed = true;
         }
         if (changed)
@@ -484,6 +601,8 @@ public class OffExchangeVolumeImportService
         IReadOnlyDictionary<string, EquityListingReference> tickerMap,
         IReadOnlyDictionary<string, EquityListingReference> compressedIndex,
         IReadOnlyDictionary<string, EquityListingReference> formerSymbols,
+        IReadOnlySet<(Guid EquityListingId, string SourceTicker)> eligibleClaimKeys,
+        IReadOnlySet<DateOnly> unpublishedWeeks,
         DateOnly startWeek,
         DateTime now,
         CancellationToken cancellationToken
@@ -533,6 +652,8 @@ public class OffExchangeVolumeImportService
             var (imported, newConflicts) = await UpsertWeekDelta(
                 merged.Values,
                 recovered,
+                eligibleClaimKeys,
+                unpublishedWeeks,
                 weekStartDate,
                 startWeek,
                 now,
@@ -703,6 +824,8 @@ public class OffExchangeVolumeImportService
     private async Task<(int Imported, List<AttributionConflict> NewConflicts)> UpsertWeekDelta(
         IEnumerable<OffExchangeVolume> volumes,
         IEnumerable<OffExchangeVolume> recovered,
+        IReadOnlySet<(Guid EquityListingId, string SourceTicker)> eligibleClaimKeys,
+        IReadOnlySet<DateOnly> unpublishedWeeks,
         DateOnly weekStartDate,
         DateOnly startWeek,
         DateTime now,
@@ -715,10 +838,14 @@ public class OffExchangeVolumeImportService
         var coverageRepo =
             scope.ServiceProvider.GetRequiredService<FinraListingCoverageRepository>();
 
-        var owedRows = await coverageRepo
-            .GetOwed(Dataset)
-            .Where(row => row.OwedFrom <= weekStartDate && row.OwedThrough >= weekStartDate)
-            .ToListAsync(cancellationToken);
+        var owedRows = (
+            await coverageRepo
+                .GetOwed(Dataset)
+                .Where(row => row.OwedFrom <= weekStartDate && row.OwedThrough >= weekStartDate)
+                .ToListAsync(cancellationToken)
+        )
+            .Where(row => eligibleClaimKeys.Contains((row.EquityListingId, row.SourceTicker)))
+            .ToList();
         if (owedRows.Count == 0)
             return (0, []);
 
@@ -794,7 +921,13 @@ public class OffExchangeVolumeImportService
             UpsertVolume(repo, existing, volume);
 
         foreach (var row in owedRows)
-            FinraListingCoverageCoordinator.AdvanceWeeklyCursor(row, weekStartDate, startWeek, now);
+            FinraListingCoverageCoordinator.AdvanceWeeklyCursor(
+                row,
+                weekStartDate,
+                startWeek,
+                now,
+                unpublishedWeeks
+            );
 
         // Upserts and cursor advances share the same scoped DbContext and commit atomically.
         await repo.SaveChanges();

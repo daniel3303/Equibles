@@ -313,8 +313,7 @@ public class ListingFormerSymbolService
             from,
             through,
             now,
-            cancellationToken,
-            markAbsentIfNew: true
+            cancellationToken
         );
         await SymbolStartPartitions.ReopenFiltered(_partitions, from, through, cancellationToken);
     }

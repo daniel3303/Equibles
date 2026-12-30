@@ -102,6 +102,54 @@ public class ShortVolumeImportService
         return await _partitionTracker.IsCompleted(Dataset, scopeKey, date, cancellationToken);
     }
 
+    /// <summary>
+    /// Adopts legacy <c>all</c> and <c>listings:*</c> partitions onto
+    /// <see cref="FinraImportScope.WholeUniverseKey"/> when any remain unadopted. No-op with zero
+    /// ticker-map queries once adopted.
+    /// </summary>
+    public async Task EnsureAdoptedIfLegacyExists(CancellationToken cancellationToken)
+    {
+        if (FinraImportScope.IsFiltered(_workerOptions.TickersToSync))
+            return;
+
+        var floor = ResolveFloor();
+        var now = _timeProvider.GetUtcNow();
+        var endDate = UsMarketCalendar.EasternDate(now);
+        if (floor > endDate)
+            return;
+
+        using (var checkScope = _scopeFactory.CreateScope())
+        {
+            var partitionRepo =
+                checkScope.ServiceProvider.GetRequiredService<FinraImportPartitionRepository>();
+            if (
+                !await FinraListingCoverageCoordinator.HasUnadoptedLegacyPartitions(
+                    partitionRepo,
+                    Dataset,
+                    cancellationToken
+                )
+            )
+                return;
+        }
+
+        var tickerMap = await BuildTickerMap(cancellationToken);
+        if (tickerMap.Count == 0)
+            return;
+
+        var formerSymbols = await _tickerMapService.LoadFormerSymbols(cancellationToken);
+        var activeFormerClaims = formerSymbols.ActiveClaims(
+            ListingFormerSymbols.Universe(tickerMap)
+        );
+        await AdoptAndReconcile(
+            tickerMap,
+            activeFormerClaims,
+            floor,
+            endDate,
+            now.UtcDateTime,
+            cancellationToken
+        );
+    }
+
     public async Task Import(CancellationToken cancellationToken)
     {
         var recentProcessed = await ReconcileRecentCore(cancellationToken);
@@ -196,14 +244,24 @@ public class ShortVolumeImportService
             }
         }
 
-        if (!isFiltered)
-            await AdoptAndReconcile(tickerMap, floor, today, now.UtcDateTime, cancellationToken);
-
         var (symbolStarts, formerSymbols, universe, holders) = await LoadOverlayContext(
             tickerMap,
             isFiltered,
             cancellationToken
         );
+        var activeFormerClaims = formerSymbols.ActiveClaims(universe);
+        var eligibleClaimKeys = BuildEligibleClaimKeys(tickerMap, activeFormerClaims);
+
+        if (!isFiltered)
+            await AdoptAndReconcile(
+                tickerMap,
+                activeFormerClaims,
+                floor,
+                today,
+                now.UtcDateTime,
+                cancellationToken
+            );
+
         var admitted = symbolStarts.Admitted(tickerMap, today);
         var recovered = ListingFormerSymbols.Recovered(
             formerSymbols.Overlay(admitted, universe, symbolStarts.Admitted(holders, today), today),
@@ -223,6 +281,7 @@ public class ShortVolumeImportService
         );
         if (outcome == DayImportOutcome.Succeeded && !isFiltered)
             await AdvanceOwedCursorsForWholeMarketDay(
+                eligibleClaimKeys,
                 today,
                 floor,
                 now.UtcDateTime,
@@ -272,8 +331,20 @@ public class ShortVolumeImportService
             ? FinraImportScope.ResolveListingImportScope(tickerMap, _workerOptions.TickersToSync)
             : FinraImportScope.WholeUniverseKey;
 
+        var universe = ListingFormerSymbols.Universe(tickerMap);
+        var formerSymbols = await _tickerMapService.LoadFormerSymbols(cancellationToken);
+        var activeFormerClaims = formerSymbols.ActiveClaims(universe);
+        var eligibleClaimKeys = BuildEligibleClaimKeys(tickerMap, activeFormerClaims);
+
         if (!isFiltered)
-            await AdoptAndReconcile(tickerMap, floor, endDate, now.UtcDateTime, cancellationToken);
+            await AdoptAndReconcile(
+                tickerMap,
+                activeFormerClaims,
+                floor,
+                endDate,
+                now.UtcDateTime,
+                cancellationToken
+            );
 
         var recentStart = endDate.AddDays(-CorrectionLookbackDays);
         if (recentStart < floor)
@@ -300,11 +371,15 @@ public class ShortVolumeImportService
         if (dates.Count == 0)
             return 0;
 
-        var (symbolStarts, formerSymbols, universe, holders) = await LoadOverlayContext(
-            tickerMap,
-            isFiltered,
-            cancellationToken
-        );
+        var symbolStarts = await _tickerMapService.LoadSymbolStarts(cancellationToken);
+        var holders = isFiltered
+            ? (
+                await _tickerMapService.BuildUnfilteredNativeListed(
+                    cancellationToken,
+                    StringComparer.Ordinal
+                )
+            ).Lines
+            : tickerMap;
 
         foreach (var date in dates)
         {
@@ -332,6 +407,7 @@ public class ShortVolumeImportService
             );
             if (outcome == DayImportOutcome.Succeeded && !isFiltered)
                 await AdvanceOwedCursorsForWholeMarketDay(
+                    eligibleClaimKeys,
                     date,
                     floor,
                     now.UtcDateTime,
@@ -388,26 +464,31 @@ public class ShortVolumeImportService
             ? FinraImportScope.ResolveListingImportScope(tickerMap, _workerOptions.TickersToSync)
             : FinraImportScope.WholeUniverseKey;
 
+        var (symbolStarts, formerSymbols, universe, holders) = await LoadOverlayContext(
+            tickerMap,
+            isFiltered,
+            cancellationToken
+        );
+        var activeFormerClaims = formerSymbols.ActiveClaims(universe);
+        var eligibleClaimKeys = BuildEligibleClaimKeys(tickerMap, activeFormerClaims);
+
         if (!isFiltered)
             await AdoptAndReconcile(
                 tickerMap,
+                activeFormerClaims,
                 floor,
                 endDate,
                 startedAt.UtcDateTime,
                 cancellationToken
             );
 
-        var (symbolStarts, formerSymbols, universe, holders) = await LoadOverlayContext(
-            tickerMap,
-            isFiltered,
-            cancellationToken
-        );
-
         var batchSize = Math.Max(1, _finraOptions.ShortVolumeBackfillDatesPerCycle);
         var correctionCutoff = endDate.AddDays(-CorrectionLookbackDays);
         var totalProcessed = 0;
         var wholeMarketCompletedThisPass = new HashSet<DateOnly>();
-        var skippedFailedDates = new HashSet<DateOnly>();
+        var attemptedDates = new HashSet<DateOnly>();
+        var failedUnmarkedDates = new HashSet<DateOnly>();
+        var pinnedKeys = new HashSet<(Guid EquityListingId, string SourceTicker)>();
 
         while (true)
         {
@@ -439,7 +520,7 @@ public class ShortVolumeImportService
                 {
                     if (!UsMarketCalendar.IsTradingDay(date))
                         continue;
-                    if (completed.ContainsKey(date) || skippedFailedDates.Contains(date))
+                    if (completed.ContainsKey(date) || attemptedDates.Contains(date))
                         continue;
                     unmarkedDates.Add(date);
                     if (unmarkedDates.Count >= budget)
@@ -455,6 +536,7 @@ public class ShortVolumeImportService
                     if (deadline is { } limitDate && _timeProvider.GetUtcNow() >= limitDate)
                         return;
 
+                    attemptedDates.Add(date);
                     var admitted = symbolStarts.Admitted(tickerMap, date);
                     var recovered = ListingFormerSymbols.Recovered(
                         formerSymbols.Overlay(
@@ -483,6 +565,7 @@ public class ShortVolumeImportService
                         wholeMarketCompletedThisPass.Add(date);
                         if (!isFiltered)
                             await AdvanceOwedCursorsForWholeMarketDay(
+                                eligibleClaimKeys,
                                 date,
                                 floor,
                                 nowUtc,
@@ -491,7 +574,7 @@ public class ShortVolumeImportService
                     }
                     else
                     {
-                        skippedFailedDates.Add(date);
+                        failedUnmarkedDates.Add(date);
                     }
                 }
 
@@ -502,8 +585,33 @@ public class ShortVolumeImportService
                 return;
 
             // Phase 2: Due per-listing owed dates, newest-first.
-            var owedRows = await LoadAndPruneOwedRows(floor, endDate, nowUtc, cancellationToken);
+            var owedRows = await LoadAndPruneOwedRows(
+                eligibleClaimKeys,
+                floor,
+                endDate,
+                nowUtc,
+                cancellationToken
+            );
             if (owedRows.Count == 0)
+                return;
+
+            if (failedUnmarkedDates.Count > 0)
+            {
+                foreach (var row in owedRows)
+                {
+                    if (
+                        row.OwedFrom is { } from
+                        && row.OwedThrough is { } through
+                        && failedUnmarkedDates.Any(d => from <= d && d <= through)
+                    )
+                        pinnedKeys.Add((row.EquityListingId, row.SourceTicker));
+                }
+            }
+
+            var unpinnedRows = owedRows
+                .Where(row => !pinnedKeys.Contains((row.EquityListingId, row.SourceTicker)))
+                .ToList();
+            if (unpinnedRows.Count == 0)
                 return;
 
             var recentSessionCutoff = FinraListingCoverageCoordinator.RecentSessionCutoff(
@@ -524,10 +632,10 @@ public class ShortVolumeImportService
             var dueDates = new List<DateOnly>();
             for (var date = endDate; date >= minEligibleDate; date = date.AddDays(-1))
             {
-                if (!UsMarketCalendar.IsTradingDay(date) || skippedFailedDates.Contains(date))
+                if (!UsMarketCalendar.IsTradingDay(date) || attemptedDates.Contains(date))
                     continue;
                 if (
-                    owedRows.Any(row =>
+                    unpinnedRows.Any(row =>
                         row.OwedFrom is { } from
                         && row.OwedThrough is { } through
                         && from <= date
@@ -550,9 +658,30 @@ public class ShortVolumeImportService
                 if (deadline is { } limitDate && _timeProvider.GetUtcNow() >= limitDate)
                     return;
 
+                // If an earlier date in this batch failed and pinned every row covering this date,
+                // skip fetching it because none of those cursors can advance past the failed date.
+                if (
+                    !unpinnedRows.Any(row =>
+                        !pinnedKeys.Contains((row.EquityListingId, row.SourceTicker))
+                        && row.OwedFrom is { } from
+                        && row.OwedThrough is { } through
+                        && from <= date
+                        && date <= through
+                    )
+                )
+                    continue;
+
+                var activeUnpinnedKeys =
+                    pinnedKeys.Count == 0
+                        ? eligibleClaimKeys
+                        : eligibleClaimKeys.Where(key => !pinnedKeys.Contains(key)).ToHashSet();
+
+                attemptedDates.Add(date);
+
                 if (wholeMarketCompletedThisPass.Contains(date))
                 {
                     await AdvanceOwedCursorsForWholeMarketDay(
+                        activeUnpinnedKeys,
                         date,
                         floor,
                         nowUtc,
@@ -592,6 +721,7 @@ public class ShortVolumeImportService
                     {
                         wholeMarketCompletedThisPass.Add(date);
                         await AdvanceOwedCursorsForWholeMarketDay(
+                            activeUnpinnedKeys,
                             date,
                             floor,
                             nowUtc,
@@ -600,7 +730,7 @@ public class ShortVolumeImportService
                     }
                     else
                     {
-                        skippedFailedDates.Add(date);
+                        PinRowsCoveringOrAbove(unpinnedRows, date, pinnedKeys);
                     }
                 }
                 else
@@ -609,6 +739,7 @@ public class ShortVolumeImportService
                         date,
                         admitted,
                         recovered,
+                        activeUnpinnedKeys,
                         floor,
                         nowUtc,
                         cancellationToken
@@ -617,10 +748,36 @@ public class ShortVolumeImportService
                     if (outcome == DayImportOutcome.TransportError)
                         return;
                     if (outcome != DayImportOutcome.Succeeded)
-                        skippedFailedDates.Add(date);
+                        PinRowsCoveringOrAbove(unpinnedRows, date, pinnedKeys);
                 }
             }
         }
+    }
+
+    private static void PinRowsCoveringOrAbove(
+        List<FinraListingCoverage> rows,
+        DateOnly failedDate,
+        HashSet<(Guid EquityListingId, string SourceTicker)> pinnedKeys
+    )
+    {
+        foreach (var row in rows)
+        {
+            if (row.OwedThrough is { } through && through >= failedDate)
+                pinnedKeys.Add((row.EquityListingId, row.SourceTicker));
+        }
+    }
+
+    private static HashSet<(Guid EquityListingId, string SourceTicker)> BuildEligibleClaimKeys(
+        IReadOnlyDictionary<string, EquityListingReference> tickerMap,
+        IReadOnlySet<(Guid EquityListingId, string SourceTicker)> activeFormerClaims
+    )
+    {
+        var keys = new HashSet<(Guid, string)>(tickerMap.Count + activeFormerClaims.Count);
+        foreach (var (ticker, listing) in tickerMap)
+            keys.Add((listing.EquityListingId, ticker));
+        foreach (var claim in activeFormerClaims)
+            keys.Add(claim);
+        return keys;
     }
 
     private DateOnly ResolveFloor()
@@ -684,6 +841,7 @@ public class ShortVolumeImportService
 
     private async Task AdoptAndReconcile(
         IReadOnlyDictionary<string, EquityListingReference> tickerMap,
+        IReadOnlySet<(Guid EquityListingId, string SourceTicker)> activeFormerClaims,
         DateOnly floor,
         DateOnly endDate,
         DateTime now,
@@ -695,11 +853,21 @@ public class ShortVolumeImportService
             scope.ServiceProvider.GetRequiredService<FinraListingCoverageRepository>();
         var partitionRepo =
             scope.ServiceProvider.GetRequiredService<FinraImportPartitionRepository>();
+        var volumeRepo = scope.ServiceProvider.GetRequiredService<DailyShortVolumeRepository>();
         await FinraListingCoverageCoordinator.AdoptAndReconcile(
             coverageRepo,
             partitionRepo,
             Dataset,
             tickerMap,
+            activeFormerClaims,
+            async ct =>
+                (
+                    await volumeRepo
+                        .GetAll()
+                        .Select(row => row.EquityListingId)
+                        .Distinct()
+                        .ToListAsync(ct)
+                ).ToHashSet(),
             floor,
             endDate,
             now,
@@ -709,6 +877,7 @@ public class ShortVolumeImportService
     }
 
     private async Task<List<FinraListingCoverage>> LoadAndPruneOwedRows(
+        IReadOnlySet<(Guid EquityListingId, string SourceTicker)> eligibleClaimKeys,
         DateOnly floor,
         DateOnly endDate,
         DateTime now,
@@ -723,6 +892,9 @@ public class ShortVolumeImportService
         var remaining = new List<FinraListingCoverage>(rows.Count);
         foreach (var row in rows)
         {
+            // Never prune or drain coverage for a claim not present in this run's active universe.
+            if (!eligibleClaimKeys.Contains((row.EquityListingId, row.SourceTicker)))
+                continue;
             if (FinraListingCoverageCoordinator.PruneEmptyDailyRange(row, floor, endDate, now))
                 pruned = true;
             else
@@ -735,6 +907,7 @@ public class ShortVolumeImportService
     }
 
     private async Task AdvanceOwedCursorsForWholeMarketDay(
+        IReadOnlySet<(Guid EquityListingId, string SourceTicker)> eligibleClaimKeys,
         DateOnly date,
         DateOnly floor,
         DateTime now,
@@ -751,6 +924,8 @@ public class ShortVolumeImportService
         var changed = false;
         foreach (var row in owedRows)
         {
+            if (!eligibleClaimKeys.Contains((row.EquityListingId, row.SourceTicker)))
+                continue;
             if (FinraListingCoverageCoordinator.AdvanceDailyCursor(row, date, floor, now))
                 changed = true;
         }
@@ -915,6 +1090,7 @@ public class ShortVolumeImportService
         DateOnly date,
         IReadOnlyDictionary<string, EquityListingReference> tickerMap,
         IReadOnlyDictionary<string, EquityListingReference> formerSymbols,
+        IReadOnlySet<(Guid EquityListingId, string SourceTicker)> eligibleClaimKeys,
         DateOnly floor,
         DateTime now,
         CancellationToken cancellationToken
@@ -941,6 +1117,7 @@ public class ShortVolumeImportService
                 aggregated.Values,
                 recovered,
                 collisionOnlyStocks,
+                eligibleClaimKeys,
                 date,
                 floor,
                 now,
@@ -1095,6 +1272,7 @@ public class ShortVolumeImportService
         IEnumerable<DailyShortVolume> volumes,
         IEnumerable<DailyShortVolume> recovered,
         IReadOnlyDictionary<Guid, string> collisionOnlyListings,
+        IReadOnlySet<(Guid EquityListingId, string SourceTicker)> eligibleClaimKeys,
         DateOnly date,
         DateOnly floor,
         DateTime now,
@@ -1107,10 +1285,14 @@ public class ShortVolumeImportService
         var coverageRepo =
             scope.ServiceProvider.GetRequiredService<FinraListingCoverageRepository>();
 
-        var owedRows = await coverageRepo
-            .GetOwed(Dataset)
-            .Where(row => row.OwedFrom <= date && row.OwedThrough >= date)
-            .ToListAsync(cancellationToken);
+        var owedRows = (
+            await coverageRepo
+                .GetOwed(Dataset)
+                .Where(row => row.OwedFrom <= date && row.OwedThrough >= date)
+                .ToListAsync(cancellationToken)
+        )
+            .Where(row => eligibleClaimKeys.Contains((row.EquityListingId, row.SourceTicker)))
+            .ToList();
         if (owedRows.Count == 0)
             return (0, []);
 

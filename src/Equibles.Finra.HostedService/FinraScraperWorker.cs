@@ -69,6 +69,8 @@ public class FinraScraperWorker : BaseScraperWorker
 
         var etDate = EveningWindowDate();
         var inTradingEveningWindow = etDate != null && UsMarketCalendar.IsTradingDay(etDate.Value);
+        if (inTradingEveningWindow)
+            await EnsureLegacyPartitionsAdopted(stoppingToken);
         var shortVolumeOutstanding =
             inTradingEveningWindow && await ShortVolumeOutstanding(etDate.Value, stoppingToken);
 
@@ -160,6 +162,9 @@ public class FinraScraperWorker : BaseScraperWorker
             return;
 
         _symbolStartsRefreshedAt = now;
+        // Adopt any legacy partition markers before symbol-start or former-symbol refreshes can
+        // write coverage rows.
+        await EnsureLegacyPartitionsAdopted(stoppingToken);
         // First, so a fund's rows that belong to a known earlier company move there before the symbol
         // starts could withdraw them.
         await RefreshAlone(
@@ -220,6 +225,17 @@ public class FinraScraperWorker : BaseScraperWorker
             );
             await ErrorReporter.Report(ErrorSource, context, ex);
         }
+    }
+
+    private async Task EnsureLegacyPartitionsAdopted(CancellationToken stoppingToken)
+    {
+        await using var scope = ScopeFactory.CreateAsyncScope();
+        var shortVolume = scope.ServiceProvider.GetService<ShortVolumeImportService>();
+        if (shortVolume != null)
+            await shortVolume.EnsureAdoptedIfLegacyExists(stoppingToken);
+        var offExchange = scope.ServiceProvider.GetService<OffExchangeVolumeImportService>();
+        if (offExchange != null)
+            await offExchange.EnsureAdoptedIfLegacyExists(stoppingToken);
     }
 
     private async Task RunShortVolumeImportToday(CancellationToken stoppingToken)

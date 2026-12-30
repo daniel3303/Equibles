@@ -7,8 +7,9 @@ using Microsoft.EntityFrameworkCore;
 namespace Equibles.Finra.HostedService.Services;
 
 /// <summary>
-/// Adopts legacy hashed whole-universe partition markers onto <see cref="FinraImportScope.WholeUniverseKey"/>,
-/// reconciles per-listing coverage claims, and manages owed-range coalescing and cursor advancement.
+/// Adopts legacy whole-universe partition markers (<c>all</c> and <c>listings:*</c>) onto
+/// <see cref="FinraImportScope.WholeUniverseKey"/>, reconciles per-listing coverage claims, and
+/// manages owed-range coalescing and cursor advancement.
 /// </summary>
 internal static class FinraListingCoverageCoordinator
 {
@@ -177,13 +178,20 @@ internal static class FinraListingCoverageCoordinator
         FinraListingCoverage row,
         DateOnly processedWeek,
         DateOnly startWeek,
-        DateTime now
+        DateTime now,
+        IReadOnlySet<DateOnly> unpublishedWeeks = null
     )
     {
         if (row.OwedFrom is not { } owedFrom || row.OwedThrough is not { } owedThrough)
             return false;
 
         var highestOwedWeek = ToWeekStart(owedThrough);
+        // Unpublished trailing weeks FINRA has not released yet must not pin older published weeks.
+        if (unpublishedWeeks != null)
+        {
+            while (highestOwedWeek > processedWeek && unpublishedWeeks.Contains(highestOwedWeek))
+                highestOwedWeek = highestOwedWeek.AddDays(-7);
+        }
         if (highestOwedWeek > processedWeek)
             return false;
 
@@ -201,11 +209,41 @@ internal static class FinraListingCoverageCoordinator
         return true;
     }
 
+    public static async Task<bool> HasUnadoptedLegacyPartitions(
+        FinraImportPartitionRepository partitionRepo,
+        string dataset,
+        CancellationToken cancellationToken
+    )
+    {
+        var legacyDates = partitionRepo
+            .GetAll()
+            .Where(p =>
+                p.Dataset == dataset
+                && (
+                    p.ScopeKey == FinraImportScope.AllTickersScope
+                    || (
+                        p.ScopeKey.StartsWith(FinraImportScope.ListingUniversePrefix)
+                        && p.ScopeKey != FinraImportScope.WholeUniverseKey
+                    )
+                )
+            )
+            .Select(p => p.PartitionDate);
+        var wholeDates = partitionRepo
+            .GetAll()
+            .Where(p => p.Dataset == dataset && p.ScopeKey == FinraImportScope.WholeUniverseKey)
+            .Select(p => p.PartitionDate);
+        return await legacyDates
+            .Where(date => !wholeDates.Contains(date))
+            .AnyAsync(cancellationToken);
+    }
+
     public static async Task AdoptAndReconcile(
         FinraListingCoverageRepository coverageRepo,
         FinraImportPartitionRepository partitionRepo,
         string dataset,
         IReadOnlyDictionary<string, EquityListingReference> tickerMap,
+        IReadOnlySet<(Guid EquityListingId, string SourceTicker)> activeFormerClaims,
+        Func<CancellationToken, Task<HashSet<Guid>>> loadStoredListingIds,
         DateOnly floor,
         DateOnly endDate,
         DateTime now,
@@ -217,13 +255,17 @@ internal static class FinraListingCoverageCoordinator
             return;
 
         var hasCoverage = await coverageRepo.GetByDataset(dataset).AnyAsync(cancellationToken);
-        if (!hasCoverage)
+        var needsAdoption =
+            !hasCoverage
+            || await HasUnadoptedLegacyPartitions(partitionRepo, dataset, cancellationToken);
+        if (needsAdoption)
         {
             await AdoptFirstRun(
                 coverageRepo,
                 partitionRepo,
                 dataset,
                 tickerMap,
+                loadStoredListingIds,
                 floor,
                 endDate,
                 now,
@@ -238,6 +280,7 @@ internal static class FinraListingCoverageCoordinator
             partitionRepo,
             dataset,
             tickerMap,
+            activeFormerClaims,
             floor,
             endDate,
             now,
@@ -251,6 +294,7 @@ internal static class FinraListingCoverageCoordinator
         FinraImportPartitionRepository partitionRepo,
         string dataset,
         IReadOnlyDictionary<string, EquityListingReference> tickerMap,
+        Func<CancellationToken, Task<HashSet<Guid>>> loadStoredListingIds,
         DateOnly floor,
         DateOnly endDate,
         DateTime now,
@@ -262,7 +306,10 @@ internal static class FinraListingCoverageCoordinator
             .GetAll()
             .Where(p =>
                 p.Dataset == dataset
-                && p.ScopeKey.StartsWith(FinraImportScope.ListingUniversePrefix)
+                && (
+                    p.ScopeKey == FinraImportScope.AllTickersScope
+                    || p.ScopeKey.StartsWith(FinraImportScope.ListingUniversePrefix)
+                )
             )
             .ToListAsync(cancellationToken);
 
@@ -273,10 +320,17 @@ internal static class FinraListingCoverageCoordinator
             .Where(p => p.ScopeKey != FinraImportScope.WholeUniverseKey)
             .ToList();
 
+        var wholeDatesInRange = existingWhole
+            .Keys.Where(date => date >= floor && date <= endDate)
+            .ToHashSet();
+
         foreach (var group in legacyRows.GroupBy(p => p.PartitionDate))
         {
             var firstImportedAt = group.Min(p => p.FirstImportedAt ?? p.ImportedAt);
             var importedAt = group.Max(p => p.ImportedAt);
+            if (group.Key >= floor && group.Key <= endDate)
+                wholeDatesInRange.Add(group.Key);
+
             if (existingWhole.TryGetValue(group.Key, out var whole))
             {
                 var existingFirst = whole.FirstImportedAt ?? whole.ImportedAt;
@@ -300,24 +354,27 @@ internal static class FinraListingCoverageCoordinator
             }
         }
 
-        DateOnly? owedFrom = null;
-        DateOnly? owedThrough = null;
-        DateTime? owedSince = null;
+        // For weekly off-exchange, cap newly seeded claims to the newest marked/published week so
+        // unpublished current/future weeks never pin cursor advancement.
+        DateOnly? claimUpperBound = isWeekly
+            ? (wholeDatesInRange.Count > 0 ? wholeDatesInRange.Max() : null)
+            : endDate;
 
-        var markedLegacyDates = legacyRows
+        DateOnly? sharedOwedFrom = null;
+        DateOnly? sharedOwedThrough = null;
+        HashSet<Guid> storedListingIds = null;
+        var oweFullRangeForUnstored = false;
+
+        var legacyInRange = legacyRows
             .Where(p => p.PartitionDate >= floor && p.PartitionDate <= endDate)
-            .Select(p => p.PartitionDate)
-            .ToHashSet();
+            .ToList();
+        var markedLegacyDates = legacyInRange.Select(p => p.PartitionDate).ToHashSet();
 
         if (markedLegacyDates.Count > 0)
         {
             var legacyScopeKey = FinraImportScope.ResolveListingUniverse(tickerMap);
-            var legacyCoveredDates = legacyRows
-                .Where(p =>
-                    p.ScopeKey == legacyScopeKey
-                    && p.PartitionDate >= floor
-                    && p.PartitionDate <= endDate
-                )
+            var legacyCoveredDates = legacyInRange
+                .Where(p => p.ScopeKey == legacyScopeKey)
                 .Select(p => p.PartitionDate)
                 .ToHashSet();
 
@@ -325,54 +382,100 @@ internal static class FinraListingCoverageCoordinator
             {
                 if (legacyCoveredDates.Count > 0)
                 {
-                    var oldestCovered = legacyCoveredDates.Min();
-                    var tailThrough = isWeekly
-                        ? oldestCovered.AddDays(-7)
-                        : oldestCovered.AddDays(-1);
-                    if (tailThrough >= floor)
-                    {
-                        owedFrom = floor;
-                        owedThrough = tailThrough;
-                        owedSince = now;
-                    }
-                    else
-                    {
-                        var uncovered = markedLegacyDates
-                            .Where(date => !legacyCoveredDates.Contains(date))
-                            .ToList();
-                        owedFrom = uncovered.Min();
-                        owedThrough = uncovered.Max();
-                        owedSince = now;
-                    }
+                    var uncovered = markedLegacyDates
+                        .Where(date => !legacyCoveredDates.Contains(date))
+                        .ToList();
+                    sharedOwedFrom = uncovered.Min();
+                    sharedOwedThrough = uncovered.Max();
                 }
                 else
                 {
-                    owedFrom = floor;
-                    owedThrough = endDate;
-                    owedSince = now;
+                    // Directory churn invalidated the exact legacy hash: avoid replaying the
+                    // whole corpus for listings already present in the dataset by measuring gaps
+                    // against the most recently imported legacy scope, while giving unstored
+                    // listings the full range.
+                    var mostRecentScopeKey = legacyInRange
+                        .GroupBy(p => p.ScopeKey, StringComparer.Ordinal)
+                        .OrderByDescending(g => g.Max(p => p.ImportedAt))
+                        .First()
+                        .Key;
+                    var mostRecentCovered = legacyInRange
+                        .Where(p => p.ScopeKey == mostRecentScopeKey)
+                        .Select(p => p.PartitionDate)
+                        .ToHashSet();
+                    var mostRecentUncovered = markedLegacyDates
+                        .Where(date => !mostRecentCovered.Contains(date))
+                        .ToList();
+                    if (mostRecentUncovered.Count > 0)
+                    {
+                        sharedOwedFrom = mostRecentUncovered.Min();
+                        sharedOwedThrough = mostRecentUncovered.Max();
+                    }
+
+                    storedListingIds = await loadStoredListingIds(cancellationToken);
+                    oweFullRangeForUnstored = true;
                 }
             }
         }
 
+        // Load any pre-existing coverage rows (e.g. written by SymbolStartPartitions prior to
+        // adoption) so adoption merges into them rather than inserting duplicate keys.
+        var existingCoverage = (
+            await coverageRepo.GetByDataset(dataset).ToListAsync(cancellationToken)
+        ).ToDictionary(row => (row.EquityListingId, row.SourceTicker));
+
         var seen = new HashSet<(Guid, string)>();
         foreach (var (ticker, listing) in tickerMap)
         {
-            if (!seen.Add((listing.EquityListingId, ticker)))
+            var key = (listing.EquityListingId, ticker);
+            if (!seen.Add(key))
                 continue;
 
-            coverageRepo.Add(
-                new FinraListingCoverage
+            DateOnly? owedFrom;
+            DateOnly? owedThrough;
+            if (oweFullRangeForUnstored && !storedListingIds.Contains(listing.EquityListingId))
+            {
+                if (claimUpperBound is { } upper && floor <= upper)
                 {
-                    Dataset = dataset,
-                    EquityListingId = listing.EquityListingId,
-                    SourceTicker = ticker,
-                    OwedFrom = owedFrom,
-                    OwedThrough = owedThrough,
-                    OwedSince = owedSince,
-                    AbsentSince = null,
-                    UpdatedAt = now,
+                    owedFrom = floor;
+                    owedThrough = upper;
                 }
-            );
+                else
+                {
+                    owedFrom = null;
+                    owedThrough = null;
+                }
+            }
+            else
+            {
+                owedFrom = sharedOwedFrom;
+                owedThrough = sharedOwedThrough;
+            }
+
+            if (existingCoverage.TryGetValue(key, out var existingRow))
+            {
+                existingRow.AbsentSince = null;
+                if (owedFrom is { } from && owedThrough is { } through && from <= through)
+                    OweRange(existingRow, from, through, now);
+                else
+                    existingRow.UpdatedAt = now;
+            }
+            else
+            {
+                coverageRepo.Add(
+                    new FinraListingCoverage
+                    {
+                        Dataset = dataset,
+                        EquityListingId = listing.EquityListingId,
+                        SourceTicker = ticker,
+                        OwedFrom = owedFrom,
+                        OwedThrough = owedThrough,
+                        OwedSince = owedFrom != null ? now : null,
+                        AbsentSince = null,
+                        UpdatedAt = now,
+                    }
+                );
+            }
         }
 
         await coverageRepo.SaveChanges();
@@ -383,6 +486,7 @@ internal static class FinraListingCoverageCoordinator
         FinraImportPartitionRepository partitionRepo,
         string dataset,
         IReadOnlyDictionary<string, EquityListingReference> tickerMap,
+        IReadOnlySet<(Guid EquityListingId, string SourceTicker)> activeFormerClaims,
         DateOnly floor,
         DateOnly endDate,
         DateTime now,
@@ -392,11 +496,19 @@ internal static class FinraListingCoverageCoordinator
     {
         var existingRows = await coverageRepo.GetByDataset(dataset).ToListAsync(cancellationToken);
         var byKey = existingRows.ToDictionary(row => (row.EquityListingId, row.SourceTicker));
-        var hasWholeUniverseMarkers = await partitionRepo
+        var latestMarkedDate = await partitionRepo
             .GetRange(dataset, FinraImportScope.WholeUniverseKey, floor, endDate)
-            .AnyAsync(cancellationToken);
+            .Select(p => (DateOnly?)p.PartitionDate)
+            .MaxAsync(cancellationToken);
+        var hasWholeUniverseMarkers = latestMarkedDate != null;
+        DateOnly? claimUpperBound = isWeekly
+            ? latestMarkedDate
+            : (hasWholeUniverseMarkers ? endDate : null);
 
-        var existingActiveCount = existingRows.Count(row => row.AbsentSince == null);
+        var existingActiveCount = existingRows.Count(row =>
+            row.AbsentSince == null
+            && !activeFormerClaims.Contains((row.EquityListingId, row.SourceTicker))
+        );
         // Protect against a transient bad directory read marking the whole market absent.
         var skipAbsenceMarking =
             existingActiveCount > 0 && tickerMap.Count * 2 < existingActiveCount;
@@ -412,15 +524,16 @@ internal static class FinraListingCoverageCoordinator
 
             if (!byKey.TryGetValue(key, out var row))
             {
+                var hasDebt = claimUpperBound is { } upper && floor <= upper;
                 coverageRepo.Add(
                     new FinraListingCoverage
                     {
                         Dataset = dataset,
                         EquityListingId = listing.EquityListingId,
                         SourceTicker = ticker,
-                        OwedFrom = hasWholeUniverseMarkers ? floor : null,
-                        OwedThrough = hasWholeUniverseMarkers ? endDate : null,
-                        OwedSince = hasWholeUniverseMarkers ? now : null,
+                        OwedFrom = hasDebt ? floor : null,
+                        OwedThrough = hasDebt ? claimUpperBound : null,
+                        OwedSince = hasDebt ? now : null,
                         AbsentSince = null,
                         UpdatedAt = now,
                     }
@@ -437,8 +550,8 @@ internal static class FinraListingCoverageCoordinator
 
                 row.AbsentSince = null;
                 row.LastConflictDate = null;
-                if (hasWholeUniverseMarkers && returnFrom <= endDate)
-                    OweRange(row, returnFrom, endDate, now);
+                if (claimUpperBound is { } upper && returnFrom <= upper)
+                    OweRange(row, returnFrom, upper, now);
                 row.UpdatedAt = now;
                 changed = true;
             }
@@ -448,9 +561,11 @@ internal static class FinraListingCoverageCoordinator
         {
             foreach (var row in existingRows)
             {
+                var key = (row.EquityListingId, row.SourceTicker);
                 if (
                     row.AbsentSince == null
-                    && !activeKeys.Contains((row.EquityListingId, row.SourceTicker))
+                    && !activeKeys.Contains(key)
+                    && !activeFormerClaims.Contains(key)
                 )
                 {
                     row.AbsentSince = now;
