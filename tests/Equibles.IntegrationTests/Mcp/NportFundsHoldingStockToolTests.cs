@@ -87,6 +87,40 @@ public class NportFundsHoldingStockToolTests : IDisposable
         result.Should().NotContain("Cusip Only Fund");
     }
 
+    // A company's closed line had the same ticker as the one it lists now, and another security.
+    [Fact]
+    public async Task GetFundsHoldingStock_ByListingId_ReadsThatLinesSecurityAlone()
+    {
+        const string closedCusip = "123456789";
+        var stock = SeedStock("BACK", HeldCusip);
+        var security = new EquitySecurity
+        {
+            Issuer = stock,
+            EquityIssuerId = stock.Id,
+            Cusip = closedCusip,
+        };
+        security.Listings.Add(
+            new EquityListing
+            {
+                Security = security,
+                EquitySecurityId = security.Id,
+                Ticker = "BACK",
+                MarketCountryCode = "US",
+                Active = false,
+                DelistedOn = new DateOnly(2009, 3, 2),
+            }
+        );
+        _dbContext.Add(security);
+        EquityIssuer fund = SeedStock("VOO", cusip: null, cik: "0000036405");
+        AddPosition(fund, "S000000001", "Current Fund", HeldCusip, null, 5_000m);
+        AddPosition(fund, "S000000002", "Closed Fund", closedCusip, null, 4_000m);
+        await _dbContext.SaveChangesAsync();
+
+        var result = await _tools.GetFundsHoldingStock($"{stock.Presentation.Listing.Id}");
+
+        result.Should().Contain("Current Fund").And.NotContain("Closed Fund");
+    }
+
     [Fact]
     public async Task GetFundsHoldingStock_NoFundHoldsTheStock_ReturnsEmptyMessage()
     {

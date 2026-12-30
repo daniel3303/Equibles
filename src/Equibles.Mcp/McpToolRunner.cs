@@ -13,10 +13,31 @@ public class McpToolRunner
         _reportError = reportError;
     }
 
+    /// <summary>
+    /// Runs one tool call. <paramref name="lead"/>, when given, is read after the answer and opens it; a null opening
+    /// leaves the answer as it is.
+    /// </summary>
     public Task<string> Execute(
         Func<Task<string>> action,
         string toolName,
         string context,
-        string errorMessage = null
-    ) => McpToolExecutor.Execute(action, _logger, toolName, context, _reportError, errorMessage);
+        string errorMessage = null,
+        Func<Task<string>> lead = null
+    ) =>
+        McpToolExecutor.Execute(
+            lead == null ? action : () => Led(action, lead),
+            _logger,
+            toolName,
+            context,
+            _reportError,
+            errorMessage
+        );
+
+    private static async Task<string> Led(Func<Task<string>> action, Func<Task<string>> lead)
+    {
+        var answer = await action();
+        return await lead() is { } opening
+            ? $"{opening}{Environment.NewLine}{Environment.NewLine}{answer}"
+            : answer;
+    }
 }

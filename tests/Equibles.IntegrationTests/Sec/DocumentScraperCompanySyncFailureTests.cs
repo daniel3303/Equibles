@@ -63,4 +63,50 @@ public class DocumentScraperCompanySyncFailureTests
                 Arg.Any<string>()
             );
     }
+
+    [Fact]
+    public async Task ScrapeDocuments_CompanySyncCancelledOnShutdown_RethrowsWithoutReportingError()
+    {
+        using var stopping = new CancellationTokenSource();
+        var companySync = Substitute.For<ICompanySyncService>();
+        companySync
+            .SyncCompaniesFromSecApi(stopping.Token)
+            .Returns<Task>(_ =>
+            {
+                stopping.Cancel();
+                throw new OperationCanceledException(stopping.Token);
+            });
+
+        var errorScopeFactory = Substitute.For<IServiceScopeFactory>();
+        var errorReporter = new ErrorReporter(
+            errorScopeFactory,
+            Substitute.For<ILogger<ErrorReporter>>()
+        );
+        var logger = Substitute.For<ILogger<DocumentScraper>>();
+
+        var sut = new DocumentScraper(
+            Substitute.For<IServiceScopeFactory>(),
+            companySync,
+            Substitute.For<IFilingDiscoveryService>(),
+            Enumerable.Empty<IFilingProcessor>(),
+            Options.Create(new DocumentScraperOptions { UseEventDrivenDiscovery = false }),
+            Options.Create(new WorkerOptions()),
+            logger,
+            errorReporter
+        );
+
+        var act = () => sut.ScrapeDocuments(stopping.Token);
+
+        await act.Should().ThrowAsync<OperationCanceledException>();
+        errorScopeFactory.DidNotReceive().CreateScope();
+        logger
+            .DidNotReceive()
+            .Log(
+                LogLevel.Error,
+                Arg.Any<EventId>(),
+                Arg.Any<object>(),
+                Arg.Any<Exception>(),
+                Arg.Any<Func<object, Exception, string>>()
+            );
+    }
 }

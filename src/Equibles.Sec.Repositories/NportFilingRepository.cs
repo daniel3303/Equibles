@@ -266,6 +266,42 @@ public class NportFilingRepository : BaseRepository<NportFiling>
         return new NportListingIdentity(cusips, isins.Count == 1 ? isins[0] : null);
     }
 
+    /// <summary>
+    /// The identity of one exact US listing. Where the company had another security under the same ticker, only the CUSIPs
+    /// recorded for the listing's own security count, never those recorded for the ticker.
+    /// </summary>
+    public async Task<NportListingIdentity> ResolveListingIdentity(
+        EquityIssuer stock,
+        EquityListing listing,
+        CancellationToken cancellationToken = default
+    )
+    {
+        var securityId = listing.EquitySecurityId;
+        var shared = stock
+            .Securities.SelectMany(security => security.Listings)
+            .Any(other =>
+                other.EquitySecurityId != securityId
+                && other.MarketCountryCode == "US"
+                && string.Equals(other.Ticker, listing.Ticker, StringComparison.OrdinalIgnoreCase)
+            );
+        if (!shared)
+            return await ResolveListingIdentity(stock, listing.Ticker, cancellationToken);
+
+        var security = stock.Securities.Single(candidate => candidate.Id == securityId);
+        var retired = await DbContext
+            .Set<EquityIssuerCusipAlias>()
+            .Where(alias => alias.EquitySecurityId == securityId)
+            .Select(alias => alias.Cusip)
+            .ToListAsync(cancellationToken);
+        var cusips = retired
+            .Append(security.Cusip)
+            .Where(cusip => cusip != null)
+            .Distinct()
+            .Order(StringComparer.Ordinal)
+            .ToList();
+        return new NportListingIdentity(cusips, security.Isin);
+    }
+
     /// <summary>Whether the listing has a CUSIP or exactly one ISIN to match fund lines by.</summary>
     public async Task<bool> HasListingIdentity(
         EquityIssuer stock,

@@ -1,4 +1,5 @@
 using System.Globalization;
+using Equibles.Core.Contracts;
 using Equibles.Errors.BusinessLogic;
 using Equibles.Errors.Data.Models;
 using Equibles.Errors.Repositories;
@@ -23,6 +24,7 @@ public abstract class BaseScraperWorker : BackgroundService
     private bool _stepsUnfinished;
     private int _consecutiveFailures;
     private bool _errorReportedForStreak;
+    private CancellationToken _hostStopping;
 
     protected abstract string WorkerName { get; }
     protected abstract TimeSpan SleepInterval { get; }
@@ -64,7 +66,7 @@ public abstract class BaseScraperWorker : BackgroundService
                 cancellationToken
             );
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException) when (IsStopping(cancellationToken))
         {
             // Shutting down — swallow.
         }
@@ -187,8 +189,34 @@ public abstract class BaseScraperWorker : BackgroundService
         return round;
     }
 
+    protected bool IsStopping(CancellationToken cancellationToken) =>
+        cancellationToken.IsCancellationRequested || _hostStopping.IsCancellationRequested;
+
+    private CancellationToken ResolveHostStopping()
+    {
+        try
+        {
+            using var scope = ScopeFactory?.CreateScope();
+            return scope
+                    ?.ServiceProvider?.GetService<IHostApplicationLifetime>()
+                    ?.ApplicationStopping
+                ?? CancellationToken.None;
+        }
+        catch (ObjectDisposedException)
+        {
+            return CancellationToken.None;
+        }
+    }
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        _hostStopping = ResolveHostStopping();
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(
+            stoppingToken,
+            _hostStopping
+        );
+        var token = linked.Token;
+        using var _ = WorkerLane.Enter(GetType(), token);
         if (!ValidateConfiguration())
             return;
 
@@ -205,22 +233,22 @@ public abstract class BaseScraperWorker : BackgroundService
         }
         try
         {
-            await DelayStartup(stoppingToken);
+            await DelayStartup(token);
             if (SkipStartupCycleWhenFresh)
-                await SkipStartupCycleIfFresh(stoppingToken);
+                await SkipStartupCycleIfFresh(token);
             if (PacedOnStartup)
-                await PaceStartup(stoppingToken);
+                await PaceStartup(token);
         }
-        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        catch (OperationCanceledException) when (IsStopping(token))
         {
             return;
         }
-        catch (ObjectDisposedException) when (stoppingToken.IsCancellationRequested)
+        catch (ObjectDisposedException) when (IsStopping(token))
         {
             return;
         }
 
-        while (!stoppingToken.IsCancellationRequested)
+        while (!IsStopping(token))
         {
             TimeSpan interval;
             var cycleSlot = WorkerCycleGate.NoOpPermit;
@@ -228,13 +256,13 @@ public abstract class BaseScraperWorker : BackgroundService
             {
                 try
                 {
-                    cycleSlot = await AcquireCycleGate(stoppingToken);
+                    cycleSlot = await AcquireCycleGate(token);
                 }
-                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+                catch (OperationCanceledException) when (IsStopping(token))
                 {
                     return;
                 }
-                catch (ObjectDisposedException) when (stoppingToken.IsCancellationRequested)
+                catch (ObjectDisposedException) when (IsStopping(token))
                 {
                     return;
                 }
@@ -252,13 +280,13 @@ public abstract class BaseScraperWorker : BackgroundService
                 _stepsUnfinished = false;
                 var faulted = false;
 
-                await PublishActivity(ScraperActivitySeverity.Info, "cycle started", stoppingToken);
+                await PublishActivity(ScraperActivitySeverity.Info, "cycle started", token);
 
                 try
                 {
-                    await DoWork(stoppingToken);
+                    await DoWork(token);
                 }
-                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+                catch (OperationCanceledException) when (IsStopping(token))
                 {
                     Logger.LogInformation("{Worker} cancelled", WorkerName);
                     await PublishActivity(
@@ -268,7 +296,7 @@ public abstract class BaseScraperWorker : BackgroundService
                     );
                     return;
                 }
-                catch (Exception ex) when (stoppingToken.IsCancellationRequested)
+                catch (Exception ex) when (IsStopping(token))
                 {
                     // Teardown can surface a non-cancellation fault (a disposed provider, a per-item
                     // catch that stands down for shutdown); the next run retries the work, so it
@@ -335,7 +363,7 @@ public abstract class BaseScraperWorker : BackgroundService
                     await PublishActivity(
                         ScraperActivitySeverity.Warn,
                         $"cycle failed, retrying in {FormatInterval(interval)}",
-                        stoppingToken
+                        token
                     );
                 }
                 else
@@ -355,7 +383,7 @@ public abstract class BaseScraperWorker : BackgroundService
                         await PublishActivity(
                             ScraperActivitySeverity.Warn,
                             $"not ready, retrying in {FormatInterval(interval)}",
-                            stoppingToken
+                            token
                         );
                     }
                     else if (_continuationRequested)
@@ -369,7 +397,7 @@ public abstract class BaseScraperWorker : BackgroundService
                         await PublishActivity(
                             ScraperActivitySeverity.Info,
                             $"more work queued, continuing in {FormatInterval(interval)}",
-                            stoppingToken
+                            token
                         );
                     }
                     else if (_stepsUnfinished)
@@ -383,14 +411,23 @@ public abstract class BaseScraperWorker : BackgroundService
                         await PublishActivity(
                             ScraperActivitySeverity.Warn,
                             $"cycle ended with unfinished steps, sleeping {FormatInterval(interval)}",
-                            stoppingToken
+                            token
                         );
                     }
                     else
                     {
                         interval = SleepInterval;
                         if (SkipStartupCycleWhenFresh)
-                            await RecordCycleCompletion(stoppingToken);
+                        {
+                            try
+                            {
+                                await RecordCycleCompletion(token);
+                            }
+                            catch (OperationCanceledException) when (IsStopping(token))
+                            {
+                                return;
+                            }
+                        }
                         Logger.LogInformation(
                             "{Worker} cycle complete. Sleeping for {Interval}",
                             WorkerName,
@@ -399,13 +436,20 @@ public abstract class BaseScraperWorker : BackgroundService
                         await PublishActivity(
                             ScraperActivitySeverity.Info,
                             $"cycle complete, sleeping {FormatInterval(interval)}",
-                            stoppingToken
+                            token
                         );
                     }
                 }
             }
 
-            await WaitForNextCycle(interval, stoppingToken);
+            try
+            {
+                await WaitForNextCycle(interval, token);
+            }
+            catch (OperationCanceledException) when (IsStopping(token))
+            {
+                return;
+            }
         }
     }
 
@@ -553,7 +597,7 @@ public abstract class BaseScraperWorker : BackgroundService
         {
             completedAt = await ReadLastCycleCompletion(stoppingToken);
         }
-        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        catch (OperationCanceledException) when (IsStopping(stoppingToken))
         {
             throw;
         }
@@ -590,7 +634,7 @@ public abstract class BaseScraperWorker : BackgroundService
         {
             await WriteCycleCompletion(DateTimeOffset.UtcNow, stoppingToken);
         }
-        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        catch (OperationCanceledException) when (IsStopping(stoppingToken))
         {
             throw;
         }

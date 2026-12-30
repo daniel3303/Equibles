@@ -1,7 +1,11 @@
+using Equibles.CommonStocks.Data;
+using Equibles.Data;
 using Equibles.Media.BusinessLogic;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.BusinessLogic.Parsers;
 using Equibles.Sec.FinancialFacts.HostedService.Services;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using File = Equibles.Media.Data.Models.File;
 
@@ -20,7 +24,7 @@ public class XbrlFactExtractionServiceOversizedEnvelopeTests
 {
     /// <summary>
     /// Minimal valid gzipped envelope: parses cleanly to zero facts, so Extract
-    /// returns before it needs a service scope or the database.
+    /// only asks the store for cover evidence an earlier capture left, which is none.
     /// </summary>
     private sealed class RecordingFileManager : IFileManager
     {
@@ -61,13 +65,32 @@ public class XbrlFactExtractionServiceOversizedEnvelopeTests
     {
         var files = new RecordingFileManager(uncompressedContent);
         var service = new XbrlFactExtractionService(
-            scopeFactory: null,
+            scopeFactory: EmptyStore(),
             new InlineXbrlParser(),
             new StandaloneXbrlParser(),
             files,
             NullLogger<XbrlFactExtractionService>.Instance
         );
         return (service, files);
+    }
+
+    private static IServiceScopeFactory EmptyStore()
+    {
+        var context = new EquiblesFinancialDbContext(
+            new DbContextOptionsBuilder<EquiblesFinancialDbContext>()
+                .UseInMemoryDatabase(Guid.NewGuid().ToString())
+                .EnableServiceProviderCaching(false)
+                .Options,
+            new IModuleConfiguration[]
+            {
+                new CommonStocksModuleConfiguration(),
+                new FinancialFactsTestModuleConfiguration(),
+            }
+        );
+        return new ServiceCollection()
+            .AddSingleton(context)
+            .BuildServiceProvider()
+            .GetRequiredService<IServiceScopeFactory>();
     }
 
     private static Document CapturedDocument(long? uncompressedSize) =>

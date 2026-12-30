@@ -299,17 +299,7 @@ public class ShortVolumeImportServicePipelineTests : ParadeDbMcpTestBase
         await BuildService(finraClient).Import(CancellationToken.None);
         DbContext.ChangeTracker.Clear();
 
-        await new ListingSymbolStartService(
-            new EquityListingRepository(DbContext),
-            new EquityIssuerTickerEvidenceRepository(DbContext),
-            new EquityListingSymbolStartRepository(DbContext),
-            new DailyShortVolumeRepository(DbContext),
-            new ShortInterestRepository(DbContext),
-            new OffExchangeVolumeRepository(DbContext),
-            new FinraImportPartitionRepository(DbContext),
-            TimeProvider.System,
-            Substitute.For<ILogger<ListingSymbolStartService>>()
-        ).Refresh(CancellationToken.None);
+        await FundSymbolSeed.SymbolStarts(DbContext, acts: false).Refresh(CancellationToken.None);
         DbContext.ChangeTracker.Clear();
         await BuildService(finraClient).Import(CancellationToken.None);
 

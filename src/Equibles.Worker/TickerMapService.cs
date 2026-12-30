@@ -2,10 +2,14 @@ using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.Core.AutoWiring;
+using Equibles.Core.Configuration;
+using Equibles.Data;
+using Equibles.Sec.Repositories;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 
 namespace Equibles.Worker;
 
@@ -16,14 +20,17 @@ public class TickerMapService
 
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly ILogger<TickerMapService> _logger;
+    private readonly bool _reconcilesFundSymbols;
 
     public TickerMapService(
         IServiceScopeFactory scopeFactory,
-        ILogger<TickerMapService> logger = null
+        ILogger<TickerMapService> logger = null,
+        IOptions<WorkerOptions> workerOptions = null
     )
     {
         _scopeFactory = scopeFactory;
         _logger = logger ?? NullLogger<TickerMapService>.Instance;
+        _reconcilesFundSymbols = workerOptions?.Value.ReconcileReusedFundSymbols ?? false;
     }
 
     /// <summary>
@@ -242,9 +249,33 @@ public class TickerMapService
         using var scope = _scopeFactory.CreateScope();
         var repository = scope.ServiceProvider.GetRequiredService<EquityListingRepository>();
         return new ListingSymbolStarts(
-            await repository.GetSymbolStarts().AsNoTracking().ToListAsync(cancellationToken)
+            await repository.GetSymbolStarts().AsNoTracking().ToListAsync(cancellationToken),
+            await LoadFundStarts(scope, cancellationToken)
         );
     }
+
+    /// <summary>
+    /// The fund starts of <see cref="LoadSymbolStarts"/> alone, for the fails-to-deliver import: a
+    /// cover-page start that lifts does not have that import's dates read again.
+    /// </summary>
+    public async Task<ListingSymbolStarts> LoadFundSymbolStarts(CancellationToken cancellationToken)
+    {
+        if (!_reconcilesFundSymbols)
+            return ListingSymbolStarts.None;
+        using var scope = _scopeFactory.CreateScope();
+        return new ListingSymbolStarts([], await LoadFundStarts(scope, cancellationToken));
+    }
+
+    private async Task<List<EquityListingFundSymbolStart>> LoadFundStarts(
+        IServiceScope scope,
+        CancellationToken cancellationToken
+    ) =>
+        _reconcilesFundSymbols
+            ? await FundSymbolStarts.LoadActing(
+                scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>(),
+                cancellationToken
+            )
+            : [];
 
     /// <summary>
     /// The recorded spans each former symbol named its listing; a map built from today's tickers

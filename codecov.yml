@@ -1,6 +1,9 @@
-# Disable Codecov's automatic PR comment. Coverage status checks still run;
-# only the bot comment is suppressed.
+# Keep coverage on the commit without a separate PR comment.
 comment: false
+
+# After a PR merges, Codecov posts late results as commit statuses. Use the same
+# channel from the first upload so a partial check cannot stay red beside the final result.
+github_checks: false
 
 coverage:
   status:

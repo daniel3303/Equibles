@@ -34,9 +34,16 @@ internal static class ChangeGatedMemo
     /// trigger can have missed writes without moving any journal key, so what rests on the digests names it too.
     /// </summary>
     public static string TriggerGeneration(IReadOnlyDictionary<string, long> digests) =>
-        digests?.Keys.FirstOrDefault(key =>
-            key.StartsWith(HolderListChangeKeys.PositionTriggerGeneration, StringComparison.Ordinal)
-        );
+        TriggerGeneration(digests, HolderListChangeKeys.PositionTriggerGeneration);
+
+    /// <summary>
+    /// The revision of the trigger group matching <paramref name="prefix"/> that the digests were
+    /// read with, or null when they carry none.
+    /// </summary>
+    public static string TriggerGeneration(
+        IReadOnlyDictionary<string, long> digests,
+        string prefix
+    ) => digests?.Keys.FirstOrDefault(key => key.StartsWith(prefix, StringComparison.Ordinal));
 
     public static bool TryGet<T>(IMemoryCache cache, string key, string digest, out T value)
     {

@@ -131,6 +131,19 @@
 
 - `schneider-2025-calculation/` holds the unchanged `969500A1YF1XUYYXS284-2025-12-31_cal.xml` and `969500A1YF1XUYYXS284-2025-12-31.xsd` of Schneider Electric's FY2025 ESEF package (`969500A1YF1XUYYXS284-2025-12-31-fr`, filings.xbrl.org), at their package paths. The linkbase states its summation-item arcs with the Calculations 1.1 arcrole and mixes filer and IFRS concepts, so it exercises the calculation read of the package taxonomy parser.
 
+## Per-share figures in another currency than the report's money
+
+Excerpts of reports from the stored copies, read on 2026-12-27. Each keeps, as filed, the printed lines around its
+per-share figures and one or two of its profit figures, with the contexts and units they reference; the continuation
+elements around them and everything else are left out. SHA-256 is of the stored gzip copy.
+
+| Fixture | Report | Stored SHA-256 | What it states |
+|---|---|---|---|
+| `ence-2023-per-share-excerpt.xhtml` | [Ence FY2023](https://filings.xbrl.org/95980020140005309084/2023-12-31/ESEF/ES/0/95980020140005309084-2023-12-31-es/reports/95980020140005309084-2023-12-31-es.xhtml) | `409757c2f1565e6bbb8c7cad9ae69af47a4e9a9eb08ec189eb2b568a9d8a9428` | Two dividends of one year, both printed in euros: 0,274 tagged in euros and 0,29 in dirhams |
+| `schouw-2024-q3-per-share-excerpt.xhtml` | [Schouw & Co. third quarter of 2024](https://filings.xbrl.org/213800V2R9WMMZASKK57/2024-09-30/ESEF/DK/0/SCHOUW-2024-09-30-en/reports/SCHOUW-2024-09-30-en.xhtml) | `002981da14f546da15ee477e9e95cd7dcfabcbc4285bb7d8f42bb75abfdd7e26` | "Earnings per share (DKK)", tagged in kroner beside money tagged in euros |
+| `atalaya-2024-per-share-excerpt.xhtml` | [Atalaya Mining FY2024](https://data.fca.org.uk/artefacts/NSM/Portal/NI-000118683/NI-000118683_549300QNQPXVRXGXOX56-2024-12-31.zip) | `c0313843eefadd15acf941ed707a9f3e09b2289008f141ccb3401f97c2d511fa` | Dividends of US$0.04 and US$0.03 in a report in euros |
+| `heijmans-2025-per-share-excerpt.xhtml` | Heijmans FY2025, from the AFM register | `cfbc5d0a12480b5d7d0c2e049f97baadd69ec7722bdee756feddaff25ed41df0` | A dividend of € 2,37 tagged in dirhams with a scale of 6 |
+
 ## Per-share figures filed a hundred to a hundred thousand times too large
 
 Excerpts of annual reports read from the filings.xbrl.org index on 2026-12-24. Each keeps, unchanged, the first tagged

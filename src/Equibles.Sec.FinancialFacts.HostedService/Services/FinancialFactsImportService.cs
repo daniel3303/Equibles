@@ -132,7 +132,7 @@ public class FinancialFactsImportService
             CompanyFactsResponse response;
             try
             {
-                response = await _secEdgarClient.GetCompanyFacts(cik);
+                response = await _secEdgarClient.GetCompanyFacts(cik, cancellationToken);
             }
             catch (HttpRequestException ex)
             {
@@ -277,9 +277,10 @@ public class FinancialFactsImportService
         );
     }
 
-    // Stores how the company names its fiscal year (FiscalYearNaming), read from the annual
-    // reports in the payload. A payload without one says nothing, so a stored naming stands;
-    // reports that contradict each other clear it, and readers then print the stored year.
+    // Stores what the annual reports in the payload say about how the company names its fiscal year
+    // (FiscalYearNaming), and lets them settle the naming unless the company's own disclosures did.
+    // A payload without an annual report says nothing, so everything stored stands; reports that
+    // contradict each other clear a naming they settled, and readers then print the stored year.
     private async Task RecordFiscalYearNaming(
         EquityIssuer stock,
         IReadOnlyCollection<CompanyFactValue> annualReportValues,
@@ -290,20 +291,82 @@ public class FinancialFactsImportService
         var reports = AnnualReportFiscalYears(annualReportValues, calendar);
         if (reports.Count == 0)
             return;
-        var naming = FiscalYearNaming.Read(reports);
-        if (naming == stock.FiscalYearLabelOffset)
+        var filing = FiscalYearNaming.Read(reports);
+        var majority = FiscalYearNaming.ReadMajority(reports);
+        if (NamingIsCurrent(stock, filing, majority))
             return;
 
         using var scope = _scopeFactory.CreateScope();
         var stockRepository = scope.ServiceProvider.GetRequiredService<EquityIssuerRepository>();
-        var tracked = await stockRepository
-            .GetByIds([stock.Id])
+        var issuerRow = stockRepository.GetIssuerRows().Where(issuer => issuer.Id == stock.Id);
+
+        // Read the source in the update itself. A host may settle the naming while import runs.
+        await issuerRow
+            .Where(issuer =>
+                issuer.FilingFiscalYearLabelOffset != filing
+                || issuer.FilingMajorityFiscalYearLabelOffset != majority
+                || (
+                    issuer.FiscalYearLabelOffsetSource == FiscalYearNamingSource.AnnualReports
+                    && issuer.FiscalYearLabelOffset != filing
+                )
+                || (
+                    issuer.FiscalYearLabelOffsetSource == null
+                    && (issuer.FiscalYearLabelOffset != null || filing != null || majority != null)
+                )
+            )
+            .ExecuteUpdateAsync(
+                set =>
+                    set.SetProperty(issuer => issuer.FilingFiscalYearLabelOffset, filing)
+                        .SetProperty(issuer => issuer.FilingMajorityFiscalYearLabelOffset, majority)
+                        .SetProperty(
+                            issuer => issuer.FiscalYearLabelOffset,
+                            issuer =>
+                                issuer.FiscalYearLabelOffsetSource == null
+                                || issuer.FiscalYearLabelOffsetSource
+                                    == FiscalYearNamingSource.AnnualReports
+                                    ? filing
+                                    : issuer.FiscalYearLabelOffset
+                        )
+                        .SetProperty(
+                            issuer => issuer.FiscalYearLabelOffsetSource,
+                            issuer =>
+                                issuer.FiscalYearLabelOffsetSource
+                                ?? FiscalYearNamingSource.AnnualReports
+                        ),
+                cancellationToken
+            );
+
+        var stored = await issuerRow
+            .Select(issuer => new
+            {
+                issuer.FiscalYearLabelOffset,
+                issuer.FiscalYearLabelOffsetSource,
+                issuer.FilingFiscalYearLabelOffset,
+                issuer.FilingMajorityFiscalYearLabelOffset,
+            })
             .FirstOrDefaultAsync(cancellationToken);
-        if (tracked == null)
+        if (stored == null)
             return;
-        tracked.FiscalYearLabelOffset = naming;
-        await stockRepository.SaveChanges();
-        stock.FiscalYearLabelOffset = naming;
+        stock.FiscalYearLabelOffset = stored.FiscalYearLabelOffset;
+        stock.FiscalYearLabelOffsetSource = stored.FiscalYearLabelOffsetSource;
+        stock.FilingFiscalYearLabelOffset = stored.FilingFiscalYearLabelOffset;
+        stock.FilingMajorityFiscalYearLabelOffset = stored.FilingMajorityFiscalYearLabelOffset;
+    }
+
+    // An issuer with no naming or filing candidates needs no write.
+    private static bool NamingIsCurrent(EquityIssuer issuer, int? filing, int? majority)
+    {
+        if (
+            issuer.FilingFiscalYearLabelOffset != filing
+            || issuer.FilingMajorityFiscalYearLabelOffset != majority
+        )
+            return false;
+        return issuer.FiscalYearLabelOffsetSource switch
+        {
+            null => issuer.FiscalYearLabelOffset == null && filing == null && majority == null,
+            FiscalYearNamingSource.AnnualReports => issuer.FiscalYearLabelOffset == filing,
+            _ => true,
+        };
     }
 
     // One entry per annual report: the fiscal year SEC records for the filing against the year
@@ -749,7 +812,19 @@ public class FinancialFactsImportService
             )
             .RunAsync(cancellationToken);
 
-        return await ReadConceptIds(scope.ServiceProvider, pairs, cancellationToken);
+        var conceptIds = await ReadConceptIds(scope.ServiceProvider, pairs, cancellationToken);
+        if (
+            conceptIds.Count < pairs.Count
+            && scope.ServiceProvider.GetService<FinancialConceptCatalog>() is { } catalog
+        )
+        {
+            // A newly upserted standard concept can miss a warm catalog snapshot;
+            // invalidate once and re-read so this import immediately links its facts.
+            catalog.Invalidate();
+            conceptIds = await ReadConceptIds(scope.ServiceProvider, pairs, cancellationToken);
+        }
+
+        return conceptIds;
     }
 
     private static async Task<Dictionary<(FactTaxonomy, string), Guid>> ReadConceptIds(

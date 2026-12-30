@@ -19,7 +19,7 @@ See [`docs/`](docs/README.md) for the user guide and technical documentation.
 
 ## What's Included
 
-Everything marked **Self-hosted** is scraped, stored, and served by this repo — **74 MCP tools**, no account, no key. [Equibles Cloud](https://equibles.com) runs this exact core over the same protocol with the same tool names, and adds more tools on top.
+Everything marked **Self-hosted** is stored and served by this repo — **74 MCP tools**, no account or key to use them. The repo collects the data itself, except daily prices, dividends and splits, which a self-hosted install reads from [your own Equibles account](#prices-from-your-equibles-account); a few sources ask for a free API key of their own. [Equibles Cloud](https://equibles.com) runs this exact core over the same protocol with the same tool names, and adds more tools on top.
 
 | Domain | Data Source | Self-hosted | [Equibles Cloud](https://equibles.com) | Description |
 |--------|------------|:---:|:---:|-------------|
@@ -92,6 +92,7 @@ This starts:
 | Service | Port | Description |
 |---------|------|-------------|
 | **db** | 5432 | ParadeDB (PostgreSQL + pgvector + pg_search) |
+| **migrate** | — | Brings the database up to date, then exits; the services below start once it has succeeded |
 | **web** | 8080 | Web portal for browsing data |
 | **mcp** | 8081 | MCP server for AI assistants |
 | **worker** | — | Scrapers (SEC, FINRA, Congress, FRED, Bank of Canada, Statistics Canada, European Central Bank, Central Reserve Bank of Peru, Equibles account prices, CFTC, CBOE, USAspending, open.canada.ca contracts, FDA, FIRDS, European exchange directories) |
@@ -149,6 +150,8 @@ On the Pro plan, `EquiblesApi__WholeMarket=true` mirrors every US listing of the
 To mirror other markets as well, name their countries: `EquiblesApi__WholeMarketCountries__0=GB`, `EquiblesApi__WholeMarketCountries__1=JP`, and so on. Every verified listing of each country in the install's catalog is then mirrored the same way, in the unit it is quoted in, from that market's daily file (one request for each 1,000 listings); its last three sessions are read again each day, since some exchanges' closes land a day or two late. A country's first sync costs about 8 requests a listing (Germany has about 3,600 listings, India about 6,800), and it waits each day until the US listings' upkeep is done; once synced, Germany costs about 2,000 requests a day, nearly all of it its listings' upkeep.
 
 A US listing that leaves the install's directory (a delisting, a merger, a ticker change) is read once more for the sessions it traded since the last sync, and its last dividends and splits, from the account's history of that retired listing. While the account still prices the ticker as trading, nothing is written and it is asked again the next day, for up to a month after the listing's last stored session. A listing on another exchange is not read after it leaves.
+
+Only a listing the install's directory shows as trading can be added to the sync. One that had already left when you named it gets no price history, and neither do the sessions the account does not hold. Price tools answer from what the install has stored: for a retired listing they say whether any daily history is stored, or which dates it covers.
 
 **Ticker Filtering (optional):**
 
@@ -219,9 +222,9 @@ git pull
 dotnet build Equibles.sln
 ```
 
-Database migrations are applied automatically on startup. Review the [changelog](CHANGELOG.md) for notable changes before upgrading.
+Database migrations are applied automatically: with Docker Compose by the `migrate` service, which the other services wait for however long it takes (`docker compose logs -f migrate`), and from source by the web portal when it starts. See [Upgrade to the latest release](docs/guide/how-to-upgrade.md) for the details. Review the [changelog](CHANGELOG.md) for notable changes before upgrading.
 
-The `db` service runs a pinned ParadeDB image. A database created by a newer image cannot run on an older one (releases up to 1.6.1 ran `paradedb/paradedb:latest`), so the web service stops at startup and names the image to set as `PARADEDB_IMAGE` in `.env`. Set it and run the update command again; your data is untouched.
+The `db` service runs a pinned ParadeDB image. A database created by a newer image cannot run on an older one (releases up to 1.6.1 ran `paradedb/paradedb:latest`), so the `migrate` service stops and names the image to set as `PARADEDB_IMAGE` in `.env`. Set it and run the update command again; your data is untouched.
 
 ## Web Portal
 

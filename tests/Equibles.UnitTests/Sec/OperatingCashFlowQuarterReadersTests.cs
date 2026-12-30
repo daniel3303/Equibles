@@ -9,6 +9,7 @@ using Equibles.Sec.FinancialFacts.Data.Models;
 using Equibles.Sec.FinancialFacts.Mcp.Tools;
 using Equibles.Sec.FinancialFacts.Repositories;
 using Equibles.TestSupport;
+using FluentAssertions.Execution;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -75,36 +76,8 @@ public sealed class OperatingCashFlowQuarterReadersTests : IDisposable
     [Fact]
     public async Task Statement_AQuarterProvedByTheNextYearsReport_IsShown()
     {
-        Report("NEXT", 2017, 111_700_000m, 334_000_000m, 334_000_000m, "2017-05-05", "2017-08-04");
+        ReportNextYear();
         Report("NONE", 2018, -35_506_000m, 29_036_000m, 29_036_000m, "2018-04-30", "2018-08-01");
-        await _db.SaveChangesAsync();
-        var issuer = _db.Set<FinancialFact>().First(f => f.Value == 111_700_000m).EquityIssuerId;
-        _db.Add(
-            Filed(
-                issuer,
-                "NEXT",
-                2017,
-                "01-01",
-                "03-31",
-                SecFiscalPeriod.Q1,
-                111_700_000m,
-                "2018-05-03",
-                2018
-            )
-        );
-        _db.Add(
-            Filed(
-                issuer,
-                "NEXT",
-                2017,
-                "01-01",
-                "06-30",
-                SecFiscalPeriod.Q2,
-                334_000_000m,
-                "2018-08-01",
-                2018
-            )
-        );
         await _db.SaveChangesAsync();
 
         var proved = await Statement("NEXT", 2017);
@@ -114,7 +87,85 @@ public sealed class OperatingCashFlowQuarterReadersTests : IDisposable
         held.Should().NotContain("29,036,000").And.NotContain("64,542,000");
     }
 
-    private Task<string> Statement(string ticker, int year) =>
+    // The report that proves the quarter was filed on 2018-08-01. A statement as it stood the day before cannot use it,
+    // though that year's first report was already out; its investing line shows the answer is not merely empty.
+    [Theory]
+    [InlineData("2018-07-31", false)]
+    [InlineData("2018-08-01", true)]
+    [InlineData("2018-08-02", true)]
+    public async Task Statement_AsOfADay_UsesOnlyTheProofFiledByThen(string asOf, bool proved)
+    {
+        ReportNextYear();
+        await _db.SaveChangesAsync();
+
+        var statement = await Statement("NEXT", 2017, asOf: asOf);
+
+        statement.Should().Contain("Investing Cash Flow").And.NotContain("334,000,000");
+        statement.Contains("| Operating Cash Flow |").Should().Be(proved);
+        statement.Contains("222,300,000").Should().Be(proved);
+    }
+
+    // Years as filed, each under one tag so that only the held quarter can bar the subtraction. The first filer repeats
+    // the half-year and then the nine months, which would leave -260,100,000 for the fourth quarter; the second states
+    // its third quarter only inside the nine months, which may not stand in for the held quarter either.
+    [Fact]
+    public async Task HistoryAndFourthQuarterStatement_AnUnansweredQuarter_LeavesTheFourthOutToo()
+    {
+        const decimal half = 308_800_000m;
+        var echo = Report("ECHO", 2016, 93_800_000m, half, half, "2016-04-29", "2016-08-05");
+        Add(echo, 2016, "01-01", "09-29", SecFiscalPeriod.Q3, 574_400_000m, "2016-11-03");
+        Add(echo, 2016, "07-01", "09-29", SecFiscalPeriod.Q3, 574_400_000m, "2016-11-03");
+        Add(echo, 2016, "01-01", "12-31", SecFiscalPeriod.FullYear, 716_900_000m, "2017-02-10");
+        const decimal nineHalf = 29_036_000m;
+        var nine = Report(
+            "NINE",
+            2018,
+            -35_506_000m,
+            nineHalf,
+            nineHalf,
+            "2018-04-30",
+            "2018-08-01"
+        );
+        Add(nine, 2018, "01-01", "09-30", SecFiscalPeriod.Q3, 295_986_000m, "2018-10-31");
+        Add(nine, 2018, "01-01", "12-31", SecFiscalPeriod.FullYear, 324_536_000m, "2019-03-07");
+        var own = Report(
+            "OWNQ",
+            2018,
+            66_100_000m,
+            75_400_000m,
+            9_300_000m,
+            "2018-04-26",
+            "2018-07-26"
+        );
+        Add(own, 2018, "01-01", "09-30", SecFiscalPeriod.Q3, 148_000_000m, "2018-10-25");
+        Add(own, 2018, "07-01", "09-30", SecFiscalPeriod.Q3, 72_600_000m, "2018-10-25");
+        Add(own, 2018, "01-01", "12-31", SecFiscalPeriod.FullYear, 162_800_000m, "2019-02-15");
+        await _db.SaveChangesAsync();
+
+        var echoHistory = await Sut().GetFinancialFact("ECHO", "operating-cash-flow");
+        var nineHistory = await Sut().GetFinancialFact("NINE", "operating-cash-flow");
+        var ownHistory = await Sut().GetFinancialFact("OWNQ", "operating-cash-flow");
+        var echoFourth = await Statement("ECHO", 2016, "Q4");
+        var nineFourth = await Statement("NINE", 2018, "Q4");
+        var ownFourth = await Statement("OWNQ", 2018, "Q4");
+
+        using var _ = new AssertionScope();
+        echoHistory.Should().Contain("$93,800,000").And.Contain("$716,900,000");
+        nineHistory.Should().Contain("$266,950,000 (derived)").And.Contain("$324,536,000");
+        foreach (var history in new[] { echoHistory, nineHistory })
+            history.Should().NotContain("| Q2 |").And.NotContain("| Q4 |");
+        foreach (var fourth in new[] { echoFourth, nineFourth })
+            fourth.Should().NotContain("| Operating Cash Flow |");
+        ownHistory.Should().Contain("$9,300,000").And.Contain("$14,800,000 (derived)");
+        ownFourth.Should().Contain("| Operating Cash Flow |").And.Contain("14,800,000");
+    }
+
+    private Task<string> Statement(
+        string ticker,
+        int year,
+        string period = "Q2",
+        string asOf = null
+    ) =>
         new FinancialStatementTools(
             new StatementFactRepository(_db),
             new FinancialConceptRepository(_db),
@@ -122,9 +173,51 @@ public sealed class OperatingCashFlowQuarterReadersTests : IDisposable
             new StockSplitRepository(_db),
             null,
             NullLogger<FinancialStatementTools>.Instance
-        ).GetFinancialStatement(ticker, statement: "cash-flow", year: year, period: "Q2");
+        ).GetFinancialStatement(
+            ticker,
+            statement: "cash-flow",
+            year: year,
+            period: period,
+            asOf: asOf
+        );
 
-    private void Report(
+    // The 2017 report repeats the half-year; the 2018 ones restate the first quarter, then the half-year alone.
+    private void ReportNextYear()
+    {
+        var issuer = Report(
+            "NEXT",
+            2017,
+            111_700_000m,
+            334_000_000m,
+            334_000_000m,
+            "2017-05-05",
+            "2017-08-04"
+        );
+        void Add(string end, SecFiscalPeriod period, decimal value, string filed) =>
+            _db.Add(Filed(issuer, "NEXT", 2017, "01-01", end, period, value, filed, 2018));
+        Add("03-31", SecFiscalPeriod.Q1, 111_700_000m, "2018-05-03");
+        Add("06-30", SecFiscalPeriod.Q2, 334_000_000m, "2018-08-01");
+        var investing = Filed(
+            issuer,
+            "NEXT",
+            2017,
+            "04-01",
+            "06-30",
+            SecFiscalPeriod.Q2,
+            -87_900_000m,
+            "2017-08-04",
+            2017
+        );
+        investing.FinancialConcept = new FinancialConcept
+        {
+            Taxonomy = FactTaxonomy.UsGaap,
+            Tag = "NetCashProvidedByUsedInInvestingActivities",
+            Label = "Investing cash flow",
+        };
+        _db.Add(investing);
+    }
+
+    private Guid Report(
         string ticker,
         int year,
         decimal firstQuarter,
@@ -146,7 +239,18 @@ public sealed class OperatingCashFlowQuarterReadersTests : IDisposable
         Add("01-01", "03-31", SecFiscalPeriod.Q1, firstQuarter, firstFiled);
         Add("01-01", "06-30", SecFiscalPeriod.Q2, halfYear, secondFiled);
         Add("04-01", "06-30", SecFiscalPeriod.Q2, secondQuarter, secondFiled);
+        return issuer.Id;
     }
+
+    private void Add(
+        Guid issuer,
+        int year,
+        string start,
+        string end,
+        SecFiscalPeriod period,
+        decimal value,
+        string filed
+    ) => _db.Add(Filed(issuer, issuer.ToString(), year, start, end, period, value, filed, year));
 
     private FinancialFact Filed(
         Guid issuerId,
@@ -170,7 +274,7 @@ public sealed class OperatingCashFlowQuarterReadersTests : IDisposable
             Value = value,
             FiscalYear = stampedYear,
             FiscalPeriod = period,
-            Form = DocumentType.TenQ,
+            Form = period == SecFiscalPeriod.FullYear ? DocumentType.TenK : DocumentType.TenQ,
             FiledDate = DateOnly.Parse(filed),
             AccessionNumber = $"{ticker}-{filed}",
             DimensionsKey = "",

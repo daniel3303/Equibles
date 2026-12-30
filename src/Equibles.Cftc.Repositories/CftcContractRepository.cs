@@ -46,9 +46,11 @@ public class CftcContractRepository : BaseRepository<CftcContract>
 
         var canonical = query.Trim().ToUpperInvariant();
         var exactIdentifier = GetAll().Where(c => c.MarketCode == canonical);
-        var aliasCode = CftcContractSearchAliases.Resolve(query);
-        var aliasCodes =
-            aliasCode != null ? [aliasCode] : CftcContractSearchAliases.ResolveFamily(query);
+        // The family comes first: "bitcoin" is also the alias of the standard contract, and a
+        // search has to list the micro contract beside it.
+        var aliasCodes = CftcContractSearchAliases.ResolveFamily(query);
+        if (aliasCodes.Count == 0 && CftcContractSearchAliases.Resolve(query) is { } aliasCode)
+            aliasCodes = [aliasCode];
         var verifiedAlias =
             aliasCodes.Count == 0
                 ? GetAll().Where(_ => false)
@@ -66,8 +68,8 @@ internal static class CftcContractSearchAliases
 {
     private static readonly IReadOnlyDictionary<string, string> MarketCodes = Build();
 
-    // A word that names a family of contracts and appears in none of their CFTC market names
-    // ("10-Year T-Notes"); a search finds the family, a single-contract read still needs one code.
+    // A word that names several contracts: a search finds them all, while a single-contract read
+    // still needs one code. "bitcoin" and "ether" have one, the standard contract, in MarketCodes.
     private static readonly IReadOnlyDictionary<string, IReadOnlyList<string>> Families =
         BuildFamilies();
 
@@ -79,23 +81,43 @@ internal static class CftcContractSearchAliases
 
     private static IReadOnlyDictionary<string, IReadOnlyList<string>> BuildFamilies()
     {
-        string[] treasuries = ["042601", "044601", "043602", "020601"];
         var families = new Dictionary<string, IReadOnlyList<string>>(
             StringComparer.OrdinalIgnoreCase
         );
-        foreach (
-            var name in new[]
-            {
-                "treasury",
-                "treasuries",
-                "treasury futures",
-                "us treasury",
-                "us treasuries",
-                "treasury notes",
-            }
-        )
-            families[SearchTerms.Normalize(name)] = treasuries;
+
+        AddFamily(
+            families,
+            ["042601", "044601", "043602", "020601"],
+            "treasury",
+            "treasuries",
+            "treasury futures",
+            "us treasury",
+            "us treasuries",
+            "treasury notes"
+        );
+        AddFamily(families, ["133741", "133742"], "bitcoin", "btc", "bitcoin futures");
+        AddFamily(
+            families,
+            ["146021", "146022"],
+            "ether",
+            "ethereum",
+            "eth",
+            "ether futures",
+            "ethereum futures"
+        );
+        AddFamily(families, ["133741", "133742", "146021", "146022"], "crypto", "crypto futures");
+
         return families;
+    }
+
+    private static void AddFamily(
+        Dictionary<string, IReadOnlyList<string>> families,
+        IReadOnlyList<string> marketCodes,
+        params string[] names
+    )
+    {
+        foreach (var name in names)
+            families[SearchTerms.Normalize(name)] = marketCodes;
     }
 
     private static IReadOnlyDictionary<string, string> Build()
@@ -126,6 +148,18 @@ internal static class CftcContractSearchAliases
         Add(aliases, "090741", "6c", "canadian dollar futures");
         Add(aliases, "092741", "6s", "swiss franc futures");
         Add(aliases, "095741", "6m", "mexican peso futures");
+        Add(aliases, "133741", "bitcoin", "btc", "bitcoin futures");
+        Add(aliases, "133742", "micro bitcoin", "mbt", "micro btc", "micro bitcoin futures");
+        Add(aliases, "146021", "ether", "ethereum", "eth", "ether futures", "ethereum futures");
+        Add(
+            aliases,
+            "146022",
+            "micro ether",
+            "met",
+            "micro eth",
+            "micro ethereum",
+            "micro ether futures"
+        );
 
         return aliases;
     }

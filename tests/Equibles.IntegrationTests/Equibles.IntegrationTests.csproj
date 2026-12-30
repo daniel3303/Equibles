@@ -87,6 +87,11 @@
       CopyToOutputDirectory="PreserveNewest"
     />
     <Content
+      Include="../Equibles.UnitTests/TestAssets/Sec/ClassCovers/*.gz"
+      Link="TestAssets/Sec/ClassCovers/%(Filename)%(Extension)"
+      CopyToOutputDirectory="PreserveNewest"
+    />
+    <Content
       Include="../Equibles.UnitTests/TestAssets/Sec/AttachedRights/*.gz"
       Link="TestAssets/Sec/AttachedRights/%(Filename)%(Extension)"
       CopyToOutputDirectory="PreserveNewest"
@@ -272,6 +277,12 @@
     <ProjectReference Include="..\..\src\Equibles.EquityMarkets.Repositories\Equibles.EquityMarkets.Repositories.csproj" />
     <ProjectReference Include="..\..\src\Equibles.EquityMarkets.BusinessLogic\Equibles.EquityMarkets.BusinessLogic.csproj" />
     <ProjectReference Include="..\..\src\Equibles.EquityMarkets.HostedService\Equibles.EquityMarkets.HostedService.csproj" />
+    <ProjectReference Include="..\..\src\Equibles.Integrations.DelayedTrades\Equibles.Integrations.DelayedTrades.csproj" />
+    <ProjectReference Include="..\..\src\Equibles.Integrations.Euronext\Equibles.Integrations.Euronext.csproj" />
+    <ProjectReference Include="..\..\src\Equibles.DelayedTrades.Data\Equibles.DelayedTrades.Data.csproj" />
+    <ProjectReference Include="..\..\src\Equibles.DelayedTrades.Repositories\Equibles.DelayedTrades.Repositories.csproj" />
+    <ProjectReference Include="..\..\src\Equibles.DelayedTrades.BusinessLogic\Equibles.DelayedTrades.BusinessLogic.csproj" />
+    <ProjectReference Include="..\..\src\Equibles.DelayedTrades.HostedService\Equibles.DelayedTrades.HostedService.csproj" />
     <ProjectReference Include="..\..\src\Equibles.Integrations.Esma\Equibles.Integrations.Esma.csproj" />
     <ProjectReference Include="..\..\src\Equibles.Finra.Data\Equibles.Finra.Data.csproj" />
     <ProjectReference Include="..\..\src\Equibles.Finra.Repositories\Equibles.Finra.Repositories.csproj" />
@@ -313,6 +324,10 @@
     <Compile Include="../Shared/YearEndReleases.cs" Link="Helpers/YearEndReleases.cs" />
     <Compile Include="../Shared/RecordedHalfYears.cs" Link="Helpers/RecordedHalfYears.cs" />
     <Compile Include="../Shared/RecordedBankQuarters.cs" Link="Helpers/RecordedBankQuarters.cs" />
+    <Compile
+      Include="../Shared/RecordedBankStatements.cs"
+      Link="Helpers/RecordedBankStatements.cs"
+    />
     <Compile Include="../Shared/EsefPerShareReport.cs" Link="Helpers/EsefPerShareReport.cs" />
     <Compile
       Include="../Shared/FinancialDimensionSeed.cs"

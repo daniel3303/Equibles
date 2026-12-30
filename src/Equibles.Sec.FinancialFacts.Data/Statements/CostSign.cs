@@ -231,7 +231,8 @@ public static class CostSign
         return opposite ? Sign.Opposite : Sign.AsTagged;
     }
 
-    private static decimal? HalfUnit(decimal value, int? decimals)
+    /// <summary>Half the last place a figure is stated to, or null where it says none.</summary>
+    internal static decimal? HalfUnit(decimal value, int? decimals)
     {
         if (decimals is not { } stated)
             return 0.5m * GrossProfitMistag.RoundingUnit(value);

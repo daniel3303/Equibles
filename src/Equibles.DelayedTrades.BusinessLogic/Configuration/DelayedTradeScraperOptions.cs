@@ -51,6 +51,9 @@ public class DelayedTradeScraperOptions
     /// <summary>Where the parts read intraday are kept until their session settles; the system temp directory when unset.</summary>
     public string PartCacheDirectory { get; set; }
 
+    /// <summary>How many days closing-session files are kept on disk and owed sessions are looked back over.</summary>
+    public int ClosingSessionRetentionDays { get; set; } = 10;
+
     /// <summary>Cadence of the session-results repair of a market whose catalog entry names a session-results source.</summary>
     public int SessionResultsPassMinutes { get; set; } = 15;
 

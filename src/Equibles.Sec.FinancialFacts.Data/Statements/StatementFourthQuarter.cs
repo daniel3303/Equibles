@@ -8,8 +8,10 @@ namespace Equibles.Sec.FinancialFacts.Data.Statements;
 /// discrete fourth quarter: it sits inside the fiscal year. A reported one comes first, including the
 /// discrete quarter a filer tags under the year's own fiscal stamp; a line with none is the year less
 /// its first three quarters, worked out per concept from that concept's own complete chain in one
-/// currency and one accounting basis (<see cref="DerivedFourthQuarter"/>). Only additive flow lines
-/// are worked out: per-share figures, share counts and ratios show only where a quarter states them.
+/// currency and one accounting basis (<see cref="DerivedFourthQuarter"/>). A repeated first half and
+/// a separately stated third quarter can instead prove revenue's nine months
+/// (<see cref="StatementNineMonths"/>). Only additive flow lines are worked out: per-share figures,
+/// share counts and ratios show only where a quarter states them.
 /// </summary>
 public static class StatementFourthQuarter
 {
@@ -25,10 +27,20 @@ public static class StatementFourthQuarter
     /// <param name="rejectNegativeConceptIds">Concepts whose worked-out quarter is dropped below zero.</param>
     /// <param name="fiscalYear">The fiscal stamp of the requested year.</param>
     /// <param name="asFirstFiledConceptIds">Concepts whose quarter is read as first filed where a later annual report restates the year without its quarters (<see cref="FirstFiledFourthQuarter"/>); null or empty keeps it withheld.</param>
-    /// <param name="firstFiled">What the company's releases say of those quarters; without it only a quarter the line shows at the same figure anyway is.</param>
+    /// <param name="firstFiled">What the company's releases say of those quarters; without it none is read as first filed. A quarter of the concept that does not need it stays (<see cref="DerivedFourthQuarter.Append"/>).</param>
     /// <param name="laterReports">Those concepts' figures under the next fiscal stamp, which show a report to be a later year's.</param>
-    /// <param name="refusedStandIns">Filled with the concepts that may not stand in for the line whose preferred one the first-filed reading withholds: they state its year at another figure, so they measure a part of it, or state it only since it was restated and nothing since then states their quarters. Withheld is a year that changed basis with nothing to prove its quarters on it, asked for as first filed or not. A line that names such a concept as its own keeps it.</param>
+    /// <param name="refusedStandIns">
+    /// Filled with the concepts that may not stand in, as first filed, for the line's preferred one where that one is
+    /// withheld: its year changed basis with nothing to prove its quarters on it.
+    /// <para>
+    /// Refused is a concept that states another figure for the year, so it measures a part of it, or that states the
+    /// year only since it was restated, with nothing since then to state its quarters.
+    /// </para>
+    /// <para>A quarter the line shows without that reading stays, and so does a line that names the concept as its own.</para>
+    /// </param>
     /// <param name="removed">As <see cref="FourthQuarterProof.Read"/> takes it, for the year and the one before.</param>
+    /// <param name="revenueTotals">The verdict used to select revenue, for comparing the year with the quarters, half and nine months taken from it.</param>
+    /// <param name="laterVersions">The concepts' figures under the later fiscal stamps that still compare with this year. One can only contradict the nine months a filing confirmed, never supply them; without the collection only the three quarters are subtracted.</param>
     public static List<FinancialFact> Append(
         IReadOnlyCollection<FinancialFact> facts,
         IReadOnlyCollection<FinancialFact> annualEvidence,
@@ -41,7 +53,9 @@ public static class StatementFourthQuarter
         FirstFiledReleaseChecks firstFiled = null,
         IReadOnlyCollection<FinancialFact> laterReports = null,
         ISet<Guid> refusedStandIns = null,
-        IReadOnlyCollection<FinancialFact> removed = null
+        IReadOnlyCollection<FinancialFact> removed = null,
+        RevenueTotals revenueTotals = null,
+        IReadOnlyCollection<FinancialFact> laterVersions = null
     )
     {
         removed ??= [];
@@ -97,38 +111,104 @@ public static class StatementFourthQuarter
                 .Concat(vintages)
                 .Where(f => IsAsked(f.FinancialConceptId)),
         ];
-        FinancialFact Work(Guid conceptId, FirstFiledReleaseChecks checks) =>
-            Derive(
-                conceptId,
-                years[conceptId],
-                own,
-                vintages,
-                rejectNegativeConceptIds?.Contains(conceptId) == true,
-                checks,
-                reports,
-                removed
-            );
-        bool IsAsked(Guid conceptId) => asFirstFiledConceptIds?.Contains(conceptId) == true;
-        // The line shows its first tag with a worked-out quarter, whichever tag is then read as first filed.
-        FirstFiledReleaseChecks ChecksOf(List<Guid> concepts) =>
-            concepts.Exists(IsAsked)
-                ? (firstFiled ?? FirstFiledReleaseChecks.NoStore).Beside(
-                    concepts
-                        .Select(conceptId => Work(conceptId, null))
-                        .Where(fact => fact != null)
-                        .Take(1)
+        FinancialConceptAliases.TryResolve(BankTopLine.RevenueAlias, out var revenue);
+        var revenueIds = revenue
+            .Select(c => conceptIdByKey.GetValueOrDefault((c.Taxonomy, c.Tag)))
+            .ToHashSet();
+        var comparable = revenueTotals as ComparableRevenueTotals;
+        var isUnweighed = comparable == null && revenueTotals is { Claims.Count: > 0 };
+        // The quarter as first filed is judged against the figure the line ends with, a confirmed or corrected one
+        // included, so that asking for it only fills an empty place or labels that figure.
+        FinancialFact Work(Guid conceptId, FirstFiledReleaseChecks checks)
+        {
+            var today = WorkToday(conceptId);
+            return
+                checks != null
+                && FirstFiled(conceptId, checks) is { } first
+                && checks.TakesOver(first, today)
+                ? first
+                : today;
+        }
+        FinancialFact FirstFiled(Guid conceptId, FirstFiledReleaseChecks checks) =>
+            Gather(conceptId, years[conceptId], own, vintages) is { } figures
+                ? DerivedFourthQuarter.AsFirstFiled(
+                    figures.Rows,
+                    rejectNegativeConceptIds?.Contains(conceptId) == true,
+                    figures.Stated,
+                    comparable,
+                    checks,
+                    reports,
+                    removed
                 )
                 : null;
-        var derived = lineConcepts
-            .SelectMany(concepts =>
+        FinancialFact Remainder(Guid conceptId, ComparableRevenueTotals totals) =>
+            Gather(conceptId, years[conceptId], own, vintages) is { } figures
+                ? DerivedFourthQuarter
+                    .Append(
+                        figures.Rows,
+                        rejectNegativeConceptIds?.Contains(conceptId) == true,
+                        figures.Stated,
+                        totals,
+                        removed: removed
+                    )
+                    .Skip(figures.Rows.Count)
+                    .SingleOrDefault()
+                : null;
+        FinancialFact WorkToday(Guid conceptId)
+        {
+            var fourth = Remainder(conceptId, comparable);
+            // The nine-month rule weighs its own two figures, so quarters that do not compare with the
+            // year refuse the plain remainder, never the rule.
+            if (fourth == null && comparable is { Claims.Count: > 0 })
             {
-                var checks = ChecksOf(concepts);
-                return concepts.Select(conceptId =>
-                    (Id: conceptId, Checks: IsAsked(conceptId) ? checks : null)
+                var unweighed = Remainder(conceptId, null);
+                var proven = unweighed == null ? null : Corrected(unweighed);
+                return ReferenceEquals(proven, unweighed) ? null : proven;
+            }
+            // Nine months a later filing confirmed need every version of them to stand, and proven
+            // revenue totals to say which figures compare.
+            if (
+                fourth != null
+                && DerivedFourthQuarter.IsConfirmed(fourth)
+                && (!StandsLater(fourth) || isUnweighed && revenueIds.Contains(conceptId))
+            )
+                return null;
+            return fourth == null ? null : Corrected(fourth);
+
+            FinancialFact Corrected(FinancialFact plain)
+            {
+                if (!revenueIds.Contains(conceptId))
+                    return plain;
+                var corrected = StatementNineMonths.Correct(
+                    plain,
+                    own,
+                    vintages,
+                    removed,
+                    revenueTotals
                 );
-            })
-            .DistinctBy(concept => concept.Id)
-            .Select(concept => Work(concept.Id, concept.Checks))
+                return StandsLater(corrected) ? corrected : plain;
+            }
+        }
+        // The year's own stamp cannot show that a later annual report changed the year or its nine months.
+        bool StandsLater(FinancialFact fourth) =>
+            laterVersions != null
+            && !fourth.WorkedOutFrom.Any(source =>
+                laterVersions.Any(later =>
+                    later.EquityIssuerId == source.EquityIssuerId
+                    && later.FinancialConceptId == source.FinancialConceptId
+                    && later.Unit == source.Unit
+                    && later.DimensionsKey == source.DimensionsKey
+                    && later.PeriodStart == source.PeriodStart
+                    && later.PeriodEnd == source.PeriodEnd
+                    && StatementQuarterDerivation.OneBasis(later, source)
+                    && later.Value != source.Value
+                )
+            );
+        bool IsAsked(Guid conceptId) => asFirstFiledConceptIds?.Contains(conceptId) == true;
+        var derived = lineConcepts
+            .SelectMany(concepts => concepts)
+            .Distinct()
+            .Select(conceptId => Work(conceptId, IsAsked(conceptId) ? firstFiled : null))
             .Where(fact => fact != null)
             .ToList();
         result.AddRange(derived);
@@ -140,9 +220,7 @@ public static class StatementFourthQuarter
         {
             var withheld = concepts
                 .TakeWhile(conceptId => !workedOut.Contains(conceptId))
-                .FirstOrDefault(conceptId =>
-                    Work(conceptId, null) != null || ChangedBasis(conceptId)
-                );
+                .FirstOrDefault(ChangedBasis);
             if (withheld != Guid.Empty)
                 refusedStandIns.UnionWith(
                     concepts.Where(conceptId =>
@@ -207,30 +285,6 @@ public static class StatementFourthQuarter
             );
         }
     }
-
-    private static FinancialFact Derive(
-        Guid conceptId,
-        IEnumerable<FinancialFact> yearFacts,
-        List<FinancialFact> own,
-        IReadOnlyCollection<FinancialFact> vintages,
-        bool rejectNegative,
-        FirstFiledReleaseChecks firstFiled,
-        IReadOnlyCollection<FinancialFact> laterReports,
-        IReadOnlyCollection<FinancialFact> removed
-    ) =>
-        Gather(conceptId, yearFacts, own, vintages) is { } figures
-            ? DerivedFourthQuarter
-                .Append(
-                    figures.Rows,
-                    rejectNegative,
-                    figures.Stated,
-                    firstFiled: firstFiled,
-                    laterReports: laterReports,
-                    removed: removed
-                )
-                .Skip(figures.Rows.Count)
-                .SingleOrDefault()
-            : null;
 
     // The first three quarters and the year as shown, in that order, and every version filed of the
     // concept; null where one of the four is missing.

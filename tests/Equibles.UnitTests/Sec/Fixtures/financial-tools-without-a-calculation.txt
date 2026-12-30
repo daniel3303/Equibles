@@ -1,0 +1,211 @@
+net-income for ACME (ACME Company) — latest restated:
+
+| Period Start | Period End | FY | Period | Value | Unit | Form | Filed | Accession |
+|--------------|------------|---:|--------|------:|------|------|-------|-----------|
+| 2024-01-01 | 2024-12-31 | 2024 | FY | $55,000,000 | USD | 10-K | 2025-02-14 | ACME-2025-02-14 |
+| 2024-10-01 | 2024-12-31 | 2024 | Q4 | $15,400,000 (derived) | USD |  | 2025-02-14 |  |
+| 2024-07-01 | 2024-09-30 | 2024 | Q3 | $15,400,000 (derived) | USD |  | 2024-11-07 |  |
+| 2024-04-01 | 2024-06-30 | 2024 | Q2 | $13,200,000 (derived) | USD |  | 2024-08-08 |  |
+| 2024-01-01 | 2024-03-31 | 2024 | Q1 | $11,000,000 | USD | 10-Q | 2024-05-08 | ACME-2024-05-08 |
+| 2023-01-01 | 2023-12-31 | 2023 | FY | $50,000,000 | USD | 10-K | 2024-02-14 | ACME-2024-02-14 |
+| 2023-10-01 | 2023-12-31 | 2023 | Q4 | $14,000,000 (derived) | USD |  | 2024-02-14 |  |
+| 2023-07-01 | 2023-09-30 | 2023 | Q3 | $14,000,000 (derived) | USD |  | 2023-11-07 |  |
+| 2023-04-01 | 2023-06-30 | 2023 | Q2 | $12,000,000 (derived) | USD |  | 2023-08-08 |  |
+| 2023-01-01 | 2023-03-31 | 2023 | Q1 | $10,000,000 | USD | 10-Q | 2023-05-08 | ACME-2023-05-08 |
+
+_(derived): a quarter the filer reports only inside a cumulative figure, worked out from that fiscal year's own figures: a second or third quarter as the cumulative figure less the one before it, a fourth as the year row less the three quarter rows shown. It has no filing of its own; Filed is the latest filing among the figures it comes from._
+
+[{"FiscalYear":2024,"Period":"FullYear","PeriodStart":"2024-01-01","PeriodEnd":"2024-12-31","Value":55000000.0,"Unit":"USD","AsFiled":false,"Summed":false,"Form":"10-K","Filed":"2025-02-14","Derived":false,"WithImpairment":false,"AsFirstFiled":false},{"FiscalYear":2024,"Period":"Q4","PeriodStart":"2024-10-01","PeriodEnd":"2024-12-31","Value":15400000.0,"Unit":"USD","AsFiled":false,"Summed":false,"Filed":"2025-02-14","Derived":true,"WithImpairment":false,"AsFirstFiled":false},{"FiscalYear":2024,"Period":"Q3","PeriodStart":"2024-07-01","PeriodEnd":"2024-09-30","Value":15400000.0,"Unit":"USD","AsFiled":false,"Summed":false,"Filed":"2024-11-07","Derived":true,"WithImpairment":false,"AsFirstFiled":false},{"FiscalYear":2024,"Period":"Q2","PeriodStart":"2024-04-01","PeriodEnd":"2024-06-30","Value":13200000.0,"Unit":"USD","AsFiled":false,"Summed":false,"Filed":"2024-08-08","Derived":true,"WithImpairment":false,"AsFirstFiled":false},{"FiscalYear":2024,"Period":"Q1","PeriodStart":"2024-01-01","PeriodEnd":"2024-03-31","Value":11000000.0,"Unit":"USD","AsFiled":false,"Summed":false,"Form":"10-Q","Filed":"2024-05-08","Derived":false,"WithImpairment":false,"AsFirstFiled":false},{"FiscalYear":2023,"Period":"FullYear","PeriodStart":"2023-01-01","PeriodEnd":"2023-12-31","Value":50000000.0,"Unit":"USD","AsFiled":false,"Summed":false,"Form":"10-K","Filed":"2024-02-14","Derived":false,"WithImpairment":false,"AsFirstFiled":false},{"FiscalYear":2023,"Period":"Q4","PeriodStart":"2023-10-01","PeriodEnd":"2023-12-31","Value":14000000.0,"Unit":"USD","AsFiled":false,"Summed":false,"Filed":"2024-02-14","Derived":true,"WithImpairment":false,"AsFirstFiled":false},{"FiscalYear":2023,"Period":"Q3","PeriodStart":"2023-07-01","PeriodEnd":"2023-09-30","Value":14000000.0,"Unit":"USD","AsFiled":false,"Summed":false,"Filed":"2023-11-07","Derived":true,"WithImpairment":false,"AsFirstFiled":false},{"FiscalYear":2023,"Period":"Q2","PeriodStart":"2023-04-01","PeriodEnd":"2023-06-30","Value":12000000.0,"Unit":"USD","AsFiled":false,"Summed":false,"Filed":"2023-08-08","Derived":true,"WithImpairment":false,"AsFirstFiled":false},{"FiscalYear":2023,"Period":"Q1","PeriodStart":"2023-01-01","PeriodEnd":"2023-03-31","Value":10000000.0,"Unit":"USD","AsFiled":false,"Summed":false,"Form":"10-Q","Filed":"2023-05-08","Derived":false,"WithImpairment":false,"AsFirstFiled":false}]
+["A quarter with no form is worked out from its fiscal year\u0027s cumulative figures."]
+=====
+net-income for ACME (ACME Company) — earliest available filings:
+
+| Period Start | Period End | FY | Period | Value | Unit | Form | Filed | Accession | Source Report |
+|--------------|------------|---:|--------|------:|------|------|-------|-----------|---------------|
+| 2024-01-01 | 2024-12-31 | 2024 | FY | $55,000,000 | USD | 10-K | 2025-02-14 | ACME-2025-02-14 | earliest available |
+| 2024-01-01 | 2024-03-31 | 2024 | Q1 | $11,000,000 | USD | 10-Q | 2024-05-08 | ACME-2024-05-08 | earliest available |
+| 2023-01-01 | 2023-12-31 | 2023 | FY | $50,000,000 | USD | 10-K | 2024-02-14 | ACME-2024-02-14 | earliest available |
+| 2023-01-01 | 2023-03-31 | 2023 | Q1 | $10,000,000 | USD | 10-Q | 2023-05-08 | ACME-2023-05-08 | earliest available |
+
+_Each value is from the earliest filing on record that states the period, with that filing's own form and date. Source Report: 'own period' is the report on that period; 'own period, amended' is an amendment of it; 'later report' covers a later period and repeats this one; 'earliest available' means the filing's own period does not settle which it is, so an earlier report may state another figure._
+
+[{"FiscalYear":2024,"Period":"FullYear","PeriodStart":"2024-01-01","PeriodEnd":"2024-12-31","Value":55000000.0,"Unit":"USD","AsFiled":false,"Summed":false,"Form":"10-K","Filed":"2025-02-14","Derived":false,"WithImpairment":false,"AsFirstFiled":false,"SourceReport":{"Kind":"Unconfirmed"}},{"FiscalYear":2024,"Period":"Q1","PeriodStart":"2024-01-01","PeriodEnd":"2024-03-31","Value":11000000.0,"Unit":"USD","AsFiled":false,"Summed":false,"Form":"10-Q","Filed":"2024-05-08","Derived":false,"WithImpairment":false,"AsFirstFiled":false,"SourceReport":{"Kind":"Unconfirmed"}},{"FiscalYear":2023,"Period":"FullYear","PeriodStart":"2023-01-01","PeriodEnd":"2023-12-31","Value":50000000.0,"Unit":"USD","AsFiled":false,"Summed":false,"Form":"10-K","Filed":"2024-02-14","Derived":false,"WithImpairment":false,"AsFirstFiled":false,"SourceReport":{"Kind":"Unconfirmed"}},{"FiscalYear":2023,"Period":"Q1","PeriodStart":"2023-01-01","PeriodEnd":"2023-03-31","Value":10000000.0,"Unit":"USD","AsFiled":false,"Summed":false,"Form":"10-Q","Filed":"2023-05-08","Derived":false,"WithImpairment":false,"AsFirstFiled":false,"SourceReport":{"Kind":"Unconfirmed"}}]
+["Values are the earliest available. Some come from a later or unconfirmed report."]
+=====
+net-income for HALF (HALF Company) — latest restated:
+
+| Period Start | Period End | FY | Period | Value | Unit | Form | Filed | Accession |
+|--------------|------------|---:|--------|------:|------|------|-------|-----------|
+| 2024-01-01 | 2024-12-31 | 2024 | FY | $100,000,000 | USD | 20-F | 2025-03-20 | HALF-2025-03-20 |
+| 2024-07-01 | 2024-12-31 | 2024 | H2 | $55,000,000 (derived) | USD |  | 2025-03-20 |  |
+| 2024-01-01 | 2024-06-30 | 2024 | H1 | $45,000,000 | USD | 6-K | 2024-08-10 | HALF-2024-08-10 |
+
+_(derived): a second half no filing on record states, worked out as the year row less the first half. It has no filing of its own; Filed is the latest filing among the figures it comes from._
+
+[{"FiscalYear":2024,"Period":"FullYear","PeriodStart":"2024-01-01","PeriodEnd":"2024-12-31","Value":100000000,"Unit":"USD","AsFiled":false,"Summed":false,"Form":"20-F","Filed":"2025-03-20","Derived":false,"WithImpairment":false,"AsFirstFiled":false},{"FiscalYear":2024,"Period":"H2","PeriodStart":"2024-07-01","PeriodEnd":"2024-12-31","Value":55000000,"Unit":"USD","AsFiled":false,"Summed":false,"Filed":"2025-03-20","Derived":true,"WithImpairment":false,"AsFirstFiled":false},{"FiscalYear":2024,"Period":"H1","PeriodStart":"2024-01-01","PeriodEnd":"2024-06-30","Value":45000000,"Unit":"USD","AsFiled":false,"Summed":false,"Form":"6-K","Filed":"2024-08-10","Derived":false,"WithImpairment":false,"AsFirstFiled":false}]
+["A half-year with no form is its fiscal year less the first half."]
+=====
+Income Statement for ACME (ACME Company) — FY2024 FY:
+
+| Line Item | Value | Unit | Basis | Period Start | Period End | Form | Filed |
+|-----------|------:|------|-------|--------------|------------|------|-------|
+| Revenue | $500,000,000 | USD | Reported | 2024-01-01 | 2024-12-31 | 10-K | 2025-02-14 |
+| Net Income | $55,000,000 | USD | Reported | 2024-01-01 | 2024-12-31 | 10-K | 2025-02-14 |
+
+_Line items the filer did not report for this period are omitted._
+
+[{"Label":"Revenue","Concept":"revenue","Basis":"Reported","Fact":{"FiscalYear":2024,"Period":"FullYear","PeriodStart":"2024-01-01","PeriodEnd":"2024-12-31","Value":500000000,"Unit":"USD","AsFiled":false,"Summed":false,"Form":"10-K","Filed":"2025-02-14","Derived":false,"WithImpairment":false,"AsFirstFiled":false}},{"Label":"Net Income","Concept":"net-income","Basis":"Reported","Fact":{"FiscalYear":2024,"Period":"FullYear","PeriodStart":"2024-01-01","PeriodEnd":"2024-12-31","Value":55000000.0,"Unit":"USD","AsFiled":false,"Summed":false,"Form":"10-K","Filed":"2025-02-14","Derived":false,"WithImpairment":false,"AsFirstFiled":false}}]
+["Lines the company did not report are left out."]
+=====
+Income Statement for ACME (ACME Company) — FY2024 Q1:
+
+| Line Item | Value | Unit | Basis | Period Start | Period End | Form | Filed |
+|-----------|------:|------|-------|--------------|------------|------|-------|
+| Revenue | $100,000,000 | USD | Reported | 2024-01-01 | 2024-03-31 | 10-Q | 2024-05-08 |
+| Net Income | $11,000,000 | USD | Reported | 2024-01-01 | 2024-03-31 | 10-Q | 2024-05-08 |
+
+_Line items the filer did not report for this period are omitted._
+
+_All flow rows span one discrete quarter. Derived quarter figures use consecutive year-to-date amounts for Q2 and Q3, or the fiscal year less Q1 through Q3 for Q4. The filing date is the latest input date. Some lines may be unavailable._
+
+[{"Label":"Revenue","Concept":"revenue","Basis":"Reported","Fact":{"FiscalYear":2024,"Period":"Q1","PeriodStart":"2024-01-01","PeriodEnd":"2024-03-31","Value":100000000,"Unit":"USD","AsFiled":false,"Summed":false,"Form":"10-Q","Filed":"2024-05-08","Derived":false,"WithImpairment":false,"AsFirstFiled":false}},{"Label":"Net Income","Concept":"net-income","Basis":"Reported","Fact":{"FiscalYear":2024,"Period":"Q1","PeriodStart":"2024-01-01","PeriodEnd":"2024-03-31","Value":11000000.0,"Unit":"USD","AsFiled":false,"Summed":false,"Form":"10-Q","Filed":"2024-05-08","Derived":false,"WithImpairment":false,"AsFirstFiled":false}}]
+["Derived quarter figures use consecutive year-to-date amounts for Q2 and Q3, or the fiscal year less Q1 through Q3 for Q4. The filing date is the latest input date. Some lines may be unavailable.","Lines the company did not report are left out."]
+=====
+Income Statement for ACME (ACME Company) — FY2024 Q3:
+
+| Line Item | Value | Unit | Basis | Period Start | Period End | Form | Filed |
+|-----------|------:|------|-------|--------------|------------|------|-------|
+| Revenue | $140,000,000 | USD | Derived quarter | 2024-07-01 | 2024-09-30 |  | 2024-11-07 |
+| Net Income | $15,400,000 | USD | Derived quarter | 2024-07-01 | 2024-09-30 |  | 2024-11-07 |
+
+_Line items the filer did not report for this period are omitted._
+
+_All flow rows span one discrete quarter. Derived quarter figures use consecutive year-to-date amounts for Q2 and Q3, or the fiscal year less Q1 through Q3 for Q4. The filing date is the latest input date. Some lines may be unavailable._
+
+[{"Label":"Revenue","Concept":"revenue","Basis":"Derived quarter","Fact":{"FiscalYear":2024,"Period":"Q3","PeriodStart":"2024-07-01","PeriodEnd":"2024-09-30","Value":140000000,"Unit":"USD","AsFiled":false,"Summed":false,"Filed":"2024-11-07","Derived":false,"WithImpairment":false,"AsFirstFiled":false}},{"Label":"Net Income","Concept":"net-income","Basis":"Derived quarter","Fact":{"FiscalYear":2024,"Period":"Q3","PeriodStart":"2024-07-01","PeriodEnd":"2024-09-30","Value":15400000.0,"Unit":"USD","AsFiled":false,"Summed":false,"Filed":"2024-11-07","Derived":false,"WithImpairment":false,"AsFirstFiled":false}}]
+["Derived quarter figures use consecutive year-to-date amounts for Q2 and Q3, or the fiscal year less Q1 through Q3 for Q4. The filing date is the latest input date. Some lines may be unavailable.","Lines the company did not report are left out."]
+=====
+Income Statement for ACME (ACME Company) — FY2024 Q4:
+
+| Line Item | Value | Unit | Basis | Period Start | Period End | Form | Filed |
+|-----------|------:|------|-------|--------------|------------|------|-------|
+| Revenue | $140,000,000 | USD | Derived quarter | 2024-10-01 | 2024-12-31 |  | 2025-02-14 |
+| Net Income | $15,400,000 | USD | Derived quarter | 2024-10-01 | 2024-12-31 |  | 2025-02-14 |
+
+_Line items the filer did not report for this period are omitted._
+
+_All flow rows span one discrete quarter. Derived quarter figures use consecutive year-to-date amounts for Q2 and Q3, or the fiscal year less Q1 through Q3 for Q4. The filing date is the latest input date. Some lines may be unavailable._
+
+[{"Label":"Revenue","Concept":"revenue","Basis":"Derived quarter","Fact":{"FiscalYear":2024,"Period":"Q4","PeriodStart":"2024-10-01","PeriodEnd":"2024-12-31","Value":140000000,"Unit":"USD","AsFiled":false,"Summed":false,"Filed":"2025-02-14","Derived":false,"WithImpairment":false,"AsFirstFiled":false}},{"Label":"Net Income","Concept":"net-income","Basis":"Derived quarter","Fact":{"FiscalYear":2024,"Period":"Q4","PeriodStart":"2024-10-01","PeriodEnd":"2024-12-31","Value":15400000.0,"Unit":"USD","AsFiled":false,"Summed":false,"Filed":"2025-02-14","Derived":false,"WithImpairment":false,"AsFirstFiled":false}}]
+["Derived quarter figures use consecutive year-to-date amounts for Q2 and Q3, or the fiscal year less Q1 through Q3 for Q4. The filing date is the latest input date. Some lines may be unavailable.","Lines the company did not report are left out."]
+=====
+Income Statement for HALF (HALF Company) — FY2024 FY:
+
+| Line Item | Value | Unit | Basis | Period Start | Period End | Form | Filed |
+|-----------|------:|------|-------|--------------|------------|------|-------|
+| Revenue | $1,000,000,000 | USD | Reported | 2024-01-01 | 2024-12-31 | 20-F | 2025-03-20 |
+| Net Income | $100,000,000 | USD | Reported | 2024-01-01 | 2024-12-31 | 20-F | 2025-03-20 |
+
+_Line items the filer did not report for this period are omitted._
+
+[{"Label":"Revenue","Concept":"revenue","Basis":"Reported","Fact":{"FiscalYear":2024,"Period":"FullYear","PeriodStart":"2024-01-01","PeriodEnd":"2024-12-31","Value":1000000000,"Unit":"USD","AsFiled":false,"Summed":false,"Form":"20-F","Filed":"2025-03-20","Derived":false,"WithImpairment":false,"AsFirstFiled":false}},{"Label":"Net Income","Concept":"net-income","Basis":"Reported","Fact":{"FiscalYear":2024,"Period":"FullYear","PeriodStart":"2024-01-01","PeriodEnd":"2024-12-31","Value":100000000,"Unit":"USD","AsFiled":false,"Summed":false,"Form":"20-F","Filed":"2025-03-20","Derived":false,"WithImpairment":false,"AsFirstFiled":false}}]
+["Lines the company did not report are left out."]
+=====
+Income Statement for HALF (HALF Company) — FY2024 H2:
+
+| Line Item | Value | Unit | Basis | Period Start | Period End | Form | Filed |
+|-----------|------:|------|-------|--------------|------------|------|-------|
+| Revenue | $550,000,000 | USD | Derived half-year | 2024-07-01 | 2024-12-31 |  | 2025-03-20 |
+| Net Income | $55,000,000 | USD | Derived half-year | 2024-07-01 | 2024-12-31 |  | 2025-03-20 |
+
+_Line items the filer did not report for this period are omitted._
+
+_All flow rows span one half-year._
+
+_Derived half-year figures are the fiscal year less its first half. The filing date is the latest input date. Some lines may be unavailable._
+
+[{"Label":"Revenue","Concept":"revenue","Basis":"Derived half-year","Fact":{"FiscalYear":2024,"Period":"H2","PeriodStart":"2024-07-01","PeriodEnd":"2024-12-31","Value":550000000,"Unit":"USD","AsFiled":false,"Summed":false,"Filed":"2025-03-20","Derived":false,"WithImpairment":false,"AsFirstFiled":false}},{"Label":"Net Income","Concept":"net-income","Basis":"Derived half-year","Fact":{"FiscalYear":2024,"Period":"H2","PeriodStart":"2024-07-01","PeriodEnd":"2024-12-31","Value":55000000,"Unit":"USD","AsFiled":false,"Summed":false,"Filed":"2025-03-20","Derived":false,"WithImpairment":false,"AsFirstFiled":false}}]
+["Derived half-year figures are the fiscal year less its first half. The filing date is the latest input date. Some lines may be unavailable.","Lines the company did not report are left out."]
+=====
+net-income — 2024 FY peer comparison:
+
+| Ticker | Company | Value | Unit | Period End | Form | Filed |
+|--------|---------|------:|------|-----------|------|-------|
+| ACME | ACME Company | $55,000,000 | USD | 2024-12-31 | 10-K | 2025-02-14 |
+| HALF | HALF Company | $100,000,000 | USD | 2024-12-31 | 20-F | 2025-03-20 |
+
+_Skipped: NONE (not found in the tracked SEC issuer set)._
+
+[{"Ticker":"ACME","Name":"ACME Company","Fact":{"FiscalYear":2024,"Period":"FullYear","PeriodStart":"2024-01-01","PeriodEnd":"2024-12-31","Value":55000000.0,"Unit":"USD","AsFiled":false,"Summed":false,"Form":"10-K","Filed":"2025-02-14","Derived":false,"WithImpairment":false,"AsFirstFiled":false},"Symbol":"ACME","SplitsEvenly":false},{"Ticker":"HALF","Name":"HALF Company","Fact":{"FiscalYear":2024,"Period":"FullYear","PeriodStart":"2024-01-01","PeriodEnd":"2024-12-31","Value":100000000,"Unit":"USD","AsFiled":false,"Summed":false,"Form":"20-F","Filed":"2025-03-20","Derived":false,"WithImpairment":false,"AsFirstFiled":false},"Symbol":"HALF","SplitsEvenly":false}]
+["Skipped: NONE (not found in the tracked SEC issuer set)."]
+=====
+net-income for ACME (ACME Company) — latest restated:
+
+| Period Start | Period End | FY | Period | Value | Unit | Form | Filed | Accession |
+|--------------|------------|---:|--------|------:|------|------|-------|-----------|
+| 2024-01-01 | 2024-12-31 | 2024 | FY | $54,000,000 | USD |  | 2025-02-14 |  |
+| 2024-10-01 | 2024-12-31 | 2024 | Q4 | $15,400,000 (derived) | USD |  | 2025-02-14 |  |
+| 2024-07-01 | 2024-09-30 | 2024 | Q3 | $15,400,000 (derived) | USD |  | 2024-11-07 |  |
+| 2024-04-01 | 2024-06-30 | 2024 | Q2 | $13,200,000 (derived) | USD |  | 2024-08-08 |  |
+| 2024-01-01 | 2024-03-31 | 2024 | Q1 | $11,000,000 | USD | 10-Q | 2024-05-08 | ACME-2024-05-08 |
+| 2023-10-01 | 2023-12-31 | 2023 | Q4 | $14,000,000 (derived) | USD |  | 2024-02-14 |  |
+| 2023-07-01 | 2023-09-30 | 2023 | Q3 | $14,000,000 (derived) | USD |  | 2023-11-07 |  |
+| 2023-04-01 | 2023-06-30 | 2023 | Q2 | $12,000,000 (derived) | USD |  | 2023-08-08 |  |
+| 2023-01-01 | 2023-03-31 | 2023 | Q1 | $10,000,000 | USD | 10-Q | 2023-05-08 | ACME-2023-05-08 |
+
+_(derived): a quarter the filer reports only inside a cumulative figure, worked out from that fiscal year's filed figures: a second or third quarter as the cumulative figure less the one before it, a fourth as the filed annual figure less the three filed quarters. The annual figures shown are not always the filed ones, so a derived quarter may not add up to the year shown. It has no filing of its own; Filed is the latest filing among the figures it comes from._
+
+_The year ended 2024-12-31 is as a later annual report states it; its quarters are not restated with it and may not add up to it._
+
+[{"FiscalYear":2024,"Period":"FullYear","PeriodStart":"2024-01-01","PeriodEnd":"2024-12-31","Value":54000000,"Unit":"USD","AsFiled":false,"Summed":false,"Filed":"2025-02-14","Derived":false,"WithImpairment":false,"AsFirstFiled":false},{"FiscalYear":2024,"Period":"Q4","PeriodStart":"2024-10-01","PeriodEnd":"2024-12-31","Value":15400000.0,"Unit":"USD","AsFiled":false,"Summed":false,"Filed":"2025-02-14","Derived":true,"WithImpairment":false,"AsFirstFiled":false},{"FiscalYear":2024,"Period":"Q3","PeriodStart":"2024-07-01","PeriodEnd":"2024-09-30","Value":15400000.0,"Unit":"USD","AsFiled":false,"Summed":false,"Filed":"2024-11-07","Derived":true,"WithImpairment":false,"AsFirstFiled":false},{"FiscalYear":2024,"Period":"Q2","PeriodStart":"2024-04-01","PeriodEnd":"2024-06-30","Value":13200000.0,"Unit":"USD","AsFiled":false,"Summed":false,"Filed":"2024-08-08","Derived":true,"WithImpairment":false,"AsFirstFiled":false},{"FiscalYear":2024,"Period":"Q1","PeriodStart":"2024-01-01","PeriodEnd":"2024-03-31","Value":11000000.0,"Unit":"USD","AsFiled":false,"Summed":false,"Form":"10-Q","Filed":"2024-05-08","Derived":false,"WithImpairment":false,"AsFirstFiled":false},{"FiscalYear":2023,"Period":"Q4","PeriodStart":"2023-10-01","PeriodEnd":"2023-12-31","Value":14000000.0,"Unit":"USD","AsFiled":false,"Summed":false,"Filed":"2024-02-14","Derived":true,"WithImpairment":false,"AsFirstFiled":false},{"FiscalYear":2023,"Period":"Q3","PeriodStart":"2023-07-01","PeriodEnd":"2023-09-30","Value":14000000.0,"Unit":"USD","AsFiled":false,"Summed":false,"Filed":"2023-11-07","Derived":true,"WithImpairment":false,"AsFirstFiled":false},{"FiscalYear":2023,"Period":"Q2","PeriodStart":"2023-04-01","PeriodEnd":"2023-06-30","Value":12000000.0,"Unit":"USD","AsFiled":false,"Summed":false,"Filed":"2023-08-08","Derived":true,"WithImpairment":false,"AsFirstFiled":false},{"FiscalYear":2023,"Period":"Q1","PeriodStart":"2023-01-01","PeriodEnd":"2023-03-31","Value":10000000.0,"Unit":"USD","AsFiled":false,"Summed":false,"Form":"10-Q","Filed":"2023-05-08","Derived":false,"WithImpairment":false,"AsFirstFiled":false}]
+["A quarter with no form is worked out from its fiscal year\u0027s filed figures and may not add up to the year shown.","The year ended 2024-12-31 is as a later annual report states it; its quarters are not restated with it and may not add up to it."]
+=====
+Income Statement for ACME (ACME Company) — FY2024 FY:
+
+| Line Item | Value | Unit | Basis | Period Start | Period End | Form | Filed |
+|-----------|------:|------|-------|--------------|------------|------|-------|
+| Revenue | $500,000,000 | USD | Reported | 2024-01-01 | 2024-12-31 | 10-K | 2025-02-14 |
+| Net Income | $55,000,000 | USD | Reported | 2024-01-01 | 2024-12-31 | 10-K | 2025-02-14 |
+
+_Line items the filer did not report for this period are omitted._
+
+[{"Label":"Revenue","Concept":"revenue","Basis":"Reported","Fact":{"FiscalYear":2024,"Period":"FullYear","PeriodStart":"2024-01-01","PeriodEnd":"2024-12-31","Value":500000000,"Unit":"USD","AsFiled":false,"Summed":false,"Form":"10-K","Filed":"2025-02-14","Derived":false,"WithImpairment":false,"AsFirstFiled":false}},{"Label":"Net Income","Concept":"net-income","Basis":"Reported","Fact":{"FiscalYear":2024,"Period":"FullYear","PeriodStart":"2024-01-01","PeriodEnd":"2024-12-31","Value":55000000,"Unit":"USD","AsFiled":false,"Summed":false,"Form":"10-K","Filed":"2025-02-14","Derived":false,"WithImpairment":false,"AsFirstFiled":false}}]
+["Lines the company did not report are left out."]
+=====
+net-income — 2024 FY peer comparison:
+
+| Ticker | Company | Value | Unit | Period End | Form | Filed |
+|--------|---------|------:|------|-----------|------|-------|
+| ACME | ACME Company | $54,000,000 | USD | 2024-12-31 |  | 2025-02-14 |
+| HALF | HALF Company | $100,000,000 | USD | 2024-12-31 | 20-F | 2025-03-20 |
+
+_Skipped: NONE (not found in the tracked SEC issuer set)._
+
+[{"Ticker":"ACME","Name":"ACME Company","Fact":{"FiscalYear":2024,"Period":"FullYear","PeriodStart":"2024-01-01","PeriodEnd":"2024-12-31","Value":54000000,"Unit":"USD","AsFiled":false,"Summed":false,"Filed":"2025-02-14","Derived":false,"WithImpairment":false,"AsFirstFiled":false},"Symbol":"ACME","SplitsEvenly":false},{"Ticker":"HALF","Name":"HALF Company","Fact":{"FiscalYear":2024,"Period":"FullYear","PeriodStart":"2024-01-01","PeriodEnd":"2024-12-31","Value":100000000,"Unit":"USD","AsFiled":false,"Summed":false,"Form":"20-F","Filed":"2025-03-20","Derived":false,"WithImpairment":false,"AsFirstFiled":false},"Symbol":"HALF","SplitsEvenly":false}]
+["Skipped: NONE (not found in the tracked SEC issuer set)."]
+=====
+net-income for ACME (ACME Company) — latest restated:
+
+| Period Start | Period End | FY | Period | Value | Unit | Form | Filed | Accession |
+|--------------|------------|---:|--------|------:|------|------|-------|-----------|
+| 2024-01-01 | 2024-12-31 | 2024 | FY | $55,000,000 | USD | 10-K | 2025-02-14 | host-FullYear |
+| 2024-10-01 | 2024-12-31 | 2024 | Q4 | $15,000,000 (derived) | USD |  | 2025-02-14 |  |
+| 2024-07-01 | 2024-09-30 | 2024 | Q3 | $14,000,000 | USD | 10-Q | 2024-11-14 | host-Q3 |
+
+_(derived): a quarter the filer reports only inside a cumulative figure, worked out from that fiscal year's own figures: a second or third quarter as the cumulative figure less the one before it, a fourth as the year row less the three quarter rows shown. It has no filing of its own; Filed is the latest filing among the figures it comes from._
+
+[{"FiscalYear":2024,"Period":"FullYear","PeriodStart":"2024-01-01","PeriodEnd":"2024-12-31","Value":55000000,"Unit":"USD","AsFiled":false,"Summed":false,"Form":"10-K","Filed":"2025-02-14","Derived":false,"WithImpairment":false,"AsFirstFiled":false},{"FiscalYear":2024,"Period":"Q4","PeriodStart":"2024-10-01","PeriodEnd":"2024-12-31","Value":15000000,"Unit":"USD","AsFiled":false,"Summed":false,"Filed":"2025-02-14","Derived":true,"WithImpairment":false,"AsFirstFiled":false},{"FiscalYear":2024,"Period":"Q3","PeriodStart":"2024-07-01","PeriodEnd":"2024-09-30","Value":14000000,"Unit":"USD","AsFiled":false,"Summed":false,"Form":"10-Q","Filed":"2024-11-14","Derived":false,"WithImpairment":false,"AsFirstFiled":false}]
+["A quarter with no form is worked out from its fiscal year\u0027s cumulative figures."]
+=====
+net-income — 2024 FY peer comparison:
+
+| Ticker | Company | Value | Unit | Period End | Form | Filed |
+|--------|---------|------:|------|-----------|------|-------|
+| ACME | ACME Company | $55,000,000 | USD | 2024-12-31 | 10-K | 2025-02-14 |
+| HALF | HALF Company | $100,000,000 | USD | 2024-12-31 | 20-F | 2025-03-20 |
+
+_Skipped: NONE (not found in the tracked SEC issuer set)._
+
+[{"Ticker":"ACME","Name":"ACME Company","Fact":{"FiscalYear":2024,"Period":"FullYear","PeriodStart":"2024-01-01","PeriodEnd":"2024-12-31","Value":55000000,"Unit":"USD","AsFiled":false,"Summed":false,"Form":"10-K","Filed":"2025-02-14","Derived":false,"WithImpairment":false,"AsFirstFiled":false},"Symbol":"ACME","SplitsEvenly":false},{"Ticker":"HALF","Name":"HALF Company","Fact":{"FiscalYear":2024,"Period":"FullYear","PeriodStart":"2024-01-01","PeriodEnd":"2024-12-31","Value":100000000,"Unit":"USD","AsFiled":false,"Summed":false,"Form":"20-F","Filed":"2025-03-20","Derived":false,"WithImpairment":false,"AsFirstFiled":false},"Symbol":"HALF","SplitsEvenly":false}]
+["Skipped: NONE (not found in the tracked SEC issuer set)."]
+=====

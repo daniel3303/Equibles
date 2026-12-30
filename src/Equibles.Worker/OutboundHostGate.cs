@@ -60,7 +60,14 @@ public sealed class OutboundHostGate
             );
             var elapsed = DateTimeOffset.UtcNow - state.LastRequest;
             if (elapsed < minInterval)
+            {
                 await Task.Delay(minInterval - elapsed, cancellationToken);
+
+                // Re-check before advancing LastRequest: an in-flight caller on the same domain
+                // can record a cooldown during the throttle delay, and a refused turn must not
+                // push back the next allowed request once cooldown expires.
+                ThrowIfCoolingDown(key, state);
+            }
 
             state.LastRequest = DateTimeOffset.UtcNow;
         }
@@ -115,7 +122,7 @@ public sealed class OutboundHostGate
         var key = HostKey(url);
         return key != null
             && _hosts.TryGetValue(key, out var state)
-            && state.CooldownUntil is { } until
+            && ReadCooldownUntil(state) is { } until
             && DateTimeOffset.UtcNow < until;
     }
 
@@ -130,9 +137,16 @@ public sealed class OutboundHostGate
         }
     }
 
+    // DateTimeOffset? is larger than a machine word, so read under CooldownLock to prevent torn reads.
+    private static DateTimeOffset? ReadCooldownUntil(HostState state)
+    {
+        lock (state.CooldownLock)
+            return state.CooldownUntil;
+    }
+
     private static void ThrowIfCoolingDown(string key, HostState state)
     {
-        if (state.CooldownUntil is { } until && DateTimeOffset.UtcNow < until)
+        if (ReadCooldownUntil(state) is { } until && DateTimeOffset.UtcNow < until)
             throw new HostCoolingDownException(key, until);
     }
 
