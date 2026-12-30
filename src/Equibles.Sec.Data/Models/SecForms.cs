@@ -17,6 +17,9 @@ public enum SecFormFamily
     Offering,
     Fund,
     Transition,
+
+    /// <summary>An issuer withdraws a class from its exchange or ends its registration or reporting.</summary>
+    Deregistration,
 }
 
 /// <summary>An SEC form the platform recognizes. Its EDGAR form string is the type's display name.</summary>
@@ -130,6 +133,35 @@ public static class SecForms
         new(DocumentType.LateTwentyF, SecFormFamily.LateFilingNotice),
         // An ARS is a PDF; the scraper stores it as the reader's original beside its extracted text.
         new(DocumentType.AnnualReportToHolders, SecFormFamily.AnnualReportToHolders),
+        // Read only where configuration asks for them, to complete a departed company's history.
+        new(DocumentType.Form25, SecFormFamily.Deregistration, SyncedByDefault: false),
+        new(
+            DocumentType.Form25A,
+            SecFormFamily.Deregistration,
+            DocumentType.Form25,
+            SyncedByDefault: false
+        ),
+        new(DocumentType.Form15Section12B, SecFormFamily.Deregistration, SyncedByDefault: false),
+        new(
+            DocumentType.Form15Section12Ba,
+            SecFormFamily.Deregistration,
+            DocumentType.Form15Section12B,
+            SyncedByDefault: false
+        ),
+        new(DocumentType.Form15Section12G, SecFormFamily.Deregistration, SyncedByDefault: false),
+        new(
+            DocumentType.Form15Section12Ga,
+            SecFormFamily.Deregistration,
+            DocumentType.Form15Section12G,
+            SyncedByDefault: false
+        ),
+        new(DocumentType.Form15Section15D, SecFormFamily.Deregistration, SyncedByDefault: false),
+        new(
+            DocumentType.Form15Section15Da,
+            SecFormFamily.Deregistration,
+            DocumentType.Form15Section15D,
+            SyncedByDefault: false
+        ),
         new(DocumentType.FormThree, SecFormFamily.Ownership),
         new(DocumentType.FormThreeA, SecFormFamily.Ownership, DocumentType.FormThree),
         new(DocumentType.FormFour, SecFormFamily.Ownership),

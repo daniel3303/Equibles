@@ -20,30 +20,38 @@ internal sealed class BacktestListingCloses : IBacktestPriceSeries
         DateOnly[] dates,
         decimal[] closes,
         int count,
-        BacktestBlockingSplit[] splits
+        BacktestBlockingSplit[] splits,
+        BacktestListingEnd end
     )
     {
         _dates = dates;
         _closes = closes;
         _count = count;
         _splits = splits;
+        ListingEnd = end;
     }
+
+    public BacktestListingEnd ListingEnd { get; }
 
     /// <summary>
     /// The closes <paramref name="segments"/> state up to <paramref name="to"/>, or null when they
     /// state none. The cache can hold later ones for a request with a later end.
-    /// <paramref name="splits"/> are the listing's uncertified ones.
+    /// <paramref name="splits"/> are the listing's uncertified ones. After its verified
+    /// <paramref name="end"/> the ticker can carry another security's closes, so none is read.
     /// </summary>
     public static BacktestListingCloses Create(
         IReadOnlyList<CachedSeriesSegment> segments,
         DateOnly to,
-        BacktestBlockingSplit[] splits
+        BacktestBlockingSplit[] splits,
+        BacktestListingEnd end = null
     )
     {
+        if (end?.EndedOn < to)
+            to = end.EndedOn;
         var (dates, closes) =
             segments.Count == 1 ? (segments[0].Dates, segments[0].Closes) : Merge(segments);
         var count = LastOnOrBefore(dates, dates.Length, to) + 1;
-        return count == 0 ? null : new BacktestListingCloses(dates, closes, count, splits);
+        return count == 0 ? null : new BacktestListingCloses(dates, closes, count, splits, end);
     }
 
     public decimal? PriceOn(DateOnly date)

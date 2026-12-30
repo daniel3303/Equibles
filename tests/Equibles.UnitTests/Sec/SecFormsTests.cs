@@ -127,6 +127,35 @@ public class SecFormsTests
         SecForms.ForEdgarForm(edgarForm)!.EdgarForm.Should().Be(edgarForm);
     }
 
+    // Recognized, so a deployment can ask for them; the live scraper's list does not grow by itself.
+    [Theory]
+    [InlineData("25")]
+    [InlineData("15-12B")]
+    [InlineData("15-12G")]
+    [InlineData("15-15D")]
+    public void ForEdgarForm_IssuerDeregistration_IsADocumentSyncedOnlyOnRequest(string form)
+    {
+        var original = SecForms.ForEdgarForm(form);
+        var amendment = SecForms.ForEdgarForm(form + "/A");
+
+        amendment.AmendmentOf.Should().Be(original.Type);
+        foreach (var entry in new[] { original, amendment })
+        {
+            entry.Family.Should().Be(SecFormFamily.Deregistration);
+            entry.IsDocument.Should().BeTrue();
+            SecForms.SyncedByDefault.Should().NotContain(entry.Type);
+        }
+    }
+
+    // EDGAR lists it under the issuer, but the exchange filed it, so it must resolve to no form.
+    [Theory]
+    [InlineData("25-NSE")]
+    [InlineData("25-NSE/A")]
+    public void ForEdgarForm_ExchangeFiledRemoval_IsNoFilingOfTheIssuer(string form)
+    {
+        SecForms.ForEdgarForm(form).Should().BeNull();
+    }
+
     // Registered non-filing types (ESEF reports, commercial transcripts) are not EDGAR forms.
     [Fact]
     public void NonFilingTypes_AreNotEdgarForms()
