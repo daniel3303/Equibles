@@ -46,20 +46,20 @@ public class StoredBarSplitBoundariesTests
         };
     }
 
+    private static List<DateOnly> UsDays(params StockSplit[] splits) =>
+        StoredBarSplitBoundaries.ForUsSeries(splits, Us.Id, [Ticker]);
+
     [Fact]
     public void UsSeries_AppliedSplit_IsNoBoundary()
     {
-        StoredBarSplitBoundaries.ForUsSeries([Split(Us, applied: true)], Ticker).Should().BeEmpty();
+        UsDays(Split(Us, applied: true)).Should().BeEmpty();
     }
 
     // The verdict rests on closes alone, so the volumes of the two sides are still not known to count the same shares.
     [Fact]
     public void ASplitOnlyItsClosesAreJudgedToRunThrough_StaysABoundary()
     {
-        StoredBarSplitBoundaries
-            .ForUsSeries([Split(Us, continuous: true)], Ticker)
-            .Should()
-            .Equal(Day);
+        UsDays(Split(Us, continuous: true)).Should().Equal(Day);
         StoredBarSplitBoundaries
             .ForVenue([Split(Tokyo, applied: true, continuous: true)], Tokyo.Id)
             .Should()
@@ -69,10 +69,7 @@ public class StoredBarSplitBoundariesTests
     [Fact]
     public void UsSeries_AppliedSplitWithAnImmaterialRatio_StaysABoundary()
     {
-        StoredBarSplitBoundaries
-            .ForUsSeries([Split(Us, applied: true, numerator: 3m, denominator: 2m)], Ticker)
-            .Should()
-            .Equal(Day);
+        UsDays(Split(Us, applied: true, numerator: 3m, denominator: 2m)).Should().Equal(Day);
     }
 
     [Fact]
@@ -81,21 +78,17 @@ public class StoredBarSplitBoundariesTests
         var other = Split(Listing("US", "OTHR"));
         StockSplit[] splits = [other, Split(null, Day.AddDays(3))];
 
-        StoredBarSplitBoundaries.ForUsSeries(splits, Ticker).Should().Equal(Day.AddDays(3));
+        UsDays(splits).Should().Equal(Day.AddDays(3));
         StoredBarSplitBoundaries.ForVenue(splits, Tokyo.Id).Should().Equal(Day.AddDays(3));
     }
 
     [Fact]
     public void TwoSplitsOnOneDay_LeaveOneDayAndEveryAppliedSplitUnproven()
     {
-        StoredBarSplitBoundaries
-            .ForUsSeries(
-                [
-                    Split(Us, applied: true),
-                    Split(Us, applied: true, denominator: 25m),
-                    Split(Us, Day.AddYears(-1), applied: true),
-                ],
-                Ticker
+        UsDays(
+                Split(Us, applied: true),
+                Split(Us, applied: true, denominator: 25m),
+                Split(Us, Day.AddYears(-1), applied: true)
             )
             .Should()
             .Equal(Day.AddYears(-1), Day);
@@ -104,7 +97,49 @@ public class StoredBarSplitBoundariesTests
     [Fact]
     public void NoSplits_NoBoundaries()
     {
-        StoredBarSplitBoundaries.ForUsSeries(null, Ticker).Should().BeEmpty();
+        UsDays(null).Should().BeEmpty();
         StoredBarSplitBoundaries.ForVenue([], Tokyo.Id).Should().BeEmpty();
+    }
+
+    // The read resolved another ticker than the one stored by the time the splits were loaded.
+    [Fact]
+    public void UsSeries_RenamedListing_KeepsItsOwnSplitsAndTheirCertificate()
+    {
+        StockSplit[] splits = [Split(Us), Split(Us, Day.AddYears(-1), applied: true)];
+
+        StoredBarSplitBoundaries.ForUsSeries(splits, Us.Id, ["OLDT"]).Should().Equal(Day);
+    }
+
+    [Fact]
+    public void UsSeries_AnotherListingUnderTheSameTicker_NeitherBoundsNorUnsettlesTheCertificate()
+    {
+        var reused = Listing("US", Ticker);
+
+        UsDays(Split(Us, applied: true), Split(reused, Day.AddDays(1))).Should().BeEmpty();
+    }
+
+    // The issuer has two series, so a record that names only a ticker is placed by it, under any spelling known.
+    [Fact]
+    public void UsSeries_SplitWithoutAListing_BoundsUnderEachOfItsTickersAndNoOther()
+    {
+        StockSplit Labelled(string ticker, DateOnly day)
+        {
+            var split = Split(null, day);
+            split.PriceSeriesTicker = ticker;
+            return split;
+        }
+
+        StoredBarSplitBoundaries
+            .ForUsSeries(
+                [
+                    Labelled("OLDT", Day),
+                    Labelled("test", Day.AddDays(1)),
+                    Labelled("SIBL", Day.AddDays(2)),
+                ],
+                Us.Id,
+                ["OLDT", Ticker]
+            )
+            .Should()
+            .Equal(Day, Day.AddDays(1));
     }
 }

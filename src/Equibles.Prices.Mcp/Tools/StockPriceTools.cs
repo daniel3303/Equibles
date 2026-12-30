@@ -1594,11 +1594,17 @@ public class StockPriceTools
             .GetEffectiveByStock(listing.Stock.Id, DateOnly.FromDateTime(DateTime.UtcNow))
             .AsNoTracking()
             .ToListAsync(cancellationToken);
+        // The listing whose bars were read, not its ticker, which another process may have changed since it was resolved.
+        var listingId = records[0].EquityListingId;
         return PriceBarBreak
             .Splits(
                 listing.Venue == null
-                    ? StoredBarSplitBoundaries.ForUsSeries(splits, listing.PriceTicker)
-                    : StoredBarSplitBoundaries.ForVenue(splits, listing.Venue.Id)
+                    ? StoredBarSplitBoundaries.ForUsSeries(
+                        splits,
+                        listingId,
+                        [listing.PriceTicker, await StoredTicker(listingId, cancellationToken)]
+                    )
+                    : StoredBarSplitBoundaries.ForVenue(splits, listingId)
             )
             .Concat(
                 PriceBarBreak.PriceDiscrepancies(
@@ -1607,6 +1613,13 @@ public class StockPriceTools
             )
             .ToList();
     }
+
+    private Task<string> StoredTicker(Guid listingId, CancellationToken cancellationToken) =>
+        _commonStockRepository
+            .GetListings()
+            .Where(listing => listing.Id == listingId)
+            .Select(listing => listing.Ticker)
+            .SingleAsync(cancellationToken);
 
     // The confirmed discrepancies among the bars just read. A date that opens none of them after the first says
     // nothing about two sessions of this answer, so it divides nothing.

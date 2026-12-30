@@ -15,19 +15,38 @@ namespace Equibles.CorporateActions.Data;
 public static class StoredBarSplitBoundaries
 {
     /// <summary>
-    /// The boundaries of the US series <paramref name="listedTicker"/>. An applied split with a ratio that is not
-    /// material stays one, because it was stamped without a check against the stored closes.
+    /// The boundaries of the US listing whose bars are read. An applied split with a ratio that is not material
+    /// stays one, because it was stamped without a check against the stored closes.
     /// </summary>
+    /// <remarks>
+    /// An attributed split belongs to its listing, never to a ticker: a listing can be renamed, and its old ticker
+    /// reused, between resolving a ticker and reading the bars. <paramref name="listingTickers"/> only places splits
+    /// recorded without a listing. Pass the ticker the read resolved and the one stored beside the splits; such a
+    /// split under any other ticker names another series, and one under no ticker bounds every series.
+    /// </remarks>
     public static List<DateOnly> ForUsSeries(
         IEnumerable<StockSplit> issuerSplits,
-        string listedTicker
-    ) =>
-        Days(
-            CertifiedSplitBasis.RemainingRangeBoundaries(
-                PriceSeriesSplitScope.ForPriceComparison(issuerSplits, listedTicker),
-                listedTicker
+        Guid listingId,
+        IReadOnlyCollection<string> listingTickers
+    )
+    {
+        var applicable = PriceSeriesSplitScope
+            .ForPriceComparison(issuerSplits, listingId)
+            .Where(split =>
+                split.EquityListingId != null
+                || split.PriceSeriesTicker == null
+                || listingTickers.Contains(
+                    split.PriceSeriesTicker,
+                    StringComparer.OrdinalIgnoreCase
+                )
             )
-        );
+            .ToList();
+        // The certificate compares tickers too, so it takes the one loaded with this listing's own splits.
+        var storedTicker = applicable
+            .FirstOrDefault(split => split.EquityListingId == listingId)
+            ?.Listing?.Ticker;
+        return Days(CertifiedSplitBasis.RemainingRangeBoundaries(applicable, storedTicker));
+    }
 
     /// <summary>
     /// The boundaries of one listing outside the United States, where no applied stamp is trusted: each of its
