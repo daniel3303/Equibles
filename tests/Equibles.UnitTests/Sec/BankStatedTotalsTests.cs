@@ -43,6 +43,57 @@ public class BankStatedTotalsTests
     public BankStatedTotalsTests() => _facts.ForEach(f => f.Fact.EquityIssuerId = Issuer);
 
     [Theory]
+    [InlineData(SecFiscalPeriod.Q4)]
+    [InlineData(SecFiscalPeriod.H2)]
+    public void Fill_ARequestedRemainderLosesItsSupersededReleaseYear(SecFiscalPeriod period)
+    {
+        AddFiling(RecordedBankStatements.YearFacts);
+        _statements.Add(Published(RecordedBankStatements.Year()));
+        var releaseYear = new FinancialFact
+        {
+            EquityIssuerId = Issuer,
+            FinancialConceptId = BankTopLine.ConceptId,
+            FiscalYear = 2021,
+            FiscalPeriod = SecFiscalPeriod.FullYear,
+            PeriodType = FactPeriodType.Duration,
+            PeriodStart = new DateOnly(2021, 1, 1),
+            PeriodEnd = new DateOnly(2021, 12, 31),
+            Form = DocumentType.EightK,
+            AccessionNumber = "0000000001-23-000002",
+            FiledDate = new DateOnly(2023, 2, 21),
+            Value = 474_000_000m,
+            Unit = "USD",
+        };
+        var remainder = new FinancialFact
+        {
+            EquityIssuerId = Issuer,
+            FinancialConceptId = BankTopLine.ConceptId,
+            FiscalYear = 2021,
+            FiscalPeriod = period,
+            PeriodType = FactPeriodType.Duration,
+            PeriodStart = new DateOnly(2021, period == SecFiscalPeriod.Q4 ? 10 : 7, 1),
+            PeriodEnd = releaseYear.PeriodEnd,
+            Value = 26_697_000m,
+            Unit = "USD",
+            WorkedOutFrom = [releaseYear],
+        };
+        List<FinancialFact> baseline = [releaseYear, remainder];
+        var scope = BankStatedTotals.ScopeWithInputs(
+            baseline,
+            f => f.FiscalPeriod == period,
+            false
+        );
+        var printed = BankStatedCandidates
+            .Of([BankSumProof.Of(_facts)], scope)
+            .Closing(_facts.Where(f => f.Tag == BankStatedTotals.TotalTag).Select(f => f.Fact))
+            .Prove(_statements);
+        var filled = printed.Fill(baseline);
+
+        filled.Should().ContainSingle().Which.Value.Should().Be(447_303_000m);
+        BankStatedTotals.KeepingInputs(baseline, filled)(remainder).Should().BeFalse();
+    }
+
+    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public void ComponentProof_ReadsASeparatelyPrintedImpairmentWithoutInventingAResidual(

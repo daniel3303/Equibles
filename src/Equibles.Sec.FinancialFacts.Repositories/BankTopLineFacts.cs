@@ -24,6 +24,10 @@ public static class BankTopLineFacts
         /// <summary>What the filings' other lines prove of the sums.</summary>
         public BankSumProof Proof { get; private init; } = BankSumProof.None;
 
+        /// <summary>Classify canonical annual revenue against these already loaded filing components.</summary>
+        public Func<FinancialFact, BankRevenueBasis?> ReadAnnualBasis() =>
+            BankTopLine.ReadAnnualBasis(NetInterestIncome, NoninterestIncome, InterestExpense);
+
         /// <summary>
         /// The same parts with what the filings prove of them. A net interest figure that holds interest before
         /// interest expense leaves every reading: no sum, first filed or later, may count it.
@@ -71,6 +75,18 @@ public static class BankTopLineFacts
                 || BankStatedTotals.IsStated(selected)
             )
                 return selected;
+            if (BankSumProof.IsVerifiedNegativeRevenue(selected))
+                return Proof
+                    .ReadVerifiedNegativeRevenue()
+                    .Find(row =>
+                        RevenueFiling.TryOf(row, out var signed)
+                        && RevenueFiling.TryOf(selected, out var requested)
+                        && signed == requested
+                        && row.FiledDate == selected.FiledDate
+                        && row.Form == selected.Form
+                        && row.DocumentId == selected.DocumentId
+                        && row.Value == selected.Value
+                    );
             if (Proof.Refuses(selected))
                 return null;
             var confirmed =
@@ -405,25 +421,43 @@ public static class BankTopLineFacts
         var candidates = byIssuer
             .Values.SelectMany(BankSumProof.ComponentStatementAccessions)
             .ToList();
-        if (candidates.Count == 0)
+        var signedDocuments = byIssuer
+            .Values.SelectMany(BankSumProof.CandidateNegativeRevenueDocuments)
+            .Distinct()
+            .ToList();
+        if (candidates.Count == 0 && signedDocuments.Count == 0)
             return byIssuer.ToDictionary(pair => pair.Key, pair => BankSumProof.Of(pair.Value));
 
-        var (statements, held) = await BankStatedTotalFacts.LoadStatements(
-            financialFactRepository,
-            candidates.Select(f => f.Issuer).Distinct().ToList(),
-            candidates.Select(f => f.Accession).Distinct().ToList(),
-            cancellationToken,
-            includeHeld: true
-        );
-        var byStatementIssuer = statements.ToLookup(s => s.EquityIssuerId);
+        // A reconciled loss can need a source receipt without needing a statement read.
+        var (statements, held) = candidates.Count == 0
+            ? (
+                new List<PublishedIncomeStatement>(),
+                new List<PublishedIncomeStatement.SourceFiling>()
+            )
+            : await BankStatedTotalFacts.LoadStatements(
+                financialFactRepository,
+                candidates.Select(f => f.Issuer).Distinct().ToList(),
+                candidates.Select(f => f.Accession).Distinct().ToList(),
+                cancellationToken,
+                includeHeld: true
+            );
+        List<PublishedIncomeStatement.SourceFiling> signedFilings =
+            signedDocuments.Count == 0
+                ? []
+                : await financialFactRepository
+                    .GetSourceFilings(signedDocuments)
+                    .ToListAsync(cancellationToken);
+        var byStatementIssuer = statements.ToLookup(statement => statement.EquityIssuerId);
+        var signedByIssuer = signedFilings.ToLookup(filing => filing.EquityIssuerId);
         var heldByIssuer = held.ToLookup(filing => filing.EquityIssuerId);
         return byIssuer.ToDictionary(
             pair => pair.Key,
             pair =>
-                BankSumProof.Of(
+                BankSumProof.OfWithOwnership(
                     pair.Value,
                     byStatementIssuer[pair.Key].ToList(),
-                    heldByIssuer[pair.Key].ToList()
+                    signedFilings: signedByIssuer[pair.Key].ToList(),
+                    heldFilings: heldByIssuer[pair.Key].ToList()
                 )
         );
     }

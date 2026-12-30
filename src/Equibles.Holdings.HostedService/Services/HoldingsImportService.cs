@@ -199,7 +199,8 @@ public class HoldingsImportService
                 submissionCount,
                 IsComplete: false,
                 InsertedHoldings: holdingsResult.Inserted,
-                ConflictedFilings: holdingsResult.ConflictedAccessions
+                ConflictedFilings: holdingsResult.ConflictedAccessions,
+                VacatedDates: holdingsResult.VacatedDates
             );
         }
         await SyncFilingSummaries(context, cancellationToken);
@@ -210,7 +211,8 @@ public class HoldingsImportService
             submissionCount,
             IsComplete: true,
             InsertedHoldings: holdingsResult.Inserted,
-            ConflictedFilings: holdingsResult.ConflictedAccessions
+            ConflictedFilings: holdingsResult.ConflictedAccessions,
+            VacatedDates: holdingsResult.VacatedDates
         );
     }
 
@@ -1937,6 +1939,7 @@ public class HoldingsImportService
         var totalDuplicates = 0;
         var totalPending = 0;
         var conflictedAccessions = new List<string>();
+        var vacatedDates = new HashSet<DateOnly>();
         var skippedStaleParent = false;
         string currentAccession = null;
 
@@ -1993,6 +1996,7 @@ public class HoldingsImportService
                     cancellationToken
                 );
                 skippedStaleParent |= flushed.SkippedStaleParent;
+                vacatedDates.UnionWith(flushed.VacatedDates);
                 if (flushed.Conflicted)
                     conflictedAccessions.Add(emptyAccession);
             }
@@ -2033,6 +2037,7 @@ public class HoldingsImportService
                     totalDuplicates += flushed.Duplicates;
                     totalPending += flushed.Pending;
                     skippedStaleParent |= flushed.SkippedStaleParent;
+                    vacatedDates.UnionWith(flushed.VacatedDates);
                     if (flushed.Conflicted)
                         conflictedAccessions.Add(currentAccession);
                     bufferedRows.Clear();
@@ -2092,6 +2097,7 @@ public class HoldingsImportService
                 totalDuplicates += flushed.Duplicates;
                 totalPending += flushed.Pending;
                 skippedStaleParent |= flushed.SkippedStaleParent;
+                vacatedDates.UnionWith(flushed.VacatedDates);
                 if (flushed.Conflicted)
                     conflictedAccessions.Add(currentAccession);
                 bufferedRows.Clear();
@@ -2110,13 +2116,19 @@ public class HoldingsImportService
         LogValueBasisAudit(context);
         await FlushUnmappedCusips(context, cancellationToken);
 
-        return new HoldingsStreamResult(totalInserted, skippedStaleParent, conflictedAccessions);
+        return new HoldingsStreamResult(
+            totalInserted,
+            skippedStaleParent,
+            conflictedAccessions,
+            vacatedDates.OrderBy(date => date).ToList()
+        );
     }
 
     private readonly record struct HoldingsStreamResult(
         int Inserted,
         bool SkippedStaleParent,
-        IReadOnlyList<string> ConflictedAccessions
+        IReadOnlyList<string> ConflictedAccessions,
+        IReadOnlyList<DateOnly> VacatedDates
     );
 
     // Runs the per-filing share-count repair over one accession's buffered rows,
@@ -2128,7 +2140,8 @@ public class HoldingsImportService
         int Duplicates,
         int Pending,
         bool SkippedStaleParent,
-        bool Conflicted
+        bool Conflicted,
+        IReadOnlyList<DateOnly> VacatedDates
     )> RepairMergeAndFlush(
         string accession,
         List<BufferedHoldingRow> bufferedRows,
@@ -2138,7 +2151,7 @@ public class HoldingsImportService
     {
         // An interrupted import of this archive already committed the filing.
         if (context.Checkpoint?.Committed.Contains(accession) == true)
-            return (0, 0, 0, false, false);
+            return (0, 0, 0, false, false, []);
 
         // Preserve source identity before repair can remove an unpriceable source leg.
         // Identity-only copies also validate groups with no surviving writable rows.
@@ -2232,10 +2245,17 @@ public class HoldingsImportService
                 accession,
                 conflict.Message
             );
-            return (0, duplicates, pending, false, true);
+            return (0, duplicates, pending, false, true, []);
         }
 
-        return (flushResult.Inserted, duplicates, pending, flushResult.SkippedStaleParent, false);
+        return (
+            flushResult.Inserted,
+            duplicates,
+            pending,
+            flushResult.SkippedStaleParent,
+            false,
+            flushResult.VacatedDates ?? []
+        );
     }
 
     // A duplicated or swapped share-count column is a property of the filing, never of one row,
@@ -2840,7 +2860,11 @@ public class HoldingsImportService
             ? shareCountFactor * closePrice
             : null;
 
-    private readonly record struct HoldingsFlushResult(int Inserted, bool SkippedStaleParent);
+    private readonly record struct HoldingsFlushResult(
+        int Inserted,
+        bool SkippedStaleParent,
+        IReadOnlyList<DateOnly> VacatedDates = null
+    );
 
     private async Task<HoldingsFlushResult> FlushBatch(
         List<InstitutionalHolding> holdings,
@@ -2987,7 +3011,7 @@ public class HoldingsImportService
             await MarkVacatedQuartersDirty(dbContext, vacatedDates, cancellationToken);
             await RecordCommitted(dbContext, accession, context, cancellationToken);
             await transaction.CommitAsync(cancellationToken);
-            return new HoldingsFlushResult(0, SkippedStaleParent: false);
+            return new HoldingsFlushResult(0, SkippedStaleParent: false, vacatedDates);
         }
 
         // PostgreSQL takes a KEY SHARE lock on each issuer while checking the holding FK.
@@ -3095,7 +3119,11 @@ public class HoldingsImportService
         if (transaction != null)
             await transaction.CommitAsync(cancellationToken);
 
-        return new HoldingsFlushResult(safeHoldings.Count, SkippedStaleParent: skipped > 0);
+        return new HoldingsFlushResult(
+            safeHoldings.Count,
+            SkippedStaleParent: skipped > 0,
+            vacatedDates
+        );
     }
 
     // Inside the accession's own transaction, so every recorded accession is a committed one.

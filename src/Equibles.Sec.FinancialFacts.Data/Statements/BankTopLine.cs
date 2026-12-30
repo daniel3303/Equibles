@@ -204,6 +204,16 @@ public static class BankTopLine
         IReadOnlyCollection<FinancialFact> expense
     ) => new BankAnnualBasis(interest, noninterest, expense).IsReportedBeforeInterest(fact);
 
+    /// <summary>
+    /// Classifies selected annual bank revenue using components held at the same knowledge date.
+    /// Null leaves the existing comparison rules in place.
+    /// </summary>
+    public static Func<FinancialFact, BankRevenueBasis?> ReadAnnualBasis(
+        IReadOnlyCollection<FinancialFact> interest,
+        IReadOnlyCollection<FinancialFact> noninterest,
+        IReadOnlyCollection<FinancialFact> expense
+    ) => new BankAnnualBasis(interest, noninterest, expense).Classify;
+
     /// <summary>A filed net-revenue quarter beside a year reported before interest expense.</summary>
     public sealed record FiledQuarter(
         FinancialFact Revenue,
@@ -525,11 +535,12 @@ public static class BankTopLine
         );
         sum.FinancialConceptId = ConceptId;
         sum.Value = value;
-        sum.BankParts = new BankSumParts(
+        SetParts(
+            sum,
             netInterestIncome,
             noninterestIncome,
-            netInterestIncomeVersions ?? [],
-            noninterestIncomeVersions ?? []
+            netInterestIncomeVersions,
+            noninterestIncomeVersions
         );
         // A copy inherits just one component's document. Cite it only when both rows
         // identify that same report, even outside a reader that confirms the sum.
@@ -551,6 +562,28 @@ public static class BankTopLine
             sum.DocumentId = null;
         }
         return sum;
+    }
+
+    // A copy of one component cannot tell what the other is, nor how finely it was reported. Without every filed
+    // version of both lines, the sum confirms nothing (BankSumParts.Confirm).
+    internal static void SetParts(
+        FinancialFact sum,
+        FinancialFact netInterestIncome,
+        FinancialFact noninterestIncome,
+        IReadOnlyCollection<FinancialFact> netInterestIncomeVersions = null,
+        IReadOnlyCollection<FinancialFact> noninterestIncomeVersions = null
+    )
+    {
+        sum.BankParts = new BankSumParts(
+            netInterestIncome,
+            noninterestIncome,
+            netInterestIncomeVersions ?? [],
+            noninterestIncomeVersions ?? []
+        );
+        sum.Decimals =
+            netInterestIncome.Decimals is { } interest && noninterestIncome.Decimals is { } other
+                ? Math.Min(interest, other)
+                : null;
     }
 
     // An equal line is the sum itself and keeps its own tag and filing; a line above the sum by

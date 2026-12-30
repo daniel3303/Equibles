@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.IntegrationTests.Helpers;
+using Equibles.Mcp;
 using Equibles.Media.BusinessLogic;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.BusinessLogic.Comparison;
@@ -9,6 +10,7 @@ using Equibles.Sec.FinancialFacts.Data.Models;
 using Equibles.Sec.FinancialFacts.Data.Statements;
 using Equibles.Sec.FinancialFacts.HostedService;
 using Equibles.Sec.FinancialFacts.HostedService.Services;
+using Equibles.Sec.FinancialFacts.Mcp.Captures;
 using Equibles.Sec.FinancialFacts.Repositories;
 using Equibles.TestSupport;
 using FluentAssertions.Execution;
@@ -75,19 +77,7 @@ public partial class FinancialFactsToolsBankStatedTotalsTests
             "the pending parser deleted the rows"
         );
 
-        await new IssuerCoverStatementRepository(DbContext).Upsert(
-            new IssuerCoverStatement
-            {
-                DocumentId = document.Id,
-                EquityIssuerId = issuer.Id,
-                AccessionNumber = document.AccessionNumber,
-                Form = document.DocumentType,
-                FiledDate = document.ReportingDate,
-                RegistrantRole = FilingRegistrantRole.Filer,
-            },
-            CancellationToken.None
-        );
-        var key = await repository.GetOwnership(document).Select(row => row.Key).SingleAsync();
+        var key = await ProveCover(document);
         key.Should().NotBeNullOrEmpty();
         (await ReadableIncome()).Should().Be(0);
         AssertNoComponent(
@@ -398,6 +388,216 @@ public partial class FinancialFactsToolsBankStatedTotalsTests
             .Match<FinancialFact>(row =>
                 row.Value == 514_889_000m && row.AccessionNumber == accession
             );
+    }
+
+    private const string SignedYearFacts =
+        SignedAccession + " 10-K 2025-03-11 2024-01-01 2024-12-31 2024 FY "
+        + "GROSS=360120 IE=206415 NII=153705 NONII=-213066 PROV3=19320 COST=136890 "
+        + "PRETAX2=-215571 TAX=-67836 NI=-147735";
+    private static readonly DateOnly SignedDay = new(2025, 3, 11);
+
+    [Fact]
+    public async Task BankProofs_ReadHeldStatementsAndSignedReceiptsIndependentlyInABatch()
+    {
+        var (held, statement) = await SeedComponentFiling(ComponentColumn(false, true));
+        var sibling = EquityIssuerSeed.Create(Ticker: "MEMBER", Name: "Other registrant", Cik: "2");
+        DbContext.Add(sibling);
+        await AddSharedCopy(statement.Document, sibling);
+        var loss = AddFacts("LOSS", SignedYearFacts);
+        loss.Cik = "3";
+        AddSignedFiling(loss);
+        var receipt = SignedDocument(loss);
+        await AddSharedCopy(receipt, sibling);
+        await SeedOrdinaryBank();
+        var ordinary = await Reads.Set<EquityIssuer>()
+            .SingleAsync(issuer => issuer.Name == "PLAIN Bancorp");
+        var ownership = await new ReportedFinancialStatementRepository(DbContext)
+            .GetOwnership(receipt)
+            .SingleAsync();
+        ownership.RequiresProof.Should().BeTrue();
+        ownership.Key.Should().BeNull();
+
+        using var assertions = new AssertionScope();
+        (await Load(SignedDay, ordinary.Id)).Reads.Should().Be((0, 0));
+        (await Load(SignedDay, held.Id)).Reads.Should().Be((1, 0));
+        var signedOnly = await Load(SignedDay, loss.Id);
+        signedOnly.Reads.Should().Be((0, 1));
+        AssertLoss(signedOnly.Proofs[loss.Id]);
+
+        var batch = await Load(SignedDay, held.Id, loss.Id, ordinary.Id);
+        batch.Reads.Should().Be((1, 1));
+        AssertLoss(batch.Proofs[loss.Id]);
+        var component = await Reads.Set<FinancialFact>().SingleAsync(fact =>
+            fact.DocumentId == statement.DocumentId && fact.FinancialConcept.Tag == "NoninterestIncome"
+        );
+        batch.Proofs[held.Id].RevenueNoninterest(component).Should().BeNull();
+        batch.Proofs[held.Id].ReadVerifiedNegativeRevenue().Should().BeEmpty();
+
+        var before = await Load(SignedDay.AddDays(-1), loss.Id);
+        before.Reads.Should().Be((0, 0));
+        before.Proofs.Should().NotContainKey(loss.Id);
+        (await Facts().GetFinancialFact("LOSS", "revenue")).Should()
+            .Contain("| 2024 | FY | -$59,361,000 | USD | 10-K | 2025-03-11 |")
+            .And.Contain(SignedAccession);
+        (await Statements().GetFinancialStatement("LOSS", "income", 2024, "FY", "2025-03-10"))
+            .Should()
+            .NotContain("-$59,361,000");
+
+        async Task<(
+            Dictionary<Guid, BankSumProof> Proofs,
+            (int Statements, int Receipts) Reads
+        )> Load(DateOnly day, params Guid[] issuerIds)
+        {
+            _commands.Texts.Clear();
+            var facts = new StatementFactRepository(Reads).KnownOn(day);
+            var results = await BankTopLineFacts.LoadProofs(facts, issuerIds);
+            return (
+                results,
+                (
+                    _commands.Texts.Count(IsStatementRead),
+                    _commands.Texts.Count(sql =>
+                        sql.Contains("FROM \"Document\"") && !IsStatementRead(sql)
+                    )
+                )
+            );
+        }
+
+        static bool IsStatementRead(string sql) => sql.Contains("\"ReportedFinancialStatement\"");
+
+        void AssertLoss(BankSumProof proof) =>
+            proof.ReadVerifiedNegativeRevenue()
+                .Should()
+                .ContainSingle()
+                .Which.Should()
+                .Match<FinancialFact>(fact =>
+                    fact.Value == -59_361_000m
+                    && fact.DocumentId == receipt.Id
+                    && fact.AccessionNumber == SignedAccession
+                    && fact.FiledDate == SignedDay
+                );
+    }
+
+    [Theory]
+    [InlineData("issuer")]
+    [InlineData("document")]
+    [InlineData("form")]
+    [InlineData("period end")]
+    [InlineData("filed day")]
+    public async Task SignedRevenue_RequiresItsOwnMatchingReceipt(string mismatch)
+    {
+        var issuer = AddFacts("LOSS", SignedYearFacts);
+        AddSignedFiling(issuer);
+        var receipt = SignedDocument(issuer);
+        switch (mismatch)
+        {
+            case "issuer":
+                var peer = EquityIssuerSeed.Create(Ticker: "PEER", Name: "Other issuer", Cik: "2");
+                DbContext.Add(peer);
+                receipt.Issuer = peer;
+                var ownCopy = FactDocumentSeed.Filing(issuer, receipt.DocumentType, "Own copy");
+                ownCopy.AccessionNumber = receipt.AccessionNumber;
+                ownCopy.ReportingDate = receipt.ReportingDate;
+                ownCopy.ReportingForDate = receipt.ReportingForDate;
+                DbContext.Add(ownCopy);
+                break;
+            case "document":
+                var unrelated = FactDocumentSeed.Filing(issuer, DocumentType.TenK, "Other filing");
+                unrelated.AccessionNumber = "0000000001-25-000002";
+                unrelated.ReportingDate = receipt.ReportingDate;
+                unrelated.ReportingForDate = receipt.ReportingForDate;
+                DbContext.Add(unrelated);
+                DbContext.Set<FinancialFact>()
+                    .Local.Single(fact => fact.FinancialConcept.Tag == "IncomeTaxExpenseBenefit")
+                    .Document = unrelated;
+                break;
+            case "form":
+                receipt.DocumentType = DocumentType.TenQ;
+                break;
+            case "period end":
+                receipt.ReportingForDate = receipt.ReportingForDate.AddDays(-1);
+                break;
+            case "filed day":
+                receipt.ReportingDate = receipt.ReportingDate.AddDays(1);
+                break;
+        }
+        await Save();
+
+        var proofs = await BankTopLineFacts.LoadProofs(new StatementFactRepository(Reads), [issuer.Id]);
+        proofs[issuer.Id].ReadVerifiedNegativeRevenue().Should().BeEmpty();
+        (await Facts().GetFinancialFact("LOSS", "revenue")).Should().NotContain("-$59,361,000");
+    }
+
+    [Fact]
+    public async Task AnnualRevenue_UsesOnlyProvenBasesWhileAStatementIsHeldOrCompletedEmpty()
+    {
+        // Put the recorded before-interest column beside the component fixture to exercise a change
+        // of basis. The next reported total has no component evidence and its basis remains unknown.
+        const string gross = """
+            0000000001-21-000001 10-K 2021-03-15 2019-01-01 2019-12-31 2019 FY NII=195576 NONII=31270 IEO=130611 REV=357457
+            0000000001-22-000001 10-K 2022-03-15 2020-01-01 2020-12-31 2020 FY REV=152659
+            """;
+        var (issuer, statement) = await SeedComponentFiling(
+            ComponentColumn(false, true) + "\n" + gross + "\n" + SignedYearFacts
+        );
+        AddSignedFiling(issuer);
+        await AddSharedCopy(statement.Document);
+        var pending = await CaptureAnnualRevenue();
+        pending.Should().NotContainKey(2018);
+        pending[2019].Value.Should().Be(357_457_000m);
+        pending[2019].YearChangeRefusal.Should().BeNull();
+        pending[2020].Value.Should().Be(152_659_000m);
+        pending[2020].YearChangeRefusal.Should().BeNull();
+        AssertLossRefusesGrowth(pending);
+
+        var repository = new ReportedFinancialStatementRepository(DbContext);
+        var parser = new ReportedStatementsParseService(repository, Substitute.For<IFileManager>());
+        (await parser.Parse(statement.Document, CancellationToken.None)).Should().Be(0);
+        statement.Document.ReportedStatementsOwnershipKey = await ProveCover(statement.Document);
+        ReportedStatementsParseWorker.CompleteCurrentParserAttempt(statement.Document);
+        await Save();
+        var completed = await CaptureAnnualRevenue();
+        completed[2018].Value.Should().Be(132_267_000m);
+        completed[2019].YearChangeRefusal.Should().Be(ChangeRefusal.BankRevenueBasisChanged);
+        completed[2020].YearChangeRefusal.Should().BeNull();
+        AssertLossRefusesGrowth(completed);
+
+        async Task<Dictionary<int, FinancialFactCaptureRow>> CaptureAnnualRevenue()
+        {
+            using var capture = McpResultCapture.Begin();
+            await Facts().GetFinancialFact("TOTAL", "revenue", fiscalPeriod: "FY");
+            return capture.Get<FinancialFactHistoryCapture>().Rows.ToDictionary(row => row.FiscalYear);
+        }
+
+        static void AssertLossRefusesGrowth(Dictionary<int, FinancialFactCaptureRow> rows)
+        {
+            rows[2024].Value.Should().Be(-59_361_000m);
+            rows[2024].FiveYearChangeRefusal.Should().Be(ChangeRefusal.VerifiedNegativeBankRevenue);
+        }
+    }
+
+    private Document SignedDocument(EquityIssuer issuer) =>
+        DbContext.Set<Document>().Local.Single(document =>
+            document.EquityIssuerId == issuer.Id && document.AccessionNumber == SignedAccession
+        );
+
+    private async Task<string> ProveCover(Document document)
+    {
+        await new IssuerCoverStatementRepository(DbContext).Upsert(
+            new IssuerCoverStatement
+            {
+                DocumentId = document.Id,
+                EquityIssuerId = document.EquityIssuerId,
+                AccessionNumber = document.AccessionNumber,
+                Form = document.DocumentType,
+                FiledDate = document.ReportingDate,
+                RegistrantRole = FilingRegistrantRole.Filer,
+            },
+            CancellationToken.None
+        );
+        return await new ReportedFinancialStatementRepository(DbContext)
+            .GetOwnership(document)
+            .Select(state => state.Key)
+            .SingleAsync();
     }
 
     private static string ComponentColumn(bool omitGrossAndExpense, bool omitOtherIncome)

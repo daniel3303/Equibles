@@ -27,6 +27,8 @@ public class HolderListChangeTriggerMigrationsTests(ParadeDbFixture fixture) : I
             { nameof(TrackInsiderHolderListChanges), false },
             { nameof(TrackHoldingHolderListChanges), true },
             { nameof(TrackHoldingHolderListChanges), false },
+            { nameof(TrackQuarterFilersChanges), true },
+            { nameof(TrackQuarterFilersChanges), false },
         };
 
     [Theory]
@@ -45,6 +47,10 @@ public class HolderListChangeTriggerMigrationsTests(ParadeDbFixture fixture) : I
             nameof(TrackHoldingHolderListChanges) => (
                 new TrackHoldingHolderListChanges(),
                 """LOCK TABLE "InstitutionalHolding" IN ACCESS EXCLUSIVE MODE"""
+            ),
+            nameof(TrackQuarterFilersChanges) => (
+                new TrackQuarterFilersChanges(),
+                """LOCK TABLE "InstitutionalFiling" IN ACCESS EXCLUSIVE MODE"""
             ),
             _ => throw new ArgumentOutOfRangeException(nameof(migrationName)),
         };

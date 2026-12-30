@@ -24,4 +24,12 @@ public record RecoveryReplayResult(
         string,
         HoldingsImportFailureReason
     > ClosedWithoutRows { get; init; } = new Dictionary<string, HoldingsImportFailureReason>();
+
+    /// <summary>
+    /// Later processed filings persisted as <see cref="HoldingsImportFailureReason.StoredReplay"/>
+    /// during the walk that subsequently settled, paired with the UTC timestamp recorded right
+    /// before each entry's import attempt started.
+    /// </summary>
+    public IReadOnlyDictionary<string, DateTime> EnqueuedResolvable { get; init; } =
+        new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
 }

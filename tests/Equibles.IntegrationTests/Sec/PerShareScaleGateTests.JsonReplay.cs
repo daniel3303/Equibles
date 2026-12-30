@@ -387,13 +387,11 @@ public partial class PerShareScaleGateTests
 
         await worker.Run();
 
-        // The scale stage asks twice, for the larger copies and for the minor units.
         scan.Take()
             .Should()
             .Equal(
                 (ScanStage.Json, false),
                 (ScanStage.Currency, false),
-                (ScanStage.Scale, false),
                 (ScanStage.Scale, false)
             );
         reads.Should().Equal(json.XbrlContentId);
@@ -842,7 +840,7 @@ public partial class PerShareScaleGateTests
             CancellationToken cancellationToken = default
         )
         {
-            var stage = StageOf(command.CommandText);
+            var stage = StageOf(command);
             var fails = stage == ScanStage.Selection ? SelectionFails : stage == Failing;
             // The selection runs once a batch, so only its failure is worth a place in the record.
             if (stage != null && (fails || stage != ScanStage.Selection))
@@ -852,15 +850,26 @@ public partial class PerShareScaleGateTests
             return ValueTask.FromResult(result);
         }
 
-        private static ScanStage? StageOf(string sql)
+        private static ScanStage? StageOf(DbCommand command)
         {
+            var sql = command.CommandText;
             if (sql.Contains("\"ReportingDate\" DESC"))
                 return ScanStage.Selection;
             if (sql.Contains("\"FinancialFactRefusal\""))
                 return ScanStage.Json;
-            if (!sql.Contains("___/shares"))
-                return null;
-            return sql.Contains("\"CreationTime\"") ? ScanStage.Currency : ScanStage.Scale;
+            // The scale scan starts by selecting older JSON copies before reading its fact batches.
+            if (
+                sql.Contains("\"Document\"")
+                && sql.Contains("\"XbrlFactsVersion\"")
+                && command.Parameters.Cast<DbParameter>().Any(parameter =>
+                    parameter.Value is int version
+                    && version == XbrlFactExtractionService.PerShareScaleReplayVersion
+                )
+            )
+                return ScanStage.Scale;
+            return sql.Contains("___/shares") && sql.Contains("\"CreationTime\"")
+                ? ScanStage.Currency
+                : null;
         }
     }
 

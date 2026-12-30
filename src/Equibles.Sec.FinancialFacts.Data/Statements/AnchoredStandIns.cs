@@ -347,6 +347,32 @@ public static class AnchoredStandIns
         ],
     };
 
+    /// <summary>
+    /// Dividends paid without what subsidiaries paid their minorities, where a filing splits its total between the two.
+    /// It stands in with nothing: the parent's line is the alias's own, so its figures carry no mark.
+    /// </summary>
+    public static readonly AnchoredStandIn ParentsDividends = new(
+        Alias: "dividends-paid",
+        ConceptId: new Guid("2f6c1b84-9e35-4d7a-8c02-b7d51e90a4c6"),
+        PeriodType: FactPeriodType.Duration,
+        WiderIfrsTag: null,
+        NarrowerIfrsTag: null,
+        CombinedIfrsTag: null,
+        ReadsSize: true,
+        Note: null,
+        Marker: null,
+        Basis: null,
+        Describes: null,
+        Symbol: null
+    )
+    {
+        Split = new OwnersSplit(
+            TotalTag: "DividendsPaidClassifiedAsFinancingActivities",
+            ParentTag: "DividendsPaidToEquityHoldersOfParentClassifiedAsFinancingActivities",
+            MinoritiesTag: "DividendsPaidToNoncontrollingInterestsClassifiedAsFinancingActivities"
+        ),
+    };
+
     /// <summary>True for a definition that totals borrowings a company states by type.</summary>
     public static bool IsBorrowingsByType(AnchoredStandIn standIn) =>
         standIn == ShortTermDebt || standIn == LongTermDebt;
@@ -412,6 +438,7 @@ public static class AnchoredStandIns
         LongTermDebtWithLeases,
         ShortTermDebtWithLeases,
         CapitalImprovements,
+        ParentsDividends,
     ];
 
     /// <summary>

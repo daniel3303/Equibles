@@ -145,17 +145,17 @@ public class BankSumProofTests
 
         BankSumProof.Of(facts).WithholdsReportedComponent(candidate).Should().BeFalse();
         BankSumProof
-            .Of(facts, [], [filing])
+            .OfWithOwnership(facts, [], signedFilings: [], heldFilings: [filing])
             .WithholdsReportedComponent(candidate)
             .Should()
             .Be(withheld);
         BankSumProof
-            .Of(facts, [], [filing with { DocumentId = Guid.NewGuid() }])
+            .OfWithOwnership(facts, [], signedFilings: [], heldFilings: [filing with { DocumentId = Guid.NewGuid() }])
             .WithholdsReportedComponent(candidate)
             .Should()
             .BeFalse();
         BankSumProof
-            .Of(facts, [], [filing with { FiledDate = filing.FiledDate.AddDays(1) }])
+            .OfWithOwnership(facts, [], signedFilings: [], heldFilings: [filing with { FiledDate = filing.FiledDate.AddDays(1) }])
             .WithholdsReportedComponent(candidate)
             .Should()
             .BeFalse();
@@ -621,6 +621,23 @@ public class BankSumProofTests
         (proven?.Value / 1_000m).Should().Be(thousands);
         proven?.AccessionNumber.Should().Be(accession);
         proven?.FinancialConceptId.Should().Be(BankTopLine.ConceptId);
+    }
+
+    [Theory]
+    [InlineData(nameof(RecordedBankQuarters.Cvb), "2012-04-01", -6)]
+    [InlineData(nameof(RecordedBankQuarters.Zions), "2011-10-01", null)]
+    [InlineData(nameof(RecordedBankQuarters.StBancorp), "2017-04-01", null)]
+    public void Confirm_OnlyAProvenPairHasThePrecisionOfItsCoarserPart(
+        string filings,
+        string start,
+        int? decimals
+    )
+    {
+        var facts = RecordedBankQuarters.Read(Rows(filings));
+        foreach (var (tag, fact) in facts)
+            fact.Decimals = tag == RecordedBankQuarters.Tags["NONII"] ? -6 : -3;
+
+        Shown(facts, start).Decimals.Should().Be(decimals);
     }
 
     // A starred line is the part the later filing moves: without it nothing contradicts the pair, which then stands.

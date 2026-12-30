@@ -27,6 +27,7 @@ public class HoldingsModuleConfiguration : Equibles.Data.IFinancialModule
     public const string StockQuarterPositionsIndex =
         "IX_InstitutionalHolding_StockQuarterPositions";
     public const string Quarter13FFilingsIndex = "IX_InstitutionalFiling_Quarter13F";
+    public const string HolderQuarter13FFilingsIndex = "IX_InstitutionalFiling_HolderQuarter13F";
 
     public void ConfigureEntities(ModelBuilder builder)
     {
@@ -179,6 +180,25 @@ public class HoldingsModuleConfiguration : Equibles.Data.IFinancialModule
                 f.PositionCount,
                 f.DeclaredTotalValue,
             })
+            .HasFilter("\"FilingType\" = 0")
+            .IsCreatedConcurrently();
+
+        // Pin the holder FK index explicitly so EF Core does not drop it when the partial 13F
+        // index below leads with InstitutionalHolderId; non-13F lookups (Schedule 13D/G) still
+        // depend on this unfiltered index.
+        builder.Entity<InstitutionalFiling>().HasIndex(f => f.InstitutionalHolderId);
+
+        // Per-holder quarter 13F probes (StillSucceeded and withheld-book restatement checks) seek
+        // (InstitutionalHolderId, ReportDate) directly instead of scanning an entire quarter in
+        // Quarter13FFilingsIndex. Filtering on FilingType = 0 keeps Schedule 13D/G rows out and
+        // preserves the holder FK index for non-13F lookups.
+        builder
+            .Entity<InstitutionalFiling>()
+            .HasIndex(
+                f => new { f.InstitutionalHolderId, f.ReportDate },
+                HolderQuarter13FFilingsIndex
+            )
+            .HasDatabaseName(HolderQuarter13FFilingsIndex)
             .HasFilter("\"FilingType\" = 0")
             .IsCreatedConcurrently();
 

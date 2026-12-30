@@ -108,7 +108,7 @@ public class StockPriceTools
     )]
     public Task<string> GetStockPrices(
         [Description(
-            "Stock ticker (AAPL, MSFT; class shares BRK-B or BRK.B), or MIC:TICKER for a non-US listing (XPAR:AIR, XLON:BP, XHKG:00005)"
+            "Stock ticker (AAPL, MSFT; class shares BRK-B or BRK.B), MIC:TICKER for a non-US listing (XPAR:AIR, XLON:BP, XHKG:00005), or a US listing's ID"
         )]
             string ticker,
         [Description("First day, YYYY-MM-DD (default 1 year ago)")] string startDate = null,
@@ -274,7 +274,8 @@ public class StockPriceTools
                 );
             },
             "GetStockPrices",
-            $"ticker: {ticker}"
+            $"ticker: {ticker}",
+            lead: ListingIdLead.For(_commonStockRepository, ticker)
         );
     }
 
@@ -318,12 +319,14 @@ public class StockPriceTools
                 var invalidSegments = new List<string>();
                 foreach (var segment in segments)
                 {
-                    var normalizedTicker = ListingSymbolResolutionExtensions.TryParseCallerVenue(
-                        segment,
-                        out var venueCode,
-                        out var venueTicker
-                    )
-                        ? EquityListingSymbol.Display(venueTicker, null, venueCode)
+                    var normalizedTicker =
+                        ListingSymbolResolutionExtensions.TryParseCallerVenue(
+                            segment,
+                            out var venueCode,
+                            out var venueTicker
+                        )
+                            ? EquityListingSymbol.Display(venueTicker, null, venueCode)
+                        : UsListingId.TryParse(segment, out var listingId) ? listingId.ToString()
                         : TickerNormalizer.NormalizeDashListed(segment);
                     if (normalizedTicker == null)
                     {
@@ -395,6 +398,8 @@ public class StockPriceTools
                 var renamedRows = new HashSet<string>(StringComparer.Ordinal);
                 // A MIC:TICKER naming a withdrawn line has no current close; its stored history is read elsewhere.
                 var retiredVenues = new List<string>();
+                var capturedRows = new List<LatestClosingPriceRow>();
+                var unresolvedTickers = new List<string>();
                 var hold = await GetHold();
 
                 string AsTyped(string ticker) => dottedSpelling.GetValueOrDefault(ticker) ?? ticker;
@@ -416,9 +421,28 @@ public class StockPriceTools
                         );
                         continue;
                     }
+                    // A listing that trades, named by its ID, is read by that ID: its ticker can name two of its
+                    // company's lines. One that ended has no latest close and is refused below.
+                    if (
+                        await _retiredTickers.LineOf(_commonStockRepository, lookup) is
+                        { Listing.Active: true } line
+                    )
+                    {
+                        listingByTicker[ticker] = new PricedListing(
+                            line.Stock,
+                            line.Listing.Ticker,
+                            null,
+                            Line: line
+                        );
+                        continue;
+                    }
                     var (listing, usError, usMiss) = await ResolveTickerOrUsMiss(lookup);
                     var renamed = usMiss
-                        ? await _retiredTickers.AfterMiss(lookup, RetiredTickerRead.LatestPrice)
+                        ? await _retiredTickers.AfterMiss(
+                            _commonStockRepository,
+                            lookup,
+                            RetiredTickerRead.LatestPrice
+                        )
                         : null;
                     if (renamed?.Listing != null)
                     {
@@ -447,6 +471,7 @@ public class StockPriceTools
                     {
                         AnswerOutcome.Mark(AnswerOutcome.UnknownIdentifier, ticker);
                         placeholderByTicker[ticker] = "Not found";
+                        unresolvedTickers.Add(ticker);
                         if (await RetiredVenueRefusal(lookup) is { } retiredVenue)
                             retiredVenues.Add(MarkdownTable.EscapeCell(retiredVenue));
                         if (abroad?.RetiredNote != null)
@@ -479,7 +504,7 @@ public class StockPriceTools
                     if (!listingByTicker.TryGetValue(ticker, out var listing))
                         continue;
                     var latestTwo = listing.SeriesId is { } seriesId
-                        ? newestTwo[seriesId].ToList()
+                        ? newestTwo[seriesId].Where(bar => listing.Holds(bar.Date)).ToList()
                         : [];
                     if (latestTwo.Count == 0)
                     {
@@ -568,6 +593,8 @@ public class StockPriceTools
                 );
                 // Two spellings of one venue listing (SAP.DE and XETR:SAP) answer one row.
                 var answeredVenueListings = new HashSet<Guid>();
+                // So do the ticker and the ID of one US listing.
+                var answeredUsListings = new HashSet<Guid>();
                 var venueRows = new List<(string Symbol, Guid ListingId, DateOnly? Date)>();
                 foreach (var ticker in tickerList)
                 {
@@ -590,11 +617,20 @@ public class StockPriceTools
                         continue;
                     EquityDailyStockPrice price = selection.Price;
                     EquityDailyStockPrice previous = selection.Previous;
+                    if (
+                        listing.Venue == null
+                        && listing.Retired == null
+                        && !answeredUsListings.Add(price.EquityListingId)
+                    )
+                        continue;
                     var (cutoff, basis, rangeWindow) = yearByTicker[ticker];
                     var rowSymbol =
-                        listing.Venue == null && listing.Retired == null ? ticker : listing.Symbol;
+                        listing.Venue == null && listing.Retired == null && listing.Line == null
+                            ? ticker
+                            : listing.Symbol;
+                    var quotationUnit = listing.Venue == null ? null : QuoteUnit(listing.Venue);
                     if (listing.Venue != null)
-                        venueUnits[rowSymbol] = QuoteUnit(listing.Venue);
+                        venueUnits[rowSymbol] = quotationUnit;
                     var missing =
                         listing.Venue != null
                         && missingSessions.TryGetValue(listing.Venue.Id, out var gap)
@@ -618,11 +654,12 @@ public class StockPriceTools
                                 between[listing.Venue.Id],
                                 basis.Start
                             );
-                    changeAcrossSplit |=
+                    var rowChangeAcrossSplit =
                         previousClose == null
                         && previous != null
                         && basis.SplitBoundaryDate is { } boundary
                         && previous.Date < boundary;
+                    changeAcrossSplit |= rowChangeAcrossSplit;
                     var changeCell = "—";
                     var changePctCell = "—";
                     decimal? dayChange = null;
@@ -647,7 +684,10 @@ public class StockPriceTools
                         // saying "no row for the session before" about either would be wrong.
                         gapped = true;
                     }
-                    var range = ClosingRange.Of(yearOfCloses[price.EquityListingId]);
+                    var range = ClosingRange.Of(
+                        yearOfCloses[price.EquityListingId]
+                            .Where(close => listing.Holds(close.Date))
+                    );
                     var cells =
                         range == null
                             ? FiftyTwoWeekCells.Empty
@@ -661,15 +701,38 @@ public class StockPriceTools
                                 range.HighDate,
                                 range.LowDate
                             );
-                    shortWindow |=
+                    var rowShort52WeekWindow =
                         range != null
                         && range.Oldest > cutoff.AddDays(BaselineSlackDays)
                         && !rangeWindow.IsSplitLimited;
+                    var rowSplitLimited52WeekWindow = range != null && rangeWindow.IsSplitLimited;
+                    shortWindow |= rowShort52WeekWindow;
                     splitLimitedWindow |= rangeWindow.IsSplitLimited;
 
                     rowDates.Add(price.Date);
                     if (listing.Venue != null)
                         venueRows.Add((rowSymbol, listing.Venue.Id, price.Date));
+                    capturedRows.Add(
+                        new LatestClosingPriceRow(
+                            price.EquityListingId,
+                            rowSymbol,
+                            ListingName(listing),
+                            listing.Venue != null,
+                            listing.Venue == null ? "USD" : listing.Venue.TradingCurrency,
+                            price.Date,
+                            price.Close,
+                            previousClose,
+                            dayChange,
+                            dayChangePercent,
+                            price.Volume,
+                            range?.High,
+                            range?.Low,
+                            rowShort52WeekWindow,
+                            rowSplitLimited52WeekWindow,
+                            rowChangeAcrossSplit,
+                            quotationUnit
+                        )
+                    );
                     result.AppendLine(
                         $"| {rowSymbol} | {price.Date:yyyy-MM-dd} | {McpFormat.Price(price.Close)} | {changeCell} | {changePctCell} | {McpFormat.WholeNumber(price.Volume)} | {cells.High} | {cells.Low} | {cells.OffHigh} | {cells.AboveLow} | {cells.HighDate} | {cells.LowDate} |"
                     );
@@ -778,6 +841,7 @@ public class StockPriceTools
                 foreach (var segment in invalidSegments.Distinct(StringComparer.Ordinal))
                 {
                     AnswerOutcome.Mark(AnswerOutcome.InvalidInput, segment);
+                    unresolvedTickers.Add(segment);
                     result.AppendLine(
                         PlaceholderRow(MarkdownTable.EscapeCell(segment), "Invalid ticker")
                     );
@@ -839,6 +903,18 @@ public class StockPriceTools
                     );
                 }
 
+                if (capturedRows.Count > 0)
+                {
+                    McpResultCapture.Record(
+                        new LatestClosingPricesCapture(
+                            capturedRows,
+                            unresolvedTickers,
+                            hold?.Note,
+                            unread
+                        )
+                    );
+                }
+
                 return WithHoldNote(result.ToString(), hold?.Note);
             },
             "GetLatestClosingPrices",
@@ -888,7 +964,7 @@ public class StockPriceTools
             );
         }
         var applicableSplits = PriceSeriesSplitScope.ForPriceComparison(
-            issuerSplits,
+            listing.OwnSplits(issuerSplits),
             listing.PriceTicker
         );
         return new PriceYear(
@@ -1024,7 +1100,7 @@ public class StockPriceTools
     )]
     public Task<string> GetTechnicalIndicators(
         [Description(
-            "Stock ticker (AAPL, MSFT; class shares BRK-B or BRK.B), or MIC:TICKER for a non-US listing (XPAR:AIR)."
+            "Stock ticker (AAPL, MSFT; class shares BRK-B or BRK.B), MIC:TICKER for a non-US listing (XPAR:AIR), or a US listing's ID."
         )]
             string ticker,
         [Description(
@@ -1173,7 +1249,8 @@ public class StockPriceTools
                 );
             },
             "GetTechnicalIndicators",
-            market == null ? $"ticker: {ticker}" : $"ticker: {ticker}, market: {market}"
+            market == null ? $"ticker: {ticker}" : $"ticker: {ticker}, market: {market}",
+            lead: ListingIdLead.For(_commonStockRepository, ticker)
         );
     }
 
@@ -1494,7 +1571,10 @@ public class StockPriceTools
             .ToListAsync();
         var applicable =
             listing.Venue == null
-                ? PriceSeriesSplitScope.ForPriceComparison(splits, listing.PriceTicker)
+                ? PriceSeriesSplitScope.ForPriceComparison(
+                    listing.OwnSplits(splits),
+                    listing.PriceTicker
+                )
                 : splits
                     .Where(split =>
                         split.EquityListingId == listing.Venue.Id || split.EquityListingId == null
@@ -1510,20 +1590,23 @@ public class StockPriceTools
         );
     }
 
+    private static string ListingName(PricedListing listing) =>
+        listing.Venue != null
+        || string.Equals(
+            UsEquityDirectory.MainLine(listing.Stock)?.Ticker,
+            listing.PriceTicker,
+            StringComparison.OrdinalIgnoreCase
+        )
+            ? listing.Stock.Name
+            : null;
+
     private static StockPriceCaptureListing CaptureListing(PricedListing listing) =>
         new(
             listing.Stock,
             listing.PriceTicker,
             listing.Venue,
             listing.Symbol,
-            listing.Venue != null
-            || string.Equals(
-                UsEquityDirectory.MainLine(listing.Stock).Ticker,
-                listing.PriceTicker,
-                StringComparison.OrdinalIgnoreCase
-            )
-                ? listing.Stock.Name
-                : null,
+            ListingName(listing),
             listing.Venue == null ? null : QuoteUnit(listing.Venue)
         );
 
@@ -1601,7 +1684,7 @@ public class StockPriceTools
             .Splits(
                 listing.Venue == null
                     ? StoredBarSplitBoundaries.ForUsSeries(
-                        splits,
+                        listing.OwnSplits(splits),
                         listingId,
                         [listing.PriceTicker, await StoredTicker(listingId, cancellationToken)]
                     )
@@ -1823,13 +1906,17 @@ public class StockPriceTools
         : $"units of {McpFormat.Invariant(venue.QuoteUnitMultiplier.Value, "0.######")} {venue.TradingCurrency}";
 
     // Untracked, so every request reads the rows as they are stored now, never a copy its context already holds.
-    private IQueryable<EquityDailyStockPrice> Traded(PricedListing listing) =>
-        (
+    private IQueryable<EquityDailyStockPrice> Traded(PricedListing listing)
+    {
+        var bars =
             listing.Venue != null ? _priceRepository.GetTradedByListing(listing.Venue.Id)
-            : listing.Retired != null
-                ? _priceRepository.GetTradedByListing(listing.Retired.Listing.Id)
-            : _priceRepository.GetTradedByStock(listing.Stock, listing.PriceTicker)
-        ).AsNoTracking();
+            : (listing.Line?.Listing ?? listing.Retired?.Listing) is { } exact
+                ? _priceRepository.GetTradedByListing(exact.Id)
+            : _priceRepository.GetTradedByStock(listing.Stock, listing.PriceTicker);
+        if (listing.Line != null)
+            bars = listing.Line.Days.Own(bars, p => p.Date);
+        return bars.AsNoTracking();
+    }
 
     private IQueryable<EquityDailyStockPrice> Traded(
         PricedListing listing,
@@ -1966,7 +2053,7 @@ public class StockPriceTools
         var hold = await GetHold();
         var bars = Released(Traded(new PricedListing(stock, readTicker, null)), hold);
         if (await bars.AnyAsync())
-            return $" Daily price history is stored for the delisted US listing '{readTicker}', but this server reads prices for current US tickers only.";
+            return $" Daily price history is stored for the delisted US listing '{readTicker}'. Read it by its listing ID, {UsEquityDirectory.MainLine(stock).Id}.";
         return hold == null
             ? $" No daily price history is stored for the delisted US listing '{readTicker}'."
             : null;
@@ -1994,7 +2081,11 @@ public class StockPriceTools
             // provider suffix.
             var retired =
                 includeRetired && usMiss
-                    ? await _retiredTickers.AfterMiss(ticker, RetiredTickerRead.PriceHistory)
+                    ? await _retiredTickers.AfterMiss(
+                        _commonStockRepository,
+                        ticker,
+                        RetiredTickerRead.PriceHistory
+                    )
                     : null;
             if (retired?.Refusal != null)
                 return (null, retired.Refusal, false);
@@ -2004,7 +2095,10 @@ public class StockPriceTools
                         retired.Stock,
                         retired.Listing.Ticker,
                         null,
-                        Retired: retired
+                        Retired: retired,
+                        Line: retired.Days == null
+                            ? null
+                            : new NamedUsLine(retired.Stock, retired.Listing, retired.Days)
                     ),
                     null,
                     false
@@ -2617,13 +2711,15 @@ public class StockPriceTools
     }
 
     // The exact series a price tool reads: a US filer's listed symbol, or one venue listing. AutoResolvedFrom
-    // is the bare ticker a caller typed when it read the venue listing because no US listing carries it.
+    // is the bare ticker a caller typed when it read the venue listing because no US listing carries it. Line is
+    // the listing a caller named by its ID, whose bars keep to its own days.
     private sealed record PricedListing(
         EquityIssuer Stock,
         string PriceTicker,
         EquityListing Venue,
         string AutoResolvedFrom = null,
-        RetiredTickerMatch Retired = null
+        RetiredTickerMatch Retired = null,
+        NamedUsLine Line = null
     )
     {
         public string Symbol => Venue == null ? PriceTicker : EquityListingSymbol.Display(Venue);
@@ -2631,8 +2727,15 @@ public class StockPriceTools
         // The listing whose bars answer, or null when the ticker names no series.
         public Guid? SeriesId =>
             Venue?.Id
+            ?? Line?.Listing.Id
             ?? Retired?.Listing.Id
             ?? EquityDailyStockPriceRepository.FindSeriesListingId(Stock, PriceTicker);
+
+        public bool Holds(DateOnly day) => Line == null || Line.Days.Holds(day);
+
+        // The issuer's splits, less those of another listing under this one's ticker.
+        public IEnumerable<StockSplit> OwnSplits(IEnumerable<StockSplit> splits) =>
+            Line == null ? splits : PriceSeriesSplitScope.OfLine(splits, Line.Listing, Line.Days);
     }
 
     // Listing is set when a bare ticker read its sole listing abroad; otherwise Error is the reply, RetiredNote
