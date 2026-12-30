@@ -37,7 +37,8 @@ public sealed record DelayedTradeIntradayResult(
 public sealed record DelayedTradeFallbackEntry(
     DateOnly SessionDate,
     DelayedTradeSettleResult Result,
-    bool KeptFileMissing
+    bool KeptFileMissing,
+    Exception Error = null
 );
 
 public enum DelayedTradeSettleOutcome

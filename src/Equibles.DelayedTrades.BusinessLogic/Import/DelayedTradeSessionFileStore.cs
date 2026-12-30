@@ -1,3 +1,5 @@
+using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json;
 using Equibles.Integrations.DelayedTrades;
@@ -13,12 +15,18 @@ public sealed record KeptDelayedTradeSession(
 
 // Closing-session files kept on local disk under an isolated subtree of the part cache so a stale or skipped
 // venue previous-session file can still be settled without re-fetching. Each served member's bytes are stored
-// under their SHA-256 and session.json is swapped last, so a reader never sees a half-written generation and a
-// whole snapshot is never overwritten by a partial one.
+// under their SHA-256 and session.json is swapped last under a per-session lock, so concurrent writers cannot
+// let a partial snapshot replace a whole one and corrupt member files recover on recapture.
 public sealed class DelayedTradeSessionFileStore(string root)
 {
     private const string SubtreeName = "closing-sessions";
     private const string ManifestName = "session.json";
+    private const string LockFileName = ".session.lock";
+    private static readonly TimeSpan LockAcquireTimeout = TimeSpan.FromSeconds(5);
+
+    private static readonly ConcurrentDictionary<string, SemaphoreSlim> DirectoryLocks = new(
+        StringComparer.Ordinal
+    );
 
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = false };
 
@@ -41,47 +49,96 @@ public sealed class DelayedTradeSessionFileStore(string root)
                 "Only a served delayed-trade file with content can be kept.",
                 nameof(file)
             );
-        if (!isWhole && Read(safeMarket, sessionDate) is { IsWhole: true })
-            return false;
 
         var directory = SessionDirectory(safeMarket, sessionDate);
         Directory.CreateDirectory(directory);
-
-        var primaryEntry = WriteMember(directory, file);
-        var companionEntries = new List<MemberEntry>(file.Companions.Count);
-        foreach (var companion in file.Companions)
-            companionEntries.Add(WriteMember(directory, companion));
-
-        var manifest = new SessionManifest(
-            sessionDate,
-            isWhole,
-            Math.Max(0, unreadCount),
-            primaryEntry,
-            companionEntries
+        var gate = DirectoryLocks.GetOrAdd(
+            Path.GetFullPath(directory),
+            _ => new SemaphoreSlim(1, 1)
         );
-        var manifestPath = Path.Combine(directory, ManifestName);
-        var temporary = $"{manifestPath}.{Guid.NewGuid():N}.tmp";
+        gate.Wait();
         try
         {
-            File.WriteAllBytes(
-                temporary,
-                JsonSerializer.SerializeToUtf8Bytes(manifest, JsonOptions)
+            using var lockStream = AcquireLockFile(Path.Combine(directory, LockFileName));
+            if (!isWhole && ReadDirectory(directory, sessionDate) is { IsWhole: true })
+                return false;
+
+            var primaryEntry = WriteMember(directory, file);
+            var companionEntries = new List<MemberEntry>(file.Companions.Count);
+            foreach (var companion in file.Companions)
+                companionEntries.Add(WriteMember(directory, companion));
+
+            var manifest = new SessionManifest(
+                sessionDate,
+                isWhole,
+                Math.Max(0, unreadCount),
+                primaryEntry,
+                companionEntries
             );
-            File.Move(temporary, manifestPath, overwrite: true);
+            var manifestPath = Path.Combine(directory, ManifestName);
+            var temporary = $"{manifestPath}.{Guid.NewGuid():N}.tmp";
+            try
+            {
+                File.WriteAllBytes(
+                    temporary,
+                    JsonSerializer.SerializeToUtf8Bytes(manifest, JsonOptions)
+                );
+                File.Move(temporary, manifestPath, overwrite: true);
+            }
+            finally
+            {
+                if (File.Exists(temporary))
+                    File.Delete(temporary);
+            }
+            return true;
         }
         finally
         {
-            if (File.Exists(temporary))
-                File.Delete(temporary);
+            gate.Release();
         }
-        return true;
     }
 
     // Reads a kept closing session back only when its manifest and every served member's bytes verify against
     // their recorded SHA-256 and length; any missing, corrupt or tampered file returns null.
-    public KeptDelayedTradeSession Read(string marketCode, DateOnly sessionDate)
+    public KeptDelayedTradeSession Read(string marketCode, DateOnly sessionDate) =>
+        ReadDirectory(SessionDirectory(Safe(marketCode), sessionDate), sessionDate);
+
+    public bool HasWhole(string marketCode, DateOnly sessionDate) =>
+        Read(marketCode, sessionDate)?.IsWhole == true;
+
+    public bool HasSnapshot(string marketCode, DateOnly sessionDate) =>
+        Read(marketCode, sessionDate) != null;
+
+    // Drops kept session directories older than oldestKeptDay and returns the pruned session dates, oldest first.
+    public IReadOnlyList<DateOnly> Prune(string marketCode, DateOnly oldestKeptDay)
     {
-        var directory = SessionDirectory(Safe(marketCode), sessionDate);
+        var market = Path.Combine(root, SubtreeName, Safe(marketCode));
+        if (!Directory.Exists(market))
+            return [];
+        var pruned = new List<DateOnly>();
+        foreach (var directory in Directory.EnumerateDirectories(market))
+        {
+            var name = Path.GetFileName(directory);
+            if (
+                !DateOnly.TryParseExact(
+                    name,
+                    "yyyyMMdd",
+                    CultureInfo.InvariantCulture,
+                    DateTimeStyles.None,
+                    out var day
+                )
+                || day >= oldestKeptDay
+            )
+                continue;
+            Directory.Delete(directory, recursive: true);
+            pruned.Add(day);
+        }
+        pruned.Sort();
+        return pruned;
+    }
+
+    private static KeptDelayedTradeSession ReadDirectory(string directory, DateOnly sessionDate)
+    {
         var manifestPath = Path.Combine(directory, ManifestName);
         if (!File.Exists(manifestPath))
             return null;
@@ -131,38 +188,25 @@ public sealed class DelayedTradeSessionFileStore(string root)
         );
     }
 
-    public bool HasWhole(string marketCode, DateOnly sessionDate) =>
-        Read(marketCode, sessionDate)?.IsWhole == true;
-
-    public bool HasSnapshot(string marketCode, DateOnly sessionDate) =>
-        Read(marketCode, sessionDate) != null;
-
-    // Drops kept session directories older than oldestKeptDay and returns the pruned session dates, oldest first.
-    public IReadOnlyList<DateOnly> Prune(string marketCode, DateOnly oldestKeptDay)
+    private static FileStream AcquireLockFile(string lockPath)
     {
-        var market = Path.Combine(root, SubtreeName, Safe(marketCode));
-        if (!Directory.Exists(market))
-            return [];
-        var pruned = new List<DateOnly>();
-        foreach (var directory in Directory.EnumerateDirectories(market))
+        var watch = Stopwatch.StartNew();
+        while (true)
         {
-            var name = Path.GetFileName(directory);
-            if (
-                !DateOnly.TryParseExact(
-                    name,
-                    "yyyyMMdd",
-                    CultureInfo.InvariantCulture,
-                    DateTimeStyles.None,
-                    out var day
-                )
-                || day >= oldestKeptDay
-            )
-                continue;
-            Directory.Delete(directory, recursive: true);
-            pruned.Add(day);
+            try
+            {
+                return new FileStream(
+                    lockPath,
+                    FileMode.OpenOrCreate,
+                    FileAccess.ReadWrite,
+                    FileShare.None
+                );
+            }
+            catch (IOException) when (watch.Elapsed < LockAcquireTimeout)
+            {
+                Thread.Sleep(15);
+            }
         }
-        pruned.Sort();
-        return pruned;
     }
 
     private static MemberEntry WriteMember(string directory, DelayedTradeFile member)
@@ -174,7 +218,7 @@ public sealed class DelayedTradeSessionFileStore(string root)
             sha = DelayedTradePartCache.Sha256(member.Content);
             bytes = member.Content.Length;
             var contentPath = Path.Combine(directory, Safe(sha));
-            if (!File.Exists(contentPath))
+            if (!HasValidContent(contentPath, sha, bytes))
             {
                 var temporary = $"{contentPath}.{Guid.NewGuid():N}.tmp";
                 try
@@ -204,6 +248,15 @@ public sealed class DelayedTradeSessionFileStore(string root)
             bytes,
             DateTime.SpecifyKind(member.FetchedAtUtc, DateTimeKind.Utc)
         );
+    }
+
+    private static bool HasValidContent(string path, string expectedSha, long expectedBytes)
+    {
+        if (!File.Exists(path))
+            return false;
+        var existing = File.ReadAllBytes(path);
+        return existing.Length == expectedBytes
+            && DelayedTradePartCache.Sha256(existing) == expectedSha;
     }
 
     private static DelayedTradeFile ReadMember(string directory, MemberEntry entry)

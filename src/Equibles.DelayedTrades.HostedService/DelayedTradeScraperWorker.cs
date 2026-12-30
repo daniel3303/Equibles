@@ -367,6 +367,26 @@ public class DelayedTradeScraperWorker(
                 error ??= fallback.Error;
             }
         }
+        else if (plan.RetryKeptFallback && !isParts)
+        {
+            state.LastSettleAttemptUtc = utcNow;
+            var fallback = await EvaluateOwedSessionsAndFallback(
+                scope.ServiceProvider,
+                market,
+                source,
+                importer,
+                state,
+                settleResult: null,
+                localNow,
+                localDate,
+                utcNow,
+                stoppingToken
+            );
+            if (fallback.CapturedAt != null)
+                capturedAt ??= fallback.CapturedAt;
+            settledDate = Later(settledDate, fallback.SettledDate);
+            error ??= fallback.Error;
+        }
 
         if (plan.Intraday)
         {
@@ -407,20 +427,15 @@ public class DelayedTradeScraperWorker(
 
         var registrations =
             scope.ServiceProvider.GetRequiredService<EquityMarketRegistrationRepository>();
-        var row = await registrations.GetByCode(market.Code, stoppingToken);
-        if (row == null)
-            return;
-        if (capturedAt != null)
-            row.DelayedTradesCapturedAt = capturedAt;
-        if (
-            settledDate != null
-            && (row.DelayedTradesSessionDate == null || settledDate > row.DelayedTradesSessionDate)
-        )
-            row.DelayedTradesSessionDate = settledDate;
         error ??= state.StaleNotice;
-        row.DelayedTradesLastError = error is { Length: > 1000 } ? error[..1000] : error;
-        row.UpdatedAt = DateTime.UtcNow;
-        await registrations.SaveChanges();
+        await registrations.UpdateDelayedTradesStatus(
+            market.Code,
+            capturedAt,
+            settledDate,
+            error,
+            DateTime.UtcNow,
+            stoppingToken
+        );
     }
 
     private async Task<(
@@ -538,6 +553,19 @@ public class DelayedTradeScraperWorker(
 
             foreach (var entry in entries)
             {
+                if (entry.Error != null)
+                {
+                    refusedDueSessions.Add(entry.SessionDate);
+                    state.KeptOwedSessions.Add(entry.SessionDate);
+                    fallbackError ??=
+                        $"fallback settle {entry.SessionDate:yyyy-MM-dd} failed: {entry.Error.Message}";
+                    await errorReporter.Report(
+                        ErrorSource.DelayedTradeScraper,
+                        $"SettleKeptSessions({market.Code}) {entry.SessionDate:yyyy-MM-dd}",
+                        entry.Error
+                    );
+                    continue;
+                }
                 if (entry.KeptFileMissing)
                 {
                     lostDueSessions.Add(entry.SessionDate);
@@ -761,10 +789,6 @@ public class DelayedTradeScraperWorker(
         {
             var resolved =
                 result.Outcome == DelayedTradeIntradayOutcome.NoSession
-                || (
-                    result.Outcome == DelayedTradeIntradayOutcome.NothingMatched
-                    && result.SessionDate == null
-                )
                 || (result.SessionDate != null && result.SessionDate != localDate)
                 || (
                     result.SessionDate == localDate

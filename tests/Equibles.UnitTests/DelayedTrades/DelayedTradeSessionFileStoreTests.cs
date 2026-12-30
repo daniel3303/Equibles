@@ -271,4 +271,93 @@ public class DelayedTradeSessionFileStoreTests : IDisposable
         store.Read("euronext-lisbon", boundary).Should().NotBeNull();
         store.Read("euronext-lisbon", newer).Should().NotBeNull();
     }
+
+    [Fact]
+    public void Keep_RepairsCorruptMemberFileOnDiskWhenRecaptured()
+    {
+        var store = new DelayedTradeSessionFileStore(_root);
+        var day = new DateOnly(2026, 12, 8);
+        byte[] validBytes = [1, 2, 3, 4, 5];
+        var file = ServedFile(validBytes);
+
+        store
+            .Keep("euronext-amsterdam", day, file, isWhole: true, unreadCount: 0)
+            .Should()
+            .BeTrue();
+        var sessionDir = Path.Combine(_root, "closing-sessions", "euronext-amsterdam", "20261208");
+        var memberPath = Path.Combine(sessionDir, file.Sha256);
+
+        // Corrupt existing member bytes on disk: Read must reject it.
+        File.WriteAllBytes(memberPath, [9, 9, 9, 9, 9]);
+        store.Read("euronext-amsterdam", day).Should().BeNull();
+
+        // Recapturing valid bytes with the same SHA-256 overwrites the corrupt member file and restores readability.
+        store
+            .Keep("euronext-amsterdam", day, file, isWhole: true, unreadCount: 0)
+            .Should()
+            .BeTrue();
+        var recovered = store.Read("euronext-amsterdam", day);
+        recovered.Should().NotBeNull();
+        recovered.File.Content.Should().Equal(validBytes);
+    }
+
+    [Fact]
+    public async Task Keep_ConcurrentWholeAndPartialWriters_NeverLetPartialClobberWhole()
+    {
+        var store = new DelayedTradeSessionFileStore(_root);
+        var day = new DateOnly(2026, 12, 8);
+        var wholeFile = ServedFile([10, 20, 30, 40]);
+        var partialFile = ServedFile([99, 98, 97]) with
+        {
+            Companions =
+            [
+                new DelayedTradeFile(
+                    EuronextDelayedTradeTerms.SourceKey,
+                    "AMS",
+                    DelayedTradeWindow.CurrentSession,
+                    DelayedTradeFetchOutcome.Unreadable,
+                    "https://example.com/funds",
+                    EuronextDelayedTradeTerms.TermsUrl,
+                    null,
+                    0,
+                    wholeFile.FetchedAtUtc,
+                    null
+                ),
+            ],
+        };
+
+        // Run repeated concurrent races between whole and partial writers; once a whole snapshot lands,
+        // the final state must ALWAYS be whole and valid.
+        for (var round = 0; round < 10; round++)
+        {
+            var roundDay = day.AddDays(round);
+            var tasks = Enumerable
+                .Range(0, 6)
+                .Select(i =>
+                    Task.Run(() =>
+                        i % 2 == 0
+                            ? store.Keep(
+                                "euronext-amsterdam",
+                                roundDay,
+                                wholeFile,
+                                isWhole: true,
+                                unreadCount: 0
+                            )
+                            : store.Keep(
+                                "euronext-amsterdam",
+                                roundDay,
+                                partialFile,
+                                isWhole: false,
+                                unreadCount: 1
+                            )
+                    )
+                );
+            await Task.WhenAll(tasks);
+
+            var kept = store.Read("euronext-amsterdam", roundDay);
+            kept.Should().NotBeNull();
+            kept.IsWhole.Should().BeTrue($"round {round}: partial writer must never clobber whole");
+            kept.File.Content.Should().Equal([10, 20, 30, 40]);
+        }
+    }
 }

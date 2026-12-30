@@ -48,6 +48,11 @@ public class DelayedTradeStaleFallbackTests : IDisposable
         private readonly EuronextDelayedTradeSource _inner = new(new HttpClient());
 
         public Func<DelayedTradeWindow, DelayedTradeFile> OnFetch { get; set; }
+        public Func<
+            DelayedTradeFile,
+            DelayedTradeParseCounters,
+            IEnumerable<DelayedTradePrint>
+        > OnParse { get; set; }
         public int FetchCount { get; private set; }
         public int ParseCount { get; private set; }
         public string SourceKey => EuronextDelayedTradeTerms.SourceKey;
@@ -69,7 +74,7 @@ public class DelayedTradeStaleFallbackTests : IDisposable
         )
         {
             ParseCount++;
-            return _inner.Parse(served, counters);
+            return OnParse != null ? OnParse(served, counters) : _inner.Parse(served, counters);
         }
     }
 
@@ -841,5 +846,305 @@ public class DelayedTradeStaleFallbackTests : IDisposable
             .Read(Lisbon.Code, lostDay)
             .Should()
             .NotBeNull();
+    }
+
+    [Fact]
+    public async Task ConcurrentAuthoritativeAndFallbackSettle_NeverLetsFallbackOverwriteAuthoritativeBars()
+    {
+        var db = new DelayedTradeDbFixture();
+        var edp = db.SeedListing("EDP", "PTEDP0AM0009");
+        var session = new DateOnly(2026, 9, 15);
+        var fallbackFile = LisbonDayFile(
+            session,
+            DelayedTradeWindow.CurrentSession,
+            new DateTime(2026, 9, 15, 16, 10, 0, DateTimeKind.Utc),
+            4.10m
+        );
+        var authoritativeFile = LisbonDayFile(
+            session,
+            DelayedTradeWindow.PreviousSession,
+            new DateTime(2026, 9, 16, 7, 0, 0, DateTimeKind.Utc),
+            4.99m
+        );
+        new DelayedTradeSessionFileStore(_cacheRoot).Keep(
+            Lisbon.Code,
+            session,
+            fallbackFile,
+            isWhole: true,
+            unreadCount: 0
+        );
+
+        var inner = new EuronextDelayedTradeSource(new HttpClient());
+        var parsedBoth = new Barrier(2);
+        var authParses = 0;
+        var fallbackParses = 0;
+        var authSource = new SwitchableSource
+        {
+            OnFetch = _ => authoritativeFile,
+            OnParse = (file, counters) =>
+            {
+                var prints = inner.Parse(file, counters).ToList();
+                if (Interlocked.Increment(ref authParses) == 2)
+                    parsedBoth.SignalAndWait(TimeSpan.FromSeconds(5));
+                return prints;
+            },
+        };
+        var fallbackSource = new SwitchableSource
+        {
+            OnParse = (file, counters) =>
+            {
+                var prints = inner.Parse(file, counters).ToList();
+                if (Interlocked.Increment(ref fallbackParses) == 2)
+                    parsedBoth.SignalAndWait(TimeSpan.FromSeconds(5));
+                return prints;
+            },
+        };
+
+        var settleAt = new DateTime(2026, 9, 16, 9, 0, 0, DateTimeKind.Utc);
+        var authTask = Task.Run(() =>
+            Service(db).SettleSession(Lisbon, authSource, false, settleAt, CancellationToken.None)
+        );
+        var fallbackTask = Task.Run(() =>
+            Service(db)
+                .SettleKeptSessions(
+                    Lisbon,
+                    fallbackSource,
+                    [session],
+                    settleAt,
+                    CancellationToken.None
+                )
+        );
+        await Task.WhenAll(authTask, fallbackTask);
+
+        // Whichever entered the lock first, the final bar MUST hold the authoritative 4.99m price and marker URL.
+        db.Prices(db.ListingOf(edp).Id).Single().Close.Should().Be(4.99m);
+        using var context = db.NewContext();
+        context
+            .Set<DelayedTradeImportPartition>()
+            .Single(m => m.PartitionDate == session)
+            .SourceUrl.Should()
+            .Be(authoritativeFile.SourceUrl);
+    }
+
+    [Fact]
+    public async Task Worker_RetryKeptFallbackPlan_SettlesFromDiskWithZeroVenueRequests()
+    {
+        var source = new SwitchableSource();
+        var options = CreateOptions();
+        var db = new DelayedTradeDbFixture(services =>
+        {
+            services.AddSingleton<IDelayedTradeSource>(source);
+            services.AddSingleton<DelayedTradeBarWriter>();
+            services.AddSingleton(Options.Create(options));
+            services.AddScoped<DelayedTradeImportService>();
+        });
+        var edp = db.SeedListing("EDP", "PTEDP0AM0009");
+        SeedRegistration(db, Lisbon.Code);
+
+        var day1 = new DateOnly(2026, 9, 14);
+        var day1Closing = LisbonDayFile(
+            day1,
+            DelayedTradeWindow.CurrentSession,
+            new DateTime(2026, 9, 14, 16, 10, 0, DateTimeKind.Utc),
+            4.55m
+        );
+        new DelayedTradeSessionFileStore(_cacheRoot).Keep(
+            Lisbon.Code,
+            day1,
+            day1Closing,
+            isWhole: true,
+            unreadCount: 0
+        );
+        using (var context = db.NewContext())
+        {
+            context
+                .Set<DelayedTradeFileCapture>()
+                .Add(
+                    new DelayedTradeFileCapture
+                    {
+                        SourceKey = EuronextDelayedTradeTerms.SourceKey,
+                        LocationCode = "LIS",
+                        MarketCode = Lisbon.Code,
+                        Window = DelayedTradeWindow.CurrentSession,
+                        Outcome = DelayedTradeFetchOutcome.Served,
+                        SourceUrl = day1Closing.SourceUrl,
+                        TermsUrl = EuronextDelayedTradeTerms.TermsUrl,
+                        Sha256 = day1Closing.Sha256,
+                        Bytes = day1Closing.Bytes,
+                        Rows = 1,
+                        SessionDate = day1,
+                        FetchedAtUtc = day1Closing.FetchedAtUtc,
+                    }
+                );
+            context.SaveChanges();
+        }
+
+        var worker = Worker(db, options);
+        var state = new DelayedTradeMarketState
+        {
+            SettledThroughDate = new DateOnly(2026, 9, 15),
+            LastRecheckDate = new DateOnly(2026, 9, 16),
+            ClosingPollResolvedDate = new DateOnly(2026, 9, 16),
+        };
+        state.OwedSessions.Add(day1);
+        state.KeptOwedSessions.Add(day1);
+        source.OnFetch = _ => throw new InvalidOperationException("must not call venue");
+
+        await worker.RunMarket(
+            Lisbon,
+            new DelayedTradePlan(
+                Intraday: false,
+                Settle: false,
+                Recheck: false,
+                Rederive: false,
+                RetryKeptFallback: true
+            ),
+            state,
+            new DateTime(2026, 9, 16, 9, 0, 0, DateTimeKind.Utc),
+            CancellationToken.None
+        );
+
+        source.FetchCount.Should().Be(0, "RetryKeptFallback reads only from disk");
+        db.Prices(db.ListingOf(edp).Id).Single().Close.Should().Be(4.55m);
+        state.OwedSessions.Should().NotContain(day1);
+    }
+
+    [Fact]
+    public async Task Worker_SettleKeptSessions_OneThrowingDayPreservesEarlierAndLaterAlertsAndKeepsFailedDayRetryable()
+    {
+        var inner = new EuronextDelayedTradeSource(new HttpClient());
+        var day1 = new DateOnly(2026, 9, 14);
+        var day2 = new DateOnly(2026, 9, 15);
+        var day3 = new DateOnly(2026, 9, 16);
+        var day1File = LisbonDayFile(
+            day1,
+            DelayedTradeWindow.CurrentSession,
+            new DateTime(2026, 9, 14, 16, 10, 0, DateTimeKind.Utc),
+            4.10m
+        );
+        var day2File = LisbonDayFile(
+            day2,
+            DelayedTradeWindow.CurrentSession,
+            new DateTime(2026, 9, 15, 16, 10, 0, DateTimeKind.Utc),
+            4.20m
+        );
+        var day3File = LisbonDayFile(
+            day3,
+            DelayedTradeWindow.CurrentSession,
+            new DateTime(2026, 9, 16, 16, 10, 0, DateTimeKind.Utc),
+            4.30m
+        );
+
+        var source = new SwitchableSource
+        {
+            OnFetch = window =>
+                NoSessionFile(window, new DateTime(2026, 9, 17, 9, 0, 0, DateTimeKind.Utc)),
+            OnParse = (file, counters) =>
+                file.Sha256 == day2File.Sha256
+                    ? throw new InvalidOperationException("simulated day2 parse failure")
+                    : inner.Parse(file, counters),
+        };
+
+        var options = CreateOptions();
+        var db = new DelayedTradeDbFixture(services =>
+        {
+            services.AddSingleton<IDelayedTradeSource>(source);
+            services.AddSingleton<DelayedTradeBarWriter>();
+            services.AddSingleton(Options.Create(options));
+            services.AddScoped<DelayedTradeImportService>();
+        });
+        var edp = db.SeedListing("EDP", "PTEDP0AM0009");
+        SeedRegistration(db, Lisbon.Code);
+
+        var store = new DelayedTradeSessionFileStore(_cacheRoot);
+        foreach (var (day, file) in new[] { (day1, day1File), (day2, day2File), (day3, day3File) })
+        {
+            store.Keep(Lisbon.Code, day, file, isWhole: true, unreadCount: 0);
+            using var seed = db.NewContext();
+            seed.Set<DelayedTradeFileCapture>()
+                .Add(
+                    new DelayedTradeFileCapture
+                    {
+                        SourceKey = EuronextDelayedTradeTerms.SourceKey,
+                        LocationCode = "LIS",
+                        MarketCode = Lisbon.Code,
+                        Window = DelayedTradeWindow.CurrentSession,
+                        Outcome = DelayedTradeFetchOutcome.Served,
+                        SourceUrl = file.SourceUrl,
+                        TermsUrl = EuronextDelayedTradeTerms.TermsUrl,
+                        Sha256 = file.Sha256,
+                        Bytes = file.Bytes,
+                        Rows = 1,
+                        SessionDate = day,
+                        FetchedAtUtc = file.FetchedAtUtc,
+                    }
+                );
+            seed.SaveChanges();
+        }
+
+        var worker = Worker(db, options);
+        var state = new DelayedTradeMarketState();
+        await worker.RunMarket(
+            Lisbon,
+            new DelayedTradePlan(Intraday: false, Settle: true, Recheck: false, Rederive: false),
+            state,
+            new DateTime(2026, 9, 17, 9, 0, 0, DateTimeKind.Utc),
+            CancellationToken.None
+        );
+
+        // Day 1 and day 3 both settled and alerted; day 2 reported its exception and stayed retryable!
+        db.Prices(db.ListingOf(edp).Id)
+            .Select(bar => (bar.Date, bar.Close))
+            .Should()
+            .Equal((day1, 4.10m), (day3, 4.30m));
+        state.OwedSessions.Should().Contain(day2).And.NotContain(day1).And.NotContain(day3);
+        state.KeptOwedSessions.Should().Contain(day2);
+
+        using var context = db.NewContext();
+        var fallbackAlerts = context
+            .Set<Error>()
+            .Where(e => e.Context == $"DelayedTradesFallback({Lisbon.Code})")
+            .ToList();
+        fallbackAlerts.Should().HaveCount(2);
+        fallbackAlerts.Should().Contain(e => e.Message.Contains("2026-09-14"));
+        fallbackAlerts.Should().Contain(e => e.Message.Contains("2026-09-16"));
+        context
+            .Set<Error>()
+            .Should()
+            .ContainSingle(e => e.Context == $"SettleKeptSessions({Lisbon.Code}) 2026-09-15");
+    }
+
+    [Fact]
+    public async Task Worker_NothingMatchedWithNullSessionDate_DoesNotResolveClosingPoll()
+    {
+        var source = new SwitchableSource();
+        var options = CreateOptions();
+        var db = new DelayedTradeDbFixture(services =>
+        {
+            services.AddSingleton<IDelayedTradeSource>(source);
+            services.AddSingleton<DelayedTradeBarWriter>();
+            services.AddSingleton(Options.Create(options));
+            services.AddScoped<DelayedTradeImportService>();
+        });
+        // Seed NO listings so the served file matches nothing -> Outcome = NothingMatched, SessionDate = null.
+        SeedRegistration(db, Lisbon.Code);
+
+        var day = new DateOnly(2026, 9, 15);
+        var afterClose = new DateTime(2026, 9, 15, 16, 10, 0, DateTimeKind.Utc);
+        source.OnFetch = _ => LisbonDayFile(day, DelayedTradeWindow.CurrentSession, afterClose);
+
+        var worker = Worker(db, options);
+        var state = new DelayedTradeMarketState();
+        await worker.RunMarket(
+            Lisbon,
+            new DelayedTradePlan(Intraday: true, Settle: false, Recheck: false, Rederive: false),
+            state,
+            afterClose,
+            CancellationToken.None
+        );
+
+        state
+            .ClosingPollResolvedDate.Should()
+            .BeNull("NothingMatched with null date must keep closing retries alive");
     }
 }

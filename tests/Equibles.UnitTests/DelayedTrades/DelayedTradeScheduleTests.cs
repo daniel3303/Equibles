@@ -523,10 +523,22 @@ public class DelayedTradeScheduleTests
             SettledThroughDate = new DateOnly(2026, 9, 14),
             LastRecheckDate = new DateOnly(2026, 9, 15),
             LastSettleAttemptUtc = new DateTime(2026, 9, 15, 10, 0, 0, DateTimeKind.Utc),
-            ClosingPollResolvedDate = new DateOnly(2026, 9, 15),
+            ClosingPollResolvedDate = null,
             NewestMarkerFallbackDate = new DateOnly(2026, 9, 14),
         };
 
+        // Even past CompletionTime, lateAuthoritativeCheck waits until the day's closing poll has resolved.
+        var beforeClosingPollResolved = Plan(
+            Paris,
+            ParisZone,
+            new DateTime(2026, 9, 15, 15, 52, 0, DateTimeKind.Utc),
+            state
+        );
+        beforeClosingPollResolved.Intraday.Should().BeTrue();
+        beforeClosingPollResolved.LateAuthoritativeCheck.Should().BeFalse();
+        beforeClosingPollResolved.Settle.Should().BeFalse();
+
+        state.ClosingPollResolvedDate = new DateOnly(2026, 9, 15);
         var beforeCompletion = Plan(
             Paris,
             ParisZone,
@@ -556,9 +568,46 @@ public class DelayedTradeScheduleTests
         {
             SettledThroughDate = new DateOnly(2026, 9, 18),
             NewestMarkerFallbackDate = new DateOnly(2026, 9, 18),
+            ClosingPollResolvedDate = new DateOnly(2026, 9, 19),
         };
         Plan(Paris, ParisZone, new DateTime(2026, 9, 19, 16, 0, 0, DateTimeKind.Utc), weekendState)
             .LateAuthoritativeCheck.Should()
             .BeFalse("no weekend probe");
+    }
+
+    [Fact]
+    public void Plan_RefusedKeptFallbackRetry_SchedulesRetryKeptFallbackWithoutVenueSettle()
+    {
+        // Older session 2026-09-11 was skipped and its disk fallback was refused at 09:00 local (07:00 UTC);
+        // target 2026-09-14 is already settled through. One hour later (08:00 UTC), RetryKeptFallback is due
+        // without triggering a venue Settle fetch.
+        var state = new DelayedTradeMarketState
+        {
+            SettledThroughDate = new DateOnly(2026, 9, 14),
+            LastRecheckDate = new DateOnly(2026, 9, 15),
+            LastSettleAttemptUtc = new DateTime(2026, 9, 15, 7, 0, 0, DateTimeKind.Utc),
+            ClosingPollResolvedDate = new DateOnly(2026, 9, 15),
+        };
+        state.OwedSessions.Add(new DateOnly(2026, 9, 11));
+        state.KeptOwedSessions.Add(new DateOnly(2026, 9, 11));
+
+        var tooSoon = Plan(
+            Paris,
+            ParisZone,
+            new DateTime(2026, 9, 15, 7, 30, 0, DateTimeKind.Utc),
+            state
+        );
+        tooSoon.RetryKeptFallback.Should().BeFalse();
+        tooSoon.Settle.Should().BeFalse();
+
+        var due = Plan(
+            Paris,
+            ParisZone,
+            new DateTime(2026, 9, 15, 8, 0, 0, DateTimeKind.Utc),
+            state
+        );
+        due.RetryKeptFallback.Should().BeTrue();
+        due.Settle.Should().BeFalse("disk retry must not fetch PreviousSession from the venue");
+        due.Recheck.Should().BeFalse();
     }
 }

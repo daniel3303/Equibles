@@ -58,6 +58,11 @@ public class DelayedTradeStaleFallbackPostgresTests(ParadeDbFixture fixture)
         private readonly EuronextDelayedTradeSource _inner = new(new HttpClient());
 
         public Func<DelayedTradeWindow, DelayedTradeFile> OnFetch { get; set; }
+        public Func<
+            DelayedTradeFile,
+            DelayedTradeParseCounters,
+            IEnumerable<DelayedTradePrint>
+        > OnParse { get; set; }
         public string SourceKey => EuronextDelayedTradeTerms.SourceKey;
         public DelayedTradeAttribution Attribution => EuronextDelayedTradeTerms.Attribution;
 
@@ -70,7 +75,7 @@ public class DelayedTradeStaleFallbackPostgresTests(ParadeDbFixture fixture)
         public IEnumerable<DelayedTradePrint> Parse(
             DelayedTradeFile served,
             DelayedTradeParseCounters counters
-        ) => _inner.Parse(served, counters);
+        ) => OnParse != null ? OnParse(served, counters) : _inner.Parse(served, counters);
     }
 
     private ServiceProvider BuildServices(
@@ -397,5 +402,172 @@ public class DelayedTradeStaleFallbackPostgresTests(ParadeDbFixture fixture)
             reg.DelayedTradesSessionDate.Should().Be(day2);
             reg.DelayedTradesLastError.Should().BeNull();
         }
+    }
+
+    [Fact]
+    public async Task UpdateDelayedTradesStatus_AtomicGreatest_NeverRegressesSessionDateOrCapturedAt()
+    {
+        await using (var seed = fixture.CreateDbContext())
+        {
+            seed.Set<EquityMarketRegistration>()
+                .Add(new EquityMarketRegistration { Code = Lisbon.Code });
+            await seed.SaveChangesAsync();
+        }
+
+        var t1 = new DateTime(2026, 9, 16, 10, 0, 0, DateTimeKind.Utc);
+        var t0 = new DateTime(2026, 9, 16, 8, 0, 0, DateTimeKind.Utc);
+        var newer = new DateOnly(2026, 9, 15);
+        var older = new DateOnly(2026, 9, 14);
+
+        await using (var ctx1 = fixture.CreateDbContext())
+        {
+            await new EquityMarketRegistrationRepository(ctx1).UpdateDelayedTradesStatus(
+                Lisbon.Code,
+                capturedAt: t1,
+                settledDate: newer,
+                lastError: null,
+                updatedAt: t1
+            );
+        }
+
+        // Overlapping worker committing an older settledDate and capturedAt must NOT regress either column.
+        await using (var ctx2 = fixture.CreateDbContext())
+        {
+            await new EquityMarketRegistrationRepository(ctx2).UpdateDelayedTradesStatus(
+                Lisbon.Code,
+                capturedAt: t0,
+                settledDate: older,
+                lastError: "stale notice",
+                updatedAt: t1.AddMinutes(1)
+            );
+        }
+
+        // Passing null settledDate / capturedAt also preserves existing values.
+        await using (var ctx3 = fixture.CreateDbContext())
+        {
+            await new EquityMarketRegistrationRepository(ctx3).UpdateDelayedTradesStatus(
+                Lisbon.Code,
+                capturedAt: null,
+                settledDate: null,
+                lastError: "stale notice",
+                updatedAt: t1.AddMinutes(2)
+            );
+        }
+
+        await using var verify = fixture.CreateDbContext();
+        var reg = await verify
+            .Set<EquityMarketRegistration>()
+            .SingleAsync(r => r.Code == Lisbon.Code);
+        reg.DelayedTradesSessionDate.Should().Be(newer);
+        reg.DelayedTradesCapturedAt.Should().Be(t1);
+        reg.DelayedTradesLastError.Should().Be("stale notice");
+    }
+
+    [Fact]
+    public async Task ConcurrentAuthoritativeAndFallbackSettle_AgainstPostgres_NeverLetsFallbackOverwriteAuthoritativeBars()
+    {
+        var issuer = EquityIssuerSeed.Create(
+            Ticker: "EDP",
+            Name: "EDP",
+            Isin: "PTEDP0AM0009",
+            MarketCountryCode: "PT",
+            MarketIdentifierCode: "XLIS",
+            IdentityState: EquityIdentityState.Verified,
+            TradingCurrency: "EUR",
+            QuoteUnitMultiplier: 1m,
+            Active: true
+        );
+        var listing = issuer.Securities.SelectMany(s => s.Listings).Single();
+        listing.IdentitySourceUrl = "https://live.euronext.com/test-directory";
+        var listingId = listing.Id;
+        await using (var seed = fixture.CreateDbContext())
+        {
+            seed.Add(issuer);
+            await seed.SaveChangesAsync();
+        }
+
+        var session = new DateOnly(2026, 9, 15);
+        var fallbackFile = LisbonDayFile(
+            session,
+            DelayedTradeWindow.CurrentSession,
+            new DateTime(2026, 9, 15, 16, 10, 0, DateTimeKind.Utc),
+            4.10m
+        );
+        var authoritativeFile = LisbonDayFile(
+            session,
+            DelayedTradeWindow.PreviousSession,
+            new DateTime(2026, 9, 16, 7, 0, 0, DateTimeKind.Utc),
+            4.99m
+        );
+        new DelayedTradeSessionFileStore(_cacheRoot).Keep(
+            Lisbon.Code,
+            session,
+            fallbackFile,
+            isWhole: true,
+            unreadCount: 0
+        );
+
+        var options = new DelayedTradeScraperOptions
+        {
+            PartCacheDirectory = _cacheRoot,
+            ClosingSessionRetentionDays = 10,
+        };
+        var inner = new EuronextDelayedTradeSource(new HttpClient());
+        var parsedBoth = new Barrier(2);
+        var authParses = 0;
+        var fallbackParses = 0;
+        var authSource = new SwitchableSource
+        {
+            OnFetch = _ => authoritativeFile,
+            OnParse = (file, counters) =>
+            {
+                var prints = inner.Parse(file, counters).ToList();
+                if (Interlocked.Increment(ref authParses) == 2)
+                    parsedBoth.SignalAndWait(TimeSpan.FromSeconds(5));
+                return prints;
+            },
+        };
+        var fallbackSource = new SwitchableSource
+        {
+            OnParse = (file, counters) =>
+            {
+                var prints = inner.Parse(file, counters).ToList();
+                if (Interlocked.Increment(ref fallbackParses) == 2)
+                    parsedBoth.SignalAndWait(TimeSpan.FromSeconds(5));
+                return prints;
+            },
+        };
+
+        using var authProvider = BuildServices(authSource, options);
+        using var fallbackProvider = BuildServices(fallbackSource, options);
+        var settleAt = new DateTime(2026, 9, 16, 9, 0, 0, DateTimeKind.Utc);
+
+        var authTask = Task.Run(() =>
+            authProvider
+                .GetRequiredService<DelayedTradeImportService>()
+                .SettleSession(Lisbon, authSource, false, settleAt, CancellationToken.None)
+        );
+        var fallbackTask = Task.Run(() =>
+            fallbackProvider
+                .GetRequiredService<DelayedTradeImportService>()
+                .SettleKeptSessions(
+                    Lisbon,
+                    fallbackSource,
+                    [session],
+                    settleAt,
+                    CancellationToken.None
+                )
+        );
+        await Task.WhenAll(authTask, fallbackTask);
+
+        await using var verify = fixture.CreateDbContext();
+        var bar = await verify
+            .Set<EquityDailyStockPrice>()
+            .SingleAsync(p => p.EquityListingId == listingId && p.Date == session);
+        bar.Close.Should().Be(4.99m);
+        var marker = await verify
+            .Set<DelayedTradeImportPartition>()
+            .SingleAsync(m => m.PartitionDate == session);
+        marker.SourceUrl.Should().Be(authoritativeFile.SourceUrl);
     }
 }

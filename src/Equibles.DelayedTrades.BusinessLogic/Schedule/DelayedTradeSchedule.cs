@@ -66,8 +66,8 @@ public static class DelayedTradeSchedule
             );
 
         // While the newest marker is current-session-sourced, run one extra authoritative check after the next
-        // weekday's closing poll so late venue flips past the midday recheck are still promoted without polling
-        // over the weekend.
+        // weekday's closing poll has completed so late venue flips past the midday recheck are promoted without
+        // polling over the weekend or running ahead of the closing poll.
         var completionTime = CompletionTime(market, options);
         var lateAuthoritativeCheck =
             !readsParts
@@ -75,6 +75,7 @@ public static class DelayedTradeSchedule
             && date > state.NewestMarkerFallbackDate
             && weekday
             && time > completionTime
+            && state.ClosingPollResolvedDate == date
             && state.LastLateAuthoritativeCheckDate != date
             && (
                 state.LastSettleAttemptUtc == null
@@ -83,11 +84,8 @@ public static class DelayedTradeSchedule
                 || IsDue(state.LastSettleAttemptUtc, utcNow, options.SettlePollMinutes)
             );
 
-        var settle =
-            regularSettle
-            || fallbackDeadlineDue
-            || retriableKeptFallbackDue
-            || lateAuthoritativeCheck;
+        var settle = regularSettle || fallbackDeadlineDue || lateAuthoritativeCheck;
+        var retryKeptFallback = retriableKeptFallbackDue && !settle && !recheck;
 
         // A recheck due beside a settle (the first tick after a restart, past the recheck time) still re-derives: the
         // day's recheck is spent on that settle, and a session marked before the restart would otherwise keep what an
@@ -97,7 +95,8 @@ public static class DelayedTradeSchedule
             settle,
             recheck,
             Rederive: recheck,
-            LateAuthoritativeCheck: lateAuthoritativeCheck
+            LateAuthoritativeCheck: lateAuthoritativeCheck,
+            RetryKeptFallback: retryKeptFallback
         );
     }
 
