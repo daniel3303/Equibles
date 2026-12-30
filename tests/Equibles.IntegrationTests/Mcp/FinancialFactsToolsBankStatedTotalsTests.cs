@@ -1339,7 +1339,8 @@ public class FinancialFactsToolsBankStatedTotalsTests(ParadeDbFixture fixture)
     [InlineData(true, true)]
     [InlineData(false, false)]
     public async Task RevenueReaders_AFullyReconciledNegativeQuarterKeepsItsFiling(
-        bool feeRemainder, bool matchingDocument
+        bool feeRemainder,
+        bool matchingDocument
     )
     {
         const string accession = "0000000001-25-000001";
@@ -1357,11 +1358,16 @@ public class FinancialFactsToolsBankStatedTotalsTests(ParadeDbFixture fixture)
         );
         var document = FactDocumentSeed.Filing(issuer, DocumentType.TenK, "Income statement");
         document.AccessionNumber = accession;
-        document.ReportingDate = matchingDocument ? new DateOnly(2025, 3, 11) : new DateOnly(2025, 3, 12);
+        document.ReportingDate = matchingDocument
+            ? new DateOnly(2025, 3, 11)
+            : new DateOnly(2025, 3, 12);
         document.ReportingForDate = new DateOnly(2024, 12, 31);
         DbContext.Add(document);
-        foreach (var fact in DbContext.Set<FinancialFact>().Local.Where(f =>
-            f.EquityIssuerId == issuer.Id && f.AccessionNumber == accession))
+        foreach (
+            var fact in DbContext
+                .Set<FinancialFact>()
+                .Local.Where(f => f.EquityIssuerId == issuer.Id && f.AccessionNumber == accession)
+        )
             fact.Document = document;
         await Save();
 
@@ -1372,15 +1378,22 @@ public class FinancialFactsToolsBankStatedTotalsTests(ParadeDbFixture fixture)
             (await Series()).Should().NotContain("-$19,787,000");
             return;
         }
-        statement.Should().Contain(
-            $"| Revenue | -$19,787,000 | USD | Reported | 2024-10-01 | 2024-12-31 | 10-K | 2025-03-11 | {document.Id} |"
-        );
+        statement
+            .Should()
+            .Contain(
+                $"| Revenue | -$19,787,000 | USD | Reported | 2024-10-01 | 2024-12-31 | 10-K | 2025-03-11 | {document.Id} |"
+            );
         statement.Should().NotContain("$2,180,000");
-        (await Series()).Should().Contain($"| 2024 | Q4 | -$19,787,000 | USD | 10-K | 2025-03-11 | {accession} |");
-        (await Series(original: true)).Should().Contain($"| 2024 | Q4 | -$19,787,000 | USD | 10-K | 2025-03-11 | {accession} |");
+        (await Series())
+            .Should()
+            .Contain($"| 2024 | Q4 | -$19,787,000 | USD | 10-K | 2025-03-11 | {accession} |");
+        (await Series(original: true))
+            .Should()
+            .Contain($"| 2024 | Q4 | -$19,787,000 | USD | 10-K | 2025-03-11 | {accession} |");
         (await StatementRevenue(2024, "Q4", "2025-03-10")).Should().BeNull();
         (await Facts().CompareFinancialFact(["BANK"], "revenue", 2024, "Q4"))
-            .Should().Contain("| -$19,787,000 | USD | 2024-12-31 | 10-K | 2025-03-11 |");
+            .Should()
+            .Contain("| -$19,787,000 | USD | 2024-12-31 | 10-K | 2025-03-11 |");
     }
 
     private const string SignedLines =
@@ -1390,38 +1403,46 @@ public class FinancialFactsToolsBankStatedTotalsTests(ParadeDbFixture fixture)
     [Fact]
     public async Task SignedRevenue_FiledFeesDoNotCoverTheProvedYearOrQuarter()
     {
-        var issuer = AddFacts("BANK",
+        var issuer = AddFacts(
+            "BANK",
             $"""
             0000000001-24-000001 10-Q 2024-05-05 2024-01-01 2024-03-31 2024 Q1 FEE2=1600
             0000000001-24-000002 10-Q 2024-08-05 2024-04-01 2024-06-30 2024 Q2 FEE2=1500
             0000000001-24-000003 10-Q 2024-11-05 2024-07-01 2024-09-30 2024 Q3 FEE2=1667
             {SignedAccession} 10-K 2025-03-11 2024-01-01 2024-12-31 2024 FY GROSS=360120 IE=206415 NII=153705 NONII=-213066 PROV3=19320 COST=136890 PRETAX2=-215571 TAX=-67836 NI=-147735 FEE2=6947
             {SignedAccession} 10-K 2025-03-11 2024-10-01 2024-12-31 2024 Q4 {SignedLines}
-            """);
+            """
+        );
         AddSignedFiling(issuer);
         await Save();
         var series = await Series();
-        series.Should().Contain("| 2024 | FY | -$59,361,000 |")
+        series
+            .Should()
+            .Contain("| 2024 | FY | -$59,361,000 |")
             .And.Contain("| 2024 | Q4 | -$19,787,000 |")
             .And.Contain("| 2024 | Q1 | $1,600,000 |")
             .And.NotContain("$2,180,000");
         (await StatementRevenue(2024, "FY")).Should().StartWith("| Revenue | -$59,361,000 |");
         (await StatementRevenue(2024, "Q4")).Should().StartWith("| Revenue | -$19,787,000 |");
         (await Facts().CompareFinancialFact(["BANK"], "revenue", 2024, "FY"))
-            .Should().Contain("| -$59,361,000 |");
+            .Should()
+            .Contain("| -$59,361,000 |");
         (await Facts().CompareFinancialFact(["BANK"], "revenue", 2024, "Q4"))
-            .Should().Contain("| -$19,787,000 |");
+            .Should()
+            .Contain("| -$19,787,000 |");
     }
 
     [Fact]
     public async Task SignedRevenue_AnEarlierContraryPairDoesNotBecomeTheLaterReportsLoss()
     {
         const string firstAccession = "0000000001-25-000002";
-        var issuer = AddFacts("BANK",
+        var issuer = AddFacts(
+            "BANK",
             $"""
             {firstAccession} 10-K 2025-03-01 2024-10-01 2024-12-31 2024 Q4 NII=51235 NONII=-51235
             {SignedAccession} 10-K 2025-03-11 2024-10-01 2024-12-31 2024 Q4 {SignedLines}
-            """);
+            """
+        );
         AddSignedFiling(issuer, firstAccession, new(2025, 3, 1));
         AddSignedFiling(issuer);
         await Save();
@@ -1434,14 +1455,16 @@ public class FinancialFactsToolsBankStatedTotalsTests(ParadeDbFixture fixture)
     [Fact]
     public async Task SignedRevenue_CaptureWithholdsOneAndFiveYearChangesAtEitherEndOfALoss()
     {
-        var issuer = AddFacts("BANK",
+        var issuer = AddFacts(
+            "BANK",
             $"""
             0000000001-20-000001 10-K 2020-03-11 2019-10-01 2019-12-31 2019 Q4 NII=51000 NONII=4000 NI=10000
             0000000001-24-000001 10-K 2024-03-11 2023-10-01 2023-12-31 2023 Q4 NII=51000 NONII=5000 NI=10000
             {SignedAccession} 10-K 2025-03-11 2024-10-01 2024-12-31 2024 Q4 {SignedLines}
             0000000001-26-000001 10-K 2026-03-11 2025-10-01 2025-12-31 2025 Q4 NII=52000 NONII=6000 NI=10000
             0000000001-30-000001 10-K 2030-03-11 2029-10-01 2029-12-31 2029 Q4 NII=53000 NONII=8000 NI=10000
-            """);
+            """
+        );
         AddSignedFiling(issuer);
         await Save();
 
@@ -1459,38 +1482,58 @@ public class FinancialFactsToolsBankStatedTotalsTests(ParadeDbFixture fixture)
         {
             using var capture = McpResultCapture.Begin();
             await Facts().GetFinancialFact("BANK", alias, fiscalPeriod: "Q4");
-            return capture.Get<FinancialFactHistoryCapture>().Rows.ToDictionary(row => row.FiscalYear);
+            return capture
+                .Get<FinancialFactHistoryCapture>()
+                .Rows.ToDictionary(row => row.FiscalYear);
         }
     }
 
     [Fact]
     public async Task SignedRevenue_AComparativeCannotBorrowTheReportsQuarterLabel()
     {
-        var issuer = AddFacts("BANK",
+        var issuer = AddFacts(
+            "BANK",
             $"""
             {SignedAccession} 10-Q 2025-11-10 2024-07-01 2024-09-30 2025 Q1 {SignedLines}
             {SignedAccession} 10-Q 2025-11-10 2025-07-01 2025-09-30 2025 Q1 NII=52000
-            """);
-        AddSignedFiling(issuer, filed: new(2025, 11, 10), form: DocumentType.TenQ, reportEnd: new(2025, 9, 30));
+            """
+        );
+        AddSignedFiling(
+            issuer,
+            filed: new(2025, 11, 10),
+            form: DocumentType.TenQ,
+            reportEnd: new(2025, 9, 30)
+        );
         await Save();
 
         (await Series()).Should().NotContain("-$19,787,000");
         (await Facts().CompareFinancialFact(["BANK"], "revenue", 2025, "Q1"))
-            .Should().NotContain("-$19,787,000");
+            .Should()
+            .NotContain("-$19,787,000");
     }
 
     private void AddSignedFiling(
-        EquityIssuer issuer, string accession = SignedAccession, DateOnly? filed = null,
-        DocumentType form = null, DateOnly? reportEnd = null
+        EquityIssuer issuer,
+        string accession = SignedAccession,
+        DateOnly? filed = null,
+        DocumentType form = null,
+        DateOnly? reportEnd = null
     )
     {
-        var document = FactDocumentSeed.Filing(issuer, form ?? DocumentType.TenK, "Income statement");
+        var document = FactDocumentSeed.Filing(
+            issuer,
+            form ?? DocumentType.TenK,
+            "Income statement"
+        );
         document.AccessionNumber = accession;
         document.ReportingDate = filed ?? new(2025, 3, 11);
         document.ReportingForDate = reportEnd ?? new(2024, 12, 31);
         DbContext.Add(document);
-        foreach (var fact in DbContext.Set<FinancialFact>().Local.Where(f =>
-            f.EquityIssuerId == issuer.Id && f.AccessionNumber == accession))
+        foreach (
+            var fact in DbContext
+                .Set<FinancialFact>()
+                .Local.Where(f => f.EquityIssuerId == issuer.Id && f.AccessionNumber == accession)
+        )
             fact.Document = document;
     }
 

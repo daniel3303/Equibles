@@ -573,21 +573,32 @@ public class FinancialFactComparisonReader
                     .Where(pair =>
                     {
                         var selected = best.GetValueOrDefault(pair.Key);
-                        var concept = selected == null
-                            ? null
-                            : conceptsById.GetValueOrDefault(selected.FinancialConceptId);
+                        var concept =
+                            selected == null
+                                ? null
+                                : conceptsById.GetValueOrDefault(selected.FinancialConceptId);
                         return (selected == null || BankTopLine.IsFee(concept))
-                            && pair.Value.ReadVerifiedNegativeRevenue().Exists(row =>
-                                (row.FiscalYear, row.FiscalPeriod) == (year, period)
-                                && (selected == null || BankSumProof.ReplacesFee(row, selected, concept))
-                            );
+                            && pair.Value.ReadVerifiedNegativeRevenue()
+                                .Exists(row =>
+                                    (row.FiscalYear, row.FiscalPeriod) == (year, period)
+                                    && (
+                                        selected == null
+                                        || BankSumProof.ReplacesFee(row, selected, concept)
+                                    )
+                                );
                     })
                     .Select(pair => pair.Key)
                     .ToList();
-                foreach (var (issuerId, row) in await BankRevenueSeries.ReadPeriods(
-                    _financialFactRepository, _financialConceptRepository, _revenueTotalsOptIn,
-                    signedIssuers, year, period
-                ))
+                foreach (
+                    var (issuerId, row) in await BankRevenueSeries.ReadPeriods(
+                        _financialFactRepository,
+                        _financialConceptRepository,
+                        _revenueTotalsOptIn,
+                        signedIssuers,
+                        year,
+                        period
+                    )
+                )
                     if (BankSumProof.IsVerifiedNegativeRevenue(row))
                         best[issuerId] = row;
             }

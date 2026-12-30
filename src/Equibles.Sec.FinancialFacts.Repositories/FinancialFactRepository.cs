@@ -277,13 +277,20 @@ public class FinancialFactRepository : BaseRepository<FinancialFact>
     private static bool IsCostOfSales(FactTaxonomy taxonomy, string tag) =>
         taxonomy == FactTaxonomy.IfrsFull && tag == IfrsCostOfSalesTag;
 
-    internal IQueryable<PublishedIncomeStatement.SourceFiling> GetSourceFilings(IReadOnlyCollection<Guid> ids) =>
-        DbContext.Set<Document>()
+    internal IQueryable<PublishedIncomeStatement.SourceFiling> GetSourceFilings(
+        IReadOnlyCollection<Guid> ids
+    ) =>
+        DbContext
+            .Set<Document>()
             .AsNoTracking()
             .Where(document => ids.Contains(document.Id))
             .Select(document => new PublishedIncomeStatement.SourceFiling(
-                document.Id, document.EquityIssuerId, document.AccessionNumber,
-                document.DocumentType, document.ReportingDate, document.ReportingForDate
+                document.Id,
+                document.EquityIssuerId,
+                document.AccessionNumber,
+                document.DocumentType,
+                document.ReportingDate,
+                document.ReportingForDate
             ));
 
     protected virtual IQueryable<FinancialConcept> GetConcepts() =>

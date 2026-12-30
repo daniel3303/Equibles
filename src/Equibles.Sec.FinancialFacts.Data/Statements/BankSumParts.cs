@@ -67,7 +67,12 @@ internal sealed record BankSumParts(
 
     private static bool IsSumOfOneFiling(FinancialFact sum) =>
         sum.BankParts
-            is { IsStated: false, IsVerifiedNegative: false, NetInterestIncome: { } interest, NoninterestIncome: { } other }
+            is {
+                IsStated: false,
+                IsVerifiedNegative: false,
+                NetInterestIncome: { } interest,
+                NoninterestIncome: { } other
+            }
         && interest.FinancialConceptId != other.FinancialConceptId
         && interest.Value + other.Value == sum.Value
         && IsStored(interest)

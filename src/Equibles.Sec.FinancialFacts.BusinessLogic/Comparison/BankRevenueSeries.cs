@@ -312,10 +312,12 @@ public static class BankRevenueSeries
         return rows.Select(pair =>
                 (
                     pair.Key,
-                    Row: banks[pair.Key].Proof.FillVerifiedNegativeRevenue(
+                    Row: banks[pair.Key]
+                        .Proof.FillVerifiedNegativeRevenue(
                             stated.For(pair.Key).Fill(pair.Value),
                             concepts,
-                            inScope: figure => (figure.FiscalYear, figure.FiscalPeriod) == (year, period)
+                            inScope: figure =>
+                                (figure.FiscalYear, figure.FiscalPeriod) == (year, period)
                         )
                         .Find(f =>
                             (f.FiscalYear, f.FiscalPeriod) == (year, period)
@@ -451,9 +453,12 @@ public static class BankRevenueSeries
             stated.Fill(rows, asOriginallyReported),
             conceptsById,
             asOriginallyReported,
-            inScope: figure => InScope(figure)
-                && (figure.FiscalPeriod != SecFiscalPeriod.FullYear
-                    || annual?.Overrides(issuerId, AnnualFactsMetric.Revenue) != true)
+            inScope: figure =>
+                InScope(figure)
+                && (
+                    figure.FiscalPeriod != SecFiscalPeriod.FullYear
+                    || annual?.Overrides(issuerId, AnnualFactsMetric.Revenue) != true
+                )
         );
         if (!ReferenceEquals(rows, filled))
         {

@@ -25,7 +25,8 @@ public sealed class ChangeRefusals(
     public IReadOnlyCollection<DateOnly> ShareBasisChanges { get; init; } = [];
 
     private readonly bool _refusesNothing =
-        totals.Claims.Count == 0 && breaks.Count == 0
+        totals.Claims.Count == 0
+        && breaks.Count == 0
         && !series.Any(f => f.AsFirstFiled || BankSumProof.IsVerifiedNegativeRevenue(f));
 
     /// <summary>
@@ -49,7 +50,8 @@ public sealed class ChangeRefusals(
     }
 
     private ChangeRefusal? Between(FinancialFact row, FinancialFact earlier) =>
-        BankSumProof.IsVerifiedNegativeRevenue(row) || BankSumProof.IsVerifiedNegativeRevenue(earlier)
+        BankSumProof.IsVerifiedNegativeRevenue(row)
+        || BankSumProof.IsVerifiedNegativeRevenue(earlier)
             ? ChangeRefusal.VerifiedNegativeBankRevenue
         : ShareBasisChanges.Any(day => day > earlier.PeriodEnd && day <= row.PeriodEnd)
             ? ChangeRefusal.ShareBasisChanged

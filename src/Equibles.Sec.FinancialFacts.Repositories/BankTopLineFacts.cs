@@ -72,13 +72,17 @@ public static class BankTopLineFacts
             )
                 return selected;
             if (BankSumProof.IsVerifiedNegativeRevenue(selected))
-                return Proof.ReadVerifiedNegativeRevenue().Find(row =>
-                    RevenueFiling.TryOf(row, out var signed)
-                    && RevenueFiling.TryOf(selected, out var requested)
-                    && signed == requested && row.FiledDate == selected.FiledDate
-                    && row.Form == selected.Form && row.DocumentId == selected.DocumentId
-                    && row.Value == selected.Value
-                );
+                return Proof
+                    .ReadVerifiedNegativeRevenue()
+                    .Find(row =>
+                        RevenueFiling.TryOf(row, out var signed)
+                        && RevenueFiling.TryOf(selected, out var requested)
+                        && signed == requested
+                        && row.FiledDate == selected.FiledDate
+                        && row.Form == selected.Form
+                        && row.DocumentId == selected.DocumentId
+                        && row.Value == selected.Value
+                    );
             if (Proof.Refuses(selected))
                 return null;
             var confirmed =
@@ -423,15 +427,25 @@ public static class BankTopLineFacts
                     cancellationToken
                 );
         var byStatementIssuer = statements.ToLookup(s => s.EquityIssuerId);
-        var signedDocuments = byIssuer.Values.SelectMany(BankSumProof.CandidateNegativeRevenueDocuments)
-            .Distinct().ToList();
-        List<PublishedIncomeStatement.SourceFiling> signedFilings = signedDocuments.Count == 0
-            ? []
-            : await financialFactRepository.GetSourceFilings(signedDocuments).ToListAsync(cancellationToken);
+        var signedDocuments = byIssuer
+            .Values.SelectMany(BankSumProof.CandidateNegativeRevenueDocuments)
+            .Distinct()
+            .ToList();
+        List<PublishedIncomeStatement.SourceFiling> signedFilings =
+            signedDocuments.Count == 0
+                ? []
+                : await financialFactRepository
+                    .GetSourceFilings(signedDocuments)
+                    .ToListAsync(cancellationToken);
         var byFilingIssuer = signedFilings.ToLookup(f => f.EquityIssuerId);
         return byIssuer.ToDictionary(
             pair => pair.Key,
-            pair => BankSumProof.Of(pair.Value, byStatementIssuer[pair.Key].ToList(), byFilingIssuer[pair.Key].ToList())
+            pair =>
+                BankSumProof.Of(
+                    pair.Value,
+                    byStatementIssuer[pair.Key].ToList(),
+                    byFilingIssuer[pair.Key].ToList()
+                )
         );
     }
 

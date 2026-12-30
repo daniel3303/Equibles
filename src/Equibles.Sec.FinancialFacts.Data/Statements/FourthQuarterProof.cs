@@ -67,9 +67,12 @@ public static class FourthQuarterProof
         ComparableRevenueTotals totals
     )
     {
-        if (year == null || quarters is not { Count: 3 }
+        if (
+            year == null
+            || quarters is not { Count: 3 }
             || BankSumProof.IsVerifiedNegativeRevenue(year)
-            || quarters.Any(BankSumProof.IsVerifiedNegativeRevenue))
+            || quarters.Any(BankSumProof.IsVerifiedNegativeRevenue)
+        )
             return null;
 
         List<FinancialFact> OnTheYearsBasis(IEnumerable<FinancialFact> facts) =>

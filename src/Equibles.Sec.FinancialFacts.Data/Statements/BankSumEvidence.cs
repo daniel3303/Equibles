@@ -207,50 +207,84 @@ internal sealed class BankSumEvidence
     {
         foreach (var column in Columns)
         {
-            if (!(FinancialFactSourcePriority.IsAnnualPeriodicForm(column.Form)
-                    || FinancialFactSourcePriority.IsInterimPeriodicForm(column.Form))
+            if (
+                !(
+                    FinancialFactSourcePriority.IsAnnualPeriodicForm(column.Form)
+                    || FinancialFactSourcePriority.IsInterimPeriodicForm(column.Form)
+                )
                 || !CurrencyUnits.IsCurrency(column.Period.Unit)
                 || GrossColumns.Contains(column)
-                || Amount(column, NetInterest) + Amount(column, Noninterest) is not (< 0m and var total))
+                || Amount(column, NetInterest) + Amount(column, Noninterest)
+                    is not (< 0m and var total)
+            )
                 continue;
 
             var amounts = NegativeLines.Select(tags => Amount(column, tags)).ToArray();
-            if (amounts is not
-                [decimal gross, decimal interestExpense, decimal net, decimal other, decimal provision,
-                 decimal costs, decimal pretax, decimal tax, decimal earnings]
+            if (
+                amounts
+                    is not [
+                        decimal gross,
+                        decimal interestExpense,
+                        decimal net,
+                        decimal other,
+                        decimal provision,
+                        decimal costs,
+                        decimal pretax,
+                        decimal tax,
+                        decimal earnings,
+                    ]
                 || gross - interestExpense != net
                 || net + other - provision - costs != pretax
                 || pretax - tax != earnings
-                || States(column, AfterProvision) && Amount(column, AfterProvision) != net - provision)
+                || States(column, AfterProvision)
+                    && Amount(column, AfterProvision) != net - provision
+            )
                 continue;
 
             var interest = Facts(column, NetInterest)[0];
             var noninterest = Facts(column, Noninterest)[0];
-            if (interest.DocumentId is not { } document || document == Guid.Empty
+            if (
+                interest.DocumentId is not { } document
+                || document == Guid.Empty
                 || interest.FiscalYear <= 0
-                || !(column.IsYear && interest.FiscalPeriod == SecFiscalPeriod.FullYear
-                    || column.IsQuarter && interest.FiscalPeriod is >= SecFiscalPeriod.Q1 and <= SecFiscalPeriod.Q4)
-                || column.Period.End > column.Filed)
+                || !(
+                    column.IsYear && interest.FiscalPeriod == SecFiscalPeriod.FullYear
+                    || column.IsQuarter
+                        && interest.FiscalPeriod is >= SecFiscalPeriod.Q1 and <= SecFiscalPeriod.Q4
+                )
+                || column.Period.End > column.Filed
+            )
                 continue;
 
             // Every witness belongs to the exact filed column, including repeated tags for one amount.
-            var witnesses = NegativeLines.SelectMany(tags => Facts(column, tags))
+            var witnesses = NegativeLines
+                .SelectMany(tags => Facts(column, tags))
                 .Concat(Facts(column, AfterProvision));
-            if (witnesses.All(f =>
-                f.DocumentId == document
-                && f.FiscalYear == interest.FiscalYear && f.FiscalPeriod == interest.FiscalPeriod
-                && f.WorkedOutFrom == null && f.RestampedFrom == null
-                && f.Source is FinancialFactSource.CompanyFacts or FinancialFactSource.FilingXbrl))
+            if (
+                witnesses.All(f =>
+                    f.DocumentId == document
+                    && f.FiscalYear == interest.FiscalYear
+                    && f.FiscalPeriod == interest.FiscalPeriod
+                    && f.WorkedOutFrom == null
+                    && f.RestampedFrom == null
+                    && f.Source
+                        is FinancialFactSource.CompanyFacts
+                            or FinancialFactSource.FilingXbrl
+                )
+            )
                 yield return new(column, interest, noninterest, total, provision, amounts);
         }
     }
 
     internal bool ConflictsWith(NegativeColumn proof, Column other) =>
         GrossColumns.Contains(other)
-        || NegativeLines.Where((tags, index) =>
-            States(other, tags) && Amount(other, tags) != proof.Amounts[index]
-        ).Any()
-        || States(other, AfterProvision) && Amount(other, AfterProvision) != proof.Interest.Value - proof.Provision;
+        || NegativeLines
+            .Where(
+                (tags, index) => States(other, tags) && Amount(other, tags) != proof.Amounts[index]
+            )
+            .Any()
+        || States(other, AfterProvision)
+            && Amount(other, AfterProvision) != proof.Interest.Value - proof.Provision;
 
     /// <summary>
     /// The four back-to-back quarters the column's own filing states net interest income for, and their year. Null

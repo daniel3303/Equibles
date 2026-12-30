@@ -1020,7 +1020,8 @@ public class FinancialStatementTools
             );
             if (
                 series == null
-                || BankSumProof.IsVerifiedNegativeRevenue(series) && own != null
+                || BankSumProof.IsVerifiedNegativeRevenue(series)
+                    && own != null
                     && !BankSumProof.ReplacesFee(series, own, concept)
                 || series.AsFirstFiled
                     && own != null
