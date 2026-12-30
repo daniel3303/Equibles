@@ -284,6 +284,7 @@ public class DatedUsSymbolListingReadTests(ParadeDbFixture fixture) : ParadeDbMc
     public async Task PriceAndDividendHistory_DatedFormerTicker_EndWithTheLineTheSymbolNames()
     {
         var renamed = EquityIssuerSeed.Create(Ticker: "NEWT", Name: "Renamed Corp", Cik: "5101");
+        renamed.Presentation.Listing.TradingCurrency = "USD";
         AddLine(renamed, "OLDT", new DateOnly(2020, 6, 1));
         DbContext.Add(renamed);
         var trading = renamed.Presentation.Listing;
@@ -415,6 +416,7 @@ public class DatedUsSymbolListingReadTests(ParadeDbFixture fixture) : ParadeDbMc
     )> SeedListedTwice()
     {
         var issuer = EquityIssuerSeed.Create(Ticker: "BACK", Name: "Listed again", Cik: "4401");
+        issuer.Presentation.Listing.TradingCurrency = "USD";
         var ended = AddLine(issuer, "BACK", new DateOnly(2009, 3, 2));
         DbContext.Add(issuer);
         await DbContext.SaveChangesAsync();
@@ -430,6 +432,8 @@ public class DatedUsSymbolListingReadTests(ParadeDbFixture fixture) : ParadeDbMc
             EquitySecurityId = security.Id,
             Ticker = ticker,
             MarketCountryCode = "US",
+            // A stored dividend must be in its listing's currency.
+            TradingCurrency = "USD",
             Active = false,
             DelistedOn = delistedOn,
         };
