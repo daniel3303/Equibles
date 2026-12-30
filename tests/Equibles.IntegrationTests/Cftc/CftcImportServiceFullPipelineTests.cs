@@ -219,4 +219,148 @@ public class CftcImportServiceFullPipelineTests : IAsyncLifetime
         wheat.LatestReportDate.Should().Be(new DateOnly(2025, 3, 4));
         crude.LatestReportDate.Should().Be(new DateOnly(2025, 3, 11));
     }
+
+    [Fact]
+    public async Task Import_CryptoRecords_StoresThemUnderTheCryptoContracts()
+    {
+        var year = DateTime.UtcNow.Year;
+        string[] codes = ["133741", "133742", "146021", "146022"];
+        var cftcClient = Substitute.For<ICftcClient>();
+        cftcClient
+            .DownloadYearlyReport(year)
+            .Returns(codes.Select(code => Record(code, year)).ToList());
+
+        await CreateImporter(
+                cftcClient,
+                new WorkerOptions { MinSyncDate = new DateTime(year, 1, 1) }
+            )
+            .Import(CancellationToken.None);
+
+        using var verify = FreshContext();
+        var reports = await verify
+            .Set<CftcPositionReport>()
+            .Select(r => new
+            {
+                r.CftcContract.MarketCode,
+                r.CftcContract.MarketName,
+                r.CftcContract.Category,
+                r.CftcContract.LatestReportDate,
+            })
+            .ToListAsync();
+        reports
+            .Select(r => (r.MarketCode, r.MarketName))
+            .Should()
+            .BeEquivalentTo([
+                ("133741", "Bitcoin (CME)"),
+                ("133742", "Micro Bitcoin (CME)"),
+                ("146021", "Ether Cash Settled (CME)"),
+                ("146022", "Micro Ether (CME)"),
+            ]);
+        reports.Should().OnlyContain(r => r.Category == CftcContractCategory.Crypto);
+        reports.Should().OnlyContain(r => r.LatestReportDate == new DateOnly(year, 1, 6));
+    }
+
+    [Fact]
+    public async Task Import_YearFailsDuringNewContractBackfill_NextCycleFillsTheMissedYear()
+    {
+        // Every other contract is up to date, so only the new Bitcoin contract can make the
+        // importer walk the earlier years again.
+        const string newCode = "133741";
+        const string establishedCode = "001602";
+        var currentYear = DateTime.UtcNow.Year;
+        var firstYear = currentYear - 2;
+        var failedYear = currentYear - 1;
+        using (var seed = FreshContext())
+        {
+            foreach (
+                var curated in CuratedContractRegistry.Contracts.Where(c => c.MarketCode != newCode)
+            )
+            {
+                var contract = new CftcContract
+                {
+                    MarketCode = curated.MarketCode,
+                    MarketName = curated.DisplayName,
+                    Category = curated.Category,
+                    LatestReportDate = new DateOnly(failedYear, 12, 30),
+                };
+                seed.Add(contract);
+                if (curated.MarketCode == establishedCode)
+                    seed.Add(
+                        new CftcPositionReport
+                        {
+                            CftcContract = contract,
+                            ReportDate = new DateOnly(failedYear, 12, 30),
+                        }
+                    );
+            }
+            await seed.SaveChangesAsync();
+        }
+
+        var failing = true;
+        var cftcClient = Substitute.For<ICftcClient>();
+        cftcClient
+            .DownloadYearlyReport(Arg.Any<int>())
+            .Returns(call =>
+            {
+                var year = call.Arg<int>();
+                if (failing && year == failedYear)
+                    throw new HttpRequestException("CFTC COT endpoint unavailable");
+                return new List<CftcReportRecord>
+                {
+                    Record(newCode, year),
+                    Record(establishedCode, year),
+                };
+            });
+        var sut = CreateImporter(
+            cftcClient,
+            new WorkerOptions { MinSyncDate = new DateTime(firstYear, 1, 1) }
+        );
+
+        await sut.Import(CancellationToken.None);
+
+        (await ReportYears(newCode)).Should().Equal(firstYear, currentYear);
+        (await LatestReportDate(newCode)).Should().BeNull("one year of its history is missing");
+        (await LatestReportDate(establishedCode)).Should().Be(new DateOnly(currentYear, 1, 6));
+
+        failing = false;
+        await sut.Import(CancellationToken.None);
+
+        (await ReportYears(newCode)).Should().Equal(firstYear, failedYear, currentYear);
+        (await LatestReportDate(newCode)).Should().Be(new DateOnly(currentYear, 1, 6));
+
+        cftcClient.ClearReceivedCalls();
+        await sut.Import(CancellationToken.None);
+
+        await cftcClient.Received(1).DownloadYearlyReport(Arg.Any<int>());
+        await cftcClient.Received(1).DownloadYearlyReport(currentYear);
+    }
+
+    private static CftcReportRecord Record(string marketCode, int year) =>
+        new()
+        {
+            ContractMarketCode = marketCode,
+            ReportDate = $"{year}-01-06",
+            OpenInterest = 1_000,
+        };
+
+    private async Task<List<int>> ReportYears(string marketCode)
+    {
+        using var context = FreshContext();
+        return await context
+            .Set<CftcPositionReport>()
+            .Where(r => r.CftcContract.MarketCode == marketCode)
+            .OrderBy(r => r.ReportDate)
+            .Select(r => r.ReportDate.Year)
+            .ToListAsync();
+    }
+
+    private async Task<DateOnly?> LatestReportDate(string marketCode)
+    {
+        using var context = FreshContext();
+        return await context
+            .Set<CftcContract>()
+            .Where(c => c.MarketCode == marketCode)
+            .Select(c => c.LatestReportDate)
+            .SingleAsync();
+    }
 }

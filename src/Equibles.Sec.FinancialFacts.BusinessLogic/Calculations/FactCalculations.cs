@@ -14,6 +14,14 @@ internal sealed class FactCalculations
     // A subtraction has a figure and at least one taken from it.
     private const int MinInputs = 2;
 
+    private static readonly FactCalculation NormalizedNetInterest = new()
+    {
+        Basis = NormalizedNetInterestIncome.DerivedBasis,
+        Marker = NormalizedNetInterestIncome.DerivedMarker,
+        Note = NormalizedNetInterestIncome.DerivedNote,
+        CardNote = NormalizedNetInterestIncome.DerivedCardNote,
+    };
+
     private readonly IFactCalculationReader _reader;
     private readonly AnnualFactRows _annual;
     private readonly Dictionary<FinancialFact, FactCalculation> _netIncome = new(
@@ -40,6 +48,8 @@ internal sealed class FactCalculations
     /// </summary>
     public FactCalculation Of(FinancialFact fact)
     {
+        if (NormalizedNetInterestIncome.IsDerived(fact))
+            return NormalizedNetInterest;
         // A copy holding another amount (a sum, a replaced line) is no one stored figure.
         if (Figure(fact) is not { } figure)
             return null;
@@ -57,6 +67,8 @@ internal sealed class FactCalculations
     /// </summary>
     public IReadOnlyList<FactCalculation> Behind(FinancialFact fact)
     {
+        if (NormalizedNetInterestIncome.IsDerived(fact))
+            return [NormalizedNetInterest];
         if (Figure(fact) is not { } figure)
             return [];
         if (IsStated(figure) || figure.WorkedOutFrom is not { } inputs)

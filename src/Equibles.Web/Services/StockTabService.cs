@@ -966,6 +966,33 @@ public class StockTabService
                         .ToHashSet()
                 )
             ).Facts;
+        // A bank's net interest income tagged with gross interest reads the normalized figure
+        // (NormalizedNetInterestIncome); reuses the already-loaded BankSumProof when available.
+        var normalizedNetInterest = NormalizedNetInterestIncome.Unchanged(facts);
+        if (
+            statementLines.FirstOrDefault(line =>
+                NormalizedNetInterestIncome.IsNetInterestIncome(line.Concepts)
+            ) is
+            { } netInterestLine
+        )
+        {
+            var netInterestConceptIds = netInterestLine
+                .Concepts.Where(concept =>
+                    conceptIdByKey.ContainsKey((concept.Taxonomy, concept.Tag))
+                )
+                .Select(concept => conceptIdByKey[(concept.Taxonomy, concept.Tag)])
+                .ToHashSet();
+            normalizedNetInterest =
+                bank != null
+                    ? NormalizedNetInterestIncome.Read(facts, bank.Proof, netInterestConceptIds)
+                    : await NormalizedNetInterestIncomeFacts.Read(
+                        _financialFactRepository,
+                        [stock.Id],
+                        facts,
+                        netInterestConceptIds
+                    );
+            facts = normalizedNetInterest.Facts;
+        }
 
         if (statementType != FinancialStatementType.BalanceSheet)
         {
@@ -973,9 +1000,9 @@ public class StockTabService
                 statementLines,
                 conceptIdByKey
             );
-            facts = StatementQuarterDerivation
-                .AppendDerived(facts, rejectNegativeConceptIds)
-                .ToList();
+            facts = normalizedNetInterest.FilterDerived(
+                StatementQuarterDerivation.AppendDerived(facts, rejectNegativeConceptIds).ToList()
+            );
         }
         if (balanceSheetDate == null)
             facts = facts.Where(f => f.FiscalPeriod == fiscalPeriod).ToList();
@@ -1078,6 +1105,7 @@ public class StockTabService
         bool MatchesStatementSpan(FinancialFact part) =>
             latestByConcept.GetValueOrDefault(part.FinancialConceptId) is { } shown
             && !StatementQuarterDerivation.IsDerived(shown)
+            && !NormalizedNetInterestIncome.IsDerived(shown)
             && shown.Unit == part.Unit
             && shown.PeriodStart == part.PeriodStart
             && shown.PeriodEnd == part.PeriodEnd;
@@ -1111,6 +1139,10 @@ public class StockTabService
                     row.Form = fact.Form?.DisplayName;
                     row.FiledDate = fact.FiledDate;
                     row.Derived = StatementQuarterDerivation.IsDerived(fact);
+                    row.Calculated = NormalizedNetInterestIncome.IsDerived(fact);
+                    row.CalculationNote = row.Calculated
+                        ? NormalizedNetInterestIncome.DerivedNote
+                        : null;
                     row.Summed = DepreciationTotal.IsSum(fact);
                     row.WithImpairment = DepreciationTotal.IsImpairmentInclusive(fact);
                     row.StandIn = AnchoredStandIns.LabelOf(fact);

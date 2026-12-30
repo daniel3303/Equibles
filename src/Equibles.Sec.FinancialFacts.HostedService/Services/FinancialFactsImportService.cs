@@ -132,7 +132,7 @@ public class FinancialFactsImportService
             CompanyFactsResponse response;
             try
             {
-                response = await _secEdgarClient.GetCompanyFacts(cik);
+                response = await _secEdgarClient.GetCompanyFacts(cik, cancellationToken);
             }
             catch (HttpRequestException ex)
             {

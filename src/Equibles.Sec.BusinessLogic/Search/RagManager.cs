@@ -61,7 +61,8 @@ public class RagManager : IRagManager
         IReadOnlyCollection<string> excludeTickers = null,
         int maxResultsPerCompany = 0,
         bool broadenSparseResults = false,
-        SearchMatch match = SearchMatch.Ranked
+        SearchMatch match = SearchMatch.Ranked,
+        CancellationToken cancellationToken = default
     ) =>
         (
             await SearchRelevantChunksDetailed(
@@ -73,7 +74,8 @@ public class RagManager : IRagManager
                 excludeTickers,
                 maxResultsPerCompany,
                 broadenSparseResults,
-                match
+                match,
+                cancellationToken
             )
         ).Chunks;
 
@@ -86,7 +88,8 @@ public class RagManager : IRagManager
         IReadOnlyCollection<string> excludeTickers = null,
         int maxResultsPerCompany = 0,
         bool broadenSparseResults = false,
-        SearchMatch match = SearchMatch.Ranked
+        SearchMatch match = SearchMatch.Ranked,
+        CancellationToken cancellationToken = default
     )
     {
         var outcome = await _hybridChunkSearcher.SearchDetailed(
@@ -98,7 +101,8 @@ public class RagManager : IRagManager
             startDate: startDate,
             endDate: endDate,
             disjunctiveFallback: broadenSparseResults,
-            match: match
+            match: match,
+            cancellationToken: cancellationToken
         );
 
         _logger.LogInformation("Found {Count} relevant chunks for query", outcome.Chunks.Count);
@@ -113,7 +117,8 @@ public class RagManager : IRagManager
         DateOnly? startDate = null,
         DateOnly? endDate = null,
         bool broadenSparseResults = false,
-        SearchMatch match = SearchMatch.Ranked
+        SearchMatch match = SearchMatch.Ranked,
+        CancellationToken cancellationToken = default
     ) =>
         (
             await SearchRelevantChunksByCompanyDetailed(
@@ -124,7 +129,8 @@ public class RagManager : IRagManager
                 startDate,
                 endDate,
                 broadenSparseResults,
-                match
+                match,
+                cancellationToken
             )
         ).Chunks;
 
@@ -136,7 +142,8 @@ public class RagManager : IRagManager
         DateOnly? startDate = null,
         DateOnly? endDate = null,
         bool broadenSparseResults = false,
-        SearchMatch match = SearchMatch.Ranked
+        SearchMatch match = SearchMatch.Ranked,
+        CancellationToken cancellationToken = default
     ) =>
         SearchRelevantChunksByFundDetailed(
             query,
@@ -147,7 +154,8 @@ public class RagManager : IRagManager
             startDate,
             endDate,
             broadenSparseResults,
-            match
+            match,
+            cancellationToken
         );
 
     public async Task<ChunkSearchOutcome> SearchRelevantChunksByFundDetailed(
@@ -159,10 +167,11 @@ public class RagManager : IRagManager
         DateOnly? startDate = null,
         DateOnly? endDate = null,
         bool broadenSparseResults = false,
-        SearchMatch match = SearchMatch.Ranked
+        SearchMatch match = SearchMatch.Ranked,
+        CancellationToken cancellationToken = default
     )
     {
-        ticker = await ResolvePrimaryTicker(ticker);
+        ticker = await ResolvePrimaryTicker(ticker, cancellationToken);
         var outcome = await _hybridChunkSearcher.SearchDetailed(
             query,
             maxResults,
@@ -172,7 +181,8 @@ public class RagManager : IRagManager
             endDate: endDate,
             disjunctiveFallback: broadenSparseResults,
             match: match,
-            fundSeriesId: fundSeriesId
+            fundSeriesId: fundSeriesId,
+            cancellationToken: cancellationToken
         );
 
         _logger.LogInformation(
@@ -187,14 +197,16 @@ public class RagManager : IRagManager
         string query,
         Guid documentId,
         int maxResults = 5,
-        bool broadenSparseResults = false
+        bool broadenSparseResults = false,
+        CancellationToken cancellationToken = default
     ) =>
         (
             await SearchRelevantChunksByDocumentDetailed(
                 query,
                 documentId,
                 maxResults,
-                broadenSparseResults
+                broadenSparseResults,
+                cancellationToken
             )
         ).Chunks;
 
@@ -202,14 +214,16 @@ public class RagManager : IRagManager
         string query,
         Guid documentId,
         int maxResults = 5,
-        bool broadenSparseResults = false
+        bool broadenSparseResults = false,
+        CancellationToken cancellationToken = default
     )
     {
         var outcome = await _hybridChunkSearcher.SearchDetailed(
             query,
             maxResults,
             documentId: documentId,
-            disjunctiveFallback: broadenSparseResults
+            disjunctiveFallback: broadenSparseResults,
+            cancellationToken: cancellationToken
         );
 
         _logger.LogInformation(
@@ -223,10 +237,16 @@ public class RagManager : IRagManager
     public async Task<List<Chunk>> SearchRelevantChunksByDocumentType(
         string query,
         DocumentType documentType,
-        int maxResults = 5
+        int maxResults = 5,
+        CancellationToken cancellationToken = default
     )
     {
-        return await SearchRelevantChunks(query, maxResults, [documentType]);
+        return await SearchRelevantChunks(
+            query,
+            maxResults,
+            [documentType],
+            cancellationToken: cancellationToken
+        );
     }
 
     public async Task<string> BuildContext(
@@ -234,9 +254,11 @@ public class RagManager : IRagManager
         bool includeDocumentIds = false,
         int maxExcerptChars = 0,
         bool includeExcerptLinks = false,
-        string query = null
+        string query = null,
+        CancellationToken cancellationToken = default
     )
     {
+        cancellationToken.ThrowIfCancellationRequested();
         if (!chunks.Any())
         {
             return "No relevant financial documents found.";
@@ -257,7 +279,8 @@ public class RagManager : IRagManager
             c.Document.ReportingDate,
         });
 
-        var funds = _fundPassages == null ? null : await _fundPassages.NameFunds(chunks);
+        var funds =
+            _fundPassages == null ? null : await _fundPassages.NameFunds(chunks, cancellationToken);
         var canReadTexts = _documentRepository != null && _fileManager != null;
         var textsRead = 0;
         foreach (var group in groupedChunks)
@@ -301,7 +324,7 @@ public class RagManager : IRagManager
                         {
                             textAsked = true;
                             textsRead++;
-                            tableNotes = await ReadTableNotes(group.Key.Id);
+                            tableNotes = await ReadTableNotes(group.Key.Id, cancellationToken);
                         }
                         context.Append(
                             textAsked
@@ -355,13 +378,18 @@ public class RagManager : IRagManager
 
     // The excerpts answer the search without the opening rows, so a text that cannot be read costs
     // only the notes.
-    private async Task<TableOpeningNotes> ReadTableNotes(Guid documentId)
+    private async Task<TableOpeningNotes> ReadTableNotes(
+        Guid documentId,
+        CancellationToken cancellationToken
+    )
     {
+        cancellationToken.ThrowIfCancellationRequested();
         try
         {
-            var document = await _documentRepository.GetWithContent(documentId);
+            var document = await _documentRepository.GetWithContent(documentId, cancellationToken);
             if (document?.Content == null)
                 return null;
+            cancellationToken.ThrowIfCancellationRequested();
             var bytes = await _fileManager.GetContent(document.Content);
             return bytes == null
                 ? null
@@ -394,11 +422,14 @@ public class RagManager : IRagManager
         "raise maxExcerptChars or use ReadDocumentLines for the full text";
 
     // A venue symbol already names one listing; the repositories scope it by its issuer's documents.
-    private async Task<string> ResolvePrimaryTicker(string ticker)
+    private async Task<string> ResolvePrimaryTicker(
+        string ticker,
+        CancellationToken cancellationToken
+    )
     {
         if (EquityListingSymbol.TryParse(ticker, out _, out _))
             return ticker.Trim();
-        EquityIssuer stock = await _commonStockRepository.GetUsByTicker(ticker);
+        EquityIssuer stock = await _commonStockRepository.GetUsByTicker(ticker, cancellationToken);
         return EquityListingSymbol.Display(stock) ?? ticker;
     }
 }

@@ -38,6 +38,12 @@ public static class ReportedQuarterPromotion
     public static IReadOnlyCollection<FinancialFact> WithPromotedFourthQuarters(
         IReadOnlyCollection<FinancialFact> facts,
         bool yearsFromReports = false
+    ) => WithPromotedFourthQuarters(facts, yearsFromReports, reportYearEvidence: null);
+
+    internal static IReadOnlyCollection<FinancialFact> WithPromotedFourthQuarters(
+        IReadOnlyCollection<FinancialFact> facts,
+        bool yearsFromReports,
+        IReadOnlyCollection<FinancialFact> reportYearEvidence
     )
     {
         var fiscalYearByYearEnd = facts
@@ -69,7 +75,7 @@ public static class ReportedQuarterPromotion
                 )
                 .Select(f => f.FiscalYear)
                 .ToHashSet();
-            var reported = LateYearFourthQuarter.ReportedYearEnds(facts);
+            var reported = LateYearFourthQuarter.ReportedYearEnds(reportYearEvidence ?? facts);
             promoted.RemoveAll(p =>
                 IsUnderAnotherLabel(p)
                 && (

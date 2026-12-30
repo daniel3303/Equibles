@@ -26,9 +26,27 @@ public static class FlowFactRows
         DocumentType formFilter,
         bool yearsFromReports
     ) =>
+        Pick(
+            facts,
+            conceptPriority,
+            asOriginallyReported,
+            formFilter,
+            yearsFromReports,
+            reportYearEvidence: null
+        );
+
+    /// <summary>Picks the series with separate filing evidence for the year an annual report covers.</summary>
+    public static List<FinancialFact> Pick(
+        List<FinancialFact> facts,
+        IReadOnlyDictionary<Guid, int> conceptPriority,
+        bool asOriginallyReported,
+        DocumentType formFilter,
+        bool yearsFromReports,
+        IReadOnlyCollection<FinancialFact> reportYearEvidence
+    ) =>
         FinancialFactSeriesShaper.DedupeByReportingSpan(
             ReportedQuarterPromotion
-                .WithPromotedFourthQuarters(facts, yearsFromReports)
+                .WithPromotedFourthQuarters(facts, yearsFromReports, reportYearEvidence)
                 .Where(f => formFilter == null || StatementTableForms.Filed(f.Form) == formFilter)
                 .GroupBy(f => (f.FiscalYear, f.FiscalPeriod))
                 .Select(g =>
@@ -65,6 +83,32 @@ public static class FlowFactRows
         FirstFiledReleaseChecks firstFiled,
         bool yearsFromReports,
         WithheldBankRevenue withheld = null
+    ) =>
+        PickWithDerivedQuarters(
+            facts,
+            conceptPriority,
+            nonNegative,
+            revenueTotals,
+            filedFacts,
+            derived,
+            firstFiled,
+            yearsFromReports,
+            withheld,
+            reportYearEvidence: null
+        );
+
+    /// <summary>Picks and derives from the selected facts, using separate evidence only to date each annual report.</summary>
+    public static List<FinancialFact> PickWithDerivedQuarters(
+        List<FinancialFact> facts,
+        IReadOnlyDictionary<Guid, int> conceptPriority,
+        bool nonNegative,
+        ComparableRevenueTotals revenueTotals,
+        IReadOnlyCollection<FinancialFact> filedFacts,
+        HashSet<FinancialFact> derived,
+        FirstFiledReleaseChecks firstFiled,
+        bool yearsFromReports,
+        WithheldBankRevenue withheld,
+        IReadOnlyCollection<FinancialFact> reportYearEvidence
     )
     {
         withheld ??= WithheldBankRevenue.None;
@@ -79,11 +123,14 @@ public static class FlowFactRows
         withQuarters = withheld.Filter(withQuarters, facts);
         derived.UnionWith(withQuarters.Where(f => !filed.Contains(f)));
         var picked = withheld.Filter(
-            Pick(withQuarters, conceptPriority, false, null, yearsFromReports),
+            Pick(withQuarters, conceptPriority, false, null, yearsFromReports, reportYearEvidence),
             facts
         );
         var shown = new HashSet<FinancialFact>(picked, ReferenceEqualityComparer.Instance);
-        var keeping = yearsFromReports ? LateYearFourthQuarter.Keeping(withQuarters) : null;
+        var keeping =
+            yearsFromReports
+                ? LateYearFourthQuarter.Keeping(reportYearEvidence ?? withQuarters)
+                : null;
         var withFourth = DerivedFourthQuarter.Append(
             picked,
             nonNegative,

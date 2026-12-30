@@ -159,9 +159,8 @@ public class CrowdfundingTools
                 string subject;
                 if (!string.IsNullOrWhiteSpace(ticker))
                 {
-                    var (issuer, error) = await _issuerRepository.ResolveByTickerIncludingDelisted(
-                        ticker
-                    );
+                    var (issuer, error) =
+                        await _issuerRepository.ResolveCompanyHistoryIncludingDelisted(ticker);
                     if (error != null)
                         return error;
                     query = _repository.GetByIssuerId(issuer.Id);

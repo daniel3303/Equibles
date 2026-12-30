@@ -105,7 +105,7 @@ public class FinancialFactsImportRetryTests(ParadeDbFixture fixture) : IAsyncLif
             })
             .ToList();
         client
-            .GetCompanyFacts(issuer.Cik)
+            .GetCompanyFacts(issuer.Cik, Arg.Any<CancellationToken>())
             .Returns(
                 new CompanyFactsResponse
                 {
@@ -159,7 +159,7 @@ public class FinancialFactsImportRetryTests(ParadeDbFixture fixture) : IAsyncLif
         }
         _fault.Enabled = false;
         await Importer().Import(issuer, CancellationToken.None);
-        await client.Received(1).GetCompanyFacts(issuer.Cik);
+        await client.Received(1).GetCompanyFacts(issuer.Cik, Arg.Any<CancellationToken>());
         _writes.FactBatchSizes.Should().Equal(1);
 
         _clock.Now = _clock.Now.AddHours(1);
