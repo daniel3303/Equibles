@@ -115,6 +115,26 @@ public class SecFormsTests
         SecForms.ForEdgarForm(form + "X").Should().BeNull();
     }
 
+    // Retired report forms can be asked for by name, and no default sync requests them.
+    [Theory]
+    [InlineData("10-K405", null)]
+    [InlineData("10-K405/A", "10-K405")]
+    [InlineData("10-KSB", null)]
+    [InlineData("10-KSB/A", "10-KSB")]
+    [InlineData("10-QSB", null)]
+    [InlineData("10-QSB/A", "10-QSB")]
+    public void ForEdgarForm_RetiredReport_IsKnownAndNotSyncedByDefault(
+        string form,
+        string original
+    )
+    {
+        var entry = SecForms.ForEdgarForm(form);
+        entry.EdgarForm.Should().Be(form);
+        entry.Family.Should().Be(SecFormFamily.Periodic);
+        (entry.AmendmentOf?.DisplayName).Should().Be(original);
+        SecForms.SyncedByDefault.Should().NotContain(entry.Type);
+    }
+
     [Theory]
     [InlineData("10-K")]
     [InlineData("SC TO-T/A")]
