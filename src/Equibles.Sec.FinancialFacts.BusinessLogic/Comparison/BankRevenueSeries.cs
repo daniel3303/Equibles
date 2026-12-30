@@ -394,21 +394,18 @@ public static class BankRevenueSeries
         var quarters = rows.FindAll(row => row.FiscalPeriod != SecFiscalPeriod.FullYear);
         var replacedYears = new HashSet<int>();
         List<FinancialFact> restated = [];
-        if (
-            !asOriginallyReported
-            && (
-                replaceNativeYears
-                    && rows.Exists(row =>
-                        row.FiscalPeriod == SecFiscalPeriod.FullYear
-                        && row.FinancialConceptId != BankTopLine.ConceptId
-                    )
-                || annual != null
-                    && (
-                        DerivedFourthQuarter.WithoutReplacedYears(quarters).Count != quarters.Count
-                        || firstFiled != null && !annual.IsEmpty
-                    )
-            )
-        )
+        // A year under one of the issuer's own tags can be replaced by a later report.
+        var hasNativeYear =
+            replaceNativeYears
+            && rows.Exists(row =>
+                row.FiscalPeriod == SecFiscalPeriod.FullYear
+                && row.FinancialConceptId != BankTopLine.ConceptId
+            );
+        var hasReplacedQuarter =
+            DerivedFourthQuarter.WithoutReplacedYears(quarters).Count != quarters.Count;
+        var readsHostYears =
+            annual != null && (hasReplacedQuarter || (firstFiled != null && !annual.IsEmpty));
+        if (!asOriginallyReported && (hasNativeYear || readsHostYears))
         {
             var later = await LaterReportRevenueFacts.Replace(
                 financialFactRepository,
