@@ -366,14 +366,27 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
             .Where(h => h.InstitutionalHolderId == holder.Id && h.ReportDate == reportDate);
     }
 
-    // Same holder/date filter as GetByHolder, with the CommonStock navigation eagerly loaded
-    // for callers that read stock fields (ticker/name) while projecting or rendering rows.
+    // Reference-only includes for UsEquityDirectory.MainLine so callers do not lazy-load
+    // presentation rows per issuer; Securities is omitted to keep a single SQL query.
+    private static IQueryable<InstitutionalHolding> WithIssuerPresentation(
+        IQueryable<InstitutionalHolding> query
+    ) =>
+        query
+            .Include(h => h.Issuer)
+                .ThenInclude(i => i.Presentation)
+                    .ThenInclude(p => p.Listing)
+            .Include(h => h.Issuer)
+                .ThenInclude(i => i.Presentation)
+                    .ThenInclude(p => p.PreviousListing);
+
+    // Same holder/date filter as GetByHolder, with the issuer and its presentation listings
+    // eagerly loaded for callers that read stock fields (ticker/name) while projecting or rendering rows.
     public IQueryable<InstitutionalHolding> GetByHolderWithStock(
         InstitutionalHolder holder,
         DateOnly reportDate
     )
     {
-        return GetByHolder(holder, reportDate).Include(h => h.Issuer);
+        return WithIssuerPresentation(GetByHolder(holder, reportDate));
     }
 
     // 13F-only holdings for one holder at a quarter end. A holder can file a Schedule 13D/G
@@ -388,14 +401,14 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
         return GetByHolder(holder, reportDate).Where(Is13F);
     }
 
-    // Same holder/date 13F-only filter as Get13FByHolder, with the CommonStock navigation
-    // eagerly loaded for callers that render stock fields (ticker/name) per position.
+    // Same holder/date 13F-only filter as Get13FByHolder, with the issuer and its presentation
+    // listings eagerly loaded for callers that render stock fields (ticker/name) per position.
     public IQueryable<InstitutionalHolding> Get13FByHolderWithStock(
         InstitutionalHolder holder,
         DateOnly reportDate
     )
     {
-        return Get13FByHolder(holder, reportDate).Include(h => h.Issuer);
+        return WithIssuerPresentation(Get13FByHolder(holder, reportDate));
     }
 
     // Get13FByHolderWithStock for several holders in one query, for callers that compare funds'
@@ -406,10 +419,13 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
     )
     {
         var holderIds = holders.Select(h => h.Id).ToList();
-        return GetAll()
-            .Where(h => holderIds.Contains(h.InstitutionalHolderId) && h.ReportDate == reportDate)
-            .Where(Is13F)
-            .Include(h => h.Issuer);
+        return WithIssuerPresentation(
+            GetAll()
+                .Where(h =>
+                    holderIds.Contains(h.InstitutionalHolderId) && h.ReportDate == reportDate
+                )
+                .Where(Is13F)
+        );
     }
 
     // Minimal per-security projection for portfolio-summary maths. Loading thousands of full
