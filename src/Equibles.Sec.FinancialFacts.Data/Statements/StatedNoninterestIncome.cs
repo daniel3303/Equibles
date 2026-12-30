@@ -162,14 +162,17 @@ internal static class StatedNoninterestIncome
     private static bool IsHeading(ReportedStatementRow row) =>
         row.IsAbstract && Letters(row.Label) == Heading;
 
-    // A loan-only or commitment-only provision can share the arithmetic without stating the full provision.
+    // Older reports call their full provision loan losses. A narrower printed qualifier can
+    // share the arithmetic without stating that provision and does not qualify.
     private static bool NamesFullProvision(ReportedStatementRow row) =>
         Letters(row.Label)
             is "provisionforcreditlosses"
                 or "recaptureprovisionforcreditlosses"
                 or "provisionrecaptureforcreditlosses"
                 or "recaptureofprovisionforcreditlosses"
-                or "provisionforloanleaseandotherlosses";
+                or "provisionforloanleaseandotherlosses"
+        || row.Concept == "ProvisionForLoanAndLeaseLosses"
+            && Letters(row.Label) is "provisionforloanlosses" or "provisionforloanandleaselosses";
 
     // The one line under any of the tags, whatever its basis; -1 where there is none, or two.
     private static int Only(List<ReportedStatementRow> rows, params string[] tags)
@@ -188,7 +191,7 @@ internal static class StatedNoninterestIncome
         string.Concat((label ?? "").Where(char.IsLetter)).ToLowerInvariant();
 
     // "3 Months Ended"
-    private static int? Months(string duration) =>
+    internal static int? Months(string duration) =>
         duration?.Split(' ', StringSplitOptions.RemoveEmptyEntries)
             is [var count, "Months", "Ended"]
         && int.TryParse(count, NumberStyles.None, CultureInfo.InvariantCulture, out var months)

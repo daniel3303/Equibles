@@ -65,6 +65,15 @@ internal sealed class BankAnnualBasis(
     public bool IsBeforeInterest(FinancialFact fact) =>
         IsAnnualReport(fact) && Sum(fact) is { } sum && BeforeInterest(fact, sum);
 
+    internal bool IsReportedBeforeInterest(FinancialFact fact) =>
+        FiledBankRevenue.IsFiled(fact)
+        && new Column(fact).IsPeriodic
+        && CurrencyUnits.IsCurrency(fact.Unit)
+        && Sum(fact) is { } sum
+        && Single(_expense[new Column(fact)], fact) is > 0m and var expense
+        && fact.Value > sum
+        && FiledBankRevenue.SameWithinRounding(sum + expense, fact.Value);
+
     /// <summary>
     /// Whether an annual report's total is the sum of its two lines, uncontested by any filing, so that the year's
     /// interim sums stand on its basis.

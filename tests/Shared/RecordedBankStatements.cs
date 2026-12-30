@@ -190,7 +190,7 @@ public static class RecordedBankStatements
         );
     }
 
-    private static Statement Read(string filing)
+    public static Statement Read(string filing)
     {
         var lines = filing.Split('\n', StringSplitOptions.RemoveEmptyEntries);
         var header = lines[0].Split(' ');

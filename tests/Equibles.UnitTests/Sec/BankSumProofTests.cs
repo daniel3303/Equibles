@@ -64,6 +64,52 @@ public class BankSumProofTests
         proof.WithholdsFee(fee.Fact, concept).Should().BeFalse();
     }
 
+    [Fact]
+    public void ReportedComponentFactAnchor_ScreensCandidatesWithTheSameExactSpanWitnesses()
+    {
+        var facts = RecordedBankQuarters.Read(
+            """
+            0000000001-19-000001 10-Q 2019-05-01 2019-01-01 2019-03-31 2019 Q1 NII=33914 NONII=1101 ALT=15429 GROSS=40576 IE=6662 AFTER=34177 PROV2=-263 COST=31860 NI=14369 TAX=3377 REV=90
+            0000000001-19-000002 10-Q 2019-08-01 2019-04-01 2019-06-30 2019 Q2 NII=36049 NONII=502 GROSS=43621 IE=7572 AFTER=35423 PROV2=626 COST=38876 NI=9598 TAX=2238 REV=93
+            0000000001-20-000001 10-Q 2020-05-06 2020-01-01 2020-03-31 2020 Q2 NII=33914
+            0000000001-21-000001 10-Q 2021-05-05 2020-01-01 2020-03-31 2020 Q1 NII=33914 NONII=1101 ALT=15429 GROSS=40576 IE=6662 AFTER=34177 PROV2=-263 COST=31860 NI=14369 TAX=3377 REV=91
+            """
+        );
+        static RevenuePeriod SpanOf(FinancialFact fact) =>
+            new(fact.EquityIssuerId, fact.Unit, fact.PeriodStart, fact.PeriodEnd);
+
+        var all = BankSumProof.Of(facts);
+        var candidates = facts.Where(f => f.Tag == "Revenues").Select(f => f.Fact).ToList();
+        var anchored = facts
+            .Where(f => f.Tag == BankSumProof.ReportedComponentFactAnchor)
+            .Select(f => f.Fact.AccessionNumber)
+            .ToHashSet();
+        var spans = candidates
+            .Where(f => anchored.Contains(f.AccessionNumber))
+            .Select(SpanOf)
+            .ToHashSet();
+        var scoped = BankSumProof.Of(facts.Where(f => spans.Contains(SpanOf(f.Fact))));
+
+        candidates
+            .Where(all.WithholdsReportedComponent)
+            .Select(f => f.Value)
+            .Should()
+            .Equal(90_000m);
+        candidates
+            .Where(f =>
+                anchored.Contains(f.AccessionNumber) && scoped.WithholdsReportedComponent(f)
+            )
+            .Should()
+            .Equal(candidates.Where(all.WithholdsReportedComponent));
+        scoped.Sums.Should().BeEmpty();
+        // Removing the earlier unanchored label would make the later comparative look like its own Q1.
+        BankSumProof
+            .Of(facts.Where(f => anchored.Contains(f.Fact.AccessionNumber)))
+            .WithholdsReportedComponent(candidates[^1])
+            .Should()
+            .BeTrue();
+    }
+
     // The later report proves what the figure is, whichever filing repeats it.
     [Theory]
     [InlineData("FEE=9758", 0, true)]
