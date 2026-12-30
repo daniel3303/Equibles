@@ -11,8 +11,5 @@ public static class BankProvisionLines
     /// those at different amounts.
     /// </summary>
     public static IReadOnlyList<string> Tags { get; } =
-    [
-        AfterProvisionTag,
-        .. BankSumEvidence.Provision,
-    ];
+    [AfterProvisionTag, .. BankSumEvidence.Provision];
 }

@@ -127,11 +127,7 @@ public class BankTopLineFactsProofReadingTests(ParadeDbFixture fixture)
             Facts.KnownOn(FirstReport),
             [bank.Id]
         );
-        var components = await BankTopLineFacts.Load(
-            Facts.KnownOn(FirstReport),
-            Concepts,
-            bank.Id
-        );
+        var components = await BankTopLineFacts.Load(Facts.KnownOn(FirstReport), Concepts, bank.Id);
 
         before.Should().BeEmpty();
         onTheDay[bank.Id]
@@ -182,7 +178,9 @@ public class BankTopLineFactsProofReadingTests(ParadeDbFixture fixture)
             .Should()
             .Be(1);
         // The three parts, then the evidence.
-        (await FactReads(() => BankTopLineFacts.Load(Facts, Concepts, bank.Id))).Should().Be(2);
+        (await FactReads(() => BankTopLineFacts.Load(Facts, Concepts, bank.Id)))
+            .Should()
+            .Be(2);
     }
 
     [Fact]
