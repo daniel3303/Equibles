@@ -6,6 +6,7 @@ using Equibles.Core.AutoWiring;
 using Equibles.Data.Extensions;
 using Equibles.Messaging.Extensions;
 using Equibles.Search.Extensions;
+using Equibles.Sec.FinancialFacts.Repositories.Extensions;
 using Equibles.Web.Authentication;
 using Equibles.Web.DatabaseMigrations;
 using Equibles.Web.Extensions;
@@ -76,6 +77,7 @@ public partial class Program
             builder.Configuration.GetSection(DatabaseMigrationOptions.SectionName)
         );
         builder.Services.AddAllRepositories();
+        builder.Services.AddFinancialConceptCatalog();
         // Discovers every ISearchProvider in loaded Equibles.* assemblies (mirrors
         // AddAllRepositories) so new modules join global search with no host change.
         builder.Services.AddEquiblesSearch();
