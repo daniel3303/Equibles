@@ -157,7 +157,7 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
     private async Task<CompanyTickersResponse> ReadTickerDirectory()
     {
         var url = $"{FilesBaseUrl}/files/company_tickers_exchange.json";
-        _logger.LogInformation("Requesting: {Url}", url);
+        _logger.LogDebug("Requesting: {Url}", url);
 
         var capture = new SecTickerDirectoryCapture(new Uri(url), DateTime.UtcNow);
         CompanyTickersResponse directory;
@@ -251,7 +251,7 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
         try
         {
             var url = $"{FilesBaseUrl}/files/company_tickers_mf.json";
-            _logger.LogInformation("Requesting: {Url}", url);
+            _logger.LogDebug("Requesting: {Url}", url);
 
             var content = await FetchStringAsync(url);
             var response = JsonConvert.DeserializeObject<CompanyTickersResponse>(content);
@@ -535,7 +535,7 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
         if (cached != null)
         {
             if (logCacheHit)
-                _logger.LogInformation("Using cached content for URL: {Url}", url);
+                _logger.LogDebug("Using cached content for URL: {Url}", url);
             return cached;
         }
 
@@ -626,7 +626,7 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
                 cancellationToken
             );
 
-            _logger.LogInformation(
+            _logger.LogDebug(
                 "Successfully retrieved {Count} filings for CIK: {Cik}",
                 filteredFilings.Count,
                 formattedCik
@@ -730,7 +730,7 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
             }
 
             var archiveUrl = BuildUrl($"/submissions/{archiveFile.Name}");
-            _logger.LogInformation(
+            _logger.LogDebug(
                 "Loading archive filings from {File} ({Count} filings)",
                 archiveFile.Name,
                 archiveFile.FilingCount
@@ -833,11 +833,11 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
         {
             var url = GetDocumentUrl(cik, accessionNumber);
 
-            _logger.LogInformation("Requesting document: {Url}", url);
+            _logger.LogDebug("Requesting document: {Url}", url);
 
             var content = await FetchStringAsync(url, cancellationToken);
 
-            _logger.LogInformation(
+            _logger.LogDebug(
                 "Successfully retrieved document content ({Length} characters)",
                 content.Length
             );
@@ -890,7 +890,7 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
 
         var url = BuildArchiveUrl(cik, accessionNumber, Uri.EscapeDataString(filename));
 
-        _logger.LogInformation("Requesting filing artifact: {Url}", url);
+        _logger.LogDebug("Requesting filing artifact: {Url}", url);
 
         using var response = await SendWithRetryAsync(
             url,
