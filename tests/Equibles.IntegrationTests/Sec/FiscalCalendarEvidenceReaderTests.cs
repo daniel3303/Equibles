@@ -324,6 +324,11 @@ public class FiscalCalendarEvidenceReaderTests(ParadeDbFixture fixture)
             };
         var parentCopy = Copy(parent);
         var subsidiaryCopy = Copy(subsidiary);
+        var archiveCopy = Copy(subsidiary);
+        archiveCopy.AccessionNumber = "0000201533-25-000001";
+        archiveCopy.DocumentType = DocumentType.TenQ;
+        archiveCopy.ReportingForDate = new(2025, 9, 30);
+        archiveCopy.ReportingDate = new(2025, 11, 3);
         var concept = new FinancialConcept { Taxonomy = FactTaxonomy.UsGaap, Tag = "Revenues" };
         FinancialFact Span(Document copy) =>
             new()
@@ -341,7 +346,17 @@ public class FiscalCalendarEvidenceReaderTests(ParadeDbFixture fixture)
                 AccessionNumber = copy.AccessionNumber,
                 Source = FinancialFactSource.CompanyFacts,
             };
-        DbContext.AddRange(Span(parentCopy), Span(subsidiaryCopy));
+        DbContext.AddRange(
+            Span(subsidiaryCopy),
+            new SecArchiveDocument
+            {
+                Document = archiveCopy,
+                AccessionNumber = archiveCopy.AccessionNumber,
+                FilingDate = archiveCopy.ReportingDate,
+                Form = "10-Q",
+                FilerCik = "201533",
+            }
+        );
         await DbContext.SaveChangesAsync();
         var scopes = ServiceScopeSubstitute.Create((typeof(EquiblesFinancialDbContext), DbContext));
         var reader = new FiscalCalendarEvidenceReader(
@@ -350,8 +365,30 @@ public class FiscalCalendarEvidenceReaderTests(ParadeDbFixture fixture)
             new InlineXbrlParser()
         );
 
+        var unshared = await reader.Read(subsidiary.Id, [], CancellationToken.None);
+        unshared.RequiresHistoricalEvidence.Should().BeTrue();
+        var archivedUnshared = await reader.ReadForArchived(
+            archiveCopy,
+            "201533",
+            [],
+            CancellationToken.None
+        );
+        archivedUnshared
+            .Resolve(new(2025, 1, 1), subsidiaryCopy.ReportingForDate)
+            .Should()
+            .Be((2025, SecFiscalPeriod.FullYear));
+
+        DbContext.Add(Span(parentCopy));
+        await DbContext.SaveChangesAsync();
         var waiting = await reader.Read(subsidiary.Id, [], CancellationToken.None);
         waiting.RequiresHistoricalEvidence.Should().BeFalse();
+        var archivedWaiting = await reader.ReadForArchived(
+            archiveCopy,
+            "201533",
+            [],
+            CancellationToken.None
+        );
+        archivedWaiting.Resolve(new(2025, 1, 1), subsidiaryCopy.ReportingForDate).Should().BeNull();
 
         DbContext.Add(
             new IssuerCoverStatement
@@ -372,6 +409,82 @@ public class FiscalCalendarEvidenceReaderTests(ParadeDbFixture fixture)
         refused.Fingerprint.Should().Be(waiting.Fingerprint);
         var filer = await reader.Read(parent.Id, [], CancellationToken.None);
         filer.RequiresHistoricalEvidence.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task Read_FactsStoredFromAnArchivedReport_LeaveCalendarFingerprintUnchanged()
+    {
+        var end = new DateOnly(2025, 12, 31);
+        var stock = new EquityIssuer
+        {
+            Name = "Calendar filer",
+            Cik = "0000000023",
+            FiscalYearEndMonth = 12,
+            FiscalYearEndDay = 31,
+        };
+        Document Annual(int number) =>
+            new()
+            {
+                Issuer = stock,
+                Content = new File
+                {
+                    Name = "annual",
+                    Extension = "txt",
+                    ContentType = "text/plain",
+                },
+                DocumentType = DocumentType.TenK,
+                ReportingDate = end.AddDays(50 + number),
+                ReportingForDate = end,
+                AccessionNumber = $"0000000023-26-{number:D6}",
+            };
+        var archived = Annual(2);
+        DbContext.AddRange(
+            Annual(1),
+            new SecArchiveDocument
+            {
+                Document = archived,
+                AccessionNumber = archived.AccessionNumber,
+                FilingDate = archived.ReportingDate,
+                Form = "10-K",
+                FilerCik = "23",
+            }
+        );
+        await DbContext.SaveChangesAsync();
+        var reader = new FiscalCalendarEvidenceReader(
+            ServiceScopeSubstitute.Create((typeof(EquiblesFinancialDbContext), DbContext)),
+            Substitute.For<IFileManager>(),
+            new InlineXbrlParser()
+        );
+        var annual = new[] { (new DateOnly(2025, 1, 1), end) };
+        var before = await reader.Read(stock.Id, annual, CancellationToken.None);
+
+        // The same year, begun three days later.
+        DbContext.Add(
+            new FinancialFact
+            {
+                EquityIssuerId = stock.Id,
+                FinancialConcept = new FinancialConcept
+                {
+                    Taxonomy = FactTaxonomy.UsGaap,
+                    Tag = "Revenues",
+                },
+                DocumentId = archived.Id,
+                Unit = "USD",
+                PeriodType = FactPeriodType.Duration,
+                PeriodStart = new(2025, 1, 4),
+                PeriodEnd = end,
+                Value = 1,
+                Form = DocumentType.TenK,
+                FiledDate = archived.ReportingDate,
+                AccessionNumber = archived.AccessionNumber,
+                DimensionsKey = "",
+                Source = FinancialFactSource.FilingXbrl,
+            }
+        );
+        await DbContext.SaveChangesAsync();
+        var after = await reader.Read(stock.Id, annual, CancellationToken.None);
+
+        after.Fingerprint.Should().Be(before.Fingerprint);
     }
 
     [Fact]

@@ -27,6 +27,27 @@ public class PerShareCurrencyTests
         superseded.Should().ContainSingle().Which.Should().BeSameAs(eps);
     }
 
+    [Fact]
+    public void Correct_QualifiedFact_KeepsTheContextEvidence()
+    {
+        var figure = new ParsedXbrlFact
+        {
+            Taxonomy = "ifrs-full",
+            Tag = "DilutedEarningsLossPerShare",
+            Unit = "AED/shares",
+            Value = 5.64m,
+            FilerCik = "0001301236",
+            HasUnparsedContext = true,
+        };
+        var facts = new List<ParsedXbrlFact> { Fact("Revenue", "EUR", 6125000000m), figure };
+
+        var (corrected, _) = PerShareCurrency.Correct(facts, "EUR", NoOtherReports);
+
+        corrected[1].Unit.Should().Be("EUR/shares");
+        corrected[1].FilerCik.Should().Be(figure.FilerCik);
+        corrected[1].HasUnparsedContext.Should().BeTrue();
+    }
+
     // A report that also states the figure in its own currency translated it (BEWI's FY2025 EPS in euros and
     // kroner): both stay as filed, so two values never compete for one slot.
     [Fact]

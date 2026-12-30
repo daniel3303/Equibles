@@ -61,6 +61,9 @@ public class RegistrantOwnershipTests
 
         // The filing's untagged total is the parent's: $41,683 million.
         Undimensioned(own, "Assets").Should().Equal(39_204_000_000m);
+        own.Where(fact => fact.Tag == "Assets" && fact.Dimensions.Count == 0)
+            .Should()
+            .OnlyContain(fact => fact.FilerCik != null && fact.FilerCik.TrimStart('0') == "811156");
         Undimensioned(own, "LiabilitiesAndStockholdersEquity").Should().Equal(39_204_000_000m);
         own.SelectMany(fact => fact.Dimensions)
             .Should()

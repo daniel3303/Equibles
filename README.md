@@ -19,7 +19,7 @@ See [`docs/`](docs/README.md) for the user guide and technical documentation.
 
 ## What's Included
 
-Everything marked **Self-hosted** is scraped, stored, and served by this repo — **74 MCP tools**, no account, no key. [Equibles Cloud](https://equibles.com) runs this exact core over the same protocol with the same tool names, and adds more tools on top.
+Everything marked **Self-hosted** is stored and served by this repo — **74 MCP tools**, no account or key to use them. The repo collects the data itself, except daily prices, dividends and splits, which a self-hosted install reads from [your own Equibles account](#prices-from-your-equibles-account); a few sources ask for a free API key of their own. [Equibles Cloud](https://equibles.com) runs this exact core over the same protocol with the same tool names, and adds more tools on top.
 
 | Domain | Data Source | Self-hosted | [Equibles Cloud](https://equibles.com) | Description |
 |--------|------------|:---:|:---:|-------------|
@@ -150,6 +150,8 @@ On the Pro plan, `EquiblesApi__WholeMarket=true` mirrors every US listing of the
 To mirror other markets as well, name their countries: `EquiblesApi__WholeMarketCountries__0=GB`, `EquiblesApi__WholeMarketCountries__1=JP`, and so on. Every verified listing of each country in the install's catalog is then mirrored the same way, in the unit it is quoted in, from that market's daily file (one request for each 1,000 listings); its last three sessions are read again each day, since some exchanges' closes land a day or two late. A country's first sync costs about 8 requests a listing (Germany has about 3,600 listings, India about 6,800), and it waits each day until the US listings' upkeep is done; once synced, Germany costs about 2,000 requests a day, nearly all of it its listings' upkeep.
 
 A US listing that leaves the install's directory (a delisting, a merger, a ticker change) is read once more for the sessions it traded since the last sync, and its last dividends and splits, from the account's history of that retired listing. While the account still prices the ticker as trading, nothing is written and it is asked again the next day, for up to a month after the listing's last stored session. A listing on another exchange is not read after it leaves.
+
+Only a listing the install's directory shows as trading can be added to the sync. One that had already left when you named it gets no price history, and neither do the sessions the account does not hold. Price tools answer from what the install has stored: for a retired listing they say whether any daily history is stored, or which dates it covers.
 
 **Ticker Filtering (optional):**
 

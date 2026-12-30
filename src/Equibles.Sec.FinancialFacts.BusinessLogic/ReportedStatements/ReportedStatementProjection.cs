@@ -246,7 +246,7 @@ public sealed class ReportedStatementProjection(
             return false;
         if (claim.Role == FilingRegistrantRole.Filer)
             return detail
-                ? fact.ContextCik?.TrimStart('0') == filerCik
+                ? fact.FilerCik?.TrimStart('0') == filerCik
                     && fact.Dimensions.All(dimension =>
                         dimension.Axis != RegistrantOwnership.LegalEntityAxis
                     )

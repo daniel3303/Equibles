@@ -28,6 +28,7 @@ internal sealed class FinancialFactsTestModuleConfiguration : IModuleConfigurati
             b.Property(e => e.Form).HasConversion(conv);
         });
         builder.Entity<ReleaseStatedRevenue>();
+        builder.Entity<ReleaseStatementFigure>();
         builder.Entity<FinancialDimensionSet>();
         builder.Entity<FinancialDimensionSetMember>();
         builder.Entity<IssuerCoverEvidence>().Property(e => e.Form).HasConversion(conv);

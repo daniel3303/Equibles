@@ -50,6 +50,9 @@
             <span>@Model.Result.Reason</span>
         </div>
     } else if (hasPoints) {
+        @if (Model.Result.UnresolvedExits != null) {
+            <p class="text-sm mb-4" data-testid="backtest-unresolved-exits">@Model.Result.UnresolvedExits.Note</p>
+        }
         <!-- Summary cards: portfolio vs benchmark, identical layout for visual comparison. -->
         <div class="grid grid-cols-1 lg:grid-cols-2 gap-4 mb-6">
             @{

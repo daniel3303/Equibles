@@ -162,9 +162,9 @@ internal sealed class CompanyFactsOwnership(IServiceScopeFactory scopeFactory)
         var refused = verdict.Refused;
         using var scope = scopeFactory.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
+        var liveDocuments = new DocumentRepository(db).GetLiveDocuments();
         if (verdict.LatestInferredCoRegistrant is { } inferred)
         {
-            var liveDocuments = new DocumentRepository(db).GetLiveDocuments();
             // Older shared accessions still need cleanup, even after the company starts filing on its own.
             await db.Set<EquityIssuer>()
                 .Where(issuer => issuer.Id == stock.Id && issuer.FilesAsCoRegistrant != true)
@@ -211,7 +211,8 @@ internal sealed class CompanyFactsOwnership(IServiceScopeFactory scopeFactory)
             .ToListAsync(cancellationToken);
         if (stale.Count == 0)
             return 0;
-        await db.Set<Document>()
+        // Live ownership corrections renew live copies. The archive keeps its own attempt budget.
+        await liveDocuments
             .Where(copy =>
                 copy.EquityIssuerId == stock.Id
                 && stale.Contains(copy.AccessionNumber)

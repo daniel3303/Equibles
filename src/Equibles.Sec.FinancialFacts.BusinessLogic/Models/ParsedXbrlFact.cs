@@ -13,10 +13,13 @@ public class ParsedXbrlFact
     /// <summary>Source entity identifier, present only for an unqualified SEC CIK context.</summary>
     public string ConsolidatedCik { get; init; }
 
-    /// <summary>Source SEC entity identifier, also present on dimensional contexts.</summary>
-    public string ContextCik { get; init; }
-
     public string ConsolidatedLei { get; init; }
+
+    /// <summary>
+    /// The SEC CIK the fact's context names, dimensioned or not. A combined filing names the filer's there for every
+    /// registrant's facts.
+    /// </summary>
+    public string FilerCik { get; init; }
 
     /// <summary>
     /// QName prefix of the concept's element (e.g. <c>us-gaap</c>,
@@ -133,8 +136,8 @@ public class ParsedXbrlFact
         new()
         {
             ConsolidatedCik = consolidatedCik,
-            ContextCik = ContextCik,
             ConsolidatedLei = ConsolidatedLei,
+            FilerCik = FilerCik,
             Taxonomy = Taxonomy,
             Tag = Tag,
             Namespace = Namespace,

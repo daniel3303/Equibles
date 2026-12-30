@@ -55,7 +55,8 @@ public abstract class FactCalculationTestBase : IDisposable
         INetIncomeFactsReader netIncome = null,
         IFactCalculationReader calculations = null,
         INotedFigureSource noted = null,
-        ILogger<FinancialFactsTools> logger = null
+        ILogger<FinancialFactsTools> logger = null,
+        bool readsReleases = false
     ) =>
         new(
             new StatementFactRepository(Db),
@@ -65,6 +66,9 @@ public abstract class FactCalculationTestBase : IDisposable
             null,
             logger ?? NullLogger<FinancialFactsTools>.Instance,
             new DocumentRepository(Db),
+            releaseFigureRepository: readsReleases
+                ? new ReleaseStatementFigureRepository(Db)
+                : null,
             netIncomeFactsReader: netIncome,
             annualFactsReader: annual,
             factCalculationReader: calculations,
@@ -76,7 +80,8 @@ public abstract class FactCalculationTestBase : IDisposable
         IFactCalculationReader calculations = null,
         bool readsAnchors = false,
         INotedFigureSource noted = null,
-        ILogger<FinancialStatementTools> logger = null
+        ILogger<FinancialStatementTools> logger = null,
+        bool readsReleases = false
     ) =>
         new(
             new StatementFactRepository(Db),
@@ -86,6 +91,9 @@ public abstract class FactCalculationTestBase : IDisposable
             null,
             logger ?? NullLogger<FinancialStatementTools>.Instance,
             new DocumentRepository(Db),
+            releaseFigureRepository: readsReleases
+                ? new ReleaseStatementFigureRepository(Db)
+                : null,
             financialConceptAnchorRepository: readsAnchors
                 ? new FinancialConceptAnchorRepository(Db)
                 : null,

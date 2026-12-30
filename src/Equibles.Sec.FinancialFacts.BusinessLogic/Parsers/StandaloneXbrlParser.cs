@@ -335,14 +335,13 @@ public class StandaloneXbrlParser
         var unqualified = qualifiers.Count == 0;
         var unparsed = qualifiers.Sum(group => group.Elements().Count()) != dimensions.Count;
         var scheme = (string)identifier?.Attribute("scheme");
-        var cik =
-            unqualified && scheme == "http://www.sec.gov/CIK" ? identifier?.Value.Trim() : null;
+        var filerCik = scheme == "http://www.sec.gov/CIK" ? identifier?.Value.Trim() : null;
+        var cik = unqualified ? filerCik : null;
         // A European report states the same unqualified identity under the ISO 17442 scheme.
         var lei =
             unqualified && scheme == "http://standards.iso.org/iso/17442"
                 ? identifier?.Value.Trim()
                 : null;
-        var filerCik = scheme == "http://www.sec.gov/CIK" ? identifier?.Value.Trim() : null;
         var context = new ParsedContext(
             isInstant,
             start,
@@ -669,8 +668,8 @@ public class StandaloneXbrlParser
             Dimensions = context.Dimensions,
             HasUnparsedContext = context.HasUnparsedContext,
             ConsolidatedCik = context.ConsolidatedCik,
-            ContextCik = context.FilerCik,
             ConsolidatedLei = context.ConsolidatedLei,
+            FilerCik = context.FilerCik,
             Decimals = decimals,
         };
         return true;

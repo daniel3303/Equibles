@@ -20,6 +20,7 @@ using Equibles.Sec.FinancialFacts.HostedService.Services;
 using Equibles.Sec.FinancialFacts.Repositories;
 using Equibles.Sec.Repositories;
 using Equibles.TestSupport;
+using FluentAssertions.Execution;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -189,6 +190,71 @@ public class CoRegistrantFiguresTests(ParadeDbFixture fixture) : IAsyncLifetime
         await Extract(subsidiaryCopy);
 
         (await Snapshot(subsidiary)).Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Import_RefusedCompanyFacts_ResetOnlyTheLiveCopy(bool archived)
+    {
+        const string archiveEvidence = "archive-1:1:0:-";
+        var (parent, subsidiary) = await SeedCompanies(subsidiaryActive: !archived);
+        var subsidiaryCopy = await SeedCopy(subsidiary);
+        var version = XbrlFactExtractionService.RegistrantReplayVersion;
+        await SetAttempts(subsidiaryCopy, version, 0, version);
+        if (archived)
+        {
+            await using var archiveDb = fixture.CreateDbContext();
+            archiveDb.Add(
+                new SecArchiveDocument
+                {
+                    DocumentId = subsidiaryCopy,
+                    AccessionNumber = Accession,
+                    FilingDate = Filed,
+                    Form = "10-Q",
+                    FilerCik = "201533",
+                }
+            );
+            await archiveDb.SaveChangesAsync();
+            await archiveDb
+                .Set<Document>()
+                .Where(copy => copy.Id == subsidiaryCopy)
+                .ExecuteUpdateAsync(setters =>
+                    setters.SetProperty(
+                        copy => copy.XbrlCalendarEvidenceFingerprint,
+                        archiveEvidence
+                    )
+                );
+            var due = await ArchivedReportExtraction.SelectDue(archiveDb)
+                .Select(report => report.Document.Id)
+                .ToListAsync();
+            due.Should().Equal(subsidiaryCopy);
+        }
+        await SetAttempts(subsidiaryCopy, version, Document.MaxXbrlFactsAttempts, version);
+        await using var db = fixture.CreateDbContext();
+        (await ArchivedReportExtraction.SelectDue(db).AnyAsync()).Should().BeFalse();
+
+        var parentCopy = await SeedCopy(parent);
+        // The importer links Company Facts rows to live copies only.
+        await SeedFact(
+            subsidiary,
+            archived ? null : subsidiaryCopy,
+            FinancialFactSource.CompanyFacts,
+            ParentAssets
+        );
+        await Extract(parentCopy);
+
+        await Import(subsidiary, ParentFigures());
+
+        (await Assets(subsidiary)).Should().BeEmpty();
+        var copy = await db.Set<Document>().AsNoTracking().SingleAsync(d => d.Id == subsidiaryCopy);
+        using var assertions = new AssertionScope();
+        copy.XbrlFactsAttemptVersion.Should().Be(version);
+        copy.XbrlFactsVersion.Should()
+            .Be(archived ? version : XbrlFactExtractionService.CoverRestatementVersion);
+        copy.XbrlFactsAttempts.Should().Be(archived ? Document.MaxXbrlFactsAttempts : 0);
+        copy.XbrlCalendarEvidenceFingerprint.Should().Be(archived ? archiveEvidence : null);
+        (await ArchivedReportExtraction.SelectDue(db).AnyAsync()).Should().BeFalse();
     }
 
     [Theory]
@@ -517,7 +583,8 @@ public class CoRegistrantFiguresTests(ParadeDbFixture fixture) : IAsyncLifetime
     }
 
     private async Task<(Guid Parent, Guid Subsidiary)> SeedCompanies(
-        ListedSecurityType subsidiaryTitle = ListedSecurityType.Unknown
+        ListedSecurityType subsidiaryTitle = ListedSecurityType.Unknown,
+        bool subsidiaryActive = true
     )
     {
         EquityIssuer parent = TestSupport.EquityIssuerSeed.Create(
@@ -529,6 +596,7 @@ public class CoRegistrantFiguresTests(ParadeDbFixture fixture) : IAsyncLifetime
         );
         EquityIssuer subsidiary = TestSupport.EquityIssuerSeed.Create(
             Ticker: "CMS-PB",
+            Active: subsidiaryActive,
             Name: "Consumers Energy",
             Cik: "201533",
             FiscalYearEndMonth: 12,

@@ -33,7 +33,7 @@ public sealed record BacktestLeftOut(
         }
     }
 
-    private static string Name(List<string> stocks)
+    internal static string Name(List<string> stocks)
     {
         if (stocks.Count == 1)
             return stocks[0];

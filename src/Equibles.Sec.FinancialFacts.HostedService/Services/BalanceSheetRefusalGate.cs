@@ -304,6 +304,24 @@ public class BalanceSheetRefusalGate
         );
     }
 
+    /// <summary>
+    /// Which of an archived report's <paramref name="fills"/> the evaluator refuses beside the issuer's other balances.
+    /// It only reads: nothing stored is deleted, no refusal is recorded and no import is sent back.
+    /// </summary>
+    internal async Task<IReadOnlySet<FactKey>> RefusedOfArchived(
+        Guid issuerId,
+        IReadOnlyCollection<FinancialFact> fills,
+        CancellationToken cancellationToken
+    )
+    {
+        using var scope = _scopeFactory.CreateScope();
+        var dbContext = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
+        var known = await Load(dbContext, issuerId, cancellationToken, includeArchived: true);
+        var refusedBefore = known.Recorded.Select(refusal => refusal.ToFact()).ToList();
+        var (refused, _) = Evaluate(known.Concepts, refusedBefore, known.Stored, fills);
+        return refused.Keys.Concat(refusedBefore.Select(FactKey.Of)).ToHashSet();
+    }
+
     // An import under way has judged without these fills: clearing its attempt keeps it from recording itself as
     // complete, so the replay still runs once its cooldown ends. One statement on the row as it stands, so an attempt
     // claimed at any moment before it is cleared too.
@@ -350,15 +368,18 @@ public class BalanceSheetRefusalGate
     private static async Task<Known> Load(
         EquiblesFinancialDbContext dbContext,
         Guid issuerId,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        bool includeArchived = false
     )
     {
         var concepts = await ConceptsRead(dbContext, cancellationToken);
         var conceptIds = concepts.Keys.ToList();
+        var balances = includeArchived
+            ? dbContext.Set<FinancialFact>()
+            : WithoutArchived(dbContext);
         return new Known(
             concepts,
-            await dbContext
-                .Set<FinancialFact>()
+            await balances
                 .Where(fact =>
                     fact.EquityIssuerId == issuerId
                     && fact.DimensionsKey == ""
@@ -380,6 +401,19 @@ public class BalanceSheetRefusalGate
                 .FirstOrDefaultAsync(row => row.EquityIssuerId == issuerId, cancellationToken)
         );
     }
+
+    // What an archived report stated is no evidence here, or reading an archive could delete a live figure.
+    private static IQueryable<FinancialFact> WithoutArchived(
+        EquiblesFinancialDbContext dbContext
+    ) =>
+        dbContext
+            .Set<FinancialFact>()
+            .Where(fact =>
+                fact.Source != FinancialFactSource.FilingXbrl
+                || !dbContext
+                    .Set<SecArchiveDocument>()
+                    .Any(archived => archived.DocumentId == fact.DocumentId)
+            );
 
     // One candidate per natural key: a later source outranks an earlier one stating the same fact.
     private static (Dictionary<FactKey, Refusal> Refused, int Suspected) Evaluate(
@@ -591,20 +625,19 @@ public class BalanceSheetRefusalGate
             .Set<BalanceSheetJudgementState>()
             .Where(state => state.EvaluatorVersion >= BalanceSheetEvaluator.Version)
             .Select(state => state.EquityIssuerId);
+        var facts = WithoutArchived(dbContext);
         // From the issuers, probing each one's fills, so the hourly check reads no fill when nobody is due.
         return await dbContext
             .Set<EquityIssuer>()
             .Where(issuer =>
                 !current.Contains(issuer.Id)
                 && !excluded.Contains(issuer.Id)
-                && dbContext
-                    .Set<FinancialFact>()
-                    .Any(fact =>
-                        fact.EquityIssuerId == issuer.Id
-                        && fact.Source == FinancialFactSource.FilingXbrl
-                        && fact.DimensionsKey == ""
-                        && fact.PeriodType == FactPeriodType.Instant
-                    )
+                && facts.Any(fact =>
+                    fact.EquityIssuerId == issuer.Id
+                    && fact.Source == FinancialFactSource.FilingXbrl
+                    && fact.DimensionsKey == ""
+                    && fact.PeriodType == FactPeriodType.Instant
+                )
             )
             .OrderBy(issuer => issuer.Id)
             .Select(issuer => issuer.Id)
