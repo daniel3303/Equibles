@@ -661,14 +661,15 @@ public class FinancialToolsNetInterestIncomeTests : ParadeDbMcpTestBase
     {
         await SeedEightPeriods();
 
-        var q1 = await FactsSut()
-            .CompareFinancialFact(["BNKA"], "net-interest-income", 2012, "Q1");
-        var q4 = await FactsSut()
-            .CompareFinancialFact(["BNKA"], "net-interest-income", 2012, "Q4");
+        var q1 = await FactsSut().CompareFinancialFact(["BNKA"], "net-interest-income", 2012, "Q1");
+        var q4 = await FactsSut().CompareFinancialFact(["BNKA"], "net-interest-income", 2012, "Q4");
         var fy2010 = await FactsSut()
             .CompareFinancialFact(["BNKB"], "net-interest-income", 2010, "FY");
 
-        q1.Should().Contain("| BNKA | Regional Bank Alpha | $33,321,000 | USD | 2012-03-31 | 10-Q | 2013-05-01 |");
+        q1.Should()
+            .Contain(
+                "| BNKA | Regional Bank Alpha | $33,321,000 | USD | 2012-03-31 | 10-Q | 2013-05-01 |"
+            );
         q4.Should()
             .Contain(
                 "| BNKA | Regional Bank Alpha | $34,291,000 (calculated) | USD | 2012-12-31 | 10-K | 2014-02-21 |"
@@ -722,7 +723,12 @@ public class FinancialToolsNetInterestIncomeTests : ParadeDbMcpTestBase
             );
 
         var tab2010 = await TabSut()
-            .LoadFinancialsTab(bankB, FinancialStatementType.IncomeStatement, 2010, SecFiscalPeriod.FullYear);
+            .LoadFinancialsTab(
+                bankB,
+                FinancialStatementType.IncomeStatement,
+                2010,
+                SecFiscalPeriod.FullYear
+            );
         var tabNii = tab2010.Lines.Single(l => l.Label == "Net Interest Income");
         tabNii.HasValue.Should().BeTrue();
         tabNii.Value.Should().Be(394_459_000m);
@@ -731,7 +737,12 @@ public class FinancialToolsNetInterestIncomeTests : ParadeDbMcpTestBase
         tabNii.CalculationNote.Should().NotBeNullOrWhiteSpace();
 
         var tab2012Q1 = await TabSut()
-            .LoadFinancialsTab(bankA, FinancialStatementType.IncomeStatement, 2012, SecFiscalPeriod.Q1);
+            .LoadFinancialsTab(
+                bankA,
+                FinancialStatementType.IncomeStatement,
+                2012,
+                SecFiscalPeriod.Q1
+            );
         var tabQ1Nii = tab2012Q1.Lines.Single(l => l.Label == "Net Interest Income");
         tabQ1Nii.HasValue.Should().BeTrue();
         tabQ1Nii.Value.Should().Be(33_321_000m);
@@ -802,7 +813,9 @@ public class FinancialToolsNetInterestIncomeTests : ParadeDbMcpTestBase
             .GetFinancialFact("BNKA", "net-interest-income", asOriginallyReported: true);
         originalA
             .Should()
-            .Contain("| 2012-01-01 | 2012-03-31 | 2012 | Q1 | $33,321,000 | USD | 10-Q | 2012-05-10 |")
+            .Contain(
+                "| 2012-01-01 | 2012-03-31 | 2012 | Q1 | $33,321,000 | USD | 10-Q | 2012-05-10 |"
+            )
             .And.Contain(
                 "| 2012-10-01 | 2012-12-31 | 2012 | Q4 | $34,291,000 (calculated) | USD | 10-K | 2014-02-21 |"
             )
@@ -813,7 +826,9 @@ public class FinancialToolsNetInterestIncomeTests : ParadeDbMcpTestBase
             .GetFinancialFact("BNKB", "net-interest-income", asOriginallyReported: true);
         originalB
             .Should()
-            .Contain("| 2009-10-01 | 2010-09-30 | 2010 | FY | $394,459,000 | USD | 10-K | 2010-11-16 |")
+            .Contain(
+                "| 2009-10-01 | 2010-09-30 | 2010 | FY | $394,459,000 | USD | 10-K | 2010-11-16 |"
+            )
             .And.Contain(
                 "| 2010-10-01 | 2011-09-30 | 2011 | FY | $416,939,000 (calculated) | USD | 10-K | 2011-11-18 |"
             );
@@ -821,7 +836,10 @@ public class FinancialToolsNetInterestIncomeTests : ParadeDbMcpTestBase
         // Multi-provision FY2012 as-of 2013-11-26 (before 2014-11-26 direct): excluded and withheld (omitted).
         var fy2012BeforeDirect = await StatementSut()
             .GetFinancialStatement("BNKB", "income", year: 2012, period: "FY", asOf: "2013-11-26");
-        fy2012BeforeDirect.Should().NotContain("Net Interest Income").And.NotContain("$590,271,000");
+        fy2012BeforeDirect
+            .Should()
+            .NotContain("Net Interest Income")
+            .And.NotContain("$590,271,000");
 
         // Once 2014-11-26 direct arrives, FY2012 shows direct $397,022,000.
         var fy2012Latest = await StatementSut()
@@ -898,7 +916,9 @@ public class FinancialToolsNetInterestIncomeTests : ParadeDbMcpTestBase
         var revenue = await FactsSut().GetFinancialFact("BNKA", "revenue");
         revenue
             .Should()
-            .Contain("| 2012-10-01 | 2012-12-31 | 2012 | Q4 | $45,856,000 | USD | 10-K | 2014-02-21 |")
+            .Contain(
+                "| 2012-10-01 | 2012-12-31 | 2012 | Q4 | $45,856,000 | USD | 10-K | 2014-02-21 |"
+            )
             .And.NotContain("$5,000,000")
             .And.NotContain("$50,485,000");
 
@@ -906,7 +926,9 @@ public class FinancialToolsNetInterestIncomeTests : ParadeDbMcpTestBase
         var niiHistory = await FactsSut().GetFinancialFact("BNKA", "net-interest-income");
         niiHistory
             .Should()
-            .Contain("| 2012-10-01 | 2012-12-31 | 2012 | Q4 | $34,291,000 (calculated) | USD | 10-K | 2014-02-21 |");
+            .Contain(
+                "| 2012-10-01 | 2012-12-31 | 2012 | Q4 | $34,291,000 (calculated) | USD | 10-K | 2014-02-21 |"
+            );
     }
 
     [Fact]
@@ -1146,7 +1168,12 @@ public class FinancialToolsNetInterestIncomeTests : ParadeDbMcpTestBase
         statement.Should().NotContain("Net Interest Income").And.NotContain("$79,000,000");
 
         var tab = await TabSut()
-            .LoadFinancialsTab(bankF, FinancialStatementType.IncomeStatement, 2012, SecFiscalPeriod.Q1);
+            .LoadFinancialsTab(
+                bankF,
+                FinancialStatementType.IncomeStatement,
+                2012,
+                SecFiscalPeriod.Q1
+            );
         tab.Lines.Should().NotContain(l => l.Label == "Net Interest Income" && l.HasValue);
     }
 
@@ -1217,7 +1244,12 @@ public class FinancialToolsNetInterestIncomeTests : ParadeDbMcpTestBase
             .And.NotContain("Net Interest Income");
 
         var tab = await TabSut()
-            .LoadFinancialsTab(bankG, FinancialStatementType.IncomeStatement, 2012, SecFiscalPeriod.Q2);
+            .LoadFinancialsTab(
+                bankG,
+                FinancialStatementType.IncomeStatement,
+                2012,
+                SecFiscalPeriod.Q2
+            );
         tab.Lines.Single(l => l.Label == "Revenue").Value.Should().Be(55_000_000m);
         tab.Lines.Single(l => l.Label == "Net Income").Value.Should().Be(15_000_000m);
         tab.Lines.Should().NotContain(l => l.Label == "Net Interest Income" && l.HasValue);

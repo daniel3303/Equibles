@@ -36,7 +36,7 @@ public static class NormalizedNetInterestIncome
 
     /// <summary>The (taxonomy, tag) pairs for callers that resolve concepts by pair.</summary>
     public static IReadOnlyList<(FactTaxonomy Taxonomy, string Tag)> EvidencePairs { get; } =
-        [.. BankSumEvidence.NetInterestEvidenceTags.Select(tag => (FactTaxonomy.UsGaap, tag))];
+    [.. BankSumEvidence.NetInterestEvidenceTags.Select(tag => (FactTaxonomy.UsGaap, tag))];
 
     /// <summary>True when <paramref name="concepts"/> is the net-interest-income alias.</summary>
     public static bool IsNetInterestIncome(
@@ -67,7 +67,12 @@ public static class NormalizedNetInterestIncome
             return Unchanged([]);
         if (evidence == null || evidence.Count == 0)
             return Unchanged(lineFacts);
-        return ReadCore(lineFacts, new BankSumEvidence(evidence), netInterestConceptIds, formFilter);
+        return ReadCore(
+            lineFacts,
+            new BankSumEvidence(evidence),
+            netInterestConceptIds,
+            formFilter
+        );
     }
 
     /// <summary>
@@ -84,7 +89,12 @@ public static class NormalizedNetInterestIncome
     {
         if (lineFacts == null || lineFacts.Count == 0)
             return Unchanged([]);
-        if (evidence == null || evidence.Count == 0 || evidenceConcepts == null || evidenceConcepts.Count == 0)
+        if (
+            evidence == null
+            || evidence.Count == 0
+            || evidenceConcepts == null
+            || evidenceConcepts.Count == 0
+        )
             return Unchanged(lineFacts);
         var tagged = new List<(string Tag, FinancialFact Fact)>();
         foreach (var fact in evidence)
@@ -109,18 +119,15 @@ public static class NormalizedNetInterestIncome
         IReadOnlySet<Guid> netInterestConceptIds = null,
         DocumentType formFilter = null
     ) =>
-        lineFacts == null || lineFacts.Count == 0
-            ? Unchanged([])
-        : proof?.RawEvidence is not { GrossColumns.Count: > 0 } evidence
-            ? Unchanged(lineFacts)
+        lineFacts == null || lineFacts.Count == 0 ? Unchanged([])
+        : proof?.RawEvidence is not { GrossColumns.Count: > 0 } evidence ? Unchanged(lineFacts)
         : ReadCore(lineFacts, evidence, netInterestConceptIds, formFilter);
 
     /// <summary>A reading that changed nothing.</summary>
     public static Reading Unchanged(IReadOnlyCollection<FinancialFact> facts)
     {
         var list = facts == null ? new List<FinancialFact>() : [.. facts];
-        var derived = list
-            .Where(IsDerived)
+        var derived = list.Where(IsDerived)
             .ToHashSet<FinancialFact>(ReferenceEqualityComparer.Instance);
         return new Reading(list, derived, new HashSet<RevenuePeriod>());
     }
@@ -215,7 +222,10 @@ public static class NormalizedNetInterestIncome
             return Unchanged(lineFacts);
 
         bool IsTarget(FinancialFact fact) =>
-            (netInterestConceptIds == null || netInterestConceptIds.Contains(fact.FinancialConceptId))
+            (
+                netInterestConceptIds == null
+                || netInterestConceptIds.Contains(fact.FinancialConceptId)
+            )
             && FiledBankRevenue.IsFiled(fact)
             && !IsDerived(fact);
 
@@ -228,10 +238,11 @@ public static class NormalizedNetInterestIncome
 
         // Eligible direct net columns indexed by EXACT (IssuerId, Unit, Start, End): a row starting one
         // day later has a different PeriodStart and is never treated as direct for this span.
-        var directByExactPeriod = new Dictionary<
-            RevenuePeriod,
-            List<(Column Column, decimal Amount, List<FinancialFact> Facts)>
-        >();
+        var directByExactPeriod =
+            new Dictionary<
+                RevenuePeriod,
+                List<(Column Column, decimal Amount, List<FinancialFact> Facts)>
+            >();
         var allDirect = new List<(Column Column, decimal Amount)>();
         foreach (var (column, facts) in evidence.RawNetInterest)
         {
@@ -251,7 +262,11 @@ public static class NormalizedNetInterestIncome
             bucket.Add((column, amount, facts));
         }
 
-        bool HasInterveningDifferentDirect(Column directCol, Column grossCol, decimal expectedNet) =>
+        bool HasInterveningDifferentDirect(
+            Column directCol,
+            Column grossCol,
+            decimal expectedNet
+        ) =>
             allDirect.Any(other =>
                 other.Amount != expectedNet
                 && other.Column.Period.IsSamePeriodAs(grossCol.Period)
@@ -263,7 +278,10 @@ public static class NormalizedNetInterestIncome
         var conflictedColumns = new HashSet<Column>();
         foreach (var (column, facts) in evidence.RawNetInterest)
         {
-            if (evidence.GrossColumns.Contains(column) || evidence.RawNetInterestAmount(column) != null)
+            if (
+                evidence.GrossColumns.Contains(column)
+                || evidence.RawNetInterestAmount(column) != null
+            )
                 continue;
             if (
                 facts.Any(f =>
@@ -280,7 +298,15 @@ public static class NormalizedNetInterestIncome
         {
             if (conflictedColumns.Contains(column))
             {
-                evaluated[column] = new(column, ColumnDecision.DropConflict, null, null, true, [], null);
+                evaluated[column] = new(
+                    column,
+                    ColumnDecision.DropConflict,
+                    null,
+                    null,
+                    true,
+                    [],
+                    null
+                );
                 continue;
             }
             if (evidence.ProvenGross.TryGetValue(column, out var proven))
@@ -294,7 +320,11 @@ public static class NormalizedNetInterestIncome
                             d.Amount == proven.ReconciledNet
                             && d.Column.Rank <= column.Rank
                             && d.Column.Filed <= column.Filed
-                            && !HasInterveningDifferentDirect(d.Column, column, proven.ReconciledNet)
+                            && !HasInterveningDifferentDirect(
+                                d.Column,
+                                column,
+                                proven.ReconciledNet
+                            )
                         )
                         .SelectMany(d => d.Facts)
                         .ToList()
@@ -359,7 +389,15 @@ public static class NormalizedNetInterestIncome
                 continue;
             }
             if (evidence.RawNetInterestAmount(column) is { } direct)
-                evaluated[column] = new(column, ColumnDecision.Direct, direct, null, false, [], null);
+                evaluated[column] = new(
+                    column,
+                    ColumnDecision.Direct,
+                    direct,
+                    null,
+                    false,
+                    [],
+                    null
+                );
         }
 
         // Group columns sharing (IssuerId, Unit) into connected period clusters via IsSamePeriodAs
@@ -411,8 +449,7 @@ public static class NormalizedNetInterestIncome
                 )
                 .ToList();
             // Irresolvable conflict: two different amounts at the same authoritative rank and filing date.
-            var sameAuthorityConflict =
-                tiedAtBest.Select(ResolvedAmount).Distinct().Count() > 1;
+            var sameAuthorityConflict = tiedAtBest.Select(ResolvedAmount).Distinct().Count() > 1;
             var bestSurvivor = survivors
                 .OrderBy(e => e.Column.Rank)
                 .ThenByDescending(e => e.Column.Filed)
@@ -453,7 +490,8 @@ public static class NormalizedNetInterestIncome
 
         var result = new List<FinancialFact>(lineFacts.Count);
         var derivedSet = new HashSet<FinancialFact>(ReferenceEqualityComparer.Instance);
-        var addedDirectWitnesses = new HashSet<(Column Column, int FiscalYear, SecFiscalPeriod FiscalPeriod)>();
+        var addedDirectWitnesses =
+            new HashSet<(Column Column, int FiscalYear, SecFiscalPeriod FiscalPeriod)>();
 
         foreach (var fact in lineFacts)
         {
@@ -491,14 +529,20 @@ public static class NormalizedNetInterestIncome
                 case ColumnDecision.DropForDirect:
                     // If the caller's slice (e.g. single-year statement) did not already include any
                     // exact-span direct witness, include the matching direct witness(es) under this stamp.
-                    if (!decision.DirectWitnesses.Any(w => presentDirectColumns.Contains(new Column(w))))
+                    if (
+                        !decision.DirectWitnesses.Any(w =>
+                            presentDirectColumns.Contains(new Column(w))
+                        )
+                    )
                     {
                         foreach (var witness in decision.DirectWitnesses)
                         {
                             var wCol = new Column(witness);
                             if (
                                 !withheldColumns.Contains(wCol)
-                                && addedDirectWitnesses.Add((wCol, fact.FiscalYear, fact.FiscalPeriod))
+                                && addedDirectWitnesses.Add(
+                                    (wCol, fact.FiscalYear, fact.FiscalPeriod)
+                                )
                             )
                                 result.Add(witness.Restamped(fact.FiscalYear, fact.FiscalPeriod));
                         }
@@ -515,8 +559,8 @@ public static class NormalizedNetInterestIncome
         if (netInterestConceptIds != null)
             governedConceptIds.UnionWith(netInterestConceptIds);
         foreach (var rawFacts in evidence.RawNetInterest.Values)
-            foreach (var rawFact in rawFacts)
-                governedConceptIds.Add(rawFact.FinancialConceptId);
+        foreach (var rawFact in rawFacts)
+            governedConceptIds.Add(rawFact.FinancialConceptId);
 
         return new Reading(result, derivedSet, withheldPeriods)
         {

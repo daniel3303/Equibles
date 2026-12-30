@@ -100,8 +100,9 @@ public class NormalizedNetInterestIncomeTests
             ),
         ];
 
-    private static List<FinancialFact> NiiFacts(IEnumerable<(string Tag, FinancialFact Fact)> rows) =>
-        rows.Where(r => r.Tag == NetInterestTag).Select(r => r.Fact).ToList();
+    private static List<FinancialFact> NiiFacts(
+        IEnumerable<(string Tag, FinancialFact Fact)> rows
+    ) => rows.Where(r => r.Tag == NetInterestTag).Select(r => r.Fact).ToList();
 
     [Fact]
     public void Read_FourExactDirectPeriods_PrefersDirectAndExcludesGrossAndRepeats()
@@ -111,11 +112,55 @@ public class NormalizedNetInterestIncomeTests
         var evidence = new List<(string Tag, FinancialFact Fact)>();
         // Quarterly bank 2012 Q1..Q3: direct 10-Qs, 2013-02-25 repeat 10-K without after-provision,
         // and 2014-02-21 full-proof 10-K.
-        (string Start, string End, SecFiscalPeriod Period, string EarlyFiled, string LateFiled, decimal Direct, decimal Gross, decimal Ie, decimal After, decimal Prov)[] quarters =
+        (
+            string Start,
+            string End,
+            SecFiscalPeriod Period,
+            string EarlyFiled,
+            string LateFiled,
+            decimal Direct,
+            decimal Gross,
+            decimal Ie,
+            decimal After,
+            decimal Prov
+        )[] quarters =
         [
-            ("2012-01-01", "2012-03-31", SecFiscalPeriod.Q1, "2012-05-10", "2013-05-01", 33_321, 39_140, 5_819, 24_049, 9_272),
-            ("2012-04-01", "2012-06-30", SecFiscalPeriod.Q2, "2012-08-02", "2013-08-01", 33_819, 39_370, 5_551, 26_796, 7_023),
-            ("2012-07-01", "2012-09-30", SecFiscalPeriod.Q3, "2012-11-02", "2013-10-31", 33_795, 38_820, 5_025, 31_490, 2_305),
+            (
+                "2012-01-01",
+                "2012-03-31",
+                SecFiscalPeriod.Q1,
+                "2012-05-10",
+                "2013-05-01",
+                33_321,
+                39_140,
+                5_819,
+                24_049,
+                9_272
+            ),
+            (
+                "2012-04-01",
+                "2012-06-30",
+                SecFiscalPeriod.Q2,
+                "2012-08-02",
+                "2013-08-01",
+                33_819,
+                39_370,
+                5_551,
+                26_796,
+                7_023
+            ),
+            (
+                "2012-07-01",
+                "2012-09-30",
+                SecFiscalPeriod.Q3,
+                "2012-11-02",
+                "2013-10-31",
+                33_795,
+                38_820,
+                5_025,
+                31_490,
+                2_305
+            ),
         ];
         var seq = 1;
         foreach (var q in quarters)
@@ -228,7 +273,11 @@ public class NormalizedNetInterestIncomeTests
             )
         );
 
-        var reading = NormalizedNetInterestIncome.Read(NiiFacts(evidence), evidence, new HashSet<Guid> { NiiId });
+        var reading = NormalizedNetInterestIncome.Read(
+            NiiFacts(evidence),
+            evidence,
+            new HashSet<Guid> { NiiId }
+        );
 
         reading.Derived.Should().BeEmpty();
         reading.WithheldPeriods.Should().BeEmpty();
@@ -336,11 +385,20 @@ public class NormalizedNetInterestIncomeTests
             )
         );
 
-        var reading = NormalizedNetInterestIncome.Read(NiiFacts(evidence), evidence, new HashSet<Guid> { NiiId });
+        var reading = NormalizedNetInterestIncome.Read(
+            NiiFacts(evidence),
+            evidence,
+            new HashSet<Guid> { NiiId }
+        );
         var priority = new Dictionary<Guid, int> { [NiiId] = 0 };
 
         // Latest picks 2012-11-21 as exact-derived (not treated as direct via 2010-11-16's shifted span).
-        var latest = FlowFactRows.Pick(reading.Facts, priority, asOriginallyReported: false, formFilter: null);
+        var latest = FlowFactRows.Pick(
+            reading.Facts,
+            priority,
+            asOriginallyReported: false,
+            formFilter: null
+        );
         latest.Should().ContainSingle();
         latest[0].Value.Should().Be(394_459_000m);
         latest[0].PeriodStart.Should().Be(new DateOnly(2009, 9, 30));
@@ -350,7 +408,12 @@ public class NormalizedNetInterestIncomeTests
         reading.IncludesDerived(latest[0]).Should().BeTrue();
 
         // Original picks 2010-11-16 direct.
-        var original = FlowFactRows.Pick(reading.Facts, priority, asOriginallyReported: true, formFilter: null);
+        var original = FlowFactRows.Pick(
+            reading.Facts,
+            priority,
+            asOriginallyReported: true,
+            formFilter: null
+        );
         original.Should().ContainSingle();
         original[0].Value.Should().Be(394_459_000m);
         original[0].PeriodStart.Should().Be(new DateOnly(2009, 10, 1));
@@ -359,9 +422,18 @@ public class NormalizedNetInterestIncomeTests
 
         // As-of 2011-12-01 (before 2012-11-21): 2011-11-18 drops in favor of exact-span 2010-11-16 direct.
         var asOf2011 = evidence.FindAll(e => e.Fact.FiledDate <= new DateOnly(2011, 12, 1));
-        var reading2011 = NormalizedNetInterestIncome.Read(NiiFacts(asOf2011), asOf2011, new HashSet<Guid> { NiiId });
+        var reading2011 = NormalizedNetInterestIncome.Read(
+            NiiFacts(asOf2011),
+            asOf2011,
+            new HashSet<Guid> { NiiId }
+        );
         reading2011.Derived.Should().BeEmpty();
-        var latest2011 = FlowFactRows.Pick(reading2011.Facts, priority, asOriginallyReported: false, formFilter: null);
+        var latest2011 = FlowFactRows.Pick(
+            reading2011.Facts,
+            priority,
+            asOriginallyReported: false,
+            formFilter: null
+        );
         latest2011.Should().ContainSingle();
         latest2011[0].FiledDate.Should().Be(new DateOnly(2010, 11, 16));
         NormalizedNetInterestIncome.IsDerived(latest2011[0]).Should().BeFalse();
@@ -461,12 +533,16 @@ public class NormalizedNetInterestIncomeTests
             )
         );
 
-        var reading = NormalizedNetInterestIncome.Read(NiiFacts(evidence), evidence, new HashSet<Guid> { NiiId });
+        var reading = NormalizedNetInterestIncome.Read(
+            NiiFacts(evidence),
+            evidence,
+            new HashSet<Guid> { NiiId }
+        );
 
         reading.Facts.Should().HaveCount(3);
         reading.Facts.Should().OnlyContain(f => NormalizedNetInterestIncome.IsDerived(f));
-        reading.Facts
-            .OrderBy(f => f.PeriodEnd)
+        reading
+            .Facts.OrderBy(f => f.PeriodEnd)
             .Select(f => (f.Value, f.FiledDate))
             .Should()
             .Equal(
@@ -479,7 +555,11 @@ public class NormalizedNetInterestIncomeTests
         var multiOnly = evidence.FindAll(e =>
             e.Fact.EquityIssuerId == IssuerB && e.Fact.FiledDate <= new DateOnly(2012, 11, 21)
         );
-        var multiReading = NormalizedNetInterestIncome.Read(NiiFacts(multiOnly), multiOnly, new HashSet<Guid> { NiiId });
+        var multiReading = NormalizedNetInterestIncome.Read(
+            NiiFacts(multiOnly),
+            multiOnly,
+            new HashSet<Guid> { NiiId }
+        );
         multiReading.Facts.Should().BeEmpty();
         multiReading.Derived.Should().BeEmpty();
         multiReading.WithheldPeriods.Should().ContainSingle();
@@ -488,7 +568,11 @@ public class NormalizedNetInterestIncomeTests
         var asOf2013 = evidence.FindAll(e =>
             e.Fact.EquityIssuerId == IssuerA && e.Fact.FiledDate <= new DateOnly(2013, 2, 25)
         );
-        var asOf2013Reading = NormalizedNetInterestIncome.Read(NiiFacts(asOf2013), asOf2013, new HashSet<Guid> { NiiId });
+        var asOf2013Reading = NormalizedNetInterestIncome.Read(
+            NiiFacts(asOf2013),
+            asOf2013,
+            new HashSet<Guid> { NiiId }
+        );
         asOf2013Reading.Facts.Should().ContainSingle().Which.Value.Should().Be(38_920_000m);
         asOf2013Reading.Derived.Should().BeEmpty();
     }
@@ -761,7 +845,11 @@ public class NormalizedNetInterestIncomeTests
         evidence.Add((InterestExpenseTag, segExpense));
         evidence.Add((NetInterestTag, segDirect));
 
-        var reading = NormalizedNetInterestIncome.Read(NiiFacts(evidence), evidence, new HashSet<Guid> { NiiId });
+        var reading = NormalizedNetInterestIncome.Read(
+            NiiFacts(evidence),
+            evidence,
+            new HashSet<Guid> { NiiId }
+        );
 
         var consolidated = reading.Facts.Single(f => f.DimensionsKey == "");
         consolidated.Value.Should().Be(34_291_000m);
@@ -790,7 +878,11 @@ public class NormalizedNetInterestIncomeTests
             (AfterProvisionTag, 30_076),
             (ProvisionLoanTag, 4_215)
         );
-        var reading = NormalizedNetInterestIncome.Read(NiiFacts(evidence), evidence, new HashSet<Guid> { NiiId });
+        var reading = NormalizedNetInterestIncome.Read(
+            NiiFacts(evidence),
+            evidence,
+            new HashSet<Guid> { NiiId }
+        );
         var derived = reading.Facts.Single();
         derived.DocumentId.Should().Be(docA);
 
@@ -820,7 +912,11 @@ public class NormalizedNetInterestIncomeTests
 
         // Mixed DocumentIds across evidence facts clear DocumentId on the derived copy.
         evidence[1].Fact.DocumentId = docB;
-        var mixedDoc = NormalizedNetInterestIncome.Read(NiiFacts(evidence), evidence, new HashSet<Guid> { NiiId });
+        var mixedDoc = NormalizedNetInterestIncome.Read(
+            NiiFacts(evidence),
+            evidence,
+            new HashSet<Guid> { NiiId }
+        );
         mixedDoc.Facts.Single().DocumentId.Should().BeNull();
 
         // Unrelated RestampedAsComputed copy preserves its own semantics and is not marked normalized NII.
