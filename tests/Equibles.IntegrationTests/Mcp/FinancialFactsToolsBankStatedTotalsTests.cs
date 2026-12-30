@@ -747,6 +747,57 @@ public class FinancialFactsToolsBankStatedTotalsTests(ParadeDbFixture fixture)
     }
 
     [Theory]
+    [InlineData(false, false, false)]
+    [InlineData(true, false, false)]
+    [InlineData(false, true, false)]
+    [InlineData(true, true, false)]
+    [InlineData(false, false, true)]
+    [InlineData(true, false, true)]
+    [InlineData(false, true, true)]
+    [InlineData(true, true, true)]
+    public async Task AnnualRevenue_ChangeCaptureRefusesOnlyMixedBankBases(
+        bool original,
+        bool reverse,
+        bool earningsRelease
+    )
+    {
+        var netForm = earningsRelease ? "8-K" : "10-K";
+        var latestAccession = earningsRelease ? "0000000001-26-000002" : "0000000001-26-000001";
+        var netTag = earningsRelease ? "" : " REV=91697";
+        var filings = reverse
+            ? $"""
+              0000000001-21-000001 10-K 2021-03-29 2020-01-01 2020-12-31 2020 FY NII=44510 NONII=56824 IE=9950 REV=111284
+              0000000001-24-000001 10-K 2024-03-15 2022-01-01 2022-12-31 2022 FY NII=104567 NONII=48092 IE=17085 REV=152659
+              0000000001-26-000001 10-K 2026-03-12 2024-01-01 2024-12-31 2024 FY NII=78661 NONII=13573 IE=81659 REV=92234
+              {latestAccession} {netForm} 2026-03-12 2025-01-01 2025-12-31 2025 FY NII=78861 NONII=12836 IE=58912{netTag}
+              """
+            : $"""
+              0000000001-23-000001 {netForm} 2023-03-06 2020-01-01 2020-12-31 2020 FY NII=104749 NONII=29795 IE=18219
+              0000000001-24-000001 10-K 2024-03-04 2021-01-01 2021-12-31 2021 FY NII=118205 NONII=32850 REV=151055
+              0000000001-25-000001 10-K 2025-02-28 2022-01-01 2022-12-31 2022 FY NII=141407 NONII=27281 IEO=16133 REV=184821
+              0000000001-26-000001 10-K 2026-02-27 2024-01-01 2024-12-31 2024 FY NII=157307 NONII=28954 IEO=126809 REV=313070
+              0000000001-26-000001 10-K 2026-02-27 2025-01-01 2025-12-31 2025 FY NII=195576 NONII=31270 IEO=130611 REV=357457
+              """;
+        AddFacts("BANK", filings);
+        await Save();
+
+        using var capture = McpResultCapture.Begin();
+        var history = await Facts().GetFinancialFact(
+            "BANK", "revenue", fiscalPeriod: "FY", asOriginallyReported: original
+        );
+        var rows = capture.Get<FinancialFactHistoryCapture>().Rows.ToDictionary(row => row.FiscalYear);
+        rows[2020].Value.Should().Be(reverse ? 111_284_000m : 134_544_000m);
+        rows[2022].Value.Should().Be(reverse ? 152_659_000m : 184_821_000m);
+        rows[2025].Value.Should().Be(reverse ? 91_697_000m : 357_457_000m);
+        rows[reverse ? 2025 : 2020].Form.Should().Be(netForm);
+        rows[2025].FiveYearChangeRefusal.Should().Be(ChangeRefusal.BankRevenueBasisChanged);
+        rows[2025].YearChangeRefusal.Should().BeNull();
+        history.Should().Contain("annual revenue before and after interest expense");
+        if (!reverse)
+            rows[2022].YearChangeRefusal.Should().Be(ChangeRefusal.BankRevenueBasisChanged);
+    }
+
+    [Theory]
     [InlineData(true, 40573, "2022-05-09", "0000000001-22-000001")]
     [InlineData(false, 39490, "2023-05-09", "0000000001-23-000001")]
     public async Task PeriodRevenue_AFiledNetQuarterCanBeReadBesideTheGrossSeries(
@@ -760,26 +811,22 @@ public class FinancialFactsToolsBankStatedTotalsTests(ParadeDbFixture fixture)
             "BASIS",
             """
             0000000001-22-000001 10-Q 2022-05-09 2022-01-01 2022-03-31 2022 Q1 NII=31355 NONII=9218 GROSS=33499 IE=2144 AFTER=29463 PROV2=1892 COST=24137 FEE2=2877
+            0000000001-23-000002 10-K 2023-03-06 2022-01-01 2022-12-31 2022 FY NII=141407 NONII=27420
             0000000001-23-000001 10-Q 2023-05-09 2022-01-01 2022-03-31 2022 Q1 NII=31355 NONII=8135 GROSS=33499 IE=2144 AFTER=28638 PROV2=2717 COST=22229 FEE2=1794
             0000000001-25-000001 10-K 2025-02-28 2022-01-01 2022-12-31 2022 FY NII=141407 NONII=27281 GROSS=157540 IEO=16133 AFTER=133765 PROV2=7642 COST=92970 REV=184821
             """
         );
+        AddSignedFiling(issuer, "0000000001-25-000001", new(2025, 2, 28), reportEnd: new(2024, 12, 31));
         await Save();
-        var known = new StatementFactRepository(Reads).KnownOn(new(2025, 2, 28));
         var concepts = new FinancialConceptRepository(Reads);
-        var parts = await BankTopLineFacts.Load(known, concepts, issuer.Id);
-        var rows = await BankRevenueSeries.Read(
-            known,
-            parts,
-            await concepts.Resolve(
-                [FactTaxonomy.UsGaap],
-                ["Revenues", "RevenueFromContractWithCustomerIncludingAssessedTax"]
-            ),
-            ComparableRevenueTotals.None,
-            issuer.Id,
-            firstFiled: null,
-            asOriginallyReported: original
+        var refs = await concepts.Resolve(
+            [FactTaxonomy.UsGaap],
+            ["Revenues", "RevenueFromContractWithCustomerIncludingAssessedTax"]
         );
+        var (_, before) = await ReadAsOf(new(2025, 2, 27));
+        var fallback = before.Single(row => row.FiscalPeriod == SecFiscalPeriod.FullYear);
+        (fallback.Value, fallback.FiledDate).Should().Be((168_827_000m, new DateOnly(2023, 3, 6)));
+        var (parts, rows) = await ReadAsOf(new(2025, 2, 28));
         rows.Should().ContainSingle().Which.Value.Should().Be(184_821_000m);
         var separate = parts
             .ReadQuartersOnAnotherBasis(rows, original)
@@ -797,6 +844,38 @@ public class FinancialFactsToolsBankStatedTotalsTests(ParadeDbFixture fixture)
             .NetInterestIncome.Value.Should()
             .Be(separate.Revenue.Value - separate.NoninterestIncome.Value);
         separate.AnnualRevenue.Value.Should().Be(184_821_000m);
+
+        foreach (var bounded in new[] { false, true })
+        {
+            using var capture = McpResultCapture.Begin();
+            var history = await Facts().GetFinancialFact(
+                "BASIS", "revenue",
+                fromDate: bounded ? "2022-01-01" : null,
+                toDate: bounded ? "2022-12-31" : null,
+                asOriginallyReported: original
+            );
+            var annual = capture.Get<FinancialFactHistoryCapture>().Rows.Should().ContainSingle().Which;
+            (annual.Value, annual.Filed).Should().Be((184_821_000m, (DateOnly?)new DateOnly(2025, 2, 28)));
+            history.Should().Contain("reported on different bases");
+            if (original)
+                history.Should().Contain("later report (period ended 2024-12-31)");
+        }
+        var firstQuarter = await Facts().GetFinancialFact(
+            "BASIS", "revenue", fromDate: "2022-01-01", toDate: "2022-12-31",
+            fiscalPeriod: "Q1", asOriginallyReported: original
+        );
+        firstQuarter.Should().Contain("reported on different bases")
+            .And.NotContain("$40,573,000").And.NotContain("$39,490,000");
+
+        async Task<(BankTopLineFacts.Components Parts, List<FinancialFact> Rows)> ReadAsOf(DateOnly date)
+        {
+            var known = new StatementFactRepository(Reads).KnownOn(date);
+            var components = await BankTopLineFacts.Load(known, concepts, issuer.Id);
+            return (components, await BankRevenueSeries.Read(
+                known, components, refs, ComparableRevenueTotals.None, issuer.Id,
+                firstFiled: null, asOriginallyReported: original
+            ));
+        }
     }
 
     [Theory]

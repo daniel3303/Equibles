@@ -24,6 +24,9 @@ public sealed class ChangeRefusals(
     /// <summary>Effective dates that separate counts kept on their own historical share bases.</summary>
     public IReadOnlyCollection<DateOnly> ShareBasisChanges { get; init; } = [];
 
+    /// <summary>The selected annual bank revenue basis, using the same evidence as the series.</summary>
+    public Func<FinancialFact, BankRevenueBasis?> AnnualRevenueBasis { get; init; }
+
     private readonly bool _refusesNothing =
         totals.Claims.Count == 0
         && breaks.Count == 0
@@ -36,7 +39,8 @@ public sealed class ChangeRefusals(
     /// </summary>
     public ChangeRefusal? Against(FinancialFact row, int yearsBack)
     {
-        if (_refusesNothing && ShareBasisChanges.Count == 0)
+        if (_refusesNothing && ShareBasisChanges.Count == 0
+            && (row.FiscalPeriod != SecFiscalPeriod.FullYear || AnnualRevenueBasis == null))
             return null;
         // Two spans can carry one year's label; a reader may set the row against either.
         return series
@@ -53,6 +57,7 @@ public sealed class ChangeRefusals(
         BankSumProof.IsVerifiedNegativeRevenue(row)
         || BankSumProof.IsVerifiedNegativeRevenue(earlier)
             ? ChangeRefusal.VerifiedNegativeBankRevenue
+        : ChangesAnnualRevenueBasis(row, earlier) ? ChangeRefusal.BankRevenueBasisChanged
         : ShareBasisChanges.Any(day => day > earlier.PeriodEnd && day <= row.PeriodEnd)
             ? ChangeRefusal.ShareBasisChanged
         : !totals.Comparable(row, earlier) ? ChangeRefusal.RevenuePartBesideProvenTotal
@@ -67,6 +72,13 @@ public sealed class ChangeRefusals(
         : (row.AsFirstFiled || earlier.AsFirstFiled) && !OneReportStates(row, earlier)
             ? ChangeRefusal.FourthQuarterAsFirstFiled
         : null;
+
+    private bool ChangesAnnualRevenueBasis(FinancialFact row, FinancialFact earlier) =>
+        row.FiscalPeriod == SecFiscalPeriod.FullYear
+        && row.EquityIssuerId == earlier.EquityIssuerId
+        && AnnualRevenueBasis?.Invoke(row) is { } basis
+        && AnnualRevenueBasis(earlier) is { } previous
+        && basis != previous;
 
     // Whether one annual report states both years at the figures the two fourth quarters come from: then
     // they stand on one basis, whichever report first filed them.

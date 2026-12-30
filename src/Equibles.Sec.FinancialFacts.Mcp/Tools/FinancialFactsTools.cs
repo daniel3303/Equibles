@@ -1003,6 +1003,7 @@ public class FinancialFactsTools
                     facts
                 )
                 {
+                    AnnualRevenueBasis = bank is { StatesBothParts: true } ? bank.ReadAnnualBasis() : null,
                     ShareBasisChanges =
                         FinancialConceptAliases.Canonical(concept) == RegulatorBalances.SharesIssued
                             // A price-only event leaves both legal counts on the same basis.
@@ -1043,6 +1044,16 @@ public class FinancialFactsTools
                         : null
                 );
                 var notes = capture.Notes.ToList();
+                if (capture.Rows.Any(row =>
+                    row.YearChangeRefusal == ChangeRefusal.BankRevenueBasisChanged
+                    || row.FiveYearChangeRefusal == ChangeRefusal.BankRevenueBasisChanged
+                ))
+                {
+                    const string note =
+                        "Growth comparisons are withheld between annual revenue before and after interest expense.";
+                    table += $"\n_{note}_\n";
+                    notes.Add(note);
+                }
                 table += DepreciationFootnotes(shown, notes);
                 var shownStandIns = AnchoredStandIns
                     .All.Where(s => s.IsLabelled && shown.Any(s.IsStandIn))

@@ -1,3 +1,4 @@
+using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
 using static Equibles.Sec.FinancialFacts.Data.Statements.BankSumEvidence;
 
@@ -56,10 +57,11 @@ internal sealed class BankAnnualBasis(
             && !BeforeInterest(fact, sum);
     }
 
+    private static bool IsFiledInCurrency(FinancialFact fact) =>
+        FiledBankRevenue.IsFiled(fact) && CurrencyUnits.IsCurrency(fact.Unit);
+
     private static bool IsAnnualReport(FinancialFact fact) =>
-        FiledBankRevenue.IsFiled(fact)
-        && FinancialFactSourcePriority.IsAnnualPeriodicForm(fact.Form)
-        && CurrencyUnits.IsCurrency(fact.Unit);
+        IsFiledInCurrency(fact) && FinancialFactSourcePriority.IsAnnualPeriodicForm(fact.Form);
 
     /// <summary>Whether the annual report itself states this total before interest expense.</summary>
     public bool IsBeforeInterest(FinancialFact fact) =>
@@ -73,6 +75,42 @@ internal sealed class BankAnnualBasis(
         && Single(_expense[new Column(fact)], fact) is > 0m and var expense
         && fact.Value > sum
         && FiledBankRevenue.SameWithinRounding(sum + expense, fact.Value);
+
+    internal BankRevenueBasis? Classify(FinancialFact fact)
+    {
+        if (
+            fact?.FiscalPeriod != SecFiscalPeriod.FullYear
+            || !IsFiledInCurrency(fact)
+            || !new Column(fact).IsYear
+            || fact.FiledDate < fact.PeriodEnd
+            || fact.WorkedOutFrom != null
+        )
+            return null;
+
+        // The selected net sum can come from two lines cofiled on an earnings release.
+        if (fact.FinancialConceptId == BankTopLine.ConceptId)
+            return BankRevenueBasis.Net;
+
+        if (!FinancialFactSourcePriority.IsAnnualPeriodicForm(fact.Form))
+            return null;
+
+        // A comparative can have been re-homed under the year it actually covers. Check the
+        // selected filing's own stamp and exact column when matching its parts.
+        var column = new Column(fact);
+        if (fact.Unmodified(_ => false) is not { } filed
+            || filed.Value != fact.Value || new Column(filed) != column)
+            return null;
+
+        var expenses = _expense[column];
+        var documents = _interest[column].Concat(_other[column]).Concat(expenses).Append(filed)
+            .Select(f => f.DocumentId).OfType<Guid>().Distinct().Take(2).Count();
+        if (documents > 1 || expenses.Any() && Single(expenses, filed) == null)
+            return null;
+
+        return IsReportedBeforeInterest(filed) ? BankRevenueBasis.BeforeInterest
+            : Matches(filed) ? BankRevenueBasis.Net
+            : null;
+    }
 
     /// <summary>
     /// Whether an annual report's total is the sum of its two lines, uncontested by any filing, so that the year's
