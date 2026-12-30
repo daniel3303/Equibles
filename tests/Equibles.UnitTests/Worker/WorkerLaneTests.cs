@@ -46,6 +46,34 @@ public class WorkerLaneTests
         WorkerLane.Current.Should().BeNull();
     }
 
+    [Fact]
+    public void Enter_NestedScopes_RestoresPreviousNameAndStoppingTokenOnDispose()
+    {
+        using var outerCts = new CancellationTokenSource();
+        using var innerCts = new CancellationTokenSource();
+
+        WorkerLane.Current.Should().BeNull();
+        WorkerLane.StoppingToken.Should().Be(CancellationToken.None);
+
+        using (WorkerLane.Enter(typeof(FirstWorker), outerCts.Token))
+        {
+            WorkerLane.Current.Should().Be(nameof(FirstWorker));
+            WorkerLane.StoppingToken.Should().Be(outerCts.Token);
+
+            using (WorkerLane.Enter(typeof(SecondWorker), innerCts.Token))
+            {
+                WorkerLane.Current.Should().Be(nameof(SecondWorker));
+                WorkerLane.StoppingToken.Should().Be(innerCts.Token);
+            }
+
+            WorkerLane.Current.Should().Be(nameof(FirstWorker));
+            WorkerLane.StoppingToken.Should().Be(outerCts.Token);
+        }
+
+        WorkerLane.Current.Should().BeNull();
+        WorkerLane.StoppingToken.Should().Be(CancellationToken.None);
+    }
+
     private abstract class LaneWorker(IServiceScopeFactory scopes, Barrier bothInside)
         : BaseScraperWorker(
             NullLogger.Instance,
