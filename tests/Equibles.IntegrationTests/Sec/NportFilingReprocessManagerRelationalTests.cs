@@ -175,6 +175,69 @@ public class NportFilingReprocessManagerRelationalTests : ParadeDbMcpTestBase
             .And.OnlyContain(h => h.Cusip == null && h.Isin == null);
     }
 
+    // The recorded report read over a schedule stored before debt sections were: the old row's
+    // unknown state must go with it, and the new rows carry what the report states.
+    [Fact]
+    public async Task Run_ScheduleStoredBeforeDebtTerms_ReplacesUnreadRowsWithReadOnes()
+    {
+        EquityIssuer stock = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Id: Guid.NewGuid(),
+            Ticker: "PFRL",
+            Name: "PGIM ETF Trust",
+            Cik: "0001727074"
+        );
+        var filing = new NportFiling
+        {
+            EquityIssuerId = stock.Id,
+            AccessionNumber = "0000940400-26-028365",
+            FilingDate = new DateOnly(2026, 7, 28),
+            ReportPeriodDate = new DateOnly(2026, 5, 29),
+            ReportPeriodEnd = new DateOnly(2026, 8, 31),
+            ParserVersion = 1,
+        };
+        DbContext.Add(stock);
+        DbContext.Add(filing);
+        DbContext.Add(
+            new NportHolding
+            {
+                NportFilingId = filing.Id,
+                Name = "Davis-Standard",
+                ValueUsd = 85231.88m,
+            }
+        );
+        await DbContext.SaveChangesAsync();
+        DbContext.ChangeTracker.Clear();
+        (await DbContext.Set<NportHolding>().AsNoTracking().SingleAsync())
+            .DebtSectionStated.Should()
+            .BeNull("a writer that does not know the column leaves the row unread");
+        var submission = await File.ReadAllTextAsync(
+            Path.Combine(
+                AppContext.BaseDirectory,
+                "TestAssets",
+                "Sec",
+                "Nport",
+                "nport-p-0000940400-26-028365-excerpt.txt"
+            )
+        );
+
+        await using var runCtx = Fixture.CreateDbContext();
+        var result = await CreateManager(runCtx, filing.AccessionNumber, submission).Run();
+
+        result.Processed.Should().Be(1);
+        result.Failed.Should().Be(0);
+        var holdings = await DbContext.Set<NportHolding>().AsNoTracking().ToListAsync();
+        holdings.Should().HaveCount(4).And.OnlyContain(h => h.DebtSectionStated != null);
+        holdings
+            .Where(h => h.DebtSectionStated == true)
+            .Select(h => (h.DebtMaturityDate, h.DebtAnnualizedRate, h.DebtInterestPaidInKind))
+            .Should()
+            .BeEquivalentTo([
+                ((DateOnly?)new DateOnly(2031, 1, 31), (decimal?)10.88m, (bool?)false),
+                (null, 6.125m, false),
+                (new DateOnly(2030, 3, 25), 9.25m, true),
+            ]);
+    }
+
     private static NportFilingReprocessManager CreateManager(
         Equibles.Data.EquiblesFinancialDbContext context,
         string accessionNumber,

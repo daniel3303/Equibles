@@ -67,6 +67,23 @@ public sealed class HistoricalFiscalCalendar(
             || (RequiresHistoricalEvidence && calendars == 0 && !FollowsAdoptedCalendar(start));
     }
 
+    /// <summary>Whether two calendars claim the period, as opposed to none being known for it.</summary>
+    public bool IsContradicted(DateOnly start, DateOnly end)
+    {
+        var annualEnds = annualPeriods
+            .Where(p => start >= p.Start && end <= p.End)
+            .Select(p => p.End)
+            .Distinct()
+            .Count();
+        return annualEnds > 1
+            || annualEnds == 0
+                && reportedYearEnds
+                    .Where(p => Applies(p, start, end))
+                    .Select(p => (p.Month, p.Day))
+                    .Distinct()
+                    .Count() > 1;
+    }
+
     /// <summary>Whether an annual span ends on the given year end, within 14 days for 52/53-week years.</summary>
     public static bool EndsOnCalendar(DateOnly annualEnd, int? month, int? day)
     {

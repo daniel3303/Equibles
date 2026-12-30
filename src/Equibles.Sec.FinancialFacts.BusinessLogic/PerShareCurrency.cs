@@ -188,6 +188,7 @@ public static class PerShareCurrency
         {
             ConsolidatedCik = fact.ConsolidatedCik,
             ConsolidatedLei = fact.ConsolidatedLei,
+            FilerCik = fact.FilerCik,
             Taxonomy = fact.Taxonomy,
             Tag = fact.Tag,
             Namespace = fact.Namespace,

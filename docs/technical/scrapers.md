@@ -218,6 +218,15 @@ The two SEC Financial Facts workers each keep their own ledger.
   - The re-read parses the stored envelope, makes no EDGAR request and writes only the evidence. Facts, latest-symbol rows and `Document.XbrlFactsVersion` stay as they are.
   - `CoverEvidenceWriter.ReaderVersion` is its own version: raise it to read covers again without extracting facts, and leave it alone when `XbrlFactExtractionService.CurrentVersion` rises.
   - The log names companies asked, reports opened and read, and says when a pass is complete. Set the option back to `0` after a complete pass that opened none.
+- Archived reports ([SEC archive storage](sec-archive-storage.md)) never join the sweep. `ArchivedReportExtraction` reads their facts only when `XbrlFactsExtraction__ArchivedReportsPerCycle` is above `0`, up to that many per cycle, after everything else the cycle does.
+  - It takes captured 10-K, 10-Q, 20-F and 40-F reports and their amendments that state their period, of filers whose presentation listing no longer trades. Reports never read go first, annual ones ahead, newest first.
+  - A fact is stored only when its own context names the CIK the archive took the report from. Facts of a combined filing's other registrants, and every fact qualified by legal entity, stay out.
+  - A period is placed only by an annual span one of the issuer's annual reports ends on, or by the fiscal year end a report filed for that period declares, among the reports from four years before to one year after. The issuer's recorded year end is never used. A period two annual spans contain, or one nothing places, is not stored. Another report's unreadable file only withholds what it would have declared.
+  - A report is read again when a report around it is archived or stored, an annual one among them is read, or the issuer's Company Facts import moves on. A fact of its own that the evidence now contradicts is removed. One that merely lost its evidence, as when a file cannot be read, stays.
+  - `Document.XbrlFactsAttempts` counts a try before the report is opened, and a failed one changes no stored fact. Reports with failed tries wait behind all others, and new evidence gives no further tries; a new extractor version does.
+  - Live work comes first: the run stops at the next report once a live document waits to be read, and the worker starts its next cycle early.
+  - Live data stays as it is. A fact Company Facts or a live document stored under the same accession keeps its value and label. The live fiscal calendar and the live balance-sheet judgement ignore facts read from archived reports; an archived balance the evaluator refuses is left out and recorded nowhere. Nothing of an archived cover but its share count is stored, since its symbols and file number would settle live filings.
+  - Set it back to `0` to stop. Stored facts stay; those of archived reports are the `FilingXbrl` rows of `FinancialFact` whose `DocumentId` is in `SecArchiveDocument`.
 
 ### FTD / FINRA / FRED / CFTC / CBOE — "latest date" cursor
 

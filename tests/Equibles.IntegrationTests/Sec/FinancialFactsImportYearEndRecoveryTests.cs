@@ -344,33 +344,7 @@ public class FinancialFactsImportYearEndRecoveryTests : IAsyncLifetime
         bool hasEras
     )
     {
-        var stock = await Seed();
-        CompanyFactValue Year(string start, string end, string accession, int year, string filed) =>
-            new()
-            {
-                Start = DateOnly.Parse(start),
-                End = DateOnly.Parse(end),
-                Val = 1_000_000m,
-                Accn = accession,
-                Fy = year,
-                Fp = "FY",
-                Form = "10-K",
-                Filed = DateOnly.Parse(filed),
-            };
-        // Charles & Colvard's reports around its move from December to June, as filed.
-        await Import(
-            stock,
-            NetIncome([
-                Year("2015-01-01", "2015-12-31", "0001140361-17-011269", 2016, "2017-03-10"),
-                Year("2016-01-01", "2016-12-31", "0001140361-17-011269", 2016, "2017-03-10"),
-                Year("2016-01-01", "2016-12-31", "0001140361-18-012655", 2017, "2018-03-09"),
-                Year("2017-01-01", "2017-12-31", "0001140361-18-012655", 2017, "2018-03-09"),
-                Year("2017-01-01", "2017-12-31", "0001140361-19-016211", 2019, "2019-09-06"),
-                Year("2018-07-01", "2019-06-30", "0001140361-19-016211", 2019, "2019-09-06"),
-                Year("2018-07-01", "2019-06-30", "0001140361-20-019768", 2020, "2020-09-04"),
-                Year("2019-07-01", "2020-06-30", "0001140361-20-019768", 2020, "2020-09-04"),
-            ])
-        );
+        var stock = await ImportChangedYearEnd();
 
         stock.FilingFiscalYearLabelOffset.Should().Be(0);
         await SetDisclosure(stock, disclosure);
@@ -409,6 +383,72 @@ public class FinancialFactsImportYearEndRecoveryTests : IAsyncLifetime
             .Resolve(new DateOnly(2019, 7, 1), new DateOnly(2019, 9, 30))
             .Should()
             .BeNull("a quarter keeps its filing's label");
+    }
+
+    [Fact]
+    public async Task ReadForArchived_PeriodWithoutEvidence_DoesNotUseLiveEras()
+    {
+        var stock = await ImportChangedYearEnd();
+        var archived = await RecordArchive(stock, DocumentType.TenQ, new DateOnly(2019, 9, 30));
+        var reader = CalendarReader(ScopeFactory());
+        var live = await reader.Read(stock.Id, [], CancellationToken.None);
+        var balanceEnd = new DateOnly(2019, 6, 30);
+        live.HasEras.Should().BeTrue();
+        live.Resolve(balanceEnd, balanceEnd).Should().Be((2019, SecFiscalPeriod.FullYear));
+
+        var archive = await reader.ReadForArchived(archived, Cik, [], CancellationToken.None);
+
+        archive.HasEras.Should().BeFalse();
+        archive.RequiresHistoricalEvidence.Should().BeTrue();
+        archive.RefusesCalendar(balanceEnd, balanceEnd).Should().BeTrue();
+        archive.Resolve(balanceEnd, balanceEnd).Should().BeNull();
+    }
+
+    [Fact]
+    public async Task Read_ArchivedAnnualFact_LeavesTheLiveErasAndFingerprintUnchanged()
+    {
+        var stock = await ImportChangedYearEnd();
+        var reader = CalendarReader(ScopeFactory());
+        var before = await reader.Read(stock.Id, [], CancellationToken.None);
+        var liveEnd = new DateOnly(2020, 6, 30);
+        before.HasEras.Should().BeTrue();
+        before.Resolve(liveEnd, liveEnd).Should().Be((2020, SecFiscalPeriod.FullYear));
+
+        // The archived December span and the live June calendar would both claim FY2020.
+        var archived = await RecordArchive(stock, DocumentType.TenK, new DateOnly(2020, 12, 31));
+        await using (var context = _fixture.CreateDbContext())
+        {
+            var concept = await context
+                .Set<FinancialConcept>()
+                .SingleAsync(concept => concept.Tag == "NetIncomeLoss");
+            context.Add(
+                new FinancialFact
+                {
+                    EquityIssuerId = stock.Id,
+                    FinancialConceptId = concept.Id,
+                    DocumentId = archived.Id,
+                    Unit = "USD",
+                    PeriodType = FactPeriodType.Duration,
+                    PeriodStart = new DateOnly(2020, 1, 1),
+                    PeriodEnd = archived.ReportingForDate,
+                    Value = 1_000_000m,
+                    Form = archived.DocumentType,
+                    FiledDate = archived.ReportingDate,
+                    AccessionNumber = archived.AccessionNumber,
+                    DimensionsKey = "",
+                    FiscalYear = 2020,
+                    FiscalPeriod = SecFiscalPeriod.FullYear,
+                    Source = FinancialFactSource.FilingXbrl,
+                }
+            );
+            await context.SaveChangesAsync();
+        }
+
+        var after = await reader.Read(stock.Id, [], CancellationToken.None);
+
+        after.HasEras.Should().BeTrue();
+        after.Fingerprint.Should().Be(before.Fingerprint);
+        after.Resolve(liveEnd, liveEnd).Should().Be((2020, SecFiscalPeriod.FullYear));
     }
 
     // A January year end. The first company calls the year that ended in January 2017 fiscal 2016, as
@@ -1001,6 +1041,70 @@ public class FinancialFactsImportYearEndRecoveryTests : IAsyncLifetime
         seed.Set<EquityIssuer>().Add(stock);
         await seed.SaveChangesAsync(CancellationToken.None);
         return stock;
+    }
+
+    private async Task<EquityIssuer> ImportChangedYearEnd()
+    {
+        var stock = await Seed();
+        CompanyFactValue Year(string start, string end, string accession, int year, string filed) =>
+            new()
+            {
+                Start = DateOnly.Parse(start),
+                End = DateOnly.Parse(end),
+                Val = 1_000_000m,
+                Accn = accession,
+                Fy = year,
+                Fp = "FY",
+                Form = "10-K",
+                Filed = DateOnly.Parse(filed),
+            };
+        // Charles & Colvard's reports around its move from December to June, as filed.
+        await Import(
+            stock,
+            NetIncome([
+                Year("2015-01-01", "2015-12-31", "0001140361-17-011269", 2016, "2017-03-10"),
+                Year("2016-01-01", "2016-12-31", "0001140361-17-011269", 2016, "2017-03-10"),
+                Year("2016-01-01", "2016-12-31", "0001140361-18-012655", 2017, "2018-03-09"),
+                Year("2017-01-01", "2017-12-31", "0001140361-18-012655", 2017, "2018-03-09"),
+                Year("2017-01-01", "2017-12-31", "0001140361-19-016211", 2019, "2019-09-06"),
+                Year("2018-07-01", "2019-06-30", "0001140361-19-016211", 2019, "2019-09-06"),
+                Year("2018-07-01", "2019-06-30", "0001140361-20-019768", 2020, "2020-09-04"),
+                Year("2019-07-01", "2020-06-30", "0001140361-20-019768", 2020, "2020-09-04"),
+            ])
+        );
+
+        return stock;
+    }
+
+    private async Task<Document> RecordArchive(EquityIssuer stock, DocumentType form, DateOnly end)
+    {
+        await using var context = _fixture.CreateDbContext();
+        var document = new Document
+        {
+            EquityIssuerId = stock.Id,
+            Content = new File
+            {
+                Name = "archived filing",
+                Extension = "txt",
+                ContentType = "text/plain",
+            },
+            DocumentType = form,
+            ReportingDate = end.AddDays(40),
+            ReportingForDate = end,
+            AccessionNumber = $"{Cik}-{end.Year % 100:D2}-999999",
+        };
+        context.Add(
+            new SecArchiveDocument
+            {
+                Document = document,
+                AccessionNumber = document.AccessionNumber,
+                FilingDate = document.ReportingDate,
+                Form = form.DisplayName,
+                FilerCik = Cik.TrimStart('0'),
+            }
+        );
+        await context.SaveChangesAsync();
+        return document;
     }
 
     private async Task SetDisclosure(EquityIssuer stock, int? label)

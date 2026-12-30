@@ -89,6 +89,16 @@ public sealed class CachedListingSeries
     /// <summary>The last date that tail read covered; a later requested end re-reads it.</summary>
     public DateOnly TailReadThrough { get; init; }
 
+    /// <summary>Newest cached date up to <paramref name="date"/>, or null when there is none.</summary>
+    public DateOnly? LastTradedBy(DateOnly date) =>
+        MaxDate <= date
+            ? MaxDate
+            : Segments
+                .SelectMany(segment => segment.Dates)
+                .Where(traded => traded <= date)
+                .Select(traded => (DateOnly?)traded)
+                .Max();
+
     public int RowCount => Segments.Sum(segment => segment.Dates.Length);
 
     public bool TailIsCurrent(DateTime now, DateOnly to) =>
