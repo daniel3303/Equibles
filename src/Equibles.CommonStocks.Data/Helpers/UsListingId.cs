@@ -16,11 +16,21 @@ public static class UsListingId
     public static string NotFound(Guid listingId) =>
         $"No US listing has the listing ID '{listingId}'.";
 
-    /// <summary>How an answer names one listing: its company, ticker, what became of it and its ID.</summary>
-    public static string Describe(string companyName, EquityListing listing)
+    /// <summary>
+    /// How an answer names one listing: its company, ticker, what became of it and its ID. A caller that knows the US ticker
+    /// the company trades under now passes it as <paramref name="currentUsTicker"/>, and an ended listing under another
+    /// ticker is then named by it instead of by its end.
+    /// </summary>
+    public static string Describe(
+        string companyName,
+        EquityListing listing,
+        string currentUsTicker = null
+    )
     {
         var status =
             listing.Active ? "active"
+            : !string.IsNullOrWhiteSpace(currentUsTicker) && currentUsTicker != listing.Ticker
+                ? $"now listed as {currentUsTicker}"
             : listing.DelistedOn is { } day
                 ? $"delisted on {day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)}"
             : "delisted, no date on record";

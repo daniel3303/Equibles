@@ -597,15 +597,14 @@ public class ShortVolumeImportService
 
             if (failedUnmarkedDates.Count > 0)
             {
-                foreach (var row in owedRows)
-                {
-                    if (
+                foreach (
+                    var row in owedRows.Where(row =>
                         row.OwedFrom is { } from
                         && row.OwedThrough is { } through
                         && failedUnmarkedDates.Any(d => from <= d && d <= through)
                     )
-                        pinnedKeys.Add((row.EquityListingId, row.SourceTicker));
-                }
+                )
+                    pinnedKeys.Add((row.EquityListingId, row.SourceTicker));
             }
 
             var unpinnedRows = owedRows
@@ -760,11 +759,10 @@ public class ShortVolumeImportService
         HashSet<(Guid EquityListingId, string SourceTicker)> pinnedKeys
     )
     {
-        foreach (var row in rows)
-        {
-            if (row.OwedThrough is { } through && through >= failedDate)
-                pinnedKeys.Add((row.EquityListingId, row.SourceTicker));
-        }
+        foreach (
+            var row in rows.Where(row => row.OwedThrough is { } through && through >= failedDate)
+        )
+            pinnedKeys.Add((row.EquityListingId, row.SourceTicker));
     }
 
     private static HashSet<(Guid EquityListingId, string SourceTicker)> BuildEligibleClaimKeys(
@@ -780,9 +778,12 @@ public class ShortVolumeImportService
         return keys;
     }
 
-    private DateOnly ResolveFloor()
+    private DateOnly ResolveFloor() => ResolveFloor(_workerOptions);
+
+    /// <summary>The first date to import: the configured one, or FINRA's first consolidated file.</summary>
+    internal static DateOnly ResolveFloor(WorkerOptions workerOptions)
     {
-        var floor = SyncDateResolver.Resolve(default, _workerOptions);
+        var floor = SyncDateResolver.Resolve(default, workerOptions);
         return floor < FirstConsolidatedFileDate ? FirstConsolidatedFileDate : floor;
     }
 
@@ -890,11 +891,12 @@ public class ShortVolumeImportService
         var rows = await coverageRepo.GetOwed(Dataset).ToListAsync(cancellationToken);
         var pruned = false;
         var remaining = new List<FinraListingCoverage>(rows.Count);
-        foreach (var row in rows)
+        foreach (
+            var row in rows.Where(row =>
+                eligibleClaimKeys.Contains((row.EquityListingId, row.SourceTicker))
+            )
+        )
         {
-            // Never prune or drain coverage for a claim not present in this run's active universe.
-            if (!eligibleClaimKeys.Contains((row.EquityListingId, row.SourceTicker)))
-                continue;
             if (FinraListingCoverageCoordinator.PruneEmptyDailyRange(row, floor, endDate, now))
                 pruned = true;
             else
@@ -922,10 +924,12 @@ public class ShortVolumeImportService
             .Where(row => row.OwedFrom <= date && row.OwedThrough >= date)
             .ToListAsync(cancellationToken);
         var changed = false;
-        foreach (var row in owedRows)
+        foreach (
+            var row in owedRows.Where(row =>
+                eligibleClaimKeys.Contains((row.EquityListingId, row.SourceTicker))
+            )
+        )
         {
-            if (!eligibleClaimKeys.Contains((row.EquityListingId, row.SourceTicker)))
-                continue;
             if (FinraListingCoverageCoordinator.AdvanceDailyCursor(row, date, floor, now))
                 changed = true;
         }
@@ -1002,7 +1006,7 @@ public class ShortVolumeImportService
         {
             throw;
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
         {
             _logger.LogError(ex, "Error importing short volume for {Date}", date);
             await _errorReporter.Report(
@@ -1073,7 +1077,7 @@ public class ShortVolumeImportService
         {
             throw;
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
         {
             _logger.LogError(ex, "Error importing short volume for {Date}", date);
             await _errorReporter.Report(
@@ -1528,7 +1532,7 @@ public class ShortVolumeImportService
         current.Market = volume.Market;
     }
 
-    private static Dictionary<Guid, DailyShortVolume> AggregateVolumesByStock(
+    internal static Dictionary<Guid, DailyShortVolume> AggregateVolumesByStock(
         IEnumerable<ShortVolumeRecord> records,
         IReadOnlyDictionary<string, EquityListingReference> tickerMap,
         DateOnly currentDate

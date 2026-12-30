@@ -119,7 +119,8 @@ public class RagSearchTools
         [Description(
             "'ranked' (default): relevance-ranked keyword and semantic search. 'phrase': only excerpts holding the query's words consecutively and in order, ignoring case and punctuation"
         )]
-            string match = "ranked"
+            string match = "ranked",
+        CancellationToken cancellationToken = default
     )
     {
         RetiredTickerMatch retired = null;
@@ -132,11 +133,12 @@ public class RagSearchTools
             },
             "SearchDocuments",
             $"ticker: {ticker}, query: {query}",
-            lead: ListingIdLead.For(_commonStockRepository, ticker)
+            lead: ListingIdLead.For(_commonStockRepository, ticker, cancellationToken)
         );
 
         async Task<string> Read()
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var dateError = ValidateDateRange(startDate, endDate);
             if (dateError != null)
                 return dateError;
@@ -166,7 +168,8 @@ public class RagSearchTools
 
                 (var stock, var venue, filer, _, retired, var filerError) = await ResolveFiler(
                     ticker,
-                    RetiredTickerRead.FilingSearch
+                    RetiredTickerRead.FilingSearch,
+                    cancellationToken: cancellationToken
                 );
                 if (filerError != null)
                     return filerError;
@@ -174,7 +177,11 @@ public class RagSearchTools
                 filerTicker = TickerOf(filer, stock);
                 var fund =
                     venue == null && retired == null
-                        ? await ResolveFund(FundTickerOf(ticker, stock), stock.Id)
+                        ? await ResolveFund(
+                            FundTickerOf(ticker, stock),
+                            stock.Id,
+                            cancellationToken
+                        )
                         : null;
                 outcome = await SearchOrTimeoutFault(
                     () =>
@@ -187,7 +194,8 @@ public class RagSearchTools
                                 ToDateOnly(startDate),
                                 ToDateOnly(endDate),
                                 broadenSparseResults: true,
-                                match: searchMatch
+                                match: searchMatch,
+                                cancellationToken: cancellationToken
                             )
                             : _ragManager.SearchRelevantChunksByFundDetailed(
                                 query,
@@ -198,7 +206,8 @@ public class RagSearchTools
                                 ToDateOnly(startDate),
                                 ToDateOnly(endDate),
                                 broadenSparseResults: true,
-                                match: searchMatch
+                                match: searchMatch,
+                                cancellationToken: cancellationToken
                             ),
                     scoped: true,
                     match: searchMatch,
@@ -218,7 +227,8 @@ public class RagSearchTools
                             parsedTickers,
                             Math.Max(maxResultsPerCompany, 0),
                             broadenSparseResults: true,
-                            match: searchMatch
+                            match: searchMatch,
+                            cancellationToken: cancellationToken
                         ),
                     scoped: false,
                     match: searchMatch,
@@ -237,7 +247,8 @@ public class RagSearchTools
                             filerTicker,
                             startDate,
                             endDate,
-                            parsedTypes
+                            parsedTypes,
+                            cancellationToken
                         )
                         : null;
                 if (scopeNote != null)
@@ -255,7 +266,8 @@ public class RagSearchTools
                 includeDocumentIds: true,
                 maxExcerptChars: maxExcerptChars,
                 includeExcerptLinks: true,
-                query: query
+                query: query,
+                cancellationToken: cancellationToken
             );
             return AppendShortfallNote(
                 context,
@@ -282,12 +294,14 @@ public class RagSearchTools
         [Description(
             "'semantic' (default) for concepts, phrases with words between, or questions; 'exact' for one short literal term on a single line, with precise line numbers"
         )]
-            string searchMode = "semantic"
+            string searchMode = "semantic",
+        CancellationToken cancellationToken = default
     )
     {
         return _runner.Execute(
             async () =>
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 maxResults = McpLimit.Clamp(maxResults);
 
                 // Exact mode uses the same literal scan as the non-tool test seam, so a
@@ -304,12 +318,19 @@ public class RagSearchTools
                         query,
                         maxResults,
                         _excerptLinkBuilder,
-                        maxExcerptChars
+                        maxExcerptChars,
+                        cancellationToken
                     );
                     if (!scan.ReadableNoMatch || !DocumentKeywordScan.WarrantsSemanticRescue(query))
                         return scan.Text;
                     return scan.Text
-                        + await SemanticRescue(query, documentId, maxResults, maxExcerptChars);
+                        + await SemanticRescue(
+                            query,
+                            documentId,
+                            maxResults,
+                            maxExcerptChars,
+                            cancellationToken
+                        );
                 }
                 if (mode != "semantic")
                     return $"Unknown searchMode \"{searchMode}\" — pass 'semantic' (default) or 'exact'.";
@@ -319,7 +340,8 @@ public class RagSearchTools
                             query,
                             documentId,
                             maxResults,
-                            broadenSparseResults: true
+                            broadenSparseResults: true,
+                            cancellationToken: cancellationToken
                         ),
                     scoped: true,
                     query: query
@@ -332,7 +354,7 @@ public class RagSearchTools
                     // about the topic" — tell the caller the ID itself is wrong.
                     var document = await _documentRepository
                         .GetAllIncludingFirstSeen()
-                        .FirstOrDefaultAsync(d => d.Id == documentId);
+                        .FirstOrDefaultAsync(d => d.Id == documentId, cancellationToken);
                     if (document == null)
                     {
                         AnswerOutcome.Mark(AnswerOutcome.UnknownIdentifier, documentId.ToString());
@@ -354,7 +376,8 @@ public class RagSearchTools
                     includeDocumentIds: true,
                     maxExcerptChars: maxExcerptChars,
                     includeExcerptLinks: true,
-                    query: query
+                    query: query,
+                    cancellationToken: cancellationToken
                 );
                 return context
                     + $"_{chunks.Count} excerpt(s) returned (maxResults {maxResults}); excerpts are in document order — pass an excerpt's line number to ReadDocumentLines for surrounding context._"
@@ -372,7 +395,8 @@ public class RagSearchTools
         string query,
         Guid documentId,
         int maxResults,
-        int maxExcerptChars
+        int maxExcerptChars,
+        CancellationToken cancellationToken
     )
     {
         ChunkSearchOutcome fallback;
@@ -382,10 +406,14 @@ public class RagSearchTools
                 query,
                 documentId,
                 Math.Min(maxResults, 3),
-                broadenSparseResults: true
+                broadenSparseResults: true,
+                cancellationToken: cancellationToken
             );
         }
-        catch (Exception exception) when (exception is not OperationCanceledException)
+        catch (Exception exception)
+            when (exception is not OperationCanceledException
+                && !cancellationToken.IsCancellationRequested
+            )
         {
             _logger.LogWarning(
                 exception,
@@ -402,7 +430,8 @@ public class RagSearchTools
             includeDocumentIds: true,
             maxExcerptChars: maxExcerptChars,
             includeExcerptLinks: true,
-            query: query
+            query: query,
+            cancellationToken: cancellationToken
         );
         return "\n\nRelated passages from semantic search (use searchMode 'semantic' for multi-word or conceptual queries, or ReadDocumentLines for exact wording):\n\n"
             + context;
@@ -416,14 +445,16 @@ public class RagSearchTools
         string filerTicker,
         DateTime? startDate,
         DateTime? endDate,
-        IReadOnlyCollection<DocumentType> documentTypes
+        IReadOnlyCollection<DocumentType> documentTypes,
+        CancellationToken cancellationToken
     )
     {
         var scope = await _secDocumentService.CountSearchScope(
             filer,
             startDate,
             endDate,
-            documentTypes
+            documentTypes,
+            cancellationToken
         );
         if (scope.Unindexed > 0)
             return $"{McpFormat.WholeNumber(scope.Unindexed)} matching filing(s) for {filerTicker} were recently ingested and are still being indexed for text search — use ListFilings and ReadDocumentLines to read them now, or retry SearchDocuments shortly.";
@@ -453,7 +484,8 @@ public class RagSearchTools
         [Description(
             "Filing regime key, when a non-US listing is covered by more than one filing source"
         )]
-            string regime = null
+            string regime = null,
+        CancellationToken cancellationToken = default
     )
     {
         RetiredTickerMatch retired = null;
@@ -466,11 +498,12 @@ public class RagSearchTools
             },
             "ListFilings",
             $"ticker: {ticker}, itemNumber: {itemNumber}, query: {query}, regime: {regime}",
-            lead: ListingIdLead.For(_commonStockRepository, ticker)
+            lead: ListingIdLead.For(_commonStockRepository, ticker, cancellationToken)
         );
 
         async Task<string> Read()
         {
+            cancellationToken.ThrowIfCancellationRequested();
             if (page < 1)
                 return $"Invalid page {page} — pages are numbered from 1.";
 
@@ -503,7 +536,8 @@ public class RagSearchTools
                     await ResolveFiler(
                         ticker,
                         RetiredTickerRead.FilingList,
-                        allowRecordedLine: true
+                        allowRecordedLine: true,
+                        cancellationToken: cancellationToken
                     );
                 if (filerError != null)
                     return filerError;
@@ -522,7 +556,7 @@ public class RagSearchTools
                 if (
                     normalizedQuery != null
                     || normalizedRegime != null
-                    || await _listingFilingSource.CoversListing(venue)
+                    || await _listingFilingSource.CoversListing(venue, cancellationToken)
                 )
                 {
                     var listed = await _listingFilingSource.Read(
@@ -539,9 +573,12 @@ public class RagSearchTools
                             normalizedQuery,
                             normalizedRegime,
                             recordedLineNotice
-                        )
+                        ),
+                        cancellationToken
                     );
-                    return parsedType == null ? listed + await FirstSeenNote(filer) : listed;
+                    return parsedType == null
+                        ? listed + await FirstSeenNote(filer, cancellationToken)
+                        : listed;
                 }
             }
             else if (normalizedQuery != null || normalizedRegime != null)
@@ -551,7 +588,8 @@ public class RagSearchTools
                     var filterError = await _listingFilingSource.ValidateStoredOnlyCall(
                         stock,
                         normalizedQuery,
-                        normalizedRegime
+                        normalizedRegime,
+                        cancellationToken
                     );
                     if (filterError != null)
                         return filterError;
@@ -574,7 +612,8 @@ public class RagSearchTools
                     endDate,
                     parsedType,
                     normalizedItemNumber,
-                    includeFirstSeen: firstSeen
+                    includeFirstSeen: firstSeen,
+                    cancellationToken: cancellationToken
                 );
                 documents = await _secDocumentService.GetRecentDocuments(
                     filer,
@@ -584,7 +623,8 @@ public class RagSearchTools
                     page,
                     parsedType,
                     normalizedItemNumber,
-                    includeFirstSeen: firstSeen
+                    includeFirstSeen: firstSeen,
+                    cancellationToken: cancellationToken
                 );
             }
             catch (ApplicationException ex)
@@ -604,10 +644,13 @@ public class RagSearchTools
                         return "No filings are stored.";
                     var empty =
                         $"No documents found for ticker {TickerOf(filer, stock)}"
-                        + await FirstSeenNote(filer);
+                        + await FirstSeenNote(filer, cancellationToken);
                     if (venue == null && _listingFilingSource != null)
                     {
-                        var elsewhere = await _listingFilingSource.ListingsElsewhere(stock);
+                        var elsewhere = await _listingFilingSource.ListingsElsewhere(
+                            stock,
+                            cancellationToken
+                        );
                         if (!string.IsNullOrWhiteSpace(elsewhere))
                             return $"{empty}\n\n{elsewhere}";
                     }
@@ -615,7 +658,10 @@ public class RagSearchTools
                 }
 
                 var scope = stock == null ? "the market-wide corpus" : TickerOf(filer, stock);
-                var unfiltered = await _secDocumentService.CountDocuments(filer);
+                var unfiltered = await _secDocumentService.CountDocuments(
+                    filer,
+                    cancellationToken: cancellationToken
+                );
                 return $"No documents match the given filters for {scope} — {McpFormat.WholeNumber(unfiltered)} document(s) exist without them. Relax documentType/itemNumber/startDate/endDate."
                     + (firstSeen && bounded ? $" {PeriodBounds}" : "");
             }
@@ -672,7 +718,7 @@ public class RagSearchTools
                     + "\n_First seen is the day we first stored each file. The company's own site states no publication date, so it is not one. The list runs by the period covered, latest first."
                     + (bounded ? $" {PeriodBounds}" : "")
                     + "_"
-                : result + (stock == null ? "" : await FirstSeenNote(filer));
+                : result + (stock == null ? "" : await FirstSeenNote(filer, cancellationToken));
         }
     }
 
@@ -680,9 +726,9 @@ public class RagSearchTools
         "startDate and endDate were applied to the period covered, not to the first-seen day.";
 
     // A filer's reports that no list dates among its filings are named once, with how to ask for them.
-    private async Task<string> FirstSeenNote(string filer)
+    private async Task<string> FirstSeenNote(string filer, CancellationToken cancellationToken)
     {
-        var count = await _secDocumentService.CountFirstSeen(filer);
+        var count = await _secDocumentService.CountFirstSeen(filer, cancellationToken);
         if (count == 0)
             return "";
         var types = DocumentType
@@ -766,8 +812,14 @@ public class RagSearchTools
         string RecordedLineNotice,
         RetiredTickerMatch Retired,
         string Error
-    )> ResolveFiler(string ticker, RetiredTickerRead retiredRead, bool allowRecordedLine = false)
+    )> ResolveFiler(
+        string ticker,
+        RetiredTickerRead retiredRead,
+        bool allowRecordedLine = false,
+        CancellationToken cancellationToken = default
+    )
     {
+        cancellationToken.ThrowIfCancellationRequested();
         if (EquityListingSymbol.TryParse(ticker, out _, out _))
         {
             var (venueStock, venue, venueError) = await _commonStockRepository.ResolveListing(
@@ -777,7 +829,10 @@ public class RagSearchTools
                 return (venueStock, venue, EquityListingSymbol.Display(venue), null, null, null);
             if (allowRecordedLine && _listingFilingSource != null)
             {
-                var recorded = await _listingFilingSource.ResolveRecordedListing(ticker);
+                var recorded = await _listingFilingSource.ResolveRecordedListing(
+                    ticker,
+                    cancellationToken
+                );
                 if (recorded != null)
                     return (
                         recorded.Issuer,
@@ -796,7 +851,10 @@ public class RagSearchTools
         // scope.
         if (UsListingId.TryParse(ticker, out var listingId))
         {
-            var (company, listing) = await _commonStockRepository.ResolveUsListingById(listingId);
+            var (company, listing) = await _commonStockRepository.ResolveUsListingById(
+                listingId,
+                cancellationToken
+            );
             return listing != null
                 ? (company, null, listingId.ToString(), null, null, null)
                 : (
@@ -815,7 +873,10 @@ public class RagSearchTools
         var normalizedTicker = McpToolExecutor.NormalizeTicker(ticker);
         if (normalizedTicker == null)
             return (null, null, null, null, null, McpToolExecutor.StockNotFound(ticker));
-        EquityIssuer stock = await _commonStockRepository.GetUsByTicker(normalizedTicker);
+        EquityIssuer stock = await _commonStockRepository.GetUsByTicker(
+            normalizedTicker,
+            cancellationToken
+        );
         if (stock != null)
             return (stock, null, EquityListingSymbol.Display(stock), null, null, null);
 
@@ -878,13 +939,17 @@ public class RagSearchTools
             : null;
 
     // The one fund the asked ticker is a share class of, read before the ticker gives way to its registrant's.
-    private async Task<string> ResolveFund(string ticker, Guid issuerId) =>
+    private async Task<string> ResolveFund(
+        string ticker,
+        Guid issuerId,
+        CancellationToken cancellationToken
+    ) =>
         _fundSeriesRepository == null || ticker == null
             ? null
             : await _fundSeriesRepository
                 .ResolveListedClassTicker(ticker, issuerId)
                 .Select(series => series.SeriesId)
-                .FirstOrDefaultAsync();
+                .FirstOrDefaultAsync(cancellationToken);
 
     private static bool TryParseTickers(
         IReadOnlyCollection<string> tickers,

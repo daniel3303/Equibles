@@ -40,6 +40,24 @@ public class FinraImportPartitionTracker
             .AnyAsync(cancellationToken);
     }
 
+    /// <summary>
+    /// The scopes each date of a dataset is complete for, in one query, for an import whose scope
+    /// differs from date to date.
+    /// </summary>
+    public async Task<ILookup<DateOnly, string>> GetCompletedScopeKeysByDate(
+        string dataset,
+        DateOnly startDate,
+        DateOnly endDate,
+        CancellationToken cancellationToken
+    )
+    {
+        var completed = await _repository
+            .GetRangeByDataset(dataset, startDate, endDate)
+            .Select(partition => new { partition.PartitionDate, partition.ScopeKey })
+            .ToListAsync(cancellationToken);
+        return completed.ToLookup(row => row.PartitionDate, row => row.ScopeKey);
+    }
+
     public async Task MarkImported(
         string dataset,
         string scopeKey,

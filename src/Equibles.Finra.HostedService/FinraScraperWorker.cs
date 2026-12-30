@@ -125,6 +125,8 @@ public class FinraScraperWorker : BaseScraperWorker
             await RunShortInterestImport(stoppingToken);
         await RunOffExchangeVolumeImport(stoppingToken);
         await RefreshListingSymbols(stoppingToken);
+        // After the refresh, so the backfill reads the symbol starts and former symbols just recorded.
+        await RunRetiredShortVolumeBackfill(stoppingToken);
         if (_options.DailyListEnabled)
         {
             await using var scope = ScopeFactory.CreateAsyncScope();
@@ -287,6 +289,30 @@ public class FinraScraperWorker : BaseScraperWorker
         await using var scope = ScopeFactory.CreateAsyncScope();
         var service = scope.ServiceProvider.GetRequiredService<OffExchangeVolumeImportService>();
         await service.Import(stoppingToken);
+    }
+
+    // History only, so a failure is reported and the rest of the cycle goes on.
+    private async Task RunRetiredShortVolumeBackfill(CancellationToken stoppingToken)
+    {
+        if (!_options.RetiredShortVolumeBackfillEnabled)
+            return;
+
+        try
+        {
+            await using var scope = ScopeFactory.CreateAsyncScope();
+            var service =
+                scope.ServiceProvider.GetRequiredService<RetiredShortVolumeImportService>();
+            await service.Import(stoppingToken);
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Backfilling the short volume of retired listings failed");
+            await ErrorReporter.Report(ErrorSource, "RetiredShortVolume.Import", ex);
+        }
     }
 
     // True while today's exact scope partition marker is still missing during the post-close

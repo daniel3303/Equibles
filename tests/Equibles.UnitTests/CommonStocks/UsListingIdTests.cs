@@ -60,4 +60,29 @@ public class UsListingIdTests
             .Should()
             .Be($"Twitter, Inc. (TWTR), delisted on 2022-10-31, listing ID {Id}");
     }
+
+    [Theory]
+    [InlineData(false, "META", "now listed as META")]
+    [InlineData(false, "FB", "delisted on 2022-06-08")]
+    [InlineData(false, " ", "delisted on 2022-06-08")]
+    [InlineData(true, "META", "active")]
+    public void Describe_NamesTheCurrentTickerOfAnEndedListingUnderAnotherOne(
+        bool active,
+        string currentUsTicker,
+        string status
+    )
+    {
+        var listing = new EquityListing
+        {
+            Id = Guid.Parse(Id),
+            Ticker = "FB",
+            Active = active,
+            DelistedOn = active ? null : new DateOnly(2022, 6, 8),
+        };
+
+        UsListingId
+            .Describe("Meta Platforms, Inc.", listing, currentUsTicker)
+            .Should()
+            .Be($"Meta Platforms, Inc. (FB), {status}, listing ID {Id}");
+    }
 }

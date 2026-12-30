@@ -11,11 +11,18 @@ namespace Equibles.Mcp.Helpers;
 public static class ListingIdLead
 {
     /// <summary>Null unless the request is a listing ID; the opening is null when no US listing has it.</summary>
-    public static Func<Task<string>> For(EquityIssuerRepository issuers, string requested) =>
+    public static Func<Task<string>> For(
+        EquityIssuerRepository issuers,
+        string requested,
+        CancellationToken cancellationToken = default
+    ) =>
         UsListingId.TryParse(requested, out var listingId)
             ? async () =>
             {
-                var (stock, listing) = await issuers.ResolveUsListingById(listingId);
+                var (stock, listing) = await issuers.ResolveUsListingById(
+                    listingId,
+                    cancellationToken
+                );
                 return listing == null
                     ? null
                     : UsListingId.Describe(MarkdownTable.EscapeCell(stock.Name), listing);

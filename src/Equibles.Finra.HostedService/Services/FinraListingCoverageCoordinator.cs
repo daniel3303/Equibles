@@ -66,10 +66,13 @@ internal static class FinraListingCoverageCoordinator
     {
         var cutoff = now - TimeSpan.FromDays(Math.Max(0, coalesceDays));
         DateTime? oldest = null;
-        foreach (var row in owedRows)
+        foreach (
+            var row in owedRows.Where(row =>
+                HasDeepDebt(row, floor, recentSessionCutoff) && row.OwedSince != null
+            )
+        )
         {
-            if (!HasDeepDebt(row, floor, recentSessionCutoff) || row.OwedSince is not { } owedSince)
-                continue;
+            var owedSince = row.OwedSince.Value;
             if (oldest == null || owedSince < oldest.Value)
                 oldest = owedSince;
         }

@@ -397,10 +397,12 @@ public class OffExchangeVolumeImportService
         var rows = await coverageRepo.GetOwed(Dataset).ToListAsync(cancellationToken);
         var pruned = false;
         var remaining = new List<FinraListingCoverage>(rows.Count);
-        foreach (var row in rows)
+        foreach (
+            var row in rows.Where(row =>
+                eligibleClaimKeys.Contains((row.EquityListingId, row.SourceTicker))
+            )
+        )
         {
-            if (!eligibleClaimKeys.Contains((row.EquityListingId, row.SourceTicker)))
-                continue;
             if (FinraListingCoverageCoordinator.PruneEmptyWeeklyRange(row, startWeek, endWeek, now))
                 pruned = true;
             else
@@ -429,10 +431,12 @@ public class OffExchangeVolumeImportService
             .Where(row => row.OwedFrom <= week && row.OwedThrough >= week)
             .ToListAsync(cancellationToken);
         var changed = false;
-        foreach (var row in owedRows)
+        foreach (
+            var row in owedRows.Where(row =>
+                eligibleClaimKeys.Contains((row.EquityListingId, row.SourceTicker))
+            )
+        )
         {
-            if (!eligibleClaimKeys.Contains((row.EquityListingId, row.SourceTicker)))
-                continue;
             if (
                 FinraListingCoverageCoordinator.AdvanceWeeklyCursor(
                     row,
