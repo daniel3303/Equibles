@@ -499,8 +499,9 @@ public class ArchivedReportExtractionTests(ParadeDbFixture fixture) : ParadeDbMc
             FiledDate = report.ReportingDate,
             Source = FinancialFactSource.CompanyFacts,
             PeriodType = FactPeriodType.Instant,
-            PeriodStart = end,
-            PeriodEnd = end,
+            // A refusal of the current balance would legitimately keep that balance out.
+            PeriodStart = end.AddYears(-1),
+            PeriodEnd = end.AddYears(-1),
             Unit = "USD",
             Value = 50,
             Rule = nameof(BalanceSheetRule.TotalBelowOwnLine),
@@ -510,7 +511,7 @@ public class ArchivedReportExtractionTests(ParadeDbFixture fixture) : ParadeDbMc
         DbContext.AddRange(checkpoint, liveFact, refusal);
         await DbContext.SaveChangesAsync();
 
-        (await Service(DbContext).ExtractArchived(report, CancellationToken.None)).Should().Be(1);
+        var stored = await Service(DbContext).ExtractArchived(report, CancellationToken.None);
 
         (await DbContext.Set<IssuerCoverStatement>().CountAsync()).Should().Be(0);
         (await DbContext.Set<IssuerCoverEvidence>().CountAsync()).Should().Be(0);
@@ -518,6 +519,7 @@ public class ArchivedReportExtractionTests(ParadeDbFixture fixture) : ParadeDbMc
         await DbContext.Entry(checkpoint).ReloadAsync();
         filer.FilesAsCoRegistrant.Should().BeTrue();
         checkpoint.ImporterVersion.Should().Be(7);
+        stored.Should().Be(1);
         var facts = await Facts();
         facts.Single(fact => fact.DocumentId == report.Id).Value.Should().Be(assets.Value);
         facts.Single(fact => fact.DocumentId == live.Id).Should().BeEquivalentTo(
