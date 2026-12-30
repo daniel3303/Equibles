@@ -184,6 +184,14 @@ public class SecModuleConfiguration : Equibles.Data.IFinancialModule
             .WithMany()
             .HasForeignKey(row => row.EquityIssuerId)
             .OnDelete(DeleteBehavior.Restrict);
+        // Exempt-offerings pagination sorts latest notices by FilingDate and Id;
+        // a partial index lets backward index-only scans serve pages and counts.
+        builder
+            .Entity<FormDFiling>()
+            .HasIndex(row => new { row.FilingDate, row.Id })
+            .HasDatabaseName("IX_FormDFiling_LatestNotice_FilingDate_Id")
+            .HasFilter("\"IsLatestNotice\"")
+            .IsCreatedConcurrently();
         builder.Entity<FormDRelatedPerson>();
         builder.Entity<CrowdfundingOffering>(b =>
         {

@@ -8740,6 +8740,11 @@ namespace Equibles.Migrations.Migrations
 
                     b.HasIndex("FilerCik", "FilingDate");
 
+                    b.HasIndex("FilingDate", "Id")
+                        .HasDatabaseName("IX_FormDFiling_LatestNotice_FilingDate_Id")
+                        .HasFilter("\"IsLatestNotice\"")
+                        .HasAnnotation("Npgsql:CreatedConcurrently", true);
+
                     b.HasIndex("IsLatestNotice", "FilingDate");
 
                     b.ToTable("FormDFiling");
