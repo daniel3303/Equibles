@@ -25,7 +25,8 @@ public sealed class ChangeRefusals(
     public IReadOnlyCollection<DateOnly> ShareBasisChanges { get; init; } = [];
 
     private readonly bool _refusesNothing =
-        totals.Claims.Count == 0 && breaks.Count == 0 && !series.Any(f => f.AsFirstFiled);
+        totals.Claims.Count == 0 && breaks.Count == 0
+        && !series.Any(f => f.AsFirstFiled || BankSumProof.IsVerifiedNegativeRevenue(f));
 
     /// <summary>
     /// Why <paramref name="row"/> may not be set against the same fiscal period
@@ -48,7 +49,9 @@ public sealed class ChangeRefusals(
     }
 
     private ChangeRefusal? Between(FinancialFact row, FinancialFact earlier) =>
-        ShareBasisChanges.Any(day => day > earlier.PeriodEnd && day <= row.PeriodEnd)
+        BankSumProof.IsVerifiedNegativeRevenue(row) || BankSumProof.IsVerifiedNegativeRevenue(earlier)
+            ? ChangeRefusal.VerifiedNegativeBankRevenue
+        : ShareBasisChanges.Any(day => day > earlier.PeriodEnd && day <= row.PeriodEnd)
             ? ChangeRefusal.ShareBasisChanged
         : !totals.Comparable(row, earlier) ? ChangeRefusal.RevenuePartBesideProvenTotal
         // Quarters stay on their own reports, so only a year's change can cross a restated one.
