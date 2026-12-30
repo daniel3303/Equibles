@@ -9,14 +9,17 @@ namespace Equibles.Finra.HostedService.Models;
 /// </summary>
 public sealed class RetiredShortVolumePlan
 {
+    private readonly ILookup<string, RetiredShortVolumeListing> _listings;
     private readonly ILookup<string, EquityListingReference> _activeHolders;
     private readonly ListingSymbolStarts _symbolStarts;
     private readonly ListingFormerSymbols _formerSymbols;
 
+    /// <param name="listings">The US listings planned from, keyed by the exact symbol.</param>
     /// <param name="activeHolders">The active listings of each symbol, keyed by the exact symbol.</param>
     public RetiredShortVolumePlan(
         IReadOnlyList<RetiredShortVolumeAdmission> admitted,
         IReadOnlyList<RetiredShortVolumeRefusal> refused,
+        ILookup<string, RetiredShortVolumeListing> listings,
         ILookup<string, EquityListingReference> activeHolders,
         ListingSymbolStarts symbolStarts,
         ListingFormerSymbols formerSymbols
@@ -24,6 +27,7 @@ public sealed class RetiredShortVolumePlan
     {
         Admitted = admitted;
         Refused = refused;
+        _listings = listings;
         _activeHolders = activeHolders;
         _symbolStarts = symbolStarts;
         _formerSymbols = formerSymbols;
@@ -58,6 +62,24 @@ public sealed class RetiredShortVolumePlan
                 group => group.Single().Listing,
                 StringComparer.Ordinal
             );
+
+    /// <summary>
+    /// The admitted listings the plan no longer holds for: the US listings of their symbol are not the
+    /// ones it was built from, because one traded again, went, changed its dates or joined them.
+    /// </summary>
+    /// <param name="admitted">What <see cref="AdmittedOn"/> returned for a date.</param>
+    /// <param name="current">Every US listing of those symbols as stored now.</param>
+    public HashSet<Guid> Outdated(
+        IReadOnlyDictionary<string, EquityListingReference> admitted,
+        IEnumerable<RetiredShortVolumeListing> current
+    )
+    {
+        var stored = current.ToLookup(listing => listing.Ticker, StringComparer.Ordinal);
+        return admitted
+            .Where(entry => !_listings[entry.Key].ToHashSet().SetEquals(stored[entry.Key]))
+            .Select(entry => entry.Value.EquityListingId)
+            .ToHashSet();
+    }
 
     /// <summary>
     /// Whether one other listing holds the retired listing's symbol on every date of the range.

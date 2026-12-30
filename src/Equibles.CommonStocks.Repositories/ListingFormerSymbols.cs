@@ -1,3 +1,4 @@
+using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 
 namespace Equibles.CommonStocks.Repositories;
@@ -11,6 +12,7 @@ public sealed class ListingFormerSymbols
     public static readonly ListingFormerSymbols None = new([]);
 
     private readonly Dictionary<string, (Guid ListingId, DateOnly From, DateOnly Through)[]> _spans;
+    private readonly ILookup<Guid, (string Ticker, DateOnly Through)> _heldBy;
 
     public ListingFormerSymbols(IEnumerable<EquityListingFormerSymbol> spans)
     {
@@ -25,6 +27,11 @@ public sealed class ListingFormerSymbols
                         .ToArray(),
                 StringComparer.Ordinal
             );
+        _heldBy = _spans
+            .SelectMany(entry =>
+                entry.Value.Select(span => (span.ListingId, Ticker: entry.Key, span.Through))
+            )
+            .ToLookup(span => span.ListingId, span => (span.Ticker, span.Through));
     }
 
     public bool IsEmpty => _spans.Count == 0;
@@ -114,6 +121,22 @@ public sealed class ListingFormerSymbols
         && spans.Any(span =>
             span.ListingId != listingId && span.From <= from && through <= span.Through
         );
+
+    /// <summary>
+    /// The last date the listing is recorded under a symbol other than <paramref name="currentTicker"/>,
+    /// or null when it never was. Former symbols come before the current one, so the current symbol
+    /// did not name the listing on that date or any earlier one. Spans keep the separator-free symbol,
+    /// so one that only spells the current ticker without its separator is not another symbol.
+    /// </summary>
+    public DateOnly? LastUnderAnotherSymbol(Guid listingId, string currentTicker)
+    {
+        if (!_heldBy.Contains(listingId))
+            return null;
+        var current = TickerNormalizer.NormalizeIdentity(currentTicker);
+        return _heldBy[listingId]
+            .Where(span => TickerNormalizer.NormalizeIdentity(span.Ticker) != current)
+            .Max(span => (DateOnly?)span.Through);
+    }
 
     /// <summary>The former symbols <c>Overlay</c> added to <paramref name="admitted"/>.</summary>
     public static Dictionary<string, EquityListingReference> Recovered(

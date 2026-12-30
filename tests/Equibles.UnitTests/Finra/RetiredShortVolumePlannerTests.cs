@@ -74,7 +74,8 @@ public class RetiredShortVolumePlannerTests
         ListingSymbolStarts starts = null,
         ListingFormerSymbols former = null,
         IReadOnlyDictionary<string, EquityListingReference> activeHolders = null,
-        IReadOnlyCollection<string> tickers = null
+        IReadOnlyCollection<string> tickers = null,
+        IEnumerable<(Guid ListingId, DateOnly Date)> stored = null
     ) =>
         RetiredShortVolumePlanner.Plan(
             new RetiredShortVolumePlanInputs
@@ -90,6 +91,7 @@ public class RetiredShortVolumePlannerTests
                 SymbolStarts = starts ?? ListingSymbolStarts.None,
                 FormerSymbols = former ?? ListingFormerSymbols.None,
                 TickersToSync = tickers ?? [],
+                StoredDates = (stored ?? []).ToLookup(row => row.ListingId, row => row.Date),
                 Floor = Floor,
                 DelistedBefore = DelistedBefore,
             }
@@ -216,28 +218,145 @@ public class RetiredShortVolumePlannerTests
         ShouldRefuse(Plan([retired]), RetiredShortVolumeRefusalReason.EmptyAdmittedWindow, retired);
     }
 
-    [Fact]
-    public void Plan_EarlierIssuersClaim_StartsTheWindowAfterItsSlack()
-    {
-        var retired = Retired("REUSE", Delisted);
-        var other = Guid.NewGuid();
-        var lastFiled = new DateOnly(2019, 11, 8);
+    // An earlier holder that last filed on 15 January 2020 and traded on through March.
+    private static readonly DateOnly EarlierLastFiled = new(2020, 1, 15);
 
-        Plan([retired], Claims(("REUSE", other, new DateOnly(2017, 2, 1), lastFiled)))
-            .Admitted.Single()
-            .From.Should()
-            .Be(lastFiled.AddDays(ListingSymbolStartRule.StatementSlackDays + 1));
-        // The listing's own later statements say who holds the symbol now, not since which day.
+    private static ILookup<string, SymbolClaim> EarlierClaim(
+        RetiredShortVolumeListing listing,
+        DateOnly? ownFirst = null
+    )
+    {
+        var earlier = (listing.Ticker, Guid.NewGuid(), new DateOnly(2019, 2, 1), EarlierLastFiled);
+        return ownFirst is { } first
+            ? Claims(earlier, (listing.Ticker, listing.EquityIssuerId, first, new(2021, 5, 3)))
+            : Claims(earlier);
+    }
+
+    private static IEnumerable<(Guid, DateOnly)> Days(
+        RetiredShortVolumeListing listing,
+        DateOnly from,
+        DateOnly through
+    ) =>
+        Enumerable
+            .Range(0, through.DayNumber - from.DayNumber + 1)
+            .Select(offset => (listing.Id, from.AddDays(offset)));
+
+    [Fact]
+    public void Plan_StoredRowsBreakBetweenHolders_StartsAtTheListingsOwnRun()
+    {
+        // The earlier holder traded two months past its last filing plus the slack.
+        var retired = Retired("REUSE", Delisted);
+
+        var plan = Plan(
+            [retired],
+            EarlierClaim(retired),
+            stored: Days(retired, new(2020, 1, 2), new(2020, 3, 20))
+                .Concat(Days(retired, new(2020, 6, 1), new(2020, 7, 1)))
+        );
+
+        plan.Admitted.Should()
+            .Equal([new RetiredShortVolumeAdmission(retired.Reference, new(2020, 6, 1), Delisted)]);
+    }
+
+    [Fact]
+    public void Plan_HalfFinishedBackfill_KeepsTheDatesItHasNotReached()
+    {
+        // The newest dates are filed first. Behind an earlier holder's rows they look like the
+        // listing's whole run, which must not move its start up to them.
+        var retired = Retired("REUSE", Delisted);
+        var ownFirst = new DateOnly(2020, 6, 10);
+        var earlierRows = Days(retired, new(2020, 1, 2), new(2020, 3, 20)).ToList();
+        var filed = Days(retired, new(2021, 3, 1), Delisted);
+
+        foreach (var stored in new[] { earlierRows, [.. earlierRows, .. filed] })
+            Plan([retired], EarlierClaim(retired, ownFirst), stored: stored)
+                .Admitted.Single()
+                .From.Should()
+                .Be(ownFirst);
+    }
+
+    [Fact]
+    public void Plan_EarlierHoldersRowsPastTheListingDate_StartAfterThem()
+    {
+        var retired = Retired("REUSE", Delisted, listedOn: new DateOnly(2020, 2, 3));
+
         Plan(
             [retired],
-            Claims(
-                ("REUSE", other, new DateOnly(2017, 2, 1), lastFiled),
-                ("REUSE", retired.EquityIssuerId, lastFiled.AddDays(5), new DateOnly(2021, 5, 3))
-            )
+            EarlierClaim(retired),
+            stored: Days(retired, new(2020, 1, 2), new(2020, 3, 20))
+                .Concat(Days(retired, new(2020, 6, 1), Delisted))
         )
             .Admitted.Single()
             .From.Should()
-            .Be(lastFiled.AddDays(ListingSymbolStartRule.StatementSlackDays + 1));
+            .Be(new DateOnly(2020, 3, 21));
+    }
+
+    [Theory]
+    // The own issuer's first statement, and never before the slack after the earlier one's last.
+    [InlineData("2020-06-10", "2020-06-10")]
+    [InlineData("2020-01-20", "2020-02-15")]
+    public void Plan_NothingStoredNorListed_StartsAtTheOwnIssuersFirstStatement(
+        string ownFirst,
+        string from
+    )
+    {
+        var retired = Retired("REUSE", Delisted);
+
+        Plan([retired], EarlierClaim(retired, DateOnly.Parse(ownFirst)))
+            .Admitted.Single()
+            .From.Should()
+            .Be(DateOnly.Parse(from));
+    }
+
+    [Fact]
+    public void Plan_NothingShowsWhenTheListingTookOver_IsRefused()
+    {
+        var retired = Retired("REUSE", Delisted);
+
+        ShouldRefuse(
+            Plan([retired], EarlierClaim(retired)),
+            RetiredShortVolumeRefusalReason.ConflictingIssuerEvidence,
+            retired
+        );
+    }
+
+    [Fact]
+    public void Plan_EarlierClaimEndingBeforeTheFirstImportedDate_StillNeedsAStart()
+    {
+        // The earlier holder may trade on past the first file, which says nothing about who did.
+        var retired = Retired("REUSE", Delisted);
+        var earlier = ("REUSE", Guid.NewGuid(), new DateOnly(2016, 2, 1), Floor.AddDays(-40));
+        var ownFirst = new DateOnly(2019, 7, 1);
+
+        ShouldRefuse(
+            Plan([retired], Claims(earlier)),
+            RetiredShortVolumeRefusalReason.ConflictingIssuerEvidence,
+            retired
+        );
+        Plan(
+            [retired],
+            Claims(earlier, ("REUSE", retired.EquityIssuerId, ownFirst, new DateOnly(2021, 5, 3)))
+        )
+            .Admitted.Single()
+            .From.Should()
+            .Be(ownFirst);
+    }
+
+    [Fact]
+    public void Plan_RecordedStartOrLaterSibling_SettlesTheEarlierClaim()
+    {
+        var retired = Retired("REUSE", Delisted);
+        var startsOn = EarlierLastFiled.AddDays(4);
+        var sibling = Retired("REUSE", new DateOnly(2020, 4, 30));
+
+        Plan([retired], EarlierClaim(retired), Starts(retired, startsOn))
+            .Admitted.Single()
+            .From.Should()
+            .Be(startsOn);
+        Plan([retired, sibling], EarlierClaim(retired))
+            .Admitted.Single(entry => entry.Listing == retired.Reference)
+            .From.Should()
+            .Be(new DateOnly(2020, 5, 1));
     }
 
     [Fact]
@@ -293,17 +412,14 @@ public class RetiredShortVolumePlannerTests
         ShouldRefuse(plan, RetiredShortVolumeRefusalReason.ConflictingIssuerEvidence, retired);
     }
 
-    [Theory]
-    // First stated once the slack after the delisting is over, and over well before the window.
-    [InlineData("2021-07-31", "2026-02-01")]
-    [InlineData("2016-02-01", "2018-07-01")]
-    public void Plan_ClaimClearOfTheWindow_ChangesNothing(string first, string last)
+    [Fact]
+    public void Plan_ClaimFirstStatedPastTheSlackAfterTheDelisting_ChangesNothing()
     {
         var retired = Retired("CLEAR", Delisted);
 
         Plan(
             [retired],
-            Claims(("CLEAR", Guid.NewGuid(), DateOnly.Parse(first), DateOnly.Parse(last)))
+            Claims(("CLEAR", Guid.NewGuid(), new DateOnly(2021, 7, 31), new DateOnly(2026, 2, 1)))
         )
             .Admitted.Should()
             .Equal(new RetiredShortVolumeAdmission(retired.Reference, Floor, Delisted));
@@ -336,6 +452,34 @@ public class RetiredShortVolumePlannerTests
             RetiredShortVolumeRefusalReason.ConflictingIssuerEvidence,
             retired
         );
+    }
+
+    [Fact]
+    public void Plan_OtherSpellingFromAnotherTime_DoesNotExplainAClaimAway()
+    {
+        var retired = Retired("ABCPA", Delisted);
+        var other = Guid.NewGuid();
+        var claims = Claims(("ABCPA", other, new DateOnly(2021, 2, 1), new DateOnly(2021, 8, 2)));
+        var preferred = Active("ABC-PA", other);
+
+        foreach (
+            var elsewhen in new[]
+            {
+                preferred with
+                {
+                    ListedOn = new DateOnly(2024, 3, 1),
+                },
+                Retired("ABC-PA", new DateOnly(2019, 3, 1), issuerId: other),
+            }
+        )
+            ShouldRefuse(
+                Plan([retired, elsewhen], claims),
+                RetiredShortVolumeRefusalReason.ConflictingIssuerEvidence,
+                retired
+            );
+        Plan([retired, preferred with { ListedOn = new DateOnly(2021, 1, 20) }], claims)
+            .Admitted.Should()
+            .ContainSingle();
     }
 
     [Fact]
@@ -417,6 +561,89 @@ public class RetiredShortVolumePlannerTests
     }
 
     [Fact]
+    public void Plan_ListingRenamedBeforeItRetired_IsNamedByItsLastSymbolOnlyAfterTheOthers()
+    {
+        var retired = Retired("NEW", Delisted);
+        var heldThrough = new DateOnly(2021, 3, 31);
+
+        var plan = Plan(
+            [retired],
+            former: Former("OLD", (retired.Id, new DateOnly(2020, 1, 2), heldThrough))
+        );
+
+        // Neither while it was OLD nor before: a former symbol always precedes the current one.
+        plan.AdmittedOn(new DateOnly(2019, 6, 3)).Should().BeEmpty();
+        plan.AdmittedOn(new DateOnly(2020, 6, 1)).Should().BeEmpty();
+        plan.AdmittedOn(heldThrough).Should().BeEmpty();
+        plan.AdmittedOn(heldThrough.AddDays(1))["NEW"].Should().Be(retired.Reference);
+    }
+
+    [Fact]
+    public void Plan_ListingUnderAnotherSymbolThroughItsDelisting_IsRefused()
+    {
+        var retired = Retired("NEW", Delisted);
+
+        ShouldRefuse(
+            Plan(
+                [retired],
+                former: new([
+                    Span(retired, "OLDER", new DateOnly(2018, 1, 2), new DateOnly(2019, 12, 31)),
+                    Span(retired, "OLD", new DateOnly(2020, 1, 2), Delisted),
+                ])
+            ),
+            RetiredShortVolumeRefusalReason.EmptyAdmittedWindow,
+            retired
+        );
+    }
+
+    [Fact]
+    public void Plan_FormerSymbolThatOnlyDropsTheSeparator_IsNoOtherSymbol()
+    {
+        var retired = Retired("BRX-B", Delisted);
+
+        Plan([retired], former: Former("BRXB", (retired.Id, Floor, Delisted)))
+            .Admitted.Should()
+            .ContainSingle();
+    }
+
+    private static EquityListingFormerSymbol Span(
+        RetiredShortVolumeListing listing,
+        string ticker,
+        DateOnly from,
+        DateOnly through
+    ) =>
+        new()
+        {
+            EquityListingId = listing.Id,
+            Ticker = ticker,
+            HeldFrom = from,
+            HeldThrough = through,
+            EvidenceSource = "test",
+        };
+
+    [Fact]
+    public void Outdated_AnyChangeToTheListingsOfASymbol_NamesItsAdmittedListing()
+    {
+        var kept = Retired("KEPT", Delisted);
+        var changed = Retired("MOVE", Delisted);
+        var plan = Plan([kept, changed]);
+        var admitted = plan.AdmittedOn(Delisted);
+
+        plan.Outdated(admitted, [changed, kept]).Should().BeEmpty();
+        foreach (
+            var current in new RetiredShortVolumeListing[][]
+            {
+                [changed with { Active = true, DelistedOn = null }],
+                [changed with { DelistedOn = Delisted.AddDays(-1) }],
+                [changed, Active("MOVE")],
+                [changed, Retired("MOVE", null)],
+                [],
+            }
+        )
+            plan.Outdated(admitted, [kept, .. current]).Should().Equal(changed.Id);
+    }
+
+    [Fact]
     public void AdmittedOn_TwoRetiredListingsOfOneSymbol_NamesNeither()
     {
         var first = Retired("TWICE", Delisted).Reference;
@@ -424,6 +651,7 @@ public class RetiredShortVolumePlannerTests
         var plan = new RetiredShortVolumePlan(
             [new(first, Floor, Delisted), new(second, Delisted, Delisted)],
             [],
+            Array.Empty<RetiredShortVolumeListing>().ToLookup(listing => listing.Ticker),
             Array.Empty<EquityListingReference>().ToLookup(listing => listing.ListedTicker),
             ListingSymbolStarts.None,
             ListingFormerSymbols.None
@@ -446,5 +674,21 @@ public class RetiredShortVolumePlannerTests
 
         plan.Admitted.Select(entry => entry.Listing).Should().Equal(wanted.Reference);
         ShouldRefuse(plan, RetiredShortVolumeRefusalReason.SymbolHeldByAnotherListing, held);
+    }
+
+    [Fact]
+    public void Plan_TickerFilter_KeepsLetterCaseAndIgnoresBlanks()
+    {
+        var preferred = Retired("TpC", Delisted);
+        var common = Retired("TPC", Delisted);
+
+        Plan([preferred, common], tickers: [" TpC ", ""])
+            .Admitted.Select(entry => entry.Listing)
+            .Should()
+            .Equal(preferred.Reference);
+        Plan([preferred, common], tickers: ["TPC"])
+            .Admitted.Select(entry => entry.Listing)
+            .Should()
+            .Equal(common.Reference);
     }
 }

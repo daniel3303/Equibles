@@ -15,10 +15,9 @@ public static class RetiredShortVolumePlanner
 {
     public static RetiredShortVolumePlan Plan(RetiredShortVolumePlanInputs inputs)
     {
-        var requested =
-            inputs.TickersToSync?.Count > 0
-                ? inputs.TickersToSync.ToHashSet(StringComparer.Ordinal)
-                : null;
+        var requested = FinraImportScope
+            .NormalizeRetiredTickers(inputs.TickersToSync)
+            .ToHashSet(StringComparer.Ordinal);
         // The current map leaves out a symbol two active listings share, but either may hold it, so
         // every active listing counts as a holder of its own symbol too.
         var activeHolders = inputs
@@ -30,12 +29,10 @@ public static class RetiredShortVolumePlanner
             )
             .Distinct()
             .ToLookup(entry => entry.Symbol, entry => entry.Listing, StringComparer.Ordinal);
-        var spellings = inputs
+        var linesOfIssuers = inputs
             .Listings.Where(listing => TickerNormalizer.NormalizeIdentity(listing.Ticker) != null)
-            .ToLookup(
-                listing =>
-                    (listing.EquityIssuerId, TickerNormalizer.NormalizeIdentity(listing.Ticker)),
-                listing => DashSpelling(listing.Ticker)
+            .ToLookup(listing =>
+                (listing.EquityIssuerId, TickerNormalizer.NormalizeIdentity(listing.Ticker))
             );
 
         var admitted = new List<RetiredShortVolumeAdmission>();
@@ -43,7 +40,7 @@ public static class RetiredShortVolumePlanner
         var retiredBySymbol = inputs
             .Listings.Where(listing => !listing.Active && !string.IsNullOrEmpty(listing.Ticker))
             .GroupBy(listing => listing.Ticker, StringComparer.Ordinal)
-            .Where(group => requested == null || requested.Contains(group.Key))
+            .Where(group => requested.Count == 0 || requested.Contains(group.Key))
             .OrderBy(group => group.Key, StringComparer.Ordinal);
         foreach (var group in retiredBySymbol)
         {
@@ -60,7 +57,7 @@ public static class RetiredShortVolumePlanner
                     ?? WindowRefusal(
                         candidate,
                         siblings,
-                        ClaimsOn(candidate, inputs.Claims, spellings),
+                        ClaimsOn(candidate, inputs.Claims, linesOfIssuers),
                         inputs,
                         out from
                     );
@@ -87,6 +84,7 @@ public static class RetiredShortVolumePlanner
         return new RetiredShortVolumePlan(
             admitted,
             refused,
+            inputs.Listings.ToLookup(listing => listing.Ticker, StringComparer.Ordinal),
             activeHolders,
             inputs.SymbolStarts,
             inputs.FormerSymbols
@@ -123,34 +121,58 @@ public static class RetiredShortVolumePlanner
     )
     {
         var through = candidate.DelistedOn.Value;
-        from = new[]
+        // Both say when the symbol began to name this listing.
+        var ownStart = new[]
         {
-            inputs.Floor,
             candidate.ListedOn,
             inputs.SymbolStarts.StartOf(candidate.Reference),
-            siblings
-                .Where(sibling => sibling.DelistedOn < through)
-                .Max(sibling => sibling.DelistedOn)
-                ?.AddDays(1),
-        }
-            .Max()
-            .Value;
+        }.Max();
+        var afterSibling = siblings
+            .Where(sibling => sibling.DelistedOn < through)
+            .Max(sibling => sibling.DelistedOn)
+            ?.AddDays(1);
+        var afterFormerSymbol = inputs
+            .FormerSymbols.LastUnderAnotherSymbol(candidate.Id, candidate.Ticker)
+            ?.AddDays(1);
+        from = new[] { inputs.Floor, ownStart, afterSibling, afterFormerSymbol }.Max().Value;
         if (from > through)
             return RetiredShortVolumeRefusalReason.EmptyAdmittedWindow;
 
-        if (AfterOtherIssuers(candidate, from, claims) is not { } proven)
+        var proven = AfterOtherIssuers(candidate, from, ownStart, afterSibling, claims);
+        var storedDates = inputs
+            .StoredDates[candidate.Id]
+            .Where(date => date <= through)
+            .Order()
+            .ToList();
+        if (Derive(storedDates, candidate.EquityIssuerId, claims) is { } stored)
+            // The stored rows show an earlier holder's run and a later one. The later run is the start
+            // only when nothing else says it: this backfill files the newest dates first, so its own
+            // unfinished rows form such a run, and starting there would drop every older date.
+            proven = proven is { } start
+                ? Later(start, stored.EarlierHolder.End.AddDays(1))
+                : AfterOtherIssuers(
+                    candidate,
+                    Later(from, stored.StartsOn),
+                    stored.StartsOn,
+                    afterSibling,
+                    claims
+                );
+        if (proven is not { } first)
             return RetiredShortVolumeRefusalReason.ConflictingIssuerEvidence;
-        from = proven;
-        return null;
+        from = first;
+        return from > through ? RetiredShortVolumeRefusalReason.EmptyAdmittedWindow : null;
     }
 
-    // The first date from the given one on that no other issuer's cover pages vouch for, or null when
-    // they leave none. An issuer's filings vouch for the slack days either side of them. Its claim
-    // ends in a clean date only when it stopped before the delisting and before the listing's own
-    // issuer first stated the symbol; otherwise the two overlap and nothing tells their dates apart.
+    private static DateOnly Later(DateOnly one, DateOnly other) => one > other ? one : other;
+
+    // The first date from the given one on that belongs to the listing despite the other issuers that
+    // stated its symbol, or null when none does. An issuer's filings vouch for the slack days either
+    // side of them, and it may trade on for months after its last one.
     private static DateOnly? AfterOtherIssuers(
         RetiredShortVolumeListing candidate,
         DateOnly from,
+        DateOnly? ownStart,
+        DateOnly? afterSibling,
         IReadOnlyCollection<SymbolClaim> claims
     )
     {
@@ -158,43 +180,69 @@ public static class RetiredShortVolumePlanner
         var ownFirst = claims
             .Where(claim => claim.EquityIssuerId == candidate.EquityIssuerId)
             .Min(claim => (DateOnly?)claim.FirstFiled);
-        var reaching = claims
+        var others = claims
             .Where(claim =>
                 claim.EquityIssuerId != candidate.EquityIssuerId
                 && claim.FirstFiled <= through.AddDays(StatementSlackDays)
-                && claim.LastFiled.DayNumber + StatementSlackDays >= from.DayNumber
             )
             .ToList();
-        if (reaching.Any(claim => claim.LastFiled >= through || ownFirst <= claim.LastFiled))
+        // A claim still made at the delisting, or beside the listing's own issuer's, overlaps it, and
+        // nothing tells their dates apart.
+        if (
+            others.Any(claim =>
+                claim.LastFiled.AddDays(StatementSlackDays) >= from
+                && (claim.LastFiled >= through || ownFirst <= claim.LastFiled)
+            )
+        )
             return null;
 
-        // A listing date after the other issuer's last statement already proves the later start.
-        var clear = reaching
-            .Where(claim => !(candidate.ListedOn > claim.LastFiled))
-            .Select(claim => claim.LastFiled.AddDays(StatementSlackDays + 1))
+        // An earlier claim is over once something shows the listing began, or another holder ended,
+        // after it. The first imported date shows neither, so a claim that ended before it still
+        // counts. Without such proof only the own issuer's first statement tells the holders apart.
+        var open = others
+            .Where(claim =>
+                !(ownStart > claim.LastFiled)
+                && !(afterSibling > claim.LastFiled.AddDays(StatementSlackDays))
+            )
+            .ToList();
+        if (open.Count == 0)
+            return from;
+        if (ownFirst is not { } stated)
+            return null;
+
+        var clear = open.Select(claim => claim.LastFiled.AddDays(StatementSlackDays + 1))
+            .Append(stated)
             .Append(from)
             .Max();
         return clear <= through ? clear : null;
     }
 
     // Evidence keeps only the separator-free symbol, so ABC-PA and ABCPA read alike. An issuer whose
-    // own lines spell the symbol differently from the candidate, and never like it, stated its own
-    // line, not the candidate's (the rule of ListingSymbolStartDeriver, with letter case kept).
+    // lines at the time of a claim spell the symbol differently from the candidate, and never like it,
+    // stated its own line, not the candidate's. A line it listed only later explains no earlier claim.
+    // This is the rule of ListingSymbolStartDeriver with letter case and dates kept.
     private static List<SymbolClaim> ClaimsOn(
         RetiredShortVolumeListing candidate,
         ILookup<string, SymbolClaim> claims,
-        ILookup<(Guid, string), string> spellings
+        ILookup<(Guid, string), RetiredShortVolumeListing> linesOfIssuers
     )
     {
         var symbol = TickerNormalizer.NormalizeIdentity(candidate.Ticker) ?? "";
         var spelled = DashSpelling(candidate.Ticker);
         return claims[symbol]
             .Where(claim =>
-                !spellings.Contains((claim.EquityIssuerId, symbol))
-                || spellings[(claim.EquityIssuerId, symbol)].Contains(spelled)
-            )
+            {
+                var lines = linesOfIssuers[(claim.EquityIssuerId, symbol)]
+                    .Where(line => MayHaveTradedDuring(line, claim))
+                    .ToList();
+                return lines.Count == 0 || lines.Any(line => DashSpelling(line.Ticker) == spelled);
+            })
             .ToList();
     }
+
+    private static bool MayHaveTradedDuring(RetiredShortVolumeListing line, SymbolClaim claim) =>
+        !(line.ListedOn > claim.LastFiled.AddDays(StatementSlackDays))
+        && (line.Active || !(line.DelistedOn < claim.FirstFiled.AddDays(-StatementSlackDays)));
 
     private static string DashSpelling(string ticker) => ticker.Replace('.', '-');
 }

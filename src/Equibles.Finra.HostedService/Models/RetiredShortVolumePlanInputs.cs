@@ -28,6 +28,14 @@ public sealed record RetiredShortVolumePlanInputs
     public ILookup<string, ListingSymbolStartRule.SymbolClaim> Claims { get; init; } =
         Array.Empty<ListingSymbolStartRule.SymbolClaim>().ToLookup(_ => string.Empty);
 
+    /// <summary>
+    /// The dates of the daily short-volume rows already stored under each listing's own symbol, for the
+    /// listings whose symbol another issuer stated too. A listing that was active before keeps the rows
+    /// an earlier holder's symbol filed under it, and the break between the two shows where it began.
+    /// </summary>
+    public ILookup<Guid, DateOnly> StoredDates { get; init; } =
+        Array.Empty<DateOnly>().ToLookup(_ => Guid.Empty);
+
     /// <summary>The exact symbols to import, or empty for all.</summary>
     public IReadOnlyCollection<string> TickersToSync { get; init; } = [];
 

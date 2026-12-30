@@ -3,6 +3,7 @@ using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.Core.Calendars;
 using Equibles.Core.Configuration;
+using Equibles.Data;
 using Equibles.Errors.BusinessLogic;
 using Equibles.Finra.Data.Models;
 using Equibles.Finra.HostedService.Configuration;
@@ -277,33 +278,104 @@ public class RetiredShortVolumeImportServiceTests : ParadeDbMcpTestBase
         TakeRequestedDates().Should().Equal(unpublished, unavailable, malformed);
     }
 
-    [Fact]
-    public async Task Import_ListingTradingAgain_GetsNoRows()
+    // Runs a directory change while the pass reads its first file, after the plan was built.
+    private void WhileReading(
+        Func<EquiblesFinancialDbContext, Task> change,
+        params string[] symbols
+    )
     {
-        var retired = await Seed("BACK", Delisted);
-        // It returns while the pass fetches its first file, after the plan admitted it.
+        var changed = false;
         _finraClient
             .GetDailyShortVolume(Arg.Any<DateOnly>(), Arg.Any<CancellationToken>())
             .Returns(async _ =>
             {
-                await using var other = Fixture.CreateDbContext();
-                await other
-                    .Set<EquityListing>()
-                    .Where(row => row.Id == retired.Id)
-                    .ExecuteUpdateAsync(set =>
-                        set.SetProperty(row => row.Active, true)
-                            .SetProperty(row => row.DelistedOn, (DateOnly?)null)
-                    );
-                return new List<ShortVolumeRecord> { Record("BACK", 100, "Q") };
+                if (!changed)
+                {
+                    changed = true;
+                    await using var other = Fixture.CreateDbContext();
+                    await change(other);
+                }
+                return symbols.Select(symbol => Record(symbol, 100, "Q")).ToList();
             });
+    }
+
+    private static Task TradeAgain(EquiblesFinancialDbContext db, EquityListing listing) =>
+        db.Set<EquityListing>()
+            .Where(row => row.Id == listing.Id)
+            .ExecuteUpdateAsync(set =>
+                set.SetProperty(row => row.Active, true)
+                    .SetProperty(row => row.DelistedOn, (DateOnly?)null)
+            );
+
+    [Theory]
+    // Whether or not the returning listing is in the files, the date's scope names it.
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Import_PlannedListingTradesAgain_LeavesItsDatesForTheNextPlan(bool inTheFiles)
+    {
+        var back = await Seed("BACK", Delisted);
+        var stays = await Seed("STAY", Delisted);
+        WhileReading(db => TradeAgain(db, back), inTheFiles ? ["STAY", "BACK"] : ["STAY"]);
+
+        await Import();
+
+        (await Rows(back)).Should().BeEmpty();
+        (await Rows(stays)).Should().HaveCount(8);
+        (await Partitions()).Should().BeEmpty("their scope names a listing that was not filed");
+
+        TakeRequestedDates();
+        await Import();
+        TakeRequestedDates().Should().HaveCount(8);
+        (await Rows(back)).Should().BeEmpty();
+        (await Partitions()).Should().HaveCount(8, "the new plan no longer names it");
+    }
+
+    [Fact]
+    public async Task Import_NewHolderOfAPlannedSymbol_KeepsTheRetiredListingOut()
+    {
+        var retired = await Seed("GONE", Delisted);
+        WhileReading(
+            async db =>
+            {
+                db.Add(
+                    Equibles.TestSupport.EquityIssuerSeed.Create(
+                        Cik: "0000990099",
+                        Ticker: "GONE",
+                        Name: "New Holder Inc."
+                    )
+                );
+                await db.SaveChangesAsync();
+            },
+            "GONE"
+        );
 
         await Import();
 
         (await Rows(retired)).Should().BeEmpty();
-        (await Partitions()).Should().HaveCount(8, "the files were read, only the listing left");
-        TakeRequestedDates();
-        await Import();
-        TakeRequestedDates().Should().BeEmpty();
+        (await Partitions()).Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task Import_DirectoryWriteUnderWay_WaitsForItBeforeFiling()
+    {
+        var retired = await Seed("BACK", Delisted);
+        FilesCarry(Record("BACK", 100, "Q"));
+        DbContext.ChangeTracker.Clear();
+        await using var writer = Fixture.CreateDbContext();
+        await using var transaction = await new EquityIssuerRepository(
+            writer
+        ).BeginDirectoryIdentityWrite();
+        await TradeAgain(writer, retired);
+
+        var import = Task.Run(() => Service().Import(CancellationToken.None));
+        var heldBack = await FundImports.IsHeldBack(Fixture, import);
+        await transaction.CommitAsync();
+        await import;
+
+        heldBack.Should().BeTrue();
+        DbContext.ChangeTracker.Clear();
+        (await Rows(retired)).Should().BeEmpty();
+        (await Partitions()).Should().BeEmpty();
     }
 
     [Fact]
@@ -328,6 +400,7 @@ public class RetiredShortVolumeImportServiceTests : ParadeDbMcpTestBase
     {
         var started = await Seed("START", Delisted);
         var tightened = await Seed("CLAIM", Delisted);
+        var stored = await Seed("RUNS", Delisted);
         var former = await Seed("OLDV", Delisted);
         var undated = await Seed("ROCC", Delisted);
         await Seed("ROCC", null);
@@ -354,22 +427,30 @@ public class RetiredShortVolumeImportServiceTests : ParadeDbMcpTestBase
                 EvidenceSource = "test",
             }
         );
-        var claimant = await DbContext
-            .Set<EquityListing>()
-            .Where(row => row.Id == late.Id)
-            .Select(row => row.Security.EquityIssuerId)
-            .SingleAsync();
-        foreach (var filed in new[] { new DateOnly(2020, 2, 3), new DateOnly(2021, 5, 26) })
+        foreach (
+            var (issuerId, ticker, filed) in new[]
+            {
+                (late.Security.EquityIssuerId, "CLAIM", new DateOnly(2020, 2, 3)),
+                (late.Security.EquityIssuerId, "CLAIM", new DateOnly(2021, 5, 26)),
+                (tightened.Security.EquityIssuerId, "CLAIM", new DateOnly(2021, 6, 25)),
+                (late.Security.EquityIssuerId, "RUNS", new DateOnly(2021, 1, 15)),
+            }
+        )
             DbContext.Add(
                 new EquityIssuerTickerEvidence
                 {
-                    EquityIssuerId = claimant,
-                    Ticker = "CLAIM",
+                    EquityIssuerId = issuerId,
+                    Ticker = ticker,
                     FiledDate = filed,
                     SourceDocumentId = Guid.NewGuid(),
                     AccessionNumber = "0000990100-21-000001",
                 }
             );
+        // The earlier holder's rows, then the listing's own, and one under a symbol it had before.
+        await Store(stored, "RUNS", new DateOnly(2021, 1, 20));
+        await Store(stored, "PRIOR", new DateOnly(2021, 5, 3));
+        await Store(stored, "RUNS", new DateOnly(2021, 6, 23));
+        await Store(stored, "RUNS", new DateOnly(2021, 6, 24));
         await DbContext.SaveChangesAsync();
         DbContext.ChangeTracker.Clear();
 
@@ -380,6 +461,7 @@ public class RetiredShortVolumeImportServiceTests : ParadeDbMcpTestBase
             .BeEquivalentTo([
                 (started.Id, startsOn, Delisted),
                 (tightened.Id, new DateOnly(2021, 6, 26), Delisted),
+                (stored.Id, new DateOnly(2021, 6, 23), Delisted),
                 (former.Id, Floor, Delisted),
             ]);
         plan.Refused.Select(row => (row.Listing.EquityListingId, row.Reason))
@@ -388,10 +470,10 @@ public class RetiredShortVolumeImportServiceTests : ParadeDbMcpTestBase
                 (undated.Id, RetiredShortVolumeRefusalReason.UndatedInactiveSibling),
                 (held.Id, RetiredShortVolumeRefusalReason.SymbolHeldByAnotherListing),
             ]);
-        plan.AdmittedOn(startsOn).Keys.Should().Equal("START");
-        plan.AdmittedOn(startsOn.AddDays(1)).Keys.Should().BeEquivalentTo("START", "OLDV");
+        plan.AdmittedOn(startsOn).Keys.Should().BeEquivalentTo("START", "RUNS");
+        plan.AdmittedOn(startsOn.AddDays(1)).Keys.Should().BeEquivalentTo("START", "RUNS", "OLDV");
         _finraClient.ReceivedCalls().Should().BeEmpty();
         (await Partitions()).Should().BeEmpty();
-        (await DbContext.Set<DailyShortVolume>().AnyAsync()).Should().BeFalse();
+        (await DbContext.Set<DailyShortVolume>().CountAsync()).Should().Be(4);
     }
 }

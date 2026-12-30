@@ -1,5 +1,6 @@
 using System.Net;
 using Equibles.CommonStocks.Data.Helpers;
+using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.Core.AutoWiring;
 using Equibles.Core.Calendars;
@@ -128,36 +129,56 @@ public class RetiredShortVolumeImportService
         using var scope = _scopeFactory.CreateScope();
         // Read after the map of current holders: a listing that retires in between then counts as an
         // active holder and a retired one, so its symbol waits for the next cycle.
-        var listings = await scope
-            .ServiceProvider.GetRequiredService<EquityListingRepository>()
-            .GetAll()
-            .Where(listing => listing.MarketCountryCode == "US")
-            .Select(listing => new RetiredShortVolumeListing(
-                listing.Id,
-                listing.Security.EquityIssuerId,
-                listing.Ticker,
-                listing.Active,
-                listing.ListedOn,
-                listing.DelistedOn
-            ))
+        var listings = await UsListings(
+                scope.ServiceProvider.GetRequiredService<EquityListingRepository>().GetAll()
+            )
             .ToListAsync(cancellationToken);
-        var symbols = listings
+        var candidates = listings
             .Where(listing => RetiredShortVolumePlanner.IsCandidate(listing, floor, delistedBefore))
+            .ToList();
+        var symbols = candidates
             .Select(listing => TickerNormalizer.NormalizeIdentity(listing.Ticker))
             .Where(symbol => symbol != null)
             .Distinct(StringComparer.Ordinal)
             .ToList();
-        var claims = await scope
-            .ServiceProvider.GetRequiredService<EquityIssuerTickerEvidenceRepository>()
-            .GetByTickers(symbols)
-            .GroupBy(row => new { row.Ticker, row.EquityIssuerId })
-            .Select(group => new
-            {
-                group.Key.Ticker,
-                group.Key.EquityIssuerId,
-                FirstFiled = group.Min(row => row.FiledDate),
-                LastFiled = group.Max(row => row.FiledDate),
-            })
+        var claims = (
+            await scope
+                .ServiceProvider.GetRequiredService<EquityIssuerTickerEvidenceRepository>()
+                .GetByTickers(symbols)
+                .GroupBy(row => new { row.Ticker, row.EquityIssuerId })
+                .Select(group => new
+                {
+                    group.Key.Ticker,
+                    group.Key.EquityIssuerId,
+                    FirstFiled = group.Min(row => row.FiledDate),
+                    LastFiled = group.Max(row => row.FiledDate),
+                })
+                .ToListAsync(cancellationToken)
+        ).ToLookup(
+            row => row.Ticker,
+            row => new ListingSymbolStartRule.SymbolClaim(
+                row.EquityIssuerId,
+                row.FirstFiled,
+                row.LastFiled
+            ),
+            StringComparer.Ordinal
+        );
+        var contestedIds = candidates
+            .Where(listing =>
+                claims[TickerNormalizer.NormalizeIdentity(listing.Ticker) ?? ""]
+                    .Any(claim => claim.EquityIssuerId != listing.EquityIssuerId)
+            )
+            .Select(listing => listing.Id)
+            .ToList();
+        // Only the rows under the listing's own symbol: a renamed line's earlier symbol says nothing
+        // about who held this one.
+        var storedDates = await scope
+            .ServiceProvider.GetRequiredService<DailyShortVolumeRepository>()
+            .GetAll()
+            .Where(row =>
+                contestedIds.Contains(row.EquityListingId) && row.ListedTicker == row.Listing.Ticker
+            )
+            .Select(row => new { row.EquityListingId, row.Date })
             .ToListAsync(cancellationToken);
 
         return RetiredShortVolumePlanner.Plan(
@@ -167,21 +188,28 @@ public class RetiredShortVolumeImportService
                 ActiveHolders = activeHolders,
                 SymbolStarts = symbolStarts,
                 FormerSymbols = formerSymbols,
-                Claims = claims.ToLookup(
-                    row => row.Ticker,
-                    row => new ListingSymbolStartRule.SymbolClaim(
-                        row.EquityIssuerId,
-                        row.FirstFiled,
-                        row.LastFiled
-                    ),
-                    StringComparer.Ordinal
-                ),
+                Claims = claims,
+                StoredDates = storedDates.ToLookup(row => row.EquityListingId, row => row.Date),
                 TickersToSync = _workerOptions.TickersToSync,
                 Floor = floor,
                 DelistedBefore = delistedBefore,
             }
         );
     }
+
+    private static IQueryable<RetiredShortVolumeListing> UsListings(
+        IQueryable<EquityListing> listings
+    ) =>
+        listings
+            .Where(listing => listing.MarketCountryCode == "US")
+            .Select(listing => new RetiredShortVolumeListing(
+                listing.Id,
+                listing.Security.EquityIssuerId,
+                listing.Ticker,
+                listing.Active,
+                listing.ListedOn,
+                listing.DelistedOn
+            ));
 
     // Keeps only the scope of each date: years of admitted sets would hold millions of entries at
     // once, and an imported date builds its own again.
@@ -220,13 +248,28 @@ public class RetiredShortVolumeImportService
     {
         try
         {
+            var admitted = plan.AdmittedOn(date);
             var records = await _finraClient.GetDailyShortVolume(date, cancellationToken);
-            var volumes = ShortVolumeImportService.AggregateVolumesByStock(
-                records,
-                plan.AdmittedOn(date),
-                date
+            var volumes = ShortVolumeImportService.AggregateVolumesByStock(records, admitted, date);
+            var (inserted, outdated) = await InsertMissing(
+                plan,
+                admitted,
+                volumes.Values,
+                date,
+                cancellationToken
             );
-            var inserted = await InsertMissing(volumes.Values, date, cancellationToken);
+            if (outdated > 0)
+            {
+                // The scope names listings the date was not filed for. Marked complete, it would skip
+                // them forever once they retire again; the next cycle plans the date anew.
+                _logger.LogInformation(
+                    "{Outdated} retired listings changed while the short volume for {Date} was read; leaving the date retryable",
+                    outdated,
+                    date
+                );
+                return;
+            }
+
             await _partitionTracker.MarkImported(
                 Dataset,
                 scopeKey,
@@ -275,25 +318,31 @@ public class RetiredShortVolumeImportService
         }
     }
 
-    // A stored row always stands, whichever symbol it was filed under. The listings are read again
-    // because the plan is minutes old by the last date: one that trades again belongs to the live import.
-    private async Task<int> InsertMissing(
+    // A stored row always stands, whichever symbol it was filed under. The plan is minutes old by the
+    // last date, so it is checked again with the directory held still until the rows commit: a listing
+    // that trades again, or shares its symbol with a new one, is left out. Every admitted listing is
+    // checked, not only those in the file, since the date's scope names them all.
+    private async Task<(int Inserted, int Outdated)> InsertMissing(
+        RetiredShortVolumePlan plan,
+        IReadOnlyDictionary<string, EquityListingReference> admitted,
         IReadOnlyCollection<DailyShortVolume> volumes,
         DateOnly date,
         CancellationToken cancellationToken
     )
     {
         using var scope = _scopeFactory.CreateScope();
+        var issuers = scope.ServiceProvider.GetRequiredService<EquityIssuerRepository>();
+        var listings = scope.ServiceProvider.GetRequiredService<EquityListingRepository>();
         var repository = scope.ServiceProvider.GetRequiredService<DailyShortVolumeRepository>();
-        var listingIds = volumes.Select(volume => volume.EquityListingId).ToList();
-        var stillRetired = (
-            await scope
-                .ServiceProvider.GetRequiredService<EquityListingRepository>()
-                .GetAll()
-                .Where(listing => listingIds.Contains(listing.Id) && !listing.Active)
-                .Select(listing => listing.Id)
+        await using var transaction = await issuers.BeginDirectoryIdentityHold(cancellationToken);
+
+        var symbols = admitted.Keys.ToList();
+        var outdated = plan.Outdated(
+            admitted,
+            await UsListings(listings.GetAll().Where(listing => symbols.Contains(listing.Ticker)))
                 .ToListAsync(cancellationToken)
-        ).ToHashSet();
+        );
+        var listingIds = volumes.Select(volume => volume.EquityListingId).ToList();
         var stored = (
             await repository
                 .GetByDate(date)
@@ -303,12 +352,14 @@ public class RetiredShortVolumeImportService
         ).ToHashSet();
         var missing = volumes
             .Where(volume =>
-                stillRetired.Contains(volume.EquityListingId)
+                !outdated.Contains(volume.EquityListingId)
                 && !stored.Contains(volume.EquityListingId)
             )
             .ToList();
         repository.AddRange(missing);
         await repository.SaveChanges();
-        return missing.Count;
+        if (transaction != null)
+            await transaction.CommitAsync(cancellationToken);
+        return (missing.Count, outdated.Count);
     }
 }

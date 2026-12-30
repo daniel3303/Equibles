@@ -196,10 +196,15 @@ public class FinraImportScopeTests
             ["AAA"] = new(Guid.NewGuid(), Guid.NewGuid(), "AAA"),
         };
 
-        var scope = FinraImportScope.ResolveRetiredImportScope(admitted, [" bbb ", "AAA"]);
+        var scope = FinraImportScope.ResolveRetiredImportScope(admitted, [" BBB ", "AAA", ""]);
 
         scope.Should().MatchRegex("^retired-filter:[0-9a-f]{64}$");
         FinraImportScope.ResolveRetiredImportScope(admitted, ["AAA", "BBB"]).Should().Be(scope);
         FinraImportScope.ResolveRetiredImportScope(admitted, ["AAA"]).Should().NotBe(scope);
+        // The filter matches by exact case, so its case is part of the scope.
+        FinraImportScope
+            .ResolveRetiredImportScope(admitted, ["TpC"])
+            .Should()
+            .NotBe(FinraImportScope.ResolveRetiredImportScope(admitted, ["TPC"]));
     }
 }

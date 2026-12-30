@@ -124,7 +124,7 @@ public static class FinraImportScope
     {
         ArgumentNullException.ThrowIfNull(admitted);
 
-        var normalizedTickers = NormalizeTickers(configuredTickers ?? []);
+        var normalizedTickers = NormalizeRetiredTickers(configuredTickers);
         var resolved = string.Join(
             '\n',
             admitted
@@ -143,6 +143,18 @@ public static class FinraImportScope
         var hash = SHA256.HashData(Encoding.UTF8.GetBytes(payload));
         return $"{prefix}{Convert.ToHexString(hash).ToLowerInvariant()}";
     }
+
+    /// <summary>
+    /// The configured filter as the retired-listing backfill matches and hashes it. Letter case stays:
+    /// FINRA writes preferred suffixes in lowercase, so TpC and TPC filter different securities.
+    /// </summary>
+    public static List<string> NormalizeRetiredTickers(IReadOnlyCollection<string> tickers) =>
+        (tickers ?? [])
+            .Select(ticker => ticker?.Trim())
+            .Where(ticker => !string.IsNullOrEmpty(ticker))
+            .Distinct(StringComparer.Ordinal)
+            .OrderBy(ticker => ticker, StringComparer.Ordinal)
+            .ToList();
 
     private static List<string> NormalizeTickers(IReadOnlyCollection<string> tickers) =>
         tickers
