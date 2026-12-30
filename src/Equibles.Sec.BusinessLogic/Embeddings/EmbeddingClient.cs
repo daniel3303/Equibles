@@ -99,6 +99,10 @@ public class EmbeddingClient : IEmbeddingClient
             var batched = await TryEmbedBatchViaOpenAi(batch, cancellationToken);
             if (batched != null)
                 return batched;
+            // A singleton batch already failed on the single input; repeating the same call via
+            // EmbedSingle only doubles latency and error logs without isolating any sibling text.
+            if (batch.Count == 1)
+                return [null];
             // The whole-array request failed (transient, or one poison input rejected the array) —
             // fall through to per-text so a single bad chunk can't drop the rest of the batch.
         }
@@ -125,7 +129,7 @@ public class EmbeddingClient : IEmbeddingClient
 
     // Embeds the whole batch in ONE /v1/embeddings request (vLLM/TEI batch the array). Returns the
     // vectors positionally aligned to `batch`, or null if the request failed so the caller can fall
-    // back to per-text. Never throws.
+    // back to per-text. Propagates caller cancellation; swallows server/transport errors.
     private async Task<List<float[]>> TryEmbedBatchViaOpenAi(
         List<string> batch,
         CancellationToken cancellationToken
@@ -151,7 +155,17 @@ public class EmbeddingClient : IEmbeddingClient
             var responseJson = await response.Content.ReadAsStringAsync(cancellationToken);
             var result = JsonSerializer.Deserialize<OpenAiEmbedResponse>(responseJson);
             if (result?.Data == null || result.Data.Count != batch.Count)
+            {
+                if (batch.Count == 1)
+                {
+                    _logger.LogWarning(
+                        "Embedding request returned unexpected data count ({Actual} instead of {Expected})",
+                        result?.Data?.Count,
+                        batch.Count
+                    );
+                }
                 return null;
+            }
 
             // The OpenAI shape returns one entry per input with an `index` mapping it back to its
             // input position — order by that rather than trusting array order.
@@ -161,9 +175,12 @@ public class EmbeddingClient : IEmbeddingClient
                     ordered[item.Index] = item.Embedding;
             return [.. ordered];
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
         {
-            _logger.LogWarning(ex, "Batch embedding request failed; falling back to per-text");
+            if (batch.Count == 1)
+                _logger.LogWarning(ex, "Embedding request failed");
+            else
+                _logger.LogWarning(ex, "Batch embedding request failed; falling back to per-text");
             return null;
         }
     }
@@ -185,7 +202,7 @@ public class EmbeddingClient : IEmbeddingClient
                 ? await EmbedViaOpenAi(content, cancellationToken)
                 : await EmbedViaOllama(content, cancellationToken);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
         {
             // Per-chunk failures are aggregated into one warning per batch by ProcessBatch.
             _logger.LogDebug(ex, "Chunk failed to embed (continuing with the rest)");

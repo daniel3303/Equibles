@@ -1032,7 +1032,10 @@ public class EquityIssuerRepository : BaseRepository<EquityIssuer>
     /// and its operating-partnership SEC filer); when that happens, a primary match is returned
     /// in preference to a secondary match so lookups remain deterministic.
     /// </summary>
-    public async Task<EquityIssuer> GetUsByTicker(string ticker)
+    public async Task<EquityIssuer> GetUsByTicker(
+        string ticker,
+        CancellationToken cancellationToken = default
+    )
     {
         var matches = GetCurrentUsListedCompanies()
             .Where(issuer =>
@@ -1053,10 +1056,13 @@ public class EquityIssuerRepository : BaseRepository<EquityIssuer>
             )
             .OrderBy(issuer => issuer.Id)
             .Take(2)
-            .ToListAsync();
+            .ToListAsync(cancellationToken);
         if (primary.Count != 0)
             return primary.Count == 1 ? primary[0] : null;
-        var owners = await matches.OrderBy(issuer => issuer.Id).Take(2).ToListAsync();
+        var owners = await matches
+            .OrderBy(issuer => issuer.Id)
+            .Take(2)
+            .ToListAsync(cancellationToken);
         return owners.Count == 1 ? owners[0] : null;
     }
 

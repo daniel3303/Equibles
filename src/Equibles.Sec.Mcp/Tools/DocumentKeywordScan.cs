@@ -35,7 +35,8 @@ internal static class DocumentKeywordScan
         string keyword,
         int maxResults,
         IDocumentExcerptLinkBuilder linkBuilder = null,
-        int maxExcerptChars = 0
+        int maxExcerptChars = 0,
+        CancellationToken cancellationToken = default
     ) =>
         (
             await Scan(
@@ -45,7 +46,8 @@ internal static class DocumentKeywordScan
                 keyword,
                 maxResults,
                 linkBuilder,
-                maxExcerptChars
+                maxExcerptChars,
+                cancellationToken
             )
         ).Text;
 
@@ -58,13 +60,15 @@ internal static class DocumentKeywordScan
         string keyword,
         int maxResults,
         IDocumentExcerptLinkBuilder linkBuilder = null,
-        int maxExcerptChars = 0
+        int maxExcerptChars = 0,
+        CancellationToken cancellationToken = default
     )
     {
         var (document, lines, error) = await LoadDocumentLines(
             documentRepository,
             fileManager,
-            documentId
+            documentId,
+            cancellationToken
         );
         if (error != null)
             return new KeywordScanResult(error, false);
@@ -140,11 +144,15 @@ internal static class DocumentKeywordScan
     internal static async Task<(Document Document, string[] Lines, string Error)> LoadDocumentLines(
         DocumentRepository documentRepository,
         IFileManager fileManager,
-        Guid documentId
+        Guid documentId,
+        CancellationToken cancellationToken = default
     )
     {
         // Every caller answers with the error as it stands, so the empty-answer mark is set here once.
-        var document = await documentRepository.GetWithContentIncludingFirstSeen(documentId);
+        var document = await documentRepository.GetWithContentIncludingFirstSeen(
+            documentId,
+            cancellationToken
+        );
         if (document == null)
         {
             AnswerOutcome.Mark(AnswerOutcome.UnknownIdentifier, documentId.ToString());
@@ -156,6 +164,7 @@ internal static class DocumentKeywordScan
             return (null, null, $"Document {documentId} has no content.");
         }
 
+        cancellationToken.ThrowIfCancellationRequested();
         var bytes = await fileManager.GetContent(document.Content);
         if (bytes == null)
         {
