@@ -1094,10 +1094,7 @@ public class FinancialFactsToolsBankRevenueTests : ParadeDbMcpTestBase
         bool yearsFromReports
     )
     {
-        await SeedRecorded(
-            "BANK",
-            RecordedBankQuarters.SplitFourthQuarterBesideNextYearsTotal
-        );
+        await SeedRecorded("BANK", RecordedBankQuarters.SplitFourthQuarterBesideNextYearsTotal);
         await PlaceYears(yearsFromReports);
         const string proven = "$17,284,000";
 
@@ -1120,22 +1117,35 @@ public class FinancialFactsToolsBankRevenueTests : ParadeDbMcpTestBase
         await SeedRecorded("RECORDED", rows, hasRevenueTag: false);
 
         var facts = FactsSut();
-        var quarter = await facts.CompareFinancialFact(["REPORT", "RECORDED"], "revenue", 2011, "Q4");
-        quarter.Split('\n')
+        var quarter = await facts.CompareFinancialFact(
+            ["REPORT", "RECORDED"],
+            "revenue",
+            2011,
+            "Q4"
+        );
+        quarter
+            .Split('\n')
             .Should()
             .ContainSingle(line => line.StartsWith("| REPORT |"))
             .Which.Should()
             .Contain("$17,284,000");
-        quarter.Split('\n')
+        quarter
+            .Split('\n')
             .Where(line => line.StartsWith("| RECORDED |"))
             .Should()
             .NotContain(line => line.Contains("$17,284,000"));
 
         foreach (var basis in new[] { "fiscal", "calendar" })
         {
-            var annual = await facts.CompareFinancialFact(["REPORT", "RECORDED"], "revenue", 2011, basis: basis);
+            var annual = await facts.CompareFinancialFact(
+                ["REPORT", "RECORDED"],
+                "revenue",
+                2011,
+                basis: basis
+            );
             foreach (var ticker in new[] { "REPORT", "RECORDED" })
-                annual.Split('\n')
+                annual
+                    .Split('\n')
                     .Should()
                     .ContainSingle(line => line.StartsWith($"| {ticker} |"))
                     .Which.Should()

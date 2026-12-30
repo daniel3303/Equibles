@@ -147,12 +147,19 @@ public class StockTabServiceTests : IDisposable
         issuer.FiscalYearEndDay = 31;
         if (yearsFromReports)
             issuer.FiscalYearEndMonthChangedAt = DateTime.UtcNow;
-        var rows = RecordedBankQuarters.Read(RecordedBankQuarters.SplitFourthQuarterBesideNextYearsTotal);
+        var rows = RecordedBankQuarters.Read(
+            RecordedBankQuarters.SplitFourthQuarterBesideNextYearsTotal
+        );
         var concepts = rows.Select(row => row.Tag)
             .Distinct()
             .ToDictionary(
                 tag => tag,
-                tag => new FinancialConcept { Taxonomy = FactTaxonomy.UsGaap, Tag = tag, Label = tag }
+                tag => new FinancialConcept
+                {
+                    Taxonomy = FactTaxonomy.UsGaap,
+                    Tag = tag,
+                    Label = tag,
+                }
             );
         foreach (var (tag, fact) in rows)
         {
@@ -169,8 +176,11 @@ public class StockTabServiceTests : IDisposable
             SecFiscalPeriod.Q4
         );
 
-        quarter.Lines.Should().ContainSingle(line => line.Label == "Revenue")
-            .Which.Value.Should().Be(expectedRevenue);
+        quarter
+            .Lines.Should()
+            .ContainSingle(line => line.Label == "Revenue")
+            .Which.Value.Should()
+            .Be(expectedRevenue);
     }
 
     // ── Helpers ─────────────────────────────────────────────────────────

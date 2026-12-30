@@ -653,12 +653,8 @@ public class FinancialFactsToolsBankStatedTotalsTests(ParadeDbFixture fixture)
             return answer;
         });
         batch.Should().Be(single);
-        var calendar = await Facts().CompareFinancialFact(
-            ["BASIS", "PEER"],
-            "revenue",
-            2025,
-            basis: "calendar"
-        );
+        var calendar = await Facts()
+            .CompareFinancialFact(["BASIS", "PEER"], "revenue", 2025, basis: "calendar");
         calendar.Split('\n').Count(row => row.Contains("| $73,572,000 |")).Should().Be(2);
 
         (await Statements().GetFinancialStatement("BASIS", "income", 2025, "Q4"))

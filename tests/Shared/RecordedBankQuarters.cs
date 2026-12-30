@@ -83,15 +83,15 @@ public static class RecordedBankQuarters
         0000000001-13-000003 10-K 2013-03-13 2011-04-01 2011-06-30 2011 Q2 NII=13725 GROSS=18181 PROV2=2618 PRETAX=4283 NI=2615
         """;
 
-    /// <summary>A comparative column can carry the same fiscal label as the filing's current quarter.</summary>
-    public const string SplitFourthQuarterBesideNextYearsTotal =
-        """
+    /// <summary>Two filings supply the fourth quarter's components beside the next year's total.</summary>
+    public const string SplitFourthQuarterBesideNextYearsTotal = """
         0000000001-12-000001 10-K 2012-03-12 2011-10-01 2011-12-31 2011 Q4 NONII=3559 GROSS=18181 IE=4456 AFTER=11107 PROV2=2618 COST=10383 PRETAX=4283 NI=2615 TAX=1668
         0000000001-13-000003 10-K 2013-03-13 2011-10-01 2011-12-31 2012 FY NII=13725 GROSS=18181 PROV2=2618 PRETAX=4283 NI=2615 REV=20000
         0000000001-13-000003 10-K 2013-03-13 2011-01-01 2011-12-31 2011 FY NII=55000 NONII=14000
         0000000001-13-000003 10-K 2013-03-13 2012-01-01 2012-12-31 2012 FY NII=56000 NONII=15000
         """;
 
+    /// <summary>A comparative column can carry the same fiscal label as the filing's current quarter.</summary>
     public static string SplitQuarterWithCurrent(string comparativeStamp) =>
         SplitQuarter.Replace(
             "10-Q 2012-08-07 2011-04-01 2011-06-30 2011 Q2",
