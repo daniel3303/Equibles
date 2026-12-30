@@ -8861,6 +8861,9 @@ namespace Equibles.Migrations.Migrations
                     b.HasIndex("Slug")
                         .IsUnique();
 
+                    b.HasIndex("LatestNportFilingId", "LatestReportPeriodDate")
+                        .HasDatabaseName("IX_FundSeries_LatestFilingPeriod");
+
                     b.HasIndex("RegistrantCik", "SeriesId");
 
                     b.ToTable("FundSeries");
