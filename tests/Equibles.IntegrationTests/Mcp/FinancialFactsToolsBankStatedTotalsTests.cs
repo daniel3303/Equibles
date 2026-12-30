@@ -1335,9 +1335,12 @@ public class FinancialFactsToolsBankStatedTotalsTests(ParadeDbFixture fixture)
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task RevenueReaders_AFullyReconciledNegativeQuarterKeepsItsFiling(bool feeRemainder)
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    public async Task RevenueReaders_AFullyReconciledNegativeQuarterKeepsItsFiling(
+        bool feeRemainder, bool matchingDocument
+    )
     {
         const string accession = "0000000001-25-000001";
         const string fees = """
@@ -1354,7 +1357,7 @@ public class FinancialFactsToolsBankStatedTotalsTests(ParadeDbFixture fixture)
         );
         var document = FactDocumentSeed.Filing(issuer, DocumentType.TenK, "Income statement");
         document.AccessionNumber = accession;
-        document.ReportingDate = new DateOnly(2025, 3, 11);
+        document.ReportingDate = matchingDocument ? new DateOnly(2025, 3, 11) : new DateOnly(2025, 3, 12);
         document.ReportingForDate = new DateOnly(2024, 12, 31);
         DbContext.Add(document);
         foreach (var fact in DbContext.Set<FinancialFact>().Local.Where(f =>
@@ -1363,11 +1366,19 @@ public class FinancialFactsToolsBankStatedTotalsTests(ParadeDbFixture fixture)
         await Save();
 
         var statement = await Statements().GetFinancialStatement("BANK", "income", 2024, "Q4");
+        if (!matchingDocument)
+        {
+            statement.Should().NotContain("| Revenue | -$19,787,000 |");
+            (await Series()).Should().NotContain("-$19,787,000");
+            return;
+        }
         statement.Should().Contain(
             $"| Revenue | -$19,787,000 | USD | Reported | 2024-10-01 | 2024-12-31 | 10-K | 2025-03-11 | {document.Id} |"
         );
         statement.Should().NotContain("$2,180,000");
         (await Series()).Should().Contain($"| 2024 | Q4 | -$19,787,000 | USD | 10-K | 2025-03-11 | {accession} |");
+        (await Series(original: true)).Should().Contain($"| 2024 | Q4 | -$19,787,000 | USD | 10-K | 2025-03-11 | {accession} |");
+        (await StatementRevenue(2024, "Q4", "2025-03-10")).Should().BeNull();
         (await Facts().CompareFinancialFact(["BANK"], "revenue", 2024, "Q4"))
             .Should().Contain("| -$19,787,000 | USD | 2024-12-31 | 10-K | 2025-03-11 |");
     }

@@ -262,7 +262,8 @@ public sealed class BankSumProof
                     )
                 );
             else if (
-                proof is { Total: > 0m } found
+                proof is { } found
+                && found.Total > 0m
                 && !proven.Exists(p => p.Column.Period.IsSamePeriodAs(found.Column.Period))
             )
                 proven.Add(found);
