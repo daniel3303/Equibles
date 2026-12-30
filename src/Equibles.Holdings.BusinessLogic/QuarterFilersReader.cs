@@ -21,6 +21,8 @@ public class QuarterFilersReader(
     IMemoryCache memoryCache = null
 )
 {
+    private const int MaxConsistencyRetries = 2;
+
     public async Task<IReadOnlyDictionary<DateOnly, QuarterFilers>> Read(
         IReadOnlyCollection<DateOnly> reportDates,
         CancellationToken cancellationToken = default
@@ -30,13 +32,19 @@ public class QuarterFilersReader(
         if (dates.Length == 0)
             return new Dictionary<DateOnly, QuarterFilers>();
         var revisions = await ReadRevisions(dates, cancellationToken);
-        var filers = Shared(dates, revisions);
-        var read = await ReadMissing(dates, filers, cancellationToken);
-        // A 13F that commits between the two statements can be in the rows but not in the revision. Under that revision
-        // a reader of the older positions would find the filing without them and call the position sold.
-        if (read.Count > 0 && revisions != null)
+        for (var attempt = 0; attempt < MaxConsistencyRetries; attempt++)
         {
-            var after = await ReadRevisions(read.Keys.ToArray(), cancellationToken);
+            var filers = Shared(dates, revisions);
+            var read = await ReadMissing(dates, filers, cancellationToken);
+            if (read.Count == 0 || revisions == null)
+                return filers;
+
+            // A 13F that commits between the revision read and the SQL query can appear in newly
+            // read rows without moving the pre-read revisions, and a ReportDate move from a cached
+            // quarter into an uncached one would otherwise report the filing in both quarters.
+            // Revalidate all requested quarters so both cache publication and retained cached
+            // quarters remain consistent.
+            var after = await ReadRevisions(dates, cancellationToken);
             if (after != null)
             {
                 foreach (var (date, quarter) in read)
@@ -49,8 +57,45 @@ public class QuarterFilersReader(
                         ChangeGatedMemo.Set(memoryCache, Key(date), beforeRevision, quarter);
                 }
             }
+
+            if (RetainedCachedQuartersAreValid(dates, read, revisions, after))
+                return filers;
+
+            if (after == null)
+                break;
+            revisions = after;
         }
-        return filers;
+
+        // Bounded retries exhausted or the change log stopped vouching mid-read: read every
+        // requested quarter in one SQL statement so all quarters share a single snapshot.
+        var fallback = new Dictionary<DateOnly, QuarterFilers>(dates.Length);
+        await ReadMissing(dates, fallback, cancellationToken);
+        return fallback;
+    }
+
+    private static bool RetainedCachedQuartersAreValid(
+        DateOnly[] dates,
+        Dictionary<DateOnly, QuarterFilers> read,
+        Dictionary<DateOnly, string> before,
+        Dictionary<DateOnly, string> after
+    )
+    {
+        if (read.Count == dates.Length)
+            return true;
+        if (after == null)
+            return false;
+        foreach (var date in dates)
+        {
+            if (read.ContainsKey(date))
+                continue;
+            if (
+                !before.TryGetValue(date, out var beforeRevision)
+                || !after.TryGetValue(date, out var afterRevision)
+                || beforeRevision != afterRevision
+            )
+                return false;
+        }
+        return true;
     }
 
     /// <summary>

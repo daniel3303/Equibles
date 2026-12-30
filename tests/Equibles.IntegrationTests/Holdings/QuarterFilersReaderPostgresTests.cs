@@ -114,6 +114,97 @@ public sealed class QuarterFilersReaderPostgresTests(ParadeDbFixture fixture) : 
         );
     }
 
+    // Moving a filing from a cached quarter into an uncached one between the pre-read revision
+    // check and ReadMissing must not return the filing in both quarters.
+    [Fact]
+    public async Task Read_AFilingMovedFromCachedQuarterToUncachedQuarterMidRead_IsNotDoubleCounted()
+    {
+        await using (var seed = fixture.CreateDbContext())
+        {
+            seed.Add(Filing(_late, Q2));
+            await seed.SaveChangesAsync();
+        }
+
+        // Warm Q2 in cache while leaving Q3 uncached.
+        await using (var warm = Context())
+            (await Reader(warm).Read([Q2]))[Q2].HasFiled(_late.Id).Should().BeTrue();
+
+        _reads.BeforeNext = async () =>
+        {
+            await using var write = fixture.CreateDbContext();
+            await write
+                .Set<InstitutionalFiling>()
+                .Where(f => f.InstitutionalHolderId == _late.Id && f.ReportDate == Q2)
+                .ExecuteUpdateAsync(set => set.SetProperty(f => f.ReportDate, Q3));
+        };
+
+        await using (var db = Context())
+        {
+            var result = await Reader(db).Read([Q2, Q3]);
+
+            result[Q2]
+                .HasFiled(_late.Id)
+                .Should()
+                .BeFalse("stale cached Q2 must be invalidated when a filing moves into Q3");
+            result[Q3].HasFiled(_late.Id).Should().BeTrue("the moved filing must appear in Q3");
+        }
+
+        // Subsequent read reuses the consistent retry results without hitting the database again.
+        await using (var verify = Context())
+        {
+            var cached = await Reader(verify).Read([Q2, Q3]);
+            cached[Q2].HasFiled(_late.Id).Should().BeFalse();
+            cached[Q3].HasFiled(_late.Id).Should().BeTrue();
+        }
+
+        _reads
+            .Quarters.Should()
+            .BeEquivalentTo(
+                new[] { new[] { Q2 }, new[] { Q3 }, new[] { Q2, Q3 } },
+                options => options.WithStrictOrdering()
+            );
+    }
+
+    // If the change log stops vouching during a partial-cache read while a cached quarter changes,
+    // fall back to a single uncached read of every requested quarter.
+    [Fact]
+    public async Task Read_ChangeLogLostMidReadAfterCrossQuarterMove_FallsBackToSingleConsistentRead()
+    {
+        await using (var seed = fixture.CreateDbContext())
+        {
+            seed.Add(Filing(_late, Q2));
+            await seed.SaveChangesAsync();
+        }
+
+        await using (var warm = Context())
+            (await Reader(warm).Read([Q2]))[Q2].HasFiled(_late.Id).Should().BeTrue();
+
+        _reads.BeforeNext = async () =>
+        {
+            await using var write = fixture.CreateDbContext();
+            await write
+                .Set<InstitutionalFiling>()
+                .Where(f => f.InstitutionalHolderId == _late.Id && f.ReportDate == Q2)
+                .ExecuteUpdateAsync(set => set.SetProperty(f => f.ReportDate, Q3));
+            await new HolderListChangeRepository(write).RetireHeartbeat();
+        };
+
+        await using (var db = Context())
+        {
+            var result = await Reader(db).Read([Q2, Q3]);
+
+            result[Q2].HasFiled(_late.Id).Should().BeFalse();
+            result[Q3].HasFiled(_late.Id).Should().BeTrue();
+        }
+
+        _reads
+            .Quarters.Should()
+            .BeEquivalentTo(
+                new[] { new[] { Q2 }, new[] { Q3 }, new[] { Q2, Q3 } },
+                options => options.WithStrictOrdering()
+            );
+    }
+
     [Theory]
     [InlineData("""DELETE FROM "HolderListChange" WHERE "Key" = 'writer'""")]
     [InlineData("""ALTER TABLE "InstitutionalFiling" DISABLE TRIGGER USER""")]
