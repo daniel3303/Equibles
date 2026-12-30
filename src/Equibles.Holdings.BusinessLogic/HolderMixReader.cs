@@ -58,10 +58,22 @@ public class HolderMixReader
     /// newest 13F report date, each compared with the quarter before. An ETF series or sibling
     /// class reads its exact listing; a primary stock's open quarter reads as the combined view.
     /// </summary>
-    public async Task<HolderMixHistory> ReadRecent(
+    public Task<HolderMixHistory> ReadRecent(
         EquityIssuer stock,
         string requestedTicker,
         int periods = DefaultPeriods,
+        CancellationToken cancellationToken = default
+    ) => ReadRecent(stock, requestedTicker, requestedTicker, periods, cancellationToken);
+
+    /// <summary>
+    /// <see cref="ReadRecent(EquityIssuer, string, int, CancellationToken)"/> for a caller whose reader knows the
+    /// listing by another <paramref name="symbol"/> than the ticker its rows are read by.
+    /// </summary>
+    public async Task<HolderMixHistory> ReadRecent(
+        EquityIssuer stock,
+        string requestedTicker,
+        string symbol,
+        int periods,
         CancellationToken cancellationToken = default
     )
     {
@@ -82,7 +94,7 @@ public class HolderMixReader
             {
                 ListedTicker = listedTicker,
                 ExactListing = exactListing,
-                Unavailable = $"No institutional holdings data available for {requestedTicker}.",
+                Unavailable = $"No institutional holdings data available for {symbol}.",
             };
 
         var eligibleDates = StockCombinedQuarterService
@@ -103,7 +115,7 @@ public class HolderMixReader
                 ListedTicker = listedTicker,
                 ExactListing = exactListing,
                 Unavailable =
-                    $"No quarter of {requestedTicker} before {newest:yyyy-MM-dd} is covered, so its holder mix has no comparison yet.",
+                    $"No quarter of {symbol} before {newest:yyyy-MM-dd} is covered, so its holder mix has no comparison yet.",
             };
 
         // Carry-forward is filer-wide, so only a company's primary stock reads the combined view.

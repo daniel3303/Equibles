@@ -792,7 +792,7 @@ public class RagSearchTools
         if (retired?.Refusal != null)
             return (null, null, null, null, null, retired.Refusal);
         if (retired?.Stock != null)
-            return (retired.Stock, null, retired.ReadTicker, null, retired, null);
+            return (retired.Stock, null, await RetiredFiler(ticker, retired), null, retired, null);
 
         var (suffixStock, suffixVenue, _) = await _commonStockRepository.ResolveSuffixAfterUsMiss(
             ticker,
@@ -825,6 +825,16 @@ public class RagSearchTools
                 more
             )
         );
+    }
+
+    // The symbol a retired answer's filings are scoped by. A dated symbol is its own scope whatever ticker the host reads:
+    // that ticker selects the filings of whichever company trades it now.
+    private async Task<string> RetiredFiler(string ticker, RetiredTickerMatch retired)
+    {
+        if (!DatedUsSymbol.TryParse(ticker, out var dated))
+            return retired.ReadTicker;
+        var (_, line, _) = await _commonStockRepository.ResolveDatedUsLine(ticker);
+        return DatedUsSymbol.Of(line) ?? dated.ToString();
     }
 
     // The one fund the asked ticker is a share class of, read before the ticker gives way to its registrant's.

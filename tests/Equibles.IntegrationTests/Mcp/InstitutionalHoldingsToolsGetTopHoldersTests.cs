@@ -331,7 +331,9 @@ public class InstitutionalHoldingsToolsGetTopHoldersTests : ParadeDbMcpTestBase
 
         var dated = await sut.GetTopHolders("LO@2015-06-15");
         var bare = await sut.GetTopHolders("LO");
+        var mix = await sut.GetHolderMix("LO@2015-06-15");
 
+        mix.Should().MatchRegex(@"(of |\()LO@2015-06-15").And.NotContain("of LO ");
         dated.Should().Contain("Top institutional holders of Lorillard, Inc. (LO@2015-06-15)");
         dated.Should().Contain("LO@2015-06-15 was delisted on 2015-06-15; showing 2015-03-31");
         dated.Should().Contain("Tobacco Fund").And.NotContain("Loan Fund");

@@ -306,6 +306,46 @@ public class RagSearchToolsListingSourceTests
             .Be("Note: retired.\n\nNo documents found for ticker GONE".ReplaceLineEndings());
     }
 
+    // LO trades for a fund now, and a host that names the departed company's plain ticker must not list the fund's filings.
+    [Fact]
+    public async Task DatedSymbol_ScopesTheFilingListByItsOwnLineWhateverTickerTheHostNames()
+    {
+        await using var db = NewDb();
+        var departed = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "LO",
+            Name: "Lorillard, Inc.",
+            Cik: "1424847",
+            Active: false,
+            DelistedOn: new DateOnly(2015, 6, 15)
+        );
+        var fund = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "LO",
+            Name: "Fund trust",
+            Cik: "1722388"
+        );
+        db.AddRange(departed, fund);
+        await db.SaveChangesAsync();
+        var retired = Substitute.For<IRetiredTickerSource>();
+        retired
+            .Resolve(Arg.Any<string>(), RetiredTickerRead.FilingList)
+            .Returns(
+                new RetiredTickerMatch(
+                    departed,
+                    departed.Presentation.Listing,
+                    "LO",
+                    "Note: retired."
+                )
+            );
+
+        var result = await Sut(db, retiredTickers: retired).ListFilings("lo@2015");
+
+        result
+            .Should()
+            .Be(
+                "Note: retired.\n\nNo documents found for ticker LO@2015-06-15".ReplaceLineEndings()
+            );
+    }
+
     [Fact]
     public async Task RetiredTicker_SearchRefusedByTheHost_AnswersTheRefusal()
     {

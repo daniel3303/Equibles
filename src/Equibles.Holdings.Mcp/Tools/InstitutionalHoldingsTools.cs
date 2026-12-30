@@ -1120,7 +1120,7 @@ public class InstitutionalHoldingsTools
                 var funds = await _fundOwnershipReader.ReadRecent(stock, readTicker, maxPeriods);
                 return funds.Unavailable ?? RenderFundOwnership(stock, ticker, funds);
             }
-            var history = await _holderMixReader.ReadRecent(stock, readTicker, maxPeriods);
+            var history = await _holderMixReader.ReadRecent(stock, readTicker, ticker, maxPeriods);
             return history.Unavailable ?? RenderHolderMix(stock, ticker, mixDimension, history);
         }
     }
