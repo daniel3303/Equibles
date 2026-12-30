@@ -30,6 +30,13 @@ public class BacktestResult
     public BacktestLeftOut LeftOut { get; set; }
 
     /// <summary>
+    /// The holdings whose listing ended while the clone held them, or null when there are none. A
+    /// surface shows <see cref="BacktestUnresolvedExits.Note"/> with the return, because the return
+    /// carries them at their last traded close.
+    /// </summary>
+    public BacktestUnresolvedExits UnresolvedExits { get; set; }
+
+    /// <summary>
     /// How much of the filer's reported book the simulation actually tracked. Null when nothing was
     /// simulated. A surface that shows the return must show this too — see
     /// <see cref="BacktestCoverage"/>.
