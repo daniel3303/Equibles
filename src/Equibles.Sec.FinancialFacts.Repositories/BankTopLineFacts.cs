@@ -24,6 +24,10 @@ public static class BankTopLineFacts
         /// <summary>What the filings' other lines prove of the sums.</summary>
         public BankSumProof Proof { get; private init; } = BankSumProof.None;
 
+        /// <summary>Classify canonical annual revenue against these already loaded filing components.</summary>
+        public Func<FinancialFact, BankRevenueBasis?> ReadAnnualBasis() =>
+            BankTopLine.ReadAnnualBasis(NetInterestIncome, NoninterestIncome, InterestExpense);
+
         /// <summary>
         /// The same parts with what the filings prove of them. A net interest figure that holds interest before
         /// interest expense leaves every reading: no sum, first filed or later, may count it.

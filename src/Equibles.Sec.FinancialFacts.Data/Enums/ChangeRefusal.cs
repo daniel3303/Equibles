@@ -29,4 +29,7 @@ public enum ChangeRefusal
 
     /// <summary>One end is a directly verified negative bank revenue figure, available for display.</summary>
     VerifiedNegativeBankRevenue = 8,
+
+    /// <summary>Annual bank revenue before interest expense is paired with revenue after interest expense.</summary>
+    BankRevenueBasisChanged = 9,
 }
