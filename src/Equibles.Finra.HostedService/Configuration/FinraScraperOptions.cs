@@ -17,6 +17,18 @@ public class FinraScraperOptions : ScraperOptions
     public int ShortVolumeBackfillDatesPerCycle { get; set; } = 100;
 
     /// <summary>
+    /// Number of most recent trading sessions whose newly owed per-listing daily short-volume
+    /// history drains immediately on idle cycles without waiting for deep-history coalescing.
+    /// </summary>
+    public int OwedRecentSessions { get; set; } = 45;
+
+    /// <summary>
+    /// Days to coalesce older per-listing owed daily short-volume history before running a
+    /// combined deep sweep across all owed listings.
+    /// </summary>
+    public int OwedHistoryCoalesceDays { get; set; } = 7;
+
+    /// <summary>
     /// When true (default), the worker also fills in the daily short volume of US listings that have
     /// since been delisted, after the current imports are done.
     /// </summary>

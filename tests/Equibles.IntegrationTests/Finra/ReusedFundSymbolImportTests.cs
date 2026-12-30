@@ -81,7 +81,13 @@ public class ReusedFundSymbolImportTests(ParadeDbFixture fixture) : ParadeDbMcpT
             new TickerMapService(scopes, workerOptions: Options.Create(options)),
             FundImports.Errors(),
             Options.Create(options),
-            Options.Create(new FinraScraperOptions { ShortVolumeBackfillDatesPerCycle = 1000 }),
+            Options.Create(
+                new FinraScraperOptions
+                {
+                    ShortVolumeBackfillDatesPerCycle = 1000,
+                    OwedHistoryCoalesceDays = 0,
+                }
+            ),
             new FinraImportPartitionTracker(new FinraImportPartitionRepository(db)),
             TimeProvider.System
         ).Import(CancellationToken.None);

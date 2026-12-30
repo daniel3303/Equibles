@@ -8,13 +8,19 @@ public static class FinraImportScope
 {
     // The scopes the listing importers write; the older "all", "tickers:" and "stocks:" markers are
     // retired, though the nowcast still admits "all".
+    public const string AllTickersScope = "all";
     public const string ListingUniversePrefix = "listings:";
+    public const string WholeUniverseKey = "listings:us";
     public const string ListingFilterPrefix = "listing-filter:";
 
     // The retired-listing backfill's own scopes. Readers of the live scopes match on the prefixes
     // above, so these must never start with one of them.
     public const string RetiredListingPrefix = "retired:";
     public const string RetiredListingFilterPrefix = "retired-filter:";
+
+    public static bool IsFiltered(IReadOnlyCollection<string> configuredTickers) =>
+        configuredTickers != null
+        && configuredTickers.Any(ticker => !string.IsNullOrWhiteSpace(ticker));
 
     public static string ResolveListingUniverse(
         IReadOnlyDictionary<string, EquityListingReference> listings
@@ -43,11 +49,11 @@ public static class FinraImportScope
     public static string Resolve(IReadOnlyCollection<string> tickers)
     {
         if (tickers == null || tickers.Count == 0)
-            return "all";
+            return AllTickersScope;
 
         var normalized = NormalizeTickers(tickers);
         if (normalized.Count == 0)
-            return "all";
+            return AllTickersScope;
 
         var payload = string.Join('\n', normalized);
         var hash = SHA256.HashData(Encoding.UTF8.GetBytes(payload));

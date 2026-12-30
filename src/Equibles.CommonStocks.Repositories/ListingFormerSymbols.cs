@@ -45,6 +45,23 @@ public sealed class ListingFormerSymbols
             .ToDictionary(listing => listing.EquityListingId);
 
     /// <summary>
+    /// Active <c>(EquityListingId, Ticker)</c> former-symbol claims whose listing is present in
+    /// <paramref name="universe"/>.
+    /// </summary>
+    public HashSet<(Guid EquityListingId, string SourceTicker)> ActiveClaims(
+        IReadOnlyDictionary<Guid, EquityListingReference> universe
+    )
+    {
+        var claims = new HashSet<(Guid, string)>();
+        foreach (var (ticker, spans) in _spans)
+        {
+            foreach (var span in spans.Where(span => universe.ContainsKey(span.ListingId)))
+                claims.Add((span.ListingId, ticker));
+        }
+        return claims;
+    }
+
+    /// <summary>
     /// The map plus each former symbol that named a listing of <paramref name="universe"/> on
     /// <paramref name="date"/>; the same instance when none did (see the range overload).
     /// </summary>

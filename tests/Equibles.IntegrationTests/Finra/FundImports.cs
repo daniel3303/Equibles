@@ -69,6 +69,8 @@ internal static class FundImports
                     new ShortInterestRepository(db),
                     new ShortInterestSettlementRepository(db),
                     new OffExchangeVolumeRepository(db),
+                    new FinraImportPartitionRepository(db),
+                    new FinraListingCoverageRepository(db),
                     new FailToDeliverRepository(db),
                     new FailToDeliverCusipSpanRepository(db),
                     new BackfillStateRepository(db),
