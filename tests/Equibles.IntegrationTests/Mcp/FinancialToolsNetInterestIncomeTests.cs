@@ -867,17 +867,23 @@ public class FinancialToolsNetInterestIncomeTests : ParadeDbMcpTestBase
         var history = await FactsSut().GetFinancialFact("NII", "net-interest-income");
         history
             .Should()
-            .Contain("| 2018-01-01 | 2018-12-31 | 2018 | FY | $130,000,000 | USD | 10-K | 2020-03-01 |")
+            .Contain(
+                "| 2018-01-01 | 2018-12-31 | 2018 | FY | $130,000,000 | USD | 10-K | 2020-03-01 |"
+            )
             .And.Contain("| 2018-07-01 | 2018-09-30 | 2019 | Q3 | $33,000,000 |")
             .And.NotContain("$39,370,000");
         if (hasOwnReport)
-            history.Should().Contain(
-                "| 2019-01-01 | 2019-12-31 | 2019 | FY | $135,276,000 (calculated) | USD | 10-K | 2020-03-01 |"
-            );
+            history
+                .Should()
+                .Contain(
+                    "| 2019-01-01 | 2019-12-31 | 2019 | FY | $135,276,000 (calculated) | USD | 10-K | 2020-03-01 |"
+                );
         else
             history.Should().NotContain("| 2019 | FY |");
         if (!vetoedFourth && (!yearsFromReports || hasOwnReport))
-            history.Should().Contain("| 2018-10-01 | 2018-12-31 | 2018 | Q4 | $35,000,000 (derived) |");
+            history
+                .Should()
+                .Contain("| 2018-10-01 | 2018-12-31 | 2018 | Q4 | $35,000,000 (derived) |");
         else
             history.Should().NotContain("| 2018 | Q4 |");
     }
@@ -903,21 +909,29 @@ public class FinancialToolsNetInterestIncomeTests : ParadeDbMcpTestBase
         {
             foreach (var form in new[] { null, "10-K" })
             {
-                var history = await FactsSut().GetFinancialFact(
-                    "NII",
-                    "net-interest-income",
-                    form: form,
-                    asOriginallyReported: original
-                );
-                history.Should().Contain("| 2018 | FY | $130,000,000 |").And.NotContain("$39,370,000");
+                var history = await FactsSut()
+                    .GetFinancialFact(
+                        "NII",
+                        "net-interest-income",
+                        form: form,
+                        asOriginallyReported: original
+                    );
+                history
+                    .Should()
+                    .Contain("| 2018 | FY | $130,000,000 |")
+                    .And.NotContain("$39,370,000");
                 if (hasLabelledFourth)
-                    history.Should().Contain(
-                        "| 2018-10-01 | 2018-12-31 | 2018 | Q4 | $35,000,000 | USD | 10-K | 2019-03-01 |"
-                    );
+                    history
+                        .Should()
+                        .Contain(
+                            "| 2018-10-01 | 2018-12-31 | 2018 | Q4 | $35,000,000 | USD | 10-K | 2019-03-01 |"
+                        );
                 else if (!yearsFromReports || hasOwnReport)
-                    history.Should().Contain(
-                        "| 2018-10-01 | 2018-12-31 | 2018 | Q4 | $33,819,000 (calculated) | USD | 10-K | 2020-03-01 |"
-                    );
+                    history
+                        .Should()
+                        .Contain(
+                            "| 2018-10-01 | 2018-12-31 | 2018 | Q4 | $33,819,000 (calculated) | USD | 10-K | 2020-03-01 |"
+                        );
                 else
                     history.Should().NotContain("| 2018 | Q4 |");
             }
