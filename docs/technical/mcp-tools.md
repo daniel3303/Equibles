@@ -113,6 +113,8 @@ When the canonical bank revenue history keeps an explicit annual total before in
 
 Hosts can classify the displayed annual figures using `BankTopLineFacts.Components.ReadAnnualBasis()` over the same filed components and knowledge date. It classifies proven figures as `Net` or `BeforeInterest` and leaves other figures unclassified. A selected annual net sum can use components filed together in an earnings release. An explicitly tagged annual total requires a periodic annual filing. `ChangeRefusals` uses that classifier to mark a proven mismatch in the existing one- and five-year history capture fields (`BankRevenueBasisChanged`). Point-to-point rates compare their endpoints. Sums and averages require a compatible basis across their operands.
 
+Normalized `net-interest-income` reads (`GetFinancialFact`, `CompareFinancialFact`, `GetFinancialStatement` and the web Financials tab) apply `NormalizedNetInterestIncome` (`NormalizedNetInterestIncomeFacts.Read` for repository callers, or `NormalizedNetInterestIncome.Read` over in-memory facts or an already-loaded `BankSumProof`). It reuses the exact consolidated column gross-as-net veto and disproved-repeat exclusion from `BankSumEvidence`: when a filing tags gross interest income under `InterestIncomeExpenseNet`, it prefers an eligible direct net figure matching the exact span and reconciled amount; otherwise it derives and marks normalized net `(calculated)` / `Calculated` solely from that same filing's complete, unambiguous arithmetic (requiring a single provision amount), withholding on irresolvable conflict or missing proof and preserving raw stored facts, as-of knowledge cutoffs and bank revenue protection.
+
 Both tools and API hosts using the shared concept catalog can read these additional balances when the host supplies EDINET or DART exchange disclosures. The catalog does not download reports.
 
 - `shares-issued` gives the legal count of ordinary shares including treasury stock, as filed on each period end. A publisher must prove a single class and use the custom QName `edinet:SingleClassOrdinarySharesIssued` or `dart:SingleClassOrdinarySharesIssued`. An IFRS note cannot establish that scope. A later split leaves both counts as filed. For example, 100 shares before a two-for-one split and 200 afterwards do not establish growth. Never compute changes or ratios across incompatible bases or substitute these counts for `shares-outstanding`.
@@ -154,7 +156,7 @@ end on the same day and cover different periods.
 - `GetEconomicIndicator` — observations for a FRED series (e.g. `DGS10`, `UNRATE`), with units, frequency, and seasonal-adjustment metadata; `transform` `yoy` adds each observation's change from a year earlier.
 - `GetLatestEconomicIndicators` — latest snapshot across the curated macro indicators.
 - `SearchEconomicIndicators` — punctuation-independent all-token search across tracked series IDs, titles, and categories with a sparse any-token fallback, plus standard aliases such as fed funds rate, jobless claims, payrolls, yield curve, and core CPI. Each result includes seasonal adjustment, latest observation date, and exact UTC series-sync time; an empty result says only that the curated tracked set has no match.
-- `GetEconomicCalendar` — scheduled and recent US and Canadian macro release dates (CPI, Employment Situation, GDP, FOMC decision days, …), narrowed by `country` and the FRED series each updates; defaults to the next 30 days. A window past the stored dates of a High or Medium release names that release and its last stored date.
+- `GetEconomicCalendar` — scheduled and recent US and Canadian macro release dates (CPI, Employment Situation, GDP, FOMC decision days, …), narrowed by `country` and the FRED series each updates; defaults to the next 30 days. A window starting before the stored dates of a High or Medium release names that release and its earliest stored date; one past them names its last stored date.
 
 ### `mcp.AddStockPrices()` — daily OHLCV + technical indicators
 
@@ -190,7 +192,7 @@ never substitutes `BRK-B`; dot share-class spelling such as `BRK.A` resolves to 
 
 - `GetCftcPositioning` — non-commercial / commercial / non-reportable positions over time for a contract.
 - `GetLatestCftcPositioning` — latest weekly snapshot across all tracked contracts.
-- `SearchCftcMarkets` — token-AND search of the curated CFTC contract set by name/code, plus common contract names and standard futures symbols such as WTI/CL and ES.
+- `SearchCftcMarkets` — token-AND search of the curated CFTC contract set by name/code, plus common contract names and standard futures symbols such as WTI/CL and ES. A family word (bitcoin, ether, crypto, treasury) lists every contract of the family, while `GetCftcPositioning` reads "bitcoin" or "ether" as the standard contract.
 
 ### `mcp.AddCboe()` — CBOE indicators
 

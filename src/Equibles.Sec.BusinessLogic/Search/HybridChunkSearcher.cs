@@ -918,7 +918,7 @@ public partial class HybridChunkSearcher
                     return corpus;
                 }
             }
-            catch (Exception exception)
+            catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
             {
                 _logger.LogWarning(
                     exception,
@@ -927,11 +927,15 @@ public partial class HybridChunkSearcher
             }
         }
 
+        cancellationToken.ThrowIfCancellationRequested();
+        if (semanticCts.IsCancellationRequested)
+            return [];
+
         try
         {
             return await RankPool(queryVector, bm25Pool, semanticCts.Token);
         }
-        catch (Exception exception)
+        catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
         {
             // Covers an embedding-server failure AND the SemanticTimeoutSeconds budget elapsing
             // (OperationCanceledException) — both degrade to the BM25 ranking we already have.

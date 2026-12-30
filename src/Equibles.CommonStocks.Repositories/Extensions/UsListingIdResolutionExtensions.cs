@@ -102,9 +102,10 @@ public static class UsListingIdResolutionExtensions
     }
 
     /// <summary>
-    /// <paramref name="reply"/>, about a ticker several departed companies had, followed by each line to choose from.
+    /// <paramref name="reply"/>, about a ticker several departed companies had, followed by the lines to choose from. One
+    /// whose company trades under another US ticker now is named by that ticker.
     /// </summary>
-    internal static async Task<string> NameFormerLines(
+    public static async Task<string> NameFormerLines(
         this EquityIssuerRepository repository,
         string reply,
         string ticker
@@ -120,14 +121,64 @@ public static class UsListingIdResolutionExtensions
             )
             .OrderBy(listing => listing.DelistedOn)
             .ThenBy(listing => listing.Id)
+            .Take(CommonStockRepositoryExtensions.MaxNamedCandidates + 1)
+            .Select(listing => new
+            {
+                Company = listing.Security.Issuer.Name,
+                Listing = listing,
+                CurrentUsTicker = UsEquityDirectory
+                    .MainLine(listing.Security.Issuer)
+                    .MarketCountryCode == "US"
+                && UsEquityDirectory.MainLine(listing.Security.Issuer).Active
+                    ? UsEquityDirectory.MainLine(listing.Security.Issuer).Ticker
+                    : null,
+            })
+            .AsNoTracking()
+            .ToListAsync();
+        return NameLines(
+            reply,
+            lines.Select(line =>
+                UsListingId.Describe(line.Company, line.Listing, line.CurrentUsTicker)
+            )
+        );
+    }
+
+    /// <summary>
+    /// <paramref name="reply"/>, about a ticker several companies trade under now, followed by the lines to choose from:
+    /// the ones that make each company an owner of the ticker (<see cref="CommonStockRepositoryExtensions.GetUsTickerOwnerIds"/>).
+    /// </summary>
+    public static async Task<string> NameCurrentLines(
+        this EquityIssuerRepository repository,
+        string reply,
+        string ticker
+    )
+    {
+        var owners = repository.GetUsTickerOwnerIds(ticker);
+        // A reference line claims its ticker in any state, so an ended one is part of the conflict and is named as ended.
+        var lines = await repository
+            .GetListings()
+            .Where(listing =>
+                listing.MarketCountryCode == "US"
+                && listing.Ticker == ticker
+                && (listing.IsReferenceListed || UsEquityDirectory.IsMainUsLine(listing))
+                && owners.Contains(listing.Security.EquityIssuerId)
+            )
+            .OrderByDescending(listing => listing.Active)
+            .ThenBy(listing => listing.Id)
+            .Take(CommonStockRepositoryExtensions.MaxNamedCandidates + 1)
             .Select(listing => new { Company = listing.Security.Issuer.Name, Listing = listing })
             .AsNoTracking()
             .ToListAsync();
-        return $"{reply} Name the listing by its ID: "
-            + string.Join(
-                "; ",
-                lines.Select(line => UsListingId.Describe(line.Company, line.Listing))
-            )
-            + ".";
+        return NameLines(
+            reply,
+            lines.Select(line => UsListingId.Describe(line.Company, line.Listing))
+        );
     }
+
+    private static string NameLines(string reply, IEnumerable<string> lines) =>
+        CommonStockRepositoryExtensions.NameCandidates(
+            reply,
+            "Name the listing by its ID",
+            [.. lines]
+        );
 }

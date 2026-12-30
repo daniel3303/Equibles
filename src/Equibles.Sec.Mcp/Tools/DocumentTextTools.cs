@@ -63,17 +63,21 @@ public class DocumentTextTools
     // self-describing.
     private const int MaxLinesPerRead = 2000;
 
+    // Default page size when endLine is omitted: small enough to skim an opening or
+    // follow a SearchDocument hit without flooding the caller's context window.
+    private const int DefaultLinesPerRead = 200;
+
     [McpServerTool(Name = "ReadDocumentLines", Title = "Read Filing Lines", ReadOnly = true)]
     [Description(
-        "Read numbered lines from one SEC filing or earnings-call transcript: line numbers from SearchDocument, or a known range. Returns at most 2,000 lines and gives the next startLine when cut."
+        "Read numbered lines from one SEC filing or earnings-call transcript: line numbers from SearchDocument, or a known range. Omit startLine to start at line 1 and omit endLine for a 200-line window; explicit ranges return at most 2,000 lines, with the next startLine when more lines remain."
     )]
     public Task<string> ReadDocumentLines(
         [Description("Document ID from ListFilings")] Guid documentId,
-        [Description("First line, 1-based")] int startLine,
+        [Description("First line, 1-based (default 1)")] int startLine = 1,
         [Description(
-            "Last line, inclusive; a range over 2,000 lines is cut, with a note on how to continue"
+            "Last line, inclusive; omit for 200 lines from startLine. An explicit range over 2,000 lines is cut, with a note on how to continue"
         )]
-            int endLine
+            int? endLine = null
     )
     {
         return _runner.Execute(
@@ -92,9 +96,9 @@ public class DocumentTextTools
                 // Validate against the ORIGINAL arguments before any clamping: an error
                 // message quoting a clamped value the caller never sent reads as if the
                 // tool misparsed the request.
-                if (endLine < startLine)
+                if (endLine is { } requestedEnd && requestedEnd < startLine)
                 {
-                    return $"Invalid line range: {startLine} to {endLine} — startLine is after endLine.";
+                    return $"Invalid line range: {startLine} to {requestedEnd} — startLine is after endLine.";
                 }
 
                 if (startLine > totalLines)
@@ -103,22 +107,32 @@ public class DocumentTextTools
                 }
 
                 startLine = Math.Max(1, startLine);
-                endLine = Math.Min(totalLines, endLine);
 
-                if (endLine < startLine)
+                int effectiveEnd;
+                var truncatedExplicitRange = false;
+                if (endLine is { } explicitEnd)
                 {
-                    return $"Invalid line range: {startLine} to {endLine} (document has {McpFormat.WholeNumber(totalLines)} lines).";
+                    effectiveEnd = Math.Min(totalLines, explicitEnd);
+                    if (effectiveEnd < startLine)
+                    {
+                        return $"Invalid line range: {startLine} to {effectiveEnd} (document has {McpFormat.WholeNumber(totalLines)} lines).";
+                    }
+
+                    truncatedExplicitRange = (long)effectiveEnd - startLine + 1 > MaxLinesPerRead;
+                    if (truncatedExplicitRange)
+                    {
+                        effectiveEnd = startLine + MaxLinesPerRead - 1;
+                    }
                 }
-
-                var truncated = endLine - startLine + 1 > MaxLinesPerRead;
-                if (truncated)
+                else
                 {
-                    endLine = startLine + MaxLinesPerRead - 1;
+                    effectiveEnd = (int)
+                        Math.Min((long)totalLines, (long)startLine + DefaultLinesPerRead - 1);
                 }
 
                 var result = new StringBuilder();
                 result.AppendLine(
-                    $"{DocumentTextFormat.Header(document)} — lines {McpFormat.WholeNumber(startLine)} to {McpFormat.WholeNumber(endLine)} of {McpFormat.WholeNumber(totalLines)}:"
+                    $"{DocumentTextFormat.Header(document)} — lines {McpFormat.WholeNumber(startLine)} to {McpFormat.WholeNumber(effectiveEnd)} of {McpFormat.WholeNumber(totalLines)}:"
                 );
                 if (TableOpeningNotes.TableStartAbove(lines, startLine) is { } tableStart)
                     result.AppendLine(
@@ -126,16 +140,25 @@ public class DocumentTextTools
                     );
                 result.AppendLine();
 
-                for (var i = startLine - 1; i < endLine; i++)
+                for (var i = startLine - 1; i < effectiveEnd; i++)
                 {
                     result.AppendLine(DocumentTextFormat.Line(i + 1, lines[i]));
                 }
 
-                if (truncated)
+                // Unformatted integer in startLine= so callers can copy it straight into the next JSON call.
+                var nextStartLine = McpFormat.Invariant(effectiveEnd + 1, "D");
+                if (truncatedExplicitRange)
                 {
                     result.AppendLine();
                     result.AppendLine(
-                        $"_Returned the first {McpFormat.WholeNumber(MaxLinesPerRead)} lines of the requested range — continue with startLine={McpFormat.WholeNumber(endLine + 1)}._"
+                        $"_Returned the first {McpFormat.WholeNumber(MaxLinesPerRead)} lines of the requested range — continue with startLine={nextStartLine}._"
+                    );
+                }
+                else if (endLine == null && effectiveEnd < totalLines)
+                {
+                    result.AppendLine();
+                    result.AppendLine(
+                        $"_Showing lines {McpFormat.WholeNumber(startLine)} to {McpFormat.WholeNumber(effectiveEnd)} of {McpFormat.WholeNumber(totalLines)} — continue with startLine={nextStartLine}._"
                     );
                 }
 
@@ -144,14 +167,14 @@ public class DocumentTextTools
                         document.Id,
                         document.DocumentType,
                         startLine,
-                        endLine,
+                        effectiveEnd,
                         totalLines
                     )
                 );
                 return result.ToString();
             },
             "ReadDocumentLines",
-            $"documentId: {documentId}, lines: {startLine}-{endLine}",
+            $"documentId: {documentId}, lines: {startLine}-{(endLine is { } end ? end.ToString() : "default")}",
             "An error occurred while reading document lines. Please try again."
         );
     }

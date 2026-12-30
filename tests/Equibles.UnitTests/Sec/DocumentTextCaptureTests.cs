@@ -66,7 +66,121 @@ public class DocumentTextCaptureTests
         scope
             .Results.Should()
             .Equal(new DocumentLinesCapture(document.Id, DocumentType.TenQ, 101, 2100, 2500));
-        text.Should().Contain("line 2100").And.NotContain("line 2101");
+        text.Should()
+            .Contain("line 2100")
+            .And.NotContain("line 2101")
+            .And.Contain("continue with startLine=2101");
+    }
+
+    [Fact]
+    public async Task ReadDocumentLines_DocumentIdOnly_DefaultsToFirst200LinesWithContinuation()
+    {
+        var document = Store(Enumerable.Range(1, 350).Select(i => $"line {i}").ToArray());
+
+        using var scope = McpResultCapture.Begin();
+        var text = await TextTools().ReadDocumentLines(document.Id);
+
+        scope
+            .Results.Should()
+            .Equal(new DocumentLinesCapture(document.Id, DocumentType.TenQ, 1, 200, 350));
+        text.Should()
+            .Contain("lines 1 to 200 of 350:")
+            .And.Contain("line 1")
+            .And.Contain("line 200")
+            .And.NotContain("line 201")
+            .And.Contain("continue with startLine=201");
+    }
+
+    [Fact]
+    public async Task ReadDocumentLines_OmittedEndLineReachingEndOfDocument_OmitsContinuationNote()
+    {
+        var document = Store(Enumerable.Range(1, 120).Select(i => $"line {i}").ToArray());
+
+        using var scope = McpResultCapture.Begin();
+        var text = await TextTools().ReadDocumentLines(document.Id);
+
+        scope
+            .Results.Should()
+            .Equal(new DocumentLinesCapture(document.Id, DocumentType.TenQ, 1, 120, 120));
+        text.Should().Contain("lines 1 to 120 of 120:").And.NotContain("continue with startLine=");
+    }
+
+    [Fact]
+    public async Task ReadDocumentLines_StartLineOnly_Reads200LinesFromStartLine()
+    {
+        var document = Store(Enumerable.Range(1, 500).Select(i => $"line {i}").ToArray());
+
+        using var scope = McpResultCapture.Begin();
+        var text = await TextTools().ReadDocumentLines(document.Id, startLine: 201);
+
+        scope
+            .Results.Should()
+            .Equal(new DocumentLinesCapture(document.Id, DocumentType.TenQ, 201, 400, 500));
+        text.Should()
+            .Contain("lines 201 to 400 of 500:")
+            .And.Contain("line 201")
+            .And.Contain("line 400")
+            .And.NotContain("line 401")
+            .And.Contain("continue with startLine=401");
+    }
+
+    [Fact]
+    public async Task ReadDocumentLines_EndLineOnly_StartsAtLineOneWithoutContinuation()
+    {
+        var document = Store(Enumerable.Range(1, 500).Select(i => $"line {i}").ToArray());
+
+        using var scope = McpResultCapture.Begin();
+        var text = await TextTools().ReadDocumentLines(document.Id, endLine: 25);
+
+        scope
+            .Results.Should()
+            .Equal(new DocumentLinesCapture(document.Id, DocumentType.TenQ, 1, 25, 500));
+        text.Should().Contain("lines 1 to 25 of 500:").And.NotContain("continue with startLine=");
+    }
+
+    [Fact]
+    public async Task ReadDocumentLines_NonPositiveStartLineWithOmittedEnd_ClampsToOne()
+    {
+        var document = Store(Enumerable.Range(1, 250).Select(i => $"line {i}").ToArray());
+
+        using var scope = McpResultCapture.Begin();
+        var text = await TextTools().ReadDocumentLines(document.Id, startLine: 0);
+
+        scope
+            .Results.Should()
+            .Equal(new DocumentLinesCapture(document.Id, DocumentType.TenQ, 1, 200, 250));
+        text.Should().Contain("lines 1 to 200 of 250:").And.Contain("continue with startLine=201");
+    }
+
+    [Theory]
+    [InlineData(int.MaxValue)]
+    [InlineData(10)]
+    public async Task ReadDocumentLines_StartLineBeyondEndWithOmittedEnd_ReturnsOutOfRangeWithoutOverflow(
+        int startLine
+    )
+    {
+        var document = Store("one", "two", "three");
+
+        using var scope = McpResultCapture.Begin();
+        var text = await TextTools().ReadDocumentLines(document.Id, startLine: startLine);
+
+        text.Should().Contain("is beyond the end of the document (3 lines).");
+        scope.Results.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void ReadDocumentLines_Signature_MarksStartLineAndEndLineOptional()
+    {
+        var parameters = typeof(DocumentTextTools)
+            .GetMethod(nameof(DocumentTextTools.ReadDocumentLines))!
+            .GetParameters();
+
+        parameters.Should().HaveCount(3);
+        parameters[0].IsOptional.Should().BeFalse();
+        parameters[1].IsOptional.Should().BeTrue();
+        parameters[1].DefaultValue.Should().Be(1);
+        parameters[2].IsOptional.Should().BeTrue();
+        parameters[2].DefaultValue.Should().BeNull();
     }
 
     [Theory]

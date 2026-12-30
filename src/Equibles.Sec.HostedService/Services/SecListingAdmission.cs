@@ -77,7 +77,8 @@ public static class SecListingAdmission
         {
             var filings = await secEdgarClient.GetCompanyFilings(
                 company.Cik,
-                fromDate: today.AddDays(-SecListingEvidence.LookbackDays)
+                fromDate: today.AddDays(-SecListingEvidence.LookbackDays),
+                cancellationToken: cancellationToken
             );
             return SecListingEvidence.Evaluate(filings, today);
         }

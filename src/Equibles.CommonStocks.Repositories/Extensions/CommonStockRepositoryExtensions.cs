@@ -9,6 +9,12 @@ namespace Equibles.CommonStocks.Repositories.Extensions;
 public static class CommonStockRepositoryExtensions
 {
     /// <summary>
+    /// The most candidates an ambiguity reply names. A reader asks for one more, so <see cref="NameCandidates"/> can say that
+    /// others exist.
+    /// </summary>
+    public const int MaxNamedCandidates = 5;
+
+    /// <summary>
     /// The current exact listing identities whose authoritative ticker claim resolves to one
     /// active filer. Market-wide readers use this after materializing source rows so a stale row
     /// cannot publish a ticker that became delisted or ambiguously claimed after ingestion.
@@ -196,10 +202,8 @@ public static class CommonStockRepositoryExtensions
     {
         if (EquityListingSymbol.TryParse(ticker, out _, out _))
             return (null, EquityListingSymbol.UsOnlyNotice(ticker));
-        var (stock, ambiguous) = await repository.ResolveCurrentByTicker(ticker);
-        return stock != null ? (stock, null)
-            : ambiguous ? (null, Ambiguous(ticker))
-            : (null, NotFound(ticker));
+        var (stock, ambiguity) = await repository.ResolveCurrentByTicker(ticker);
+        return stock != null ? (stock, null) : (null, ambiguity ?? NotFound(ticker));
     }
 
     /// <summary>
@@ -304,12 +308,12 @@ public static class CommonStockRepositoryExtensions
             var (company, _) = await repository.ResolveUsListingById(listingId);
             return (company, company == null ? UsListingId.NotFound(listingId) : null);
         }
-        var (stock, ambiguous) = await repository.ResolveCurrentByTicker(ticker);
+        var (stock, ambiguity) = await repository.ResolveCurrentByTicker(ticker);
         if (stock != null)
             return (stock, null);
         var normalized = TickerNormalizer.Normalize(ticker);
-        if (ambiguous || normalized == null)
-            return (null, ambiguous ? Ambiguous(ticker) : NotFound(ticker));
+        if (ambiguity != null || normalized == null)
+            return (null, ambiguity ?? NotFound(ticker));
 
         string[] spellings = [normalized, normalized.Replace('.', '-')];
         foreach (var spelling in spellings.Distinct(StringComparer.Ordinal))
@@ -374,6 +378,22 @@ public static class CommonStockRepositoryExtensions
         return delistedMainLine ? (former, main.Ticker, null) : (null, null, error);
     }
 
+    /// <summary>
+    /// A company-level history read keeps the ordinary ticker lookup and checks whether the company can stand for a
+    /// requested US listing ID. Registrant documents can still be found by the unguarded issuer-identity lookup.
+    /// </summary>
+    public static async Task<(
+        EquityIssuer Stock,
+        string Error
+    )> ResolveCompanyHistoryIncludingDelisted(this EquityIssuerRepository repository, string ticker)
+    {
+        if (!UsListingId.TryParse(ticker, out var listingId))
+            return await repository.ResolveByTickerIncludingDelisted(ticker);
+
+        var (stock, _, error) = await repository.ResolveListingForHistory(listingId);
+        return (stock, error);
+    }
+
     private static async Task<(
         EquityIssuer Stock,
         string ReadTicker,
@@ -390,6 +410,7 @@ public static class CommonStockRepositoryExtensions
             main is { MarketCountryCode: "US" }
             && !main.WasReferenceListed
             && !line.WasReferenceListed
+            && !IsFundRegistrant(stock)
             ? (stock, main.Ticker, null)
             : (
                 null,
@@ -397,6 +418,16 @@ public static class CommonStockRepositoryExtensions
                 $"{UsListingId.Describe(stock.Name, line)}: this data is kept for the company as a whole, so it cannot be read for this one listing."
             );
     }
+
+    // A series can leave the market before its own listing ever acquires a reference flag. The SEC's issuer type or
+    // two US reference listings establish a fund registrant even when neither the requested nor main line carries one.
+    private static bool IsFundRegistrant(EquityIssuer stock) =>
+        string.Equals(stock.EntityType, "investment", StringComparison.OrdinalIgnoreCase)
+        || stock
+            .Securities.SelectMany(security => security.Listings)
+            .Where(listing => listing.MarketCountryCode == "US" && listing.IsReferenceListed)
+            .Skip(1)
+            .Any();
 
     /// <summary>
     /// What a bare ticker no current US issuer answers held before, read from retired US listings under the
@@ -479,7 +510,33 @@ public static class CommonStockRepositoryExtensions
 
     public static string NotFound(string ticker) => $"Stock '{ticker}' not found.";
 
-    private static string Ambiguous(string ticker) => $"Listed security '{ticker}' is ambiguous.";
+    /// <summary>
+    /// The opening of every reply to a US ticker several companies claim; the claimants follow it
+    /// (<see cref="UsListingIdResolutionExtensions.NameCurrentLines"/>,
+    /// <see cref="UsListingIdResolutionExtensions.NameFormerLines"/>).
+    /// </summary>
+    public static string Ambiguous(string ticker) => $"Listed security '{ticker}' is ambiguous.";
+
+    /// <summary>
+    /// Whether a resolution error says that several listings claim the symbol, in the US or on a venue, with or without the
+    /// claimants after it.
+    /// </summary>
+    public static bool IsAmbiguousError(string error) =>
+        !string.IsNullOrEmpty(error) && error.Contains("is ambiguous.", StringComparison.Ordinal);
+
+    /// <summary>
+    /// <paramref name="reply"/>, then <paramref name="lead"/> and the first <see cref="MaxNamedCandidates"/> candidates,
+    /// saying so when there are more. Without candidates the reply is unchanged.
+    /// </summary>
+    public static string NameCandidates(
+        string reply,
+        string lead,
+        IReadOnlyCollection<string> candidates
+    ) =>
+        candidates.Count == 0
+            ? reply
+            : $"{reply} {lead}: {string.Join("; ", candidates.Take(MaxNamedCandidates))}"
+                + (candidates.Count > MaxNamedCandidates ? ", among others." : ".");
 
     // A company that trades under another US ticker now is named by it; otherwise the line was delisted.
     private static string WhereItWent(
@@ -495,15 +552,15 @@ public static class CommonStockRepositoryExtensions
             ? $"US listing '{symbol}' ({companyName}) was delisted on {day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)}."
         : $"US listing '{symbol}' ({companyName}) was delisted.";
 
-    // The current US directory owner of a ticker, or Ambiguous when two current issuers claim it.
-    private static async Task<(EquityIssuer Stock, bool Ambiguous)> ResolveCurrentByTicker(
+    // The current US directory owner of a ticker, or the reply naming the claimants when two current issuers claim it.
+    private static async Task<(EquityIssuer Stock, string Ambiguity)> ResolveCurrentByTicker(
         this EquityIssuerRepository repository,
         string ticker
     )
     {
         var normalized = TickerNormalizer.Normalize(ticker);
         if (normalized == null)
-            return (null, false);
+            return (null, null);
 
         var literal = normalized;
         var folded = TickerNormalizer.NormalizeDashListed(normalized) ?? literal;
@@ -522,19 +579,19 @@ public static class CommonStockRepositoryExtensions
 
         var authoritativeOwners = await FindOwners(literal);
         if (authoritativeOwners.Select(candidate => candidate.Id).Distinct().Count() > 1)
-            return (null, true);
+            return (null, await repository.NameCurrentLines(Ambiguous(ticker), literal));
         EquityIssuer stock = authoritativeOwners.SingleOrDefault();
         if (stock == null && !string.Equals(literal, folded, StringComparison.OrdinalIgnoreCase))
         {
             authoritativeOwners = await FindOwners(folded);
             if (authoritativeOwners.Select(candidate => candidate.Id).Distinct().Count() > 1)
-                return (null, true);
+                return (null, await repository.NameCurrentLines(Ambiguous(ticker), folded));
             stock = authoritativeOwners.SingleOrDefault();
         }
         stock ??= await repository.GetUsByTicker(normalized);
         if (stock == null && normalized.Contains('.'))
             stock = await repository.GetUsByTicker(normalized.Replace('.', '-'));
-        return (stock, false);
+        return (stock, null);
     }
 
     // SEC CIKs appear padded and unpadded, while a surviving filer can also own a predecessor's

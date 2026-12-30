@@ -167,6 +167,14 @@ public class FinancialFact
     internal Statements.BankSumParts BankParts { get; set; }
 
     /// <summary>
+    /// True for a normalized net interest copy derived from a filing's gross interest less interest expense;
+    /// copied across <see cref="Restamped"/> so derived provenance survives period promotion and never looks
+    /// like direct evidence.
+    /// </summary>
+    [NotMapped]
+    internal bool IsNormalizedNetInterest { get; set; }
+
+    /// <summary>
     /// A consolidated copy filed under another fiscal stamp, for read models that re-home a figure;
     /// a copy, never a mutation, since the source rows may be EF-tracked.
     /// </summary>
@@ -201,6 +209,7 @@ public class FinancialFact
             AsFirstFiled = asFirstFiled,
             RestampedFrom = this,
             BankParts = BankParts,
+            IsNormalizedNetInterest = IsNormalizedNetInterest,
         };
 
     /// <summary>

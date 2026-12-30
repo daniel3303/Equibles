@@ -68,10 +68,7 @@ public class ShortVolumeImportService
 
     public async Task Import(CancellationToken cancellationToken)
     {
-        var floor = SyncDateResolver.Resolve(default, _workerOptions);
-        if (floor < FirstConsolidatedFileDate)
-            floor = FirstConsolidatedFileDate;
-
+        var floor = ResolveFloor(_workerOptions);
         var now = _timeProvider.GetUtcNow();
         var endDate = DateOnly.FromDateTime(now.UtcDateTime);
         if (floor > endDate)
@@ -174,6 +171,13 @@ public class ShortVolumeImportService
                 cancellationToken
             );
         }
+    }
+
+    /// <summary>The first date to import: the configured one, or FINRA's first consolidated file.</summary>
+    internal static DateOnly ResolveFloor(WorkerOptions workerOptions)
+    {
+        var floor = SyncDateResolver.Resolve(default, workerOptions);
+        return floor < FirstConsolidatedFileDate ? FirstConsolidatedFileDate : floor;
     }
 
     private static IEnumerable<DateOnly> CandidateDates(
@@ -436,7 +440,7 @@ public class ShortVolumeImportService
         current.Market = volume.Market;
     }
 
-    private static Dictionary<Guid, DailyShortVolume> AggregateVolumesByStock(
+    internal static Dictionary<Guid, DailyShortVolume> AggregateVolumesByStock(
         IEnumerable<ShortVolumeRecord> records,
         IReadOnlyDictionary<string, EquityListingReference> tickerMap,
         DateOnly currentDate

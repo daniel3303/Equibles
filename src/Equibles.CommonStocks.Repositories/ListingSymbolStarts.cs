@@ -44,12 +44,19 @@ public sealed class ListingSymbolStarts
 
     public bool IsEmpty => _starts.Count == 0;
 
-    public bool Admits(EquityListingReference listing, DateOnly date)
+    public bool Admits(EquityListingReference listing, DateOnly date) => !(date < StartOf(listing));
+
+    /// <summary>
+    /// The first date the listing's symbol names it, or null when no start is recorded for it.
+    /// </summary>
+    public DateOnly? StartOf(EquityListingReference listing)
     {
         if (!_starts.TryGetValue(listing.EquityListingId, out var starts))
-            return true;
+            return null;
         var ticker = TickerNormalizer.NormalizeIdentity(listing.ListedTicker);
-        return starts.All(start => start.Ticker != ticker || date >= start.StartsOn);
+        return starts
+            .Where(start => start.Ticker == ticker)
+            .Max(start => (DateOnly?)start.StartsOn);
     }
 
     /// <summary>

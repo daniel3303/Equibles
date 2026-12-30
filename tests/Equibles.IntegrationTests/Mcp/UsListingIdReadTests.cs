@@ -1,4 +1,6 @@
+using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
+using Equibles.CommonStocks.Repositories;
 using Equibles.CommonStocks.Repositories.Extensions;
 using Equibles.Congress.Data.Models;
 using Equibles.Congress.Repositories;
@@ -23,6 +25,7 @@ using Equibles.Sec.FinancialFacts.Repositories;
 using Equibles.Sec.Mcp.Tools;
 using Equibles.Sec.Repositories;
 using Equibles.TestSupport;
+using FluentAssertions.Execution;
 using Microsoft.EntityFrameworkCore;
 using Xunit;
 
@@ -183,6 +186,38 @@ public class UsListingIdReadTests(ParadeDbFixture fixture) : UsListingIdTestBase
         score
             .Should()
             .Be($"{Opening(ended)}: it no longer trades, so it has no short-squeeze score.");
+    }
+
+    // The reply that hands out the IDs, read from PostgreSQL: a former owner that trades on goes by its ticker of today.
+    [Fact]
+    public async Task TickerOfTwoFormerOwners_NamesEachListingAndWhatBecameOfIt()
+    {
+        var departed = EquityIssuerSeed.Create(
+            Ticker: "TWICE",
+            Active: false,
+            DelistedOn: new DateOnly(2004, 5, 6),
+            Name: "Departed Corp",
+            Cik: "4411"
+        );
+        var renamed = EquityIssuerSeed.Create(Ticker: "NEWT", Name: "Renamed Co", Cik: "4412");
+        var former = UsEquityDirectory.GetOrAddListing(renamed, "TWICE");
+        former.Active = false;
+        former.DelistedOn = new DateOnly(2020, 6, 1);
+        DbContext.AddRange(departed, renamed);
+        await DbContext.SaveChangesAsync();
+
+        var (stock, error) = await new EquityIssuerRepository(
+            DbContext
+        ).ResolveByTickerIncludingDelisted("TWICE");
+
+        stock.Should().BeNull();
+        error
+            .Should()
+            .Be(
+                "Listed security 'TWICE' is ambiguous. Name the listing by its ID: "
+                    + $"Departed Corp (TWICE), delisted on 2004-05-06, listing ID {departed.Presentation.Listing.Id}; "
+                    + $"Renamed Co (TWICE), now listed as NEWT, listing ID {former.Id}."
+            );
     }
 
     [Fact]
@@ -394,6 +429,83 @@ public class UsListingIdReadTests(ParadeDbFixture fixture) : UsListingIdTestBase
             .Should()
             .Contain("Loan Fund")
             .And.NotContain("Tobacco Fund");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CompanyTools_ById_RefuseAClosedFundWithoutItsOwnReferenceFlag(
+        bool investmentIssuer
+    )
+    {
+        string[] references = investmentIssuer ? [] : ["REFONE", "REFTWO", "REFTHREE"];
+        var issuer = EquityIssuerSeed.Create(
+            Ticker: "MAINF",
+            Name: "Fund registrant",
+            Cik: "4712",
+            SecondaryTickers: [.. references],
+            ReferenceTickers: [.. references]
+        );
+        issuer.EntityType = investmentIssuer ? "investment" : null;
+        var ended = AddLine(issuer, "ENDED", new DateOnly(2020, 6, 9));
+        var siblingHolder = new InstitutionalHolder { Cik = "4713", Name = "Main fund holder" };
+        var holding = Holding(issuer, siblingHolder, new DateOnly(2020, 3, 31));
+        holding.ListedTicker = "MAINF";
+        DbContext.AddRange(issuer, siblingHolder, holding);
+        await DbContext.SaveChangesAsync();
+        DbContext.ChangeTracker.Clear();
+
+        var id = $"{ended.Id}";
+        var opening = UsListingId.Describe(issuer.Name, ended);
+        var refusal =
+            $"{opening}: this data is kept for the company as a whole, so it cannot be read for this one listing.";
+        var statements = new FinancialStatementTools(
+            new StatementFactRepository(DbContext),
+            new FinancialConceptRepository(DbContext),
+            Issuers(),
+            new StockSplitRepository(DbContext),
+            ErrorManager,
+            NullLogger<FinancialStatementTools>()
+        );
+        var facts = new FinancialFactsTools(
+            new StatementFactRepository(DbContext),
+            new FinancialConceptRepository(DbContext),
+            Issuers(),
+            new StockSplitRepository(DbContext),
+            ErrorManager,
+            NullLogger<FinancialFactsTools>()
+        );
+        var insiders = new InsiderTradingTools(
+            new InsiderTransactionRepository(DbContext),
+            new InsiderOwnerRepository(DbContext),
+            new Form144FilingRepository(DbContext),
+            Issuers(),
+            new StockSplitRepository(DbContext),
+            ErrorManager,
+            NullLogger<InsiderTradingTools>()
+        );
+
+        var statement = await statements.GetFinancialStatement(id, statement: "income");
+        var fact = await facts.GetFinancialFact(id, "revenue");
+        var trades = await insiders.GetInsiderTransactions(id);
+        var holders = await Institutions().GetTopHolders(id);
+
+        using var scope = new AssertionScope();
+        foreach (
+            var (reader, answer) in new[]
+            {
+                ("statements", statement),
+                ("facts", fact),
+                ("insider transactions", trades),
+                ("top holders", holders),
+            }
+        )
+            answer
+                .Should()
+                .StartWith(opening, reader)
+                .And.EndWith(refusal, reader)
+                .And.NotContain("MAINF", reader)
+                .And.NotContain("Main fund holder", reader);
     }
 
     [Fact]

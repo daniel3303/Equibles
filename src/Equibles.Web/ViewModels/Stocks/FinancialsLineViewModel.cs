@@ -18,6 +18,15 @@ public class FinancialsLineViewModel
     public bool Derived { get; set; }
 
     /// <summary>
+    /// True for a line derived from other figures in the same filing (such as normalized net interest
+    /// income computed from gross interest less interest expense).
+    /// </summary>
+    public bool Calculated { get; set; }
+
+    /// <summary>Explanatory footnote for a <see cref="Calculated"/> line.</summary>
+    public string CalculationNote { get; set; }
+
+    /// <summary>
     /// True for a depreciation and amortization summed from its reported parts
     /// (<c>DepreciationTotal</c>), which is no derived quarter.
     /// </summary>
