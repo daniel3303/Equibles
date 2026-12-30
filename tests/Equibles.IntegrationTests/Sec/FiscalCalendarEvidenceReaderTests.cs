@@ -297,6 +297,82 @@ public class FiscalCalendarEvidenceReaderTests(ParadeDbFixture fixture)
     }
 
     [Fact]
+    public async Task Read_FactsStoredFromAnArchivedReport_LeaveCalendarFingerprintUnchanged()
+    {
+        var end = new DateOnly(2025, 12, 31);
+        var stock = new EquityIssuer
+        {
+            Name = "Calendar filer",
+            Cik = "0000000023",
+            FiscalYearEndMonth = 12,
+            FiscalYearEndDay = 31,
+        };
+        Document Annual(int number) =>
+            new()
+            {
+                Issuer = stock,
+                Content = new File
+                {
+                    Name = "annual",
+                    Extension = "txt",
+                    ContentType = "text/plain",
+                },
+                DocumentType = DocumentType.TenK,
+                ReportingDate = end.AddDays(50 + number),
+                ReportingForDate = end,
+                AccessionNumber = $"0000000023-26-{number:D6}",
+            };
+        var archived = Annual(2);
+        DbContext.AddRange(
+            Annual(1),
+            new SecArchiveDocument
+            {
+                Document = archived,
+                AccessionNumber = archived.AccessionNumber,
+                FilingDate = archived.ReportingDate,
+                Form = "10-K",
+                FilerCik = "23",
+            }
+        );
+        await DbContext.SaveChangesAsync();
+        var reader = new FiscalCalendarEvidenceReader(
+            ServiceScopeSubstitute.Create((typeof(EquiblesFinancialDbContext), DbContext)),
+            Substitute.For<IFileManager>(),
+            new InlineXbrlParser()
+        );
+        var annual = new[] { (new DateOnly(2025, 1, 1), end) };
+        var before = await reader.Read(stock.Id, annual, CancellationToken.None);
+
+        // The same year, begun three days later.
+        DbContext.Add(
+            new FinancialFact
+            {
+                EquityIssuerId = stock.Id,
+                FinancialConcept = new FinancialConcept
+                {
+                    Taxonomy = FactTaxonomy.UsGaap,
+                    Tag = "Revenues",
+                },
+                DocumentId = archived.Id,
+                Unit = "USD",
+                PeriodType = FactPeriodType.Duration,
+                PeriodStart = new(2025, 1, 4),
+                PeriodEnd = end,
+                Value = 1,
+                Form = DocumentType.TenK,
+                FiledDate = archived.ReportingDate,
+                AccessionNumber = archived.AccessionNumber,
+                DimensionsKey = "",
+                Source = FinancialFactSource.FilingXbrl,
+            }
+        );
+        await DbContext.SaveChangesAsync();
+        var after = await reader.Read(stock.Id, annual, CancellationToken.None);
+
+        after.Fingerprint.Should().Be(before.Fingerprint);
+    }
+
+    [Fact]
     public async Task EvidenceCheckpointRearmsCompletedAndExhaustedXbrlDocuments()
     {
         var stock = new EquityIssuer { Name = "Replay", Cik = "0000000011" };

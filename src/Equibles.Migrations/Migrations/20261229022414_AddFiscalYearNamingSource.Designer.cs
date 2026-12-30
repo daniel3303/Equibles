@@ -14,8 +14,8 @@ using Pgvector;
 namespace Equibles.Migrations.Migrations
 {
     [DbContext(typeof(EquiblesFinancialDbContext))]
-    [Migration("20261228082337_AddRegistrationFullTitleDocument")]
-    partial class AddRegistrationFullTitleDocument
+    [Migration("20261229022414_AddFiscalYearNamingSource")]
+    partial class AddFiscalYearNamingSource
     {
         /// <inheritdoc />
         protected override void BuildTargetModel(ModelBuilder modelBuilder)
@@ -325,6 +325,12 @@ namespace Equibles.Migrations.Migrations
                         .HasMaxLength(32)
                         .HasColumnType("character varying(32)");
 
+                    b.Property<int?>("FilingFiscalYearLabelOffset")
+                        .HasColumnType("integer");
+
+                    b.Property<int?>("FilingMajorityFiscalYearLabelOffset")
+                        .HasColumnType("integer");
+
                     b.Property<int?>("FiscalYearEndDay")
                         .HasColumnType("integer");
 
@@ -338,6 +344,9 @@ namespace Equibles.Migrations.Migrations
                         .HasColumnType("timestamp with time zone");
 
                     b.Property<int?>("FiscalYearLabelOffset")
+                        .HasColumnType("integer");
+
+                    b.Property<int?>("FiscalYearLabelOffsetSource")
                         .HasColumnType("integer");
 
                     b.Property<string>("IdentitySourceUrl")
@@ -7046,6 +7055,10 @@ namespace Equibles.Migrations.Migrations
 
                     NpgsqlIndexBuilderExtensions.IncludeProperties(b.HasIndex("EquityListingId", "Date"), new[] { "Close", "Volume", "SourceTicker" });
 
+                    b.HasIndex(new[] { "EquityListingId", "Date" }, "IX_EquityDailyStockPrice_UnusableAdjustedClose")
+                        .HasFilter("\"AdjustedClose\" <= 0 AND \"Close\" > 0")
+                        .HasAnnotation("Npgsql:CreatedConcurrently", true);
+
                     b.ToTable("EquityDailyStockPrice");
                 });
 
@@ -10702,12 +10715,6 @@ namespace Equibles.Migrations.Migrations
                     b.Property<DateOnly>("FiledDate")
                         .HasColumnType("date");
 
-                    b.Property<Guid?>("FullTitleDocumentId")
-                        .HasColumnType("uuid");
-
-                    b.Property<Guid?>("FullTitleXbrlContentId")
-                        .HasColumnType("uuid");
-
                     b.Property<string>("Title")
                         .IsRequired()
                         .HasMaxLength(500)
@@ -10724,6 +10731,78 @@ namespace Equibles.Migrations.Migrations
                         .IsUnique();
 
                     b.ToTable("IssuerSecurityRegistration");
+                });
+
+            modelBuilder.Entity("Equibles.Sec.FinancialFacts.Data.Models.PrintedMoneyScaleCheck", b =>
+                {
+                    b.Property<Guid>("DocumentId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("Agreeing")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("Attempts")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("Bound")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("Contradicting")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("ContradictingInstants")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("ContradictingPeriods")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("ContradictingStatements")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("Examples")
+                        .HasColumnType("jsonb");
+
+                    b.Property<int>("Factor")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("Figures")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTime>("JudgedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("PerShare")
+                        .HasColumnType("jsonb");
+
+                    b.Property<int>("PerShareAttempts")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0);
+
+                    b.Property<Guid?>("PerShareContentId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int?>("PerShareVersion")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("Reason")
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<int>("RuleVersion")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("Verdict")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<Guid>("XbrlContentId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("DocumentId");
+
+                    b.ToTable("PrintedMoneyScaleCheck");
                 });
 
             modelBuilder.Entity("Equibles.Sec.FinancialFacts.Data.Models.ReleaseStatedQuarter", b =>
@@ -12590,6 +12669,17 @@ namespace Equibles.Migrations.Migrations
                         .IsRequired();
 
                     b.Navigation("Issuer");
+                });
+
+            modelBuilder.Entity("Equibles.Sec.FinancialFacts.Data.Models.PrintedMoneyScaleCheck", b =>
+                {
+                    b.HasOne("Equibles.Sec.Data.Models.Document", "Document")
+                        .WithOne()
+                        .HasForeignKey("Equibles.Sec.FinancialFacts.Data.Models.PrintedMoneyScaleCheck", "DocumentId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Document");
                 });
 
             modelBuilder.Entity("Equibles.Sec.FinancialFacts.Data.Models.ReleaseStatedQuarter", b =>

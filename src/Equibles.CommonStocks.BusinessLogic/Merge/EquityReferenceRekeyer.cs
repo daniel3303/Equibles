@@ -15,12 +15,20 @@ public sealed class EquityReferenceRekeyer
     private const int MaxDepth = 4;
     private const int CommandTimeoutSeconds = 600;
 
+    // Inserted holds the columns that are written back, the owner column always among them.
+    private sealed record StagedRows(
+        string Table,
+        string Column,
+        string Stage,
+        IReadOnlyList<string> Inserted
+    );
+
     private readonly DbConnection _connection;
     private readonly DbTransaction _transaction;
     private readonly EquityReferenceCatalog _catalog;
     private readonly EquityReferencePolicy _policy;
     private readonly EquityIssuerMergeReport _report;
-    private readonly List<(string Table, string Column, string Stage)> _staged = [];
+    private readonly List<StagedRows> _staged = [];
     private readonly HashSet<EquityColumnReference> _unruled = [];
 
     private EquityReferenceRekeyer(
@@ -43,15 +51,29 @@ public sealed class EquityReferenceRekeyer
         EquityReferencePolicy policy,
         EquityIssuerMergeReport report,
         CancellationToken cancellationToken
-    )
-    {
-        var transaction =
-            database.CurrentTransaction?.GetDbTransaction()
-            ?? throw new InvalidOperationException("Rekeying requires the caller's transaction.");
-        var connection = database.GetDbConnection();
-        var catalog = await EquityReferenceCatalog.Load(connection, transaction, cancellationToken);
-        return new EquityReferenceRekeyer(connection, transaction, catalog, policy, report);
-    }
+    ) => Create(database, await LoadCatalog(database, cancellationToken), policy, report);
+
+    /// <summary>For a caller that already read the schema in this transaction (<see cref="LoadCatalog"/>).</summary>
+    internal static EquityReferenceRekeyer Create(
+        DatabaseFacade database,
+        EquityReferenceCatalog catalog,
+        EquityReferencePolicy policy,
+        EquityIssuerMergeReport report
+    ) => new(database.GetDbConnection(), Transaction(database), catalog, policy, report);
+
+    internal static Task<EquityReferenceCatalog> LoadCatalog(
+        DatabaseFacade database,
+        CancellationToken cancellationToken
+    ) =>
+        EquityReferenceCatalog.Load(
+            database.GetDbConnection(),
+            Transaction(database),
+            cancellationToken
+        );
+
+    private static DbTransaction Transaction(DatabaseFacade database) =>
+        database.CurrentTransaction?.GetDbTransaction()
+        ?? throw new InvalidOperationException("Rekeying requires the caller's transaction.");
 
     /// <summary>Every column that holds an issuer key: foreign keys plus same-suffixed uuid columns.</summary>
     public IReadOnlyList<EquityColumnReference> IssuerReferences(
@@ -120,13 +142,8 @@ public sealed class EquityReferenceRekeyer
     /// <summary>Re-inserts rows lifted out for insert-time identity triggers, now owned by the survivor.</summary>
     public async Task Reattach(Guid to, CancellationToken cancellationToken)
     {
-        foreach (var (table, column, stage) in _staged)
+        foreach (var (table, column, stage, columns) in _staged)
         {
-            var resets = _policy.Rule(table)?.ReinsertResets ?? [];
-            var columns = _catalog
-                .InsertableColumns(table)
-                .Where(name => !resets.Contains(name, StringComparer.Ordinal))
-                .ToList();
             var values = string.Join(
                 ", ",
                 columns.Select(name => name == column ? "@to" : Quote(name))
@@ -249,31 +266,51 @@ public sealed class EquityReferenceRekeyer
                 Refuse($"{table}: two retired rows duplicate one survivor row.");
                 return;
             }
-            foreach (var (retired, survivor) in duplicates)
+        }
+
+        // Checked before anything is dropped or counted: a re-inserted row whose owner is not written would leave the
+        // survivor for a default, for nobody or for the retired key, and still count as moved.
+        IReadOnlyList<string> inserted = null;
+        if (rule?.Reinsert == true && depth == 0)
+        {
+            var resets = rule.ReinsertResets ?? [];
+            inserted = _catalog
+                .InsertableColumns(table)
+                .Where(name => !resets.Contains(name, StringComparer.Ordinal))
+                .ToList();
+            if (!inserted.Contains(column, StringComparer.Ordinal))
             {
-                var keepRetired = await PrefersRetired(
+                Refuse(
+                    $"{table}.{column} is generated or reset, so re-inserted rows cannot take the survivor's key."
+                );
+                return;
+            }
+        }
+
+        foreach (var (retired, survivor) in duplicates)
+        {
+            var keepRetired = await PrefersRetired(
+                table,
+                key,
+                rule,
+                retired,
+                survivor,
+                cancellationToken
+            );
+            if (
+                !await DropDuplicate(
                     table,
                     key,
                     rule,
-                    retired,
-                    survivor,
+                    keepRetired ? survivor : retired,
+                    keepRetired ? retired : survivor,
+                    depth,
                     cancellationToken
-                );
-                if (
-                    !await DropDuplicate(
-                        table,
-                        key,
-                        rule,
-                        keepRetired ? survivor : retired,
-                        keepRetired ? retired : survivor,
-                        depth,
-                        cancellationToken
-                    )
                 )
-                    return;
-                if (keepRetired)
-                    keptRetired++;
-            }
+            )
+                return;
+            if (keepRetired)
+                keptRetired++;
         }
 
         var droppedRetired = duplicates.Count - keptRetired;
@@ -282,7 +319,7 @@ public sealed class EquityReferenceRekeyer
         change.Moved += count - droppedRetired;
         if (count == droppedRetired)
             return;
-        if (rule?.Reinsert == true && depth == 0)
+        if (inserted != null)
         {
             var stage = "equity_merge_stage_" + Guid.NewGuid().ToString("N");
             await Execute(
@@ -295,7 +332,7 @@ public sealed class EquityReferenceRekeyer
                 cancellationToken,
                 ("from", from)
             );
-            _staged.Add((table, column, stage));
+            _staged.Add(new StagedRows(table, column, stage, inserted));
             return;
         }
         var assignments = new List<string> { $"{Quote(column)} = @to" };

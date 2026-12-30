@@ -149,7 +149,7 @@ public class XbrlFactExtractionServiceCoverListingsTests : ParadeDbMcpTestBase
             "<ix:continuation id=\"t1\"> Units</ix:continuation>"
         );
         var registrations = DbContext.Set<IssuerSecurityRegistration>();
-        var proven = BareCommonTitle.ReadInFull(registrations, DbContext.Set<Document>());
+        var proven = BareCommonTitle.ReadInFull(registrations, DbContext);
         if (reopened)
         {
             var replacement = document.XbrlContent.FileContent.Bytes;
@@ -246,7 +246,7 @@ public class XbrlFactExtractionServiceCoverListingsTests : ParadeDbMcpTestBase
             "<ix:continuation id=\"t1\"> </ix:continuation>"
         );
         var registrations = DbContext.Set<IssuerSecurityRegistration>();
-        var proven = BareCommonTitle.ReadInFull(registrations, DbContext.Set<Document>());
+        var proven = BareCommonTitle.ReadInFull(registrations, DbContext);
         var original = await registrations.AsNoTracking().SingleAsync();
 
         await BuildSut().Extract(document, CancellationToken.None);

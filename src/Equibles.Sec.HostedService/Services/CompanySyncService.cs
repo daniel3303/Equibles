@@ -1083,7 +1083,7 @@ public class CompanySyncService : ICompanySyncService
             .ToListAsync();
         var readInFull = (
             await BareCommonTitle
-                .ReadInFull(dbContext.Set<IssuerSecurityRegistration>(), dbContext.Set<Document>())
+                .ReadInFull(dbContext.Set<IssuerSecurityRegistration>(), dbContext)
                 .Select(row => row.Id)
                 .ToListAsync()
         ).ToHashSet();

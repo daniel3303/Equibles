@@ -16,6 +16,12 @@ public class ParsedXbrlFact
     public string ConsolidatedLei { get; init; }
 
     /// <summary>
+    /// The SEC CIK the fact's context names, dimensioned or not. A combined filing names the filer's there for every
+    /// registrant's facts.
+    /// </summary>
+    public string FilerCik { get; init; }
+
+    /// <summary>
     /// QName prefix of the concept's element (e.g. <c>us-gaap</c>,
     /// <c>dei</c>, <c>srt</c>, <c>ifrs-full</c>, <c>aapl</c>). Preserved
     /// verbatim from the source so filer-extension namespaces survive.

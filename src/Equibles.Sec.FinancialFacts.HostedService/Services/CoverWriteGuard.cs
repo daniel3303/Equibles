@@ -132,7 +132,7 @@ internal sealed class CoverWriteGuard(IServiceScopeFactory scopeFactory, ILogger
         CancellationToken cancellationToken
     ) =>
         BareCommonTitle
-            .ReadableCovers(dbContext.Set<Document>())
+            .ReadableCovers(dbContext)
             .AnyAsync(
                 stored =>
                     stored.Id == read.Id

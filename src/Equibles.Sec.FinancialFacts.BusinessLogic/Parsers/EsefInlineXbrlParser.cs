@@ -27,6 +27,36 @@ public static class EsefInlineXbrlParser
     }
 
     /// <summary>
+    /// What the report's printed units say about the scale of its money tags. Reading its facts does not judge them.
+    /// </summary>
+    public static PrintedMoneyScaleReading JudgePrintedMoneyScale(
+        string html,
+        CancellationToken cancellationToken
+    ) => new InlineXbrlParser().JudgePrintedMoneyScale(CheckedMarkup(html), cancellationToken);
+
+    public static PrintedPerShareReading ObservePerShare(
+        string html,
+        string issuerLei,
+        CancellationToken cancellationToken
+    )
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return new InlineXbrlParser().ObservePerShare(
+            CheckedMarkup(html),
+            issuerLei,
+            cancellationToken
+        );
+    }
+
+    private static string CheckedMarkup(string html)
+    {
+        html = Readable(html, out var refusal);
+        if (refusal != null)
+            throw refusal.ToException();
+        return html;
+    }
+
+    /// <summary>
     /// The markup the shared parser reads faithfully: the report itself, or a copy with its prefixes told apart when two
     /// of them differ only by letter case.
     /// </summary>

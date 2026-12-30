@@ -1,3 +1,4 @@
+using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
 using Equibles.Sec.FinancialFacts.Data.Statements;
@@ -43,6 +44,352 @@ public class BankSumProofTests
         return new BankTopLineFacts.Components(Of("NII"), Of("NONII"), [])
             .With(BankSumProof.Of(facts))
             .Confirm(selected);
+    }
+
+    [Theory]
+    [InlineData("AFTER=137810 COST=92624", true)]
+    [InlineData("AFTER=137810", false)]
+    [InlineData("COST=92624", false)]
+    public void FeeOnly_RequiresTheSameStatementsBankLines(string support, bool withheld)
+    {
+        var facts = RecordedBankQuarters.Read(
+            $"0000000001-22-000001 10-Q 2022-08-04 2021-04-01 2021-06-30 2021 Q2 NII=127554 FEE=9758 {support}"
+        );
+        var fee = facts.Single(f => f.Tag == RecordedBankQuarters.Tags["FEE"]);
+        var proof = BankSumProof.Of(facts);
+        var concept = new FinancialConceptAliases.ConceptRef(FactTaxonomy.UsGaap, fee.Tag);
+        proof.WithholdsFee(fee.Fact, concept).Should().Be(withheld);
+        fee.Fact.PeriodStart = fee.Fact.PeriodStart.AddMonths(3);
+        fee.Fact.PeriodEnd = fee.Fact.PeriodEnd.AddMonths(3);
+        proof.WithholdsFee(fee.Fact, concept).Should().BeFalse();
+    }
+
+    // The later report proves what the figure is, whichever filing repeats it.
+    [Theory]
+    [InlineData("FEE=9758", 0, true)]
+    [InlineData("FEE=9758", 1, true)]
+    [InlineData("FEE=127555", 0, false)]
+    [InlineData("FEE=9758", 5, false)]
+    public void FeeOnly_AnEarlierFilingStatesItAlone_IsJudgedByThePeriodsBankLines(
+        string alone,
+        int shift,
+        bool withheld
+    )
+    {
+        var facts = RecordedBankQuarters.Read(
+            $"""
+            0000000001-21-000001 10-Q 2021-08-05 2021-04-01 2021-06-30 2021 Q2 {alone}
+            0000000001-22-000001 10-Q 2022-08-04 2021-04-01 2021-06-30 2021 Q2 NII=127554 FEE=9758 AFTER=137810 COST=92624
+            """
+        );
+        var fee = facts[0];
+        fee.Fact.PeriodStart = fee.Fact.PeriodStart.AddDays(shift);
+
+        BankSumProof
+            .Of(facts)
+            .WithholdsFee(
+                fee.Fact,
+                new FinancialConceptAliases.ConceptRef(FactTaxonomy.UsGaap, fee.Tag)
+            )
+            .Should()
+            .Be(withheld);
+    }
+
+    [Fact]
+    public void SplitQuarter_RequiresIndependentSupportAndCitesTheReportThatCompletesIt()
+    {
+        var facts = RecordedBankQuarters.Read(RecordedBankQuarters.SplitQuarter);
+        var before = facts.FindAll(f => f.Fact.FiledDate < new DateOnly(2013, 3, 13));
+        BankSumProof.Of(before).Sums.Should().BeEmpty();
+
+        var shown = BankSumProof
+            .Of(facts.AsEnumerable().Reverse())
+            .Sums.Should()
+            .ContainSingle()
+            .Which;
+        shown.Value.Should().Be(17_283_000m);
+        shown.AccessionNumber.Should().Be("0000000001-13-000003");
+        shown.FiledDate.Should().Be(new DateOnly(2013, 3, 13));
+        shown.Form.Should().Be(DocumentType.TenK);
+        shown.AsFirstFiled.Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData("2011 Q2", false)]
+    [InlineData("2012 Q2", false)]
+    [InlineData("2012 Q2", true)]
+    [InlineData("2012 FY", true)]
+    public void SplitQuarter_AComparativeStampDoesNotTakeTheCurrentQuartersSlot(
+        string comparativeStamp,
+        bool reverse
+    )
+    {
+        var facts = RecordedBankQuarters.Read(
+            RecordedBankQuarters.SplitQuarterWithCurrent(comparativeStamp)
+        );
+        if (reverse)
+            facts.Reverse();
+        List<FinancialFact> Of(string line)
+        {
+            var id = Guid.NewGuid();
+            var components = facts
+                .Where(f => f.Tag == RecordedBankQuarters.Tags[line])
+                .Select(f => f.Fact)
+                .ToList();
+            components.ForEach(f => f.FinancialConceptId = id);
+            return components;
+        }
+
+        var bank = new BankTopLineFacts.Components(Of("NII"), Of("NONII"), []).With(
+            BankSumProof.Of(facts)
+        );
+        var (folded, priority, withheld) = bank.Read(
+            [],
+            new Dictionary<Guid, int>(),
+            new Dictionary<Guid, FinancialConceptAliases.ConceptRef>(),
+            RevenueTotals.None
+        );
+        var (current, exclusions) = bank.WithoutContradicted(folded, withheld);
+        var shown = FlowFactRows.PickWithDerivedQuarters(
+            current,
+            priority,
+            true,
+            ComparableRevenueTotals.None,
+            [],
+            [],
+            null,
+            exclusions
+        );
+
+        shown
+            .OrderBy(f => f.FiscalYear)
+            .Should()
+            .SatisfyRespectively(
+                comparative =>
+                {
+                    (comparative.FiscalYear, comparative.FiscalPeriod)
+                        .Should()
+                        .Be((2011, SecFiscalPeriod.Q2));
+                    comparative.PeriodStart.Should().Be(new DateOnly(2011, 4, 1));
+                    comparative.PeriodEnd.Should().Be(new DateOnly(2011, 6, 30));
+                    comparative.Value.Should().Be(17_283_000m);
+                    comparative.FiledDate.Should().Be(new DateOnly(2013, 3, 13));
+                    comparative.AccessionNumber.Should().Be("0000000001-13-000003");
+                    comparative.Form.Should().Be(DocumentType.TenK);
+                },
+                own =>
+                {
+                    (own.FiscalYear, own.FiscalPeriod).Should().Be((2012, SecFiscalPeriod.Q2));
+                    own.PeriodStart.Should().Be(new DateOnly(2012, 4, 1));
+                    own.PeriodEnd.Should().Be(new DateOnly(2012, 6, 30));
+                    own.Value.Should().Be(18_000_000m);
+                    own.FiledDate.Should().Be(new DateOnly(2012, 8, 7));
+                    own.AccessionNumber.Should().Be("0000000001-12-000002");
+                    own.Form.Should().Be(DocumentType.TenQ);
+                }
+            );
+    }
+
+    [Fact]
+    public void SplitQuarter_AnEarlierAnnualDisclosureDoesNotSupplyTheFiscalStamp()
+    {
+        var facts = RecordedBankQuarters.Read(
+            RecordedBankQuarters.SplitQuarterWithEarlierAnnualDisclosure()
+        );
+        var known = new DateOnly(2013, 3, 13);
+        BankSumProof.Of(facts.FindAll(f => f.Fact.FiledDate < known)).Sums.Should().BeEmpty();
+
+        var shown = BankSumProof
+            .Of(facts.AsEnumerable().Reverse())
+            .Sums.Should()
+            .ContainSingle()
+            .Which;
+        (shown.FiscalYear, shown.FiscalPeriod).Should().Be((2011, SecFiscalPeriod.Q2));
+        shown.PeriodStart.Should().Be(new DateOnly(2011, 4, 1));
+        shown.PeriodEnd.Should().Be(new DateOnly(2011, 6, 30));
+        shown.Value.Should().Be(17_283_000m);
+        shown.FiledDate.Should().Be(known);
+        shown.AccessionNumber.Should().Be("0000000001-13-000003");
+        shown.Form.Should().Be(DocumentType.TenK);
+    }
+
+    [Fact]
+    public void SplitQuarter_TheFiscalStampCanBeTheLastEvidenceToArrive()
+    {
+        var facts = RecordedBankQuarters.Read(
+            """
+            0000000001-11-000001 10-Q 2011-08-08 2011-04-01 2011-06-30 2011 FY NONII=3558 GROSS=18181 IE=4456 AFTER=11107 PROV2=2618 COST=10382 PRETAX=4283 NI=2615 TAX=1668
+            0000000001-12-000001 10-K 2012-03-01 2011-04-01 2011-06-30 2011 FY NII=13725 GROSS=18181 PROV2=2618 PRETAX=4283 NI=2615
+            0000000001-12-000002 10-Q 2012-08-07 2011-04-01 2011-06-30 2011 Q2 NONII=3558 GROSS=18181 IE=4456 AFTER=11107 PROV2=2618 COST=10382 PRETAX=4283 NI=2615 TAX=1668
+            """
+        );
+        var known = new DateOnly(2012, 8, 7);
+        BankSumProof.Of(facts.FindAll(f => f.Fact.FiledDate < known)).Sums.Should().BeEmpty();
+
+        var shown = BankSumProof.Of(facts).Sums.Should().ContainSingle().Which;
+        (shown.FiscalYear, shown.FiscalPeriod).Should().Be((2011, SecFiscalPeriod.Q2));
+        shown.Value.Should().Be(17_283_000m);
+        shown.FiledDate.Should().Be(known);
+        shown.AccessionNumber.Should().Be("0000000001-12-000002");
+        shown.Form.Should().Be(DocumentType.TenQ);
+    }
+
+    [Fact]
+    public void SplitQuarter_KeepsTheEarlierReportsNoncalendarFiscalStamp()
+    {
+        var facts = RecordedBankQuarters.Read(
+            RecordedBankQuarters
+                .SplitQuarterWithCurrent("2012 Q2")
+                .Replace(
+                    "10-Q 2011-08-08 2011-04-01 2011-06-30 2011 Q2",
+                    "10-Q 2011-08-08 2011-04-01 2011-06-30 2012 Q1"
+                )
+        );
+
+        var shown = BankSumProof.Of(facts).Sums.Should().ContainSingle().Which;
+        (shown.FiscalYear, shown.FiscalPeriod).Should().Be((2012, SecFiscalPeriod.Q1));
+        shown.PeriodEnd.Should().Be(new DateOnly(2011, 6, 30));
+        shown.Value.Should().Be(17_283_000m);
+        shown.FiledDate.Should().Be(new DateOnly(2013, 3, 13));
+    }
+
+    [Fact]
+    public void SplitQuarter_ConflictingFirstStampsLeaveThePeriodUnresolved()
+    {
+        var facts = RecordedBankQuarters.Read(RecordedBankQuarters.SplitQuarter);
+        var first = RecordedBankQuarters.SplitQuarter.Split('\n')[0];
+        facts.AddRange(
+            RecordedBankQuarters.Read(
+                first
+                    .Replace("0000000001-11-000001", "0000000001-11-000002")
+                    .Replace("2011 Q2", "2011 Q3")
+            )
+        );
+
+        BankSumProof.Of(facts).Sums.Should().BeEmpty();
+        facts.Reverse();
+        BankSumProof.Of(facts).Sums.Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData("2012-04-01")]
+    [InlineData("2012-05-01")]
+    public void SplitQuarter_AnUnanchoredComparativeCannotBorrowTheReportsCurrentStamp(
+        string currentStart
+    )
+    {
+        var facts = RecordedBankQuarters
+            .Read(
+                RecordedBankQuarters
+                    .SplitQuarterWithCurrent("2012 Q2")
+                    .Replace("2012-04-01", currentStart)
+            )
+            .FindAll(f => f.Fact.FiledDate.Year != 2011);
+
+        BankSumProof.Of(facts).Sums.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void SplitQuarter_AQuarterStampAloneCannotEstablishAShortSpan()
+    {
+        var facts = RecordedBankQuarters.Read(
+            RecordedBankQuarters.SplitQuarter.Replace("2011-04-01", "2011-05-01")
+        );
+
+        BankSumProof.Of(facts).Sums.Should().BeEmpty();
+    }
+
+    // An annual report stamps its comparatives into its own year. Repeats change neither the day nor the quarter's name.
+    [Theory]
+    [InlineData("2013 FY", "", "2013-03-13")]
+    [InlineData(
+        "2011 Q2",
+        "0000000001-14-000004 10-K 2014-03-12 2011-04-01 2011-06-30 2014 FY NII=13725 GROSS=18181 PROV2=2618 PRETAX=4283 NI=2615",
+        "2013-03-13"
+    )]
+    [InlineData(
+        "2011 Q2",
+        "0000000001-13-000005 10-Q 2013-08-07 2011-04-01 2011-06-30 2011 Q2 NONII=3558 GROSS=18181 IE=4456 AFTER=11107 PROV2=2618 COST=10382 PRETAX=4283 NI=2615 TAX=1668",
+        "2013-03-13"
+    )]
+    [InlineData(
+        "2011 Q2",
+        "0000000001-13-000005 10-Q 2013-08-07 2011-04-01 2011-06-30 2011 Q2 NONII=3559 GROSS=18181 IE=4456 AFTER=11107 PROV2=2618 COST=10383 PRETAX=4283 NI=2615 TAX=1668",
+        "2013-08-07"
+    )]
+    public void SplitQuarter_IsDatedByTheFirstDayItsFiguresProveIt(
+        string stamp,
+        string later,
+        string known
+    )
+    {
+        var facts = RecordedBankQuarters.Read(
+            RecordedBankQuarters.SplitQuarter.Replace(
+                "10-K 2013-03-13 2011-04-01 2011-06-30 2011 Q2",
+                $"10-K 2013-03-13 2011-04-01 2011-06-30 {stamp}"
+            )
+                + "\n"
+                + later
+        );
+        var day = DateOnly.Parse(known);
+
+        var shown = BankSumProof.Of(facts).Sums.Should().ContainSingle().Which;
+
+        shown.FiledDate.Should().Be(day);
+        (shown.FiscalYear, shown.FiscalPeriod).Should().Be((2011, SecFiscalPeriod.Q2));
+        BankSumProof
+            .Of(facts.FindAll(f => f.Fact.FiledDate < day))
+            .Sums.Should()
+            .NotContain(f => f.Value == shown.Value);
+        BankSumProof
+            .Of(facts.FindAll(f => f.Fact.FiledDate <= day))
+            .Sums.Should()
+            .ContainSingle(f => f.Value == shown.Value && f.FiledDate == day);
+    }
+
+    [Fact]
+    public void SplitQuarter_EachIndependentLineIsRequiredAtItsExactAmount()
+    {
+        var facts = RecordedBankQuarters
+            .Read(RecordedBankQuarters.SplitQuarter)
+            .FindAll(f => f.Fact.FiledDate.Year != 2011);
+        BankSumProof.Of(facts).Sums.Should().ContainSingle();
+        foreach (var line in facts)
+        {
+            var without = facts.Where(f => !ReferenceEquals(f.Fact, line.Fact));
+            BankSumProof.Of(without).Sums.Should().BeEmpty(line.Tag);
+            line.Fact.Value++;
+            BankSumProof.Of(facts).Sums.Should().BeEmpty(line.Tag);
+            line.Fact.Value--;
+        }
+    }
+
+    [Theory]
+    [InlineData(0, "NII=13726")]
+    [InlineData(-1, "GROSS=18180")]
+    [InlineData(1, "PRETAX=4282")]
+    [InlineData(1, "NI=2614")]
+    [InlineData(-1, "NONII=3559")]
+    public void SplitQuarter_CompetingColumnVetoesTheSplit(int shift, string change)
+    {
+        var facts = RecordedBankQuarters.Read(RecordedBankQuarters.SplitQuarter);
+        var later = RecordedBankQuarters.Read(
+            $"0000000001-13-000004 10-K/A 2013-03-15 2011-04-01 2011-06-30 2011 Q2 {change}"
+        );
+        later.Single().Fact.PeriodEnd = later.Single().Fact.PeriodEnd.AddDays(shift);
+        BankSumProof.Of(facts.Concat(later)).Sums.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void SplitQuarter_ShiftedDatesCanCorroborateButCannotSupplyTheMissingTag()
+    {
+        var facts = RecordedBankQuarters.Read(RecordedBankQuarters.SplitQuarter);
+        var other = facts.FindAll(f => f.Fact.FiledDate.Year == 2013);
+        foreach (var (_, fact) in other)
+            fact.PeriodStart = fact.PeriodStart.AddDays(-1);
+        BankSumProof.Of(facts).Sums.Should().BeEmpty();
+        facts.AddRange(RecordedBankQuarters.Read(RecordedBankQuarters.SplitQuarter));
+        BankSumProof.Of(facts).Sums.Single().Value.Should().Be(17_283_000m);
     }
 
     [Theory]

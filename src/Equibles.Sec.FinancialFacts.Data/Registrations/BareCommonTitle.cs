@@ -1,5 +1,6 @@
 using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
+using Equibles.Sec.Data.Extensions;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.Data.Models;
 using Microsoft.EntityFrameworkCore;
@@ -27,10 +28,24 @@ public static class BareCommonTitle
         && securityTitle.Trim().Equals("Common", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
-    /// The documents whose current capture the extractor can read an SEC cover from.
+    /// The live documents whose current capture the extractor can read an SEC cover from.
+    /// Archived reports are excluded because archived extraction never writes live cover proof.
     /// </summary>
-    public static IQueryable<Document> ReadableCovers(IQueryable<Document> documents) =>
-        documents.Where(document =>
+    public static IQueryable<Document> ReadableCovers(DbContext dbContext) =>
+        ReadableCovers(dbContext.Set<Document>(), dbContext.Set<SecArchiveDocument>());
+
+    /// <summary>
+    /// The live documents whose current capture the extractor can read an SEC cover from.
+    /// </summary>
+    public static IQueryable<Document> ReadableCovers(
+        IQueryable<Document> documents,
+        IQueryable<SecArchiveDocument> archived
+    ) => ReadableCoverCandidates(documents.ExcludeArchived(archived));
+
+    private static IQueryable<Document> ReadableCoverCandidates(
+        IQueryable<Document> liveDocuments
+    ) =>
+        liveDocuments.Where(document =>
             document.XbrlStatus == XbrlCaptureStatus.Captured
             && document.XbrlContentId != null
             && (document.XbrlType == null || document.XbrlType == XbrlType.InlineIxbrl)
@@ -45,17 +60,28 @@ public static class BareCommonTitle
         );
 
     /// <summary>
-    /// The stored rows with this title whose own filing was read in full. Each row proves the title of its own
-    /// issuer and symbol only, and only while the document still holds the capture it was read from. A skipped
+    /// The stored rows with this title whose own live filing was read in full. Each row proves the title of its own
+    /// issuer and symbol only, and only while the live document still holds the capture it was read from. A skipped
     /// extraction, or one of a capture since replaced, can advance the version without reading the cover, and an
-    /// older captured copy can still hold a different ending.
+    /// older captured live copy can still hold a different ending. Archived documents neither prove nor veto a live
+    /// title.
     /// </summary>
     public static IQueryable<IssuerSecurityRegistration> ReadInFull(
         IQueryable<IssuerSecurityRegistration> registrations,
-        IQueryable<Document> documents
+        DbContext dbContext
+    ) => ReadInFull(registrations, dbContext.Set<Document>(), dbContext.Set<SecArchiveDocument>());
+
+    /// <summary>
+    /// The stored rows with this title whose own live filing was read in full.
+    /// </summary>
+    public static IQueryable<IssuerSecurityRegistration> ReadInFull(
+        IQueryable<IssuerSecurityRegistration> registrations,
+        IQueryable<Document> documents,
+        IQueryable<SecArchiveDocument> archived
     )
     {
-        var covers = ReadableCovers(documents);
+        var live = documents.ExcludeArchived(archived);
+        var covers = ReadableCoverCandidates(live);
         return registrations.Where(row =>
             row.Title.Trim().ToLower() == "common"
             && row.AccessionNumber != null
@@ -68,7 +94,7 @@ public static class BareCommonTitle
                 && document.EquityIssuerId == row.EquityIssuerId
                 && document.XbrlFactsVersion >= ReadInFullVersion
             )
-            && !documents.Any(document =>
+            && !live.Any(document =>
                 document.AccessionNumber != null
                 && document.AccessionNumber == row.AccessionNumber
                 && document.EquityIssuerId == row.EquityIssuerId
@@ -119,7 +145,7 @@ public static class BareCommonTitle
                         .Set<IssuerSecurityRegistration>()
                         .AsNoTracking()
                         .Where(row => issuerIds.Contains(row.EquityIssuerId)),
-                    dbContext.Set<Document>()
+                    dbContext
                 )
                 .Select(row => new { row.EquityIssuerId, row.TradingSymbol })
                 .ToListAsync(cancellationToken)

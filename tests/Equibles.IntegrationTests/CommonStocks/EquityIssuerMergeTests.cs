@@ -422,6 +422,55 @@ public class EquityIssuerMergeTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
         (await EsefCandidates()).Should().NotContainKey(HomeLei);
     }
 
+    // The naming labels the figures, so it follows them, and always whole: the value, who settled it and what the
+    // annual reports say come from one issuer. One the survivor's own disclosures settled stays, a voided one included.
+    [Theory]
+    [InlineData(true, FiscalYearNamingSource.AnnualReports, true)]
+    [InlineData(true, FiscalYearNamingSource.CompanyDisclosures, false)]
+    [InlineData(false, FiscalYearNamingSource.AnnualReports, false)]
+    public async Task TheFiscalYearNamingComesWholeFromOneIssuer(
+        bool figuresFollow,
+        FiscalYearNamingSource survivorSource,
+        bool takesTheRetiredNaming
+    )
+    {
+        await using var services = Services();
+        var (retired, survivor, _) = await SeedDuplicate(services);
+        var concept = new FinancialConcept { Taxonomy = FactTaxonomy.IfrsFull, Tag = "Revenue" };
+        DbContext.Add(concept);
+        await DbContext.SaveChangesAsync();
+        // The merge request withdraws the retired figures filed under the venue's prefix.
+        DbContext.Add(
+            Fact(retired, concept, figuresFollow ? "FILING-2026-0001" : "VENUE-2026-0001")
+        );
+        var retiredRow = await DbContext.Set<EquityIssuer>().SingleAsync(row => row.Id == retired);
+        retiredRow.FiscalYearLabelOffset = -1;
+        retiredRow.FiscalYearLabelOffsetSource = FiscalYearNamingSource.CompanyDisclosures;
+        retiredRow.FilingMajorityFiscalYearLabelOffset = -1;
+        survivor.FiscalYearLabelOffsetSource = survivorSource;
+        survivor.FilingFiscalYearLabelOffset = 0;
+        await DbContext.SaveChangesAsync();
+        var evidence = await Evidence();
+
+        var report = await Manager().Merge(Request(retired, survivor.Id, evidence.Id));
+
+        report.Refusals.Should().BeEmpty();
+        report.Executed.Should().BeTrue();
+        DbContext.ChangeTracker.Clear();
+        var stored = await DbContext.Set<EquityIssuer>().SingleAsync(row => row.Id == survivor.Id);
+        (int?, FiscalYearNamingSource?, int?, int?) expected = takesTheRetiredNaming
+            ? (-1, FiscalYearNamingSource.CompanyDisclosures, null, -1)
+            : (null, survivorSource, 0, null);
+        (
+            stored.FiscalYearLabelOffset,
+            stored.FiscalYearLabelOffsetSource,
+            stored.FilingFiscalYearLabelOffset,
+            stored.FilingMajorityFiscalYearLabelOffset
+        )
+            .Should()
+            .Be(expected);
+    }
+
     private const string HomeLei = "5493001KJTIIGC8Y1R12";
 
     private Task<

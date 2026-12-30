@@ -301,7 +301,7 @@ public class XbrlFactsExtractionWorkerDueSelectionPostgresTests : ParadeDbMcpTes
             registrations,
             DbContext.Set<FinancialFact>()
         );
-        var readInFull = BareCommonTitle.ReadInFull(registrations, DbContext.Set<Document>());
+        var readInFull = BareCommonTitle.ReadInFull(registrations, DbContext);
 
         (await selected.AnyAsync(d => d.Id == filing.Id)).Should().Be(due);
         (await readInFull.AnyAsync()).Should().Be(proven);
@@ -322,6 +322,7 @@ public class XbrlFactsExtractionWorkerDueSelectionPostgresTests : ParadeDbMcpTes
     [InlineData("european")]
     [InlineData("no recorded capture")]
     [InlineData("no recorded document")]
+    [InlineData("archived")]
     public async Task ReadInFull_AnotherCurrentCopy_CannotStandInForTheDocumentThatReadTheRow(
         string change
     )
@@ -347,7 +348,7 @@ public class XbrlFactsExtractionWorkerDueSelectionPostgresTests : ParadeDbMcpTes
         await DbContext.SaveChangesAsync();
         var proven = BareCommonTitle.ReadInFull(
             DbContext.Set<IssuerSecurityRegistration>(),
-            DbContext.Set<Document>()
+            DbContext
         );
         (await proven.AnyAsync()).Should().BeTrue();
 
@@ -397,6 +398,18 @@ public class XbrlFactsExtractionWorkerDueSelectionPostgresTests : ParadeDbMcpTes
             case "no recorded document":
                 row.FullTitleDocumentId = null;
                 break;
+            case "archived":
+                DbContext.Add(
+                    new SecArchiveDocument
+                    {
+                        DocumentId = filing.Id,
+                        AccessionNumber = filing.AccessionNumber,
+                        FilingDate = filing.ReportingDate,
+                        Form = filing.DocumentType.DisplayName,
+                        FilerCik = "11",
+                    }
+                );
+                break;
         }
         await DbContext.SaveChangesAsync();
 
@@ -429,7 +442,7 @@ public class XbrlFactsExtractionWorkerDueSelectionPostgresTests : ParadeDbMcpTes
 
         (
             await BareCommonTitle
-                .ReadInFull(DbContext.Set<IssuerSecurityRegistration>(), DbContext.Set<Document>())
+                .ReadInFull(DbContext.Set<IssuerSecurityRegistration>(), DbContext)
                 .AnyAsync()
         )
             .Should()

@@ -20,5 +20,5 @@ public class IssuerSecurityRegistrationRepository : BaseRepository<IssuerSecurit
     /// that classifies stored titles asks this first and passes the answer to <c>StoredRegistrationTitle</c>.
     /// </summary>
     public IQueryable<IssuerSecurityRegistration> GetCommonTitlesReadInFull() =>
-        BareCommonTitle.ReadInFull(GetAll(), DbContext.Set<Document>());
+        BareCommonTitle.ReadInFull(GetAll(), DbContext);
 }

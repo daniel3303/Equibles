@@ -1,4 +1,5 @@
 using Equibles.Data;
+using Equibles.Sec.Data.Extensions;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.Repositories.Extensions;
 using Microsoft.EntityFrameworkCore;
@@ -66,7 +67,11 @@ public class DocumentRepository : BaseRepository<Document>
     }
 
     public IQueryable<Document> GetLiveDocuments() =>
-        GetAll().Where(d => !DbContext.Set<SecArchiveDocument>().Any(a => a.DocumentId == d.Id));
+        GetAll().ExcludeArchived(DbContext.Set<SecArchiveDocument>());
+
+    /// <summary>The documents <see cref="GetLiveDocuments"/> leaves out.</summary>
+    public IQueryable<Document> GetArchivedDocuments() =>
+        GetAll().Where(d => DbContext.Set<SecArchiveDocument>().Any(a => a.DocumentId == d.Id));
 
     public Task<bool> HasArchiveDocuments(CancellationToken token) =>
         DbContext.Set<SecArchiveDocument>().AnyAsync(token);
