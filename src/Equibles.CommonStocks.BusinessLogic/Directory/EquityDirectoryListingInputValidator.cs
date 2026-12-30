@@ -15,6 +15,7 @@ internal static class EquityDirectoryListingInputValidator
                 || input.ReplacesIsin != null
                 || input.IsinSupersedesRecorded
                 || input.TakeSuspendedRegisterTicker
+                || input.ExpectedFormerIssuerId.HasValue
                 || !InternationalSecurityIdentifiers.IsValidIsin(input.Isin)
                 || !InternationalSecurityIdentifiers.IsValidLei(input.LegalEntityIdentifier)
             )
@@ -33,6 +34,8 @@ internal static class EquityDirectoryListingInputValidator
 
     private static bool Source(EquityDirectoryListingInput input) =>
         input.ProvenIssuerId != Guid.Empty
+        && input.ExpectedFormerIssuerId != Guid.Empty
+        && KeyReassignment(input)
         && Text(input.Source, 64)
         && Text(input.SourceIssuerIdentifier, 128)
         && Text(input.IssuerName, 500)
@@ -114,6 +117,18 @@ internal static class EquityDirectoryListingInputValidator
                 ReplacesIsin: null,
                 IsinSupersedesRecorded: false,
                 SecurityType: null
+            };
+
+    // Moving a source issuer key requires a current snapshot and a live CUSIP-proven successor security.
+    private static bool KeyReassignment(EquityDirectoryListingInput input) =>
+        !input.ExpectedFormerIssuerId.HasValue
+        || input
+            is {
+                ProvenSecurityId: not null,
+                DirectorySnapshotId: not null,
+                ProvisionalIssuer: false,
+                SecondLine: false,
+                DelistedOn: null
             };
 
     // A retired line comes from no directory snapshot, is no home line, and was listed before it was delisted.

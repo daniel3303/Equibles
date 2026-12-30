@@ -6,6 +6,7 @@ using Equibles.Core.Identity;
 using Equibles.EquityMarkets.Data.Catalog;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 
 namespace Equibles.CommonStocks.BusinessLogic.Directory;
 
@@ -137,14 +138,17 @@ public class EquityDirectoryIdentityImporter(IServiceScopeFactory scopeFactory)
             input,
             cancellationToken
         );
-        var issuer = await ResolveIssuer(
+        var resolved = await ResolveIssuer(
             issuers,
+            listings,
             evidence,
             input,
             sourceIdentifier,
-            instruments.IssuerIds,
+            instruments,
             cancellationToken
         );
+        var issuer = resolved.Issuer;
+        var reassignedSourceIdentifier = resolved.ReassignedSourceIdentifier;
         if (issuer == null)
         {
             if (input.SecondLine)
@@ -159,7 +163,8 @@ public class EquityDirectoryIdentityImporter(IServiceScopeFactory scopeFactory)
         }
         else
         {
-            await issuers.LockIssuerForDirectoryWrite(issuer.Id, cancellationToken);
+            if (!reassignedSourceIdentifier)
+                await issuers.LockIssuerForDirectoryWrite(issuer.Id, cancellationToken);
             if (
                 issuer.LegalEntityIdentifier != null
                 && input.LegalEntityIdentifier != null
@@ -334,6 +339,16 @@ public class EquityDirectoryIdentityImporter(IServiceScopeFactory scopeFactory)
             && input.ListedOn.HasValue
             && listing.ListedOn.HasValue
             && input.ListedOn != listing.ListedOn
+            && !EquityDirectoryAdmissionDate.AcceptsRestatedDate(
+                input,
+                issuer,
+                security,
+                listing,
+                await issuers
+                    .GetSuccessions()
+                    .Where(row => row.EquityIssuerId == issuer.Id)
+                    .ToListAsync(cancellationToken)
+            )
         )
             throw new InvalidDataException(
                 "Directory admission date conflicts with the recorded listing."
@@ -415,7 +430,23 @@ public class EquityDirectoryIdentityImporter(IServiceScopeFactory scopeFactory)
             cancellationToken
         );
         // Neither the provisional decision nor a second line records an issuer identifier for the company.
-        if (sourceIdentifier == null && !input.ProvisionalIssuer && !input.SecondLine)
+        if (reassignedSourceIdentifier)
+        {
+            sourceIdentifier.EquityIssuerId = issuer.Id;
+            sourceIdentifier.Issuer = issuer;
+            sourceIdentifier.SourceRecordId = recordId;
+            scope
+                .ServiceProvider.GetService<ILogger<EquityDirectoryIdentityImporter>>()
+                ?.LogInformation(
+                    "Reassigned directory source issuer identifier {Source}:{Identifier} from former issuer {FormerIssuerId} to successor issuer {SuccessorIssuerId} via proven security {ProvenSecurityId}",
+                    input.Source,
+                    input.SourceIssuerIdentifier,
+                    input.ExpectedFormerIssuerId,
+                    issuer.Id,
+                    input.ProvenSecurityId
+                );
+        }
+        else if (sourceIdentifier == null && !input.ProvisionalIssuer && !input.SecondLine)
             issuers.AddSourceIdentifier(
                 new EquityIssuerSourceIdentifier
                 {
@@ -666,17 +697,20 @@ public class EquityDirectoryIdentityImporter(IServiceScopeFactory scopeFactory)
             .Distinct()
             .ToList();
 
-    private static async Task<EquityIssuer> ResolveIssuer(
+    private sealed record ResolvedIssuer(EquityIssuer Issuer, bool ReassignedSourceIdentifier);
+
+    private static async Task<ResolvedIssuer> ResolveIssuer(
         EquityIssuerRepository repository,
+        EquityListingRepository listings,
         EquityDirectorySourceRecordRepository evidence,
         EquityDirectoryListingInput input,
         EquityIssuerSourceIdentifier sourceIdentifier,
-        IEnumerable<Guid> instrumentIssuerIds,
+        EquityDirectoryInstrumentIdentity instruments,
         CancellationToken cancellationToken
     )
     {
-        var candidates = new HashSet<Guid>(instrumentIssuerIds);
-        if (sourceIdentifier != null)
+        var candidates = new HashSet<Guid>(instruments.IssuerIds);
+        if (sourceIdentifier != null && !input.ExpectedFormerIssuerId.HasValue)
             candidates.Add(sourceIdentifier.EquityIssuerId);
         // A proven issuer is one more candidate, so an identifier that names another issuer still refuses the row.
         if (input.ProvenIssuerId is { } proven)
@@ -757,10 +791,58 @@ public class EquityDirectoryIdentityImporter(IServiceScopeFactory scopeFactory)
                     )
                     .Select(row => row.EquityIssuerId)
             );
+        if (input.ExpectedFormerIssuerId is { } expectedFormerId)
+        {
+            var provenSecurity = instruments.ProvenSecurity;
+            var hasCurrentSnapshot =
+                input.DirectorySnapshotId is { } snapshotId
+                && await evidence
+                    .GetSnapshotStates()
+                    .AnyAsync(
+                        row => row.Source == input.Source && row.SourceRecordId == snapshotId,
+                        cancellationToken
+                    );
+            if (
+                !hasCurrentSnapshot
+                || sourceIdentifier == null
+                || sourceIdentifier.EquityIssuerId != expectedFormerId
+                || provenSecurity == null
+                || provenSecurity.EquityIssuerId == expectedFormerId
+                || string.IsNullOrWhiteSpace(provenSecurity.Cusip)
+                || candidates.Count != 1
+                || candidates.Single() != provenSecurity.EquityIssuerId
+            )
+                throw new InvalidDataException(
+                    "Directory identifiers resolve to conflicting issuers; refusing an inferred merge."
+                );
+            // Lock both issuers in Id order before verifying the former issuer has no live line on any market.
+            await repository.LockIssuersForNoKeyUpdate(
+                [expectedFormerId, provenSecurity.EquityIssuerId],
+                cancellationToken
+            );
+            if (
+                await listings
+                    .GetAll()
+                    .AnyAsync(
+                        row => row.Active && row.Security.EquityIssuerId == expectedFormerId,
+                        cancellationToken
+                    )
+            )
+                throw new InvalidDataException(
+                    "Directory identifiers resolve to conflicting issuers; refusing an inferred merge."
+                );
+            return new ResolvedIssuer(
+                await repository.Get(provenSecurity.EquityIssuerId),
+                ReassignedSourceIdentifier: true
+            );
+        }
         if (candidates.Count > 1)
             throw new InvalidDataException(
                 "Directory identifiers resolve to conflicting issuers; refusing an inferred merge."
             );
-        return candidates.Count == 0 ? null : await repository.Get(candidates.Single());
+        return new ResolvedIssuer(
+            candidates.Count == 0 ? null : await repository.Get(candidates.Single()),
+            ReassignedSourceIdentifier: false
+        );
     }
 }
