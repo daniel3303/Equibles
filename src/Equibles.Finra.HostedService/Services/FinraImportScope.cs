@@ -11,6 +11,11 @@ public static class FinraImportScope
     public const string ListingUniversePrefix = "listings:";
     public const string ListingFilterPrefix = "listing-filter:";
 
+    // The retired-listing backfill's own scopes. Readers of the live scopes match on the prefixes
+    // above, so these must never start with one of them.
+    public const string RetiredListingPrefix = "retired:";
+    public const string RetiredListingFilterPrefix = "retired-filter:";
+
     public static string ResolveListingUniverse(
         IReadOnlyDictionary<string, EquityListingReference> listings
     ) =>
@@ -40,12 +45,7 @@ public static class FinraImportScope
         if (tickers == null || tickers.Count == 0)
             return "all";
 
-        var normalized = tickers
-            .Select(ticker => ticker?.Trim().ToUpperInvariant())
-            .Where(ticker => !string.IsNullOrEmpty(ticker))
-            .Distinct(StringComparer.Ordinal)
-            .OrderBy(ticker => ticker, StringComparer.Ordinal)
-            .ToList();
+        var normalized = NormalizeTickers(tickers);
         if (normalized.Count == 0)
             return "all";
 
@@ -94,12 +94,7 @@ public static class FinraImportScope
         ArgumentNullException.ThrowIfNull(listings);
         ArgumentNullException.ThrowIfNull(configuredTickers);
 
-        var normalizedTickers = configuredTickers
-            .Select(ticker => ticker?.Trim().ToUpperInvariant())
-            .Where(ticker => !string.IsNullOrEmpty(ticker))
-            .Distinct(StringComparer.Ordinal)
-            .OrderBy(ticker => ticker, StringComparer.Ordinal)
-            .ToList();
+        var normalizedTickers = NormalizeTickers(configuredTickers);
         if (normalizedTickers.Count == 0)
             return ResolveListingUniverse(listings);
 
@@ -117,4 +112,55 @@ public static class FinraImportScope
         var hash = SHA256.HashData(Encoding.UTF8.GetBytes(payload));
         return $"{ListingFilterPrefix}{Convert.ToHexString(hash).ToLowerInvariant()}";
     }
+
+    /// <summary>
+    /// The scope of one retired-listing date: the exact listings its symbols name, so the date is read
+    /// again only when that set changes.
+    /// </summary>
+    public static string ResolveRetiredImportScope(
+        IReadOnlyDictionary<string, EquityListingReference> admitted,
+        IReadOnlyCollection<string> configuredTickers
+    )
+    {
+        ArgumentNullException.ThrowIfNull(admitted);
+
+        var normalizedTickers = NormalizeRetiredTickers(configuredTickers);
+        var resolved = string.Join(
+            '\n',
+            admitted
+                .OrderBy(entry => entry.Key, StringComparer.Ordinal)
+                .Select(entry =>
+                    $"{entry.Key}\0{entry.Value.EquityListingId:N}\0{entry.Value.ListedTicker}"
+                )
+        );
+        var (prefix, payload) =
+            normalizedTickers.Count == 0
+                ? (RetiredListingPrefix, resolved)
+                : (
+                    RetiredListingFilterPrefix,
+                    string.Join('\n', normalizedTickers) + "\n--resolved-listings--\n" + resolved
+                );
+        var hash = SHA256.HashData(Encoding.UTF8.GetBytes(payload));
+        return $"{prefix}{Convert.ToHexString(hash).ToLowerInvariant()}";
+    }
+
+    /// <summary>
+    /// The configured filter as the retired-listing backfill matches and hashes it. Letter case stays:
+    /// FINRA writes preferred suffixes in lowercase, so TpC and TPC filter different securities.
+    /// </summary>
+    public static List<string> NormalizeRetiredTickers(IReadOnlyCollection<string> tickers) =>
+        (tickers ?? [])
+            .Select(ticker => ticker?.Trim())
+            .Where(ticker => !string.IsNullOrEmpty(ticker))
+            .Distinct(StringComparer.Ordinal)
+            .OrderBy(ticker => ticker, StringComparer.Ordinal)
+            .ToList();
+
+    private static List<string> NormalizeTickers(IReadOnlyCollection<string> tickers) =>
+        tickers
+            .Select(ticker => ticker?.Trim().ToUpperInvariant())
+            .Where(ticker => !string.IsNullOrEmpty(ticker))
+            .Distinct(StringComparer.Ordinal)
+            .OrderBy(ticker => ticker, StringComparer.Ordinal)
+            .ToList();
 }
