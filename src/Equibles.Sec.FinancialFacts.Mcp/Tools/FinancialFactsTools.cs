@@ -654,8 +654,16 @@ public class FinancialFactsTools
                     (periodFilter == null || f.FiscalPeriod == periodFilter.Value)
                     && InRequestedDates(f.PeriodEnd);
                 // A bank's total only its own statement names fills what is still missing, after every figure is
-                // worked out, and only for periods this request can show (BankStatedTotals).
+                // worked out. Request the filings behind shown periods and their calculated inputs.
                 List<FinancialFact> finished = [.. picked, .. halfYears];
+                Func<FinancialFact, bool> bankScope =
+                    bank == null
+                        ? InRequestedSpan
+                        : BankStatedTotals.ScopeWithInputs(
+                            finished,
+                            InRequestedSpan,
+                            asOriginallyReported
+                        );
                 var bankTotals =
                     bank == null
                         ? BankStatedTotals.None
@@ -666,17 +674,29 @@ public class FinancialFactsTools
                             conceptsById,
                             // A host that states annual figures its own way answers for every year.
                             figure =>
-                                InRequestedSpan(figure)
+                                bankScope(figure)
                                 && (
                                     statedAnnual == null
                                     || figure.FiscalPeriod != SecFiscalPeriod.FullYear
                                 )
-                                && BankStatedTotals.IsMissing(figure, finished),
+                                && BankStatedTotals.IsMissing(
+                                    figure,
+                                    finished,
+                                    asOriginallyReported
+                                ),
                             asOriginallyReported: asOriginallyReported
                         );
-                picked = bankTotals.Fill(picked, asOriginallyReported, formFilter);
+                var filled = bankTotals.Fill(finished, asOriginallyReported, formFilter);
+                if (!ReferenceEquals(finished, filled))
+                {
+                    var halfYearRows = halfYears.ToHashSet<FinancialFact>(
+                        ReferenceEqualityComparer.Instance
+                    );
+                    picked = filled.FindAll(f => !halfYearRows.Contains(f));
+                    halfYears = filled.FindAll(halfYearRows.Contains);
+                }
                 var latestStated = picked
-                    .Where(BankStatedTotals.IsStated)
+                    .Where(f => BankStatedTotals.IsStated(f) && InRequestedSpan(f))
                     .Max(f => (DateOnly?)f.PeriodEnd);
                 // Apply the same release selection used in the answer before notes can fill a period.
                 var releaseFigures =
@@ -1608,8 +1628,8 @@ public class FinancialFactsTools
             : $"No revenue is shown for {string.Join(", ", labels)}: "
                 + (
                     labels.Count == 1
-                        ? "the filing tags a fee that is only part of the bank's revenue"
-                        : "the filings tag fees that are only part of the bank's revenue"
+                        ? "the filing's tagged figure does not cover total bank revenue"
+                        : "the filings' tagged figures do not cover total bank revenue"
                 )
                 + ", and the structured figures on record do not support the total.";
     }
@@ -1951,7 +1971,7 @@ public class FinancialFactsTools
                     $"{FactMarkdown.Cell(ticker)} "
                         + (
                             partialRevenueStockIds.Contains(stock.Id)
-                                ? "(tags only a fee that is part of its revenue; no supported total)"
+                                ? "(the tagged figure does not cover total revenue)"
                                 : "(no data)"
                         )
                 );
