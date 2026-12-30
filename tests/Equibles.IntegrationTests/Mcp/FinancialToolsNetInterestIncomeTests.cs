@@ -1065,7 +1065,12 @@ public class FinancialToolsNetInterestIncomeTests : ParadeDbMcpTestBase
         else if (fourth != null)
         {
             (string Tag, decimal Thousands)[] lines =
-                [(nii, 39_370), (ie, 5_551), (after, 26_796), (provision, 7_023)];
+            [
+                (nii, 39_370),
+                (ie, 5_551),
+                (after, 26_796),
+                (provision, 7_023),
+            ];
             AddColumn(
                 bank,
                 later,

@@ -127,10 +127,9 @@ public static class FlowFactRows
             facts
         );
         var shown = new HashSet<FinancialFact>(picked, ReferenceEqualityComparer.Instance);
-        var keeping =
-            yearsFromReports
-                ? LateYearFourthQuarter.Keeping(reportYearEvidence ?? withQuarters)
-                : null;
+        var keeping = yearsFromReports
+            ? LateYearFourthQuarter.Keeping(reportYearEvidence ?? withQuarters)
+            : null;
         var withFourth = DerivedFourthQuarter.Append(
             picked,
             nonNegative,
