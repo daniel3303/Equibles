@@ -14,6 +14,7 @@ public enum PriceBarInterval
 // cuts its period, the period is still trading or its last weekday's row may still be on its way,
 // so an open week or month never reads as settled.
 // AdjustedClose is null where the listing's AdjustedCloseBoundary withholds it.
+// Segment is set only on a bar that holds one part of a divided period, always Partial.
 public sealed record PriceBar(
     DateOnly Date,
     DateOnly PeriodStart,
@@ -24,11 +25,14 @@ public sealed record PriceBar(
     decimal? AdjustedClose,
     long Volume,
     bool Partial
-);
+)
+{
+    public PriceBarSegment Segment { get; init; }
+}
 
 // Rolls daily bars into ISO weeks or calendar months: the first open, the highest high, the lowest
 // low, the last close and adjusted close, and the summed volume. Raw rows carry no split basis, so
-// a bucket inherits whatever basis its daily rows have.
+// a bucket inherits whatever basis its daily rows have; the breaks keep it to one.
 public static class PriceBarAggregation
 {
     public static bool TryParse(string value, out PriceBarInterval interval)
@@ -61,13 +65,18 @@ public static class PriceBarAggregation
     // waiting for its row; a row from that day or later, in any bucket, settles it at once.
     // With a boundary, a bucket's adjusted close is null where its last session's is unusable;
     // without one the stored value passes through as it is.
+    // No bar combines sessions on both sides of a break. A bucket one divides yields its latest traded
+    // segment alone, or every segment, oldest first, when asked. Without breaks a bucket is rolled up
+    // whole, so a caller with a listing passes them (its splits: StoredBarSplitBoundaries).
     public static List<PriceBar> Aggregate(
         IEnumerable<EquityDailyStockPrice> dailyBars,
         PriceBarInterval interval,
         DateOnly start,
         DateOnly end,
         DateOnly today,
-        AdjustedCloseBoundary? adjustedCloses = null
+        AdjustedCloseBoundary? adjustedCloses = null,
+        IReadOnlyCollection<PriceBarBreak> breaks = null,
+        bool includeAllSegments = false
     )
     {
         var ordered = dailyBars.OrderBy(bar => bar.Date).ToList();
@@ -77,27 +86,98 @@ public static class PriceBarAggregation
         var newest = ordered[^1].Date;
         return ordered
             .GroupBy(bar => PeriodStart(bar.Date, interval))
-            .Select(bucket =>
+            .SelectMany(bucket =>
             {
-                var bars = bucket.ToList();
                 var periodStart = bucket.Key;
                 var periodEnd = PeriodEnd(periodStart, interval);
                 var lastWeekday = LastWeekday(periodStart, periodEnd);
-                return new PriceBar(
-                    bars[^1].Date,
-                    periodStart,
-                    bars[0].Open,
-                    bars.Max(bar => bar.High),
-                    bars.Min(bar => bar.Low),
-                    bars[^1].Close,
-                    adjustedCloses is { } boundary ? boundary.Of(bars[^1]) : bars[^1].AdjustedClose,
-                    bars.Sum(bar => bar.Volume),
+                var partial =
                     start > FirstWeekday(periodStart, periodEnd)
-                        || end < lastWeekday
-                        || lastWeekday >= today
-                        || (newest < lastWeekday && today <= lastWeekday.AddDays(LateRowGraceDays))
-                );
+                    || end < lastWeekday
+                    || lastWeekday >= today
+                    || (newest < lastWeekday && today <= lastWeekday.AddDays(LateRowGraceDays));
+                var segments = Segments(bucket, breaks ?? []);
+                return segments
+                    .Skip(includeAllSegments ? 0 : segments.Count - 1)
+                    .Select(segment =>
+                        Bar(
+                            segment.Bars,
+                            periodStart,
+                            partial || segment.Place != null,
+                            adjustedCloses
+                        ) with
+                        {
+                            Segment = segment.Place,
+                        }
+                    );
             })
+            .ToList();
+    }
+
+    private static PriceBar Bar(
+        List<EquityDailyStockPrice> bars,
+        DateOnly periodStart,
+        bool partial,
+        AdjustedCloseBoundary? adjustedCloses
+    ) =>
+        new(
+            bars[^1].Date,
+            periodStart,
+            bars[0].Open,
+            bars.Max(bar => bar.High),
+            bars.Min(bar => bar.Low),
+            bars[^1].Close,
+            adjustedCloses is { } boundary ? boundary.Of(bars[^1]) : bars[^1].AdjustedClose,
+            bars.Sum(bar => bar.Volume),
+            partial
+        );
+
+    // One bucket's sessions, oldest first, cut where a break falls between two of them. The day of a break itself trades
+    // on the new side. A break with sessions on one side only cuts nothing, and the whole bucket has no Place.
+    private static List<(List<EquityDailyStockPrice> Bars, PriceBarSegment Place)> Segments(
+        IEnumerable<EquityDailyStockPrice> bucket,
+        IReadOnlyCollection<PriceBarBreak> breaks
+    )
+    {
+        var parts = new List<List<EquityDailyStockPrice>>();
+        // The breaks before each part after the first, oldest first.
+        var gaps = new List<List<PriceBarBreak>>();
+        foreach (var bar in bucket)
+        {
+            if (parts.Count == 0)
+            {
+                parts.Add([bar]);
+                continue;
+            }
+            var between = breaks
+                .Where(item => item.Date > parts[^1][^1].Date && item.Date <= bar.Date)
+                .OrderBy(item => item.Date)
+                .ToList();
+            if (between.Count == 0)
+            {
+                parts[^1].Add(bar);
+                continue;
+            }
+            gaps.Add(between);
+            parts.Add([bar]);
+        }
+        if (parts.Count == 1)
+            return [(parts[0], null)];
+
+        return parts
+            .Select(
+                (bars, index) =>
+                    (
+                        bars,
+                        new PriceBarSegment(
+                            bars[0].Date,
+                            index + 1,
+                            parts.Count,
+                            index == 0 ? null : gaps[index - 1][^1],
+                            index == gaps.Count ? null : gaps[index][0]
+                        )
+                    )
+            )
             .ToList();
     }
 

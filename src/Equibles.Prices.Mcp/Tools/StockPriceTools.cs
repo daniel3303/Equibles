@@ -99,7 +99,7 @@ public class StockPriceTools
 
     [McpServerTool(Name = "GetStockPrices", Title = "Price History", ReadOnly = true)]
     [Description(
-        "Get daily, weekly or monthly OHLCV (Open, High, Low, Close, Volume) price history for a stock. Useful for technical analysis, charting, and price trend analysis. Weekly (ISO week) and monthly bars roll up the daily rows, dated by their last session; an incomplete one is marked partial. A US listing is quoted in USD; a listing on another exchange (MIC:TICKER) in its own trading currency, which the output names. Adj Close (shown when it differs from Close) is adjusted for splits and cash dividends; a dash there means no valid adjusted close is stored, and Close is no substitute. Captured corporate-action changes trigger a full-history refresh of the exact listed series, but the stored rows do not certify which split basis the provider returned. Do not treat reconciliation status alone as proof that a window is a consistent total-return series. Zero-volume carry-forward candles are excluded because they do not establish a traded market price."
+        "Get daily, weekly or monthly OHLCV (Open, High, Low, Close, Volume) price history for a stock. Useful for technical analysis, charting, and price trend analysis. Weekly (ISO week) and monthly bars roll up the daily rows, dated by their last session; an incomplete one is marked partial. If a split not confirmed restated divides one, it holds only its latest part. A US listing is in USD; one elsewhere (MIC:TICKER) in its own currency, which the output names. Adj Close (shown when it differs from Close) is adjusted for splits and cash dividends; a dash there means no valid adjusted close is stored, and Close is no substitute. Captured corporate-action changes trigger a full-history refresh of the exact listed series, but the stored rows do not certify which split basis the provider returned. Do not treat reconciliation status alone as proof that a window is a consistent total-return series. Zero-volume carry-forward candles are excluded because they do not establish a traded market price."
     )]
     public Task<string> GetStockPrices(
         [Description(
@@ -117,7 +117,11 @@ public class StockPriceTools
         [Description(
             "daily (default), weekly or monthly; weekly or monthly fits a long history in one call"
         )]
-            string interval = "daily"
+            string interval = "daily",
+        [Description(
+            "Weekly or monthly only: for a week or month divided by a split that is not confirmed restated, true lists each part as its own bar, false (default) only the latest part"
+        )]
+            bool includeAllSegments = false
     )
     {
         return _runner.Execute(
@@ -147,10 +151,12 @@ public class StockPriceTools
                 var holdNote = ClampToRelease(hold, ref end);
 
                 var rangeQuery = Traded(listing, start, end);
-                var (total, records, adjustedCloses) = await ReadRange(
+                var aggregated = barInterval != PriceBarInterval.Daily;
+                var (total, records, adjustedCloses, breaks) = await ReadRange(
                     listing,
                     rangeQuery,
-                    barInterval == PriceBarInterval.Daily ? maxResults : null
+                    aggregated ? null : maxResults,
+                    withBreaks: aggregated
                 );
                 if (total == 0)
                     return WithDelistedNotice(
@@ -163,7 +169,7 @@ public class StockPriceTools
                         ),
                         delistedNotice
                     );
-                if (barInterval != PriceBarInterval.Daily)
+                if (aggregated)
                     return WithDelistedNotice(
                         WithHoldNote(
                             WithAutoResolveNote(
@@ -175,7 +181,9 @@ public class StockPriceTools
                                     end,
                                     maxResults,
                                     holdNote,
-                                    adjustedCloses
+                                    adjustedCloses,
+                                    breaks,
+                                    includeAllSegments
                                 ),
                                 listing
                             ),
@@ -1534,12 +1542,18 @@ public class StockPriceTools
 
     // The range's row count, its newest rows (all of them without a limit) and the listing's boundary, from one state of
     // the series: the importer replaces a whole history at once, and a boundary read before that says nothing about the
-    // rows after it.
+    // rows after it. A split is stamped applied in that same replacement, so the days a bar may not cross are read here too.
     private Task<(
         int Total,
         List<EquityDailyStockPrice> Records,
-        AdjustedCloseBoundary AdjustedCloses
-    )> ReadRange(PricedListing listing, IQueryable<EquityDailyStockPrice> range, int? newest)
+        AdjustedCloseBoundary AdjustedCloses,
+        List<PriceBarBreak> Breaks
+    )> ReadRange(
+        PricedListing listing,
+        IQueryable<EquityDailyStockPrice> range,
+        int? newest,
+        bool withBreaks
+    )
     {
         IQueryable<EquityDailyStockPrice> rows = range.OrderByDescending(p => p.Date);
         if (newest is { } limit)
@@ -1548,10 +1562,39 @@ public class StockPriceTools
         {
             var total = await range.CountAsync(token);
             if (total == 0)
-                return (0, new List<EquityDailyStockPrice>(), default(AdjustedCloseBoundary));
+                return (
+                    0,
+                    new List<EquityDailyStockPrice>(),
+                    default(AdjustedCloseBoundary),
+                    new List<PriceBarBreak>()
+                );
             var records = await rows.ToListAsync(token);
-            return (total, records, await AdjustedCloses(listing, token));
+            return (
+                total,
+                records,
+                await AdjustedCloses(listing, token),
+                withBreaks ? await PriceBarBreaks(listing, token) : []
+            );
         });
+    }
+
+    // Untracked, like the bars: a stamp the context already holds may be older than this snapshot.
+    private async Task<List<PriceBarBreak>> PriceBarBreaks(
+        PricedListing listing,
+        CancellationToken cancellationToken
+    )
+    {
+        var splits = await _stockSplitRepository
+            .GetEffectiveByStock(listing.Stock.Id, DateOnly.FromDateTime(DateTime.UtcNow))
+            .AsNoTracking()
+            .ToListAsync(cancellationToken);
+        return PriceBarBreak
+            .Splits(
+                listing.Venue == null
+                    ? StoredBarSplitBoundaries.ForUsSeries(splits, listing.PriceTicker)
+                    : StoredBarSplitBoundaries.ForVenue(splits, listing.Venue.Id)
+            )
+            .ToList();
     }
 
     private async Task<AdjustedCloseBoundary> AdjustedCloses(
@@ -2020,7 +2063,9 @@ public class StockPriceTools
         DateOnly end,
         int maxResults,
         string holdNote,
-        AdjustedCloseBoundary adjustedCloses
+        AdjustedCloseBoundary adjustedCloses,
+        List<PriceBarBreak> breaks,
+        bool includeAllSegments
     )
     {
         var bars = PriceBarAggregation.Aggregate(
@@ -2029,7 +2074,9 @@ public class StockPriceTools
             start,
             end,
             DateOnly.FromDateTime(DateTime.UtcNow),
-            adjustedCloses
+            adjustedCloses,
+            breaks,
+            includeAllSegments
         );
         if (bars.Count == 0)
             AnswerOutcome.Mark(AnswerOutcome.NoData, listing.Symbol);
@@ -2040,16 +2087,21 @@ public class StockPriceTools
         var hasAdjustment = shown.Any(bar => bar.AdjustedClose != bar.Close);
         var label = interval == PriceBarInterval.Weekly ? "Weekly" : "Monthly";
         var period = interval == PriceBarInterval.Weekly ? "Week of" : "Month";
+        // The column appears only beside a bar that holds part of its period, so every other answer keeps its shape.
+        var hasSegments = shown.Any(bar => bar.Segment != null);
+        var segmentHeader = hasSegments ? " Sessions Covered |" : "";
+        var segmentRule = hasSegments ? "------------------|" : "";
         var result = hasAdjustment
             ? StartTable(
                 $"{label} prices for {ListingTitle(listing)}:",
-                $"| Date | {period} | Open | High | Low | Close | Adj Close | Volume |",
-                "|------|------|------|------|-----|-------|-----------|--------|"
+                $"| Date | {period} | Open | High | Low | Close | Adj Close | Volume |"
+                    + segmentHeader,
+                "|------|------|------|------|-----|-------|-----------|--------|" + segmentRule
             )
             : StartTable(
                 $"{label} prices for {ListingTitle(listing)}:",
-                $"| Date | {period} | Open | High | Low | Close | Volume |",
-                "|------|------|------|------|-----|-------|--------|"
+                $"| Date | {period} | Open | High | Low | Close | Volume |" + segmentHeader,
+                "|------|------|------|------|-----|-------|--------|" + segmentRule
             );
         result.AppendRows(
             shown,
@@ -2062,9 +2114,10 @@ public class StockPriceTools
                         : $"{bar.PeriodStart:yyyy-MM}";
                 var prices =
                     $"{McpFormat.Price(bar.Open)} | {McpFormat.Price(bar.High)} | {McpFormat.Price(bar.Low)} | {McpFormat.Price(bar.Close)}";
+                var sessions = hasSegments ? $" {SessionsCovered(bar)} |" : "";
                 return hasAdjustment
-                    ? $"| {date} | {periodLabel} | {prices} | {McpFormat.PriceOrDash(bar.AdjustedClose)} | {McpFormat.WholeNumber(bar.Volume)} |"
-                    : $"| {date} | {periodLabel} | {prices} | {McpFormat.WholeNumber(bar.Volume)} |";
+                    ? $"| {date} | {periodLabel} | {prices} | {McpFormat.PriceOrDash(bar.AdjustedClose)} | {McpFormat.WholeNumber(bar.Volume)} |{sessions}"
+                    : $"| {date} | {periodLabel} | {prices} | {McpFormat.WholeNumber(bar.Volume)} |{sessions}";
             }
         );
 
@@ -2077,10 +2130,24 @@ public class StockPriceTools
         result.AppendLine();
         if (shown.Any(bar => bar.Partial))
             result.AppendLine(
-                "_* Not a complete week or month: the date range covers only part of it, it is still trading, or its last weekday has no price stored yet._"
+                "_* Not a complete week or month: the date range covers only part of it, it is still trading, "
+                    + (
+                        hasSegments
+                            ? "its last weekday has no price stored yet, or a split divides it._"
+                            : "or its last weekday has no price stored yet._"
+                    )
+            );
+        if (hasSegments)
+            result.AppendLine(
+                "_Sessions Covered: the stored prices and volumes before and after the split it names are not confirmed on one share basis, so no bar combines them. Open, High, Low, Close and Volume cover only the sessions listed. "
+                    + (
+                        includeAllSegments
+                            ? "Each part of the week or month is its own bar: do not add their volumes or compare their prices._"
+                            : "Only the latest part of the week or month is shown; call GetStockPrices with includeAllSegments true to list the earlier parts as bars of their own._"
+                    )
             );
         result.AppendLine(
-            "_Each bar rolls up the stored daily rows (first open, highest high, lowest low, last close and Adj Close, summed volume) and is dated by its last session. Stored rows do not certify one split basis, so a bar spanning a captured split can mix bases._"
+            "_Each bar rolls up the stored daily rows (first open, highest high, lowest low, last close and Adj Close, summed volume) and is dated by its last session. No bar combines sessions across a captured split that is not confirmed restated, but bars on opposite sides of such a split can sit on different share bases._"
         );
         if (shown.Any(bar => bar.AdjustedClose == null))
             result.AppendLine(UnusableAdjustedCloseNote(adjustedCloses));
@@ -2092,10 +2159,24 @@ public class StockPriceTools
                 end,
                 bars.Count,
                 shown,
-                holdNote
+                holdNote,
+                IncludesAllSegments: includeAllSegments
             )
         );
         return result.ToString();
+    }
+
+    // The first and last session of a bar that holds part of its period, its place there and the breaks beside it.
+    private static string SessionsCovered(PriceBar bar)
+    {
+        if (bar.Segment is not { } segment)
+            return "—";
+        var breaks = new List<string>();
+        if (segment.PrecedingBreak is { } preceding)
+            breaks.Add($"from the {preceding.Date:yyyy-MM-dd} split");
+        if (segment.FollowingBreak is { } following)
+            breaks.Add($"before the {following.Date:yyyy-MM-dd} split");
+        return $"{segment.FirstSession:yyyy-MM-dd} to {bar.Date:yyyy-MM-dd}, part {segment.Number} of {segment.Count}, {string.Join(", ", breaks)}";
     }
 
     // High and Low are the traded extremes and Close is the exchange's published close, so a reader who takes the close
