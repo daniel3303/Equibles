@@ -1334,6 +1334,44 @@ public class FinancialFactsToolsBankStatedTotalsTests(ParadeDbFixture fixture)
         await Save();
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RevenueReaders_AFullyReconciledNegativeQuarterKeepsItsFiling(bool feeRemainder)
+    {
+        const string accession = "0000000001-25-000001";
+        const string fees = """
+
+            0000000001-24-000001 10-Q 2024-11-05 2024-01-01 2024-09-30 2024 Q3 NII=130776 NONII=13577 FEE2=4767
+            0000000001-25-000001 10-K 2025-03-11 2024-01-01 2024-12-31 2024 FY NII=182011 NONII=-57445 FEE2=6947
+            0000000001-26-000001 10-K 2026-03-06 2024-01-01 2024-12-31 2024 FY NII=182011 NONII=-57445 FEE2=6947
+            """;
+        var issuer = AddFacts(
+            "BANK",
+            $"{accession} 10-K 2025-03-11 2024-10-01 2024-12-31 2024 Q4 "
+                + "GROSS=120040 IE=68805 NII=51235 NONII=-71022 PROV3=6440 COST=45630 PRETAX2=-71857 TAX=-22612 NI=-49245"
+                + (feeRemainder ? fees : "")
+        );
+        var document = FactDocumentSeed.Filing(issuer, DocumentType.TenK, "Income statement");
+        document.AccessionNumber = accession;
+        document.ReportingDate = new DateOnly(2025, 3, 11);
+        document.ReportingForDate = new DateOnly(2024, 12, 31);
+        DbContext.Add(document);
+        foreach (var fact in DbContext.Set<FinancialFact>().Local.Where(f =>
+            f.EquityIssuerId == issuer.Id && f.AccessionNumber == accession))
+            fact.Document = document;
+        await Save();
+
+        var statement = await Statements().GetFinancialStatement("BANK", "income", 2024, "Q4");
+        statement.Should().Contain(
+            $"| Revenue | -$19,787,000 | USD | Reported | 2024-10-01 | 2024-12-31 | 10-K | 2025-03-11 | {document.Id} |"
+        );
+        statement.Should().NotContain("$2,180,000");
+        (await Series()).Should().Contain($"| 2024 | Q4 | -$19,787,000 | USD | 10-K | 2025-03-11 | {accession} |");
+        (await Facts().CompareFinancialFact(["BANK"], "revenue", 2024, "Q4"))
+            .Should().Contain("| -$19,787,000 | USD | 2024-12-31 | 10-K | 2025-03-11 |");
+    }
+
     private EquityIssuer AddFacts(string ticker, string rows)
     {
         var issuer = EquityIssuerSeed.Create(

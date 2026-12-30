@@ -567,6 +567,20 @@ public class FinancialFactComparisonReader
                 // A bank can print the total of the line it never tags in its own statement.
                 foreach (var stated in await StatedBankTotals(proofs, best, year, period))
                     best[stated.EquityIssuerId] = stated;
+
+                // Only an issuer with an eligible loss needs the full series' basis check.
+                var signedIssuers = proofs
+                    .Where(pair => !best.ContainsKey(pair.Key) && pair.Value.ReadVerifiedNegativeRevenue().Exists(
+                        row => (row.FiscalYear, row.FiscalPeriod) == (year, period)
+                    ))
+                    .Select(pair => pair.Key)
+                    .ToList();
+                foreach (var (issuerId, row) in await BankRevenueSeries.ReadPeriods(
+                    _financialFactRepository, _financialConceptRepository, _revenueTotalsOptIn,
+                    signedIssuers, year, period
+                ))
+                    if (BankSumProof.IsVerifiedNegativeRevenue(row))
+                        best[issuerId] = row;
             }
             if (foldsRevenue && period == SecFiscalPeriod.FullYear)
                 best = await WithLaterReports(best, conceptPriority.Keys.ToList(), conceptsById);

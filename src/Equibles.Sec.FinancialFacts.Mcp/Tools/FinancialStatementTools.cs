@@ -1020,6 +1020,8 @@ public class FinancialStatementTools
             );
             if (
                 series == null
+                || BankSumProof.IsVerifiedNegativeRevenue(series) && own is { Value: > 0m }
+                    && !BankSumProof.ReplacesFeeRemainder(series, own, concept)
                 || series.AsFirstFiled
                     && own != null
                     && StatementLineFacts.StatedBankSum(conceptIdByKey, latestByConcept) != null
@@ -1058,6 +1060,7 @@ public class FinancialStatementTools
                 firstFiled == null
                 || selectedPeriod != SecFiscalPeriod.Q4
                 || BankStatedTotals.IsStated(today.Fact)
+                || BankSumProof.IsVerifiedNegativeRevenue(today.Fact)
             )
                 return today;
             // A figure left out above is not shown, so the quarter as first filed takes its place as an added one.
