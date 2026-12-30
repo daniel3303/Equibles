@@ -96,6 +96,57 @@ public class UsListingIdResolutionTests : IDisposable
             .Be("Second owner");
     }
 
+    // A former owner that trades on is named by its ticker of today, not as a company that ended.
+    [Fact]
+    public async Task TwoFormerOwners_OneRenamed_IsNamedByItsCurrentTicker()
+    {
+        var departed = Departed("TWICE", "Departed Corp", "4211", new DateOnly(2004, 5, 6));
+        var renamed = Trading("NEWT", "Renamed Co", "4212");
+        var former = UsEquityDirectory.GetOrAddListing(renamed, "TWICE");
+        former.Active = false;
+        former.DelistedOn = new DateOnly(2020, 6, 1);
+        await Seed(departed, renamed);
+
+        var (_, error) = await _repository.ResolveByTickerIncludingDelisted("TWICE");
+
+        error
+            .Should()
+            .Be(
+                "Listed security 'TWICE' is ambiguous. Name the listing by its ID: "
+                    + $"Departed Corp (TWICE), delisted on 2004-05-06, listing ID {Id(departed)}; "
+                    + $"Renamed Co (TWICE), now listed as NEWT, listing ID {former.Id}."
+            );
+    }
+
+    [Fact]
+    public async Task MoreThanFiveFormerOwners_NamesTheFirstFiveAndSaysThereAreMore()
+    {
+        var owners = Enumerable
+            .Range(1, 6)
+            .Select(index =>
+                Departed("OFTEN", $"Owner {index}", $"422{index}", new DateOnly(2000 + index, 1, 2))
+            )
+            .ToArray();
+        await Seed([.. owners.Reverse()]);
+
+        var (_, error) = await _repository.ResolveByTickerIncludingDelisted("OFTEN");
+
+        error
+            .Should()
+            .Be(
+                "Listed security 'OFTEN' is ambiguous. Name the listing by its ID: "
+                    + string.Join(
+                        "; ",
+                        owners
+                            .Take(5)
+                            .Select(owner =>
+                                $"{owner.Name} (OFTEN), delisted on {owner.Presentation.Listing.DelistedOn:yyyy-MM-dd}, listing ID {Id(owner)}"
+                            )
+                    )
+                    + ", among others."
+            );
+    }
+
     [Fact]
     public async Task UnknownOrForeignId_IsRefusedAsNoUsListing()
     {

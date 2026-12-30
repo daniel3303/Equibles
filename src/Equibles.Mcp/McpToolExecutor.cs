@@ -1,5 +1,6 @@
 using System.Globalization;
 using Equibles.CommonStocks.Data.Helpers;
+using Equibles.CommonStocks.Repositories.Extensions;
 using Equibles.Core.Contracts;
 using Microsoft.Extensions.Logging;
 
@@ -65,7 +66,7 @@ public static class McpToolExecutor
             AnswerOutcome.Mark(AnswerOutcome.OutsideCoverage, ticker);
             return error;
         }
-        if (!error.Contains("is ambiguous.", StringComparison.Ordinal))
+        if (!CommonStockRepositoryExtensions.IsAmbiguousError(error))
         {
             AnswerOutcome.Mark(AnswerOutcome.UnknownIdentifier, ticker);
         }

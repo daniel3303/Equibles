@@ -1,4 +1,6 @@
+using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
+using Equibles.CommonStocks.Repositories;
 using Equibles.CommonStocks.Repositories.Extensions;
 using Equibles.Congress.Data.Models;
 using Equibles.Congress.Repositories;
@@ -183,6 +185,38 @@ public class UsListingIdReadTests(ParadeDbFixture fixture) : UsListingIdTestBase
         score
             .Should()
             .Be($"{Opening(ended)}: it no longer trades, so it has no short-squeeze score.");
+    }
+
+    // The reply that hands out the IDs, read from PostgreSQL: a former owner that trades on goes by its ticker of today.
+    [Fact]
+    public async Task TickerOfTwoFormerOwners_NamesEachListingAndWhatBecameOfIt()
+    {
+        var departed = EquityIssuerSeed.Create(
+            Ticker: "TWICE",
+            Active: false,
+            DelistedOn: new DateOnly(2004, 5, 6),
+            Name: "Departed Corp",
+            Cik: "4411"
+        );
+        var renamed = EquityIssuerSeed.Create(Ticker: "NEWT", Name: "Renamed Co", Cik: "4412");
+        var former = UsEquityDirectory.GetOrAddListing(renamed, "TWICE");
+        former.Active = false;
+        former.DelistedOn = new DateOnly(2020, 6, 1);
+        DbContext.AddRange(departed, renamed);
+        await DbContext.SaveChangesAsync();
+
+        var (stock, error) = await new EquityIssuerRepository(
+            DbContext
+        ).ResolveByTickerIncludingDelisted("TWICE");
+
+        stock.Should().BeNull();
+        error
+            .Should()
+            .Be(
+                "Listed security 'TWICE' is ambiguous. Name the listing by its ID: "
+                    + $"Departed Corp (TWICE), delisted on 2004-05-06, listing ID {departed.Presentation.Listing.Id}; "
+                    + $"Renamed Co (TWICE), now listed as NEWT, listing ID {former.Id}."
+            );
     }
 
     [Fact]
