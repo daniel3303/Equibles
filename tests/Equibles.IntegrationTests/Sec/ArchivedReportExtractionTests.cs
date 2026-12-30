@@ -795,17 +795,18 @@ public class ArchivedReportExtractionTests(ParadeDbFixture fixture) : ParadeDbMc
                 .Where(attribute =>
                     attribute.IsNamespaceDeclaration && attribute.Name.LocalName != "xmlns"
                 ),
-            body.Elements().Select(element =>
-            {
-                if (element.Name != ix + "nonFraction")
-                    return element;
-                var name = ((string)element.Attribute("name")).Split(':');
-                return new XElement(
-                    root.GetNamespaceOfPrefix(name[0]) + name[1],
-                    element.Attributes().Where(attribute => attribute.Name != "name"),
-                    element.Value
-                );
-            })
+            body.Elements()
+                .Select(element =>
+                {
+                    if (element.Name != ix + "nonFraction")
+                        return element;
+                    var name = ((string)element.Attribute("name")).Split(':');
+                    return new XElement(
+                        root.GetNamespaceOfPrefix(name[0]) + name[1],
+                        element.Attributes().Where(attribute => attribute.Name != "name"),
+                        element.Value
+                    );
+                })
         ).ToString();
     }
 
