@@ -596,18 +596,14 @@ public class XbrlFactExtractionService
                     incomingAnnualPeriods,
                     cancellationToken
                 )
-                : _calendarReader == null
-                    ? new HistoricalFiscalCalendar(
-                        [],
-                        [],
-                        stock.FiscalYearEndMonth,
-                        stock.FiscalYearEndDay
-                    )
-                    : await _calendarReader.Read(
-                        stock.Id,
-                        incomingAnnualPeriods,
-                        cancellationToken
-                    );
+            : _calendarReader == null
+                ? new HistoricalFiscalCalendar(
+                    [],
+                    [],
+                    stock.FiscalYearEndMonth,
+                    stock.FiscalYearEndDay
+                )
+            : await _calendarReader.Read(stock.Id, incomingAnnualPeriods, cancellationToken);
         // A calendar read can open other filings. Finish it before taking the issuer and
         // document locks, then keep both through withdrawals, dimensions and consolidated fills.
         await using var reportLock = esef

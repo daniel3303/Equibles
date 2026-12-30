@@ -299,9 +299,7 @@ public class ArchivedReportExtractionTests(ParadeDbFixture fixture) : ParadeDbMc
         for (var cycle = 0; cycle < 12; cycle++)
             await Sweep(allowance: 1);
 
-        (await DbContext.Set<Error>().CountAsync())
-            .Should()
-            .Be(2 * Document.MaxXbrlFactsAttempts);
+        (await DbContext.Set<Error>().CountAsync()).Should().Be(2 * Document.MaxXbrlFactsAttempts);
         (await Stored(first)).XbrlFactsAttempts.Should().Be(Document.MaxXbrlFactsAttempts);
         (await Stored(second)).XbrlFactsAttempts.Should().Be(Document.MaxXbrlFactsAttempts);
         (await Due()).Should().BeEmpty();
