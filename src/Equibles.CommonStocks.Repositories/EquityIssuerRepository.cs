@@ -673,6 +673,34 @@ public class EquityIssuerRepository : BaseRepository<EquityIssuer>
     /// <summary>Every listing row, active or withdrawn, read straight from its table.</summary>
     public IQueryable<EquityListing> GetListings() => DbContext.Set<EquityListing>();
 
+    /// <summary>Every US listing under a ticker, whoever its company is, with the recorded dates of its hold on it.</summary>
+    public IQueryable<UsTickerHolder> GetUsTickerHolders(string ticker)
+    {
+        var starts = DbContext.Set<EquityListingSymbolStart>();
+        var former = DbContext.Set<EquityListingFormerSymbol>();
+        var issuerAliases = DbContext.Set<EquityIssuerTickerAlias>();
+        return GetListings()
+            .Where(listing => listing.MarketCountryCode == "US" && listing.Ticker == ticker)
+            .Select(listing => new UsTickerHolder(
+                listing.Id,
+                listing.Security.EquityIssuerId,
+                listing.Active,
+                listing.ListedOn,
+                listing.DelistedOn,
+                starts
+                    .Where(start => start.EquityListingId == listing.Id && start.Ticker == ticker)
+                    .Max(start => (DateOnly?)start.StartsOn),
+                listing.TickerAliases.Any(alias => alias.Ticker != ticker)
+                    || former.Any(symbol => symbol.EquityListingId == listing.Id)
+                    // A company's recorded former ticker was its presented line's.
+                    || listing.Presentation != null
+                        && issuerAliases.Any(alias =>
+                            alias.EquityIssuerId == listing.Security.EquityIssuerId
+                            && alias.Ticker != ticker
+                        )
+            ));
+    }
+
     /// <summary>Every recorded symbol of a listing, read straight from its table.</summary>
     public IQueryable<EquityListingTickerAlias> GetListingTickerAliases() =>
         DbContext.Set<EquityListingTickerAlias>();

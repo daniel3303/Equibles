@@ -119,8 +119,12 @@ public class NportTools
 
                 if (venue == null)
                 {
-                    string stockError;
-                    (stock, stockError) = await _commonStockRepository.ResolveByTicker(ticker);
+                    var line = await _retiredTickers.LineOf(_commonStockRepository, ticker);
+                    string stockError = null;
+                    if (line is { Listing.Active: true })
+                        stock = line.Stock;
+                    else
+                        (stock, stockError) = await _commonStockRepository.ResolveByTicker(ticker);
                     if (stockError != null)
                     {
                         (stock, venue, _) = await _commonStockRepository.ResolveSuffixAfterUsMiss(
@@ -130,21 +134,29 @@ public class NportTools
                         // Current fund holders need a listing that trades: a retired ticker keeps refusing, saying why.
                         if (venue == null)
                             return MarkdownText(
-                                await _retiredTickers.LiveOnlyMiss(ticker, "current fund holders")
-                                    ?? stockError
+                                await _retiredTickers.LiveOnlyMiss(
+                                    _commonStockRepository,
+                                    ticker,
+                                    "current fund holders"
+                                ) ?? stockError
                             );
                     }
                     else
                     {
                         if (quarter != null)
                             return "periodEnd reads a fund regime read one quarter at a time, which covers listings outside the US; a US listing reads each fund series' most recent Form NPORT-P, so leave periodEnd out.";
-                        var listedTicker = SecondaryTickerPolicy.ResolveListedTicker(stock, ticker);
+                        var listedTicker =
+                            line?.Listing.Ticker
+                            ?? SecondaryTickerPolicy.ResolveListedTicker(stock, ticker);
                         safeTicker = MarkdownText(listedTicker);
 
-                        var identity = await _nportRepository.ResolveListingIdentity(
-                            stock,
-                            listedTicker
-                        );
+                        var identity =
+                            line == null
+                                ? await _nportRepository.ResolveListingIdentity(stock, listedTicker)
+                                : await _nportRepository.ResolveListingIdentity(
+                                    stock,
+                                    line.Listing
+                                );
                         if (identity.IsEmpty)
                             return await WithListingsElsewhere(
                                 stock,

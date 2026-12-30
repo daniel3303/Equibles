@@ -111,7 +111,7 @@ public class EmbeddingRepository : BaseRepository<Embedding>
                 .Set<Document>()
                 .ForListingSymbol(ticker, DbContext)
                 .Select(document => document.Id);
-            query = DocumentTickerQueryExtensions.IsVenueSymbol(ticker)
+            query = DocumentTickerQueryExtensions.ScopesByDocument(ticker)
                 ? query.Where(e => documents.Contains(e.Chunk.DocumentId))
                 : query.Where(e =>
                     e.Chunk.Ticker == normalizedTicker && documents.Contains(e.Chunk.DocumentId)

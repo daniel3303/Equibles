@@ -26,4 +26,10 @@ public enum ChangeRefusal
 
     /// <summary>A share split takes effect between the two periods, and the two share counts or per-share figures are not proven to be on one share basis.</summary>
     ShareBasisChanged = 7,
+
+    /// <summary>One end is a directly verified negative bank revenue figure, available for display.</summary>
+    VerifiedNegativeBankRevenue = 8,
+
+    /// <summary>Annual bank revenue before interest expense is paired with revenue after interest expense.</summary>
+    BankRevenueBasisChanged = 9,
 }
