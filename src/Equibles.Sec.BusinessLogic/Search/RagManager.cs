@@ -193,6 +193,48 @@ public class RagManager : IRagManager
         return outcome;
     }
 
+    public async Task<List<CompanySearchResult>> SearchRelevantChunksByCompaniesDetailed(
+        string query,
+        IReadOnlyList<CompanySearchTarget> targets,
+        int maxResultsPerCompany,
+        IReadOnlyCollection<DocumentType> documentTypes = null,
+        DateOnly? startDate = null,
+        DateOnly? endDate = null,
+        bool broadenSparseResults = false,
+        SearchMatch match = SearchMatch.Ranked,
+        CancellationToken cancellationToken = default
+    )
+    {
+        if (targets == null || targets.Count == 0)
+            return [];
+
+        var resolved = new List<CompanySearchTarget>(targets.Count);
+        foreach (var target in targets)
+        {
+            var ticker = await ResolvePrimaryTicker(target.Ticker, cancellationToken);
+            resolved.Add(target with { Ticker = ticker });
+        }
+
+        var results = await _hybridChunkSearcher.SearchByCompaniesDetailed(
+            query,
+            resolved,
+            maxResultsPerCompany,
+            documentTypes,
+            startDate,
+            endDate,
+            broadenSparseResults,
+            match,
+            cancellationToken
+        );
+
+        _logger.LogInformation(
+            "Found {Count} relevant chunks across {Companies} companies",
+            results.Sum(result => result.Chunks.Count),
+            results.Count
+        );
+        return results;
+    }
+
     public async Task<List<Chunk>> SearchRelevantChunksByDocument(
         string query,
         Guid documentId,

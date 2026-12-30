@@ -83,6 +83,20 @@ public interface IRagManager
         SearchMatch match = SearchMatch.Ranked,
         CancellationToken cancellationToken = default
     );
+
+    // Searches several resolved companies sequentially under one shared query embedding and budget,
+    // returning one outcome per target in caller order so every company gets an explicit answer.
+    public Task<List<CompanySearchResult>> SearchRelevantChunksByCompaniesDetailed(
+        string query,
+        IReadOnlyList<CompanySearchTarget> targets,
+        int maxResultsPerCompany,
+        IReadOnlyCollection<DocumentType> documentTypes = null,
+        DateOnly? startDate = null,
+        DateOnly? endDate = null,
+        bool broadenSparseResults = false,
+        SearchMatch match = SearchMatch.Ranked,
+        CancellationToken cancellationToken = default
+    );
     public Task<ChunkSearchOutcome> SearchRelevantChunksByDocumentDetailed(
         string query,
         Guid documentId,

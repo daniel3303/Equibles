@@ -131,7 +131,7 @@ public partial class HybridChunkSearcher
     // its completed rounds validated, so a non-empty answer can still be incomplete.
     // fundSeriesId names the one fund the search is about: its own parts of the filings come first,
     // then what is left without its siblings' parts.
-    public async Task<ChunkSearchOutcome> SearchDetailed(
+    public Task<ChunkSearchOutcome> SearchDetailed(
         string query,
         int maxResults,
         string ticker = null,
@@ -145,9 +145,169 @@ public partial class HybridChunkSearcher
         SearchMatch match = SearchMatch.Ranked,
         string fundSeriesId = null,
         CancellationToken cancellationToken = default
+    ) =>
+        SearchDetailedWithVector(
+            query,
+            new QueryVector(_embeddingClient, query),
+            maxResults,
+            ticker,
+            excludeTickers,
+            documentId,
+            documentTypes,
+            maxResultsPerCompany,
+            startDate,
+            endDate,
+            disjunctiveFallback,
+            match,
+            fundSeriesId,
+            cancellationToken
+        );
+
+    // Searches up to several companies sequentially in caller-requested order, reusing one query
+    // embedding and one shared wall-clock budget. Running the proven single-company path per target
+    // avoids crowding a dominant filer into a shared candidate pool and preserves exact venue, fund,
+    // vector, and scoped-fallback behavior without introducing multi-ticker query plans.
+    public virtual async Task<List<CompanySearchResult>> SearchByCompaniesDetailed(
+        string query,
+        IReadOnlyList<CompanySearchTarget> targets,
+        int maxResultsPerCompany,
+        IReadOnlyCollection<DocumentType> documentTypes = null,
+        DateOnly? startDate = null,
+        DateOnly? endDate = null,
+        bool disjunctiveFallback = false,
+        SearchMatch match = SearchMatch.Ranked,
+        CancellationToken cancellationToken = default
     )
     {
+        if (targets == null || targets.Count == 0)
+            return [];
+
         var queryVector = new QueryVector(_embeddingClient, query);
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        if (_options.MultiCompanySearchTimeoutSeconds > 0)
+            budget.CancelAfter(TimeSpan.FromSeconds(_options.MultiCompanySearchTimeoutSeconds));
+
+        var results = new List<CompanySearchResult>(targets.Count);
+        foreach (var target in targets)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (budget.IsCancellationRequested)
+            {
+                results.Add(
+                    new CompanySearchResult(
+                        target.Ticker,
+                        [],
+                        Incomplete: true,
+                        TimedOut: true,
+                        Unread: false
+                    )
+                );
+                continue;
+            }
+
+            try
+            {
+                var outcome = await SearchDetailedWithVector(
+                    query,
+                    queryVector,
+                    maxResultsPerCompany,
+                    target.Ticker,
+                    excludeTickers: null,
+                    documentId: null,
+                    documentTypes,
+                    maxResultsPerCompany: 0,
+                    startDate,
+                    endDate,
+                    disjunctiveFallback,
+                    match,
+                    target.FundSeriesId,
+                    budget.Token
+                );
+                results.Add(
+                    new CompanySearchResult(
+                        target.Ticker,
+                        outcome.Chunks,
+                        outcome.Incomplete,
+                        TimedOut: false,
+                        outcome.Unread
+                    )
+                );
+            }
+            catch (ChunkSearchTimeoutException exception)
+            {
+                _logger.LogWarning(
+                    exception,
+                    "Multi-company search timed out on {Ticker}",
+                    target.Ticker
+                );
+                var partial = exception.PartialResults is { Count: > 0 }
+                    ? exception
+                        .PartialResults.DistinctBy(chunk => chunk.Id)
+                        .Take(maxResultsPerCompany)
+                        .ToList()
+                    : [];
+                results.Add(
+                    new CompanySearchResult(
+                        target.Ticker,
+                        partial,
+                        Incomplete: true,
+                        TimedOut: true,
+                        Unread: false
+                    )
+                );
+            }
+            catch (FundPassagesUnreadException exception)
+            {
+                _logger.LogWarning(
+                    exception,
+                    "Multi-company search could not read fund passages for {Ticker}",
+                    target.Ticker
+                );
+                results.Add(
+                    new CompanySearchResult(
+                        target.Ticker,
+                        [],
+                        Incomplete: true,
+                        TimedOut: false,
+                        Unread: true
+                    )
+                );
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                results.Add(
+                    new CompanySearchResult(
+                        target.Ticker,
+                        [],
+                        Incomplete: true,
+                        TimedOut: true,
+                        Unread: false
+                    )
+                );
+            }
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        return results;
+    }
+
+    private async Task<ChunkSearchOutcome> SearchDetailedWithVector(
+        string query,
+        QueryVector queryVector,
+        int maxResults,
+        string ticker,
+        IReadOnlyCollection<string> excludeTickers,
+        Guid? documentId,
+        IReadOnlyCollection<DocumentType> documentTypes,
+        int maxResultsPerCompany,
+        DateOnly? startDate,
+        DateOnly? endDate,
+        bool disjunctiveFallback,
+        SearchMatch match,
+        string fundSeriesId,
+        CancellationToken cancellationToken
+    )
+    {
         if (string.IsNullOrWhiteSpace(fundSeriesId) || _fundPassages == null)
             return await SearchIn(fund: null, cancellationToken);
 
