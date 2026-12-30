@@ -246,6 +246,63 @@ public class UsListingIdResolutionTests : IDisposable
             .Be("Fund trust");
     }
 
+    [Theory]
+    [InlineData(null, 2, true)]
+    [InlineData("investment", 0, true)]
+    [InlineData("Investment", 1, true)]
+    [InlineData(null, 1, false)]
+    [InlineData(null, 0, false)]
+    public async Task DepartedLine_OnlyFallsBackToCompanyHistoryWhenTheIssuerCanStandForIt(
+        string entityType,
+        int referenceCount,
+        bool refused
+    )
+    {
+        string[] references = ["REFONE", "REFTWO"];
+        references = references[..referenceCount];
+        var issuer = EquityIssuerSeed.Create(
+            Ticker: "MAINF",
+            Name: "Registrant",
+            Cik: "4711",
+            SecondaryTickers: [.. references],
+            ReferenceTickers: [.. references]
+        );
+        issuer.EntityType = entityType;
+        var departed = UsEquityDirectory.GetOrAddListing(issuer, "ENDED");
+        departed.Active = false;
+        departed.DelistedOn = new DateOnly(2020, 6, 9);
+        await Seed(issuer);
+
+        var (stock, ticker, error) = await _repository.ResolveByTickerForHistory($"{departed.Id}");
+        if (refused)
+        {
+            stock.Should().BeNull();
+            ticker.Should().BeNull();
+            error
+                .Should()
+                .Be(
+                    $"{UsListingId.Describe(issuer.Name, departed)}: this data is kept for the company as a whole, so it cannot be read for this one listing."
+                );
+        }
+        else
+        {
+            stock!.Id.Should().Be(issuer.Id);
+            ticker.Should().Be("MAINF");
+            error.Should().BeNull();
+        }
+
+        foreach (var reference in references)
+        {
+            var active = Line(issuer, reference);
+            var (owner, readTicker, activeError) = await _repository.ResolveByTickerForHistory(
+                $"{active.Id}"
+            );
+            owner!.Id.Should().Be(issuer.Id);
+            readTicker.Should().Be(reference);
+            activeError.Should().BeNull();
+        }
+    }
+
     // Recorded dates come first. A missing one is taken from another holder of the ticker, since two never hold it at once.
     [Fact]
     public async Task OwnDays_ComeFromTheListingsDatesThenFromTheTickersOtherHolders()

@@ -1462,7 +1462,9 @@ public class FinancialFactsTools
                 )
                 {
                     var (company, _) =
-                        await _commonStockRepository.ResolveByTickerIncludingDelisted(listingId);
+                        await _commonStockRepository.ResolveCompanyHistoryIncludingDelisted(
+                            listingId
+                        );
                     if (company == null)
                         continue;
                     stockByTicker.Add(listingId, company);
