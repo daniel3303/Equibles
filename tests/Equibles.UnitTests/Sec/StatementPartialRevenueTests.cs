@@ -826,6 +826,164 @@ public sealed class StatementPartialRevenueTests : IDisposable
         pinned.Should().NotContain("$529,000,000");
     }
 
+    // Only sign 1: the next annual report repeats only the smaller tag, with no restated nine months.
+    private const string OnlyLaterAnnualRepeatsFallback = """
+        0001437749-22-012455 10-Q 2022-05-16 2022-01-01 2022-03-31 2022 Q1 REV=3945.758 FEE2=3433.824
+        0001437749-22-020473 10-Q 2022-08-15 2022-01-01 2022-06-30 2022 Q2 REV=8158.666 FEE2=7472.177
+        0001437749-22-020473 10-Q 2022-08-15 2022-04-01 2022-06-30 2022 Q2 REV=4411.654 FEE2=4038.353
+        0001437749-22-027002 10-Q 2022-11-14 2022-01-01 2022-09-30 2022 Q3 REV=11777.085 FEE2=10795.151
+        0001437749-22-027002 10-Q 2022-11-14 2022-07-01 2022-09-30 2022 Q3 REV=3618.419 FEE2=3322.974
+        0001437749-23-008767 10-K 2023-03-31 2022-01-01 2022-12-31 2022 FY REV=16170.884 FEE2=14869.219
+        0001437749-23-014423 10-Q 2023-05-15 2022-01-01 2022-03-31 2022 Q1 REV=3747.012 FEE2=3433.824
+        0000083350-23-000011 10-Q 2023-08-14 2022-01-01 2022-06-30 2022 Q2 FEE2=7472.177
+        0000083350-23-000011 10-Q 2023-08-14 2022-04-01 2022-06-30 2022 Q2 FEE2=4038.353
+        0000083350-23-000026 10-Q 2023-11-14 2022-01-01 2022-09-30 2022 Q3 FEE2=10795.151
+        0000083350-23-000026 10-Q 2023-11-14 2022-07-01 2022-09-30 2022 Q3 FEE2=3322.974
+        0000083350-24-000005 10-K 2024-03-28 2022-01-01 2022-12-31 2022 FY FEE2=14869.219
+        """;
+
+    // Only sign 2: later interim reports restate nine months down to the smaller tag, with no later annual report.
+    private const string OnlyNineMonthsRestatedDown = """
+        0001666071-25-000069 10-Q 2025-05-07 2025-01-01 2025-03-31 2025 Q1 REV=61898 FEE=56435
+        0001666071-25-000126 10-Q 2025-08-06 2025-01-01 2025-06-30 2025 Q2 REV=125147 FEE=114476
+        0001666071-25-000126 10-Q 2025-08-06 2025-04-01 2025-06-30 2025 Q2 REV=63249 FEE=58041
+        0001666071-25-000159 10-Q 2025-11-05 2025-01-01 2025-09-30 2025 Q3 REV=177178 FEE=161438
+        0001666071-25-000159 10-Q 2025-11-05 2025-07-01 2025-09-30 2025 Q3 REV=52031 FEE=46962
+        0001666071-26-000010 10-K 2026-03-04 2025-01-01 2025-12-31 2025 FY REV=233273 FEE=212328
+        0001628280-26-032158 10-Q 2026-05-07 2025-01-01 2025-03-31 2025 Q1 REV=56435 FEE=56435
+        0001628280-26-053340 10-Q 2026-08-05 2025-01-01 2025-06-30 2025 Q2 REV=114476 FEE=114476
+        0001628280-26-053340 10-Q 2026-08-05 2025-04-01 2025-06-30 2025 Q2 REV=58041 FEE=58041
+        0001628280-26-071002 10-Q 2026-11-05 2025-01-01 2025-09-30 2025 Q3 REV=161438 FEE=161438
+        0001628280-26-071002 10-Q 2026-11-05 2025-07-01 2025-09-30 2025 Q3 REV=46962 FEE=46962
+        """;
+
+    [Theory]
+    [InlineData(null, 573_565)]
+    [InlineData("2026-02-17", 573_565)]
+    [InlineData("2026-02-16", null)]
+    public async Task RevenueLine_LaterFilingsRedefineTotalToFallback_KeepsRecordedQuarter(
+        string asOf,
+        int? thousands
+    )
+    {
+        await SeedRecorded(RecordedBankQuarters.CoreNaturalResources);
+
+        var line = await CapturedLine("revenue", asOf: asOf);
+        (line?.Fact.Value).Should().Be(thousands * 1_000m);
+        if (thousands != null)
+            line.Basis.Should().Be("Derived quarter");
+    }
+
+    // Later comparatives can carry the filing's own fiscal year stamp and arrive via laterVersions.
+    [Theory]
+    [InlineData(null, 573_565)]
+    [InlineData("2026-02-16", null)]
+    public async Task RevenueLine_RedefinedFilingsStampedUnderLaterYear_KeepsQuarter(
+        string asOf,
+        int? thousands
+    )
+    {
+        await SeedRecorded(
+            RecordedBankQuarters
+                .CoreNaturalResources.Replace(
+                    "2025-05-08 2024-01-01 2024-03-31 2024 Q1",
+                    "2025-05-08 2024-01-01 2024-03-31 2025 Q1"
+                )
+                .Replace(
+                    "2025-08-05 2024-01-01 2024-06-30 2024 Q2",
+                    "2025-08-05 2024-01-01 2024-06-30 2025 Q2"
+                )
+                .Replace(
+                    "2025-08-05 2024-04-01 2024-06-30 2024 Q2",
+                    "2025-08-05 2024-04-01 2024-06-30 2025 Q2"
+                )
+                .Replace(
+                    "2025-11-06 2024-01-01 2024-09-30 2024 Q3",
+                    "2025-11-06 2024-01-01 2024-09-30 2025 Q3"
+                )
+                .Replace(
+                    "2025-11-06 2024-07-01 2024-09-30 2024 Q3",
+                    "2025-11-06 2024-07-01 2024-09-30 2025 Q3"
+                )
+                .Replace(
+                    "2026-02-17 2024-01-01 2024-12-31 2024 FY",
+                    "2026-02-17 2024-01-01 2024-12-31 2025 FY"
+                )
+        );
+
+        var line = await CapturedLine("revenue", asOf: asOf);
+        (line?.Fact.Value).Should().Be(thousands * 1_000m);
+    }
+
+    [Theory]
+    [InlineData("only annual")]
+    [InlineData("only nine months")]
+    [InlineData("no nine-month figure")]
+    public async Task RevenueLine_OnlyOneRedefinitionSignOrNoFiledNineMonths_IsEmpty(
+        string scenario
+    )
+    {
+        var rows = scenario switch
+        {
+            "only annual" => OnlyLaterAnnualRepeatsFallback,
+            "only nine months" => OnlyNineMonthsRestatedDown,
+            "no nine-month figure" => RecordedBankQuarters.CoreNaturalResources.Replace(
+                " FEE=1590841",
+                ""
+            ),
+            _ => throw new ArgumentOutOfRangeException(nameof(scenario)),
+        };
+        await SeedRecorded(rows);
+
+        (await RevenueLine()).Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData(
+        "preferred nine months",
+        "0001710366-26-000015 10-Q 2026-03-01 2024-01-01 2024-09-30 2024 Q3 REV=1600000"
+    )]
+    [InlineData(
+        "fallback nine months",
+        "0001710366-26-000015 10-Q 2026-03-01 2024-01-01 2024-09-30 2024 Q3 FEE=1600000"
+    )]
+    [InlineData(
+        "preferred year",
+        "0001710366-26-000015 10-Q 2026-03-01 2024-01-01 2024-12-31 2024 FY REV=2200000"
+    )]
+    [InlineData(
+        "fallback year",
+        "0001710366-26-000015 10-Q 2026-03-01 2024-01-01 2024-12-31 2024 FY FEE=2165000"
+    )]
+    public async Task RevenueLine_RedefinedSignsWithLaterConflict_IsEmpty(
+        string conflict,
+        string extra
+    )
+    {
+        _ = conflict;
+        await SeedRecorded(RecordedBankQuarters.CoreNaturalResources + "\n" + extra);
+
+        (await RevenueLine()).Should().BeNull();
+    }
+
+    [Fact]
+    public async Task RevenueLine_SecondUnredefinedMeasureStillBlocks_IsEmpty()
+    {
+        await SeedRecorded(
+            RecordedBankQuarters.CoreNaturalResources
+                + """
+
+                0001710366-24-000012 10-Q 2024-05-07 2024-01-01 2024-03-31 2024 Q1 NETREV=565042
+                0001710366-24-000018 10-Q 2024-08-08 2024-04-01 2024-06-30 2024 Q2 NETREV=501123
+                0001710366-24-000031 10-Q 2024-11-05 2024-07-01 2024-09-30 2024 Q3 NETREV=574855
+                0001710366-25-000010 10-K 2025-02-20 2024-01-01 2024-12-31 2024 FY NETREV=2236311
+                0001710366-26-000007 10-K 2026-02-17 2024-01-01 2024-12-31 2024 FY NETREV=2200000
+                """
+        );
+
+        (await RevenueLine()).Should().BeNull();
+    }
+
     private Task<string> Statement(
         int? year,
         AsFirstFiledRevenueQuarterOptIn optIn,

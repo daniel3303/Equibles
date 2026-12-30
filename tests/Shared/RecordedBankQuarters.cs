@@ -1,3 +1,4 @@
+using System.Globalization;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
@@ -43,6 +44,7 @@ public static class RecordedBankQuarters
         ["NETIMPAIRMENT"] =
             "ImpairedAssetsToBeDisposedOfByMethodOtherThanSaleAmountOfImpairmentLoss",
         ["REV"] = "Revenues",
+        ["NETREV"] = "RevenuesNetOfInterestExpense",
         ["FEE"] = "RevenueFromContractWithCustomerExcludingAssessedTax",
         ["FEE2"] = "RevenueFromContractWithCustomerIncludingAssessedTax",
     };
@@ -67,7 +69,7 @@ public static class RecordedBankQuarters
             PeriodType = FactPeriodType.Duration,
             PeriodStart = DateOnly.Parse(cells[3]),
             PeriodEnd = DateOnly.Parse(cells[4]),
-            Value = decimal.Parse(thousands) * 1_000m,
+            Value = decimal.Parse(thousands, CultureInfo.InvariantCulture) * 1_000m,
             FiscalYear = int.Parse(cells[5]),
             FiscalPeriod =
                 cells[6] == "FY" ? SecFiscalPeriod.FullYear : Enum.Parse<SecFiscalPeriod>(cells[6]),
@@ -259,5 +261,25 @@ public static class RecordedBankQuarters
         0000811830-18-000037 10-Q 2018-11-13 2017-07-01 2017-09-30 2017 Q3 REV=0 NII=1607300 NONII=795481 IE=379840 PRETAX2=329150
         0000811830-19-000005 10-K 2019-03-15 2017-01-01 2017-12-31 2017 FY REV=0 NII=6423950 NONII=2901253 IE=1452129 PRETAX2=800935
         0000811830-20-000002 10-K 2020-03-11 2017-01-01 2017-12-31 2017 FY REV=0 NII=6423950 NONII=2901253 IE=1452129 PRETAX2=800935
+        """;
+
+    /// <summary>
+    /// Core Natural Resources' 2024: the 10-K for 2024 states a higher Revenues total than contract revenue,
+    /// the 2025 Q3 10-Q restates the nine months of Revenues down to contract revenue, and the 10-K for 2025
+    /// repeats 2024 only under contract revenue.
+    /// </summary>
+    public const string CoreNaturalResources = """
+        0001710366-24-000012 10-Q 2024-05-07 2024-01-01 2024-03-31 2024 Q1 REV=565042 FEE=546689
+        0001710366-24-000018 10-Q 2024-08-08 2024-01-01 2024-06-30 2024 Q2 REV=1066165 FEE=1037409
+        0001710366-24-000018 10-Q 2024-08-08 2024-04-01 2024-06-30 2024 Q2 REV=501123 FEE=490720
+        0001710366-24-000031 10-Q 2024-11-05 2024-01-01 2024-09-30 2024 Q3 REV=1641020 FEE=1590841
+        0001710366-24-000031 10-Q 2024-11-05 2024-07-01 2024-09-30 2024 Q3 REV=574855 FEE=553432
+        0001710366-25-000010 10-K 2025-02-20 2024-01-01 2024-12-31 2024 FY REV=2236311 FEE=2164406
+        0001710366-25-000014 10-Q 2025-05-08 2024-01-01 2024-03-31 2024 Q1 REV=546689 FEE=546689
+        0001710366-25-000017 10-Q 2025-08-05 2024-01-01 2024-06-30 2024 Q2 REV=1037409 FEE=1037409
+        0001710366-25-000017 10-Q 2025-08-05 2024-04-01 2024-06-30 2024 Q2 REV=490720 FEE=490720
+        0001710366-25-000030 10-Q 2025-11-06 2024-01-01 2024-09-30 2024 Q3 REV=1590841 FEE=1590841
+        0001710366-25-000030 10-Q 2025-11-06 2024-07-01 2024-09-30 2024 Q3 REV=553432 FEE=553432
+        0001710366-26-000007 10-K 2026-02-17 2024-01-01 2024-12-31 2024 FY FEE=2164406
         """;
 }

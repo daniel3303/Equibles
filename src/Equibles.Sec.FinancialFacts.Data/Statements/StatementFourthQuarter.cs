@@ -274,7 +274,9 @@ public static class StatementFourthQuarter
                 // One unmatched total rules out this exception for the whole line.
                 var year = quarter.WorkedOutFrom[0];
                 var pairs = withheld
-                    .Where(m => SmallerThan(year, m))
+                    .Where(m =>
+                        SmallerThan(year, m) && !RedefinedTo(quarter, m.First().FinancialConceptId)
+                    )
                     .Select(m =>
                         OriginalRemainders(quarter, m.First().FinancialConceptId, own, years)
                     );
@@ -315,6 +317,96 @@ public static class StatementFourthQuarter
                     smaller = true;
             }
             return smaller;
+        }
+
+        // A higher total stops blocking once later filings redefine it to the fallback: a later
+        // annual report repeats only the fallback at the year's amount, a later interim report
+        // restates the preferred nine months down to the fallback's filed nine months, and no
+        // filing after the higher annual figure states another amount for either span under either tag.
+        bool RedefinedTo(FinancialFact quarter, Guid preferredId)
+        {
+            if (preferredId == BankTopLine.ConceptId)
+                return false;
+
+            var year = quarter.WorkedOutFrom[0];
+            var fallbackId = quarter.FinancialConceptId;
+            var nineEnd = quarter.PeriodStart.AddDays(-1);
+            if (
+                nineEnd.DayNumber - year.PeriodStart.DayNumber
+                is < FiscalPeriodSpanDays.MinNineMonths
+                    or > FiscalPeriodSpanDays.MaxNineMonths
+            )
+                return false;
+
+            var nineValue = year.Value - quarter.Value;
+            bool IsYearSpan(FinancialFact f) =>
+                f.PeriodStart == year.PeriodStart && f.PeriodEnd == year.PeriodEnd;
+            bool IsNineSpan(FinancialFact f) =>
+                f.PeriodStart == year.PeriodStart && f.PeriodEnd == nineEnd;
+            var pool = own.Concat(laterVersions ?? [])
+                .Concat(removed)
+                .Where(f =>
+                    (f.FinancialConceptId == preferredId || f.FinancialConceptId == fallbackId)
+                    && (IsYearSpan(f) || IsNineSpan(f))
+                    && f.EquityIssuerId == year.EquityIssuerId
+                    && f.Unit == year.Unit
+                    && f.DimensionsKey == year.DimensionsKey
+                    && f.PeriodType == FactPeriodType.Duration
+                    && StatementQuarterDerivation.OneBasis(f, year)
+                    && !StatementQuarterDerivation.IsDerived(f)
+                )
+                .ToList();
+
+            var pYear = pool.FindAll(f => f.FinancialConceptId == preferredId && IsYearSpan(f));
+            var pAnnual = pYear.FindAll(f =>
+                FinancialFactSourcePriority.IsAnnualPeriodicForm(f.Form)
+            );
+            var pHigherAnnual = pAnnual.FindAll(f => f.Value > year.Value);
+            if (pHigherAnnual.Count == 0)
+                return false;
+            var lastAnnualP = pAnnual.Max(f => f.FiledDate);
+            var lastHigherAnnual = pHigherAnnual.Max(f => f.FiledDate);
+
+            var repeatsFallbackOnly = pool.Exists(f =>
+                f.FinancialConceptId == fallbackId
+                && IsYearSpan(f)
+                && FinancialFactSourcePriority.IsOriginalAnnualReport(f.Form)
+                && !string.IsNullOrWhiteSpace(f.AccessionNumber)
+                && f.FiledDate >= f.PeriodEnd
+                && f.FiledDate > lastAnnualP
+                && f.Value == year.Value
+                && !pYear.Exists(p => p.AccessionNumber == f.AccessionNumber)
+            );
+            if (!repeatsFallbackOnly)
+                return false;
+
+            var hasFiledFallbackNine = pool.Exists(f =>
+                f.FinancialConceptId == fallbackId
+                && IsNineSpan(f)
+                && FinancialFactSourcePriority.IsInterimPeriodicForm(f.Form)
+                && f.FiledDate >= f.PeriodEnd
+                && f.Value == nineValue
+            );
+            var pNine = pool.FindAll(f => f.FinancialConceptId == preferredId && IsNineSpan(f));
+            var restatedNineMonths =
+                hasFiledFallbackNine
+                && pNine.Exists(later =>
+                    FinancialFactSourcePriority.IsInterimPeriodicForm(later.Form)
+                    && !string.IsNullOrWhiteSpace(later.AccessionNumber)
+                    && later.FiledDate >= later.PeriodEnd
+                    && later.FiledDate > lastHigherAnnual
+                    && later.Value == nineValue
+                    && pNine.Exists(earlier =>
+                        earlier.FiledDate < later.FiledDate && earlier.Value > nineValue
+                    )
+                );
+            if (!restatedNineMonths)
+                return false;
+
+            return !pool.Exists(f =>
+                f.FiledDate > lastHigherAnnual
+                && (IsYearSpan(f) ? f.Value != year.Value : f.Value != nineValue)
+            );
         }
 
         bool Comparable(FinancialFact fact, FinancialFact year) =>
