@@ -42,6 +42,13 @@ public sealed class BankSumProof
     private readonly List<(RevenuePeriod Period, decimal Part)> _partial;
     private readonly List<FinancialFact> _splits;
     private readonly BankNoninterestEvidence _noninterest;
+    private readonly List<NegativeReading> _negative;
+
+    private sealed record NegativeReading(
+        FinancialFact Total,
+        bool OriginalContradicted,
+        bool LatestContradicted
+    );
 
     private BankSumProof(
         List<FinancialFact> sums,
@@ -50,7 +57,8 @@ public sealed class BankSumProof
         List<(RevenuePeriod Period, decimal Part)> partial = null,
         List<FinancialFact> splits = null,
         BankSumEvidence evidence = null,
-        BankNoninterestEvidence noninterest = null
+        BankNoninterestEvidence noninterest = null,
+        List<NegativeReading> negative = null
     )
     {
         Evidence = evidence;
@@ -60,6 +68,7 @@ public sealed class BankSumProof
         _partial = partial ?? [];
         _splits = splits ?? [];
         _noninterest = noninterest;
+        _negative = negative ?? [];
     }
 
     /// <summary>The filings' lines the proof was read from; null where they prove and withhold nothing.</summary>
@@ -206,6 +215,16 @@ public sealed class BankSumProof
     public static BankSumProof Of(
         IEnumerable<(string Tag, FinancialFact Fact)> facts,
         IReadOnlyCollection<PublishedIncomeStatement> statements
+    ) => Of(facts, statements, []);
+
+    /// <summary>
+    /// Prove bank revenue, including signed totals whose source documents the caller confirms.
+    /// The facts and documents must be scoped to the same knowledge date.
+    /// </summary>
+    public static BankSumProof Of(
+        IEnumerable<(string Tag, FinancialFact Fact)> facts,
+        IReadOnlyCollection<PublishedIncomeStatement> statements,
+        IReadOnlyCollection<PublishedIncomeStatement.SourceFiling> signedFilings
     )
     {
         var source = facts.ToList();
@@ -250,6 +269,7 @@ public sealed class BankSumProof
                 );
             else if (
                 proof is { } found
+                && found.Total > 0m
                 && !proven.Exists(p => p.Column.Period.IsSamePeriodAs(found.Column.Period))
             )
                 proven.Add(found);
@@ -273,8 +293,10 @@ public sealed class BankSumProof
             .Select(c => (c.Period, evidence.Amount(c, NetInterest, Noninterest).Value))
             .Concat(components.RefusedParts(original))
             .ToList();
+        var negative = ReadNegative(original, components, signedFilings);
         return
-            proven.Count == 0
+            negative.Count == 0
+            && proven.Count == 0
             && splits.Count == 0
             && evidence.GrossColumns.Count == 0
             && partial.Count == 0
@@ -287,8 +309,202 @@ public sealed class BankSumProof
                 partial,
                 splits,
                 evidence,
-                components
+                components,
+                negative
             );
+    }
+
+    /// <summary>Documents to verify for columns whose own signed facts reconcile a negative total.</summary>
+    public static IEnumerable<Guid> CandidateNegativeRevenueDocuments(
+        IReadOnlyCollection<(string Tag, FinancialFact Fact)> facts
+    )
+    {
+        var possible = facts
+            .Where(pair => pair.Fact.Value < 0m && pair.Tag is NetInterest or Noninterest)
+            .Select(pair => new Column(pair.Fact))
+            .ToHashSet();
+        if (possible.Count == 0)
+            return [];
+        return new BankSumEvidence(facts.Where(pair => possible.Contains(new Column(pair.Fact))))
+            .ReconciledNegativeColumns()
+            .Select(proof => proof.Interest.DocumentId.Value)
+            .Distinct();
+    }
+
+    /// <summary>True only for a separately verified, directly filed negative bank-revenue value.</summary>
+    public static bool IsVerifiedNegativeRevenue(FinancialFact fact) =>
+        fact?.BankParts is { IsVerifiedNegative: true };
+
+    /// <summary>Verified negative amounts on the requested filing basis, for revenue display only.</summary>
+    public List<FinancialFact> ReadVerifiedNegativeRevenue(
+        bool asOriginallyReported = false,
+        Equibles.Sec.Data.Models.DocumentType formFilter = null
+    ) =>
+        _negative.Count == 0
+            ? []
+            : FlowFactRows.Pick(
+                _negative
+                    .Where(proof =>
+                        asOriginallyReported
+                            ? !proof.OriginalContradicted
+                            : !proof.LatestContradicted
+                                && !Refuses(proof.Total)
+                                && AcceptsRevenue(proof.Total)
+                    )
+                    .Select(proof => proof.Total)
+                    .ToList(),
+                new Dictionary<Guid, int> { [BankTopLine.ConceptId] = 0 },
+                asOriginallyReported,
+                formFilter
+            );
+
+    /// <summary>Insert filed losses only after the normal selection and every derived row are complete.</summary>
+    public List<FinancialFact> FillVerifiedNegativeRevenue(
+        List<FinancialFact> rows,
+        IReadOnlyDictionary<Guid, FinancialConceptAliases.ConceptRef> concepts,
+        bool asOriginallyReported = false,
+        Equibles.Sec.Data.Models.DocumentType formFilter = null,
+        Func<FinancialFact, bool> inScope = null
+    )
+    {
+        if (_negative.Count == 0)
+            return rows;
+
+        var signed = ReadVerifiedNegativeRevenue(asOriginallyReported, formFilter)
+            .FindAll(total =>
+                inScope?.Invoke(total) != false
+                && !rows.Exists(row => CoversOrConflicts(total, row))
+            );
+        if (signed.Count == 0)
+            return rows;
+
+        bool Replaced(FinancialFact row) =>
+            signed.Exists(total =>
+                ReplacesFee(total, row, concepts.GetValueOrDefault(row.FinancialConceptId))
+            )
+            || row.WorkedOutFrom?.Any(Replaced) == true;
+        return [.. rows.Where(row => !Replaced(row)), .. signed];
+
+        bool CoversOrConflicts(FinancialFact total, FinancialFact row)
+        {
+            if (row.EquityIssuerId != total.EquityIssuerId)
+                return false;
+            var concept = concepts.GetValueOrDefault(row.FinancialConceptId);
+            if (
+                (row.FiscalYear, row.FiscalPeriod) == (total.FiscalYear, total.FiscalPeriod)
+                || RevenuePeriod.Of(row).IsSamePeriodAs(RevenuePeriod.Of(total))
+            )
+                return !ReplacesFee(total, row, concept);
+
+            // Fees of other periods stay in the series. A different revenue basis
+            // still prevents reading the loss alongside the rest of the fiscal year.
+            return row.FiscalYear == total.FiscalYear
+                && row.FinancialConceptId != BankTopLine.ConceptId
+                && !BankTopLine.IsFee(concept);
+        }
+    }
+
+    /// <summary>A calculation of a fee cannot stand for a directly proved bank loss.</summary>
+    public static bool ReplacesFeeRemainder(
+        FinancialFact negative,
+        FinancialFact candidate,
+        FinancialConceptAliases.ConceptRef concept
+    ) => candidate?.WorkedOutFrom != null && ReplacesFee(negative, candidate, concept);
+
+    /// <summary>A filed or calculated fee cannot stand for a directly proved loss of the same fiscal span.</summary>
+    public static bool ReplacesFee(
+        FinancialFact negative,
+        FinancialFact candidate,
+        FinancialConceptAliases.ConceptRef concept
+    ) =>
+        IsVerifiedNegativeRevenue(negative)
+        && candidate != null
+        && BankTopLine.IsFee(concept)
+        && RevenuePeriod.Of(candidate) == RevenuePeriod.Of(negative)
+        && (candidate.FiscalYear, candidate.FiscalPeriod)
+            == (negative.FiscalYear, negative.FiscalPeriod);
+
+    private static List<NegativeReading> ReadNegative(
+        BankSumEvidence evidence,
+        BankNoninterestEvidence components,
+        IReadOnlyCollection<PublishedIncomeStatement.SourceFiling> filings
+    )
+    {
+        if (filings.Count == 0)
+            return [];
+
+        var documents = filings.ToLookup(f => f.DocumentId);
+        var results = new List<NegativeReading>();
+        foreach (var proof in evidence.ReconciledNegativeColumns())
+        {
+            var column = proof.Column;
+            if (
+                documents[proof.Interest.DocumentId.Value].Distinct().ToList() is not [var filing]
+                || filing.EquityIssuerId != column.Period.IssuerId
+                || filing.AccessionNumber != column.Accession
+                || filing.Form != column.Form
+                || filing.FiledDate != column.Filed
+                || filing.PeriodEnd < column.Period.End
+                || filing.PeriodEnd > column.Filed
+                || !ReferenceEquals(components.ReadInterest(proof.Interest), proof.Interest)
+                || !ReferenceEquals(components.ReadNoninterest(proof.Other), proof.Other)
+                || !HasFiledPeriodLabel(evidence, proof)
+            )
+                continue;
+
+            var row = proof.Interest.RestampedAsComputed(
+                proof.Interest.FiscalYear,
+                proof.Interest.FiscalPeriod
+            );
+            row.FinancialConceptId = BankTopLine.ConceptId;
+            row.Value = proof.Total;
+            BankTopLine.SetParts(row, proof.Interest, proof.Other);
+            row.BankParts = row.BankParts with { IsVerifiedNegative = true };
+            var conflicts = evidence
+                .Columns.Where(other =>
+                    other != column
+                    && other.Filed >= other.Period.End
+                    && (other.Filed < column.Filed || other.Rank <= column.Rank)
+                    && other.Period.IsSamePeriodAs(column.Period)
+                    && evidence.ConflictsWith(proof, other)
+                )
+                .ToList();
+            // An undated column cannot establish an earlier reading. An earlier dated
+            // contradiction bars the original reading even when the later report proves a new one.
+            results.Add(
+                new(
+                    row,
+                    OriginalContradicted: conflicts.Exists(other => other.Filed <= column.Filed),
+                    LatestContradicted: conflicts.Exists(other => other.Filed >= column.Filed)
+                )
+            );
+        }
+        return results;
+    }
+
+    private static bool HasFiledPeriodLabel(BankSumEvidence evidence, NegativeColumn proof)
+    {
+        var column = proof.Column;
+        var versions = evidence
+            .Columns.Where(c =>
+                (
+                    c.IsPeriodic
+                    || column.IsYear && FinancialFactSourcePriority.IsInterimPeriodicForm(c.Form)
+                )
+                && c.Period == column.Period
+                && c.Filed >= c.Period.End
+                && c.Filed <= column.Filed
+            )
+            .OrderByDescending(c => c.Filed)
+            .ThenByDescending(c => c.Accession, StringComparer.Ordinal)
+            .ToList();
+        return BankSpanLabel.Identify(evidence, versions, column.IsYear) is { } identified
+            && evidence
+                .Facts(identified, Tags)
+                .Exists(f =>
+                    (f.FiscalYear, f.FiscalPeriod)
+                    == (proof.Interest.FiscalYear, proof.Interest.FiscalPeriod)
+                );
     }
 
     private static bool IsPair(BankSumEvidence evidence, Column column) =>
@@ -607,7 +823,7 @@ public sealed class BankSumProof
             if (
                 proven.Concat(fourths).Any(p => p.Column.Period.IsSamePeriodAs(fourth.Period))
                 || Filings(evidence, fourth.Period).Exists(c => IsPair(evidence, c))
-                || Closed(evidence, fourth) is not { } total
+                || Closed(evidence, fourth) is not (> 0m and var total)
                 || TotalOf(block.Year.Period) - block.Quarters[..3].Sum(q => TotalOf(q.Period))
                     is not { } remainder
                 || !FiledBankRevenue.SameWithinRounding(remainder, total)
@@ -623,7 +839,9 @@ public sealed class BankSumProof
                 if (column.Period.IsSamePeriodAs(period))
                     return total;
             var pair = Filings(evidence, period).Find(c => IsPair(evidence, c));
-            return pair.Accession == null ? null : Sum(evidence, pair);
+            return pair.Accession != null && Sum(evidence, pair) is > 0m and var amount
+                ? amount
+                : null;
         }
     }
 

@@ -463,9 +463,13 @@ public class FinancialFactsTools
                     && facts.Count == 0
                     && (
                         bank == null
-                        || BankStatedCandidates
-                            .Of([bank.Proof], _ => true, asOriginallyReported)
-                            .IsEmpty
+                        || (
+                            BankStatedCandidates
+                                .Of([bank.Proof], _ => true, asOriginallyReported)
+                                .IsEmpty
+                            && bank.Proof.ReadVerifiedNegativeRevenue(asOriginallyReported).Count
+                                == 0
+                        )
                     )
                 )
                     return NothingIngested();
@@ -741,6 +745,19 @@ public class FinancialFactsTools
                             asOriginallyReported: asOriginallyReported
                         );
                 var filled = bankTotals.Fill(finished, asOriginallyReported, formFilter);
+                if (bank != null)
+                    filled = bank.Proof.FillVerifiedNegativeRevenue(
+                        filled,
+                        conceptsById,
+                        asOriginallyReported,
+                        formFilter,
+                        figure =>
+                            InRequestedSpan(figure)
+                            && (
+                                figure.FiscalPeriod != SecFiscalPeriod.FullYear
+                                || statedAnnual == null
+                            )
+                    );
                 var current = withoutFirstFiled;
                 if (!ReferenceEquals(finished, filled))
                 {
@@ -751,7 +768,10 @@ public class FinancialFactsTools
                     halfYears = filled.FindAll(halfYearRows.Contains);
                 }
                 var latestStated = current
-                    .Where(f => BankStatedTotals.IsStated(f) && InRequestedSpan(f))
+                    .Where(f =>
+                        (BankStatedTotals.IsStated(f) || BankSumProof.IsVerifiedNegativeRevenue(f))
+                        && InRequestedSpan(f)
+                    )
                     .Max(f => (DateOnly?)f.PeriodEnd);
                 // Apply the same release selection used in the answer before notes can fill a period.
                 var releaseFigures =
