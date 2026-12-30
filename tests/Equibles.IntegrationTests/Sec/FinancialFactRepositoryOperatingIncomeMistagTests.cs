@@ -4,6 +4,7 @@ using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.Data;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
+using Equibles.Sec.FinancialFacts.Data.Statements;
 using Equibles.Sec.FinancialFacts.Repositories;
 using Microsoft.EntityFrameworkCore;
 using Xunit;
@@ -345,74 +346,118 @@ public class FinancialFactRepositoryOperatingIncomeMistagTests(ParadeDbFixture f
     }
 
     [Fact]
-    public async Task WarmCatalog_InsideActiveEfTransaction_BypassesCatalogAndSeesUncommittedConcept()
+    public async Task WarmCatalog_InsideActiveEfTransaction_BypassesCatalogAndSeesUncommittedFacts()
     {
         var seed = await Seed("TxIssuer");
         using var catalog = await WarmCatalogAsync();
 
         await using var tx = await DbContext.Database.BeginTransactionAsync();
-        var ifrsIncome = new FinancialConcept
-        {
-            Taxonomy = FactTaxonomy.IfrsFull,
-            Tag = "ProfitLossFromOperatingActivities",
-            Label = "ProfitLossFromOperatingActivities",
-        };
-        var ifrsExpense = new FinancialConcept
-        {
-            Taxonomy = FactTaxonomy.IfrsFull,
-            Tag = "OperatingExpenseExcludingCostOfSales",
-            Label = "OperatingExpenseExcludingCostOfSales",
-        };
-        var ifrsRevenue = new FinancialConcept
-        {
-            Taxonomy = FactTaxonomy.IfrsFull,
-            Tag = "Revenue",
-            Label = "Revenue",
-        };
-        DbContext.AddRange(ifrsIncome, ifrsExpense, ifrsRevenue);
-        await SaveAsync();
-
-        foreach (
-            var (concept, value) in new[]
-            {
-                (ifrsRevenue, 500m),
-                (ifrsExpense, 120m),
-                (ifrsIncome, 120m),
-            }
-        )
-        {
-            DbContext.Add(
-                new FinancialFact
-                {
-                    EquityIssuerId = seed.Issuer.Id,
-                    FinancialConceptId = concept.Id,
-                    Unit = "USD",
-                    Value = value * 1_000,
-                    PeriodType = FactPeriodType.Duration,
-                    PeriodStart = new DateOnly(2024, 1, 1),
-                    PeriodEnd = new DateOnly(2024, 12, 31),
-                    FiscalYear = 2024,
-                    FiscalPeriod = SecFiscalPeriod.FullYear,
-                    Form = DocumentType.TenK,
-                    FiledDate = new DateOnly(2025, 2, 20),
-                    AccessionNumber = "tx-ifrs-mistag",
-                    DimensionsKey = "",
-                }
-            );
-        }
+        seed.IfrsYear("tx-ifrs-mistag", 2024, revenue: 500, operatingExpenses: 120, income: 120);
         await SaveAsync();
 
         var cold = new FinancialFactRepository(DbContext);
         var warm = new FinancialFactRepository(DbContext, catalog);
 
-        // Uncommitted IFRS concepts are absent from the warm snapshot, so bypassing the catalog
-        // inside the active transaction must still refuse the mis-tagged IFRS operating income.
+        // Even with a fresh, complete 18/18 catalog snapshot, an active EF transaction must
+        // bypass the catalog and use SQL concept subqueries.
+        warm.GetOperatingIncomeMistagIds(seed.Issuer.Id)
+            .ToQueryString()
+            .Should()
+            .Contain("\"FinancialConcept\"");
+
         var coldMistag = await cold.GetOperatingIncomeMistagIds(seed.Issuer.Id).ToListAsync();
         var warmMistag = await warm.GetOperatingIncomeMistagIds(seed.Issuer.Id).ToListAsync();
         coldMistag.Should().ContainSingle();
         warmMistag.Should().BeEquivalentTo(coldMistag);
 
         await tx.RollbackAsync();
+    }
+
+    [Fact]
+    public async Task WarmCatalog_OnPartialUsGaapSnapshot_FallsBackToSqlWhenIfrsMistagCommittedLater()
+    {
+        var issuer = new EquityIssuer { Name = "PartialCatalogIfrs" };
+        var usGaapConcepts = OperatingIncomeMistag
+            .StandardConceptPairs.Where(pair => pair.Taxonomy == FactTaxonomy.UsGaap)
+            .Select(pair => new FinancialConcept
+            {
+                Taxonomy = pair.Taxonomy,
+                Tag = pair.Tag,
+                Label = pair.Tag,
+            })
+            .ToList();
+        DbContext.Add(issuer);
+        DbContext.AddRange(usGaapConcepts);
+        await SaveAsync();
+
+        // Warm the catalog while only US-GAAP concepts exist: snapshot is fresh, but incomplete
+        // across the 18 standard alias pairs so TryResolveConceptIds must return false.
+        using var catalog = await WarmCatalogAsync();
+        catalog.TryGetSnapshot(out var snapshot).Should().BeTrue();
+        OperatingIncomeMistag
+            .TryResolveConceptIds(snapshot, static k => k.Id, out _)
+            .Should()
+            .BeFalse();
+
+        // Commit IFRS concepts and an IFRS mis-tag + clean filing outside any transaction,
+        // without invalidating the catalog.
+        var ifrsConcepts = new[]
+        {
+            "Revenue",
+            "ProfitLossFromOperatingActivities",
+            "OperatingExpenseExcludingCostOfSales",
+        }
+            .Select(tag => new FinancialConcept
+            {
+                Taxonomy = FactTaxonomy.IfrsFull,
+                Tag = tag,
+                Label = tag,
+            })
+            .ToDictionary(c => (c.Taxonomy, c.Tag));
+        DbContext.AddRange(ifrsConcepts.Values);
+        await SaveAsync();
+
+        var seed = new Seeder(DbContext, issuer, ifrsConcepts);
+        seed.IfrsYear("ifrs-mistag", 2024, revenue: 500, operatingExpenses: 120, income: 120);
+        seed.IfrsYear("ifrs-clean", 2025, revenue: 550, operatingExpenses: 120, income: 430);
+        await SaveAsync();
+
+        var cold = new FinancialFactRepository(DbContext);
+        var warm = new FinancialFactRepository(DbContext, catalog);
+        var ifrsIncomeLine = await new FinancialConceptRepository(DbContext).Resolve(
+            [FactTaxonomy.IfrsFull],
+            ["ProfitLossFromOperatingActivities"]
+        );
+
+        warm.GetOperatingIncomeMistagIds(issuer.Id)
+            .ToQueryString()
+            .Should()
+            .Contain("\"FinancialConcept\"");
+
+        var expected = await BatchIncomes(cold.GetConsolidatedByIssuerId(issuer.Id));
+        expected.Should().BeEquivalentTo([(issuer.Id, "ifrs-clean", 2025, 430_000m)]);
+
+        foreach (
+            var read in new[]
+            {
+                warm.GetConsolidatedByIssuerId(issuer.Id),
+                warm.GetConsolidatedByIssuerIds([issuer.Id]),
+                warm.GetConsolidatedByIssuerId(issuer.Id, ifrsIncomeLine),
+                warm.GetConsolidatedByIssuerIds([issuer.Id], ifrsIncomeLine),
+            }
+        )
+        {
+            (await BatchIncomes(read)).Should().BeEquivalentTo(expected);
+        }
+
+        var coldMistag = await cold.GetOperatingIncomeMistagIds(issuer.Id).ToListAsync();
+        coldMistag.Should().ContainSingle();
+        (await warm.GetOperatingIncomeMistagIds(issuer.Id).ToListAsync())
+            .Should()
+            .BeEquivalentTo(coldMistag);
+        (await warm.GetWithheldConsolidatedIds(issuer.Id).ToListAsync())
+            .Should()
+            .BeEquivalentTo(await cold.GetWithheldConsolidatedIds(issuer.Id).ToListAsync());
     }
 
     // The issuer's operating incomes. The reads of one issuer and of several agree, and so do those
@@ -427,6 +472,11 @@ public class FinancialFactRepositoryOperatingIncomeMistagTests(ParadeDbFixture f
             [FactTaxonomy.UsGaap],
             ["OperatingIncomeLoss"]
         );
+        // Confirm the seeded test DB exercises the warm uuid[] path rather than silently falling back.
+        warm.GetConsolidatedByIssuerId(issuer.Id, line)
+            .ToQueryString()
+            .Should()
+            .NotContain("\"FinancialConcept\"");
         var incomes = await Incomes(cold.GetConsolidatedByIssuerId(issuer.Id));
         foreach (
             var read in new[]
@@ -504,53 +554,30 @@ public class FinancialFactRepositoryOperatingIncomeMistagTests(ParadeDbFixture f
 
     private async Task SaveAsync() => await DbContext.SaveChangesAsync();
 
-    private async Task<Dictionary<string, FinancialConcept>> SeedAllMistagConcepts()
+    private async Task<
+        Dictionary<(FactTaxonomy Taxonomy, string Tag), FinancialConcept>
+    > SeedAllMistagConcepts()
     {
-        var concepts = new[]
-        {
-            (FactTaxonomy.UsGaap, "Revenues"),
-            (FactTaxonomy.UsGaap, "OperatingIncomeLoss"),
-            (FactTaxonomy.UsGaap, "OperatingCostsAndExpenses"),
-            (FactTaxonomy.UsGaap, "OperatingExpenses"),
-            (FactTaxonomy.UsGaap, "CostsAndExpenses"),
-            (FactTaxonomy.IfrsFull, "Revenue"),
-            (FactTaxonomy.IfrsFull, "ProfitLossFromOperatingActivities"),
-            (FactTaxonomy.IfrsFull, "OperatingExpenseExcludingCostOfSales"),
-        }
-            .Select(pair => new FinancialConcept
+        var concepts = OperatingIncomeMistag
+            .StandardConceptPairs.Select(pair => new FinancialConcept
             {
-                Taxonomy = pair.Item1,
-                Tag = pair.Item2,
-                Label = pair.Item2,
+                Taxonomy = pair.Taxonomy,
+                Tag = pair.Tag,
+                Label = pair.Tag,
             })
-            .ToDictionary(c => c.Tag);
+            .ToDictionary(c => (c.Taxonomy, c.Tag));
         DbContext.AddRange(concepts.Values);
         await DbContext.SaveChangesAsync();
         return concepts;
     }
 
-    // The fixture resets the database before each test, so every test adds its own concepts.
+    // The fixture resets the database before each test, so every test adds all 18 standard mistag
+    // concepts to exercise the warm catalog path alongside the cold SQL fallback.
     private async Task<Seeder> Seed(string name)
     {
         var issuer = new EquityIssuer { Name = name };
-        var concepts = new[]
-        {
-            "Revenues",
-            "OperatingIncomeLoss",
-            "OperatingCostsAndExpenses",
-            "OperatingExpenses",
-            "CostsAndExpenses",
-        }
-            .Select(tag => new FinancialConcept
-            {
-                Taxonomy = FactTaxonomy.UsGaap,
-                Tag = tag,
-                Label = tag,
-            })
-            .ToDictionary(c => c.Tag);
         DbContext.Add(issuer);
-        DbContext.AddRange(concepts.Values);
-        await DbContext.SaveChangesAsync();
+        var concepts = await SeedAllMistagConcepts();
         return new Seeder(DbContext, issuer, concepts);
     }
 
@@ -566,12 +593,12 @@ public class FinancialFactRepositoryOperatingIncomeMistagTests(ParadeDbFixture f
     private sealed class Seeder(
         DbContext context,
         EquityIssuer issuer,
-        IReadOnlyDictionary<string, FinancialConcept> concepts
+        IReadOnlyDictionary<(FactTaxonomy Taxonomy, string Tag), FinancialConcept> concepts
     )
     {
         public EquityIssuer Issuer => issuer;
 
-        public Guid IncomeId => concepts["OperatingIncomeLoss"].Id;
+        public Guid IncomeId => concepts[(FactTaxonomy.UsGaap, "OperatingIncomeLoss")].Id;
 
         public void Year(
             string accession,
@@ -583,15 +610,15 @@ public class FinancialFactRepositoryOperatingIncomeMistagTests(ParadeDbFixture f
             decimal? costsAndExpenses = null
         )
         {
-            Add("Revenues", accession, year, revenue);
-            Add("OperatingIncomeLoss", accession, year, income);
-            Add("OperatingCostsAndExpenses", accession, year, operatingCosts);
-            Add("OperatingExpenses", accession, year, operatingExpenses);
-            Add("CostsAndExpenses", accession, year, costsAndExpenses);
+            Add(FactTaxonomy.UsGaap, "Revenues", accession, year, revenue);
+            Add(FactTaxonomy.UsGaap, "OperatingIncomeLoss", accession, year, income);
+            Add(FactTaxonomy.UsGaap, "OperatingCostsAndExpenses", accession, year, operatingCosts);
+            Add(FactTaxonomy.UsGaap, "OperatingExpenses", accession, year, operatingExpenses);
+            Add(FactTaxonomy.UsGaap, "CostsAndExpenses", accession, year, costsAndExpenses);
         }
 
         public void Income(string accession, int year, decimal value, string dimension) =>
-            Add("OperatingIncomeLoss", accession, year, value, dimension);
+            Add(FactTaxonomy.UsGaap, "OperatingIncomeLoss", accession, year, value, dimension);
 
         public void IfrsYear(
             string accession,
@@ -601,9 +628,21 @@ public class FinancialFactRepositoryOperatingIncomeMistagTests(ParadeDbFixture f
             decimal income
         )
         {
-            Add("Revenue", accession, year, revenue);
-            Add("OperatingExpenseExcludingCostOfSales", accession, year, operatingExpenses);
-            Add("ProfitLossFromOperatingActivities", accession, year, income);
+            Add(FactTaxonomy.IfrsFull, "Revenue", accession, year, revenue);
+            Add(
+                FactTaxonomy.IfrsFull,
+                "OperatingExpenseExcludingCostOfSales",
+                accession,
+                year,
+                operatingExpenses
+            );
+            Add(
+                FactTaxonomy.IfrsFull,
+                "ProfitLossFromOperatingActivities",
+                accession,
+                year,
+                income
+            );
         }
 
         public void CustomFact(
@@ -623,7 +662,7 @@ public class FinancialFactRepositoryOperatingIncomeMistagTests(ParadeDbFixture f
                 new FinancialFact
                 {
                     EquityIssuerId = issuer.Id,
-                    FinancialConceptId = concepts[tag].Id,
+                    FinancialConceptId = concepts[(FactTaxonomy.UsGaap, tag)].Id,
                     Unit = unit,
                     Value = thousands * 1_000,
                     PeriodType = FactPeriodType.Duration,
@@ -640,6 +679,7 @@ public class FinancialFactRepositoryOperatingIncomeMistagTests(ParadeDbFixture f
         }
 
         private void Add(
+            FactTaxonomy taxonomy,
             string tag,
             string accession,
             int year,
@@ -653,7 +693,7 @@ public class FinancialFactRepositoryOperatingIncomeMistagTests(ParadeDbFixture f
                 new FinancialFact
                 {
                     EquityIssuerId = issuer.Id,
-                    FinancialConceptId = concepts[tag].Id,
+                    FinancialConceptId = concepts[(taxonomy, tag)].Id,
                     Unit = "USD",
                     Value = value * 1_000,
                     PeriodType = FactPeriodType.Duration,

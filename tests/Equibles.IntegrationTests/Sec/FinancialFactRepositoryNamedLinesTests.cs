@@ -138,6 +138,10 @@ public class FinancialFactRepositoryNamedLinesTests(ParadeDbFixture fixture)
         var operatingIncomeLines = lines
             .Where(line => line.Tag is "OperatingIncomeLoss" or "ProfitLossFromOperatingActivities")
             .ToList();
+        warm.GetConsolidatedByIssuerId(issuerId, operatingIncomeLines)
+            .ToQueryString()
+            .Should()
+            .NotContain("\"FinancialConcept\"");
         var coldNamed = await Read(cold.GetConsolidatedByIssuerId(issuerId, operatingIncomeLines));
         (await Read(warm.GetConsolidatedByIssuerId(issuerId, operatingIncomeLines)))
             .Should()

@@ -754,17 +754,24 @@ public sealed class FinancialConceptCatalogTests : IDisposable
         warmSnapshot.Should().ContainKey((FactTaxonomy.UsGaap, "Revenues"));
         warmSnapshot[(FactTaxonomy.UsGaap, "Revenues")].Should().Be(revenues);
 
-        // Past TTL: still pure/side-effect-free (serves existing snapshot without starting I/O).
+        // Past TTL: returns false without initiating I/O or a background refresh.
         clock.Advance(TimeSpan.FromSeconds(120));
-        catalog.TryGetSnapshot(out var staleSnapshot).Should().BeTrue();
-        staleSnapshot.Should().BeSameAs(warmSnapshot);
+        catalog.TryGetSnapshot(out var expiredSnapshot).Should().BeFalse();
+        expiredSnapshot.Should().BeNull();
         loadCount.Should().Be(1);
+
+        // Once GetSnapshotAsync refreshes the snapshot, TryGetSnapshot succeeds again.
+        _ = await catalog.GetSnapshotAsync();
+        await catalog.WaitForInFlightRefreshAsync();
+        loadCount.Should().Be(2);
+        catalog.TryGetSnapshot(out var refreshedSnapshot).Should().BeTrue();
+        refreshedSnapshot.Should().ContainKey((FactTaxonomy.UsGaap, "Revenues"));
 
         // After Invalidate: returns false again without invoking the loader.
         catalog.Invalidate();
         catalog.TryGetSnapshot(out var invalidatedSnapshot).Should().BeFalse();
         invalidatedSnapshot.Should().BeNull();
-        loadCount.Should().Be(1);
+        loadCount.Should().Be(2);
     }
 
     [Fact]

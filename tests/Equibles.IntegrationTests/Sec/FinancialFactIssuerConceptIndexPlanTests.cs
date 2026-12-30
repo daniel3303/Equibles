@@ -4,6 +4,7 @@ using Equibles.IntegrationTests.Helpers;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
+using Equibles.Sec.FinancialFacts.Data.Statements;
 using Equibles.Sec.FinancialFacts.Repositories;
 using FluentAssertions;
 using Microsoft.EntityFrameworkCore;
@@ -108,7 +109,7 @@ public class FinancialFactIssuerConceptIndexPlanTests(ParadeDbFixture fixture) :
             .Range(0, 1_000)
             .Select(index => new EquityIssuer { Name = $"Issuer {index}" })
             .ToList();
-        var activeConcepts = new[]
+        var activePairs = new (FactTaxonomy Taxonomy, string Tag)[]
         {
             (FactTaxonomy.UsGaap, "OperatingIncomeLoss"),
             (FactTaxonomy.IfrsFull, "ProfitLossFromOperatingActivities"),
@@ -120,12 +121,23 @@ public class FinancialFactIssuerConceptIndexPlanTests(ParadeDbFixture fixture) :
             (FactTaxonomy.UsGaap, "Assets"),
             (FactTaxonomy.UsGaap, "NetIncomeLoss"),
             (FactTaxonomy.UsGaap, "Liabilities"),
-        }
+        };
+        var activeConcepts = activePairs
             .Select(pair => new FinancialConcept
             {
-                Taxonomy = pair.Item1,
-                Tag = pair.Item2,
-                Label = pair.Item2,
+                Taxonomy = pair.Taxonomy,
+                Tag = pair.Tag,
+                Label = pair.Tag,
+            })
+            .ToList();
+        var activePairSet = activePairs.ToHashSet();
+        var remainingMistagConcepts = OperatingIncomeMistag
+            .StandardConceptPairs.Where(pair => !activePairSet.Contains(pair))
+            .Select(pair => new FinancialConcept
+            {
+                Taxonomy = pair.Taxonomy,
+                Tag = pair.Tag,
+                Label = pair.Tag,
             })
             .ToList();
         // Realistic FinancialConcept table cardinality so planner selectivity on tag subqueries
@@ -145,6 +157,7 @@ public class FinancialFactIssuerConceptIndexPlanTests(ParadeDbFixture fixture) :
         {
             db.AddRange(issuers);
             db.AddRange(activeConcepts);
+            db.AddRange(remainingMistagConcepts);
             db.AddRange(fillerConcepts);
             var facts = new List<FinancialFact>(issuers.Count * 4 * activeConcepts.Count + 48_000);
             for (var quarter = 0; quarter < 4; quarter++)

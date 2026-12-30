@@ -11,6 +11,7 @@ using Equibles.Sec.FinancialFacts.Data.Models;
 using Equibles.Sec.FinancialFacts.Data.Statements;
 using Equibles.Sec.FinancialFacts.Repositories;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Time.Testing;
 
 namespace Equibles.UnitTests.Sec;
 
@@ -248,14 +249,11 @@ public class FinancialFactRepositoryQueryTranslationTests
     [Fact]
     public async Task GetConsolidated_WithWarmCatalog_BindsConceptIdArraysWithoutConceptSubqueries()
     {
-        var income = new ConceptKey(Guid.NewGuid(), FactTaxonomy.UsGaap, "OperatingIncomeLoss");
-        var total = new ConceptKey(
-            Guid.NewGuid(),
-            FactTaxonomy.UsGaap,
-            "OperatingCostsAndExpenses"
+        var allMistagKeys = AllMistagConceptKeys();
+        var income = allMistagKeys.Single(k =>
+            k.Taxonomy == FactTaxonomy.UsGaap && k.Tag == "OperatingIncomeLoss"
         );
-        var revenue = new ConceptKey(Guid.NewGuid(), FactTaxonomy.UsGaap, "Revenues");
-        using var catalog = await WarmCatalog(income, total, revenue);
+        using var catalog = await WarmCatalog(allMistagKeys);
         using var ctx = CreateContext();
         var repository = new FinancialFactRepository(ctx, catalog);
         var issuerIds = new[] { Stock.Id, Guid.NewGuid() };
@@ -307,20 +305,17 @@ public class FinancialFactRepositoryQueryTranslationTests
     }
 
     [Fact]
-    public async Task GetConsolidated_WhenCatalogColdIncompleteOrInAmbientTransaction_FallsBackToConceptSubqueries()
+    public async Task GetConsolidated_WhenCatalogColdIncompleteExpiredOrInAmbientTransaction_FallsBackToConceptSubqueries()
     {
-        var income = new ConceptKey(Guid.NewGuid(), FactTaxonomy.UsGaap, "OperatingIncomeLoss");
-        var total = new ConceptKey(
-            Guid.NewGuid(),
-            FactTaxonomy.UsGaap,
-            "OperatingCostsAndExpenses"
+        var allMistagKeys = AllMistagConceptKeys();
+        var income = allMistagKeys.Single(k =>
+            k.Taxonomy == FactTaxonomy.UsGaap && k.Tag == "OperatingIncomeLoss"
         );
-        var revenue = new ConceptKey(Guid.NewGuid(), FactTaxonomy.UsGaap, "Revenues");
         using var ctx = CreateContext();
 
         // 1. Cold catalog never blocks and falls back to SQL subqueries.
         using var coldCatalog = new FinancialConceptCatalog(_ =>
-            Task.FromResult<IReadOnlyList<ConceptKey>>([income, total, revenue])
+            Task.FromResult<IReadOnlyList<ConceptKey>>(allMistagKeys)
         );
         var coldWhere = WhereClause(
             new FinancialFactRepository(ctx, coldCatalog)
@@ -330,8 +325,9 @@ public class FinancialFactRepositoryQueryTranslationTests
         coldWhere.Should().Contain("CASE WHEN f.\"FinancialConceptId\" IN (");
         coldWhere.Should().Contain("\"FinancialConcept\"");
 
-        // 2. Warm catalog missing any of the four alias sets falls back to SQL subqueries.
-        using var incompleteCatalog = await WarmCatalog(income, revenue);
+        // 2. Partial warm catalog (e.g. US-GAAP only, missing IFRS pairs) falls back to SQL.
+        var usGaapOnly = allMistagKeys.Where(k => k.Taxonomy == FactTaxonomy.UsGaap).ToArray();
+        using var incompleteCatalog = await WarmCatalog(usGaapOnly);
         var incompleteWhere = WhereClause(
             new FinancialFactRepository(ctx, incompleteCatalog)
                 .GetConsolidatedByIssuerId(Stock.Id, [income])
@@ -340,8 +336,20 @@ public class FinancialFactRepositoryQueryTranslationTests
         incompleteWhere.Should().Contain("CASE WHEN f.\"FinancialConceptId\" IN (");
         incompleteWhere.Should().Contain("\"FinancialConcept\"");
 
-        // 3. Ambient TransactionScope bypasses even a warm complete catalog.
-        using var warmCatalog = await WarmCatalog(income, total, revenue);
+        // 3. Expired warm catalog falls back to SQL without blocking or triggering refresh.
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 6, 1, 12, 0, 0, TimeSpan.Zero));
+        using var expiringCatalog = await WarmCatalog(allMistagKeys, clock);
+        clock.Advance(FinancialConceptCatalog.DefaultRefreshInterval);
+        var expiredWhere = WhereClause(
+            new FinancialFactRepository(ctx, expiringCatalog)
+                .GetConsolidatedByIssuerId(Stock.Id, [income])
+                .ToQueryString()
+        );
+        expiredWhere.Should().Contain("CASE WHEN f.\"FinancialConceptId\" IN (");
+        expiredWhere.Should().Contain("\"FinancialConcept\"");
+
+        // 4. Ambient TransactionScope bypasses even a fresh complete catalog.
+        using var warmCatalog = await WarmCatalog(allMistagKeys);
         using (new TransactionScope(TransactionScopeAsyncFlowOption.Enabled))
         {
             var txWhere = WhereClause(
@@ -375,10 +383,23 @@ public class FinancialFactRepositoryQueryTranslationTests
         sql.Should().Contain("= ANY (@topLineIds)");
     }
 
-    private static async Task<FinancialConceptCatalog> WarmCatalog(params ConceptKey[] keys)
+    private static ConceptKey[] AllMistagConceptKeys() =>
+        OperatingIncomeMistag
+            .StandardConceptPairs.Select(pair => new ConceptKey(
+                Guid.NewGuid(),
+                pair.Taxonomy,
+                pair.Tag
+            ))
+            .ToArray();
+
+    private static async Task<FinancialConceptCatalog> WarmCatalog(
+        ConceptKey[] keys,
+        TimeProvider clock = null
+    )
     {
-        var catalog = new FinancialConceptCatalog(_ =>
-            Task.FromResult<IReadOnlyList<ConceptKey>>(keys)
+        var catalog = new FinancialConceptCatalog(
+            _ => Task.FromResult<IReadOnlyList<ConceptKey>>(keys),
+            clock
         );
         _ = await catalog.GetSnapshotAsync();
         return catalog;

@@ -104,15 +104,16 @@ public sealed class FinancialConceptCatalog : IDisposable
 
     /// <summary>
     /// Reads the current in-memory standard-taxonomy snapshot without blocking, locking, or
-    /// starting a database load. Returns <see langword="false"/> while the catalog is cold or
-    /// invalidated so synchronous query builders fall back to SQL subqueries.
+    /// starting a database load. Returns <see langword="false"/> while the catalog is cold,
+    /// invalidated, or past its refresh interval so synchronous query builders fall back to SQL
+    /// subqueries.
     /// </summary>
     public bool TryGetSnapshot(
         out IReadOnlyDictionary<(FactTaxonomy Taxonomy, string Tag), ConceptKey> snapshot
     )
     {
         var current = _snapshot;
-        if (current == null)
+        if (current == null || _clock.GetUtcNow() - current.LoadedAtUtc >= _refreshInterval)
         {
             snapshot = null;
             return false;

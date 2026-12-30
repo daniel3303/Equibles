@@ -59,11 +59,21 @@ public static class OperatingIncomeMistag
         TopLineAliases
     );
 
-    private static readonly bool AllStandardAliases = OperatingIncomePairs
-        .Concat(ExpenseTotalPairs)
-        .Concat(RevenuePairs)
-        .Concat(TopLinePairs)
-        .All(pair => pair.Taxonomy != FactTaxonomy.Custom);
+    /// <summary>
+    /// Every standard <c>(Taxonomy, Tag)</c> pair checked by <see cref="OperatingIncomeMistag"/>
+    /// across its four alias sets.
+    /// </summary>
+    public static IReadOnlyList<(FactTaxonomy Taxonomy, string Tag)> StandardConceptPairs { get; } =
+        OperatingIncomePairs
+            .Concat(ExpenseTotalPairs)
+            .Concat(RevenuePairs)
+            .Concat(TopLinePairs)
+            .Distinct()
+            .ToArray();
+
+    private static readonly bool AllStandardAliases = StandardConceptPairs.All(pair =>
+        pair.Taxonomy != FactTaxonomy.Custom
+    );
 
     /// <summary>
     /// The ids of the mis-tagged operating-income facts among <paramref name="consolidated"/>.
@@ -241,8 +251,9 @@ public static class OperatingIncomeMistag
 
     /// <summary>
     /// Resolves the four concept id arrays from an in-memory standard-taxonomy snapshot. Returns
-    /// <see langword="false"/> if any alias set has no resolved concepts, so callers fall back to
-    /// the SQL concept subqueries.
+    /// <see langword="false"/> unless every pair across all four alias sets is present in the
+    /// snapshot, so callers fall back to SQL concept subqueries on a partially populated database
+    /// where missing tags could be committed later without invalidating the snapshot.
     /// </summary>
     public static bool TryResolveConceptIds<TEntry>(
         IReadOnlyDictionary<(FactTaxonomy Taxonomy, string Tag), TEntry> snapshot,
@@ -263,10 +274,10 @@ public static class OperatingIncomeMistag
         var revenueIds = ResolvePairs(RevenuePairs, snapshot, idSelector);
         var topLineIds = ResolvePairs(TopLinePairs, snapshot, idSelector);
         if (
-            incomeIds.Length == 0
-            || totalIds.Length == 0
-            || revenueIds.Length == 0
-            || topLineIds.Length == 0
+            incomeIds.Length != OperatingIncomePairs.Length
+            || totalIds.Length != ExpenseTotalPairs.Length
+            || revenueIds.Length != RevenuePairs.Length
+            || topLineIds.Length != TopLinePairs.Length
         )
         {
             conceptIds = default;
