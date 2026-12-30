@@ -500,8 +500,7 @@ public class FinancialFactsImportYearEndRecoveryTests : IAsyncLifetime
             firstFiled: null,
             yearsFromReports: stock.FiscalYearsFromReports
         );
-        bank
-            .ReadQuartersOnAnotherBasis(rows)
+        bank.ReadQuartersOnAnotherBasis(rows)
             .Should()
             .ContainSingle(row => row.Revenue.FiscalYear == 2022)
             .Which.Revenue.Value.Should()
