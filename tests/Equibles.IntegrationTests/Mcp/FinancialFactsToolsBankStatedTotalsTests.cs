@@ -2024,7 +2024,9 @@ public class FinancialFactsToolsBankStatedTotalsTests(ParadeDbFixture fixture)
         await Save();
 
         var id = recovered.Presentation.Listing.Id.ToString();
-        var comparison = await Facts().CompareFinancialFact([id, "PLAIN"], "revenue", 2024, "Q4");
+        var comparison = await Facts()
+            .CompareFinancialFact([id, "BANK", "PLAIN"], "revenue", 2024, "Q4");
+        comparison.Should().Contain($"BANK (same company as {id})");
         comparison.Split('\n')
             .Where(line => line.Contains("| -$19,787,000 |"))
             .Should()
