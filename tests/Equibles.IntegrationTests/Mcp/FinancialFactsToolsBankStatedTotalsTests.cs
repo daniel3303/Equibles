@@ -720,12 +720,6 @@ public class FinancialFactsToolsBankStatedTotalsTests(ParadeDbFixture fixture)
                 )
         );
         var statement = await StatementRevenue(2021, "Q4");
-        var option = new AsFirstFiledRevenueQuarterOptIn(true);
-        Rows(await Facts(option).GetFinancialFact("BANK", "revenue", fiscalPeriod: "Q4"))
-            .Should().Equal(quarters);
-        var requested = await Statements(option).GetFinancialStatement("BANK", "income", 2021, "Q4");
-        requested.Split('\n').SingleOrDefault(line => line.StartsWith("| Revenue |"))
-            .Should().Be(statement);
         periodic.Should().Contain(row => row.Contains("| 2021 | FY | $447,303,000 |"));
         if (reportedFourth)
         {

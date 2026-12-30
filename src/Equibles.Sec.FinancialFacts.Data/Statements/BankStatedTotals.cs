@@ -70,7 +70,6 @@ public sealed class BankStatedTotals
             .Select(VersionOf)
             .ToHashSet();
         return [.. rows.Where(row => !Uses(row, replaced)), .. additions];
-
     }
 
     private static (Column Filing, Guid Concept, decimal Value) VersionOf(FinancialFact fact) =>
