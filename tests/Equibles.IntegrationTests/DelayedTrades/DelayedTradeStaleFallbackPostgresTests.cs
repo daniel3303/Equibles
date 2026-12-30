@@ -1,0 +1,401 @@
+using System.IO.Compression;
+using System.Security.Cryptography;
+using Equibles.CommonStocks.Data.Models;
+using Equibles.CommonStocks.Repositories;
+using Equibles.DelayedTrades.BusinessLogic;
+using Equibles.DelayedTrades.BusinessLogic.Bars;
+using Equibles.DelayedTrades.BusinessLogic.Configuration;
+using Equibles.DelayedTrades.BusinessLogic.Import;
+using Equibles.DelayedTrades.BusinessLogic.Schedule;
+using Equibles.DelayedTrades.Data.Models;
+using Equibles.DelayedTrades.HostedService;
+using Equibles.DelayedTrades.Repositories;
+using Equibles.EquityMarkets.Data.Catalog;
+using Equibles.EquityMarkets.Data.Models;
+using Equibles.EquityMarkets.Repositories;
+using Equibles.Errors.BusinessLogic;
+using Equibles.Errors.Data.Models;
+using Equibles.Errors.Repositories;
+using Equibles.Integrations.DelayedTrades;
+using Equibles.Integrations.Euronext.DelayedTrades;
+using Equibles.IntegrationTests.Helpers;
+using Equibles.Prices.Data.Models;
+using Equibles.Prices.Repositories;
+using Equibles.TestSupport;
+using FluentAssertions;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
+using Xunit;
+
+namespace Equibles.IntegrationTests.DelayedTrades;
+
+[Collection(ParadeDbCollection.Name)]
+public class DelayedTradeStaleFallbackPostgresTests(ParadeDbFixture fixture)
+    : IAsyncLifetime,
+        IDisposable
+{
+    private static readonly EquityMarket Lisbon = EquityMarketCatalog.TryGet("euronext-lisbon");
+
+    private readonly string _cacheRoot = Path.Combine(
+        Path.GetTempPath(),
+        $"pg-stale-fallback-test-{Guid.NewGuid():N}"
+    );
+
+    public Task InitializeAsync() => fixture.ResetAsync();
+
+    public Task DisposeAsync() => Task.CompletedTask;
+
+    public void Dispose()
+    {
+        if (Directory.Exists(_cacheRoot))
+            Directory.Delete(_cacheRoot, recursive: true);
+    }
+
+    private sealed class SwitchableSource : IDelayedTradeSource
+    {
+        private readonly EuronextDelayedTradeSource _inner = new(new HttpClient());
+
+        public Func<DelayedTradeWindow, DelayedTradeFile> OnFetch { get; set; }
+        public string SourceKey => EuronextDelayedTradeTerms.SourceKey;
+        public DelayedTradeAttribution Attribution => EuronextDelayedTradeTerms.Attribution;
+
+        public Task<DelayedTradeFile> Fetch(
+            string locationCode,
+            DelayedTradeWindow window,
+            CancellationToken cancellationToken
+        ) => Task.FromResult(OnFetch(window));
+
+        public IEnumerable<DelayedTradePrint> Parse(
+            DelayedTradeFile served,
+            DelayedTradeParseCounters counters
+        ) => _inner.Parse(served, counters);
+    }
+
+    private ServiceProvider BuildServices(
+        IDelayedTradeSource source,
+        DelayedTradeScraperOptions options
+    )
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddScoped(_ => fixture.CreateDbContext());
+        services.AddScoped<EquityIssuerRepository>();
+        services.AddScoped<EquityListingRepository>();
+        services.AddScoped<EquityDailyStockPriceRepository>();
+        services.AddScoped<LatestDelayedTradeRepository>();
+        services.AddScoped<DelayedTradeImportPartitionRepository>();
+        services.AddScoped<DelayedTradeFileCaptureRepository>();
+        services.AddScoped<DelayedTradePendingVolumeRepository>();
+        services.AddScoped<EquityMarketRegistrationRepository>();
+        services.AddScoped<ErrorRepository>();
+        services.AddScoped<ErrorManager>();
+        services.AddSingleton(source);
+        services.AddSingleton(Options.Create(options));
+        services.AddSingleton<DelayedTradeBarWriter>();
+        services.AddScoped<DelayedTradeImportService>();
+        return services.BuildServiceProvider();
+    }
+
+    private static DelayedTradeFile LisbonDayFile(
+        DateOnly sessionDate,
+        DelayedTradeWindow window,
+        DateTime fetchedAtUtc,
+        decimal closePrice = 4.61m
+    )
+    {
+        var csv =
+            "(c) 2025 Euronext N.V. All Rights Reserved.\n"
+            + "TradingDateTime,PublicationDateTime,MifidInstrumentID,MifidPrice,MifidQuantity,MifidPriceNotation,MifidCurrency,MmtMarketMechanism,MmtNegotiationIndicator,MmtModificationIndicator,MmtBenchMarkIndicator,MmtContributionToPrice,MmtAlgorithmicIndicator,MmtPublicationMode,Venue,ThirdCountryTradingVenueExecution,TradeUniqueIdentifier,MissingPrice,MmtContingentTransactionIndicator,VenueOfPublication\n"
+            + $"\"{sessionDate:yyyy-MM-dd}T10:00:00.000000Z\",\"{sessionDate:yyyy-MM-dd}T10:00:00.100000Z\",\"PTEDP0AM0009\",\"{closePrice:0.0000000}\",\"100.0\",\"MONE\",\"EUR\",\"1\",\"-\",\"-\",\"-\",\"-\",\"-\",\"-\",\"XLIS\",\"\",\"T-{sessionDate:yyyyMMdd}-1\",\"\",\"-\",\"XLIS\"\n";
+        using var stream = new MemoryStream();
+        using (var archive = new ZipArchive(stream, ZipArchiveMode.Create, leaveOpen: true))
+        {
+            using var writer = new StreamWriter(
+                archive.CreateEntry(EuronextTradesFileParser.EntryName).Open()
+            );
+            writer.Write(csv);
+        }
+        var zip = stream.ToArray();
+        return new DelayedTradeFile(
+            EuronextDelayedTradeTerms.SourceKey,
+            "LIS",
+            window,
+            DelayedTradeFetchOutcome.Served,
+            EuronextDelayedTradeSource.FileUrl("LIS", window).ToString(),
+            EuronextDelayedTradeTerms.TermsUrl,
+            Convert.ToHexStringLower(SHA256.HashData(zip)),
+            zip.Length,
+            fetchedAtUtc,
+            zip
+        );
+    }
+
+    [Fact]
+    public async Task GetSessionsSeenIntraday_ReturnsDistinctOldestFirstWithinBoundedWindow()
+    {
+        await using (var context = fixture.CreateDbContext())
+        {
+            var currentUrl = EuronextDelayedTradeSource
+                .FileUrl("LIS", DelayedTradeWindow.CurrentSession)
+                .ToString();
+            var previousUrl = EuronextDelayedTradeSource
+                .FileUrl("LIS", DelayedTradeWindow.PreviousSession)
+                .ToString();
+
+            DelayedTradeFileCapture Row(
+                string market,
+                DelayedTradeWindow window,
+                DelayedTradeFetchOutcome outcome,
+                DateOnly? sessionDate,
+                DateTime fetchedAtUtc
+            ) =>
+                new()
+                {
+                    SourceKey = "euronext",
+                    LocationCode = "LIS",
+                    MarketCode = market,
+                    Window = window,
+                    Outcome = outcome,
+                    SourceUrl =
+                        window == DelayedTradeWindow.CurrentSession ? currentUrl : previousUrl,
+                    TermsUrl = EuronextDelayedTradeTerms.TermsUrl,
+                    Sha256 = new string('1', 64),
+                    Bytes = 100,
+                    Rows = 10,
+                    SessionDate = sessionDate,
+                    FetchedAtUtc = fetchedAtUtc,
+                };
+
+            context
+                .Set<DelayedTradeFileCapture>()
+                .AddRange(
+                    // Too old (before fromDate 2026-12-20).
+                    Row(
+                        Lisbon.Code,
+                        DelayedTradeWindow.CurrentSession,
+                        DelayedTradeFetchOutcome.Served,
+                        new DateOnly(2026, 12, 18),
+                        new DateTime(2026, 12, 18, 12, 0, 0, DateTimeKind.Utc)
+                    ),
+                    // Duplicate sightings of 2026-12-24 and 2026-12-28 (should deduplicate, oldest first).
+                    Row(
+                        Lisbon.Code,
+                        DelayedTradeWindow.CurrentSession,
+                        DelayedTradeFetchOutcome.Served,
+                        new DateOnly(2026, 12, 28),
+                        new DateTime(2026, 12, 28, 12, 0, 0, DateTimeKind.Utc)
+                    ),
+                    Row(
+                        Lisbon.Code,
+                        DelayedTradeWindow.CurrentSession,
+                        DelayedTradeFetchOutcome.Served,
+                        new DateOnly(2026, 12, 24),
+                        new DateTime(2026, 12, 24, 10, 0, 0, DateTimeKind.Utc)
+                    ),
+                    Row(
+                        Lisbon.Code,
+                        DelayedTradeWindow.CurrentSession,
+                        DelayedTradeFetchOutcome.Served,
+                        new DateOnly(2026, 12, 24),
+                        new DateTime(2026, 12, 24, 16, 0, 0, DateTimeKind.Utc)
+                    ),
+                    // At beforeDate (2026-12-30): excluded because range is [fromDate, beforeDate).
+                    Row(
+                        Lisbon.Code,
+                        DelayedTradeWindow.CurrentSession,
+                        DelayedTradeFetchOutcome.Served,
+                        new DateOnly(2026, 12, 30),
+                        new DateTime(2026, 12, 30, 12, 0, 0, DateTimeKind.Utc)
+                    ),
+                    // Non-matching window, outcome, and market: all excluded.
+                    Row(
+                        Lisbon.Code,
+                        DelayedTradeWindow.PreviousSession,
+                        DelayedTradeFetchOutcome.Served,
+                        new DateOnly(2026, 12, 22),
+                        new DateTime(2026, 12, 23, 5, 0, 0, DateTimeKind.Utc)
+                    ),
+                    Row(
+                        Lisbon.Code,
+                        DelayedTradeWindow.CurrentSession,
+                        DelayedTradeFetchOutcome.NoSession,
+                        new DateOnly(2026, 12, 23),
+                        new DateTime(2026, 12, 23, 12, 0, 0, DateTimeKind.Utc)
+                    ),
+                    Row(
+                        "euronext-paris",
+                        DelayedTradeWindow.CurrentSession,
+                        DelayedTradeFetchOutcome.Served,
+                        new DateOnly(2026, 12, 23),
+                        new DateTime(2026, 12, 23, 12, 0, 0, DateTimeKind.Utc)
+                    )
+                );
+            await context.SaveChangesAsync();
+        }
+
+        await using var readContext = fixture.CreateDbContext();
+        var repo = new DelayedTradeFileCaptureRepository(readContext);
+
+        var dates = await repo.GetSessionsSeenIntraday(
+            Lisbon.Code,
+            new DateOnly(2026, 12, 20),
+            new DateOnly(2026, 12, 30)
+        );
+
+        dates.Should().Equal(new DateOnly(2026, 12, 24), new DateOnly(2026, 12, 28));
+    }
+
+    [Fact]
+    public async Task EndToEnd_ClosingKeep_FallbackSettle_AndAuthoritativeUpgrade_AgainstPostgres()
+    {
+        var issuer = EquityIssuerSeed.Create(
+            Ticker: "EDP",
+            Name: "EDP",
+            Isin: "PTEDP0AM0009",
+            MarketCountryCode: "PT",
+            MarketIdentifierCode: "XLIS",
+            IdentityState: EquityIdentityState.Verified,
+            TradingCurrency: "EUR",
+            QuoteUnitMultiplier: 1m,
+            Active: true
+        );
+        var listing = issuer.Securities.SelectMany(s => s.Listings).Single();
+        listing.IdentitySourceUrl = "https://live.euronext.com/test-directory";
+        var listingId = listing.Id;
+        await using (var seed = fixture.CreateDbContext())
+        {
+            seed.Add(issuer);
+            seed.Set<EquityMarketRegistration>()
+                .Add(new EquityMarketRegistration { Code = Lisbon.Code });
+            await seed.SaveChangesAsync();
+        }
+
+        var source = new SwitchableSource();
+        var options = new DelayedTradeScraperOptions
+        {
+            PartCacheDirectory = _cacheRoot,
+            ClosingSessionRetentionDays = 10,
+        };
+        using var provider = BuildServices(source, options);
+        var scopeFactory = provider.GetRequiredService<IServiceScopeFactory>();
+        var worker = new DelayedTradeScraperWorker(
+            scopeFactory,
+            Options.Create(options),
+            new ErrorReporter(scopeFactory, NullLogger<ErrorReporter>.Instance),
+            NullLogger<DelayedTradeScraperWorker>.Instance
+        );
+        var state = new DelayedTradeMarketState();
+
+        var day1 = new DateOnly(2026, 9, 14);
+        var day2 = new DateOnly(2026, 9, 15);
+        var day1Prev = LisbonDayFile(
+            day1,
+            DelayedTradeWindow.PreviousSession,
+            new DateTime(2026, 9, 15, 5, 0, 0, DateTimeKind.Utc),
+            4.50m
+        );
+        var day2Current = LisbonDayFile(
+            day2,
+            DelayedTradeWindow.CurrentSession,
+            new DateTime(2026, 9, 15, 16, 10, 0, DateTimeKind.Utc),
+            4.61m
+        );
+
+        // Settle day1 authoritatively, then capture day2 closing snapshot.
+        source.OnFetch = _ => day1Prev;
+        await worker.RunMarket(
+            Lisbon,
+            new DelayedTradePlan(false, true, false, false),
+            state,
+            new DateTime(2026, 9, 15, 5, 0, 0, DateTimeKind.Utc),
+            CancellationToken.None
+        );
+
+        source.OnFetch = _ => day2Current;
+        await worker.RunMarket(
+            Lisbon,
+            new DelayedTradePlan(true, false, false, false),
+            state,
+            new DateTime(2026, 9, 15, 16, 10, 0, DateTimeKind.Utc),
+            CancellationToken.None
+        );
+
+        int capturesBeforeFallback;
+        await using (var check = fixture.CreateDbContext())
+            capturesBeforeFallback = await check.Set<DelayedTradeFileCapture>().CountAsync();
+
+        // Day 3 at 08:00 Lisbon (07:00 UTC): PREVIOUS_TRADING_DAY still serves day1 -> fallback settles day2 from disk!
+        source.OnFetch = _ =>
+            day1Prev with
+            {
+                FetchedAtUtc = new DateTime(2026, 9, 16, 7, 0, 0, DateTimeKind.Utc),
+            };
+        await worker.RunMarket(
+            Lisbon,
+            new DelayedTradePlan(false, true, false, false),
+            state,
+            new DateTime(2026, 9, 16, 7, 0, 0, DateTimeKind.Utc),
+            CancellationToken.None
+        );
+
+        await using (var check = fixture.CreateDbContext())
+        {
+            // Only the 1 PreviousSession fetch was captured; fallback disk replay recorded 0 captures.
+            (await check.Set<DelayedTradeFileCapture>().CountAsync())
+                .Should()
+                .Be(capturesBeforeFallback + 1);
+            var bars = await check
+                .Set<EquityDailyStockPrice>()
+                .Where(p => p.EquityListingId == listingId)
+                .OrderBy(p => p.Date)
+                .ToListAsync();
+            bars.Select(b => (b.Date, b.Close)).Should().Equal((day1, 4.50m), (day2, 4.61m));
+
+            var marker2 = await check
+                .Set<DelayedTradeImportPartition>()
+                .SingleAsync(m => m.PartitionDate == day2);
+            marker2.SourceUrl.Should().Be(day2Current.SourceUrl);
+
+            var reg = await check
+                .Set<EquityMarketRegistration>()
+                .SingleAsync(r => r.Code == Lisbon.Code);
+            reg.DelayedTradesSessionDate.Should().Be(day2);
+            reg.DelayedTradesLastError.Should().Contain("2026-09-15");
+        }
+
+        // Authoritative PreviousSession arrives with IDENTICAL SHA-256: forces Rederived and clears error!
+        var day2Auth = day2Current with
+        {
+            Window = DelayedTradeWindow.PreviousSession,
+            SourceUrl = EuronextDelayedTradeSource
+                .FileUrl("LIS", DelayedTradeWindow.PreviousSession)
+                .ToString(),
+            FetchedAtUtc = new DateTime(2026, 9, 16, 16, 10, 0, DateTimeKind.Utc),
+        };
+        source.OnFetch = _ => day2Auth;
+        await worker.RunMarket(
+            Lisbon,
+            new DelayedTradePlan(false, true, false, false, LateAuthoritativeCheck: true),
+            state,
+            new DateTime(2026, 9, 16, 16, 10, 0, DateTimeKind.Utc),
+            CancellationToken.None
+        );
+
+        await using (var check = fixture.CreateDbContext())
+        {
+            var marker2 = await check
+                .Set<DelayedTradeImportPartition>()
+                .SingleAsync(m => m.PartitionDate == day2);
+            marker2.SourceUrl.Should().Be(day2Auth.SourceUrl);
+            marker2.RederivedCount.Should().Be(1);
+
+            var reg = await check
+                .Set<EquityMarketRegistration>()
+                .SingleAsync(r => r.Code == Lisbon.Code);
+            reg.DelayedTradesSessionDate.Should().Be(day2);
+            reg.DelayedTradesLastError.Should().BeNull();
+        }
+    }
+}

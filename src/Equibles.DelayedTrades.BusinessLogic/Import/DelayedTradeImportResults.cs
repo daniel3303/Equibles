@@ -21,7 +21,24 @@ public sealed record DelayedTradeIntradayResult(
 {
     /// <summary>The companion files this read did not read; their lines kept their readings.</summary>
     public IReadOnlyList<DelayedTradeUnreadFile> UnreadFiles { get; init; } = [];
+
+    public bool IsWhole => UnreadFiles.Count == 0;
+
+    /// <summary>Whether the closing auction's prints had aged past the publication delay on this poll.</summary>
+    public bool IsSessionComplete { get; init; }
+
+    /// <summary>Whether a closing-session snapshot was saved to local disk on this poll.</summary>
+    public bool KeptClosingSnapshot { get; init; }
+
+    /// <summary>Kept closing-session dates pruned past retention during this poll.</summary>
+    public IReadOnlyList<DateOnly> ExpiredClosingSessions { get; init; } = [];
 }
+
+public sealed record DelayedTradeFallbackEntry(
+    DateOnly SessionDate,
+    DelayedTradeSettleResult Result,
+    bool KeptFileMissing
+);
 
 public enum DelayedTradeSettleOutcome
 {

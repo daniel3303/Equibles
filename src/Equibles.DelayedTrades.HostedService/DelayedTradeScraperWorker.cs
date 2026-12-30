@@ -1,8 +1,10 @@
+using Equibles.DelayedTrades.BusinessLogic;
 using Equibles.DelayedTrades.BusinessLogic.Configuration;
 using Equibles.DelayedTrades.BusinessLogic.Import;
 using Equibles.DelayedTrades.BusinessLogic.RetiredLines;
 using Equibles.DelayedTrades.BusinessLogic.Schedule;
 using Equibles.DelayedTrades.BusinessLogic.SessionResults;
+using Equibles.DelayedTrades.Data.Models;
 using Equibles.DelayedTrades.Repositories;
 using Equibles.EquityMarkets.Data.Catalog;
 using Equibles.EquityMarkets.Repositories;
@@ -10,6 +12,7 @@ using Equibles.Errors.BusinessLogic;
 using Equibles.Errors.BusinessLogic.Extensions;
 using Equibles.Errors.Data.Models;
 using Equibles.Integrations.DelayedTrades;
+using Microsoft.EntityFrameworkCore;
 
 namespace Equibles.DelayedTrades.HostedService;
 
@@ -36,6 +39,9 @@ public class DelayedTradeScraperWorker(
     private readonly Dictionary<string, DateTime> _retiredLinesRunAt = new(StringComparer.Ordinal);
     private DateOnly? _prunedOn;
     private DateOnly? _seededOn;
+
+    private DelayedTradeSessionFileStore SessionStore =>
+        new(options.Value.PartCacheDirectory ?? DelayedTradeSessionFileStore.DefaultRoot);
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -98,14 +104,17 @@ public class DelayedTradeScraperWorker(
             stoppingToken.ThrowIfCancellationRequested();
             if (market.DelayedTradeSource == null || market.DelayedTradeLocationCode == null)
                 continue;
+            var isParts = readsParts.GetValueOrDefault(market.DelayedTradeSource);
             var state = State(market.Code);
+            if (!isParts && !state.IsSeeded)
+                await SeedMarketState(market, state, utcNow, stoppingToken);
             var plan = DelayedTradeSchedule.Plan(
                 market,
                 DelayedTradeClock.Zone(market),
                 utcNow,
                 options.Value,
                 state,
-                readsParts.GetValueOrDefault(market.DelayedTradeSource)
+                isParts
             );
             if (plan.IsEmpty)
                 continue;
@@ -153,7 +162,69 @@ public class DelayedTradeScraperWorker(
         }
     }
 
-    private async Task RunMarket(
+    // Seeds owed sessions, fallback-sourced coverage and today's closing-poll state once per process so the
+    // 1-minute schedule tick never queries the database or disk.
+    internal async Task SeedMarketState(
+        EquityMarket market,
+        DelayedTradeMarketState state,
+        DateTime utcNow,
+        CancellationToken stoppingToken
+    )
+    {
+        var zone = DelayedTradeClock.Zone(market);
+        var localToday = DelayedTradeClock.LocalDate(utcNow, zone);
+        var retentionDays = Math.Max(1, options.Value.ClosingSessionRetentionDays);
+        var fromDate = localToday.AddDays(-retentionDays);
+
+        await using var scope = scopeFactory.CreateAsyncScope();
+        var captures =
+            scope.ServiceProvider.GetRequiredService<DelayedTradeFileCaptureRepository>();
+        var partitions =
+            scope.ServiceProvider.GetRequiredService<DelayedTradeImportPartitionRepository>();
+
+        var seen = await captures.GetSessionsSeenIntraday(
+            market.Code,
+            fromDate,
+            localToday,
+            stoppingToken
+        );
+        var currentUrls = await captures.GetCurrentSessionUrls(
+            market.Code,
+            fromDate,
+            stoppingToken
+        );
+        var marked = await partitions
+            .GetByScope(DelayedTradeDataset.SettledBars, market.Code)
+            .Where(row => row.PartitionDate >= fromDate)
+            .Select(row => row.PartitionDate)
+            .ToListAsync(stoppingToken);
+        var markedSet = marked.ToHashSet();
+        var latest = await partitions.GetLatestMarker(
+            DelayedTradeDataset.SettledBars,
+            market.Code,
+            stoppingToken
+        );
+
+        state.OwedSessions.Clear();
+        state.KeptOwedSessions.Clear();
+        var store = SessionStore;
+        foreach (var day in seen)
+        {
+            if (markedSet.Contains(day))
+                continue;
+            state.OwedSessions.Add(day);
+            if (HasSnapshotSafe(store, market.Code, day))
+                state.KeptOwedSessions.Add(day);
+        }
+        if (HasWholeSafe(store, market.Code, localToday))
+            state.ClosingPollResolvedDate = localToday;
+        state.NewestMarkerFallbackDate = IsFallbackMarker(latest, currentUrls)
+            ? latest.PartitionDate
+            : null;
+        state.IsSeeded = true;
+    }
+
+    internal async Task RunMarket(
         EquityMarket market,
         DelayedTradePlan plan,
         DelayedTradeMarketState state,
@@ -174,6 +245,10 @@ public class DelayedTradeScraperWorker(
             );
             return;
         }
+        var isParts = source is IIncrementalDelayedTradeSource;
+        var zone = DelayedTradeClock.Zone(market);
+        var localNow = DelayedTradeClock.Local(utcNow, zone);
+        var localDate = DateOnly.FromDateTime(localNow);
         var importer = scope.ServiceProvider.GetRequiredService<DelayedTradeImportService>();
         string error = null;
         DateTime? capturedAt = null;
@@ -182,60 +257,50 @@ public class DelayedTradeScraperWorker(
         if (plan.Settle || plan.Recheck)
         {
             state.LastSettleAttemptUtc = utcNow;
-            if (plan.Recheck)
-                state.LastRecheckDate = DelayedTradeClock.LocalDate(
-                    utcNow,
-                    DelayedTradeClock.Zone(market)
-                );
+            DelayedTradeSettleResult settleResult = null;
             try
             {
-                var result = await importer.SettleSession(
+                settleResult = await importer.SettleSession(
                     market,
                     source,
                     plan.Rederive,
                     utcNow,
                     stoppingToken
                 );
-                if (result.Outcome != DelayedTradeSettleOutcome.NoSession)
+                if (plan.Recheck)
+                    state.LastRecheckDate = localDate;
+                if (plan.LateAuthoritativeCheck)
+                    state.LastLateAuthoritativeCheckDate = localDate;
+                if (settleResult.Outcome != DelayedTradeSettleOutcome.NoSession)
                     capturedAt = utcNow;
                 // The settle stands, so the market shows no error; what a sink derives from the session is
                 // lost once the venue rotates the file, and nothing else would say so. Reported as text:
                 // a sink's own timeout is a cancellation by type, which the exception overload drops.
-                foreach (var failure in result.SinkFailures)
+                foreach (var failure in settleResult.SinkFailures)
                     await errorReporter.Report(
                         ErrorSource.DelayedTradeScraper,
                         $"SettleSession({market.Code}) sink {failure.Sink}",
                         failure.Exception.ToSummaryMessage(),
                         failure.Exception.ToString()
                     );
-                error = await ReportUnread($"SettleSession({market.Code})", result.UnreadFiles);
-                switch (result.Outcome)
+                error = await ReportUnread(
+                    $"SettleSession({market.Code})",
+                    settleResult.UnreadFiles
+                );
+                switch (settleResult.Outcome)
                 {
                     case DelayedTradeSettleOutcome.Imported:
                     case DelayedTradeSettleOutcome.Rederived:
                     case DelayedTradeSettleOutcome.AlreadyImported:
-                        // An older session than the target is a holiday unless the intraday polls saw the target's
-                        // prints, in which case the venue has not flipped its file yet and the hourly settle stays alive.
-                        var target = DelayedTradeSchedule.SettleTarget(
-                            DelayedTradeClock.Local(utcNow, DelayedTradeClock.Zone(market)),
-                            options.Value
-                        );
-                        var targetSeenIntraday =
-                            result.SessionDate < target
-                            && await scope
-                                .ServiceProvider.GetRequiredService<DelayedTradeFileCaptureRepository>()
-                                .HasSessionCapture(market.Code, target, stoppingToken);
-                        state.SettledThroughDate = DelayedTradeSchedule.SettledThrough(
-                            state.SettledThroughDate,
-                            result.SessionDate,
-                            target,
-                            targetSeenIntraday,
-                            result.IsWhole
-                        );
-                        settledDate = result.SessionDate;
+                        settledDate = settleResult.SessionDate;
+                        if (settleResult.SessionDate != null)
+                        {
+                            state.OwedSessions.Remove(settleResult.SessionDate.Value);
+                            state.KeptOwedSessions.Remove(settleResult.SessionDate.Value);
+                        }
                         break;
                     case DelayedTradeSettleOutcome.Refused:
-                        error = $"settle refused: {result.Refusal}";
+                        error = $"settle refused: {settleResult.Refusal}";
                         break;
                 }
             }
@@ -253,6 +318,54 @@ public class DelayedTradeScraperWorker(
                     exception
                 );
             }
+
+            if (isParts)
+            {
+                if (
+                    settleResult is
+                    {
+                        Outcome: DelayedTradeSettleOutcome.Imported
+                            or DelayedTradeSettleOutcome.Rederived
+                            or DelayedTradeSettleOutcome.AlreadyImported
+                    }
+                )
+                {
+                    // An older session than the target is a holiday unless the intraday polls saw the target's
+                    // prints, in which case the venue has not flipped its file yet and the hourly settle stays alive.
+                    var target = DelayedTradeSchedule.SettleTarget(localNow, options.Value);
+                    var targetSeenIntraday =
+                        settleResult.SessionDate < target
+                        && await scope
+                            .ServiceProvider.GetRequiredService<DelayedTradeFileCaptureRepository>()
+                            .HasSessionCapture(market.Code, target, stoppingToken);
+                    state.SettledThroughDate = DelayedTradeSchedule.SettledThrough(
+                        state.SettledThroughDate,
+                        settleResult.SessionDate,
+                        target,
+                        targetSeenIntraday,
+                        settleResult.IsWhole
+                    );
+                }
+            }
+            else
+            {
+                var fallback = await EvaluateOwedSessionsAndFallback(
+                    scope.ServiceProvider,
+                    market,
+                    source,
+                    importer,
+                    state,
+                    settleResult,
+                    localNow,
+                    localDate,
+                    utcNow,
+                    stoppingToken
+                );
+                if (fallback.CapturedAt != null)
+                    capturedAt ??= fallback.CapturedAt;
+                settledDate = Later(settledDate, fallback.SettledDate);
+                error ??= fallback.Error;
+            }
         }
 
         if (plan.Intraday)
@@ -265,6 +378,16 @@ public class DelayedTradeScraperWorker(
                     capturedAt = utcNow;
                 var unread = await ReportUnread($"PollIntraday({market.Code})", result.UnreadFiles);
                 error ??= unread;
+                if (!isParts)
+                    await UpdateStateAfterIntraday(
+                        scope.ServiceProvider,
+                        market,
+                        state,
+                        result,
+                        localNow,
+                        localDate,
+                        stoppingToken
+                    );
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
@@ -289,12 +412,471 @@ public class DelayedTradeScraperWorker(
             return;
         if (capturedAt != null)
             row.DelayedTradesCapturedAt = capturedAt;
-        if (settledDate != null)
+        if (
+            settledDate != null
+            && (row.DelayedTradesSessionDate == null || settledDate > row.DelayedTradesSessionDate)
+        )
             row.DelayedTradesSessionDate = settledDate;
+        error ??= state.StaleNotice;
         row.DelayedTradesLastError = error is { Length: > 1000 } ? error[..1000] : error;
         row.UpdatedAt = DateTime.UtcNow;
         await registrations.SaveChanges();
     }
+
+    private async Task<(
+        DateTime? CapturedAt,
+        DateOnly? SettledDate,
+        string Error
+    )> EvaluateOwedSessionsAndFallback(
+        IServiceProvider services,
+        EquityMarket market,
+        IDelayedTradeSource source,
+        DelayedTradeImportService importer,
+        DelayedTradeMarketState state,
+        DelayedTradeSettleResult settleResult,
+        DateTime localNow,
+        DateOnly localDate,
+        DateTime utcNow,
+        CancellationToken stoppingToken
+    )
+    {
+        var retentionDays = Math.Max(1, options.Value.ClosingSessionRetentionDays);
+        var fromDate = localDate.AddDays(-retentionDays);
+        var captures = services.GetRequiredService<DelayedTradeFileCaptureRepository>();
+        var partitions = services.GetRequiredService<DelayedTradeImportPartitionRepository>();
+
+        var pruned = importer.PruneClosingSessions(market, localDate);
+        var expiredCandidates = pruned
+            .Concat(state.OwedSessions.Where(day => day < fromDate))
+            .Distinct()
+            .OrderBy(day => day)
+            .ToList();
+        await ReportExpiredUnsettled(
+            partitions,
+            market,
+            state,
+            expiredCandidates,
+            retentionDays,
+            stoppingToken
+        );
+
+        var seen = await captures.GetSessionsSeenIntraday(
+            market.Code,
+            fromDate,
+            localDate,
+            stoppingToken
+        );
+        var markersInWindow = await partitions
+            .GetByScope(DelayedTradeDataset.SettledBars, market.Code)
+            .Where(row => row.PartitionDate >= fromDate)
+            .Select(row => new { row.PartitionDate, row.UnreadFileCount })
+            .ToListAsync(stoppingToken);
+        var markedSet = markersInWindow.Select(marker => marker.PartitionDate).ToHashSet();
+        var partialMarkerDates = markersInWindow
+            .Where(marker => marker.UnreadFileCount > 0)
+            .Select(marker => marker.PartitionDate)
+            .ToHashSet();
+
+        state.OwedSessions.RemoveWhere(day => day < localDate);
+        state.KeptOwedSessions.RemoveWhere(day => day < localDate);
+        foreach (var day in seen)
+        {
+            if (!markedSet.Contains(day))
+                state.OwedSessions.Add(day);
+        }
+
+        DateOnly? servedSession = settleResult
+            is { Outcome: not DelayedTradeSettleOutcome.NoSession }
+            ? settleResult.SessionDate
+            : null;
+        var owedDue = state
+            .OwedSessions.Where(day =>
+                day < localDate
+                && DelayedTradeSchedule.FallbackDue(day, servedSession, localNow, market)
+            )
+            .OrderBy(day => day)
+            .ToList();
+
+        DateTime? capturedAt = null;
+        DateOnly? fallbackSettledDate = null;
+        DateOnly? latestWholeFallbackDate = null;
+        string fallbackError = null;
+        var lostDueSessions = new List<DateOnly>();
+        var refusedDueSessions = new List<DateOnly>();
+
+        if (owedDue.Count > 0)
+        {
+            IReadOnlyList<DelayedTradeFallbackEntry> entries = [];
+            try
+            {
+                entries = await importer.SettleKeptSessions(
+                    market,
+                    source,
+                    owedDue,
+                    utcNow,
+                    stoppingToken
+                );
+            }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception exception)
+            {
+                fallbackError = exception.Message;
+                logger.LogError(
+                    exception,
+                    "{Market} fallback delayed-trades settle failed",
+                    market.Code
+                );
+                await errorReporter.Report(
+                    ErrorSource.DelayedTradeScraper,
+                    $"SettleKeptSessions({market.Code})",
+                    exception
+                );
+            }
+
+            foreach (var entry in entries)
+            {
+                if (entry.KeptFileMissing)
+                {
+                    lostDueSessions.Add(entry.SessionDate);
+                    state.KeptOwedSessions.Remove(entry.SessionDate);
+                    continue;
+                }
+                var result = entry.Result;
+                foreach (var failure in result.SinkFailures)
+                    await errorReporter.Report(
+                        ErrorSource.DelayedTradeScraper,
+                        $"SettleKeptSessions({market.Code}) sink {failure.Sink}",
+                        failure.Exception.ToSummaryMessage(),
+                        failure.Exception.ToString()
+                    );
+                switch (result.Outcome)
+                {
+                    case DelayedTradeSettleOutcome.Imported:
+                    case DelayedTradeSettleOutcome.Rederived:
+                        state.OwedSessions.Remove(entry.SessionDate);
+                        state.KeptOwedSessions.Remove(entry.SessionDate);
+                        capturedAt ??= utcNow;
+                        fallbackSettledDate = Later(fallbackSettledDate, entry.SessionDate);
+                        if (result.IsWhole)
+                            latestWholeFallbackDate = Later(
+                                latestWholeFallbackDate,
+                                entry.SessionDate
+                            );
+                        else
+                            partialMarkerDates.Add(entry.SessionDate);
+
+                        var completeness = result.IsWhole
+                            ? "whole"
+                            : $"partial ({result.UnreadFiles.Count} unread companion file(s))";
+                        var message =
+                            $"{market.Code} previous-session file is stale (served {FormatSession(servedSession)}); settled {entry.SessionDate:yyyy-MM-dd} from kept closing file ({completeness}).";
+                        logger.LogWarning(
+                            "{Market} previous-session file is stale (served {Served}); settled {Session} from kept closing file ({Completeness})",
+                            market.Code,
+                            servedSession,
+                            entry.SessionDate,
+                            completeness
+                        );
+                        await errorReporter.Report(
+                            ErrorSource.DelayedTradeScraper,
+                            $"DelayedTradesFallback({market.Code})",
+                            message,
+                            null
+                        );
+                        break;
+                    case DelayedTradeSettleOutcome.AlreadyImported:
+                        state.OwedSessions.Remove(entry.SessionDate);
+                        state.KeptOwedSessions.Remove(entry.SessionDate);
+                        break;
+                    case DelayedTradeSettleOutcome.Refused:
+                        refusedDueSessions.Add(entry.SessionDate);
+                        state.KeptOwedSessions.Add(entry.SessionDate);
+                        fallbackError ??=
+                            $"fallback settle {entry.SessionDate:yyyy-MM-dd} refused: {result.Refusal}";
+                        break;
+                }
+            }
+        }
+
+        var store = SessionStore;
+        foreach (
+            var day in state.OwedSessions.Where(day =>
+                day < localDate && !lostDueSessions.Contains(day)
+            )
+        )
+        {
+            if (HasSnapshotSafe(store, market.Code, day))
+                state.KeptOwedSessions.Add(day);
+        }
+
+        if (lostDueSessions.Count > 0)
+        {
+            var newestLost = lostDueSessions[^1];
+            if (state.ReportedLostSessions.Add(newestLost))
+            {
+                var dates = string.Join(
+                    ", ",
+                    lostDueSessions.Select(day => day.ToString("yyyy-MM-dd"))
+                );
+                var message =
+                    $"{market.Code} previous-session file is stale (served {FormatSession(servedSession)}) and no kept closing file exists for owed session(s) {dates}.";
+                logger.LogWarning(
+                    "{Market} previous-session file is stale (served {Served}) and no kept closing file exists for owed session(s) {Sessions}",
+                    market.Code,
+                    servedSession,
+                    dates
+                );
+                await errorReporter.Report(
+                    ErrorSource.DelayedTradeScraper,
+                    $"DelayedTradesStale({market.Code})",
+                    message,
+                    null
+                );
+            }
+        }
+
+        var currentUrls = await captures.GetCurrentSessionUrls(
+            market.Code,
+            fromDate,
+            stoppingToken
+        );
+        var latestMarker = await partitions.GetLatestMarker(
+            DelayedTradeDataset.SettledBars,
+            market.Code,
+            stoppingToken
+        );
+        state.NewestMarkerFallbackDate = IsFallbackMarker(latestMarker, currentUrls)
+            ? latestMarker.PartitionDate
+            : null;
+
+        if (lostDueSessions.Count > 0)
+        {
+            var dates = string.Join(
+                ", ",
+                lostDueSessions.Select(day => day.ToString("yyyy-MM-dd"))
+            );
+            state.StaleNotice =
+                $"stale previous-session file (served {FormatSession(servedSession)}); no kept closing file for {dates}";
+        }
+        else if (state.NewestMarkerFallbackDate != null)
+        {
+            state.StaleNotice =
+                $"stale previous-session file (served {FormatSession(servedSession)}); {state.NewestMarkerFallbackDate:yyyy-MM-dd} settled from closing file awaiting authoritative file";
+        }
+        else if (refusedDueSessions.Count > 0)
+        {
+            var dates = string.Join(
+                ", ",
+                refusedDueSessions.Select(day => day.ToString("yyyy-MM-dd"))
+            );
+            state.StaleNotice =
+                $"stale previous-session file (served {FormatSession(servedSession)}); fallback settlement refused for {dates}";
+        }
+        else
+        {
+            state.StaleNotice = null;
+        }
+
+        var target = DelayedTradeSchedule.SettleTarget(localNow, options.Value);
+        var targetStillOwed =
+            state.OwedSessions.Contains(target) || partialMarkerDates.Contains(target);
+        var primaryOk =
+            settleResult is
+            {
+                Outcome: DelayedTradeSettleOutcome.Imported
+                    or DelayedTradeSettleOutcome.Rederived
+                    or DelayedTradeSettleOutcome.AlreadyImported
+            };
+        if (primaryOk)
+        {
+            var effectiveDate = Later(settleResult.SessionDate, latestWholeFallbackDate);
+            var effectiveWhole =
+                settleResult.IsWhole
+                || (latestWholeFallbackDate != null && latestWholeFallbackDate >= target);
+            state.SettledThroughDate = DelayedTradeSchedule.SettledThrough(
+                state.SettledThroughDate,
+                effectiveDate,
+                target,
+                targetStillOwed,
+                effectiveWhole
+            );
+        }
+        else if (latestWholeFallbackDate != null)
+        {
+            state.SettledThroughDate = Later(state.SettledThroughDate, latestWholeFallbackDate);
+        }
+
+        return (capturedAt, fallbackSettledDate, fallbackError);
+    }
+
+    private async Task UpdateStateAfterIntraday(
+        IServiceProvider services,
+        EquityMarket market,
+        DelayedTradeMarketState state,
+        DelayedTradeIntradayResult result,
+        DateTime localNow,
+        DateOnly localDate,
+        CancellationToken stoppingToken
+    )
+    {
+        var partitions = services.GetRequiredService<DelayedTradeImportPartitionRepository>();
+        if (result.ExpiredClosingSessions.Count > 0)
+        {
+            await ReportExpiredUnsettled(
+                partitions,
+                market,
+                state,
+                result.ExpiredClosingSessions,
+                Math.Max(1, options.Value.ClosingSessionRetentionDays),
+                stoppingToken
+            );
+        }
+
+        if (result.SessionDate != null && result.Outcome != DelayedTradeIntradayOutcome.NoSession)
+        {
+            var sessionDay = result.SessionDate.Value;
+            var isMarked =
+                sessionDay < localDate
+                && await partitions.GetMarker(
+                    DelayedTradeDataset.SettledBars,
+                    sessionDay,
+                    market.Code,
+                    stoppingToken
+                ) != null;
+            if (!isMarked)
+            {
+                state.OwedSessions.Add(sessionDay);
+                if (result.KeptClosingSnapshot)
+                    state.KeptOwedSessions.Add(sessionDay);
+            }
+        }
+
+        if (
+            TimeOnly.FromDateTime(localNow)
+            > DelayedTradeSchedule.CompletionTime(market, options.Value)
+        )
+        {
+            var resolved =
+                result.Outcome == DelayedTradeIntradayOutcome.NoSession
+                || (
+                    result.Outcome == DelayedTradeIntradayOutcome.NothingMatched
+                    && result.SessionDate == null
+                )
+                || (result.SessionDate != null && result.SessionDate != localDate)
+                || (
+                    result.SessionDate == localDate
+                    && result.IsSessionComplete
+                    && result.IsWhole
+                    && result.KeptClosingSnapshot
+                );
+            if (resolved)
+                state.ClosingPollResolvedDate = localDate;
+        }
+    }
+
+    private async Task ReportExpiredUnsettled(
+        DelayedTradeImportPartitionRepository partitions,
+        EquityMarket market,
+        DelayedTradeMarketState state,
+        IReadOnlyList<DateOnly> candidates,
+        int retentionDays,
+        CancellationToken stoppingToken
+    )
+    {
+        foreach (var day in candidates)
+        {
+            state.OwedSessions.Remove(day);
+            state.KeptOwedSessions.Remove(day);
+            var marker = await partitions.GetMarker(
+                DelayedTradeDataset.SettledBars,
+                day,
+                market.Code,
+                stoppingToken
+            );
+            if (marker != null || !state.ReportedExpiredSessions.Add(day))
+                continue;
+            var message =
+                $"{market.Code} owed session {day:yyyy-MM-dd} expired unsettled past {retentionDays}-day closing-session retention.";
+            logger.LogWarning(
+                "{Market} owed session {Session} expired unsettled past {RetentionDays}-day closing-session retention",
+                market.Code,
+                day,
+                retentionDays
+            );
+            await errorReporter.Report(
+                ErrorSource.DelayedTradeScraper,
+                $"DelayedTradesStale({market.Code})",
+                message,
+                null
+            );
+        }
+    }
+
+    private bool HasWholeSafe(
+        DelayedTradeSessionFileStore store,
+        string marketCode,
+        DateOnly sessionDate
+    )
+    {
+        try
+        {
+            return store.HasWhole(marketCode, sessionDate);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            logger.LogWarning(
+                exception,
+                "{Market} {Session}: could not inspect kept closing session on disk",
+                marketCode,
+                sessionDate
+            );
+            return false;
+        }
+    }
+
+    private bool HasSnapshotSafe(
+        DelayedTradeSessionFileStore store,
+        string marketCode,
+        DateOnly sessionDate
+    )
+    {
+        try
+        {
+            return store.HasSnapshot(marketCode, sessionDate);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            logger.LogWarning(
+                exception,
+                "{Market} {Session}: could not inspect kept closing session on disk",
+                marketCode,
+                sessionDate
+            );
+            return false;
+        }
+    }
+
+    private static bool IsFallbackMarker(
+        DelayedTradeImportPartition marker,
+        IReadOnlySet<string> currentSessionUrls
+    ) =>
+        marker != null
+        && (
+            currentSessionUrls.Contains(marker.SourceUrl)
+            || marker.SourceUrl.Contains("/CURRENT_TRADING_DAY/", StringComparison.Ordinal)
+        );
+
+    private static DateOnly? Later(DateOnly? left, DateOnly? right) =>
+        left == null ? right
+        : right == null ? left
+        : left > right ? left
+        : right;
+
+    private static string FormatSession(DateOnly? day) =>
+        day == null ? "none" : day.Value.ToString("yyyy-MM-dd");
 
     // An unreadable page or a refused session ends the pass and leaves its date due; only an unexpected fault is reported.
     private async Task RunSessionResultsRepair(
