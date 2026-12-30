@@ -12,6 +12,7 @@ using Equibles.Holdings.BusinessLogic.Contracts;
 using Equibles.Holdings.BusinessLogic.Signals;
 using Equibles.Holdings.BusinessLogic.Signals.Models;
 using Equibles.Holdings.Data.Models;
+using Equibles.Holdings.Mcp.Helpers;
 using Equibles.Mcp;
 using Equibles.Mcp.Contracts;
 using Equibles.Mcp.Helpers;
@@ -65,7 +66,7 @@ public class HolderSignalsTools
         "Who holds a stock and how, measured across every 13F book of the newest closed quarter, beside the quarter before: conviction (filers holding it among their ten largest positions, its weight in their books), crowding (high-turnover filers' and private-fund advisers' shares as % of shares outstanding, with its percentile among stocks at least 10 filers hold), institutional ownership of the estimated free float, holder concentration (Herfindahl, largest ten), how long holders have held it, their estimated average cost per share and the 13F value held at a loss, active holders' like-for-like change, top-scored managers' net buying, Schedule 13D and 13G filers on record, holder-overlap peers (operating companies whose active holders overlap most), and the filers with the highest weight in it. Cost is an estimate from quarter average prices, never a filed figure."
     )]
     public Task<string> GetOwnershipSignals(
-        [Description("Stock ticker (NVDA)")] string ticker,
+        [Description("Stock ticker (NVDA), or a US listing's ID")] string ticker,
         [Description(
             "Highest-conviction holders to list, by the stock's weight in their 13F book (default 10; clamped to 0-50)"
         )]
@@ -94,7 +95,8 @@ public class HolderSignalsTools
                 );
             },
             "GetOwnershipSignals",
-            $"ticker: {ticker}, maxHolders: {maxHolders}, maxPeers: {maxPeers}"
+            $"ticker: {ticker}, maxHolders: {maxHolders}, maxPeers: {maxPeers}",
+            lead: ListingIdLead.For(_commonStockRepository, ticker)
         );
     }
 
@@ -110,9 +112,16 @@ public class HolderSignalsTools
         var (stock, stockError) = await _commonStockRepository.ResolveByTicker(ticker);
         if (stockError == null)
             return (stock, ticker, null, null);
-        var retired = await _retiredTickers.AfterMiss(ticker, RetiredTickerRead.Company);
-        return retired?.Stock == null
-            ? (null, null, null, retired?.Refusal ?? stockError)
+        var retired = await _retiredTickers.AfterMiss(
+            _commonStockRepository,
+            ticker,
+            RetiredTickerRead.Company
+        );
+        if (retired?.Stock == null)
+            return (null, null, null, retired?.Refusal ?? stockError);
+        var line = await _retiredTickers.LineOf(_commonStockRepository, ticker);
+        return SharedListingTicker.Miss(line, "holder signals") is { } shared
+            ? (null, null, null, shared)
             : (retired.Stock, retired.ReadTicker, retired, null);
     }
 
@@ -121,7 +130,7 @@ public class HolderSignalsTools
         "Shareholder targeting for a stock: the 13F filers of the newest closed quarter that hold its holder-overlap peers (operating companies whose active holders overlap most) but no class of the stock itself, ranked by the money they have in those peers. Without overlap peers it uses its sector's largest operating-company 13F holdings; a fund has no targets. Each target shows its 13F book, the peers' share of it, the peers it holds most of, its measured style and its holder type from regulatory records."
     )]
     public Task<string> GetHolderTargets(
-        [Description("Stock ticker (NVDA)")] string ticker,
+        [Description("Stock ticker (NVDA), or a US listing's ID")] string ticker,
         [Description(
             "peerValue (default, dollars held in the peers) or peerWeight (the peers' share of the filer's 13F book, then book size)"
         )]
@@ -155,7 +164,8 @@ public class HolderSignalsTools
                 );
             },
             "GetHolderTargets",
-            $"ticker: {ticker}, sort: {sort}, maxResults: {maxResults}"
+            $"ticker: {ticker}, sort: {sort}, maxResults: {maxResults}",
+            lead: ListingIdLead.For(_commonStockRepository, ticker)
         );
     }
 

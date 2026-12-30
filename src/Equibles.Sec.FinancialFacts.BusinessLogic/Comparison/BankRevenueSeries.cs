@@ -318,9 +318,13 @@ public static class BankRevenueSeries
         return rows.Select(pair =>
                 (
                     pair.Key,
-                    Row: stated
-                        .For(pair.Key)
-                        .Fill(pair.Value)
+                    Row: banks[pair.Key]
+                        .Proof.FillVerifiedNegativeRevenue(
+                            stated.For(pair.Key).Fill(pair.Value),
+                            concepts,
+                            inScope: figure =>
+                                (figure.FiscalYear, figure.FiscalPeriod) == (year, period)
+                        )
                         .Find(f =>
                             (f.FiscalYear, f.FiscalPeriod) == (year, period)
                             && !StatementQuarterDerivation.IsDerived(f)
@@ -452,7 +456,17 @@ public static class BankRevenueSeries
             asOriginallyReported: asOriginallyReported,
             cancellationToken: cancellationToken
         );
-        var filled = stated.Fill(rows, asOriginallyReported);
+        var filled = bank.Proof.FillVerifiedNegativeRevenue(
+            stated.Fill(rows, asOriginallyReported),
+            conceptsById,
+            asOriginallyReported,
+            inScope: figure =>
+                InScope(figure)
+                && (
+                    figure.FiscalPeriod != SecFiscalPeriod.FullYear
+                    || annual?.Overrides(issuerId, AnnualFactsMetric.Revenue) != true
+                )
+        );
         if (!ReferenceEquals(rows, filled))
         {
             var kept = filled.ToHashSet<FinancialFact>(ReferenceEqualityComparer.Instance);
@@ -523,7 +537,9 @@ public static class BankRevenueSeries
     {
         if (firstFiled == null)
             return current;
-        var stated = current.FindAll(BankStatedTotals.IsStated);
+        var stated = current.FindAll(row =>
+            BankStatedTotals.IsStated(row) || BankSumProof.IsVerifiedNegativeRevenue(row)
+        );
         var rows = current.ToList();
         foreach (
             var candidate in candidates.Where(row =>

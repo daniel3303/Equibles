@@ -805,7 +805,7 @@ public class StockPriceToolsTests : ParadeDbMcpTestBase
             .Should()
             .Be(
                 "Stock 'FL' not found. US listing 'FL' (Foot Locker, Inc.) was delisted on 2025-09-08. "
-                    + "Daily price history is stored for the delisted US listing 'FL', but this server reads prices for current US tickers only."
+                    + $"Daily price history is stored for the delisted US listing 'FL'. Read it by its listing ID, {delisted.Presentation.Listing.Id}."
             );
     }
 

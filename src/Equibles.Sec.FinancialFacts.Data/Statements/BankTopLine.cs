@@ -204,6 +204,16 @@ public static class BankTopLine
         IReadOnlyCollection<FinancialFact> expense
     ) => new BankAnnualBasis(interest, noninterest, expense).IsReportedBeforeInterest(fact);
 
+    /// <summary>
+    /// Classifies selected annual bank revenue using components held at the same knowledge date.
+    /// Null leaves the existing comparison rules in place.
+    /// </summary>
+    public static Func<FinancialFact, BankRevenueBasis?> ReadAnnualBasis(
+        IReadOnlyCollection<FinancialFact> interest,
+        IReadOnlyCollection<FinancialFact> noninterest,
+        IReadOnlyCollection<FinancialFact> expense
+    ) => new BankAnnualBasis(interest, noninterest, expense).Classify;
+
     /// <summary>A filed net-revenue quarter beside a year reported before interest expense.</summary>
     public sealed record FiledQuarter(
         FinancialFact Revenue,

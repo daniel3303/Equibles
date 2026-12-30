@@ -202,7 +202,7 @@ public class FinancialStatementTools
     )]
     public Task<string> GetFinancialStatement(
         [Description(
-            "Stock ticker, e.g. AAPL or MSFT, or MIC:TICKER for a non-US listing (XPAR:AIR)"
+            "Stock ticker, e.g. AAPL or MSFT, MIC:TICKER for a non-US listing (XPAR:AIR), or a US listing's ID"
         )]
             string ticker,
         [Description(
@@ -497,7 +497,8 @@ public class FinancialStatementTools
             },
             "GetFinancialStatement",
             $"ticker: {FactMarkdown.Clean(ticker)}, statement: {FactMarkdown.Clean(statement)}, "
-                + $"year: {year}, period: {FactMarkdown.Clean(period)}"
+                + $"year: {year}, period: {FactMarkdown.Clean(period)}",
+            lead: ListingIdLead.For(_commonStockRepository, ticker)
         );
     }
 
@@ -1026,6 +1027,9 @@ public class FinancialStatementTools
             );
             if (
                 series == null
+                || BankSumProof.IsVerifiedNegativeRevenue(series)
+                    && own != null
+                    && !BankSumProof.ReplacesFee(series, own, concept)
                 || series.AsFirstFiled
                     && own != null
                     && StatementLineFacts.StatedBankSum(conceptIdByKey, latestByConcept) != null
@@ -1089,6 +1093,7 @@ public class FinancialStatementTools
                 firstFiled == null
                 || selectedPeriod != SecFiscalPeriod.Q4
                 || BankStatedTotals.IsStated(today.Fact)
+                || BankSumProof.IsVerifiedNegativeRevenue(today.Fact)
             )
                 return today;
             // A figure left out above is not shown, so the quarter as first filed takes its place as an added one.

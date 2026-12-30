@@ -555,17 +555,20 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
     /// <summary>
     /// Each filer's latest Schedule 13D or 13G for the exact listed security, by event date, then
     /// filing date, then accession, with the filer's previous one as the prior position. A stock
-    /// carries at most a few hundred such rows, so they are ranked in memory.
+    /// carries at most a few hundred such rows, so they are ranked in memory. With <paramref name="days"/>, only
+    /// filings on days the listing alone held the ticker are ranked.
     /// </summary>
     public async Task<List<Schedule13DGPosition>> GetSchedule13DGByListing(
         EquityIssuer stock,
         string listedTicker,
-        CancellationToken cancellationToken = default
+        CancellationToken cancellationToken = default,
+        UsListingDays days = null
     )
     {
-        var rows = await GetSchedule13DGHistoryByListing(stock, listedTicker)
-            .AsNoTracking()
-            .ToListAsync(cancellationToken);
+        var history = GetSchedule13DGHistoryByListing(stock, listedTicker);
+        if (days != null)
+            history = days.OwnAlone(history, row => row.EventDate);
+        var rows = await history.AsNoTracking().ToListAsync(cancellationToken);
         return LatestWithPrior(rows, row => row.InstitutionalHolderId);
     }
 

@@ -46,6 +46,29 @@ public class CongressionalTradeRepository : BaseRepository<CongressionalTrade>
         GetByListing(stock, listedTicker)
             .Where(t => t.TransactionDate >= from && t.TransactionDate <= to);
 
+    /// <summary>
+    /// The trades of one exact US line. A trade states its company, the filed ticker and the day, never the line, so it is
+    /// the line's only on a day the line alone held the ticker: one made in a gap between two listings is neither's. A
+    /// blank filed ticker is the company's main line, as in <see cref="GetByListing(EquityIssuer, string)"/>.
+    /// </summary>
+    public static IQueryable<CongressionalTrade> OfLine(
+        IQueryable<CongressionalTrade> trades,
+        EquityIssuer stock,
+        EquityListing line,
+        UsListingDays days
+    )
+    {
+        var isMain = UsEquityDirectory.MainLine(stock)?.Id == line.Id;
+        var ticker = line.Ticker;
+        return days.OwnAlone(
+            trades.Where(t =>
+                t.EquityIssuerId == stock.Id
+                && (t.FiledTicker == ticker || (isMain && t.FiledTicker == ""))
+            ),
+            t => t.TransactionDate
+        );
+    }
+
     public IQueryable<CongressionalTrade> GetByMember(CongressMember member)
     {
         return GetAll().Where(t => t.CongressMemberId == member.Id);
