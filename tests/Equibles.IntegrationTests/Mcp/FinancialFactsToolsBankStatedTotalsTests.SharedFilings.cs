@@ -400,9 +400,10 @@ public partial class FinancialFactsToolsBankStatedTotalsTests
             : column;
     }
 
-    private async Task<(EquityIssuer Issuer, ReportedFinancialStatement Statement)> SeedComponentFiling(
-        string facts
-    )
+    private async Task<(
+        EquityIssuer Issuer,
+        ReportedFinancialStatement Statement
+    )> SeedComponentFiling(string facts)
     {
         var issuer = AddFacts("TOTAL", facts);
         issuer.Cik = "1";
