@@ -1,0 +1,336 @@
+#nullable enable
+
+using Equibles.CommonStocks.BusinessLogic;
+using Equibles.CommonStocks.Data;
+using Equibles.CommonStocks.Data.Models;
+using Equibles.CommonStocks.Repositories;
+using Equibles.Core.Configuration;
+using Equibles.Core.Contracts;
+using Equibles.Data;
+using Equibles.Errors.BusinessLogic;
+using Equibles.Errors.Data.Models;
+using Equibles.Integrations.Sec.Contracts;
+using Equibles.Integrations.Sec.Models;
+using Equibles.Media.Data;
+using Equibles.Sec.Data.Models;
+using Equibles.Sec.HostedService;
+using Equibles.Sec.HostedService.Configuration;
+using Equibles.Sec.HostedService.Contracts;
+using Equibles.Sec.HostedService.Services;
+using Equibles.Sec.Repositories;
+using MassTransit;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
+using NSubstitute;
+
+namespace Equibles.UnitTests.Sec;
+
+public class SecCallerShutdownCancellationTests
+{
+    private static readonly TimeSpan Deadline = TimeSpan.FromSeconds(5);
+
+    [Fact]
+    public async Task CompanySyncService_CancellationDuringListingAdmission_ForwardsTokenAndRethrowsWithoutError()
+    {
+        await using var db = CreateDb();
+        var scopeFactory = CreateScopeFactory(db);
+        using var stopping = new CancellationTokenSource();
+
+        var edgar = Substitute.For<ISecEdgarClient>();
+        edgar.GetActiveCompanies().Returns(new List<CompanyInfo>());
+        edgar
+            .GetUnlistedTickerRegistrants()
+            .Returns(
+                new List<CompanyInfo>
+                {
+                    new()
+                    {
+                        Cik = "2130357",
+                        Name = "Example Corp",
+                        Tickers = ["EXMP"],
+                    },
+                }
+            );
+        edgar
+            .GetCompanyFilings(
+                "2130357",
+                Arg.Any<string?>(),
+                Arg.Any<DateOnly?>(),
+                Arg.Any<DateOnly?>(),
+                stopping.Token
+            )
+            .Returns<Task<List<FilingData>>>(_ =>
+            {
+                stopping.Cancel();
+                throw new OperationCanceledException(stopping.Token);
+            });
+
+        var logger = Substitute.For<ILogger<CompanySyncService>>();
+        var errorScopeFactory = Substitute.For<IServiceScopeFactory>();
+        var errorReporter = new ErrorReporter(
+            errorScopeFactory,
+            Substitute.For<ILogger<ErrorReporter>>()
+        );
+        var sut = new CompanySyncService(
+            scopeFactory,
+            edgar,
+            Options.Create(new WorkerOptions()),
+            logger,
+            errorReporter,
+            Substitute.For<IBus>()
+        );
+
+        var act = () => sut.SyncCompaniesFromSecApi(stopping.Token);
+
+        await act.Should().ThrowAsync<OperationCanceledException>();
+        errorScopeFactory.DidNotReceive().CreateScope();
+        logger
+            .DidNotReceive()
+            .Log(
+                LogLevel.Error,
+                Arg.Any<EventId>(),
+                Arg.Any<object>(),
+                Arg.Any<Exception?>(),
+                Arg.Any<Func<object, Exception?, string>>()
+            );
+    }
+
+    [Fact]
+    public async Task FilingItemsBackfillService_CancelledDuringGetCompanyFilings_RethrowsWithoutCountingFailure()
+    {
+        await using var db = CreateDb();
+        var issuer = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Id: Guid.NewGuid(),
+            Ticker: "AAPL",
+            Name: "Apple Inc.",
+            Cik: "0000320193"
+        );
+        db.Set<EquityIssuer>().Add(issuer);
+        db.Set<Document>()
+            .Add(
+                new Document
+                {
+                    Id = Guid.NewGuid(),
+                    EquityIssuerId = issuer.Id,
+                    Issuer = issuer,
+                    DocumentType = DocumentType.EightK,
+                    ReportingDate = new DateOnly(2025, 2, 1),
+                    ReportingForDate = new DateOnly(2025, 2, 1),
+                    AccessionNumber = "0000320193-25-000001",
+                    Items = null,
+                }
+            );
+        await db.SaveChangesAsync();
+
+        using var stopping = new CancellationTokenSource();
+        var edgar = Substitute.For<ISecEdgarClient>();
+        edgar
+            .GetCompanyFilings(
+                "0000320193",
+                Arg.Any<string?>(),
+                Arg.Any<DateOnly?>(),
+                Arg.Any<DateOnly?>(),
+                stopping.Token
+            )
+            .Returns<Task<List<FilingData>>>(_ =>
+            {
+                stopping.Cancel();
+                throw new OperationCanceledException(stopping.Token);
+            });
+
+        var sut = new FilingItemsBackfillService(
+            new DocumentRepository(db),
+            edgar,
+            NullLogger<FilingItemsBackfillService>.Instance
+        );
+
+        var act = () => sut.Backfill(10, stopping.Token);
+
+        await act.Should().ThrowAsync<OperationCanceledException>();
+        await edgar
+            .Received(1)
+            .GetCompanyFilings(
+                "0000320193",
+                Arg.Any<string?>(),
+                Arg.Any<DateOnly?>(),
+                Arg.Any<DateOnly?>(),
+                stopping.Token
+            );
+    }
+
+    [Fact]
+    public async Task SecRegistrantProfileReader_CancelledDuringArchiveHistory_RethrowsWithoutPersisting()
+    {
+        await using var db = CreateDb();
+        var issuer = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Id: Guid.NewGuid(),
+            Ticker: "BDC1",
+            Name: "BDC Example",
+            Cik: "0000999999"
+        );
+        db.Set<EquityIssuer>().Add(issuer);
+        await db.SaveChangesAsync();
+
+        using var stopping = new CancellationTokenSource();
+        var edgar = Substitute.For<ISecEdgarClient>();
+        edgar
+            .GetCompanyFilings(
+                "0000999999",
+                Arg.Any<string?>(),
+                Arg.Any<DateOnly?>(),
+                Arg.Any<DateOnly?>(),
+                stopping.Token
+            )
+            .Returns<Task<List<FilingData>>>(_ =>
+            {
+                stopping.Cancel();
+                throw new OperationCanceledException(stopping.Token);
+            });
+
+        var reader = new SecRegistrantProfileReader(
+            edgar,
+            new EquityIdentityManager(new EquityIssuerRepository(db), Substitute.For<IBus>()),
+            NullLogger<SecRegistrantProfileReader>.Instance
+        );
+        var metadata = new CompanyMetadata
+        {
+            Cik = "0000999999",
+            Sic = "",
+            HasArchivedFilings = true,
+            StateOfIncorporation = "DE",
+        };
+
+        var act = () => reader.Store(issuer, metadata, stopping.Token);
+
+        await act.Should().ThrowAsync<OperationCanceledException>();
+        issuer.SecRegistrantProfileReadOn.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task DocumentScraper_CallerCancelledDuringCompanySyncWithoutHostLifetime_RethrowsWithoutReporting()
+    {
+        using var stopping = new CancellationTokenSource();
+        var companySync = Substitute.For<ICompanySyncService>();
+        companySync
+            .SyncCompaniesFromSecApi(stopping.Token)
+            .Returns<Task>(_ =>
+            {
+                stopping.Cancel();
+                throw new OperationCanceledException(stopping.Token);
+            });
+        var errorScopeFactory = Substitute.For<IServiceScopeFactory>();
+        var errorReporter = new ErrorReporter(
+            errorScopeFactory,
+            Substitute.For<ILogger<ErrorReporter>>()
+        );
+        var logger = Substitute.For<ILogger<DocumentScraper>>();
+        var sut = new DocumentScraper(
+            Substitute.For<IServiceScopeFactory>(),
+            companySync,
+            Substitute.For<IFilingDiscoveryService>(),
+            Enumerable.Empty<IFilingProcessor>(),
+            Options.Create(new DocumentScraperOptions { UseEventDrivenDiscovery = false }),
+            Options.Create(new WorkerOptions()),
+            logger,
+            errorReporter
+        );
+
+        var act = () => sut.ScrapeDocuments(stopping.Token);
+
+        await act.Should().ThrowAsync<OperationCanceledException>();
+        errorScopeFactory.DidNotReceive().CreateScope();
+        logger
+            .DidNotReceive()
+            .Log(
+                LogLevel.Error,
+                Arg.Any<EventId>(),
+                Arg.Any<object>(),
+                Arg.Any<Exception?>(),
+                Arg.Any<Func<object, Exception?, string>>()
+            );
+    }
+
+    [Fact]
+    public async Task FundSeriesRefreshWorker_HostApplicationStoppingCancelled_StopsCleanlyAndLinksWorkerLane()
+    {
+        using var hostStopping = new CancellationTokenSource();
+        var lifetime = Substitute.For<IHostApplicationLifetime>();
+        lifetime.ApplicationStopping.Returns(hostStopping.Token);
+
+        var entered = new TaskCompletionSource<CancellationToken>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var refreshService = Substitute.For<FundSeriesRefreshService>(
+            Substitute.For<IServiceScopeFactory>(),
+            NullLogger<FundSeriesRefreshService>.Instance
+        );
+        refreshService
+            .RebuildAllAsync(Arg.Any<TimeSpan?>(), Arg.Any<CancellationToken>())
+            .Returns(async callInfo =>
+            {
+                var token = callInfo.Arg<CancellationToken>();
+                WorkerLane.StoppingToken.Should().Be(token);
+                entered.TrySetResult(token);
+                await Task.Delay(Timeout.Infinite, token);
+            });
+
+        using var worker = new ImmediateFundSeriesRefreshWorker(refreshService, lifetime);
+
+        await worker.StartAsync(CancellationToken.None);
+        var workerToken = await entered.Task.WaitAsync(Deadline);
+
+        await hostStopping.CancelAsync();
+        await worker.ExecuteTask!.WaitAsync(Deadline);
+        await worker.StopAsync(CancellationToken.None);
+
+        workerToken.IsCancellationRequested.Should().BeTrue();
+        worker.ExecuteTask.IsCompletedSuccessfully.Should().BeTrue();
+    }
+
+    private static EquiblesFinancialDbContext CreateDb()
+    {
+        var options = new DbContextOptionsBuilder<EquiblesFinancialDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString())
+            .EnableServiceProviderCaching(false)
+            .Options;
+        var db = new EquiblesFinancialDbContext(
+            options,
+            new IModuleConfiguration[]
+            {
+                new CommonStocksModuleConfiguration(),
+                new DocumentOnlyModuleConfiguration(),
+                new MediaModuleConfiguration(),
+            }
+        );
+        db.Database.EnsureCreated();
+        return db;
+    }
+
+    private static IServiceScopeFactory CreateScopeFactory(EquiblesFinancialDbContext db)
+    {
+        var provider = Substitute.For<IServiceProvider>();
+        provider.GetService(typeof(EquiblesFinancialDbContext)).Returns(db);
+        var scope = Substitute.For<IServiceScope>();
+        scope.ServiceProvider.Returns(provider);
+        var factory = Substitute.For<IServiceScopeFactory>();
+        factory.CreateScope().Returns(scope);
+        return factory;
+    }
+
+    private sealed class ImmediateFundSeriesRefreshWorker(
+        FundSeriesRefreshService refreshService,
+        IHostApplicationLifetime hostLifetime
+    )
+        : FundSeriesRefreshWorker(
+            refreshService,
+            NullLogger<FundSeriesRefreshWorker>.Instance,
+            hostLifetime
+        )
+    {
+        protected override TimeSpan StartupDelay => TimeSpan.Zero;
+    }
+}

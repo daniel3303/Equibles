@@ -18,6 +18,7 @@ public class FundSeriesRefreshWorker : BackgroundService
 {
     private readonly FundSeriesRefreshService _refreshService;
     private readonly ILogger<FundSeriesRefreshWorker> _logger;
+    private readonly CancellationToken _hostStopping;
 
     // Virtual seams so tests can collapse the waits without changing production behaviour.
     protected virtual TimeSpan StartupDelay => TimeSpan.FromMinutes(2);
@@ -26,21 +27,28 @@ public class FundSeriesRefreshWorker : BackgroundService
 
     public FundSeriesRefreshWorker(
         FundSeriesRefreshService refreshService,
-        ILogger<FundSeriesRefreshWorker> logger
+        ILogger<FundSeriesRefreshWorker> logger,
+        IHostApplicationLifetime hostLifetime = null
     )
     {
         _refreshService = refreshService;
         _logger = logger;
+        _hostStopping = hostLifetime?.ApplicationStopping ?? CancellationToken.None;
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        WorkerLane.Enter(GetType());
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(
+            stoppingToken,
+            _hostStopping
+        );
+        var token = linked.Token;
+        WorkerLane.Enter(GetType(), token);
         if (StartupDelay > TimeSpan.Zero)
         {
             try
             {
-                await Task.Delay(StartupDelay, stoppingToken);
+                await Task.Delay(StartupDelay, token);
             }
             catch (OperationCanceledException)
             {
@@ -48,14 +56,15 @@ public class FundSeriesRefreshWorker : BackgroundService
             }
         }
 
-        while (!stoppingToken.IsCancellationRequested)
+        while (!token.IsCancellationRequested)
         {
             try
             {
                 _logger.LogInformation("Rebuilding fund-series directory");
-                await _refreshService.RebuildAllAsync(RebuildCommandTimeout, stoppingToken);
+                await _refreshService.RebuildAllAsync(RebuildCommandTimeout, token);
             }
             catch (OperationCanceledException)
+                when (token.IsCancellationRequested || _hostStopping.IsCancellationRequested)
             {
                 return;
             }
@@ -69,7 +78,7 @@ public class FundSeriesRefreshWorker : BackgroundService
 
             try
             {
-                await Task.Delay(SleepInterval, stoppingToken);
+                await Task.Delay(SleepInterval, token);
             }
             catch (OperationCanceledException)
             {
