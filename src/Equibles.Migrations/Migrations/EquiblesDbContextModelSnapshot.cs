@@ -5419,6 +5419,11 @@ namespace Equibles.Migrations.Migrations
 
                     b.HasIndex("FilingDate", "AccessionNumber");
 
+                    b.HasIndex(new[] { "InstitutionalHolderId", "ReportDate" }, "IX_InstitutionalFiling_HolderQuarter13F")
+                        .HasDatabaseName("IX_InstitutionalFiling_HolderQuarter13F")
+                        .HasFilter("\"FilingType\" = 0")
+                        .HasAnnotation("Npgsql:CreatedConcurrently", true);
+
                     b.HasIndex(new[] { "ReportDate" }, "IX_InstitutionalFiling_Quarter13F")
                         .HasDatabaseName("IX_InstitutionalFiling_Quarter13F")
                         .HasFilter("\"FilingType\" = 0")
