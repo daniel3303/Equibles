@@ -1070,10 +1070,7 @@ public class FinancialStatementTools
                     line.Concepts.Select(c => conceptIdByKey.GetValueOrDefault((c.Taxonomy, c.Tag)))
                         .Where(id => id != Guid.Empty)
                         .ToList(),
-                    pair,
-                    bankRevenue.WithheldYears.Exists(f => f.FiscalYear == selectedYear)
-                        ? bank
-                        : null
+                    pair
                 )
             )
                 partialRevenue.Remove(candidate.FinancialConceptId);
@@ -1373,8 +1370,7 @@ public class FinancialStatementTools
         StatementFactRepository knownFacts,
         FinancialFact quarter,
         IReadOnlyList<Guid> revenueIds,
-        (string Annual, string Interim)? original,
-        BankTopLineFacts.Components bank
+        (string Annual, string Interim)? original
     )
     {
         var annual = original?.Annual;
@@ -1405,23 +1401,6 @@ public class FinancialStatementTools
             && !string.IsNullOrWhiteSpace(f.AccessionNumber)
             && FinancialFactSourcePriority.Rank(f.Form) == 0
             && StatementQuarterDerivation.OneBasis(f, quarter);
-
-        // A bank can state the fees exactly and still report a higher quarter. Both parts
-        // must be filed together, even when their fiscal stamps differ from the dates.
-        if (
-            bank != null
-            && bank.NetInterestIncome.Where(Direct)
-                .Any(interest =>
-                    bank.NoninterestIncome.Exists(other =>
-                        Direct(other)
-                        && other.AccessionNumber == interest.AccessionNumber
-                        && other.Form == interest.Form
-                        && other.FiledDate == interest.FiledDate
-                        && interest.Value + other.Value > quarter.Value
-                    )
-                )
-        )
-            return false;
 
         var direct = evidence.FindAll(Direct);
         var same = direct.FindAll(f => f.FinancialConceptId == quarter.FinancialConceptId);
