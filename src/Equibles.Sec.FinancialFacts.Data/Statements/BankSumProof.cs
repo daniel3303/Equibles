@@ -197,6 +197,7 @@ public sealed class BankSumProof
         IEnumerable<(string Tag, FinancialFact Fact)> facts
     ) => BankNoninterestEvidence.Accessions(new BankSumEvidence(facts));
 
+    /// <summary>Proves bank revenue sums from the supplied facts alone.</summary>
     /// <param name="facts">The issuer's consolidated flows under <see cref="EvidenceTags"/>, each with its tag.</param>
     public static BankSumProof Of(IEnumerable<(string Tag, FinancialFact Fact)> facts) =>
         Of(facts, []);
