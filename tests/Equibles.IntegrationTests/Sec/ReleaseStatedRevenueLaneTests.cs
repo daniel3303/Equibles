@@ -186,6 +186,83 @@ public class ReleaseStatedRevenueLaneTests : ReleaseStatedRevenueTestBase
     }
 
     [Fact]
+    public async Task LookUp_SecondCurrencyArrivesAndLeaves_ReadsAgainAndUpdatesReaderOutcome()
+    {
+        var stock = await SeedRestatedYear(318_660, 228_465);
+        await SeedRelease(stock, YearEndReleases.XponentialRevenue);
+
+        (await LookUp(stock)).Should().Be(1);
+        (await Stated()).Unit.Should().Be("USD");
+        (await OutcomeForUsd(stock)).Should().Be(FirstFiledReleaseOutcome.Agrees);
+        (await Income(true)).Should().Contain("$90,195,000");
+
+        await SeedSecondCurrency(stock, "CAD");
+
+        (await LookUp(stock)).Should().Be(1);
+        (await Stated()).Unit.Should().BeNull();
+        (await OutcomeForUsd(stock)).Should().Be(FirstFiledReleaseOutcome.Unchecked);
+        (await Income(true)).Should().NotContain("$90,195,000");
+        (await Income(true, showsUnchecked: true)).Should().Contain("$90,195,000");
+
+        await DbContext
+            .Set<FinancialFact>()
+            .Where(fact => fact.EquityIssuerId == stock.Id && fact.FinancialConceptId == Sales.Id)
+            .ExecuteDeleteAsync();
+
+        (await LookUp(stock)).Should().Be(1);
+        (await Stated()).Unit.Should().Be("USD");
+        (await OutcomeForUsd(stock)).Should().Be(FirstFiledReleaseOutcome.Agrees);
+        (await Income(true)).Should().Contain("$90,195,000");
+    }
+
+    [Fact]
+    public async Task LookUp_UnitMovesToAnotherSingleCurrency_ReadsAgainUnderNewUnit()
+    {
+        var stock = await SeedRestatedYear(318_660, 228_465);
+        await SeedRelease(stock, YearEndReleases.XponentialRevenue);
+
+        (await LookUp(stock)).Should().Be(1);
+        var first = await Stated();
+        first.Unit.Should().Be("USD");
+        first.Quarter.Should().Be(90_195m);
+
+        await DbContext
+            .Set<FinancialFact>()
+            .Where(fact => fact.EquityIssuerId == stock.Id)
+            .ExecuteUpdateAsync(set => set.SetProperty(fact => fact.Unit, "CAD"));
+
+        (await LookUp(stock)).Should().Be(1);
+        var moved = await Stated();
+        moved.Id.Should().NotBe(first.Id);
+        moved.Unit.Should().Be("CAD");
+        moved.Quarter.Should().Be(90_195m);
+    }
+
+    // Read stores the unit LookUp checks (including null when filed in two currencies), so a repeat sweep skips unchanged rows.
+    [Theory]
+    [InlineData(false, "USD")]
+    [InlineData(true, null)]
+    public async Task LookUp_UnchangedUnit_SkipsAndRewritesNothing(
+        bool twoCurrencies,
+        string expectedUnit
+    )
+    {
+        var stock = await SeedRestatedYear(318_660, 228_465);
+        if (twoCurrencies)
+            await SeedSecondCurrency(stock, "CAD");
+        await SeedRelease(stock, YearEndReleases.XponentialRevenue);
+
+        (await LookUp(stock)).Should().Be(1);
+        var first = await Stated();
+        first.Unit.Should().Be(expectedUnit);
+
+        (await LookUp(stock)).Should().Be(0);
+        var after = await Stated();
+        after.Id.Should().Be(first.Id);
+        after.CreationTime.Should().Be(first.CreationTime);
+    }
+
+    [Fact]
     public async Task LookUp_ReadsAYearAgainOnlyWhenAnotherTextIsStored()
     {
         var stock = await SeedRestatedYear(318_660, 228_465);
@@ -520,6 +597,52 @@ public class ReleaseStatedRevenueLaneTests : ReleaseStatedRevenueTestBase
 
     private Task<ReleaseStatedRevenue> Stated() =>
         DbContext.Set<ReleaseStatedRevenue>().AsNoTracking().SingleAsync();
+
+    private async Task SeedSecondCurrency(EquityIssuer stock, string unit)
+    {
+        AddQuarters(stock, 228_465, Sales);
+        AddYear(stock, 2023, 318_660, new(2024, 3, 4), Sales);
+        AddYear(stock, 2023, 317_660, new(2025, 3, 14), Sales);
+        // Only the facts just added are unsaved. Reading a navigation of every tracked fact would load it lazily
+        // and change the tracked set under the loop.
+        var added = DbContext
+            .ChangeTracker.Entries<FinancialFact>()
+            .Where(entry => entry.State == EntityState.Added)
+            .Select(entry => entry.Entity)
+            .ToList();
+        foreach (var fact in added)
+            fact.Unit = unit;
+        await DbContext.SaveChangesAsync();
+    }
+
+    private async Task<FirstFiledReleaseOutcome> OutcomeForUsd(EquityIssuer stock)
+    {
+        var stated = await Stated();
+        var usdFacts = await DbContext
+            .Set<FinancialFact>()
+            .AsNoTracking()
+            .Where(fact =>
+                fact.EquityIssuerId == stock.Id
+                && fact.FinancialConceptId == Revenues.Id
+                && fact.Unit == "USD"
+                && fact.PeriodEnd.Year == 2023
+            )
+            .ToListAsync();
+        var annual = usdFacts
+            .Where(fact => fact.FiscalPeriod == SecFiscalPeriod.FullYear)
+            .OrderBy(fact => fact.FiledDate)
+            .First();
+        var quarters = usdFacts
+            .Where(fact => fact.FiscalPeriod != SecFiscalPeriod.FullYear)
+            .Select(fact => new FiledFactVersion(fact))
+            .ToList();
+        var year = new FirstFiledYear<FiledFactVersion>(
+            FirstFiledOutcome.AsFirstFiled,
+            new FiledFactVersion(annual),
+            quarters
+        );
+        return new FirstFiledReleaseChecks([stated]).Of(year);
+    }
 
     // The 2024 report lowers 2023 by 1M. The quarters, in thousands, are as filed.
     private async Task<EquityIssuer> SeedRestatedYear(
