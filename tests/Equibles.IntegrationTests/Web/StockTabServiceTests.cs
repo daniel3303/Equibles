@@ -79,6 +79,100 @@ public class StockTabServiceTests : IDisposable
         _dbContext.Dispose();
     }
 
+    [Fact]
+    public async Task LoadFinancialsTab_ReadsTheFiledNetQuarterBesideABeforeInterestYear()
+    {
+        var issuer = CreateStock();
+        var rows = RecordedBankQuarters.Read(
+            """
+            0000000001-22-000001 10-Q 2022-05-09 2022-01-01 2022-03-31 2022 Q1 NII=31355 NONII=9218 GROSS=33499 IE=2144 AFTER=29463 PROV2=1892 COST=24137 FEE2=2877
+            0000000001-23-000001 10-Q 2023-05-09 2022-01-01 2022-03-31 2022 Q1 NII=31355 NONII=8135 GROSS=33499 IE=2144 AFTER=28638 PROV2=2717 COST=22229 FEE2=1794
+            0000000001-25-000001 10-K 2025-02-28 2022-01-01 2022-12-31 2022 FY NII=141407 NONII=27281 GROSS=157540 IEO=16133 AFTER=133765 PROV2=7642 COST=92970 REV=184821
+            """
+        );
+        var concepts = rows.Select(row => row.Tag)
+            .Distinct()
+            .ToDictionary(
+                tag => tag,
+                tag => new FinancialConcept
+                {
+                    Taxonomy = FactTaxonomy.UsGaap,
+                    Tag = tag,
+                    Label = tag,
+                }
+            );
+        foreach (var (tag, fact) in rows)
+        {
+            fact.EquityIssuerId = issuer.Id;
+            fact.FinancialConcept = concepts[tag];
+            _dbContext.Add(fact);
+        }
+        await _dbContext.SaveChangesAsync();
+
+        var quarter = await _service.LoadFinancialsTab(
+            issuer,
+            FinancialStatementType.IncomeStatement,
+            2022,
+            SecFiscalPeriod.Q1
+        );
+        var revenue = quarter.Lines.Should().ContainSingle(line => line.Label == "Revenue").Which;
+        revenue.HasValue.Should().BeTrue();
+        revenue.Value.Should().Be(39_490_000m);
+        revenue.FiledDate.Should().Be(new DateOnly(2023, 5, 9));
+        revenue.Unit.Should().Be("USD");
+        revenue.Derived.Should().BeFalse();
+        var annual = await _service.LoadFinancialsTab(
+            issuer,
+            FinancialStatementType.IncomeStatement,
+            2022,
+            SecFiscalPeriod.FullYear
+        );
+        annual
+            .Lines.Should()
+            .ContainSingle(line => line.Label == "Revenue")
+            .Which.Value.Should()
+            .Be(184_821_000m);
+    }
+
+    [Theory]
+    [InlineData(false, 20_000_000)]
+    [InlineData(true, 17_284_000)]
+    public async Task LoadFinancialsTab_UsesTheIssuersFiscalYearSourceForBankRevenue(
+        bool yearsFromReports,
+        int expectedRevenue
+    )
+    {
+        var issuer = CreateStock();
+        issuer.FiscalYearEndMonth = 12;
+        issuer.FiscalYearEndDay = 31;
+        if (yearsFromReports)
+            issuer.FiscalYearEndMonthChangedAt = DateTime.UtcNow;
+        var rows = RecordedBankQuarters.Read(RecordedBankQuarters.SplitFourthQuarterBesideNextYearsTotal);
+        var concepts = rows.Select(row => row.Tag)
+            .Distinct()
+            .ToDictionary(
+                tag => tag,
+                tag => new FinancialConcept { Taxonomy = FactTaxonomy.UsGaap, Tag = tag, Label = tag }
+            );
+        foreach (var (tag, fact) in rows)
+        {
+            fact.EquityIssuerId = issuer.Id;
+            fact.FinancialConcept = concepts[tag];
+            _dbContext.Add(fact);
+        }
+        await _dbContext.SaveChangesAsync();
+
+        var quarter = await _service.LoadFinancialsTab(
+            issuer,
+            FinancialStatementType.IncomeStatement,
+            2011,
+            SecFiscalPeriod.Q4
+        );
+
+        quarter.Lines.Should().ContainSingle(line => line.Label == "Revenue")
+            .Which.Value.Should().Be(expectedRevenue);
+    }
+
     // ── Helpers ─────────────────────────────────────────────────────────
 
     private EquityIssuer CreateStock(

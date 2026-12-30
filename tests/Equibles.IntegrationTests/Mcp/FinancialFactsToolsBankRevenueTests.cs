@@ -666,7 +666,9 @@ public class FinancialFactsToolsBankRevenueTests : ParadeDbMcpTestBase
         (await FactsSut().GetFinancialFact("BANK", "revenue", form: "10-K"))
             .Should()
             .NotContain("tag no 'revenue'")
-            .And.Contain("No revenue is shown for FY2021 Q2: the filing tags a fee");
+            .And.Contain(
+                "No revenue is shown for FY2021 Q2: the filing's tagged figure does not cover total bank revenue"
+            );
     }
 
     // Banner's 10-Q of 2022-08-04 tags a contract fee as revenue in both quarters and never tags its noninterest income.
@@ -700,11 +702,13 @@ public class FinancialFactsToolsBankRevenueTests : ParadeDbMcpTestBase
 
             all.Should()
                 .Contain(
-                    "No revenue is shown for FY2022 Q2, FY2021 Q2: the filings tag fees that are only part of the bank's revenue"
+                    "No revenue is shown for FY2022 Q2, FY2021 Q2: the filings' tagged figures do not cover total bank revenue"
                 );
             one.Should()
                 .Contain("No supported 'revenue' total is on record for BANK")
-                .And.Contain("No revenue is shown for FY2021 Q2: the filing tags a fee");
+                .And.Contain(
+                    "No revenue is shown for FY2021 Q2: the filing's tagged figure does not cover total bank revenue"
+                );
             foreach (var answer in new[] { all, one })
                 answer
                     .Should()
@@ -723,7 +727,7 @@ public class FinancialFactsToolsBankRevenueTests : ParadeDbMcpTestBase
             .And.NotContain("| Revenue |");
         (await FactsSut().CompareFinancialFact(["BANK"], "revenue", 2022, "Q2"))
             .Should()
-            .Contain("BANK (tags only a fee that is part of its revenue; no supported total)")
+            .Contain("BANK (the tagged figure does not cover total revenue)")
             .And.NotContain("(no data)");
     }
 
@@ -1092,12 +1096,7 @@ public class FinancialFactsToolsBankRevenueTests : ParadeDbMcpTestBase
     {
         await SeedRecorded(
             "BANK",
-            """
-            0000000001-12-000001 10-K 2012-03-12 2011-10-01 2011-12-31 2011 Q4 NONII=3559 GROSS=18181 IE=4456 AFTER=11107 PROV2=2618 COST=10383 PRETAX=4283 NI=2615 TAX=1668
-            0000000001-13-000003 10-K 2013-03-13 2011-10-01 2011-12-31 2012 FY NII=13725 GROSS=18181 PROV2=2618 PRETAX=4283 NI=2615 REV=20000
-            0000000001-13-000003 10-K 2013-03-13 2011-01-01 2011-12-31 2011 FY NII=55000 NONII=14000
-            0000000001-13-000003 10-K 2013-03-13 2012-01-01 2012-12-31 2012 FY NII=56000 NONII=15000
-            """
+            RecordedBankQuarters.SplitFourthQuarterBesideNextYearsTotal
         );
         await PlaceYears(yearsFromReports);
         const string proven = "$17,284,000";
@@ -1110,6 +1109,38 @@ public class FinancialFactsToolsBankRevenueTests : ParadeDbMcpTestBase
             compared.Should().Contain($"| {proven} |");
         else
             compared.Should().NotContain(proven);
+    }
+
+    [Fact]
+    public async Task Compare_MixedFiscalYearSources_KeepEachIssuersPeriod()
+    {
+        const string rows = RecordedBankQuarters.SplitFourthQuarterBesideNextYearsTotal;
+        await SeedRecorded("REPORT", rows);
+        await PlaceYears(fromReports: true);
+        await SeedRecorded("RECORDED", rows, hasRevenueTag: false);
+
+        var facts = FactsSut();
+        var quarter = await facts.CompareFinancialFact(["REPORT", "RECORDED"], "revenue", 2011, "Q4");
+        quarter.Split('\n')
+            .Should()
+            .ContainSingle(line => line.StartsWith("| REPORT |"))
+            .Which.Should()
+            .Contain("$17,284,000");
+        quarter.Split('\n')
+            .Where(line => line.StartsWith("| RECORDED |"))
+            .Should()
+            .NotContain(line => line.Contains("$17,284,000"));
+
+        foreach (var basis in new[] { "fiscal", "calendar" })
+        {
+            var annual = await facts.CompareFinancialFact(["REPORT", "RECORDED"], "revenue", 2011, basis: basis);
+            foreach (var ticker in new[] { "REPORT", "RECORDED" })
+                annual.Split('\n')
+                    .Should()
+                    .ContainSingle(line => line.StartsWith($"| {ticker} |"))
+                    .Which.Should()
+                    .Contain("$69,000,000");
+        }
     }
 
     // Each quarter's later report moves one part of the sum. Where its filings prove the sum all the same, every tool

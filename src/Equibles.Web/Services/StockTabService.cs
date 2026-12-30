@@ -19,8 +19,10 @@ using Equibles.InsiderTrading.Data.Extensions;
 using Equibles.InsiderTrading.Repositories;
 using Equibles.Prices.Data.Models;
 using Equibles.Prices.Repositories;
+using Equibles.Sec.FinancialFacts.BusinessLogic.Comparison;
 using Equibles.Sec.FinancialFacts.BusinessLogic.Splits;
 using Equibles.Sec.FinancialFacts.Data.Enums;
+using Equibles.Sec.FinancialFacts.Data.Models;
 using Equibles.Sec.FinancialFacts.Data.Statements;
 using Equibles.Sec.FinancialFacts.Repositories;
 using Equibles.Sec.Repositories;
@@ -798,15 +800,7 @@ public class StockTabService
         var statementLines = FinancialStatementConcepts.For(statementType);
         var (taxonomies, tags) = StatementLineFacts.CollectConceptPairs(statementLines);
 
-        var concepts = await _financialConceptRepository
-            .GetMatching(taxonomies, tags)
-            .Select(c => new
-            {
-                c.Id,
-                c.Taxonomy,
-                c.Tag,
-            })
-            .ToListAsync();
+        var concepts = await _financialConceptRepository.Resolve(taxonomies, tags);
         var conceptIdByKey = concepts.ToDictionary(c => (c.Taxonomy, c.Tag), c => c.Id);
         var conceptIds = concepts.Select(c => c.Id).ToHashSet();
 
@@ -900,7 +894,10 @@ public class StockTabService
             );
         // Revenue reads the total its filing proves where a part is tagged above it, the figure the MCP
         // statement tool shows (RevenueTotalProof).
+        List<FinancialFact> bankRevenue = null;
+        BankTopLineFacts.Components bank = null;
         if (statementLines.Any(line => BankTopLine.IsRevenue(line.Concepts)))
+        {
             facts = (
                 await RevenueTotalFacts.Load(
                     _revenueTotalsOptIn,
@@ -909,6 +906,27 @@ public class StockTabService
                     [stock.Id]
                 )
             ).Read(facts);
+            bank = await BankTopLineFacts.Load(
+                _financialFactRepository,
+                _financialConceptRepository,
+                stock.Id
+            );
+            if (bank.StatesBothParts || bank.Proof != BankSumProof.None)
+                bankRevenue = await BankRevenueSeries.Read(
+                    _financialFactRepository,
+                    bank,
+                    concepts,
+                    await RevenueTotalFacts.LoadAlias(
+                        _revenueTotalsOptIn,
+                        _financialFactRepository,
+                        _financialConceptRepository,
+                        [stock.Id]
+                    ),
+                    stock.Id,
+                    firstFiled: null,
+                    yearsFromReports: stock.FiscalYearsFromReports
+                );
+        }
         // A foreign filer's owners' profit tagged with the opposite sign reads the sign its filing
         // proves, as the MCP statement tool reads it (OwnersProfitSign).
         if (
@@ -1030,11 +1048,50 @@ public class StockTabService
                 .ToListAsync()
         ).ToHashSet();
 
+        var statementEnd = latestByConcept
+            .Values.Where(f => f.PeriodType == FactPeriodType.Duration)
+            .Max(f => (DateOnly?)f.PeriodEnd);
+        var resolvedRevenue = bankRevenue?.Find(f =>
+            f.FiscalYear == fiscalYear
+            && f.FiscalPeriod == fiscalPeriod
+            && f.PeriodEnd == statementEnd
+        );
+        // The series can leave an exact net quarter empty beside a before-interest year.
+        // Use the separately confirmed quarter only when both of its spans match the statement.
+        if (resolvedRevenue == null && bankRevenue != null && statementEnd != null)
+        {
+            var standalone = bank.ReadQuartersOnAnotherBasis(bankRevenue)
+                .Where(quarter =>
+                    quarter.Revenue.FiscalYear == fiscalYear
+                    && quarter.Revenue.FiscalPeriod == fiscalPeriod
+                    && quarter.Revenue.PeriodEnd == statementEnd
+                    && !bank.Proof.NeedsTwoReports(quarter.Revenue)
+                    && MatchesStatementSpan(quarter.NetInterestIncome)
+                    && MatchesStatementSpan(quarter.NoninterestIncome)
+                )
+                .Take(2)
+                .ToList();
+            if (standalone is [var quarter])
+                resolvedRevenue = quarter.Revenue;
+        }
+
+        bool MatchesStatementSpan(FinancialFact part) =>
+            latestByConcept.GetValueOrDefault(part.FinancialConceptId) is { } shown
+            && !StatementQuarterDerivation.IsDerived(shown)
+            && shown.Unit == part.Unit
+            && shown.PeriodStart == part.PeriodStart
+            && shown.PeriodEnd == part.PeriodEnd;
+
+        FinancialFact Pick(StatementLine line) =>
+            bankRevenue != null && BankTopLine.IsRevenue(line.Concepts)
+                ? resolvedRevenue
+                : StatementLineFacts.PickFact(line, conceptIdByKey, latestByConcept);
+
         return statementLines
             // A line never reported under its own concepts still shows where its parts sum.
             .Where(line =>
                 StatementLineFacts.IsEverReported(line, conceptIdByKey, everReportedConceptIds)
-                || StatementLineFacts.PickFact(line, conceptIdByKey, latestByConcept) != null
+                || Pick(line) != null
             )
             .Select(line =>
             {
@@ -1043,7 +1100,7 @@ public class StockTabService
                     Label = line.Label,
                     OffStatement = line.IsOffStatement,
                 };
-                var fact = StatementLineFacts.PickFact(line, conceptIdByKey, latestByConcept);
+                var fact = Pick(line);
                 if (fact != null)
                 {
                     row.Label = EsefLineLabels.For(line, fact, conceptIdByKey);

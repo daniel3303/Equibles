@@ -15,11 +15,72 @@ namespace Equibles.Sec.FinancialFacts.BusinessLogic.Comparison;
 /// </summary>
 public static class BankRevenueSeries
 {
+    /// <summary>Read the canonical revenue alias across an issuer's fiscal periods.</summary>
+    /// <param name="financialFactRepository">The repository scoped to the requested knowledge date, when applicable.</param>
+    /// <param name="bank">The issuer's component evidence read at the same knowledge date.</param>
+    /// <param name="concepts">The resolved revenue concepts.</param>
+    /// <param name="totals">The revenue alias's proven totals.</param>
+    /// <param name="issuerId">The issuer whose history is read.</param>
+    /// <param name="firstFiled">The available filing-vintage checks for derived quarters.</param>
+    /// <param name="yearsFromReports">As <see cref="FlowFactRows.Pick"/> takes it.</param>
+    /// <param name="asOriginallyReported">Whether to select the earliest available filing for each period.</param>
+    /// <param name="cancellationToken">Cancels the evidence reads.</param>
+    public static async Task<List<FinancialFact>> Read(
+        FinancialFactRepository financialFactRepository,
+        BankTopLineFacts.Components bank,
+        IReadOnlyCollection<ConceptKey> concepts,
+        ComparableRevenueTotals totals,
+        Guid issuerId,
+        FirstFiledReleaseChecks firstFiled,
+        bool yearsFromReports,
+        bool asOriginallyReported = false,
+        CancellationToken cancellationToken = default
+    )
+    {
+        var rows = await LoadRows(
+            financialFactRepository,
+            bank,
+            concepts,
+            totals,
+            issuerId,
+            firstFiled,
+            yearsFromReports,
+            cancellationToken,
+            asOriginallyReported: asOriginallyReported,
+            includeNative: true
+        );
+        if (
+            asOriginallyReported
+            || !rows.Exists(row =>
+                row.FiscalPeriod == SecFiscalPeriod.FullYear
+                && row.FinancialConceptId != BankTopLine.ConceptId
+            )
+        )
+            return rows;
+
+        var lines = RevenueLines(concepts);
+        return DerivedFourthQuarter.WithoutReplacedYears(
+            await LaterReportRevenueFacts.Replace(
+                financialFactRepository,
+                financialFactRepository.GetReportedStatements(),
+                rows,
+                lines.Select(line => line.Concept.Id).ToList(),
+                lines.ToDictionary(
+                    line => line.Concept.Id,
+                    line => new FinancialConceptAliases.ConceptRef(
+                        line.Concept.Taxonomy,
+                        line.Concept.Tag
+                    )
+                ),
+                cancellationToken
+            )
+        );
+    }
+
     /// <summary>
     /// The bank sum the series shows for one fiscal period, for a reader that holds that period alone; null where it
     /// shows none or works it out from longer figures.
     /// </summary>
-    /// <param name="yearsFromReports">As <see cref="FlowFactRows.Pick"/> takes it.</param>
     public static async Task<FinancialFact> LoadReported(
         StatementFactRepository financialFactRepository,
         FinancialConceptRepository financialConceptRepository,
@@ -31,8 +92,32 @@ public static class BankRevenueSeries
         CancellationToken cancellationToken = default
     )
     {
+        var row = await ReadPeriod(
+            financialFactRepository,
+            financialConceptRepository,
+            revenueTotalsOptIn,
+            issuerId,
+            fiscalYear,
+            period,
+            yearsFromReports,
+            cancellationToken
+        );
+        return row?.FinancialConceptId == BankTopLine.ConceptId ? row : null;
+    }
+
+    internal static async Task<FinancialFact> ReadPeriod(
+        StatementFactRepository financialFactRepository,
+        FinancialConceptRepository financialConceptRepository,
+        RevenueTotalsOptIn revenueTotalsOptIn,
+        Guid issuerId,
+        int fiscalYear,
+        SecFiscalPeriod period,
+        bool yearsFromReports,
+        CancellationToken cancellationToken = default
+    )
+    {
         FinancialConceptAliases.TryResolve(BankTopLine.RevenueAlias, out var refs);
-        var (rows, _) = await LoadRows(
+        var rows = await LoadRows(
             financialFactRepository,
             await BankTopLineFacts.Load(
                 financialFactRepository,
@@ -54,14 +139,13 @@ public static class BankRevenueSeries
             ),
             issuerId,
             firstFiled: null,
-            includeBaselineFourths: false,
             yearsFromReports,
             cancellationToken,
-            row => row.FiscalYear == fiscalYear && row.FiscalPeriod == period
+            row => row.FiscalYear == fiscalYear && row.FiscalPeriod == period,
+            includeNative: true
         );
         return rows.Find(row =>
-            row.FinancialConceptId == BankTopLine.ConceptId
-            && row.FiscalYear == fiscalYear
+            row.FiscalYear == fiscalYear
             && row.FiscalPeriod == period
             && !StatementQuarterDerivation.IsDerived(row)
         );
@@ -85,21 +169,19 @@ public static class BankRevenueSeries
         FirstFiledReleaseChecks firstFiled,
         bool yearsFromReports,
         CancellationToken cancellationToken = default
-    )
-    {
-        var (series, _) = await LoadRows(
-            financialFactRepository,
-            bank,
-            concepts,
-            totals,
-            issuerId,
-            firstFiled,
-            includeBaselineFourths: false,
-            yearsFromReports,
-            cancellationToken
+    ) =>
+        SumsOf(
+            await LoadRows(
+                financialFactRepository,
+                bank,
+                concepts,
+                totals,
+                issuerId,
+                firstFiled,
+                yearsFromReports,
+                cancellationToken
+            )
         );
-        return SumsOf(series);
-    }
 
     /// <summary>
     /// The same rows, with the fiscal years whose fourth quarter the series drops because another figure took the
@@ -126,35 +208,35 @@ public static class BankRevenueSeries
         CancellationToken cancellationToken = default
     )
     {
-        // As in the fact history, a host can own the annual line yet leave a year empty.
-        // Only a figure it supplies for that year can rule out a quarter on another basis.
+        var replacedYears = new HashSet<int>();
+        List<FinancialFact> baselineFourths = yearsFromReports ? [] : null;
         var hostAnnual = annual.Annual(issuerId, AnnualFactsMetric.Revenue);
-        var (series, baselineFourths) = await LoadRows(
+        var series = await LoadRows(
             financialFactRepository,
             bank,
             concepts,
             totals,
             issuerId,
             firstFiled,
-            includeBaselineFourths: true,
             yearsFromReports,
             cancellationToken,
-            row =>
-                statementPeriods.Contains((row.FiscalYear, row.FiscalPeriod))
-                && (
-                    hostAnnual == null
-                    || (
-                        row.FiscalPeriod != SecFiscalPeriod.FullYear
-                        && BankStatedTotals.IsMissing(row, hostAnnual)
-                    )
+            row => statementPeriods.Contains((row.FiscalYear, row.FiscalPeriod)),
+            replacedYears: replacedYears,
+            baselineFourths: baselineFourths,
+            eligibleForFill: row =>
+                hostAnnual == null
+                || (
+                    row.FiscalPeriod != SecFiscalPeriod.FullYear
+                    && BankStatedTotals.IsMissing(row, hostAnnual)
                 )
         );
+        // A held fourth quarter can still be derived by the statement when its annual input was replaced.
         List<FinancialFact> rows =
-            baselineFourths.Count == 0 ? series : [.. series, .. baselineFourths];
+            baselineFourths is { Count: > 0 } ? [.. series, .. baselineFourths] : series;
         // Most series hold no quarter that stands or falls with its year, and need nothing more read.
         var quarters = rows.FindAll(row => row.FiscalPeriod != SecFiscalPeriod.FullYear);
         if (DerivedFourthQuarter.WithoutReplacedYears(quarters).Count == quarters.Count)
-            return (SumsOf(series), []);
+            return (SumsOf(series), replacedYears);
 
         var lines = RevenueLines(concepts);
         var shown = annual.ReplaceAnnual(
@@ -179,14 +261,93 @@ public static class BankRevenueSeries
             .WithoutReplacedYears(shown)
             .ToHashSet<FinancialFact>(ReferenceEqualityComparer.Instance);
         var dropped = quarters.FindAll(row => !kept.Contains(row));
-        return (
-            SumsOf(series.FindAll(row => !dropped.Contains(row))),
-            dropped.Select(row => row.FiscalYear).ToHashSet()
-        );
+        replacedYears.UnionWith(dropped.Select(row => row.FiscalYear));
+        return (SumsOf(series.FindAll(row => !dropped.Contains(row))), replacedYears);
     }
 
     private static List<FinancialFact> SumsOf(List<FinancialFact> rows) =>
         rows.FindAll(row => row.FinancialConceptId == BankTopLine.ConceptId);
+
+    /// <summary>The selected filed revenue rows for the period, with evidence loaded for the whole batch.</summary>
+    internal static async Task<Dictionary<Guid, FinancialFact>> ReadPeriods(
+        StatementFactRepository repository,
+        FinancialConceptRepository conceptRepository,
+        RevenueTotalsOptIn optIn,
+        IReadOnlyCollection<Guid> issuerIds,
+        int year,
+        SecFiscalPeriod period,
+        IReadOnlyDictionary<Guid, bool> yearsFromReports
+    )
+    {
+        if (issuerIds.Count == 0)
+            return [];
+        FinancialConceptAliases.TryResolve(BankTopLine.RevenueAlias, out var refs);
+        var ranked = RevenueLines(
+            await conceptRepository.Resolve(
+                refs.Select(f => f.Taxonomy).Distinct().ToList(),
+                refs.Select(f => f.Tag).Distinct().ToList()
+            )
+        );
+        var lines = ranked.ConvertAll(line => line.Concept);
+        var concepts = lines.ToDictionary(
+            c => c.Id,
+            c => new FinancialConceptAliases.ConceptRef(c.Taxonomy, c.Tag)
+        );
+        var priority = ranked.ToDictionary(line => line.Concept.Id, line => line.Rank);
+        List<FinancialFact> revenue =
+            lines.Count == 0
+                ? []
+                : await repository
+                    .GetConsolidatedByIssuerIds(issuerIds, lines)
+                    .AsNoTracking()
+                    .ToListAsync();
+        var totals = await RevenueTotalFacts.LoadAlias(
+            optIn,
+            repository,
+            conceptRepository,
+            issuerIds,
+            held: revenue
+        );
+        var banks = await BankTopLineFacts.LoadMany(repository, conceptRepository, issuerIds);
+        var byIssuer = revenue.ToLookup(f => f.EquityIssuerId);
+        var rows = banks.ToDictionary(
+            pair => pair.Key,
+            pair =>
+                SelectRows(
+                    pair.Value,
+                    byIssuer[pair.Key].ToList(),
+                    priority,
+                    concepts,
+                    totals,
+                    firstFiled: null,
+                    yearsFromReports[pair.Key],
+                    asOriginallyReported: false
+                )
+        );
+        var stated = await BankStatedTotalFacts.Load(
+            repository,
+            banks.Values.Select(bank => bank.Proof).ToList(),
+            revenue,
+            concepts,
+            figure =>
+                (figure.FiscalYear, figure.FiscalPeriod) == (year, period)
+                && BankStatedTotals.IsMissing(figure, rows[figure.EquityIssuerId])
+        );
+        return rows.Select(pair =>
+                (
+                    pair.Key,
+                    Row: stated
+                        .For(pair.Key)
+                        .Fill(pair.Value)
+                        .Find(f =>
+                            (f.FiscalYear, f.FiscalPeriod) == (year, period)
+                            && !StatementQuarterDerivation.IsDerived(f)
+                        )
+                )
+            )
+            .Where(pair => pair.Row != null)
+            .ToDictionary(pair => pair.Key, pair => pair.Row);
+    }
 
     // The caller's concepts of the revenue alias, each with its rank there.
     private static List<(ConceptKey Concept, int Rank)> RevenueLines(
@@ -206,29 +367,34 @@ public static class BankRevenueSeries
     }
 
     // Every row of the series, the issuer's own tags included.
-    private static async Task<(
-        List<FinancialFact> Series,
-        List<FinancialFact> BaselineFourths
-    )> LoadRows(
-        StatementFactRepository financialFactRepository,
+    private static async Task<List<FinancialFact>> LoadRows(
+        FinancialFactRepository financialFactRepository,
         BankTopLineFacts.Components bank,
         IReadOnlyCollection<ConceptKey> concepts,
         ComparableRevenueTotals totals,
         Guid issuerId,
         FirstFiledReleaseChecks firstFiled,
-        bool includeBaselineFourths,
         bool yearsFromReports,
         CancellationToken cancellationToken,
-        Func<FinancialFact, bool> canFill = null
+        Func<FinancialFact, bool> canFill = null,
+        bool asOriginallyReported = false,
+        bool includeNative = false,
+        HashSet<int> replacedYears = null,
+        List<FinancialFact> baselineFourths = null,
+        Func<FinancialFact, bool> eligibleForFill = null
     )
     {
         bool InScope(FinancialFact row) => canFill == null || canFill(row);
+        bool Eligible(FinancialFact row) => eligibleForFill == null || eligibleForFill(row);
         if (
-            !bank.StatesBothParts
+            !includeNative
+            && !bank.StatesBothParts
             && bank.Proof.Sums.Count == 0
-            && BankStatedCandidates.Of([bank.Proof], InScope).IsEmpty
+            && BankStatedCandidates
+                .Of([bank.Proof], row => InScope(row) && Eligible(row), asOriginallyReported)
+                .IsEmpty
         )
-            return ([], []);
+            return [];
 
         var ranked = RevenueLines(concepts);
         var lines = ranked.ConvertAll(line => line.Concept);
@@ -242,31 +408,63 @@ public static class BankRevenueSeries
             c => c.Id,
             c => new FinancialConceptAliases.ConceptRef(c.Taxonomy, c.Tag)
         );
-        var (facts, priority, withheld) = bank.Read(
+        var rows = SelectRows(
+            bank,
             revenue,
             ranked.ToDictionary(line => line.Concept.Id, line => line.Rank),
             conceptsById,
-            totals
+            totals,
+            firstFiled,
+            yearsFromReports,
+            asOriginallyReported,
+            baselineFourths
         );
-        (facts, withheld) = bank.WithoutContradicted(facts, withheld);
-        var series = Pick(yearsFromReports);
-        // The statement can derive the quarter from its own lines, so the replacement check also needs quarters
-        // that the fiscal-year rules hide. Both picks use the same facts.
-        var baselineFourths =
-            includeBaselineFourths && yearsFromReports
-                ? Pick(useReportedYears: false)
-                    .FindAll(row => row.FiscalPeriod == SecFiscalPeriod.Q4)
-                : [];
-        // A bank's total only its own statement names fills what the finished series still lacks.
+        // A held fourth quarter can still supply an input to check when the statement works it out on its own.
+        var scopedRows = baselineFourths is { Count: > 0 } ? rows.Concat(baselineFourths) : rows;
+        Func<FinancialFact, bool> inScopeOrInput =
+            canFill == null
+                ? InScope
+                : BankStatedTotals.ScopeWithInputs(scopedRows, InScope, asOriginallyReported);
         var stated = await BankStatedTotalFacts.Load(
             financialFactRepository,
             [bank.Proof],
             revenue,
             conceptsById,
-            figure => InScope(figure) && BankStatedTotals.IsMissing(figure, series),
+            figure =>
+                Eligible(figure)
+                && inScopeOrInput(figure)
+                && BankStatedTotals.IsMissing(figure, rows, asOriginallyReported),
+            asOriginallyReported: asOriginallyReported,
             cancellationToken: cancellationToken
         );
-        return (stated.Fill(series), baselineFourths);
+        return replacedYears == null
+            ? stated.Fill(rows, asOriginallyReported)
+            : stated.FillForStatement(rows, baselineFourths ?? [], replacedYears);
+    }
+
+    private static List<FinancialFact> SelectRows(
+        BankTopLineFacts.Components bank,
+        List<FinancialFact> revenue,
+        IReadOnlyDictionary<Guid, int> revenuePriority,
+        IReadOnlyDictionary<Guid, FinancialConceptAliases.ConceptRef> conceptsById,
+        ComparableRevenueTotals totals,
+        FirstFiledReleaseChecks firstFiled,
+        bool yearsFromReports,
+        bool asOriginallyReported,
+        List<FinancialFact> baselineFourths = null
+    )
+    {
+        var (facts, priority, withheld) = bank.Read(revenue, revenuePriority, conceptsById, totals);
+        if (asOriginallyReported)
+            return FlowFactRows.Pick(facts, priority, true, null, yearsFromReports);
+
+        (facts, withheld) = bank.WithoutContradicted(facts, withheld);
+        var rows = Pick(yearsFromReports);
+        if (yearsFromReports && baselineFourths != null)
+            baselineFourths.AddRange(
+                Pick(useReportedYears: false).Where(row => row.FiscalPeriod == SecFiscalPeriod.Q4)
+            );
+        return rows;
 
         List<FinancialFact> Pick(bool useReportedYears) =>
             FlowFactRows.PickWithDerivedQuarters(
