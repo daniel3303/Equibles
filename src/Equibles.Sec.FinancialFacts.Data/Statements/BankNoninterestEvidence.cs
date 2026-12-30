@@ -156,21 +156,20 @@ internal sealed class BankNoninterestEvidence
     private void RejectRepeatedParts(BankSumEvidence evidence, List<Suspect> heldParts)
     {
         foreach (var held in heldParts)
-        foreach (var column in evidence.Columns)
         {
-            if (
-                column.Rank < held.Column.Rank
-                || column.Filed > held.Column.Filed
-                || !column.Period.IsSamePeriodAs(held.Column.Period)
-                || _parts.ContainsKey(column)
-                || evidence.Amount(column, NetInterest) is not { } net
-                || evidence.Amount(column, Noninterest) is not { } part
-                || !FiledBankRevenue.SameWithinRounding(held.Interest.Value, net)
-                || !FiledBankRevenue.SameWithinRounding(held.Part.Value, part)
-                || BankSumProof.Closed(evidence, column) == net + part
-            )
-                continue;
-            _parts.Add(column, evidence.Facts(column, Noninterest)[0]);
+            var repeats = evidence.Columns.Where(column =>
+                column.Rank >= held.Column.Rank
+                && column.Filed <= held.Column.Filed
+                && column.Period.IsSamePeriodAs(held.Column.Period)
+                && !_parts.ContainsKey(column)
+                && evidence.Amount(column, NetInterest) is { } net
+                && evidence.Amount(column, Noninterest) is { } part
+                && FiledBankRevenue.SameWithinRounding(held.Interest.Value, net)
+                && FiledBankRevenue.SameWithinRounding(held.Part.Value, part)
+                && BankSumProof.Closed(evidence, column) != net + part
+            );
+            foreach (var column in repeats)
+                _parts.Add(column, evidence.Facts(column, Noninterest)[0]);
         }
     }
 
