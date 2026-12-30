@@ -128,7 +128,7 @@ internal sealed class BankAnnualBasis(
             && expense is > 0m
             && filed.Value > net
             && FiledBankRevenue.SameWithinRounding(net + expense.Value, filed.Value)
-            ? BankRevenueBasis.BeforeInterest
+                ? BankRevenueBasis.BeforeInterest
             : Matches(filed) ? BankRevenueBasis.Net
             : null;
     }
@@ -140,7 +140,8 @@ internal sealed class BankAnnualBasis(
 
         // A recovery can hold a retagged expense at the filing's year while its other
         // annual figures move. It still proves the basis of this exact filing column.
-        return filed.FiscalPeriod == SecFiscalPeriod.FullYear
+        return
+            filed.FiscalPeriod == SecFiscalPeriod.FullYear
             && expenses.All(fact =>
                 fact.FiscalYear > 0
                 && fact.FiscalPeriod == SecFiscalPeriod.FullYear

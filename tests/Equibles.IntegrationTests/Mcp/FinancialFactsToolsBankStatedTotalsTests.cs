@@ -1886,13 +1886,14 @@ public class FinancialFactsToolsBankStatedTotalsTests(ParadeDbFixture fixture)
 
         foreach (var option in new[] { null, new AsFirstFiledRevenueQuarterOptIn() })
         {
-            var scoped = await Facts(option).GetFinancialFact(
-                "BANK",
-                "revenue",
-                fromDate: "2024-10-01",
-                toDate: "2024-12-31",
-                fiscalPeriod: "Q4"
-            );
+            var scoped = await Facts(option)
+                .GetFinancialFact(
+                    "BANK",
+                    "revenue",
+                    fromDate: "2024-10-01",
+                    toDate: "2024-12-31",
+                    fiscalPeriod: "Q4"
+                );
             scoped.Should().NotContain("$2,180,000").And.NotContain("-$59,361,000");
             (await StatementRevenue(2024, "Q4", option: option)).Should().BeNull();
         }
