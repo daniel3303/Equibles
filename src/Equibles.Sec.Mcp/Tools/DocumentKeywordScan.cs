@@ -1,9 +1,11 @@
 using System.Text;
 using Equibles.Core.Contracts;
+using Equibles.Mcp;
 using Equibles.Mcp.Helpers;
 using Equibles.Media.BusinessLogic;
 using Equibles.Sec.BusinessLogic.Search;
 using Equibles.Sec.Data.Models;
+using Equibles.Sec.Mcp.Captures;
 using Equibles.Sec.Repositories;
 
 namespace Equibles.Sec.Mcp.Tools;
@@ -99,7 +101,7 @@ internal static class DocumentKeywordScan
         );
         result.AppendLine();
 
-        var clipped = AppendMatchBlocks(
+        var (clipped, blocks) = AppendMatchBlocks(
             result,
             lines,
             matches,
@@ -115,6 +117,14 @@ internal static class DocumentKeywordScan
                 $"_Lines longer than {McpFormat.WholeNumber(maxExcerptChars)} characters are cut around the match (…) — raise maxExcerptChars or use ReadDocumentLines for the full text._"
             );
 
+        McpResultCapture.Record(
+            new DocumentExactMatchCapture(
+                document.Id,
+                document.DocumentType,
+                blocks,
+                allMatches.Count
+            )
+        );
         return new KeywordScanResult(result.ToString(), false);
     }
 
@@ -163,8 +173,9 @@ internal static class DocumentKeywordScan
     // with a link anchored on the block's line span and its first matched line's full text. A block
     // that starts inside a table is led by that table's opening rows.
     // A positive maxExcerptChars cuts every printed line to it (a filing whose lines are whole
-    // paragraphs otherwise prints thousands of characters per match); returns whether it cut one.
-    internal static bool AppendMatchBlocks(
+    // paragraphs otherwise prints thousands of characters per match). Returns whether it cut one, and
+    // the printed blocks in document order.
+    internal static (bool Clipped, IReadOnlyList<DocumentExactMatchSpan> Blocks) AppendMatchBlocks(
         StringBuilder result,
         string[] lines,
         List<int> matches,
@@ -175,6 +186,7 @@ internal static class DocumentKeywordScan
     )
     {
         var clipped = false;
+        var blocks = new List<DocumentExactMatchSpan>();
         var matchSet = matches.ToHashSet();
         var linesToPrint = new SortedSet<int>();
         foreach (var lineIndex in matches)
@@ -194,15 +206,7 @@ internal static class DocumentKeywordScan
         {
             if (previous.HasValue && lineIndex > previous.Value + 1)
             {
-                AppendBlockLink(
-                    result,
-                    lines,
-                    document,
-                    linkBuilder,
-                    blockStart,
-                    previous,
-                    blockFirstMatch
-                );
+                CloseBlock();
                 result.AppendLine();
                 blockStart = null;
                 blockFirstMatch = null;
@@ -229,17 +233,24 @@ internal static class DocumentKeywordScan
             previous = lineIndex;
         }
 
-        AppendBlockLink(
-            result,
-            lines,
-            document,
-            linkBuilder,
-            blockStart,
-            previous,
-            blockFirstMatch
-        );
+        CloseBlock();
         result.AppendLine();
-        return clipped;
+        return (clipped, blocks);
+
+        void CloseBlock()
+        {
+            if (blockStart == null || previous == null || blockFirstMatch == null)
+                return;
+
+            // Line numbers are rendered 1-based; the span and its link get the same basis.
+            var block = new DocumentExactMatchSpan(
+                blockStart.Value + 1,
+                previous.Value + 1,
+                blockFirstMatch.Value + 1
+            );
+            blocks.Add(block);
+            AppendBlockLink(result, lines, document, linkBuilder, block);
+        }
     }
 
     // A matched line cut to maxChars around its first match, so the hit always stays in view (a
@@ -302,25 +313,17 @@ internal static class DocumentKeywordScan
         string[] lines,
         Document document,
         IDocumentExcerptLinkBuilder linkBuilder,
-        int? blockStart,
-        int? blockEnd,
-        int? blockFirstMatch
+        DocumentExactMatchSpan block
     )
     {
-        if (
-            linkBuilder == null
-            || blockStart == null
-            || blockEnd == null
-            || blockFirstMatch == null
-        )
+        if (linkBuilder == null)
             return;
 
-        // Line numbers are rendered 1-based; the builder gets the same basis.
         var url = linkBuilder.BuildExcerptUrl(
             document,
-            blockStart.Value + 1,
-            blockEnd.Value + 1,
-            lines[blockFirstMatch.Value]
+            block.FromLine,
+            block.ToLine,
+            lines[block.FirstMatchLine - 1]
         );
         if (url != null)
             result.AppendLine($"Link: {url}");
