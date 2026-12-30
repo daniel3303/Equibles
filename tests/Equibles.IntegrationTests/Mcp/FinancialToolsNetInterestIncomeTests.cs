@@ -600,6 +600,145 @@ public class FinancialToolsNetInterestIncomeTests : ParadeDbMcpTestBase
     }
 
     [Fact]
+    public async Task AnnualGrossInterestNote_FactComparisonAndStatementsUseTheSameProof()
+    {
+        var bank = EquityIssuerSeed.Create(
+            Id: Guid.NewGuid(),
+            Ticker: "BNKP",
+            Name: "Regional Bank Partition",
+            Cik: "0000900004"
+        );
+        DbContext.Set<EquityIssuer>().Add(bank);
+        foreach (var filing in AnnualBankInterestRows.Rows.GroupBy(row => row.Filed))
+        {
+            var document = FactDocumentSeed.Filing(
+                bank,
+                filing.First().Form,
+                "Quarterly financial data"
+            );
+            document.AccessionNumber = $"0000900004-{filing.Key.Replace("-", "")}";
+            document.ReportingDate = DateOnly.Parse(filing.Key);
+            document.ReportingForDate = DateOnly.Parse(
+                filing.Key switch
+                {
+                    AnnualBankInterestRows.NoteDate => "2012-12-31",
+                    "2012-05-10" => "2012-03-31",
+                    _ => filing.Max(row => row.End)!,
+                }
+            );
+            DbContext.Add(document);
+            foreach (var row in filing)
+            {
+                Add("InterestIncomeExpenseNet", row.NetTag);
+                Add("InterestExpense", row.Expense);
+                Add("NoninterestIncome", row.Other);
+                if (row.Gross is { } gross)
+                    Add("InterestAndDividendIncomeOperating", gross);
+
+                void Add(string tag, decimal thousands) =>
+                    DbContext.Add(
+                        new FinancialFact
+                        {
+                            EquityIssuerId = bank.Id,
+                            FinancialConceptId = Concept(tag).Id,
+                            DocumentId = document.Id,
+                            Unit = "USD",
+                            PeriodType = FactPeriodType.Duration,
+                            PeriodStart = DateOnly.Parse(row.Start),
+                            PeriodEnd = DateOnly.Parse(row.End),
+                            Value = thousands * 1_000m,
+                            FiscalYear = 2011,
+                            FiscalPeriod = row.Period,
+                            Form = row.Form,
+                            FiledDate = document.ReportingDate,
+                            AccessionNumber = document.AccessionNumber,
+                        }
+                    );
+            }
+        }
+        await DbContext.SaveChangesAsync();
+
+        var facts = await FactsSut()
+            .GetFinancialFact("BNKP", "net-interest-income", asOriginallyReported: true);
+        facts
+            .Should()
+            .Contain(
+                "| 2011-01-01 | 2011-03-31 | 2011 | Q1 | $34,872,000 | USD | 10-Q | 2012-05-10 |"
+            )
+            .And.Contain("$34,538,000")
+            .And.Contain("$33,869,000")
+            .And.Contain("$34,067,000 (calculated)")
+            .And.Contain("$137,346,000")
+            .And.Contain("less the first nine months")
+            .And.NotContain("$40,259,000");
+        var netConceptId = Concept("InterestIncomeExpenseNet").Id;
+        var raw = await new FinancialFactRepository(DbContext)
+            .GetConsolidatedByIssuerId(bank.Id)
+            .Where(f =>
+                f.FinancialConceptId == netConceptId && f.FiscalPeriod == SecFiscalPeriod.Q4
+            )
+            .Select(f => f.Value)
+            .SingleAsync();
+        raw.Should().Be(40_259_000m);
+        var annualOnly = await FactsSut()
+            .GetFinancialFact("BNKP", "net-interest-income", form: "10-K");
+        annualOnly
+            .Should()
+            .Contain("$137,346,000")
+            .And.NotContain("10-Q")
+            .And.NotContain("$34,067,000")
+            .And.NotContain("$40,259,000");
+
+        var compared = await FactsSut()
+            .CompareFinancialFact(["BNKP"], "net-interest-income", 2011, "Q4");
+        compared
+            .Should()
+            .Contain("$34,067,000 (calculated)")
+            .And.Contain("less the first nine months");
+        var statement = await StatementSut()
+            .GetFinancialStatement("BNKP", "income", 2011, "Q4", asOf: "2013-02-25");
+        statement
+            .Should()
+            .Contain("| Net Interest Income | $34,067,000 | USD | Calculated |")
+            .And.Contain("less the first nine months")
+            .And.NotContain("| Revenue | $51,833,000");
+        var beforeNote = await StatementSut()
+            .GetFinancialStatement("BNKP", "income", 2011, "Q4", asOf: "2013-02-24");
+        beforeNote.Should().NotContain("$40,259,000").And.NotContain("less the first nine months");
+        var annualBeforeNote = await StatementSut()
+            .GetFinancialStatement("BNKP", "income", 2011, "FY", asOf: "2013-02-24");
+        annualBeforeNote
+            .Should()
+            .Contain(
+                "| Net Interest Income | $137,346,000 | USD | Reported | 2011-01-01 | 2011-12-31 | 10-K | 2012-02-29 |"
+            );
+        var beforeQ1 = await StatementSut()
+            .GetFinancialStatement("BNKP", "income", 2011, "Q1", asOf: "2012-05-09");
+        beforeQ1.Should().NotContain("$34,872,000");
+        var firstQ1 = await StatementSut()
+            .GetFinancialStatement("BNKP", "income", 2011, "Q1", asOf: "2012-05-10");
+        firstQ1.Should().Contain("| Net Interest Income | $34,872,000 | USD | Reported |");
+        var revenue = await FactsSut().GetFinancialFact("BNKP", "revenue");
+        revenue
+            .Should()
+            .Contain("$181,403,000")
+            .And.NotContain("$51,833,000")
+            .And.NotContain("$53,205,000")
+            .And.NotContain("$52,953,000")
+            .And.NotContain("$51,269,000");
+        var tab = await TabSut()
+            .LoadFinancialsTab(
+                bank,
+                FinancialStatementType.IncomeStatement,
+                2011,
+                SecFiscalPeriod.Q4
+            );
+        var net = tab.Lines.Single(row => row.Label == "Net Interest Income");
+        net.Value.Should().Be(34_067_000m);
+        net.CalculationNote.Should().Contain("less the first nine months");
+    }
+
+    [Fact]
     public async Task GetFinancialFact_EightRecordedPeriods_NormalizesDirectShiftedAndDerived()
     {
         await SeedEightPeriods();
