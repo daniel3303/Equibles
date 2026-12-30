@@ -98,6 +98,88 @@ public partial class NormalizedNetInterestIncomeTests
     }
 
     [Fact]
+    public void Read_AnnualNotesWithAnOlderNetOnlyConflict_WithholdsFourthQuarter()
+    {
+        var evidence = AnnualPartitionFacts();
+        var annual = NiiFacts(evidence).Single(f => f.FiledDate == new DateOnly(2012, 2, 29));
+        evidence.AddRange(
+            Column(
+                IssuerA,
+                annual.AccessionNumber,
+                annual.Form,
+                "2012-02-29",
+                "2011-10-01",
+                "2011-12-31",
+                2011,
+                SecFiscalPeriod.Q4,
+                annual.DocumentId,
+                (NetInterestTag, 34_100)
+            )
+        );
+
+        var reading = NormalizedNetInterestIncome.Read(NiiFacts(evidence), evidence);
+        reading.Facts.Should().NotContain(f => f.FiscalPeriod == SecFiscalPeriod.Q4);
+        reading
+            .WithheldPeriods.Should()
+            .Contain(p => p.Start == new DateOnly(2011, 10, 1) && p.End == new DateOnly(2011, 12, 31));
+    }
+
+    [Theory]
+    [InlineData(InterestExpenseTag, 6_193, "2011-10-01", "2011-12-31", false)]
+    [InlineData(GrossInterestTag, 40_260, "2011-10-01", "2011-12-31", false)]
+    [InlineData(InterestExpenseTag, 6_193, "2011-10-02", "2011-12-31", false)]
+    [InlineData(InterestExpenseTag, 6_192, "2011-10-01", "2011-12-31", true)]
+    [InlineData(GrossInterestTag, 40_259, "2011-10-01", "2011-12-31", true)]
+    [InlineData(GrossInterestTag, 42_000, "2012-01-01", "2012-03-31", true)]
+    public void Read_AnnualNotesChecksOnlyStatedAmountsForTheQuarter(
+        string tag,
+        int thousands,
+        string start,
+        string end,
+        bool expected
+    )
+    {
+        var evidence = AnnualPartitionFacts();
+        evidence.AddRange(
+            Column(
+                IssuerA,
+                "20120420",
+                DocumentType.EightK,
+                "2012-04-20",
+                start,
+                end,
+                2012,
+                SecFiscalPeriod.FullYear,
+                Guid.NewGuid(),
+                (tag, thousands)
+            )
+        );
+        evidence.AddRange(
+            Column(
+                IssuerA,
+                "20120510",
+                DocumentType.TenQ,
+                "2012-05-10",
+                "2012-01-01",
+                "2012-03-31",
+                2012,
+                SecFiscalPeriod.Q1,
+                Guid.NewGuid(),
+                (NetInterestTag, 33_321)
+            )
+        );
+
+        var reading = NormalizedNetInterestIncome.Read(NiiFacts(evidence), evidence);
+        reading.Facts.Any(f => f.Value == 34_067_000m).Should().Be(expected);
+        reading
+            .WithheldPeriods.Any(p =>
+                p.Start == new DateOnly(2011, 10, 1) && p.End == new DateOnly(2011, 12, 31)
+            )
+            .Should().Be(!expected);
+        reading.Facts.Should().Contain(f => f.Value == 33_321_000m);
+    }
+
+    [Fact]
     public void Read_AnnualNotesTagFourQuartersGross_PrefersReportedNetsAndCalculatesFourthQuarter()
     {
         var evidence = AnnualPartitionFacts();

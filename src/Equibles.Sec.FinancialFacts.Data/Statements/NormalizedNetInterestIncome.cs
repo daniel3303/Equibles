@@ -414,7 +414,13 @@ public static class NormalizedNetInterestIncome
             }
             if (evidence.GrossInterestPartitions.TryGetValue(column, out var block))
             {
-                evaluated[column] = EvaluatePartition(evidence, partitionVersions, column, block);
+                evaluated[column] = EvaluatePartition(
+                    evidence,
+                    partitionVersions,
+                    column,
+                    block,
+                    MatchesForm
+                );
                 continue;
             }
             if (evidence.RawNetInterestAmount(column) is { } direct)
@@ -615,7 +621,8 @@ public static class NormalizedNetInterestIncome
         BankSumEvidence evidence,
         ILookup<RevenuePeriod, Column> versions,
         Column column,
-        BankGrossInterestPartition block
+        BankGrossInterestPartition block,
+        Func<Column, bool> matchesForm
     )
     {
         var expected = BankGrossInterestPartition.TaggedQuarter(evidence, column).Value;
@@ -635,7 +642,8 @@ public static class NormalizedNetInterestIncome
             );
         if (
             column == block.Quarters[3]
-            && block.CalculateFourthQuarter(evidence, versions, expected) is { } calculation
+            && block.CalculateFourthQuarter(evidence, versions, expected, matchesForm)
+                is { } calculation
         )
             return new(
                 column,

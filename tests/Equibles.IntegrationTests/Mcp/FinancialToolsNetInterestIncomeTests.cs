@@ -599,8 +599,10 @@ public class FinancialToolsNetInterestIncomeTests : ParadeDbMcpTestBase
         return (bankA, bankB);
     }
 
-    [Fact]
-    public async Task AnnualGrossInterestNote_FactComparisonAndStatementsUseTheSameProof()
+    private async Task<EquityIssuer> SeedAnnualPartition(
+        bool mixedFiscalStamps = false,
+        bool reverse = false
+    )
     {
         var bank = EquityIssuerSeed.Create(
             Id: Guid.NewGuid(),
@@ -609,8 +611,10 @@ public class FinancialToolsNetInterestIncomeTests : ParadeDbMcpTestBase
             Cik: "0000900004"
         );
         DbContext.Set<EquityIssuer>().Add(bank);
-        foreach (var filing in AnnualBankInterestRows.Rows.GroupBy(row => row.Filed))
+        var rows = reverse ? AnnualBankInterestRows.Rows.Reverse() : AnnualBankInterestRows.Rows;
+        foreach (var filing in rows.GroupBy(row => row.Filed))
         {
+            var useFilingStamp = mixedFiscalStamps && filing.Key == AnnualBankInterestRows.NoteDate;
             var document = FactDocumentSeed.Filing(
                 bank,
                 filing.First().Form,
@@ -647,8 +651,8 @@ public class FinancialToolsNetInterestIncomeTests : ParadeDbMcpTestBase
                             PeriodStart = DateOnly.Parse(row.Start),
                             PeriodEnd = DateOnly.Parse(row.End),
                             Value = thousands * 1_000m,
-                            FiscalYear = 2011,
-                            FiscalPeriod = row.Period,
+                            FiscalYear = useFilingStamp ? 2012 : 2011,
+                            FiscalPeriod = useFilingStamp ? SecFiscalPeriod.FullYear : row.Period,
                             Form = row.Form,
                             FiledDate = document.ReportingDate,
                             AccessionNumber = document.AccessionNumber,
@@ -657,6 +661,79 @@ public class FinancialToolsNetInterestIncomeTests : ParadeDbMcpTestBase
             }
         }
         await DbContext.SaveChangesAsync();
+        return bank;
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Compare_AnnualNoteUsesTheRequestedFiscalSlice(bool reverse)
+    {
+        var bank = await SeedAnnualPartition(mixedFiscalStamps: true, reverse: reverse);
+        AddColumn(
+            bank,
+            "0000900004-20130225",
+            DocumentType.TenK,
+            "2013-02-25",
+            "2012-01-01",
+            "2012-12-31",
+            2012,
+            SecFiscalPeriod.FullYear,
+            ("InterestIncomeExpenseNet", 140_000)
+        );
+        await DbContext.SaveChangesAsync();
+
+        var q4 = await FactsSut().CompareFinancialFact(["BNKP"], "net-interest-income", 2012, "Q4");
+        q4.Should().Contain("No company reported").And.NotContain("$34,067,000");
+        var annual = await FactsSut().CompareFinancialFact(["BNKP"], "net-interest-income", 2012, "FY");
+        annual.Should().Contain("$140,000,000");
+
+        AddColumn(
+            bank,
+            "0000900004-20130225",
+            DocumentType.TenK,
+            "2013-02-25",
+            "2012-10-01",
+            "2012-12-31",
+            2012,
+            SecFiscalPeriod.FullYear,
+            ("InterestIncomeExpenseNet", 35_000)
+        );
+        await DbContext.SaveChangesAsync();
+        var promoted = await FactsSut()
+            .CompareFinancialFact(["BNKP"], "net-interest-income", 2012, "Q4");
+        promoted.Should().Contain("$35,000,000").And.NotContain("$34,067,000");
+    }
+
+    [Fact]
+    public async Task AnnualGrossInterestNote_LaterExpenseConflictRespectsKnownOn()
+    {
+        var bank = await SeedAnnualPartition();
+        AddColumn(
+            bank,
+            "0000900004-20130226",
+            DocumentType.EightK,
+            "2013-02-26",
+            "2011-10-01",
+            "2011-12-31",
+            2011,
+            SecFiscalPeriod.Q4,
+            ("InterestExpense", 6_193)
+        );
+        await DbContext.SaveChangesAsync();
+
+        var before = await StatementSut()
+            .GetFinancialStatement("BNKP", "income", 2011, "Q4", asOf: "2013-02-25");
+        before.Should().Contain("| Net Interest Income | $34,067,000 | USD | Calculated |");
+        var after = await StatementSut()
+            .GetFinancialStatement("BNKP", "income", 2011, "Q4", asOf: "2013-02-26");
+        after.Should().NotContain("| Net Interest Income |").And.NotContain("$34,067,000");
+    }
+
+    [Fact]
+    public async Task AnnualGrossInterestNote_FactComparisonAndStatementsUseTheSameProof()
+    {
+        var bank = await SeedAnnualPartition();
 
         var facts = await FactsSut()
             .GetFinancialFact("BNKP", "net-interest-income", asOriginallyReported: true);

@@ -149,20 +149,20 @@ internal sealed record BankGrossInterestPartition(
     internal QuarterCalculation CalculateFourthQuarter(
         BankSumEvidence evidence,
         ILookup<RevenuePeriod, Column> versions,
-        InterestAmounts fourth
+        InterestAmounts fourth,
+        Func<Column, bool> matchesForm
     )
     {
-        // A separately stated fourth quarter can contradict the calculation even if it is older than the note.
+        // A filing can contradict one line of the calculation even when it cannot supply a replacement.
+        var fourthPeriod = Quarters[3].Period;
         if (
-            versions[Quarters[3].Period]
-                .Any(c =>
-                    c.IsPeriodic
-                    && c.Filed >= c.Period.End
-                    && !evidence.GrossColumns.Contains(c)
-                    && DocumentOf(evidence, c) != null
-                    && ReportedAmounts(evidence, c) is { } reported
-                    && reported != fourth
-                )
+            evidence.Columns.Any(c =>
+                c.Period.IsSamePeriodAs(fourthPeriod)
+                && matchesForm(c)
+                && c.Filed >= c.Period.End
+                && !evidence.GrossColumns.Contains(c)
+                && Contradicts(evidence, c, fourth)
+            )
         )
             return null;
 
@@ -256,7 +256,8 @@ internal sealed record BankGrossInterestPartition(
             return evidence
                 .DisprovedBy[column]
                 .Any(previous => previous.ReconciledNet != expected.Net);
-        return evidence.RawNetInterestAmount(column) != expected.Net
+        return evidence.States(column, NetInterest)
+                && evidence.RawNetInterestAmount(column) != expected.Net
             || evidence.States(column, InterestExpense)
                 && evidence.Amount(column, InterestExpense) != expected.Expense
             || evidence.States(column, GrossInterest)
