@@ -382,6 +382,8 @@ public class StockPriceTools
                 var renamedRows = new HashSet<string>(StringComparer.Ordinal);
                 // A MIC:TICKER naming a withdrawn line has no current close; its stored history is read elsewhere.
                 var retiredVenues = new List<string>();
+                var capturedRows = new List<LatestClosingPriceRow>();
+                var unresolvedTickers = new List<string>();
                 var hold = await GetHold();
 
                 string AsTyped(string ticker) => dottedSpelling.GetValueOrDefault(ticker) ?? ticker;
@@ -434,6 +436,7 @@ public class StockPriceTools
                     {
                         AnswerOutcome.Mark(AnswerOutcome.UnknownIdentifier, ticker);
                         placeholderByTicker[ticker] = "Not found";
+                        unresolvedTickers.Add(ticker);
                         if (await RetiredVenueRefusal(lookup) is { } retiredVenue)
                             retiredVenues.Add(MarkdownTable.EscapeCell(retiredVenue));
                         if (abroad?.RetiredNote != null)
@@ -580,8 +583,9 @@ public class StockPriceTools
                     var (cutoff, basis, rangeWindow) = yearByTicker[ticker];
                     var rowSymbol =
                         listing.Venue == null && listing.Retired == null ? ticker : listing.Symbol;
+                    var quotationUnit = listing.Venue == null ? null : QuoteUnit(listing.Venue);
                     if (listing.Venue != null)
-                        venueUnits[rowSymbol] = QuoteUnit(listing.Venue);
+                        venueUnits[rowSymbol] = quotationUnit;
                     var missing =
                         listing.Venue != null
                         && missingSessions.TryGetValue(listing.Venue.Id, out var gap)
@@ -605,11 +609,12 @@ public class StockPriceTools
                                 between[listing.Venue.Id],
                                 basis.Start
                             );
-                    changeAcrossSplit |=
+                    var rowChangeAcrossSplit =
                         previousClose == null
                         && previous != null
                         && basis.SplitBoundaryDate is { } boundary
                         && previous.Date < boundary;
+                    changeAcrossSplit |= rowChangeAcrossSplit;
                     var changeCell = "—";
                     var changePctCell = "—";
                     decimal? dayChange = null;
@@ -648,15 +653,38 @@ public class StockPriceTools
                                 range.HighDate,
                                 range.LowDate
                             );
-                    shortWindow |=
+                    var rowShort52WeekWindow =
                         range != null
                         && range.Oldest > cutoff.AddDays(BaselineSlackDays)
                         && !rangeWindow.IsSplitLimited;
+                    var rowSplitLimited52WeekWindow = range != null && rangeWindow.IsSplitLimited;
+                    shortWindow |= rowShort52WeekWindow;
                     splitLimitedWindow |= rangeWindow.IsSplitLimited;
 
                     rowDates.Add(price.Date);
                     if (listing.Venue != null)
                         venueRows.Add((rowSymbol, listing.Venue.Id, price.Date));
+                    capturedRows.Add(
+                        new LatestClosingPriceRow(
+                            price.EquityListingId,
+                            rowSymbol,
+                            ListingName(listing),
+                            listing.Venue != null,
+                            listing.Venue == null ? "USD" : listing.Venue.TradingCurrency,
+                            price.Date,
+                            price.Close,
+                            previousClose,
+                            dayChange,
+                            dayChangePercent,
+                            price.Volume,
+                            range?.High,
+                            range?.Low,
+                            rowShort52WeekWindow,
+                            rowSplitLimited52WeekWindow,
+                            rowChangeAcrossSplit,
+                            quotationUnit
+                        )
+                    );
                     result.AppendLine(
                         $"| {rowSymbol} | {price.Date:yyyy-MM-dd} | {McpFormat.Price(price.Close)} | {changeCell} | {changePctCell} | {McpFormat.WholeNumber(price.Volume)} | {cells.High} | {cells.Low} | {cells.OffHigh} | {cells.AboveLow} | {cells.HighDate} | {cells.LowDate} |"
                     );
@@ -765,6 +793,7 @@ public class StockPriceTools
                 foreach (var segment in invalidSegments.Distinct(StringComparer.Ordinal))
                 {
                     AnswerOutcome.Mark(AnswerOutcome.InvalidInput, segment);
+                    unresolvedTickers.Add(segment);
                     result.AppendLine(
                         PlaceholderRow(MarkdownTable.EscapeCell(segment), "Invalid ticker")
                     );
@@ -823,6 +852,18 @@ public class StockPriceTools
                     result.AppendLine();
                     result.AppendLine(
                         $"Note: only the first {MaxLatestPriceTickers} tickers were read; ask for the other {unread} in another call."
+                    );
+                }
+
+                if (capturedRows.Count > 0)
+                {
+                    McpResultCapture.Record(
+                        new LatestClosingPricesCapture(
+                            capturedRows,
+                            unresolvedTickers,
+                            hold?.Note,
+                            unread
+                        )
                     );
                 }
 
@@ -1497,20 +1538,23 @@ public class StockPriceTools
         );
     }
 
+    private static string ListingName(PricedListing listing) =>
+        listing.Venue != null
+        || string.Equals(
+            UsEquityDirectory.MainLine(listing.Stock)?.Ticker,
+            listing.PriceTicker,
+            StringComparison.OrdinalIgnoreCase
+        )
+            ? listing.Stock.Name
+            : null;
+
     private static StockPriceCaptureListing CaptureListing(PricedListing listing) =>
         new(
             listing.Stock,
             listing.PriceTicker,
             listing.Venue,
             listing.Symbol,
-            listing.Venue != null
-            || string.Equals(
-                UsEquityDirectory.MainLine(listing.Stock).Ticker,
-                listing.PriceTicker,
-                StringComparison.OrdinalIgnoreCase
-            )
-                ? listing.Stock.Name
-                : null,
+            ListingName(listing),
             listing.Venue == null ? null : QuoteUnit(listing.Venue)
         );
 

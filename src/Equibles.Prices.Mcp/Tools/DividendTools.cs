@@ -13,6 +13,7 @@ using Equibles.Errors.Data.Models;
 using Equibles.Mcp;
 using Equibles.Mcp.Contracts;
 using Equibles.Mcp.Helpers;
+using Equibles.Prices.Mcp.Captures;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using ModelContextProtocol.Server;
@@ -210,6 +211,21 @@ public class DividendTools
                     result.AppendLine();
                     result.AppendLine(pagingNote);
                 }
+
+                McpResultCapture.Record(
+                    new DividendHistoryCapture(
+                        listing.Id,
+                        EquityListingSymbol.Display(listing),
+                        label,
+                        venue,
+                        dividends,
+                        total,
+                        offset,
+                        start,
+                        end,
+                        retired?.Note
+                    )
+                );
 
                 return retired.Lead(result.ToString());
             },
