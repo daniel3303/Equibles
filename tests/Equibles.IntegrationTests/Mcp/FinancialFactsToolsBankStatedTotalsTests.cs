@@ -1018,11 +1018,28 @@ public class FinancialFactsToolsBankStatedTotalsTests(ParadeDbFixture fixture)
         var option = new AsFirstFiledRevenueQuarterOptIn();
         var off = await Facts(noted: noted, preliminary: true).GetFinancialFact("BANK", "revenue");
         var on = await Facts(option, noted, preliminary: true).GetFinancialFact("BANK", "revenue");
-        off.Should().Contain("Preliminary, from the earnings release").And.NotContain("$77,000,000");
-        Rows(on).Should().ContainSingle(row => row.Contains("| 2023 | Q4 | $163,028,000"));
+        const string preliminaryHeading = "**Preliminary, from the earnings release:";
+        const string quarter = "| 2023 | Q4 |";
+        off.Should().Contain(preliminaryHeading).And.NotContain("$77,000,000");
+        // The preliminary table repeats the fiscal label for the release's own dates.
+        var sections = on.Split(preliminaryHeading, StringSplitOptions.None);
+        sections.Should().HaveCount(2);
+        Rows(sections[0]).Should().ContainSingle(row => row.Contains(quarter)).Which.Should()
+            .Contain("| 2023-10-01 | 2023-12-31 | 2023 | Q4 | $163,028,000")
+            .And.Contain("(derived, as first filed)");
+        Rows(sections[1]).Should().ContainSingle(row => row.Contains(quarter)).Which.Should()
+            .Contain("| 2023-10-02 | 2024-01-01 | 2023 | Q4 | $163,028,000 | USD |")
+            .And.Contain($"| Revenue (line 10) | 2024-02-01 | {doc.Id} |");
         on.Should().NotContain("$77,000,000");
-        (await Statements(option, noted: noted, preliminary: true).GetFinancialStatement("BANK", "income", 2023, "Q4"))
-            .Should().Contain("| Revenue | $163,028,000 |");
+        var statement = await Statements(option, noted: noted, preliminary: true)
+            .GetFinancialStatement("BANK", "income", 2023, "Q4");
+        var statementSections = statement.Split(preliminaryHeading, StringSplitOptions.None);
+        statementSections.Should().HaveCount(2);
+        statementSections[0].Split('\n').Should().ContainSingle(row => row.StartsWith("| Revenue |"))
+            .Which.Should().Contain("| Revenue | $163,028,000 |")
+            .And.Contain("Derived quarter (as first filed)");
+        statementSections[1].Split('\n').Should().ContainSingle(row => row.StartsWith("| Revenue |"))
+            .Which.Should().Contain($"| Revenue (line 10) | 2024-02-01 | {doc.Id} |");
         var excluded = await Facts(option, noted, preliminary: true)
             .GetFinancialFact("BANK", "revenue", form: "20-F");
         excluded.Should().StartWith("No 'revenue' data found").And.NotContain("Preliminary, from the earnings release");
