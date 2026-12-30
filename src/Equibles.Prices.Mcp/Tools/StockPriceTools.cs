@@ -108,7 +108,7 @@ public class StockPriceTools
     )]
     public Task<string> GetStockPrices(
         [Description(
-            "Stock ticker (AAPL, MSFT; class shares BRK-B or BRK.B), or MIC:TICKER for a non-US listing (XPAR:AIR, XLON:BP, XHKG:00005)"
+            "Stock ticker (AAPL, MSFT; class shares BRK-B or BRK.B), MIC:TICKER for a non-US listing (XPAR:AIR, XLON:BP, XHKG:00005), or a US listing's ID"
         )]
             string ticker,
         [Description("First day, YYYY-MM-DD (default 1 year ago)")] string startDate = null,
@@ -274,7 +274,8 @@ public class StockPriceTools
                 );
             },
             "GetStockPrices",
-            $"ticker: {ticker}"
+            $"ticker: {ticker}",
+            lead: ListingIdLead.For(_commonStockRepository, ticker)
         );
     }
 
@@ -318,12 +319,16 @@ public class StockPriceTools
                 var invalidSegments = new List<string>();
                 foreach (var segment in segments)
                 {
-                    var normalizedTicker = ListingSymbolResolutionExtensions.TryParseCallerVenue(
-                        segment,
-                        out var venueCode,
-                        out var venueTicker
-                    )
-                        ? EquityListingSymbol.Display(venueTicker, null, venueCode)
+                    var normalizedTicker =
+                        ListingSymbolResolutionExtensions.TryParseCallerVenue(
+                            segment,
+                            out var venueCode,
+                            out var venueTicker
+                        )
+                            ? EquityListingSymbol.Display(venueTicker, null, venueCode)
+                        : UsListingId.TryParse(segment, out var listingId)
+                            ? await _commonStockRepository.TradingTickerOf(segment)
+                                ?? listingId.ToString()
                         : TickerNormalizer.NormalizeDashListed(segment);
                     if (normalizedTicker == null)
                     {
@@ -420,7 +425,11 @@ public class StockPriceTools
                     }
                     var (listing, usError, usMiss) = await ResolveTickerOrUsMiss(lookup);
                     var renamed = usMiss
-                        ? await _retiredTickers.AfterMiss(lookup, RetiredTickerRead.LatestPrice)
+                        ? await _retiredTickers.AfterMiss(
+                            _commonStockRepository,
+                            lookup,
+                            RetiredTickerRead.LatestPrice
+                        )
                         : null;
                     if (renamed?.Listing != null)
                     {
@@ -1065,7 +1074,7 @@ public class StockPriceTools
     )]
     public Task<string> GetTechnicalIndicators(
         [Description(
-            "Stock ticker (AAPL, MSFT; class shares BRK-B or BRK.B), or MIC:TICKER for a non-US listing (XPAR:AIR)."
+            "Stock ticker (AAPL, MSFT; class shares BRK-B or BRK.B), MIC:TICKER for a non-US listing (XPAR:AIR), or a US listing's ID."
         )]
             string ticker,
         [Description(
@@ -1214,7 +1223,8 @@ public class StockPriceTools
                 );
             },
             "GetTechnicalIndicators",
-            market == null ? $"ticker: {ticker}" : $"ticker: {ticker}, market: {market}"
+            market == null ? $"ticker: {ticker}" : $"ticker: {ticker}, market: {market}",
+            lead: ListingIdLead.For(_commonStockRepository, ticker)
         );
     }
 
@@ -1533,6 +1543,8 @@ public class StockPriceTools
             .GetByStock(listing.Stock.Id)
             .Where(split => split.EffectiveDate > first && split.EffectiveDate <= last)
             .ToListAsync();
+        if (listing.OwnDays != null)
+            splits = PriceSeriesSplitScope.OfLine(splits, listing.Retired.Listing);
         var applicable =
             listing.Venue == null
                 ? PriceSeriesSplitScope.ForPriceComparison(splits, listing.PriceTicker)
@@ -1639,6 +1651,8 @@ public class StockPriceTools
             .GetEffectiveByStock(listing.Stock.Id, DateOnly.FromDateTime(DateTime.UtcNow))
             .AsNoTracking()
             .ToListAsync(cancellationToken);
+        if (listing.OwnDays != null)
+            splits = PriceSeriesSplitScope.OfLine(splits, listing.Retired.Listing);
         // The listing whose bars were read, not its ticker, which another process may have changed since it was resolved.
         var listingId = records[0].EquityListingId;
         return PriceBarBreak
@@ -1867,13 +1881,19 @@ public class StockPriceTools
         : $"units of {McpFormat.Invariant(venue.QuoteUnitMultiplier.Value, "0.######")} {venue.TradingCurrency}";
 
     // Untracked, so every request reads the rows as they are stored now, never a copy its context already holds.
-    private IQueryable<EquityDailyStockPrice> Traded(PricedListing listing) =>
-        (
+    private IQueryable<EquityDailyStockPrice> Traded(PricedListing listing)
+    {
+        var bars =
             listing.Venue != null ? _priceRepository.GetTradedByListing(listing.Venue.Id)
             : listing.Retired != null
                 ? _priceRepository.GetTradedByListing(listing.Retired.Listing.Id)
-            : _priceRepository.GetTradedByStock(listing.Stock, listing.PriceTicker)
-        ).AsNoTracking();
+            : _priceRepository.GetTradedByStock(listing.Stock, listing.PriceTicker);
+        if (listing.OwnDays?.From is { } first)
+            bars = bars.Where(p => p.Date >= first);
+        if (listing.OwnDays?.Through is { } last)
+            bars = bars.Where(p => p.Date <= last);
+        return bars.AsNoTracking();
+    }
 
     private IQueryable<EquityDailyStockPrice> Traded(
         PricedListing listing,
@@ -2010,7 +2030,7 @@ public class StockPriceTools
         var hold = await GetHold();
         var bars = Released(Traded(new PricedListing(stock, readTicker, null)), hold);
         if (await bars.AnyAsync())
-            return $" Daily price history is stored for the delisted US listing '{readTicker}', but this server reads prices for current US tickers only.";
+            return $" Daily price history is stored for the delisted US listing '{readTicker}'. Read it by its listing ID, {UsEquityDirectory.MainLine(stock).Id}.";
         return hold == null
             ? $" No daily price history is stored for the delisted US listing '{readTicker}'."
             : null;
@@ -2038,7 +2058,11 @@ public class StockPriceTools
             // provider suffix.
             var retired =
                 includeRetired && usMiss
-                    ? await _retiredTickers.AfterMiss(ticker, RetiredTickerRead.PriceHistory)
+                    ? await _retiredTickers.AfterMiss(
+                        _commonStockRepository,
+                        ticker,
+                        RetiredTickerRead.PriceHistory
+                    )
                     : null;
             if (retired?.Refusal != null)
                 return (null, retired.Refusal, false);
@@ -2048,7 +2072,10 @@ public class StockPriceTools
                         retired.Stock,
                         retired.Listing.Ticker,
                         null,
-                        Retired: retired
+                        Retired: retired,
+                        OwnDays: UsListingId.TryParse(ticker, out _)
+                            ? await _retiredTickers.DaysOf(retired.Listing)
+                            : null
                     ),
                     null,
                     false
@@ -2661,13 +2688,15 @@ public class StockPriceTools
     }
 
     // The exact series a price tool reads: a US filer's listed symbol, or one venue listing. AutoResolvedFrom
-    // is the bare ticker a caller typed when it read the venue listing because no US listing carries it.
+    // is the bare ticker a caller typed when it read the venue listing because no US listing carries it. OwnDays bounds the
+    // bars of a line named by its ID.
     private sealed record PricedListing(
         EquityIssuer Stock,
         string PriceTicker,
         EquityListing Venue,
         string AutoResolvedFrom = null,
-        RetiredTickerMatch Retired = null
+        RetiredTickerMatch Retired = null,
+        UsListingDays OwnDays = null
     )
     {
         public string Symbol => Venue == null ? PriceTicker : EquityListingSymbol.Display(Venue);

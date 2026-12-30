@@ -77,7 +77,7 @@ public class StockOwnershipTools
         "Get every disclosed holder of a stock or ETF listing in one table: 13F institutions, Schedule 13D and 13G filers, insiders (Forms 3, 4, 5) and registered funds (N-PORT). By default one row per holder from its freshest filing, with its other filings and the 13D/G, insider and fund disclosures its 13F report contains nested under it, matched by CIK and SEC reporting links, never by name. Shares are on today's split basis, change is against the same holder's previous filing in the same source, and % Out is of shares outstanding. Funds are never summed: their shares sit inside their advisers' 13F reports. view=ultimate shows the link that put each member under its parent. For the totals use GetOwnershipSummary."
     )]
     public Task<string> GetAllHolders(
-        [Description("Stock or ETF ticker (NVDA, VOO)")] string ticker,
+        [Description("Stock or ETF ticker (NVDA, VOO), or a US listing's ID")] string ticker,
         [Description(
             "all (default), 13f, 13dg (13D and 13G), 13d, 13g, insider, fund or nonus (non-US disclosures, where covered). A single source lists its rows flat, stale ones flagged"
         )]
@@ -103,7 +103,8 @@ public class StockOwnershipTools
                 return retired.Lead(answer);
             },
             "GetAllHolders",
-            $"ticker: {ticker}, source: {source}, view: {view}, holderTypes: {string.Join(",", holderTypes ?? [])}, maxResults: {maxResults}, offset: {offset}"
+            $"ticker: {ticker}, source: {source}, view: {view}, holderTypes: {string.Join(",", holderTypes ?? [])}, maxResults: {maxResults}, offset: {offset}",
+            lead: ListingIdLead.For(_commonStockRepository, ticker)
         );
 
         async Task<string> Read()
@@ -129,7 +130,11 @@ public class StockOwnershipTools
                 await _commonStockRepository.ResolveByTickerForHistory(ticker);
             if (stockError != null)
             {
-                retired = await _retiredTickers.AfterMiss(ticker, RetiredTickerRead.Company);
+                retired = await _retiredTickers.AfterMiss(
+                    _commonStockRepository,
+                    ticker,
+                    RetiredTickerRead.Company
+                );
                 if (retired?.Stock == null)
                     return McpToolExecutor.MarkTickerResolutionError(
                         ticker,
@@ -188,7 +193,7 @@ public class StockOwnershipTools
         "Get who owns a stock, as shares and % of shares outstanding: 13F institutions, insiders (Forms 3, 4, 5, single-class issuers only), 13D/13G blocks no 13F report already holds, and the remaining float, flagged rather than clipped when negative. Registered funds are shown but never summed: their shares sit inside their advisers' 13F reports. Each holder counts once: insiders who file 13Fs, holders a 13F filer reports, and 13D or 13G filers and persons tied to a 13F filer are left out of the other lines, by CIK and SEC reporting links, never by name. A foreign private issuer's count is in ordinary shares, a different unit, so it gets no % or remainder. Also splits the 13F shares by holder type, style and location."
     )]
     public Task<string> GetOwnershipSummary(
-        [Description("Stock or ETF ticker (NVDA, VOO)")] string ticker,
+        [Description("Stock or ETF ticker (NVDA, VOO), or a US listing's ID")] string ticker,
         [Description("default, or ultimate to add the largest ultimate parents")]
             string view = "default"
     )
@@ -202,7 +207,8 @@ public class StockOwnershipTools
                 return retired.Lead(answer);
             },
             "GetOwnershipSummary",
-            $"ticker: {ticker}, view: {view}"
+            $"ticker: {ticker}, view: {view}",
+            lead: ListingIdLead.For(_commonStockRepository, ticker)
         );
 
         async Task<string> Read()
@@ -214,7 +220,11 @@ public class StockOwnershipTools
                 await _commonStockRepository.ResolveByTickerForHistory(ticker);
             if (stockError != null)
             {
-                retired = await _retiredTickers.AfterMiss(ticker, RetiredTickerRead.Company);
+                retired = await _retiredTickers.AfterMiss(
+                    _commonStockRepository,
+                    ticker,
+                    RetiredTickerRead.Company
+                );
                 if (retired?.Stock == null)
                     return McpToolExecutor.MarkTickerResolutionError(
                         ticker,
@@ -243,7 +253,7 @@ public class StockOwnershipTools
     )]
     public Task<string> GetBeneficialOwnership(
         [Description(
-            "Stock or ETF ticker (NVDA, BRK-B), or MIC:TICKER for a non-US listing (XLON:BARC)"
+            "Stock or ETF ticker (NVDA, BRK-B), MIC:TICKER for a non-US listing (XLON:BARC), or a US listing's ID"
         )]
             string ticker,
         [Description(
@@ -262,7 +272,8 @@ public class StockOwnershipTools
                 return retired.Lead(answer);
             },
             "GetBeneficialOwnership",
-            $"ticker: {ticker}, maxResults: {maxResults}, offset: {offset}"
+            $"ticker: {ticker}, maxResults: {maxResults}, offset: {offset}",
+            lead: ListingIdLead.For(_commonStockRepository, ticker)
         );
 
         async Task<string> Read()
@@ -285,7 +296,11 @@ public class StockOwnershipTools
             // After a plain US miss the retired US ticker is tried before a provider suffix, as prices are.
             if (stockError != null)
             {
-                retired = await _retiredTickers.AfterMiss(ticker, RetiredTickerRead.Company);
+                retired = await _retiredTickers.AfterMiss(
+                    _commonStockRepository,
+                    ticker,
+                    RetiredTickerRead.Company
+                );
                 if (retired?.Refusal != null)
                     return McpToolExecutor.MarkTickerResolutionError(ticker, retired.Refusal);
                 if (retired?.Stock != null)

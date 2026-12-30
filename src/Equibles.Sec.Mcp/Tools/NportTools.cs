@@ -119,6 +119,7 @@ public class NportTools
 
                 if (venue == null)
                 {
+                    ticker = await _commonStockRepository.TradingTickerOf(ticker) ?? ticker;
                     string stockError;
                     (stock, stockError) = await _commonStockRepository.ResolveByTicker(ticker);
                     if (stockError != null)
@@ -130,8 +131,11 @@ public class NportTools
                         // Current fund holders need a listing that trades: a retired ticker keeps refusing, saying why.
                         if (venue == null)
                             return MarkdownText(
-                                await _retiredTickers.LiveOnlyMiss(ticker, "current fund holders")
-                                    ?? stockError
+                                await _retiredTickers.LiveOnlyMiss(
+                                    _commonStockRepository,
+                                    ticker,
+                                    "current fund holders"
+                                ) ?? stockError
                             );
                     }
                     else

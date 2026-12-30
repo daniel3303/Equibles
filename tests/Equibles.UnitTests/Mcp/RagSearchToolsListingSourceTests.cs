@@ -306,6 +306,40 @@ public class RagSearchToolsListingSourceTests
             .Be("Note: retired.\n\nNo documents found for ticker GONE".ReplaceLineEndings());
     }
 
+    // LO trades for a fund now. The ID of Lorillard's line lists Lorillard's filings, and no host is asked.
+    [Fact]
+    public async Task ListingId_ListsTheFilingsOfItsOwnCompany()
+    {
+        await using var db = NewDb();
+        var departed = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "LO",
+            Name: "Lorillard, Inc.",
+            Cik: "1424847",
+            Active: false,
+            DelistedOn: new DateOnly(2015, 6, 15)
+        );
+        var fund = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "LO",
+            Name: "Fund trust",
+            Cik: "1722388"
+        );
+        db.AddRange(departed, fund);
+        await db.SaveChangesAsync();
+        var retired = Substitute.For<IRetiredTickerSource>();
+        var id = departed.Presentation.Listing.Id;
+
+        var result = await Sut(db, retiredTickers: retired).ListFilings($"{id}");
+        var unknown = await Sut(db, retiredTickers: retired).ListFilings($"{Guid.Empty}");
+
+        result
+            .Should()
+            .Be(
+                $"Lorillard, Inc. (LO), delisted on 2015-06-15, listing ID {id}\n\nNo documents found for ticker LO".ReplaceLineEndings()
+            );
+        unknown.Should().Be($"No US listing has the listing ID '{Guid.Empty}'.");
+        await retired.DidNotReceiveWithAnyArgs().Resolve(default, default);
+    }
+
     [Fact]
     public async Task RetiredTicker_SearchRefusedByTheHost_AnswersTheRefusal()
     {

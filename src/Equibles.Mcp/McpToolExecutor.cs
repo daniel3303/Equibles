@@ -65,7 +65,7 @@ public static class McpToolExecutor
             AnswerOutcome.Mark(AnswerOutcome.OutsideCoverage, ticker);
             return error;
         }
-        if (!error.EndsWith("is ambiguous.", StringComparison.Ordinal))
+        if (!error.Contains("is ambiguous.", StringComparison.Ordinal))
         {
             AnswerOutcome.Mark(AnswerOutcome.UnknownIdentifier, ticker);
         }

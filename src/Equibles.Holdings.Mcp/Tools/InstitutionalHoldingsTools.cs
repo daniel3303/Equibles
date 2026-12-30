@@ -192,7 +192,7 @@ public class InstitutionalHoldingsTools
         "Get the top institutional holders of a stock or ETF listing from SEC 13F-HR filings, ranked by shares held, with position value, holder CIK and percentage of the common shares 13F filers hold outright (not of shares outstanding). Values normally use report-date closing prices, may fall back to filer values, and can be zero when unavailable. During the newest quarter's filing window, non-ETF primary stocks carry non-filers' prior-quarter positions, marked as carried and valued at their own quarter's close; ETF listings stay as filed. Put/call rows are not ownership and state no percentage. A prior holder whose book is withheld under SEC confidential treatment is named below the list, unranked. Each holder shows its entity type from regulatory records (Form ADV, SEC filer profile, 13D/13G, N-CEN), filtered by holderTypes, and its style band measured from its filed book, filtered by styles."
     )]
     public Task<string> GetTopHolders(
-        [Description("Stock or ETF ticker (AAPL, VOO)")] string ticker,
+        [Description("Stock or ETF ticker (AAPL, VOO), or a US listing's ID")] string ticker,
         [Description(
             "Quarter end, YYYY-MM-DD (default latest, or a delisted company's last quarter on or before the delisting); an off-quarter date reads the nearest report on or before it"
         )]
@@ -212,7 +212,8 @@ public class InstitutionalHoldingsTools
                 return retired.Lead(answer);
             },
             "GetTopHolders",
-            $"ticker: {ticker}, reportDate: {reportDate}, offset: {offset}, holderTypes: {JoinTokens(holderTypes)}, styles: {JoinTokens(styles)}"
+            $"ticker: {ticker}, reportDate: {reportDate}, offset: {offset}, holderTypes: {JoinTokens(holderTypes)}, styles: {JoinTokens(styles)}",
+            lead: ListingIdLead.For(_commonStockRepository, ticker)
         );
 
         async Task<string> Read()
@@ -228,7 +229,11 @@ public class InstitutionalHoldingsTools
                 await _commonStockRepository.ResolveByTickerForHistory(ticker);
             if (stockError != null)
             {
-                retired = await _retiredTickers.AfterMiss(ticker, RetiredTickerRead.Company);
+                retired = await _retiredTickers.AfterMiss(
+                    _commonStockRepository,
+                    ticker,
+                    RetiredTickerRead.Company
+                );
                 if (retired?.Stock == null)
                     return McpToolExecutor.MarkTickerResolutionError(
                         ticker,
@@ -236,6 +241,7 @@ public class InstitutionalHoldingsTools
                     );
                 (stock, readTicker) = (retired.Stock, retired.ReadTicker);
             }
+            ticker = UsListingId.Printed(ticker, readTicker);
 
             var listedTicker = SecondaryTickerPolicy.ResolveListedTicker(stock, readTicker);
             var exactListingScope = SecondaryTickerPolicy.RequiresExactListingScope(
@@ -815,7 +821,7 @@ public class InstitutionalHoldingsTools
         "Get the historical trend of institutional (13F) ownership for a stock or ETF listing by quarter: total shares, position value and filer count. Totals count common-share positions only, not put, call or principal rows; the filer count includes every 13F filer reporting any position, options included. The total share change covers all filers; the like-for-like change covers only filers with a 13F in both quarters. Each quarter notes the filers and shares it excluded and names prior holders under SEC confidential treatment, so missing filings and identity changes are not trades. Values normally use report-date closing prices, may fall back to filer values, and can include zero when unavailable. While the newest quarter's filing window is open, non-ETF primary stocks use a provisional combined view; ETF listings stay as filed."
     )]
     public Task<string> GetInstitutionalOwnershipHistory(
-        [Description("Stock or ETF ticker (AAPL, VOO)")] string ticker,
+        [Description("Stock or ETF ticker (AAPL, VOO), or a US listing's ID")] string ticker,
         [Description("Quarters to return (default 8; clamped to 1-500)")] int maxPeriods = 8
     )
     {
@@ -828,7 +834,8 @@ public class InstitutionalHoldingsTools
                 return retired.Lead(answer);
             },
             "GetInstitutionalOwnershipHistory",
-            $"ticker: {ticker}"
+            $"ticker: {ticker}",
+            lead: ListingIdLead.For(_commonStockRepository, ticker)
         );
 
         async Task<string> Read()
@@ -837,7 +844,11 @@ public class InstitutionalHoldingsTools
                 await _commonStockRepository.ResolveByTickerForHistory(ticker);
             if (stockError != null)
             {
-                retired = await _retiredTickers.AfterMiss(ticker, RetiredTickerRead.Company);
+                retired = await _retiredTickers.AfterMiss(
+                    _commonStockRepository,
+                    ticker,
+                    RetiredTickerRead.Company
+                );
                 if (retired?.Stock == null)
                     return McpToolExecutor.MarkTickerResolutionError(
                         ticker,
@@ -845,6 +856,7 @@ public class InstitutionalHoldingsTools
                     );
                 (stock, readTicker) = (retired.Stock, retired.ReadTicker);
             }
+            ticker = UsListingId.Printed(ticker, readTicker);
 
             var listedTicker = SecondaryTickerPolicy.ResolveListedTicker(stock, readTicker);
             var exactListingScope = SecondaryTickerPolicy.RequiresExactListingScope(
@@ -1068,7 +1080,7 @@ public class InstitutionalHoldingsTools
         "Who holds a stock or ETF listing, by kind of 13F filer, quarter by quarter: each bucket's share of 13F common shares, its like-for-like change, and new and exited filers. Split by holder type (regulatory records, never names), measured style, turnover, horizon, 13F book size, client base, private funds or location. Also gives the active holders' like-for-like change, which leaves index-like books out. The fundtype dimension instead splits registered funds' N-PORT positions by N-CEN fund type (index funds, index ETFs, active ETFs, active funds, unclassified) as a share of shares outstanding; fund positions sit inside their advisers' 13F reports, so never add them to 13F totals."
     )]
     public Task<string> GetHolderMix(
-        [Description("Stock or ETF ticker (NVDA, VOO)")] string ticker,
+        [Description("Stock or ETF ticker (NVDA, VOO), or a US listing's ID")] string ticker,
         [Description(
             "Split holders by: type (holder type, default), style, turnover, horizon, aum (13F book size), client (client base), pf (private funds), country (filer location) or fundtype (registered funds by N-CEN fund type, from N-PORT)"
         )]
@@ -1086,7 +1098,8 @@ public class InstitutionalHoldingsTools
                 return retired.Lead(answer);
             },
             "GetHolderMix",
-            $"ticker: {ticker}, dimension: {dimension}, maxPeriods: {maxPeriods}"
+            $"ticker: {ticker}, dimension: {dimension}, maxPeriods: {maxPeriods}",
+            lead: ListingIdLead.For(_commonStockRepository, ticker)
         );
 
         async Task<string> Read()
@@ -1102,7 +1115,11 @@ public class InstitutionalHoldingsTools
                 await _commonStockRepository.ResolveByTickerForHistory(ticker);
             if (stockError != null)
             {
-                retired = await _retiredTickers.AfterMiss(ticker, RetiredTickerRead.Company);
+                retired = await _retiredTickers.AfterMiss(
+                    _commonStockRepository,
+                    ticker,
+                    RetiredTickerRead.Company
+                );
                 if (retired?.Stock == null)
                     return McpToolExecutor.MarkTickerResolutionError(
                         ticker,
@@ -1110,6 +1127,7 @@ public class InstitutionalHoldingsTools
                     );
                 (stock, readTicker) = (retired.Stock, retired.ReadTicker);
             }
+            ticker = UsListingId.Printed(ticker, readTicker);
             if (fundType)
             {
                 if (_fundOwnershipReader == null)
@@ -1960,7 +1978,7 @@ public class InstitutionalHoldingsTools
         "Lists which institutions added or trimmed a stock in a quarter: the biggest absolute share additions (Top Buyers) and reductions (Top Sellers) versus the previous 13F report date. New positions (Δ = full position) and sold-out positions (Δ = −prior position) require 13F filings in both quarters, so a missing filing is never a full-position buy or sale. A filer that continues under one new CIK is compared through that successor, one split across several is left out; the output counts the filers and shares left out and names the largest. While the newest quarter's filing window is open, results cover only the funds that have already filed (noted in the output). Use this to surface the most actionable quarterly signal from 13F filings. Share changes count common shares only; an option position is not a buy or a sale."
     )]
     public Task<string> GetTopInstitutionalBuyersSellers(
-        [Description("Stock or ETF ticker (AAPL, VOO)")] string ticker,
+        [Description("Stock or ETF ticker (AAPL, VOO), or a US listing's ID")] string ticker,
         [Description(
             "Quarter end, YYYY-MM-DD (default latest, or a delisted company's last quarter on or before the delisting); an off-quarter date reads the nearest report on or before it"
         )]
@@ -1978,7 +1996,8 @@ public class InstitutionalHoldingsTools
                 return retired.Lead(answer);
             },
             "GetTopInstitutionalBuyersSellers",
-            $"ticker: {ticker}"
+            $"ticker: {ticker}",
+            lead: ListingIdLead.For(_commonStockRepository, ticker)
         );
 
         async Task<string> Read()
@@ -1989,7 +2008,11 @@ public class InstitutionalHoldingsTools
                 await _commonStockRepository.ResolveByTickerForHistory(ticker);
             if (stockError != null)
             {
-                retired = await _retiredTickers.AfterMiss(ticker, RetiredTickerRead.Company);
+                retired = await _retiredTickers.AfterMiss(
+                    _commonStockRepository,
+                    ticker,
+                    RetiredTickerRead.Company
+                );
                 if (retired?.Stock == null)
                     return McpToolExecutor.MarkTickerResolutionError(
                         ticker,
@@ -1997,6 +2020,7 @@ public class InstitutionalHoldingsTools
                     );
                 (stock, readTicker) = (retired.Stock, retired.ReadTicker);
             }
+            ticker = UsListingId.Printed(ticker, readTicker);
 
             var listedTicker = SecondaryTickerPolicy.ResolveListedTicker(stock, readTicker);
             var exactListingScope = SecondaryTickerPolicy.RequiresExactListingScope(

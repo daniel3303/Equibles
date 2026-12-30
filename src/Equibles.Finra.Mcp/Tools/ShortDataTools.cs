@@ -84,7 +84,7 @@ public class ShortDataTools
         "Get daily short sale volume history for a stock or ETF listing from FINRA's files: short, short-exempt and total volume, and short % per trading day. Volumes cover trades reported to FINRA facilities (off-exchange/TRF) only, NOT consolidated tape volume, and 40-50% short is the normal market-making baseline, so never quote it as a share of the stock's total volume. This is daily flow, not short interest: use GetShortInterest for positions, GetLargestShortVolume for a market-wide single-day ranking, GetShortSqueezeScores for squeeze candidates."
     )]
     public Task<string> GetShortVolume(
-        [Description("Stock or ETF ticker (AAPL, VOO, GME)")] string ticker,
+        [Description("Stock or ETF ticker (AAPL, VOO, GME), or a US listing's ID")] string ticker,
         [Description("First day, YYYY-MM-DD (default 3 months ago)")] string startDate = null,
         [Description("Last day, YYYY-MM-DD (default latest)")] string endDate = null,
         [Description(
@@ -100,7 +100,11 @@ public class ShortDataTools
                 var retired =
                     stockError == null
                         ? null
-                        : await _retiredTickers.AfterMiss(ticker, RetiredTickerRead.Listing);
+                        : await _retiredTickers.AfterMiss(
+                            _commonStockRepository,
+                            ticker,
+                            RetiredTickerRead.Listing
+                        );
                 if (stockError != null && retired?.Stock == null)
                 {
                     var missError = retired?.Refusal ?? stockError;
@@ -119,9 +123,12 @@ public class ShortDataTools
                 if (rangeError != null)
                     return rangeError;
 
-                var query = _shortVolumeRepository
-                    .GetHistoryByListing(stock, listedTicker)
-                    .Where(d => d.Date >= start && d.Date <= end);
+                // One exact line is read by its own id: its company can have listed the ticker again.
+                var history =
+                    retired == null
+                        ? _shortVolumeRepository.GetHistoryByListing(stock, listedTicker)
+                        : _shortVolumeRepository.GetHistoryByListingId(retired.Listing.Id);
+                var query = history.Where(d => d.Date >= start && d.Date <= end);
 
                 maxResults = McpLimit.Clamp(maxResults);
 
@@ -137,8 +144,7 @@ public class ShortDataTools
                     // the full-universe FINRA daily files were only loaded from a fixed
                     // floor, so an older range would otherwise read as a false factual
                     // "this stock had no short volume" claim.
-                    var earliest = await _shortVolumeRepository
-                        .GetHistoryByListing(stock, listedTicker)
+                    var earliest = await history
                         .OrderBy(d => d.Date)
                         .Select(d => (DateOnly?)d.Date)
                         .FirstOrDefaultAsync();
@@ -158,6 +164,8 @@ public class ShortDataTools
                 var splits = await _stockSplitRepository
                     .GetEffectiveByStock(stock.Id, DateOnly.FromDateTime(DateTime.UtcNow))
                     .ToListAsync();
+                if (retired != null)
+                    splits = PriceSeriesSplitScope.OfLine(splits, retired.Listing);
                 var unresolvedBasis = records.Any(row =>
                     PriceSeriesSplitScope.HasUnresolvedBasis(splits, listedTicker, row.Date)
                 );
@@ -194,7 +202,8 @@ public class ShortDataTools
                 );
             },
             "GetShortVolume",
-            $"ticker: {ticker}"
+            $"ticker: {ticker}",
+            lead: ListingIdLead.For(_commonStockRepository, ticker)
         );
     }
 
@@ -204,7 +213,7 @@ public class ShortDataTools
     )]
     public Task<string> GetShortInterest(
         [Description(
-            "Stock or ETF ticker (AAPL, VOO, GME), or MIC:TICKER for a non-US listing (XTSE:RY)"
+            "Stock or ETF ticker (AAPL, VOO, GME), MIC:TICKER for a non-US listing (XTSE:RY), or a US listing's ID"
         )]
             string ticker,
         [Description("First day, YYYY-MM-DD (default 1 year ago)")] string startDate = null,
@@ -245,7 +254,11 @@ public class ShortDataTools
                 var retired =
                     stockError == null
                         ? null
-                        : await _retiredTickers.AfterMiss(ticker, RetiredTickerRead.Listing);
+                        : await _retiredTickers.AfterMiss(
+                            _commonStockRepository,
+                            ticker,
+                            RetiredTickerRead.Listing
+                        );
                 if (stockError != null && retired?.Stock == null)
                 {
                     if (retired?.Refusal != null)
@@ -277,7 +290,11 @@ public class ShortDataTools
                 if (rangeError != null)
                     return rangeError;
 
-                var history = _shortInterestRepository.GetHistoryByListing(stock, listedTicker);
+                // One exact line is read by its own id: its company can have listed the ticker again.
+                var history =
+                    retired == null
+                        ? _shortInterestRepository.GetHistoryByListing(stock, listedTicker)
+                        : _shortInterestRepository.GetHistoryByListingId(retired.Listing.Id);
                 var query = history.Where(s =>
                     s.SettlementDate >= start && s.SettlementDate <= end
                 );
@@ -314,6 +331,8 @@ public class ShortDataTools
                 var splits = await _stockSplitRepository
                     .GetEffectiveByStock(stock.Id, DateOnly.FromDateTime(DateTime.UtcNow))
                     .ToListAsync();
+                if (retired != null)
+                    splits = PriceSeriesSplitScope.OfLine(splits, retired.Listing);
                 if (
                     calculationRows.Any(row =>
                         PriceSeriesSplitScope.HasUnresolvedBasis(
@@ -399,7 +418,8 @@ public class ShortDataTools
                 return AppendEstimate(answer, estimate);
             },
             "GetShortInterest",
-            $"ticker: {ticker}"
+            $"ticker: {ticker}",
+            lead: ListingIdLead.For(_commonStockRepository, ticker)
         );
     }
 
@@ -990,9 +1010,16 @@ public class ShortDataTools
                 EquityIssuer requestedStock = null;
                 if (!string.IsNullOrWhiteSpace(ticker))
                 {
+                    ticker = await _commonStockRepository.TradingTickerOf(ticker) ?? ticker;
                     var (stock, stockError) = await _commonStockRepository.ResolveByTicker(ticker);
                     if (stockError != null)
-                        return WithListingPointer(ticker, stockError);
+                        return UsListingId.TryParse(ticker, out _)
+                            ? await _retiredTickers.LiveOnlyMiss(
+                                _commonStockRepository,
+                                ticker,
+                                "short-squeeze score"
+                            ) ?? stockError
+                            : WithListingPointer(ticker, stockError);
                     var listingError = FinraTickerScope.IssuerDerivedModelUnavailable(
                         stock,
                         ticker,
