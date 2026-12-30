@@ -77,9 +77,6 @@ public class DividendTools
                 );
                 if (listing == null)
                     return McpToolExecutor.MarkTickerResolutionError(ticker, error);
-                var days = UsListingId.TryParse(ticker, out _)
-                    ? await _retiredTickers.DaysOf(listing)
-                    : UsListingDays.Open;
 
                 var start = startDate.HasValue
                     ? DateOnly.FromDateTime(startDate.Value)
@@ -92,10 +89,8 @@ public class DividendTools
                 var query = _cashDividendRepository.GetHistoryByListing(listing.Id, start, end);
                 if (!venue)
                     query = query.Where(dividend => dividend.Currency == "USD");
-                if (days.From is { } from)
-                    query = query.Where(dividend => dividend.ExDate >= from);
-                if (days.Through is { } through)
-                    query = query.Where(dividend => dividend.ExDate <= through);
+                if (retired?.Days is { } days)
+                    query = days.Own(query, dividend => dividend.ExDate);
                 var total = await query.CountAsync();
                 var dividends = await query.Skip(offset).Take(maxResults).ToListAsync();
 

@@ -326,9 +326,7 @@ public class StockPriceTools
                             out var venueTicker
                         )
                             ? EquityListingSymbol.Display(venueTicker, null, venueCode)
-                        : UsListingId.TryParse(segment, out var listingId)
-                            ? await _commonStockRepository.TradingTickerOf(segment)
-                                ?? listingId.ToString()
+                        : UsListingId.TryParse(segment, out var listingId) ? listingId.ToString()
                         : TickerNormalizer.NormalizeDashListed(segment);
                     if (normalizedTicker == null)
                     {
@@ -423,6 +421,21 @@ public class StockPriceTools
                         );
                         continue;
                     }
+                    // A listing that trades, named by its ID, is read by that ID: its ticker can name two of its
+                    // company's lines. One that ended has no latest close and is refused below.
+                    if (
+                        await _retiredTickers.LineOf(_commonStockRepository, lookup) is
+                        { Listing.Active: true } line
+                    )
+                    {
+                        listingByTicker[ticker] = new PricedListing(
+                            line.Stock,
+                            line.Listing.Ticker,
+                            null,
+                            Line: line
+                        );
+                        continue;
+                    }
                     var (listing, usError, usMiss) = await ResolveTickerOrUsMiss(lookup);
                     var renamed = usMiss
                         ? await _retiredTickers.AfterMiss(
@@ -491,7 +504,7 @@ public class StockPriceTools
                     if (!listingByTicker.TryGetValue(ticker, out var listing))
                         continue;
                     var latestTwo = listing.SeriesId is { } seriesId
-                        ? newestTwo[seriesId].ToList()
+                        ? newestTwo[seriesId].Where(bar => listing.Holds(bar.Date)).ToList()
                         : [];
                     if (latestTwo.Count == 0)
                     {
@@ -580,6 +593,8 @@ public class StockPriceTools
                 );
                 // Two spellings of one venue listing (SAP.DE and XETR:SAP) answer one row.
                 var answeredVenueListings = new HashSet<Guid>();
+                // So do the ticker and the ID of one US listing.
+                var answeredUsListings = new HashSet<Guid>();
                 var venueRows = new List<(string Symbol, Guid ListingId, DateOnly? Date)>();
                 foreach (var ticker in tickerList)
                 {
@@ -602,9 +617,17 @@ public class StockPriceTools
                         continue;
                     EquityDailyStockPrice price = selection.Price;
                     EquityDailyStockPrice previous = selection.Previous;
+                    if (
+                        listing.Venue == null
+                        && listing.Retired == null
+                        && !answeredUsListings.Add(price.EquityListingId)
+                    )
+                        continue;
                     var (cutoff, basis, rangeWindow) = yearByTicker[ticker];
                     var rowSymbol =
-                        listing.Venue == null && listing.Retired == null ? ticker : listing.Symbol;
+                        listing.Venue == null && listing.Retired == null && listing.Line == null
+                            ? ticker
+                            : listing.Symbol;
                     var quotationUnit = listing.Venue == null ? null : QuoteUnit(listing.Venue);
                     if (listing.Venue != null)
                         venueUnits[rowSymbol] = quotationUnit;
@@ -661,7 +684,10 @@ public class StockPriceTools
                         // saying "no row for the session before" about either would be wrong.
                         gapped = true;
                     }
-                    var range = ClosingRange.Of(yearOfCloses[price.EquityListingId]);
+                    var range = ClosingRange.Of(
+                        yearOfCloses[price.EquityListingId]
+                            .Where(close => listing.Holds(close.Date))
+                    );
                     var cells =
                         range == null
                             ? FiftyTwoWeekCells.Empty
@@ -938,7 +964,7 @@ public class StockPriceTools
             );
         }
         var applicableSplits = PriceSeriesSplitScope.ForPriceComparison(
-            issuerSplits,
+            listing.OwnSplits(issuerSplits),
             listing.PriceTicker
         );
         return new PriceYear(
@@ -1543,11 +1569,12 @@ public class StockPriceTools
             .GetByStock(listing.Stock.Id)
             .Where(split => split.EffectiveDate > first && split.EffectiveDate <= last)
             .ToListAsync();
-        if (listing.OwnDays != null)
-            splits = PriceSeriesSplitScope.OfLine(splits, listing.Retired.Listing);
         var applicable =
             listing.Venue == null
-                ? PriceSeriesSplitScope.ForPriceComparison(splits, listing.PriceTicker)
+                ? PriceSeriesSplitScope.ForPriceComparison(
+                    listing.OwnSplits(splits),
+                    listing.PriceTicker
+                )
                 : splits
                     .Where(split =>
                         split.EquityListingId == listing.Venue.Id || split.EquityListingId == null
@@ -1651,15 +1678,13 @@ public class StockPriceTools
             .GetEffectiveByStock(listing.Stock.Id, DateOnly.FromDateTime(DateTime.UtcNow))
             .AsNoTracking()
             .ToListAsync(cancellationToken);
-        if (listing.OwnDays != null)
-            splits = PriceSeriesSplitScope.OfLine(splits, listing.Retired.Listing);
         // The listing whose bars were read, not its ticker, which another process may have changed since it was resolved.
         var listingId = records[0].EquityListingId;
         return PriceBarBreak
             .Splits(
                 listing.Venue == null
                     ? StoredBarSplitBoundaries.ForUsSeries(
-                        splits,
+                        listing.OwnSplits(splits),
                         listingId,
                         [listing.PriceTicker, await StoredTicker(listingId, cancellationToken)]
                     )
@@ -1885,13 +1910,11 @@ public class StockPriceTools
     {
         var bars =
             listing.Venue != null ? _priceRepository.GetTradedByListing(listing.Venue.Id)
-            : listing.Retired != null
-                ? _priceRepository.GetTradedByListing(listing.Retired.Listing.Id)
+            : (listing.Line?.Listing ?? listing.Retired?.Listing) is { } exact
+                ? _priceRepository.GetTradedByListing(exact.Id)
             : _priceRepository.GetTradedByStock(listing.Stock, listing.PriceTicker);
-        if (listing.OwnDays?.From is { } first)
-            bars = bars.Where(p => p.Date >= first);
-        if (listing.OwnDays?.Through is { } last)
-            bars = bars.Where(p => p.Date <= last);
+        if (listing.Line != null)
+            bars = listing.Line.Days.Own(bars, p => p.Date);
         return bars.AsNoTracking();
     }
 
@@ -2073,9 +2096,9 @@ public class StockPriceTools
                         retired.Listing.Ticker,
                         null,
                         Retired: retired,
-                        OwnDays: UsListingId.TryParse(ticker, out _)
-                            ? await _retiredTickers.DaysOf(retired.Listing)
-                            : null
+                        Line: retired.Days == null
+                            ? null
+                            : new NamedUsLine(retired.Stock, retired.Listing, retired.Days)
                     ),
                     null,
                     false
@@ -2688,15 +2711,15 @@ public class StockPriceTools
     }
 
     // The exact series a price tool reads: a US filer's listed symbol, or one venue listing. AutoResolvedFrom
-    // is the bare ticker a caller typed when it read the venue listing because no US listing carries it. OwnDays bounds the
-    // bars of a line named by its ID.
+    // is the bare ticker a caller typed when it read the venue listing because no US listing carries it. Line is
+    // the listing a caller named by its ID, whose bars keep to its own days.
     private sealed record PricedListing(
         EquityIssuer Stock,
         string PriceTicker,
         EquityListing Venue,
         string AutoResolvedFrom = null,
         RetiredTickerMatch Retired = null,
-        UsListingDays OwnDays = null
+        NamedUsLine Line = null
     )
     {
         public string Symbol => Venue == null ? PriceTicker : EquityListingSymbol.Display(Venue);
@@ -2704,8 +2727,15 @@ public class StockPriceTools
         // The listing whose bars answer, or null when the ticker names no series.
         public Guid? SeriesId =>
             Venue?.Id
+            ?? Line?.Listing.Id
             ?? Retired?.Listing.Id
             ?? EquityDailyStockPriceRepository.FindSeriesListingId(Stock, PriceTicker);
+
+        public bool Holds(DateOnly day) => Line == null || Line.Days.Holds(day);
+
+        // The issuer's splits, less those of another listing under this one's ticker.
+        public IEnumerable<StockSplit> OwnSplits(IEnumerable<StockSplit> splits) =>
+            Line == null ? splits : PriceSeriesSplitScope.OfLine(splits, Line.Listing, Line.Days);
     }
 
     // Listing is set when a bare ticker read its sole listing abroad; otherwise Error is the reply, RetiredNote

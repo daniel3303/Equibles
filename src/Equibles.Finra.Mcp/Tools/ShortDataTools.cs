@@ -128,6 +128,8 @@ public class ShortDataTools
                     retired == null
                         ? _shortVolumeRepository.GetHistoryByListing(stock, listedTicker)
                         : _shortVolumeRepository.GetHistoryByListingId(retired.Listing.Id);
+                if (retired?.Days is { } days)
+                    history = days.Own(history, row => row.Date);
                 var query = history.Where(d => d.Date >= start && d.Date <= end);
 
                 maxResults = McpLimit.Clamp(maxResults);
@@ -164,8 +166,8 @@ public class ShortDataTools
                 var splits = await _stockSplitRepository
                     .GetEffectiveByStock(stock.Id, DateOnly.FromDateTime(DateTime.UtcNow))
                     .ToListAsync();
-                if (retired != null)
-                    splits = PriceSeriesSplitScope.OfLine(splits, retired.Listing);
+                if (retired?.Days != null)
+                    splits = PriceSeriesSplitScope.OfLine(splits, retired.Listing, retired.Days);
                 var unresolvedBasis = records.Any(row =>
                     PriceSeriesSplitScope.HasUnresolvedBasis(splits, listedTicker, row.Date)
                 );
@@ -295,6 +297,8 @@ public class ShortDataTools
                     retired == null
                         ? _shortInterestRepository.GetHistoryByListing(stock, listedTicker)
                         : _shortInterestRepository.GetHistoryByListingId(retired.Listing.Id);
+                if (retired?.Days is { } days)
+                    history = days.Own(history, row => row.SettlementDate);
                 var query = history.Where(s =>
                     s.SettlementDate >= start && s.SettlementDate <= end
                 );
@@ -331,8 +335,8 @@ public class ShortDataTools
                 var splits = await _stockSplitRepository
                     .GetEffectiveByStock(stock.Id, DateOnly.FromDateTime(DateTime.UtcNow))
                     .ToListAsync();
-                if (retired != null)
-                    splits = PriceSeriesSplitScope.OfLine(splits, retired.Listing);
+                if (retired?.Days != null)
+                    splits = PriceSeriesSplitScope.OfLine(splits, retired.Listing, retired.Days);
                 if (
                     calculationRows.Any(row =>
                         PriceSeriesSplitScope.HasUnresolvedBasis(
@@ -1010,20 +1014,31 @@ public class ShortDataTools
                 EquityIssuer requestedStock = null;
                 if (!string.IsNullOrWhiteSpace(ticker))
                 {
-                    ticker = await _commonStockRepository.TradingTickerOf(ticker) ?? ticker;
-                    var (stock, stockError) = await _commonStockRepository.ResolveByTicker(ticker);
+                    const string score = "short-squeeze score";
+                    var line = await _retiredTickers.LineOf(_commonStockRepository, ticker);
+                    if (line is not { Listing.Active: true } && UsListingId.TryParse(ticker, out _))
+                        return await _retiredTickers.LiveOnlyMiss(
+                            _commonStockRepository,
+                            ticker,
+                            score
+                        );
+                    // The score is the company's, measured on its main line.
+                    if (
+                        line != null
+                        && UsEquityDirectory.MainLine(line.Stock).Id != line.Listing.Id
+                    )
+                        return $"{UsListingId.Describe(line.Stock.Name, line.Listing)}: a {score} is computed for a company's main listing only.";
+                    var (stock, stockError) =
+                        line != null
+                            ? (line.Stock, null)
+                            : await _commonStockRepository.ResolveByTicker(ticker);
                     if (stockError != null)
-                        return UsListingId.TryParse(ticker, out _)
-                            ? await _retiredTickers.LiveOnlyMiss(
-                                _commonStockRepository,
-                                ticker,
-                                "short-squeeze score"
-                            ) ?? stockError
-                            : WithListingPointer(ticker, stockError);
+                        return WithListingPointer(ticker, stockError);
+                    ticker = line?.Listing.Ticker ?? ticker;
                     var listingError = FinraTickerScope.IssuerDerivedModelUnavailable(
                         stock,
                         ticker,
-                        "short-squeeze score"
+                        score
                     );
                     if (listingError != null)
                         return listingError;

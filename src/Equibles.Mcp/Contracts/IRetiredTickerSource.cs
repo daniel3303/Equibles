@@ -2,6 +2,7 @@ using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.CommonStocks.Repositories.Extensions;
+using Equibles.CommonStocks.Repositories.Models;
 
 namespace Equibles.Mcp.Contracts;
 
@@ -75,6 +76,12 @@ public sealed record RetiredTickerMatch(
     string Refusal = null
 )
 {
+    /// <summary>
+    /// The days that are the line's own, set when the request named it by its <see cref="UsListingId"/> and null for a
+    /// ticker. Every read of the line's rows keeps to them.
+    /// </summary>
+    public UsListingDays Days { get; init; }
+
     public static RetiredTickerMatch Refused(string refusal) =>
         new(null, null, null, null, refusal);
 }
@@ -84,8 +91,7 @@ public static class RetiredTickerSourceExtensions
     /// <summary>
     /// <see cref="AfterMiss(IRetiredTickerSource, string, RetiredTickerRead)"/>, plus the line a <see cref="UsListingId"/>
     /// names, which needs no source: exactly that line, trading or ended, never the one its company trades today. It has
-    /// no latest price here, because a tool that reads one takes the ticker of a line that trades
-    /// (<see cref="UsListingIdResolutionExtensions.TradingTickerOf"/>).
+    /// no latest price here: a read of a current state asks <see cref="LineOf"/> for a line that trades first.
     /// </summary>
     public static async Task<RetiredTickerMatch> AfterMiss(
         this IRetiredTickerSource source,
@@ -102,7 +108,10 @@ public static class RetiredTickerSourceExtensions
         if (line == null)
             return RetiredTickerMatch.Refused(UsListingId.NotFound(listingId));
         if (read != RetiredTickerRead.Company)
-            return new RetiredTickerMatch(stock, line, line.Ticker, null);
+            return new RetiredTickerMatch(stock, line, line.Ticker, null)
+            {
+                Days = await source.DaysOf(issuers, line),
+            };
         var (company, readTicker, error) = await issuers.ResolveByTickerForHistory(ticker);
         return company == null
             ? RetiredTickerMatch.Refused(error)
@@ -128,17 +137,37 @@ public static class RetiredTickerSourceExtensions
             : $"{UsListingId.Describe(stock.Name, line)}: it no longer trades, so it has no {what}.";
     }
 
-    /// <summary>
-    /// The days that are the line's own: by the host where it says so (<see cref="IUsListingDaysSource"/>), else the
-    /// line's recorded listing dates.
-    /// </summary>
-    public static async Task<UsListingDays> DaysOf(
+    /// <summary>The US listing a request names by its ID, or null for a ticker and for an ID no US listing has.</summary>
+    public static async Task<NamedUsLine> LineOf(
         this IRetiredTickerSource source,
+        EquityIssuerRepository issuers,
+        string requested
+    )
+    {
+        if (!UsListingId.TryParse(requested, out var listingId))
+            return null;
+        var (stock, line) = await issuers.ResolveUsListingById(listingId);
+        return line == null
+            ? null
+            : new NamedUsLine(stock, line, await source.DaysOf(issuers, line));
+    }
+
+    // By the host where it knows better, else by the recorded dates.
+    private static async Task<UsListingDays> DaysOf(
+        this IRetiredTickerSource source,
+        EquityIssuerRepository issuers,
         EquityListing listing
-    ) =>
-        source is IUsListingDaysSource days
-            ? await days.OwnDays(listing)
-            : UsListingDays.Recorded(listing);
+    )
+    {
+        var days = await issuers.GetOwnDays(listing);
+        return source is IUsListingDaysSource host && await host.OwnDays(listing) is { } known
+            ? days with
+            {
+                From = known.From,
+                Through = known.Through,
+            }
+            : days;
+    }
 
     /// <summary>
     /// The retired answer after the tool's own miss, or <c>null</c> without a source. A <c>MIC:TICKER</c> symbol

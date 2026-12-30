@@ -47,49 +47,25 @@ public class CongressionalTradeRepository : BaseRepository<CongressionalTrade>
             .Where(t => t.TransactionDate >= from && t.TransactionDate <= to);
 
     /// <summary>
-    /// The trades of one exact US line. A trade states its company, the filed ticker and the day, never the line, so when
-    /// the company listed the same ticker more than once the day decides: a line has the trades after the one before it
-    /// ended and up to its own end. A blank filed ticker is the company's main line, as in
-    /// <see cref="GetByListing(EquityIssuer, string)"/>. Nothing is attributed where the recorded ends cannot tell the
-    /// lines apart, because any of the trades could be another line's.
+    /// The trades of one exact US line. A trade states its company, the filed ticker and the day, never the line, so it is
+    /// the line's only on a day the line alone held the ticker: one made in a gap between two listings is neither's. A
+    /// blank filed ticker is the company's main line, as in <see cref="GetByListing(EquityIssuer, string)"/>.
     /// </summary>
     public static IQueryable<CongressionalTrade> OfLine(
         IQueryable<CongressionalTrade> trades,
         EquityIssuer stock,
-        EquityListing line
+        EquityListing line,
+        UsListingDays days
     )
     {
         var isMain = UsEquityDirectory.MainLine(stock)?.Id == line.Id;
         var ticker = line.Ticker;
-        var filed = trades.Where(t =>
-            t.EquityIssuerId == stock.Id
-            && (t.FiledTicker == ticker || (isMain && t.FiledTicker == ""))
-        );
-        var others = stock
-            .Securities.SelectMany(security => security.Listings)
-            .Where(other =>
-                other.Id != line.Id
-                && other.MarketCountryCode == "US"
-                && string.Equals(other.Ticker, ticker, StringComparison.OrdinalIgnoreCase)
-            )
-            .ToList();
-        if (others.Count == 0)
-            return filed;
-        var end = line.Active ? null : line.DelistedOn;
-        if (
-            !line.Active && end == null
-            || others.Any(other =>
-                other.Active ? line.Active : other.DelistedOn == null || other.DelistedOn == end
-            )
-        )
-            return filed.Where(t => false);
-
-        var previousEnd = others
-            .Where(other => !other.Active && (end == null || other.DelistedOn < end))
-            .Max(other => other.DelistedOn);
-        return filed.Where(t =>
-            (end == null || t.TransactionDate <= end)
-            && (previousEnd == null || t.TransactionDate > previousEnd)
+        return days.OwnAlone(
+            trades.Where(t =>
+                t.EquityIssuerId == stock.Id
+                && (t.FiledTicker == ticker || (isMain && t.FiledTicker == ""))
+            ),
+            t => t.TransactionDate
         );
     }
 

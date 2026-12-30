@@ -164,7 +164,6 @@ public class RagSearchTools
                 if (parsedTickers != null)
                     return "ticker and excludeTickers cannot be combined.";
 
-                ticker = await _commonStockRepository.TradingTickerOf(ticker) ?? ticker;
                 (var stock, var venue, filer, _, retired, var filerError) = await ResolveFiler(
                     ticker,
                     RetiredTickerRead.FilingSearch
@@ -174,7 +173,9 @@ public class RagSearchTools
 
                 filerTicker = TickerOf(filer, stock);
                 var fund =
-                    venue == null && retired == null ? await ResolveFund(ticker, stock.Id) : null;
+                    venue == null && retired == null
+                        ? await ResolveFund(FundTickerOf(ticker, stock), stock.Id)
+                        : null;
                 outcome = await SearchOrTimeoutFault(
                     () =>
                         fund == null
@@ -498,7 +499,6 @@ public class RagSearchTools
             string recordedLineNotice = null;
             if (!string.IsNullOrWhiteSpace(ticker))
             {
-                ticker = await _commonStockRepository.TradingTickerOf(ticker) ?? ticker;
                 (stock, venue, filer, recordedLineNotice, retired, var filerError) =
                     await ResolveFiler(
                         ticker,
@@ -792,7 +792,8 @@ public class RagSearchTools
             return (null, null, null, null, null, venueError);
         }
 
-        // An ended line is read by its company, whoever has its ticker now, so the ID itself is the scope.
+        // A named listing is read by its company, whoever else has its ticker or files under it, so the ID itself is the
+        // scope.
         if (UsListingId.TryParse(ticker, out var listingId))
         {
             var (company, listing) = await _commonStockRepository.ResolveUsListingById(listingId);
@@ -859,16 +860,26 @@ public class RagSearchTools
 
     // What an answer prints for its scope: the ticker of a listing scoped by its ID.
     private static string TickerOf(string filer, EquityIssuer stock) =>
-        UsListingId.TryParse(filer, out var listingId)
+        NamedListing(filer, stock)?.Ticker ?? filer;
+
+    // A listing that ended names no fund of today, whatever fund has its ticker now.
+    private static string FundTickerOf(string ticker, EquityIssuer stock) =>
+        NamedListing(ticker, stock) is { } listing
+            ? listing.Active
+                ? listing.Ticker
+                : null
+            : ticker;
+
+    private static EquityListing NamedListing(string symbol, EquityIssuer stock) =>
+        UsListingId.TryParse(symbol, out var listingId)
             ? stock
                 .Securities.SelectMany(security => security.Listings)
                 .First(listing => listing.Id == listingId)
-                .Ticker
-            : filer;
+            : null;
 
     // The one fund the asked ticker is a share class of, read before the ticker gives way to its registrant's.
     private async Task<string> ResolveFund(string ticker, Guid issuerId) =>
-        _fundSeriesRepository == null
+        _fundSeriesRepository == null || ticker == null
             ? null
             : await _fundSeriesRepository
                 .ResolveListedClassTicker(ticker, issuerId)

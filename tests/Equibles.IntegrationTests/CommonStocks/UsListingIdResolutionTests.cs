@@ -131,9 +131,9 @@ public class UsListingIdResolutionTests : IDisposable
         error.Should().Be($"Stock '{text}' not found.");
     }
 
-    // A read of a current state takes a ticker that trades. An ended line has none, and says what became of it.
+    // A read of a current state resolves tickers alone. An ended line says what became of it.
     [Fact]
-    public async Task CurrentReads_TakeTheTickerOfALineThatTradesAndNoOther()
+    public async Task CurrentReads_ResolveNoIdAndDescribeAnEndedLine()
     {
         var departed = Departed("LO", "Lorillard, Inc.", "1424847", new DateOnly(2015, 6, 15));
         var fund = Trading("LO", "Fund trust", "1722388");
@@ -146,10 +146,6 @@ public class UsListingIdResolutionTests : IDisposable
         (await _repository.ResolveByTicker(Id(departed)))
             .Error.Should()
             .Be($"Stock '{Id(departed)}' not found.");
-        (await _repository.TradingTickerOf(Id(departed))).Should().BeNull();
-        (await _repository.TradingTickerOf(former.Id.ToString())).Should().BeNull();
-        (await _repository.TradingTickerOf(Id(fund))).Should().Be("LO");
-        (await _repository.TradingTickerOf("LO")).Should().BeNull();
         (await _repository.DescribeRetiredUsTicker(Id(departed)))
             .Note.Should()
             .Be("US listing 'LO' (Lorillard, Inc.) was delisted on 2015-06-15.");
@@ -198,6 +194,61 @@ public class UsListingIdResolutionTests : IDisposable
             .Stock!.Name.Should()
             .Be("Fund trust");
     }
+
+    // Recorded dates come first. A missing one is taken from another holder of the ticker, since two never hold it at once.
+    [Fact]
+    public async Task OwnDays_ComeFromTheListingsDatesThenFromTheTickersOtherHolders()
+    {
+        var first = Departed("BACK", "First", "4801", new DateOnly(2004, 5, 6));
+        var second = Departed("BACK", "Second", "4802", new DateOnly(2009, 3, 2));
+        var undated = Departed("BACK", "Undated", "4803", null);
+        var today = Trading("BACK", "Today", "4804");
+        today.Presentation.Listing.ListedOn = new DateOnly(2020, 1, 2);
+        var alone = Trading("ALONE", "Alone", "4805");
+        await Seed(first, second, undated, today, alone);
+
+        (await OwnDays(first)).Should().Be(Span(null, new DateOnly(2004, 5, 6)));
+        (await OwnDays(second))
+            .Should()
+            .Be(Span(new DateOnly(2004, 5, 7), new DateOnly(2009, 3, 2)));
+        (await OwnDays(undated)).Should().Be(Span(null, new DateOnly(2020, 1, 1)));
+        (await OwnDays(today)).Should().Be(Span(new DateOnly(2020, 1, 2), null));
+
+        today.Presentation.Listing.ListedOn = null;
+        await _dbContext.SaveChangesAsync();
+        (await OwnDays(today)).Should().Be(Span(new DateOnly(2009, 3, 3), null));
+        (await OwnDays(undated)).Should().Be(Span(null, null), "no date places its end");
+        (await OwnDays(alone)).Should().Be(Span(null, null));
+    }
+
+    // Its history is older than its hold on the ticker, so an earlier holder's end says nothing of where it starts.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task OwnDays_OfALineThatHadAnotherTicker_KeepAnOpenStart(bool aliasOfTheListing)
+    {
+        var renamed = Trading("BACK", "Renamed", "4901");
+        if (aliasOfTheListing)
+            renamed.Presentation.Listing.TickerAliases.Add(
+                new EquityListingTickerAlias { Ticker = "PRIOR", EvidenceSource = "test" }
+            );
+        else
+            _dbContext.Add(
+                new EquityIssuerTickerAlias { EquityIssuerId = renamed.Id, Ticker = "PRIOR" }
+            );
+        await Seed(Departed("BACK", "Earlier", "4902", new DateOnly(2009, 3, 2)), renamed);
+
+        (await OwnDays(renamed)).Should().Be(Span(null, null));
+    }
+
+    private async Task<(DateOnly? From, DateOnly? Through)> OwnDays(EquityIssuer issuer)
+    {
+        var days = await _repository.GetOwnDays(issuer.Presentation.Listing);
+        return (days.From, days.Through);
+    }
+
+    private static (DateOnly? From, DateOnly? Through) Span(DateOnly? from, DateOnly? through) =>
+        (from, through);
 
     private static EquityIssuer Departed(string ticker, string name, string cik, DateOnly? on) =>
         EquityIssuerSeed.Create(

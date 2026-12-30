@@ -1,5 +1,6 @@
 using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
+using Equibles.CommonStocks.Repositories.Models;
 using Microsoft.EntityFrameworkCore;
 
 namespace Equibles.CommonStocks.Repositories.Extensions;
@@ -10,53 +11,94 @@ namespace Equibles.CommonStocks.Repositories.Extensions;
 /// </summary>
 public static class UsListingIdResolutionExtensions
 {
-    /// <summary>The US listing with this ID and its company, or nulls. A listing abroad is read as MIC:TICKER.</summary>
+    /// <summary>
+    /// The US listing with this ID and its company, or nulls. A listing abroad is read as MIC:TICKER. A company no line
+    /// presents, such as a co-registrant, comes back presented by the named line: that one instance is untracked and
+    /// never stored, and readers print the company by its presented line.
+    /// </summary>
     public static async Task<(EquityIssuer Stock, EquityListing Listing)> ResolveUsListingById(
         this EquityIssuerRepository repository,
         Guid listingId,
         CancellationToken cancellationToken = default
     )
     {
-        var issuerId = await repository
+        var owner = await repository
             .GetListings()
-            .Where(listing =>
-                listing.Id == listingId
-                && listing.MarketCountryCode == "US"
-                && listing.Security.Issuer.Presentation != null
-            )
-            .Select(listing => (Guid?)listing.Security.EquityIssuerId)
+            .Where(listing => listing.Id == listingId && listing.MarketCountryCode == "US")
+            .Select(listing => new
+            {
+                listing.Security.EquityIssuerId,
+                Presented = listing.Security.Issuer.Presentation != null,
+            })
             .SingleOrDefaultAsync(cancellationToken);
-        if (issuerId == null)
+        if (owner == null)
             return (null, null);
-        var stock = await repository
-            .GetAll()
-            .SingleAsync(issuer => issuer.Id == issuerId, cancellationToken);
+        var companies = owner.Presented
+            ? repository.GetAll()
+            : repository.GetAll().AsNoTrackingWithIdentityResolution();
+        var stock = await companies.SingleAsync(
+            issuer => issuer.Id == owner.EquityIssuerId,
+            cancellationToken
+        );
         var line = stock
             .Securities.SelectMany(security => security.Listings)
             .Single(listing => listing.Id == listingId);
+        if (!owner.Presented)
+            stock.Presentation = new EquityIssuerPresentation
+            {
+                Issuer = stock,
+                EquityIssuerId = stock.Id,
+                Listing = line,
+                EquityListingId = line.Id,
+            };
         return (stock, line);
     }
 
     /// <summary>
-    /// The ticker of the listing an ID names, while that listing trades and its ticker reads it; null for any other
-    /// symbol. A read of a current state takes it in place of the ID, so a line that ended never reaches one.
+    /// The days of a US listing's stored history that can be its own. Its recorded start and end come first. A missing one
+    /// is taken from another listing that held the ticker, since two never hold one at once: a line that trades began after
+    /// an earlier holder's end, and one that ended without a date ended before the holder that trades began. A line that had
+    /// another ticker before keeps its open start, because its history is older than its hold on this one. Nothing else is
+    /// inferred, so a line no date places stays open.
     /// </summary>
-    public static async Task<string> TradingTickerOf(
+    public static async Task<UsListingDays> GetOwnDays(
         this EquityIssuerRepository repository,
-        string symbol
+        EquityListing listing,
+        CancellationToken cancellationToken = default
     )
     {
-        if (!UsListingId.TryParse(symbol, out var listingId))
-            return null;
-        var (stock, line) = await repository.ResolveUsListingById(listingId);
-        if (line is not { Active: true })
-            return null;
-        var (reader, _) = await repository.ResolveByTicker(line.Ticker);
-        return
-            reader?.Id == stock.Id
-            && SecondaryTickerPolicy.ResolveExactUsListing(reader, line.Ticker)?.Id == line.Id
-            ? line.Ticker
-            : null;
+        var holders = await repository
+            .GetUsTickerHolders(listing.Ticker)
+            .ToListAsync(cancellationToken);
+        var line = holders.Single(holder => holder.ListingId == listing.Id);
+        return DaysOf(line, holders) with
+        {
+            Siblings =
+            [
+                .. holders
+                    .Where(holder => holder != line && holder.EquityIssuerId == line.EquityIssuerId)
+                    .Select(holder => DaysOf(holder, holders)),
+            ],
+        };
+    }
+
+    private static UsListingDays DaysOf(UsTickerHolder line, List<UsTickerHolder> holders)
+    {
+        var others = holders.Where(holder => holder != line).ToList();
+        var end = line.Active ? null : line.DelistedOn;
+        var earlierEnd = others
+            .Where(other => !other.Active && (line.Active || end != null && other.DelistedOn < end))
+            .Max(other => other.DelistedOn);
+        var began = line.Renamed
+            ? null
+            : new[] { line.SymbolStartsOn, earlierEnd?.AddDays(1) }.Max();
+        var successorStart = others
+            .Where(other => other.Active)
+            .Min(other => other.SymbolStartsOn ?? (other.Renamed ? null : other.ListedOn));
+        return new UsListingDays(
+            line.ListedOn ?? began,
+            line.Active ? null : end ?? successorStart?.AddDays(-1)
+        );
     }
 
     /// <summary>

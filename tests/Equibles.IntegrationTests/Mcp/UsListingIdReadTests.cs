@@ -1,13 +1,10 @@
 using Equibles.CommonStocks.Data.Models;
-using Equibles.CommonStocks.Repositories;
+using Equibles.CommonStocks.Repositories.Extensions;
 using Equibles.Congress.Data.Models;
-using Equibles.Congress.Mcp.Tools;
 using Equibles.Congress.Repositories;
 using Equibles.CorporateActions.Data.Models;
 using Equibles.CorporateActions.Repositories;
 using Equibles.Finra.Data.Models;
-using Equibles.Finra.Mcp.Tools;
-using Equibles.Finra.Repositories;
 using Equibles.Holdings.BusinessLogic;
 using Equibles.Holdings.BusinessLogic.Ownership;
 using Equibles.Holdings.Data.Models;
@@ -18,8 +15,6 @@ using Equibles.InsiderTrading.Mcp.Tools;
 using Equibles.InsiderTrading.Repositories;
 using Equibles.IntegrationTests.Helpers;
 using Equibles.Prices.Data.Models;
-using Equibles.Prices.Mcp.Tools;
-using Equibles.Prices.Repositories;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
@@ -29,7 +24,6 @@ using Equibles.Sec.Mcp.Tools;
 using Equibles.Sec.Repositories;
 using Equibles.TestSupport;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Caching.Memory;
 using Xunit;
 
 namespace Equibles.IntegrationTests.Mcp;
@@ -40,7 +34,7 @@ namespace Equibles.IntegrationTests.Mcp;
 /// today). The answer opens by naming the listing and prints its ticker below. None of it needs a host.
 /// </summary>
 [Collection(ParadeDbCollection.Name)]
-public class UsListingIdReadTests(ParadeDbFixture fixture) : ParadeDbMcpTestBase(fixture)
+public class UsListingIdReadTests(ParadeDbFixture fixture) : UsListingIdTestBase(fixture)
 {
     [Fact]
     public async Task CongressTools_ById_ReadOnlyTheTradesOfThatLine()
@@ -53,15 +47,7 @@ public class UsListingIdReadTests(ParadeDbFixture fixture) : ParadeDbMcpTestBase
             Trade(member, issuer, new DateOnly(2026, 1, 20), "Current line")
         );
         await DbContext.SaveChangesAsync();
-        var tools = new CongressTools(
-            new CongressionalTradeRepository(DbContext),
-            new CongressMemberRepository(DbContext),
-            new CongressionalAnnualDisclosureRepository(DbContext),
-            new CongressMemberTermRepository(DbContext),
-            Issuers(),
-            ErrorManager,
-            NullLogger<CongressTools>()
-        );
+        var tools = Congress();
         var id = ended.Id.ToString();
 
         var today = await tools.GetCongressionalTrades(id, startDate: "2026-01-01");
@@ -119,7 +105,12 @@ public class UsListingIdReadTests(ParadeDbFixture fixture) : ParadeDbMcpTestBase
 
         async Task<List<string>> Assets(EquityListing line) =>
             await CongressionalTradeRepository
-                .OfLine(DbContext.Set<CongressionalTrade>(), issuer, line)
+                .OfLine(
+                    DbContext.Set<CongressionalTrade>(),
+                    issuer,
+                    line,
+                    await Issuers().GetOwnDays(line)
+                )
                 .OrderBy(trade => trade.TransactionDate)
                 .Select(trade => trade.AssetName)
                 .ToListAsync();
@@ -170,17 +161,7 @@ public class UsListingIdReadTests(ParadeDbFixture fixture) : ParadeDbMcpTestBase
             );
         }
         await DbContext.SaveChangesAsync();
-        var tools = new ShortDataTools(
-            new DailyShortVolumeRepository(DbContext),
-            new ShortInterestRepository(DbContext),
-            Issuers(),
-            null,
-            new StockSplitRepository(DbContext),
-            new MemoryCache(new MemoryCacheOptions()),
-            [],
-            ErrorManager,
-            NullLogger<ShortDataTools>()
-        );
+        var tools = ShortData();
         var id = ended.Id.ToString();
 
         var volume = await tools.GetShortVolume(id, "2009-02-01", "2009-02-28");
@@ -235,20 +216,8 @@ public class UsListingIdReadTests(ParadeDbFixture fixture) : ParadeDbMcpTestBase
             );
         }
         await DbContext.SaveChangesAsync();
-        var volumes = new OffExchangeVolumeTools(
-            new OffExchangeVolumeRepository(DbContext),
-            Issuers(),
-            new StockSplitRepository(DbContext),
-            ErrorManager,
-            NullLogger<OffExchangeVolumeTools>()
-        );
-        var fails = new FailToDeliverTools(
-            new FailToDeliverRepository(DbContext),
-            Issuers(),
-            new MemoryCache(new MemoryCacheOptions()),
-            ErrorManager,
-            NullLogger<FailToDeliverTools>()
-        );
+        var volumes = OffExchangeVolumes();
+        var fails = Fails();
         var id = ended.Id.ToString();
 
         var volume = await volumes.GetOffExchangeVolume(id, "2009-02-01", "2009-02-28");
@@ -388,15 +357,7 @@ public class UsListingIdReadTests(ParadeDbFixture fixture) : ParadeDbMcpTestBase
             NullLogger<InsiderTradingTools>()
         );
         var holdings = new InstitutionalHoldingRepository(DbContext);
-        var institutions = new InstitutionalHoldingsTools(
-            holdings,
-            new InstitutionalHolderRepository(DbContext),
-            Issuers(),
-            new StockSplitRepository(DbContext),
-            new StockCombinedQuarterService(holdings, new StockSplitRepository(DbContext)),
-            ErrorManager,
-            NullLogger<InstitutionalHoldingsTools>()
-        );
+        var institutions = Institutions();
         var ownership = new StockOwnershipTools(
             Issuers(),
             null,
@@ -472,82 +433,11 @@ public class UsListingIdReadTests(ParadeDbFixture fixture) : ParadeDbMcpTestBase
             .Be("Stock '2941c5b6-02bc-4810-a9ee-bba26eb5b3dz' not found.");
     }
 
-    private EquityIssuerRepository Issuers() => new(DbContext);
-
-    private StockPriceTools Prices() =>
-        new(
-            new EquityDailyStockPriceRepository(DbContext),
-            Issuers(),
-            new StockSplitRepository(DbContext),
-            ErrorManager,
-            NullLogger<StockPriceTools>()
-        );
-
-    private DividendTools Dividends() =>
-        new(
-            new CashDividendRepository(DbContext),
-            Issuers(),
-            ErrorManager,
-            NullLogger<DividendTools>()
-        );
-
-    private static string Opening(EquityListing ended) =>
-        $"Listed again (BACK), delisted on 2009-03-02, listing ID {ended.Id}";
-
-    // One company, one ticker, two lines: the first ended on 2009-03-02 and the second trades today.
-    private async Task<(
-        EquityIssuer Issuer,
-        EquityListing Ended,
-        EquityListing Current
-    )> SeedListedTwice()
-    {
-        var issuer = EquityIssuerSeed.Create(Ticker: "BACK", Name: "Listed again", Cik: "4401");
-        issuer.Presentation.Listing.TradingCurrency = "USD";
-        var ended = AddLine(issuer, "BACK", new DateOnly(2009, 3, 2));
-        DbContext.Add(issuer);
-        await DbContext.SaveChangesAsync();
-        return (issuer, ended, issuer.Presentation.Listing);
-    }
-
-    private EquityListing AddLine(EquityIssuer issuer, string ticker, DateOnly? delistedOn)
-    {
-        var security = new EquitySecurity { Issuer = issuer, EquityIssuerId = issuer.Id };
-        var line = new EquityListing
-        {
-            Security = security,
-            EquitySecurityId = security.Id,
-            Ticker = ticker,
-            MarketCountryCode = "US",
-            // A stored dividend must be in its listing's currency.
-            TradingCurrency = "USD",
-            Active = false,
-            DelistedOn = delistedOn,
-        };
-        security.Listings.Add(line);
-        issuer.Securities.Add(security);
-        if (DbContext.Entry(issuer).State != EntityState.Detached)
-            DbContext.Add(security);
-        return line;
-    }
-
-    private void SeedSplitsOfTheCurrentLine(EquityIssuer issuer, EquityListing current)
-    {
+    private void SeedSplitsOfTheCurrentLine(EquityIssuer issuer, EquityListing current) =>
         DbContext.AddRange(
-            Split(new DateOnly(2020, 6, 1), current.Id),
-            Split(new DateOnly(2022, 6, 1), null)
+            Split(issuer, new DateOnly(2020, 6, 1), current.Id),
+            Split(issuer, new DateOnly(2022, 6, 1), null)
         );
-
-        StockSplit Split(DateOnly effective, Guid? listingId) =>
-            new()
-            {
-                EquityIssuerId = issuer.Id,
-                EquityListingId = listingId,
-                PriceSeriesTicker = "BACK",
-                EffectiveDate = effective,
-                Numerator = 2,
-                Denominator = 1,
-            };
-    }
 
     // LO was Lorillard's until 2015-06-15 and is a fund's now.
     private async Task<EquityIssuer> SeedLorillardAndTheFund()
@@ -619,75 +509,4 @@ public class UsListingIdReadTests(ParadeDbFixture fixture) : ParadeDbMcpTestBase
         DbContext.ChangeTracker.Clear();
         return departed;
     }
-
-    private static InstitutionalHolding Holding(
-        EquityIssuer issuer,
-        InstitutionalHolder holder,
-        DateOnly reportDate
-    ) =>
-        new()
-        {
-            EquityIssuerId = issuer.Id,
-            InstitutionalHolderId = holder.Id,
-            FilingDate = reportDate.AddDays(45),
-            ReportDate = reportDate,
-            Shares = 9_000,
-            Value = 900_000,
-            ShareType = ShareType.Shares,
-            InvestmentDiscretion = InvestmentDiscretion.Sole,
-            AccessionNumber = $"acc-{holder.Cik}",
-        };
-
-    private static EquityDailyStockPrice Bar(EquityListing line, DateOnly day, decimal close) =>
-        new()
-        {
-            EquityListingId = line.Id,
-            Date = day,
-            Open = close,
-            High = close,
-            Low = close,
-            Close = close,
-            AdjustedClose = close,
-            Volume = 1_000,
-        };
-
-    private static CashDividend Dividend(
-        EquityIssuer issuer,
-        EquityListing line,
-        DateOnly exDate,
-        decimal amount
-    ) =>
-        new()
-        {
-            EquityIssuerId = issuer.Id,
-            EquityListingId = line.Id,
-            Currency = "USD",
-            ExDate = exDate,
-            AmountPerShare = amount,
-        };
-
-    private static CongressMember Member() =>
-        new() { Name = "Jane Member", Position = CongressPosition.Senator };
-
-    private static CongressionalTrade Trade(
-        CongressMember member,
-        EquityIssuer issuer,
-        DateOnly day,
-        string asset
-    ) =>
-        new()
-        {
-            CongressMember = member,
-            CongressMemberId = member.Id,
-            EquityIssuerId = issuer.Id,
-            FiledTicker = "BACK",
-            TransactionDate = day,
-            FilingDate = day.AddDays(30),
-            TransactionType = CongressTransactionType.Purchase,
-            OwnerType = "",
-            AssetName = asset,
-            AssetType = "ST",
-            AmountFrom = 1_001,
-            AmountTo = 15_000,
-        };
 }

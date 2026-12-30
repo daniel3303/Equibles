@@ -12,6 +12,7 @@ using Equibles.Holdings.BusinessLogic.Contracts;
 using Equibles.Holdings.BusinessLogic.Signals;
 using Equibles.Holdings.BusinessLogic.Signals.Models;
 using Equibles.Holdings.Data.Models;
+using Equibles.Holdings.Mcp.Helpers;
 using Equibles.Mcp;
 using Equibles.Mcp.Contracts;
 using Equibles.Mcp.Helpers;
@@ -116,8 +117,11 @@ public class HolderSignalsTools
             ticker,
             RetiredTickerRead.Company
         );
-        return retired?.Stock == null
-            ? (null, null, null, retired?.Refusal ?? stockError)
+        if (retired?.Stock == null)
+            return (null, null, null, retired?.Refusal ?? stockError);
+        var line = await _retiredTickers.LineOf(_commonStockRepository, ticker);
+        return SharedListingTicker.Miss(line, "holder signals") is { } shared
+            ? (null, null, null, shared)
             : (retired.Stock, retired.ReadTicker, retired, null);
     }
 

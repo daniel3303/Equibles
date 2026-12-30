@@ -6,6 +6,7 @@ using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.CommonStocks.Repositories.Extensions;
+using Equibles.CommonStocks.Repositories.Models;
 using Equibles.Core.Contracts;
 using Equibles.Core.Extensions;
 using Equibles.CorporateActions.Data;
@@ -241,12 +242,18 @@ public class InstitutionalHoldingsTools
                     );
                 (stock, readTicker) = (retired.Stock, retired.ReadTicker);
             }
+            var requested = ticker;
             ticker = UsListingId.Printed(ticker, readTicker);
 
             var listedTicker = SecondaryTickerPolicy.ResolveListedTicker(stock, readTicker);
             var exactListingScope = SecondaryTickerPolicy.RequiresExactListingScope(
                 stock,
                 listedTicker
+            );
+            var line = HoldingsLineScope.Bounding(
+                await _retiredTickers.LineOf(_commonStockRepository, requested),
+                listedTicker,
+                exactListingScope
             );
 
             var reportDates = exactListingScope
@@ -255,6 +262,7 @@ public class InstitutionalHoldingsTools
                     listedTicker
                 )
                 : await _holdingRepository.Get13FReportDatesByStockSnapshotBacked(stock);
+            reportDates = HoldingsLineScope.Dates(line, reportDates);
             if (reportDates.Count == 0)
             {
                 AnswerOutcome.Mark(AnswerOutcome.NoData, listedTicker);
@@ -262,7 +270,7 @@ public class InstitutionalHoldingsTools
             }
 
             var (targetDate, dateNote, dateError) = string.IsNullOrWhiteSpace(reportDate)
-                ? CurrentReportDate(stock, reportDates)
+                ? CurrentReportDate(stock, reportDates, line)
                 : ResolveReportDateStrict(reportDate, reportDates);
             if (dateError != null)
                 return dateError;
@@ -278,6 +286,9 @@ public class InstitutionalHoldingsTools
                 isPrimaryListing && !exactListingScope
                     ? await _combinedQuarterService.Resolve(stock)
                     : null;
+            // The combined view merges two quarters, so both must be the line's.
+            if (line != null && anchor is { IsCombined: true } && !HoldsBoth(line, anchor))
+                anchor = null;
             var presentCombined = anchor is { IsCombined: true } && targetDate == anchor.ReportDate;
             var allHoldings =
                 presentCombined
@@ -315,9 +326,12 @@ public class InstitutionalHoldingsTools
                 return $"No institutional holdings found for {ticker} as of {FormatDate(targetDate)}.";
             }
 
-            var splits = await _stockSplitRepository
-                .GetEffectiveByStock(stock.Id, DateOnly.FromDateTime(DateTime.UtcNow))
-                .ToListAsync();
+            var splits = HoldingsLineScope.Splits(
+                line,
+                await _stockSplitRepository
+                    .GetEffectiveByStock(stock.Id, DateOnly.FromDateTime(DateTime.UtcNow))
+                    .ToListAsync()
+            );
             foreach (var holding in holdings)
             {
                 var listing = holding.ListedTicker ?? UsEquityDirectory.MainLine(stock).Ticker;
@@ -333,12 +347,16 @@ public class InstitutionalHoldingsTools
             }
 
             // Named beside the list: their positions are undisclosed, neither sold nor ranked.
-            var withheld = await HoldingsComparisonCoverage.WithheldFilers(
-                _holdingRepository,
-                stock,
+            var withheld = HoldingsLineScope.Withheld(
+                line,
                 targetDate,
-                splits,
-                exactListingScope ? listedTicker : null
+                await HoldingsComparisonCoverage.WithheldFilers(
+                    _holdingRepository,
+                    stock,
+                    targetDate,
+                    splits,
+                    exactListingScope ? listedTicker : null
+                )
             );
 
             // Totals and percentages stay over every institution; a filter only selects rows.
@@ -462,7 +480,8 @@ public class InstitutionalHoldingsTools
                 listedTicker,
                 exactListingScope,
                 targetDate,
-                holdings
+                holdings,
+                line
             );
             return advisedNote == null ? table : $"{table.TrimEnd()}\n\n{advisedNote}\n";
         }
@@ -484,7 +503,8 @@ public class InstitutionalHoldingsTools
         string listedTicker,
         bool exactListing,
         DateOnly reportDate,
-        List<TopHolderRow> holdings
+        List<TopHolderRow> holdings,
+        NamedUsLine line
     )
     {
         if (_fundOwnershipReader == null)
@@ -499,7 +519,8 @@ public class InstitutionalHoldingsTools
             listedTicker,
             exactListing,
             reportDate,
-            holderIds
+            holderIds,
+            line: line
         );
         if (advised.Count == 0)
             return null;
@@ -591,16 +612,36 @@ public class InstitutionalHoldingsTools
     // quarter before the delisting, not a later filing from a filer still reporting it.
     private static (DateOnly Date, string Note, string Error) CurrentReportDate(
         EquityIssuer stock,
-        IReadOnlyList<DateOnly> reportDates
+        IReadOnlyList<DateOnly> reportDates,
+        NamedUsLine line
     )
     {
+        // A named line's dates are already its own, whatever became of the company's main line.
+        if (line != null)
+        {
+            var last = reportDates.Max();
+            var ended = line.Listing.Active ? null : line.Listing.DelistedOn;
+            return (last, DelistedNote(line.Listing.Ticker, ended, last), null);
+        }
         var date = StockCombinedQuarterService.UpToDelisting(stock, reportDates).Max();
-        return (date, DelistedNote(stock, date), null);
+        return (
+            date,
+            DelistedNote(
+                UsEquityDirectory.MainLine(stock).Ticker,
+                StockCombinedQuarterService.UsDelistingDate(stock),
+                date
+            ),
+            null
+        );
     }
 
-    private static string DelistedNote(EquityIssuer stock, DateOnly targetDate) =>
-        StockCombinedQuarterService.UsDelistingDate(stock) is { } on
-            ? $"Note: {UsEquityDirectory.MainLine(stock).Ticker} was delisted on {FormatDate(on)}; showing "
+    private static bool HoldsBoth(NamedUsLine line, StockQuarterAnchor anchor) =>
+        line.Days.HoldsAlone(anchor.ReportDate)
+        && line.Days.HoldsAlone(RequirePreviousReportDate(anchor));
+
+    private static string DelistedNote(string ticker, DateOnly? delistedOn, DateOnly targetDate) =>
+        delistedOn is { } on
+            ? $"Note: {ticker} was delisted on {FormatDate(on)}; showing "
                 + $"{FormatDate(targetDate)}{(targetDate <= on ? ", its last 13F quarter before the delisting" : "")}. "
                 + "Pass reportDate to read another quarter."
             : null;
@@ -856,6 +897,7 @@ public class InstitutionalHoldingsTools
                     );
                 (stock, readTicker) = (retired.Stock, retired.ReadTicker);
             }
+            var requested = ticker;
             ticker = UsListingId.Printed(ticker, readTicker);
 
             var listedTicker = SecondaryTickerPolicy.ResolveListedTicker(stock, readTicker);
@@ -863,10 +905,17 @@ public class InstitutionalHoldingsTools
                 stock,
                 listedTicker
             );
+            var line = HoldingsLineScope.Bounding(
+                await _retiredTickers.LineOf(_commonStockRepository, requested),
+                listedTicker,
+                exactListingScope
+            );
 
             var activity = exactListingScope
                 ? await _holdingRepository.GetListingActivityHistory(stock, listedTicker)
                 : await _holdingRepository.GetStockActivitySnapshotsByStockSnapshotBacked(stock);
+            if (line != null)
+                activity = activity.Where(row => line.Days.HoldsAlone(row.ReportDate)).ToList();
             if (activity.All(row => row.CurrentFilerCount <= 0))
             {
                 AnswerOutcome.Mark(AnswerOutcome.NoData, listedTicker);
@@ -882,6 +931,9 @@ public class InstitutionalHoldingsTools
                 isPrimaryListing && !exactListingScope
                     ? await _combinedQuarterService.Resolve(stock)
                     : null;
+            // The combined view merges two quarters, so both must be the line's.
+            if (line != null && anchor is { IsCombined: true } && !HoldsBoth(line, anchor))
+                anchor = null;
             if (anchor is { IsCombined: true })
             {
                 var combined = await _holdingRepository.GetCombinedStockActivitySnapshotBacked(
@@ -909,8 +961,8 @@ public class InstitutionalHoldingsTools
                 .Take(McpLimit.Clamp(maxPeriods))
                 .OrderBy(row => row.ReportDate)
                 .ToList();
-            await _marketActivityShareRestater.RestateStockActivity(stock, selected);
-            var splits = await _marketActivityShareRestater.EffectiveSplits(stock);
+            await _marketActivityShareRestater.RestateStockActivity(stock, selected, line: line);
+            var splits = await _marketActivityShareRestater.EffectiveSplits(stock, line: line);
             var coverage = await HoldingsComparisonCoverage.History(
                 _holdingRepository,
                 stock,
@@ -931,6 +983,16 @@ public class InstitutionalHoldingsTools
                 splits,
                 exactListingScope ? listedTicker : null
             );
+            if (line != null)
+                withheld = withheld
+                    .Select(quarter =>
+                        (
+                            quarter.Key,
+                            Filers: HoldingsLineScope.Withheld(line, quarter.Key, quarter.Value)
+                        )
+                    )
+                    .Where(quarter => quarter.Filers.Count > 0)
+                    .ToDictionary(quarter => quarter.Key, quarter => quarter.Filers);
             return RenderOwnershipHistoryWithLinks(
                 stock,
                 ticker,
@@ -1127,15 +1189,27 @@ public class InstitutionalHoldingsTools
                     );
                 (stock, readTicker) = (retired.Stock, retired.ReadTicker);
             }
+            var requested = ticker;
             ticker = UsListingId.Printed(ticker, readTicker);
+            var line = await _retiredTickers.LineOf(_commonStockRepository, requested);
             if (fundType)
             {
                 if (_fundOwnershipReader == null)
                     return "Registered-fund ownership by fund type is not available on this server.";
-                var funds = await _fundOwnershipReader.ReadRecent(stock, readTicker, maxPeriods);
+                var funds = await _fundOwnershipReader.ReadRecent(
+                    stock,
+                    readTicker,
+                    maxPeriods,
+                    line: line
+                );
                 return funds.Unavailable ?? RenderFundOwnership(stock, ticker, funds);
             }
-            var history = await _holderMixReader.ReadRecent(stock, readTicker, maxPeriods);
+            var history = await _holderMixReader.ReadRecent(
+                stock,
+                readTicker,
+                maxPeriods,
+                line: line
+            );
             return history.Unavailable ?? RenderHolderMix(stock, ticker, mixDimension, history);
         }
     }
@@ -2020,12 +2094,18 @@ public class InstitutionalHoldingsTools
                     );
                 (stock, readTicker) = (retired.Stock, retired.ReadTicker);
             }
+            var requested = ticker;
             ticker = UsListingId.Printed(ticker, readTicker);
 
             var listedTicker = SecondaryTickerPolicy.ResolveListedTicker(stock, readTicker);
             var exactListingScope = SecondaryTickerPolicy.RequiresExactListingScope(
                 stock,
                 listedTicker
+            );
+            var line = HoldingsLineScope.Bounding(
+                await _retiredTickers.LineOf(_commonStockRepository, requested),
+                listedTicker,
+                exactListingScope
             );
 
             var reportDates = exactListingScope
@@ -2034,6 +2114,7 @@ public class InstitutionalHoldingsTools
                     listedTicker
                 )
                 : await _holdingRepository.Get13FReportDatesByStockSnapshotBacked(stock);
+            reportDates = HoldingsLineScope.Dates(line, reportDates);
             if (reportDates.Count == 0)
             {
                 AnswerOutcome.Mark(AnswerOutcome.NoData, listedTicker);
@@ -2041,7 +2122,7 @@ public class InstitutionalHoldingsTools
             }
 
             var (targetDate, dateNote, dateError) = string.IsNullOrWhiteSpace(reportDate)
-                ? CurrentReportDate(stock, reportDates)
+                ? CurrentReportDate(stock, reportDates, line)
                 : ResolveReportDateStrict(reportDate, reportDates);
             if (dateError != null)
                 return dateError;
@@ -2087,9 +2168,12 @@ public class InstitutionalHoldingsTools
             // quarters sit on different bases if a split fell between them) so Δ Shares
             // and the Prior → New column reflect a real position change, not the split.
             // Δ Value is a dollar figure and is split-invariant — leave the stored value.
-            var splits = await _stockSplitRepository
-                .GetEffectiveByStock(stock.Id, DateOnly.FromDateTime(DateTime.UtcNow))
-                .ToListAsync();
+            var splits = HoldingsLineScope.Splits(
+                line,
+                await _stockSplitRepository
+                    .GetEffectiveByStock(stock.Id, DateOnly.FromDateTime(DateTime.UtcNow))
+                    .ToListAsync()
+            );
             decimal ShareFactor(DateOnly asOf, string listedTicker) =>
                 SplitAdjustment.ShareCountFactor(
                     asOf,

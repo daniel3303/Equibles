@@ -14,6 +14,7 @@ using Equibles.Holdings.BusinessLogic.Ownership;
 using Equibles.Holdings.BusinessLogic.Ownership.Models;
 using Equibles.Holdings.Data.Models;
 using Equibles.Holdings.Mcp.Contracts;
+using Equibles.Holdings.Mcp.Helpers;
 using Equibles.Mcp;
 using Equibles.Mcp.Contracts;
 using Equibles.Mcp.Helpers;
@@ -142,6 +143,8 @@ public class StockOwnershipTools
                     );
                 (stock, readTicker) = (retired.Stock, retired.ReadTicker);
             }
+            if (await SharedTickerMiss(ticker, "holder list") is { } shared)
+                return shared;
             maxResults = McpLimit.Clamp(maxResults);
             offset = McpLimit.ClampOffset(offset);
             var cachedEnough =
@@ -232,6 +235,8 @@ public class StockOwnershipTools
                     );
                 (stock, readTicker) = (retired.Stock, retired.ReadTicker);
             }
+            if (await SharedTickerMiss(ticker, "ownership summary") is { } shared)
+                return shared;
             var read = await _ownershipReader.Read(stock, readTicker, complete: view == "ultimate");
             var label = ListingLabel(stock, read.ListedTicker);
             if (read.Summary.Institutional.Holders == 0 && read.DefaultRowCount == 0)
@@ -320,7 +325,11 @@ public class StockOwnershipTools
                 SecondaryTickerPolicy.ResolveListedTicker(stock, readTicker)
                 ?? UsEquityDirectory.MainLine(stock).Ticker;
             var label = ListingLabel(stock, listedTicker);
-            var blocks = await _beneficialOwnershipReader.Read(stock, readTicker);
+            var blocks = await _beneficialOwnershipReader.Read(
+                stock,
+                readTicker,
+                line: await _retiredTickers.LineOf(_commonStockRepository, ticker)
+            );
             if (blocks.Count == 0)
             {
                 var none = $"No Schedule 13D or 13G filings found for {label}.";
@@ -343,6 +352,12 @@ public class StockOwnershipTools
             );
         }
     }
+
+    private async Task<string> SharedTickerMiss(string ticker, string what) =>
+        SharedListingTicker.Miss(
+            await _retiredTickers.LineOf(_commonStockRepository, ticker),
+            what
+        );
 
     // A listing outside the US reaches the host's source with the clamped arguments; without one, only US listings are
     // covered, which is said plainly rather than answered with an empty list that would read as no large holders.

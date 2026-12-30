@@ -97,12 +97,11 @@ public class CongressTools
 
                 var listedTicker =
                     retired?.ReadTicker ?? SecondaryTickerPolicy.ResolveListedTicker(stock, ticker);
-                var query =
-                    retired == null
-                        ? _tradeRepository.GetByListing(stock, listedTicker, start, end)
-                        : CongressionalTradeRepository
-                            .OfLine(_tradeRepository.GetAll(), stock, retired.Listing)
-                            .Where(t => t.TransactionDate >= start && t.TransactionDate <= end);
+                var query = retired?.Days is { } days
+                    ? CongressionalTradeRepository
+                        .OfLine(_tradeRepository.GetAll(), stock, retired.Listing, days)
+                        .Where(t => t.TransactionDate >= start && t.TransactionDate <= end)
+                    : _tradeRepository.GetByListing(stock, listedTicker, start, end);
                 if (typeFilter != null)
                     query = query.Where(t => t.TransactionType == typeFilter);
 
@@ -215,8 +214,13 @@ public class CongressTools
                     .Where(t => t.TransactionDate >= start && t.TransactionDate <= end);
                 if (typeFilter != null)
                     query = query.Where(t => t.TransactionType == typeFilter);
-                if (retired != null)
-                    query = CongressionalTradeRepository.OfLine(query, stock, retired.Listing);
+                if (retired?.Days is { } days)
+                    query = CongressionalTradeRepository.OfLine(
+                        query,
+                        stock,
+                        retired.Listing,
+                        days
+                    );
                 else if (stock != null)
                     query = query.Where(t =>
                         t.EquityIssuerId == stock.Id

@@ -93,6 +93,8 @@ public class FailToDeliverTools
                     retired == null
                         ? _ftdRepository.GetByListing(stock, listedTicker)
                         : _ftdRepository.GetByListingId(retired.Listing.Id);
+                if (retired?.Days is { } days)
+                    history = days.Own(history, row => row.SettlementDate);
                 var query = history.Where(f =>
                     f.SettlementDate >= start && f.SettlementDate <= end
                 );

@@ -106,6 +106,12 @@ public class OffExchangeVolumeTools
                     retired == null
                         ? _offExchangeVolumeRepository.GetHistoryByListing(stock, listedTicker)
                         : _offExchangeVolumeRepository.GetHistoryByListingId(retired.Listing.Id);
+                // A week is stored by its Monday, which can come before the line's first day in it.
+                if (retired?.Days is { } days)
+                    history = (days with { From = days.From?.AddDays(-6) }).Own(
+                        history,
+                        row => row.WeekStartDate
+                    );
                 var query = history.Where(d =>
                     d.WeekStartDate >= startWeek && d.WeekStartDate <= endWeek
                 );
@@ -118,8 +124,8 @@ public class OffExchangeVolumeTools
                 var splits = await _stockSplitRepository
                     .GetEffectiveByStock(stock.Id, DateOnly.FromDateTime(DateTime.UtcNow))
                     .ToListAsync();
-                if (retired != null)
-                    splits = PriceSeriesSplitScope.OfLine(splits, retired.Listing);
+                if (retired?.Days != null)
+                    splits = PriceSeriesSplitScope.OfLine(splits, retired.Listing, retired.Days);
                 var unresolvedBasis = records.Any(row =>
                     PriceSeriesSplitScope.HasUnresolvedBasis(
                         splits,
