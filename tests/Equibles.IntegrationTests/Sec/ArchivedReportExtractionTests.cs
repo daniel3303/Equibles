@@ -523,7 +523,9 @@ public class ArchivedReportExtractionTests(ParadeDbFixture fixture) : ParadeDbMc
         await Sweep(allowance: 5);
 
         // Neither the parent's year nor its figures count for the filer.
-        (await Facts()).Should().BeEmpty();
+        (await Facts())
+            .Should()
+            .BeEmpty();
 
         // The same report once its contexts name the filer.
         annual.XbrlContent.FileContent.Bytes = GzipCompressor.Compress(
