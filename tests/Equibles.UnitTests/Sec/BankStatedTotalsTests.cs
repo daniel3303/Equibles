@@ -78,8 +78,13 @@ public class BankStatedTotalsTests
             WorkedOutFrom = [releaseYear],
         };
         List<FinancialFact> baseline = [releaseYear, remainder];
-        var scope = BankStatedTotals.ScopeWithInputs(baseline, f => f.FiscalPeriod == period, false);
-        var printed = BankStatedCandidates.Of([BankSumProof.Of(_facts)], scope)
+        var scope = BankStatedTotals.ScopeWithInputs(
+            baseline,
+            f => f.FiscalPeriod == period,
+            false
+        );
+        var printed = BankStatedCandidates
+            .Of([BankSumProof.Of(_facts)], scope)
             .Closing(_facts.Where(f => f.Tag == BankStatedTotals.TotalTag).Select(f => f.Fact))
             .Prove(_statements);
         var filled = printed.Fill(baseline);

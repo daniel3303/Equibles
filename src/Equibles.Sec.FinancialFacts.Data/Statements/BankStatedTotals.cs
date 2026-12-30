@@ -93,7 +93,10 @@ public sealed class BankStatedTotals
         HashSet<(Column Filing, Guid Concept, decimal Value)> replaced
     ) =>
         replaced.Count > 0
-        && (replaced.Contains(VersionOf(fact)) || fact.WorkedOutFrom?.Any(input => Uses(input, replaced)) == true);
+        && (
+            replaced.Contains(VersionOf(fact))
+            || fact.WorkedOutFrom?.Any(input => Uses(input, replaced)) == true
+        );
 
     /// <summary>
     /// Whether the rows show nothing for the figure's fiscal period or for its dates, and nothing but bank sums in its

@@ -377,12 +377,15 @@ public class FinancialStatementTools
                 FirstFiledReleaseChecks firstFiled = null;
                 if (statementLines.Any(line => BankTopLine.IsRevenue(line.Concepts)))
                 {
-                    firstFiled = knownOn == null ? await FirstFiledReleaseCheckReader.Load(
-                        _asFirstFiledRevenueOptIn,
-                        _statedRevenueRepository,
-                        _releaseFigureRepository,
-                        stock.Id
-                    ) : null;
+                    firstFiled =
+                        knownOn == null
+                            ? await FirstFiledReleaseCheckReader.Load(
+                                _asFirstFiledRevenueOptIn,
+                                _statedRevenueRepository,
+                                _releaseFigureRepository,
+                                stock.Id
+                            )
+                            : null;
                     bank = await BankTopLineFacts.Load(knownFacts, concepts, stock.Id);
                     var comparable = await RevenueTotalFacts.LoadAlias(
                         _revenueTotalsOptIn,
@@ -1070,7 +1073,8 @@ public class FinancialStatementTools
             if (asked == null && today.Fact == null && revenueAsFirstFiled.Count > 0)
             {
                 // An unconfirmed independent pick cannot block a separately proven first-filed candidate.
-                var candidates = withFirstFiled.Where(row => row.Value.AsFirstFiled)
+                var candidates = withFirstFiled
+                    .Where(row => row.Value.AsFirstFiled)
                     .ToDictionary(row => row.Key, row => row.Value);
                 (concept, asked, _) = PickRevenue(line, candidates, bankRevenue.WithFirstFiled);
             }
@@ -1078,9 +1082,17 @@ public class FinancialStatementTools
                 asked is not { AsFirstFiled: true }
                 || FallsWithSeriesYear(asked, bankRevenue.WithFirstFiled)
                 || bankRevenue.ReplacedYears.Contains(selectedYear)
-                    && !bankRevenue.WithFirstFiled.Exists(row => row.AsFirstFiled
+                    && !bankRevenue.WithFirstFiled.Exists(row =>
+                        row.AsFirstFiled
                         && (row.FiscalYear, row.FiscalPeriod, row.PeriodEnd, row.Unit, row.Value)
-                            == (asked.FiscalYear, asked.FiscalPeriod, asked.PeriodEnd, asked.Unit, asked.Value))
+                            == (
+                                asked.FiscalYear,
+                                asked.FiscalPeriod,
+                                asked.PeriodEnd,
+                                asked.Unit,
+                                asked.Value
+                            )
+                    )
                 || !firstFiled.TakesOver(asked, today.Fact)
                 || today.Fact == null && NotedFor(line) != null
             )
@@ -1102,7 +1114,8 @@ public class FinancialStatementTools
             componentWithheld |= isComponentWithheld;
             // The two lines can each leave a fourth quarter of a year whose total another figure has since replaced.
             // The series drops that quarter, and so does the statement.
-            return FallsWithSeriesYear(fact, bankRevenue.Today)
+            return
+                FallsWithSeriesYear(fact, bankRevenue.Today)
                 || selectedPeriod == SecFiscalPeriod.Q4
                     && bankRevenue.ReplacedYears.Contains(selectedYear)
                     && !BankStatedTotals.IsStated(fact)
@@ -1114,10 +1127,14 @@ public class FinancialStatementTools
         bool FallsWithSeriesYear(FinancialFact fact, List<FinancialFact> rows) =>
             selectedPeriod == SecFiscalPeriod.Q4
             && (fact is { WorkedOutFrom: not null } or { Form: null })
-            && rows.Exists(row => row.FiscalYear == selectedYear
+            && rows.Exists(row =>
+                row.FiscalYear == selectedYear
                 && row.FiscalPeriod == SecFiscalPeriod.FullYear
-                && row.Source == FinancialFactSource.ReportedStatement)
-            && !rows.Exists(row => row.FiscalYear == selectedYear && row.FiscalPeriod == selectedPeriod);
+                && row.Source == FinancialFactSource.ReportedStatement
+            )
+            && !rows.Exists(row =>
+                row.FiscalYear == selectedYear && row.FiscalPeriod == selectedPeriod
+            );
         var selected = statementLines
             .Select(line =>
             {

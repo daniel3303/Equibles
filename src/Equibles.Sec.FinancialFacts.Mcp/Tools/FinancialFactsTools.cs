@@ -560,14 +560,15 @@ public class FinancialFactsTools
                 // the year) is worked out from that fiscal year's own figures and marked; a form filter
                 // or the as-originally-reported reading asks for filed figures only.
                 var derived = new HashSet<FinancialFact>(ReferenceEqualityComparer.Instance);
-                var firstFiled = !asOriginallyReported && BankTopLine.IsRevenue(conceptRefs)
-                    ? await FirstFiledReleaseCheckReader.Load(
-                        _asFirstFiledRevenueOptIn,
-                        _statedRevenueRepository,
-                        _releaseFigureRepository,
-                        stock.Id
-                    )
-                    : null;
+                var firstFiled =
+                    !asOriginallyReported && BankTopLine.IsRevenue(conceptRefs)
+                        ? await FirstFiledReleaseCheckReader.Load(
+                            _asFirstFiledRevenueOptIn,
+                            _statedRevenueRepository,
+                            _releaseFigureRepository,
+                            stock.Id
+                        )
+                        : null;
                 var picked = PickRows(
                     concept,
                     facts,
@@ -689,8 +690,13 @@ public class FinancialFactsTools
                         earliestFiled: false,
                         releases
                     );
-                    return BankRevenueSeries.OverlayFirstFiled(candidates, current, firstFiled,
-                        keepingInputs, f => !notes.Exists(row => noted.Fills(f, row)));
+                    return BankRevenueSeries.OverlayFirstFiled(
+                        candidates,
+                        current,
+                        firstFiled,
+                        keepingInputs,
+                        f => !notes.Exists(row => noted.Fills(f, row))
+                    );
                 }
                 var withoutFirstFiled = ReadWithoutFirstFiled(picked);
                 var halfYears = HalfYearRows(withoutFirstFiled, asOriginallyReported, formFilter);
@@ -771,8 +777,13 @@ public class FinancialFactsTools
                             )
                             .ToList()
                         : [];
-                picked = BesideNoted(picked, current, halfYears, releaseFigures,
-                    BankStatedTotals.KeepingInputs(finished, filled));
+                picked = BesideNoted(
+                    picked,
+                    current,
+                    halfYears,
+                    releaseFigures,
+                    BankStatedTotals.KeepingInputs(finished, filled)
+                );
                 // Every row is chosen and worked out by here. The noted rows keep to a list of their own, which only
                 // the table and its notes read. A stored fact comes first even where this reading shows none for its
                 // period, because a form filter or a rule left it out.
@@ -906,10 +917,19 @@ public class FinancialFactsTools
                             withheld
                         );
                         var without = ReadWithoutFirstFiled(onRecord);
-                        List<FinancialFact> onRecordBeforeFill = [.. without, .. HalfYearRows(without, false, null)];
+                        List<FinancialFact> onRecordBeforeFill =
+                        [
+                            .. without,
+                            .. HalfYearRows(without, false, null),
+                        ];
                         var onRecordFilled = bankTotals.Fill(onRecordBeforeFill);
-                        onRecord = BesideNoted(onRecord, onRecordFilled, [], releaseFigures,
-                            BankStatedTotals.KeepingInputs(onRecordBeforeFill, onRecordFilled));
+                        onRecord = BesideNoted(
+                            onRecord,
+                            onRecordFilled,
+                            [],
+                            releaseFigures,
+                            BankStatedTotals.KeepingInputs(onRecordBeforeFill, onRecordFilled)
+                        );
                     }
                     var onRecordNotes = noted.Beside(
                         onRecord,

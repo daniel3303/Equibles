@@ -157,15 +157,17 @@ public static class BankRevenueSeries
         CancellationToken cancellationToken = default
     ) =>
         SumsOf(
-            (await LoadRows(
-                financialFactRepository,
-                bank,
-                concepts,
-                totals,
-                issuerId,
-                firstFiled,
-                cancellationToken
-            )).WithFirstFiled
+            (
+                await LoadRows(
+                    financialFactRepository,
+                    bank,
+                    concepts,
+                    totals,
+                    issuerId,
+                    firstFiled,
+                    cancellationToken
+                )
+            ).WithFirstFiled
         );
 
     /// <summary>
@@ -192,8 +194,16 @@ public static class BankRevenueSeries
     )
     {
         var rows = await LoadWithReplacedYears(
-            financialFactRepository, bank, concepts, totals, issuerId, firstFiled, statements, annual,
-            row => statementPeriods.Contains((row.FiscalYear, row.FiscalPeriod)), cancellationToken
+            financialFactRepository,
+            bank,
+            concepts,
+            totals,
+            issuerId,
+            firstFiled,
+            statements,
+            annual,
+            row => statementPeriods.Contains((row.FiscalYear, row.FiscalPeriod)),
+            cancellationToken
         );
         return (rows.WithFirstFiled, rows.ReplacedYears.ToHashSet());
     }
@@ -212,13 +222,23 @@ public static class BankRevenueSeries
     )
     {
         var rows = await LoadRows(
-            financialFactRepository, bank, concepts, totals, issuerId, firstFiled, cancellationToken,
-            canFill, statements: statements, annual: annual
+            financialFactRepository,
+            bank,
+            concepts,
+            totals,
+            issuerId,
+            firstFiled,
+            cancellationToken,
+            canFill,
+            statements: statements,
+            annual: annual
         );
         return new Rows(
             SumsOf(rows.Today),
-            rows.WithFirstFiled.FindAll(row => row.FinancialConceptId == BankTopLine.ConceptId
-                || row.AsFirstFiled && rows.ReplacedYears.Contains(row.FiscalYear)),
+            rows.WithFirstFiled.FindAll(row =>
+                row.FinancialConceptId == BankTopLine.ConceptId
+                || row.AsFirstFiled && rows.ReplacedYears.Contains(row.FiscalYear)
+            ),
             rows.ReplacedYears
         );
     }
@@ -361,8 +381,12 @@ public static class BankRevenueSeries
             c => new FinancialConceptAliases.ConceptRef(c.Taxonomy, c.Tag)
         );
         var (facts, priority, withheld) = ReadEvidence(
-            bank, revenue, ranked.ToDictionary(line => line.Concept.Id, line => line.Rank),
-            conceptsById, totals, asOriginallyReported
+            bank,
+            revenue,
+            ranked.ToDictionary(line => line.Concept.Id, line => line.Rank),
+            conceptsById,
+            totals,
+            asOriginallyReported
         );
         List<FinancialFact> Select(FirstFiledReleaseChecks checks) =>
             PickRows(facts, priority, withheld, totals, revenue, checks, asOriginallyReported);
@@ -370,22 +394,38 @@ public static class BankRevenueSeries
         var quarters = rows.FindAll(row => row.FiscalPeriod != SecFiscalPeriod.FullYear);
         var replacedYears = new HashSet<int>();
         List<FinancialFact> restated = [];
-        if (!asOriginallyReported && (
-            replaceNativeYears && rows.Exists(row => row.FiscalPeriod == SecFiscalPeriod.FullYear
-                && row.FinancialConceptId != BankTopLine.ConceptId)
-            || annual != null && (DerivedFourthQuarter.WithoutReplacedYears(quarters).Count != quarters.Count
-                || firstFiled != null && !annual.IsEmpty)
-        ))
+        if (
+            !asOriginallyReported
+            && (
+                replaceNativeYears
+                    && rows.Exists(row =>
+                        row.FiscalPeriod == SecFiscalPeriod.FullYear
+                        && row.FinancialConceptId != BankTopLine.ConceptId
+                    )
+                || annual != null
+                    && (
+                        DerivedFourthQuarter.WithoutReplacedYears(quarters).Count != quarters.Count
+                        || firstFiled != null && !annual.IsEmpty
+                    )
+            )
+        )
         {
             var later = await LaterReportRevenueFacts.Replace(
                 financialFactRepository,
                 replaceNativeYears ? financialFactRepository.GetReportedStatements() : statements,
-                rows, lines.ConvertAll(line => line.Id), conceptsById, cancellationToken
+                rows,
+                lines.ConvertAll(line => line.Id),
+                conceptsById,
+                cancellationToken
             );
             var shown = annual?.ReplaceAnnual(issuerId, AnnualFactsMetric.Revenue, later) ?? later;
-            restated = annual?.Overrides(issuerId, AnnualFactsMetric.Revenue) == true
-                ? shown.FindAll(annual.IsRestated)
-                : shown.Except(rows).Where(row => row.FiscalPeriod == SecFiscalPeriod.FullYear).ToList();
+            restated =
+                annual?.Overrides(issuerId, AnnualFactsMetric.Revenue) == true
+                    ? shown.FindAll(annual.IsRestated)
+                    : shown
+                        .Except(rows)
+                        .Where(row => row.FiscalPeriod == SecFiscalPeriod.FullYear)
+                        .ToList();
             var kept = DerivedFourthQuarter.WithoutReplacedYears(shown);
             var dropped = quarters.Except(kept).ToHashSet();
             replacedYears.UnionWith(dropped.Select(row => row.FiscalYear));
@@ -426,9 +466,18 @@ public static class BankRevenueSeries
 
         var candidates = Select(firstFiled);
         if (restated.Count > 0)
-            candidates = LaterReportRevenue.MarkFirstFiledQuarters(candidates, restated, facts, firstFiled);
-        var overlay = OverlayFirstFiled(candidates, filled, firstFiled,
-            BankStatedTotals.KeepingInputs(rows, filled));
+            candidates = LaterReportRevenue.MarkFirstFiledQuarters(
+                candidates,
+                restated,
+                facts,
+                firstFiled
+            );
+        var overlay = OverlayFirstFiled(
+            candidates,
+            filled,
+            firstFiled,
+            BankStatedTotals.KeepingInputs(rows, filled)
+        );
         return new Rows(filled, overlay, replacedYears);
     }
 
@@ -444,13 +493,21 @@ public static class BankRevenueSeries
             return current;
         var stated = current.FindAll(BankStatedTotals.IsStated);
         var rows = current.ToList();
-        foreach (var candidate in candidates.Where(row => row.AsFirstFiled && keepingInputs(row)
-            && BankStatedTotals.IsMissing(row, stated)))
+        foreach (
+            var candidate in candidates.Where(row =>
+                row.AsFirstFiled && keepingInputs(row) && BankStatedTotals.IsMissing(row, stated)
+            )
+        )
         {
-            var index = rows.FindIndex(own => own.EquityIssuerId == candidate.EquityIssuerId
-                && ((own.FiscalYear, own.FiscalPeriod) == (candidate.FiscalYear, candidate.FiscalPeriod)
+            var index = rows.FindIndex(own =>
+                own.EquityIssuerId == candidate.EquityIssuerId
+                && (
+                    (own.FiscalYear, own.FiscalPeriod)
+                        == (candidate.FiscalYear, candidate.FiscalPeriod)
                     || (own.PeriodStart, own.PeriodEnd, own.Unit)
-                        == (candidate.PeriodStart, candidate.PeriodEnd, candidate.Unit)));
+                        == (candidate.PeriodStart, candidate.PeriodEnd, candidate.Unit)
+                )
+            );
             if (index >= 0)
             {
                 if (firstFiled.TakesOver(candidate, rows[index]))
@@ -473,11 +530,29 @@ public static class BankRevenueSeries
     )
     {
         var (facts, priority, withheld) = ReadEvidence(
-            bank, revenue, revenuePriority, conceptsById, totals, asOriginallyReported);
-        return PickRows(facts, priority, withheld, totals, revenue, firstFiled, asOriginallyReported);
+            bank,
+            revenue,
+            revenuePriority,
+            conceptsById,
+            totals,
+            asOriginallyReported
+        );
+        return PickRows(
+            facts,
+            priority,
+            withheld,
+            totals,
+            revenue,
+            firstFiled,
+            asOriginallyReported
+        );
     }
 
-    private static (List<FinancialFact> Facts, Dictionary<Guid, int> Priority, WithheldBankRevenue Withheld) ReadEvidence(
+    private static (
+        List<FinancialFact> Facts,
+        Dictionary<Guid, int> Priority,
+        WithheldBankRevenue Withheld
+    ) ReadEvidence(
         BankTopLineFacts.Components bank,
         List<FinancialFact> revenue,
         IReadOnlyDictionary<Guid, int> revenuePriority,
@@ -500,8 +575,8 @@ public static class BankRevenueSeries
         List<FinancialFact> revenue,
         FirstFiledReleaseChecks firstFiled,
         bool asOriginallyReported
-    )
-        => asOriginallyReported
+    ) =>
+        asOriginallyReported
             ? FlowFactRows.Pick(facts, priority, true, null)
             : FlowFactRows.PickWithDerivedQuarters(
                 facts,
