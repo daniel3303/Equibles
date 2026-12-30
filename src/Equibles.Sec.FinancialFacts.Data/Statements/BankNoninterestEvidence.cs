@@ -211,7 +211,11 @@ internal sealed class BankNoninterestEvidence
     internal bool IsIncompleteHeadline(FinancialFact fact)
     {
         var column = new Column(fact);
-        if (_claims.TryGetValue(column, out var claim) && claim.Total > claim.Net && Below(claim.Net))
+        if (
+            _claims.TryGetValue(column, out var claim)
+            && claim.Total > claim.Net
+            && Below(claim.Net)
+        )
             return true;
         return fact.Value > 0m && _headlineFloors.TryGetValue(column, out var net) && Below(net);
 

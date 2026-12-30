@@ -57,7 +57,8 @@ public class FinancialFactRepository : BaseRepository<FinancialFact>
     internal IQueryable<Document> GetTrackedReportedStatementFilings(
         IReadOnlyCollection<Guid> issuerIds,
         IReadOnlyCollection<string> accessions
-    ) => GetTrackedReportedStatementOwnership(issuerIds, accessions).Select(state => state.Document);
+    ) =>
+        GetTrackedReportedStatementOwnership(issuerIds, accessions).Select(state => state.Document);
 
     internal IQueryable<ReportedStatementOwnership> GetTrackedReportedStatementOwnership(
         IReadOnlyCollection<Guid> issuerIds,

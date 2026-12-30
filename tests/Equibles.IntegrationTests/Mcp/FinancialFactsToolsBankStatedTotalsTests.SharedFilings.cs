@@ -24,7 +24,9 @@ public partial class FinancialFactsToolsBankStatedTotalsTests
     private const string ReleaseAccession = "0000000001-20-000002";
     private const string ReleaseFiled = "2020-02-20";
     private const string ComponentFacts =
-        ComponentAccession + " 10-K " + ComponentFiled
+        ComponentAccession
+        + " 10-K "
+        + ComponentFiled
         + " 2018-01-01 2018-12-31 2018 FY NII=129612 NONII=2655 ALT=56754 GROSS=151264 IE=21652"
         + " AFTER=124164 PROV2=5448 COST=125977 OPINC=54941 NI=46255 TAX=8686";
     private static readonly DateOnly ComponentDay = new(2020, 3, 3);
@@ -42,7 +44,8 @@ public partial class FinancialFactsToolsBankStatedTotalsTests
         var (issuer, statement) = await SeedComponentFiling(
             ComponentColumn(omitGrossAndExpense, omitOtherIncome)
         );
-        var ordinary = await Reads.Set<EquityIssuer>()
+        var ordinary = await Reads
+            .Set<EquityIssuer>()
             .SingleAsync(row => row.Name == "PLAIN Bancorp");
         var repository = new ReportedFinancialStatementRepository(DbContext);
         var document = statement.Document;
@@ -60,12 +63,17 @@ public partial class FinancialFactsToolsBankStatedTotalsTests
         (await parser.Parse(document, CancellationToken.None)).Should().Be(0);
         DbContext.Entry(statement).State = EntityState.Detached;
         await Save();
-        var stored = Reads.Set<ReportedFinancialStatement>().Where(row => row.DocumentId == document.Id);
+        var stored = Reads
+            .Set<ReportedFinancialStatement>()
+            .Where(row => row.DocumentId == document.Id);
         (await stored.AnyAsync()).Should().BeFalse();
         document
             .ReportedStatementsOwnershipKey.Should()
             .Be(ReportedStatementOwnership.AwaitingCover);
-        AssertNoComponent(await ReadComponentRevenue(issuer), "the pending parser deleted the rows");
+        AssertNoComponent(
+            await ReadComponentRevenue(issuer),
+            "the pending parser deleted the rows"
+        );
 
         await new IssuerCoverStatementRepository(DbContext).Upsert(
             new IssuerCoverStatement
@@ -82,7 +90,10 @@ public partial class FinancialFactsToolsBankStatedTotalsTests
         var key = await repository.GetOwnership(document).Select(row => row.Key).SingleAsync();
         key.Should().NotBeNullOrEmpty();
         (await ReadableIncome()).Should().Be(0);
-        AssertNoComponent(await ReadComponentRevenue(issuer), "the filer still awaits a fresh stamp");
+        AssertNoComponent(
+            await ReadComponentRevenue(issuer),
+            "the filer still awaits a fresh stamp"
+        );
 
         document.ReportedStatementsOwnershipKey = key;
         ReportedStatementsParseWorker.CompleteCurrentParserAttempt(document);
@@ -95,7 +106,10 @@ public partial class FinancialFactsToolsBankStatedTotalsTests
         statement.OwnershipKey = ReportedStatementOwnership.AwaitingCover;
         await Save();
         (await ReadableIncome()).Should().Be(0);
-        AssertNoComponent(await ReadComponentRevenue(issuer), "the stored statement still has a stale key");
+        AssertNoComponent(
+            await ReadComponentRevenue(issuer),
+            "the stored statement still has a stale key"
+        );
 
         statement.OwnershipKey = key;
         document.ReportedStatementsParseAttempts = 1;
@@ -166,7 +180,9 @@ public partial class FinancialFactsToolsBankStatedTotalsTests
     [Fact]
     public async Task RevenueReaders_AReadableComponentWithoutAProvenTotalDoesNotPromoteTheSmallTag()
     {
-        var (issuer, statement) = await SeedComponentFiling(ComponentColumn(false, true) + " REV=207");
+        var (issuer, statement) = await SeedComponentFiling(
+            ComponentColumn(false, true) + " REV=207"
+        );
         var payload = JsonSerializer.Deserialize<ReportedStatementPayload>(statement.Payload);
         // The labels still identify the component, but the pretax line cannot verify the total.
         payload.Rows.Single(row => row.Concept == "OperatingIncomeLoss").Values[0] += 1m;
@@ -182,14 +198,20 @@ public partial class FinancialFactsToolsBankStatedTotalsTests
     public async Task RevenueReaders_AHeldFilingWithUnlinkedFactsLeavesTheSameAccessionsPeerAlone()
     {
         var (issuer, statement) = await SeedComponentFiling(ComponentColumn(false, true));
-        var peer = AddFacts("PEER", ComponentColumn(false, true).Replace("NONII=2655", "NONII=56754"));
+        var peer = AddFacts(
+            "PEER",
+            ComponentColumn(false, true).Replace("NONII=2655", "NONII=56754")
+        );
         await AddSharedCopy(statement.Document, peer);
         await DbContext
             .Set<FinancialFact>()
             .Where(fact => fact.EquityIssuerId == issuer.Id)
-            .ExecuteUpdateAsync(setters => setters.SetProperty(fact => fact.DocumentId, (Guid?)null));
+            .ExecuteUpdateAsync(setters =>
+                setters.SetProperty(fact => fact.DocumentId, (Guid?)null)
+            );
 
-        var comparison = await Facts().CompareFinancialFact(["TOTAL", "PEER"], "revenue", 2018, "FY");
+        var comparison = await Facts()
+            .CompareFinancialFact(["TOTAL", "PEER"], "revenue", 2018, "FY");
         comparison.Should().Contain("$186,366,000").And.NotContain("$132,267,000");
         (await ReadBankRevenue(issuer, ComponentDay)).Should().BeEmpty();
         (await ReadBankRevenue(peer, ComponentDay))
@@ -206,26 +228,35 @@ public partial class FinancialFactsToolsBankStatedTotalsTests
     {
         // All of the annual filing's recorded arithmetic is present. It independently refuses
         // the annual component, even while the statement is unreadable.
-        var release = $"{ReleaseAccession} 8-K {ReleaseFiled} 2018-01-01 2018-12-31 2018 FY "
+        var release =
+            $"{ReleaseAccession} 8-K {ReleaseFiled} 2018-01-01 2018-12-31 2018 FY "
             + $"NII=129612 NONII={other}";
         var (issuer, statement) = await SeedComponentFiling(ComponentFacts + "\n" + release);
         var peer = AddFacts("PEER", release);
         await AddSharedCopy(statement.Document);
         var facts = new StatementFactRepository(Reads);
         var concepts = new FinancialConceptRepository(Reads);
-        var raw = await facts.GetAll().SingleAsync(row =>
-            row.EquityIssuerId == issuer.Id
-            && row.AccessionNumber == ComponentAccession
-            && row.FinancialConcept.Tag == "NoninterestIncome"
-        );
+        var raw = await facts
+            .GetAll()
+            .SingleAsync(row =>
+                row.EquityIssuerId == issuer.Id
+                && row.AccessionNumber == ComponentAccession
+                && row.FinancialConcept.Tag == "NoninterestIncome"
+            );
         var proof = (await BankTopLineFacts.LoadProofs(facts, [issuer.Id]))[issuer.Id];
-        proof.RevenueNoninterest(raw).Should().BeNull("the held 10-K component has already dropped");
+        proof
+            .RevenueNoninterest(raw)
+            .Should()
+            .BeNull("the held 10-K component has already dropped");
 
         var earlier = ComponentDay.AddDays(-1);
         var before = (await ReadBankRevenue(issuer, earlier)).Should().ContainSingle().Which;
         before.AccessionNumber.Should().Be(ReleaseAccession);
         before.Value.Should().Be((129_612m + other) * 1_000m);
-        var independent = (await ReadBankRevenue(peer, ComponentDay)).Should().ContainSingle().Which;
+        var independent = (await ReadBankRevenue(peer, ComponentDay))
+            .Should()
+            .ContainSingle()
+            .Which;
         independent.AccessionNumber.Should().Be(ReleaseAccession);
         independent.Value.Should().Be(before.Value);
 
@@ -279,7 +310,10 @@ public partial class FinancialFactsToolsBankStatedTotalsTests
         (await new StatementFactRepository(Reads).GetReportedStatements().CountAsync())
             .Should()
             .Be(duplicate ? 2 : 1);
-        AssertNoComponent(await ReadComponentRevenue(issuer), "a readable row must prove the total");
+        AssertNoComponent(
+            await ReadComponentRevenue(issuer),
+            "a readable row must prove the total"
+        );
     }
 
     [Fact]
@@ -287,12 +321,14 @@ public partial class FinancialFactsToolsBankStatedTotalsTests
     {
         // This variant replaces the component with the whole noninterest line, less one dollar.
         var (issuer, statement) = await SeedComponentFiling(
-            ComponentColumn(false, true).Replace("NONII=2655", "NONII=56754", StringComparison.Ordinal)
+            ComponentColumn(false, true)
+                .Replace("NONII=2655", "NONII=56754", StringComparison.Ordinal)
         );
         await DbContext
             .Set<FinancialFact>()
             .Where(fact =>
-                fact.DocumentId == statement.DocumentId && fact.FinancialConcept.Tag == "NoninterestIncome"
+                fact.DocumentId == statement.DocumentId
+                && fact.FinancialConcept.Tag == "NoninterestIncome"
             )
             .ExecuteUpdateAsync(setters => setters.SetProperty(fact => fact.Value, 56_753_999m));
         await AddSharedCopy(statement.Document);
@@ -319,10 +355,14 @@ public partial class FinancialFactsToolsBankStatedTotalsTests
         DbContext.Add(document);
         await Save();
         await AddSharedCopy(document);
-        var annualColumn = RecordedBankQuarters.Read(RecordedBankQuarters.WashingtonFederal)
-            .Where(item => item.Fact.AccessionNumber == accession && item.Fact.PeriodEnd == periodEnd)
+        var annualColumn = RecordedBankQuarters
+            .Read(RecordedBankQuarters.WashingtonFederal)
+            .Where(item =>
+                item.Fact.AccessionNumber == accession && item.Fact.PeriodEnd == periodEnd
+            )
             .ToList();
-        BankSumProof.ComponentStatementAccessions(annualColumn)
+        BankSumProof
+            .ComponentStatementAccessions(annualColumn)
             .Should()
             .Contain(candidate => candidate.Accession == accession);
         var amounts = annualColumn.ToDictionary(item => item.Tag, item => item.Fact.Value);
@@ -332,10 +372,14 @@ public partial class FinancialFactsToolsBankStatedTotalsTests
         (Amount("PRETAX") + Amount("COST") + Amount("PROV") - Amount("PROPERTY"))
             .Should()
             .Be(514_889_000m);
-        (await new ReportedFinancialStatementRepository(DbContext)
-            .GetOwnership(document)
-            .Select(state => state.RequiresProof)
-            .SingleAsync()).Should().BeTrue();
+        (
+            await new ReportedFinancialStatementRepository(DbContext)
+                .GetOwnership(document)
+                .Select(state => state.RequiresProof)
+                .SingleAsync()
+        )
+            .Should()
+            .BeTrue();
         (await ReadBankRevenue(issuer, filed, year: 2010))
             .Should()
             .ContainSingle()
@@ -351,7 +395,9 @@ public partial class FinancialFactsToolsBankStatedTotalsTests
         var column = ComponentFacts;
         if (omitGrossAndExpense)
             column = column.Replace(" GROSS=151264 IE=21652", "", StringComparison.Ordinal);
-        return omitOtherIncome ? column.Replace(" ALT=56754", "", StringComparison.Ordinal) : column;
+        return omitOtherIncome
+            ? column.Replace(" ALT=56754", "", StringComparison.Ordinal)
+            : column;
     }
 
     private async Task<(EquityIssuer Issuer, ReportedFinancialStatement Statement)> SeedComponentFiling(
@@ -370,8 +416,13 @@ public partial class FinancialFactsToolsBankStatedTotalsTests
         document.ReportedStatementsContent = document.Content;
         document.ReportedStatementsStatus = XbrlCaptureStatus.Captured;
         ReportedStatementsParseWorker.CompleteCurrentParserAttempt(document);
-        foreach (var fact in DbContext.Set<FinancialFact>().Local.Where(row =>
-            row.EquityIssuerId == issuer.Id && row.AccessionNumber == ComponentAccession))
+        foreach (
+            var fact in DbContext
+                .Set<FinancialFact>()
+                .Local.Where(row =>
+                    row.EquityIssuerId == issuer.Id && row.AccessionNumber == ComponentAccession
+                )
+        )
             fact.Document = document;
         await Save();
         return (issuer, statement);
@@ -400,7 +451,8 @@ public partial class FinancialFactsToolsBankStatedTotalsTests
                 await Facts().GetFinancialFact("TOTAL", "revenue"),
                 await Facts().GetFinancialFact("TOTAL", "revenue", asOriginallyReported: true),
                 await Facts().CompareFinancialFact(["TOTAL"], "revenue", 2018, "FY"),
-                await Statements().GetFinancialStatement("TOTAL", "income", 2018, "FY", ComponentFiled),
+                await Statements()
+                    .GetFinancialStatement("TOTAL", "income", 2018, "FY", ComponentFiled),
                 await Statements().GetFinancialStatement("TOTAL", "income", 2018, "FY"),
             ],
             asOf?.Value
@@ -416,7 +468,8 @@ public partial class FinancialFactsToolsBankStatedTotalsTests
     {
         var repository = new StatementFactRepository(Reads).KnownOn(day);
         var concepts = new FinancialConceptRepository(Reads);
-        return (await BankRevenueSeries.Read(
+        return (
+            await BankRevenueSeries.Read(
                 repository,
                 await BankTopLineFacts.Load(repository, concepts, issuer.Id),
                 await concepts.Resolve([FactTaxonomy.UsGaap], ["Revenues"]),
@@ -424,7 +477,8 @@ public partial class FinancialFactsToolsBankStatedTotalsTests
                 issuer.Id,
                 firstFiled: null,
                 asOriginallyReported: original
-            ))
+            )
+        )
             .Where(row => row.FiscalYear == year && row.FiscalPeriod == SecFiscalPeriod.FullYear)
             .ToList();
     }
@@ -432,9 +486,12 @@ public partial class FinancialFactsToolsBankStatedTotalsTests
     private static void AssertNoComponent((string[] Reads, decimal? Amount) result, string reason)
     {
         result.Amount.Should().NotBe(132_267_000m, reason).And.NotBe(186_366_000m, reason);
-        result.Reads.Should().NotContain(read =>
-            read.Contains("$132,267,000") || read.Contains("$186,366,000"), reason
-        );
+        result
+            .Reads.Should()
+            .NotContain(
+                read => read.Contains("$132,267,000") || read.Contains("$186,366,000"),
+                reason
+            );
     }
 
     private static void AssertFullRevenue((string[] Reads, decimal? Amount) result)

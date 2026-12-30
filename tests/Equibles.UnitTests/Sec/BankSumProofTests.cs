@@ -144,7 +144,11 @@ public class BankSumProofTests
         );
 
         BankSumProof.Of(facts).WithholdsReportedComponent(candidate).Should().BeFalse();
-        BankSumProof.Of(facts, [], [filing]).WithholdsReportedComponent(candidate).Should().Be(withheld);
+        BankSumProof
+            .Of(facts, [], [filing])
+            .WithholdsReportedComponent(candidate)
+            .Should()
+            .Be(withheld);
         BankSumProof
             .Of(facts, [], [filing with { DocumentId = Guid.NewGuid() }])
             .WithholdsReportedComponent(candidate)
