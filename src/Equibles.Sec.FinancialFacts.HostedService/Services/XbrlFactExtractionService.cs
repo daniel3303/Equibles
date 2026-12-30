@@ -568,7 +568,12 @@ public class XbrlFactExtractionService
                 // Before the numeric early-return: a filing whose numeric facts
                 // are all API-covered still states the 12(b) table.
                 if (archived == null)
-                    registrant = await PersistCover(document, result, isPeriodic, cancellationToken);
+                    registrant = await PersistCover(
+                        document,
+                        result,
+                        isPeriodic,
+                        cancellationToken
+                    );
             }
         }
         else
