@@ -980,8 +980,7 @@ public class ConfirmedFourthQuarterTests
                 yearsFromReports: fromReports
             );
         static FinancialFact Fourth(List<FinancialFact> rows) =>
-            rows
-                .Should()
+            rows.Should()
                 .ContainSingle(row =>
                     row.FiscalYear == 2023 && row.FiscalPeriod == SecFiscalPeriod.Q4
                 )
