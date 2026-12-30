@@ -202,7 +202,7 @@ public class FinancialStatementTools
     )]
     public Task<string> GetFinancialStatement(
         [Description(
-            "Stock ticker, e.g. AAPL or MSFT, or MIC:TICKER for a non-US listing (XPAR:AIR)"
+            "Stock ticker, e.g. AAPL or MSFT, MIC:TICKER for a non-US listing (XPAR:AIR), or a US listing's ID"
         )]
             string ticker,
         [Description(
@@ -497,7 +497,8 @@ public class FinancialStatementTools
             },
             "GetFinancialStatement",
             $"ticker: {FactMarkdown.Clean(ticker)}, statement: {FactMarkdown.Clean(statement)}, "
-                + $"year: {year}, period: {FactMarkdown.Clean(period)}"
+                + $"year: {year}, period: {FactMarkdown.Clean(period)}",
+            lead: ListingIdLead.For(_commonStockRepository, ticker)
         );
     }
 

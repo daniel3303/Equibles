@@ -102,7 +102,7 @@ public class RagSearchTools
         )]
             string query,
         [Description(
-            "Stock ticker, or MIC:TICKER for a non-US listing (XPAR:AIR); omit to search every company. A fund's ticker searches that fund's parts of its trust's reports first"
+            "Stock ticker, MIC:TICKER for a non-US listing (XPAR:AIR), or a US listing's ID; omit to search every company. A fund's ticker searches that fund's parts of its trust's reports first"
         )]
             string ticker = null,
         [Description("Excerpts to return (default 5, max 500)")] int maxResults = 5,
@@ -131,7 +131,8 @@ public class RagSearchTools
                 return retired.Lead(answer);
             },
             "SearchDocuments",
-            $"ticker: {ticker}, query: {query}"
+            $"ticker: {ticker}, query: {query}",
+            lead: ListingIdLead.For(_commonStockRepository, ticker)
         );
 
         async Task<string> Read()
@@ -157,6 +158,7 @@ public class RagSearchTools
             maxResults = McpLimit.Clamp(maxResults);
             ChunkSearchOutcome outcome;
             string filer = null;
+            string filerTicker = null;
             if (!string.IsNullOrWhiteSpace(ticker))
             {
                 if (parsedTickers != null)
@@ -169,8 +171,11 @@ public class RagSearchTools
                 if (filerError != null)
                     return filerError;
 
+                filerTicker = TickerOf(filer, stock);
                 var fund =
-                    venue == null && retired == null ? await ResolveFund(ticker, stock.Id) : null;
+                    venue == null && retired == null
+                        ? await ResolveFund(FundTickerOf(ticker, stock), stock.Id)
+                        : null;
                 outcome = await SearchOrTimeoutFault(
                     () =>
                         fund == null
@@ -227,7 +232,13 @@ public class RagSearchTools
                     startDate.HasValue || endDate.HasValue || parsedTypes is { Count: > 0 };
                 var scopeNote =
                     filer != null && hasFilters
-                        ? await DescribeEmptyFilteredScope(filer, startDate, endDate, parsedTypes)
+                        ? await DescribeEmptyFilteredScope(
+                            filer,
+                            filerTicker,
+                            startDate,
+                            endDate,
+                            parsedTypes
+                        )
                         : null;
                 if (scopeNote != null)
                     return scopeNote;
@@ -402,6 +413,7 @@ public class RagSearchTools
     // the plain empty answer.
     private async Task<string> DescribeEmptyFilteredScope(
         string filer,
+        string filerTicker,
         DateTime? startDate,
         DateTime? endDate,
         IReadOnlyCollection<DocumentType> documentTypes
@@ -414,9 +426,9 @@ public class RagSearchTools
             documentTypes
         );
         if (scope.Unindexed > 0)
-            return $"{McpFormat.WholeNumber(scope.Unindexed)} matching filing(s) for {filer} were recently ingested and are still being indexed for text search — use ListFilings and ReadDocumentLines to read them now, or retry SearchDocuments shortly.";
+            return $"{McpFormat.WholeNumber(scope.Unindexed)} matching filing(s) for {filerTicker} were recently ingested and are still being indexed for text search — use ListFilings and ReadDocumentLines to read them now, or retry SearchDocuments shortly.";
         if (scope.Matching == 0 && scope.Unfiltered > 0)
-            return $"No filings match the given filters for {filer} — {McpFormat.WholeNumber(scope.Unfiltered)} document(s) exist without them. Relax documentTypes/startDate/endDate.";
+            return $"No filings match the given filters for {filerTicker} — {McpFormat.WholeNumber(scope.Unfiltered)} document(s) exist without them. Relax documentTypes/startDate/endDate.";
         return null;
     }
 
@@ -426,7 +438,7 @@ public class RagSearchTools
     )]
     public Task<string> ListFilings(
         [Description(
-            "Stock ticker, e.g. AAPL, or MIC:TICKER for a non-US listing (XPAR:AIR, XTSE:SHOP), which adds its ESEF reports and any covered filing register; omit for all companies"
+            "Stock ticker, e.g. AAPL, a US listing's ID, or MIC:TICKER for a non-US listing (XPAR:AIR, XTSE:SHOP), which adds its ESEF reports and any covered filing register; omit for all companies"
         )]
             string ticker = null,
         [Description("Page number (default 1)")] int page = 1,
@@ -453,7 +465,8 @@ public class RagSearchTools
                 return retired.Lead(answer);
             },
             "ListFilings",
-            $"ticker: {ticker}, itemNumber: {itemNumber}, query: {query}, regime: {regime}"
+            $"ticker: {ticker}, itemNumber: {itemNumber}, query: {query}, regime: {regime}",
+            lead: ListingIdLead.For(_commonStockRepository, ticker)
         );
 
         async Task<string> Read()
@@ -590,7 +603,8 @@ public class RagSearchTools
                     if (stock == null)
                         return "No filings are stored.";
                     var empty =
-                        $"No documents found for ticker {filer}" + await FirstSeenNote(filer);
+                        $"No documents found for ticker {TickerOf(filer, stock)}"
+                        + await FirstSeenNote(filer);
                     if (venue == null && _listingFilingSource != null)
                     {
                         var elsewhere = await _listingFilingSource.ListingsElsewhere(stock);
@@ -600,7 +614,7 @@ public class RagSearchTools
                     return empty;
                 }
 
-                var scope = stock == null ? "the market-wide corpus" : filer;
+                var scope = stock == null ? "the market-wide corpus" : TickerOf(filer, stock);
                 var unfiltered = await _secDocumentService.CountDocuments(filer);
                 return $"No documents match the given filters for {scope} — {McpFormat.WholeNumber(unfiltered)} document(s) exist without them. Relax documentType/itemNumber/startDate/endDate."
                     + (firstSeen && bounded ? $" {PeriodBounds}" : "");
@@ -623,7 +637,7 @@ public class RagSearchTools
             var result = MarkdownTable.Start(
                 stock == null
                     ? $"Market-wide filings — page {page} of {McpFormat.WholeNumber(totalPages)} ({McpFormat.WholeNumber(totalCount)} documents):"
-                    : $"Financial documents for {MarkdownTable.EscapeCell(stock.Name)} ({MarkdownTable.EscapeCell(filer)}) — page {page} of {McpFormat.WholeNumber(totalPages)} ({McpFormat.WholeNumber(totalCount)} documents):",
+                    : $"Financial documents for {MarkdownTable.EscapeCell(stock.Name)} ({MarkdownTable.EscapeCell(TickerOf(filer, stock))}) — page {page} of {McpFormat.WholeNumber(totalPages)} ({McpFormat.WholeNumber(totalCount)} documents):",
                 $"Ticker | Company | ID | Type | {(firstSeen ? "First seen" : "Filed")} | Reporting For | Items | Lines | Accession | Accepted (UTC)"
                     + (withSummary ? " | Summary" : "")
                     + (withLink ? " | Link" : ""),
@@ -778,6 +792,26 @@ public class RagSearchTools
             return (null, null, null, null, null, venueError);
         }
 
+        // A named listing is read by its company, whoever else has its ticker or files under it, so the ID itself is the
+        // scope.
+        if (UsListingId.TryParse(ticker, out var listingId))
+        {
+            var (company, listing) = await _commonStockRepository.ResolveUsListingById(listingId);
+            return listing != null
+                ? (company, null, listingId.ToString(), null, null, null)
+                : (
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    McpToolExecutor.MarkTickerResolutionError(
+                        ticker,
+                        UsListingId.NotFound(listingId)
+                    )
+                );
+        }
+
         var normalizedTicker = McpToolExecutor.NormalizeTicker(ticker);
         if (normalizedTicker == null)
             return (null, null, null, null, null, McpToolExecutor.StockNotFound(ticker));
@@ -824,9 +858,28 @@ public class RagSearchTools
         );
     }
 
+    // What an answer prints for its scope: the ticker of a listing scoped by its ID.
+    private static string TickerOf(string filer, EquityIssuer stock) =>
+        NamedListing(filer, stock)?.Ticker ?? filer;
+
+    // A listing that ended names no fund of today, whatever fund has its ticker now.
+    private static string FundTickerOf(string ticker, EquityIssuer stock) =>
+        NamedListing(ticker, stock) is { } listing
+            ? listing.Active
+                ? listing.Ticker
+                : null
+            : ticker;
+
+    private static EquityListing NamedListing(string symbol, EquityIssuer stock) =>
+        UsListingId.TryParse(symbol, out var listingId)
+            ? stock
+                .Securities.SelectMany(security => security.Listings)
+                .First(listing => listing.Id == listingId)
+            : null;
+
     // The one fund the asked ticker is a share class of, read before the ticker gives way to its registrant's.
     private async Task<string> ResolveFund(string ticker, Guid issuerId) =>
-        _fundSeriesRepository == null
+        _fundSeriesRepository == null || ticker == null
             ? null
             : await _fundSeriesRepository
                 .ResolveListedClassTicker(ticker, issuerId)
