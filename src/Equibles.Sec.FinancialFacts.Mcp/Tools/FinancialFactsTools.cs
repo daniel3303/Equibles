@@ -464,7 +464,8 @@ public class FinancialFactsTools
                         _financialFactRepository,
                         [stock.Id],
                         facts,
-                        conceptPriority.Keys.ToHashSet()
+                        conceptPriority.Keys.ToHashSet(),
+                        formFilter: formFilter
                     );
                     facts = normalizedNetInterest.Facts;
                 }
@@ -650,15 +651,17 @@ public class FinancialFactsTools
                     bool original,
                     DocumentType onForm
                 ) =>
-                    HalfYearSelection.ForSeries(
-                        concept,
-                        halfYearReporting,
-                        halfYearFacts,
-                        halfYearPriority,
-                        beside,
-                        revenueTotals,
-                        original,
-                        onForm
+                    normalizedNetInterest.FilterDerived(
+                        HalfYearSelection.ForSeries(
+                            concept,
+                            halfYearReporting,
+                            halfYearFacts,
+                            halfYearPriority,
+                            beside,
+                            revenueTotals,
+                            original,
+                            onForm
+                        )
                     );
                 List<FinancialFact> ReadWithoutFirstFiled(List<FinancialFact> rows)
                 {

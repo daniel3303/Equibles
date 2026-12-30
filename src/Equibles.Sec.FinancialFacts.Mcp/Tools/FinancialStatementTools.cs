@@ -767,12 +767,14 @@ public class FinancialStatementTools
                 statementLines,
                 conceptIdByKey
             );
-            halfYearFacts = HalfYearSelection.ForStatement(
-                halfYears,
-                facts,
-                statementLines,
-                conceptIdByKey,
-                rejectNegativeConceptIds
+            halfYearFacts = normalizedNetInterest.FilterDerived(
+                HalfYearSelection.ForStatement(
+                    halfYears,
+                    facts,
+                    statementLines,
+                    conceptIdByKey,
+                    rejectNegativeConceptIds
+                )
             );
             facts = normalizedNetInterest.FilterDerived(
                 StatementQuarterDerivation

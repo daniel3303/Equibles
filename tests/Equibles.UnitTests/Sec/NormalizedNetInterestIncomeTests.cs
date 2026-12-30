@@ -910,4 +910,385 @@ public class NormalizedNetInterestIncomeTests
         NormalizedNetInterestIncome.IsDerived(byDict.Facts.Single()).Should().BeTrue();
         NormalizedNetInterestIncome.IsDerived(byProof.Facts.Single()).Should().BeTrue();
     }
+
+    [Fact]
+    public void Read_FormFilter_KeepsProvableTenQWhenTenKDirectMatchesAndViceVersa()
+    {
+        // Reproduces Blocking Finding 1: a 10-K direct figure must not drop a provable 10-Q gross
+        // column under a 10-Q filter (and vice versa).
+        var evidence = new List<(string Tag, FinancialFact Fact)>();
+        evidence.AddRange(
+            Column(
+                IssuerA,
+                "0000000001-12-000010",
+                DocumentType.TenQ,
+                "2012-05-10",
+                "2012-01-01",
+                "2012-03-31",
+                2012,
+                SecFiscalPeriod.Q1,
+                null,
+                (NetInterestTag, 39_140),
+                (InterestExpenseTag, 5_819),
+                (AfterProvisionTag, 24_049),
+                (ProvisionLoanTag, 9_272)
+            )
+        );
+        evidence.AddRange(
+            Column(
+                IssuerA,
+                "0000000001-13-000001",
+                DocumentType.TenK,
+                "2013-02-25",
+                "2012-01-01",
+                "2012-03-31",
+                2012,
+                SecFiscalPeriod.Q1,
+                null,
+                (NetInterestTag, 33_321)
+            )
+        );
+
+        var tenQ = NormalizedNetInterestIncome.Read(
+            NiiFacts(evidence),
+            evidence,
+            new HashSet<Guid> { NiiId },
+            formFilter: DocumentType.TenQ
+        );
+        var pickedTenQ = FlowFactRows.Pick(
+            tenQ.Facts,
+            new Dictionary<Guid, int> { [NiiId] = 0 },
+            asOriginallyReported: false,
+            formFilter: DocumentType.TenQ
+        );
+        pickedTenQ.Should().ContainSingle();
+        pickedTenQ[0].Value.Should().Be(33_321_000m);
+        pickedTenQ[0].Form.Should().Be(DocumentType.TenQ);
+        NormalizedNetInterestIncome.IsDerived(pickedTenQ[0]).Should().BeTrue();
+    }
+
+    [Fact]
+    public void Read_EarlierProvableGrossFollowedByLaterDirect_PreservesOriginalDateAndLatestDirect()
+    {
+        // Reproduces Blocking Finding 2: a later matching direct filing must not erase an earlier
+        // independently provable calculation before original/latest selection.
+        var evidence = new List<(string Tag, FinancialFact Fact)>();
+        evidence.AddRange(
+            Column(
+                IssuerB,
+                "0000000002-11-000001",
+                DocumentType.TenK,
+                "2011-11-18",
+                "2010-10-01",
+                "2011-09-30",
+                2011,
+                SecFiscalPeriod.FullYear,
+                null,
+                (NetInterestTag, 644_635),
+                (InterestExpenseTag, 227_696),
+                (AfterProvisionTag, 323_835),
+                (ProvisionLoanTag, 93_104)
+            )
+        );
+        evidence.AddRange(
+            Column(
+                IssuerB,
+                "0000000002-13-000001",
+                DocumentType.TenK,
+                "2013-11-26",
+                "2010-10-01",
+                "2011-09-30",
+                2011,
+                SecFiscalPeriod.FullYear,
+                null,
+                (NetInterestTag, 416_939)
+            )
+        );
+
+        var reading = NormalizedNetInterestIncome.Read(
+            NiiFacts(evidence),
+            evidence,
+            new HashSet<Guid> { NiiId }
+        );
+        var priority = new Dictionary<Guid, int> { [NiiId] = 0 };
+
+        var original = FlowFactRows.Pick(
+            reading.Facts,
+            priority,
+            asOriginallyReported: true,
+            formFilter: null
+        );
+        original.Should().ContainSingle();
+        original[0].Value.Should().Be(416_939_000m);
+        original[0].FiledDate.Should().Be(new DateOnly(2011, 11, 18));
+        NormalizedNetInterestIncome.IsDerived(original[0]).Should().BeTrue();
+
+        var latest = FlowFactRows.Pick(
+            reading.Facts,
+            priority,
+            asOriginallyReported: false,
+            formFilter: null
+        );
+        latest.Should().ContainSingle();
+        latest[0].Value.Should().Be(416_939_000m);
+        latest[0].FiledDate.Should().Be(new DateOnly(2013, 11, 26));
+        NormalizedNetInterestIncome.IsDerived(latest[0]).Should().BeFalse();
+
+        // Genuine correction control: earlier provable gross (103,715k) superseded by later
+        // direct (103,714k) preserves original calculated 103,715k and latest direct 103,714k.
+        var restated = new List<(string Tag, FinancialFact Fact)>();
+        restated.AddRange(
+            Column(
+                IssuerB,
+                "0000000002-12-000010",
+                DocumentType.TenQ,
+                "2012-02-07",
+                "2011-10-01",
+                "2011-12-31",
+                2012,
+                SecFiscalPeriod.Q1,
+                null,
+                (NetInterestTag, 150_000),
+                (InterestExpenseTag, 46_285),
+                (AfterProvisionTag, 90_000),
+                (ProvisionLoanTag, 13_715)
+            )
+        );
+        restated.AddRange(
+            Column(
+                IssuerB,
+                "0000000002-12-000001",
+                DocumentType.TenK,
+                "2012-11-21",
+                "2011-10-01",
+                "2011-12-31",
+                2012,
+                SecFiscalPeriod.Q1,
+                null,
+                (NetInterestTag, 103_714)
+            )
+        );
+        var restatedReading = NormalizedNetInterestIncome.Read(
+            NiiFacts(restated),
+            restated,
+            new HashSet<Guid> { NiiId }
+        );
+        var restatedOriginal = FlowFactRows.Pick(
+            restatedReading.Facts,
+            priority,
+            asOriginallyReported: true,
+            formFilter: null
+        );
+        restatedOriginal.Should().ContainSingle();
+        restatedOriginal[0].Value.Should().Be(103_715_000m);
+        restatedOriginal[0].FiledDate.Should().Be(new DateOnly(2012, 2, 7));
+        NormalizedNetInterestIncome.IsDerived(restatedOriginal[0]).Should().BeTrue();
+        var restatedLatest = FlowFactRows.Pick(
+            restatedReading.Facts,
+            priority,
+            asOriginallyReported: false,
+            formFilter: null
+        );
+        restatedLatest.Should().ContainSingle();
+        restatedLatest[0].Value.Should().Be(103_714_000m);
+        restatedLatest[0].FiledDate.Should().Be(new DateOnly(2012, 11, 21));
+        NormalizedNetInterestIncome.IsDerived(restatedLatest[0]).Should().BeFalse();
+    }
+
+    [Fact]
+    public void Read_DropForDirectTiedWithConflictingDirectAtSameAuthority_WithholdsPeriod()
+    {
+        // Reproduces Blocking Finding 3: earlier direct 80 plus two equally authoritative later
+        // filings (one reconciling to 80, one direct 79) must withhold rather than publish 79.
+        var evidence = new List<(string Tag, FinancialFact Fact)>();
+        evidence.AddRange(
+            Column(
+                IssuerA,
+                "0000000001-12-000010",
+                DocumentType.TenQ,
+                "2012-05-10",
+                "2012-01-01",
+                "2012-03-31",
+                2012,
+                SecFiscalPeriod.Q1,
+                null,
+                (NetInterestTag, 80)
+            )
+        );
+        evidence.AddRange(
+            Column(
+                IssuerA,
+                "0000000001-14-000001",
+                DocumentType.TenK,
+                "2014-02-21",
+                "2012-01-01",
+                "2012-03-31",
+                2012,
+                SecFiscalPeriod.Q1,
+                null,
+                (NetInterestTag, 100),
+                (InterestExpenseTag, 20),
+                (AfterProvisionTag, 70),
+                (ProvisionLoanTag, 10)
+            )
+        );
+        evidence.AddRange(
+            Column(
+                IssuerA,
+                "0000000001-14-000002",
+                DocumentType.TenK,
+                "2014-02-21",
+                "2012-01-01",
+                "2012-03-31",
+                2012,
+                SecFiscalPeriod.Q1,
+                null,
+                (NetInterestTag, 79)
+            )
+        );
+
+        var reading = NormalizedNetInterestIncome.Read(
+            NiiFacts(evidence),
+            evidence,
+            new HashSet<Guid> { NiiId }
+        );
+        reading.Facts.Should().BeEmpty();
+        reading.WithheldPeriods.Should().ContainSingle();
+
+        // Intervening direct 79 between earlier direct 80 and later provable 80 must not publish 79.
+        var intervening = new List<(string Tag, FinancialFact Fact)>();
+        intervening.AddRange(
+            Column(
+                IssuerA,
+                "0000000001-12-000010",
+                DocumentType.TenQ,
+                "2012-05-10",
+                "2012-01-01",
+                "2012-03-31",
+                2012,
+                SecFiscalPeriod.Q1,
+                null,
+                (NetInterestTag, 80)
+            )
+        );
+        intervening.AddRange(
+            Column(
+                IssuerA,
+                "0000000001-13-000001",
+                DocumentType.TenK,
+                "2013-02-25",
+                "2012-01-01",
+                "2012-03-31",
+                2012,
+                SecFiscalPeriod.Q1,
+                null,
+                (NetInterestTag, 79)
+            )
+        );
+        intervening.AddRange(
+            Column(
+                IssuerA,
+                "0000000001-14-000001",
+                DocumentType.TenK,
+                "2014-02-21",
+                "2012-01-01",
+                "2012-03-31",
+                2012,
+                SecFiscalPeriod.Q1,
+                null,
+                (NetInterestTag, 100),
+                (InterestExpenseTag, 20),
+                (AfterProvisionTag, 70),
+                (ProvisionLoanTag, 10)
+            )
+        );
+        var interveningReading = NormalizedNetInterestIncome.Read(
+            NiiFacts(intervening),
+            intervening,
+            new HashSet<Guid> { NiiId }
+        );
+        var latest = FlowFactRows.Pick(
+            interveningReading.Facts,
+            new Dictionary<Guid, int> { [NiiId] = 0 },
+            asOriginallyReported: false,
+            formFilter: null
+        );
+        latest.Should().ContainSingle();
+        latest[0].Value.Should().Be(80_000m);
+        latest[0].FiledDate.Should().Be(new DateOnly(2014, 2, 21));
+        NormalizedNetInterestIncome.IsDerived(latest[0]).Should().BeTrue();
+    }
+
+    [Fact]
+    public void FilterDerived_WithheldNetInterestPeriod_PreservesOtherConceptsDerivedRows()
+    {
+        // Reproduces Blocking Finding 4: withholding a net-interest period must not strip derived
+        // quarters of unrelated concepts (revenue, net income) from a mixed statement.
+        var evidence = Column(
+            IssuerA,
+            "0000000001-12-000001",
+            DocumentType.TenQ,
+            "2012-08-02",
+            "2012-04-01",
+            "2012-06-30",
+            2012,
+            SecFiscalPeriod.Q2,
+            null,
+            (NetInterestTag, 39_370),
+            (InterestExpenseTag, 5_551),
+            (AfterProvisionTag, 26_796),
+            (ProvisionLoanTag, 7_023),
+            (ProvisionOtherTag, 7_500)
+        );
+        var reading = NormalizedNetInterestIncome.Read(
+            NiiFacts(evidence),
+            evidence,
+            new HashSet<Guid> { NiiId }
+        );
+        reading.WithheldPeriods.Should().ContainSingle();
+
+        var derivedNii = new FinancialFact
+        {
+            EquityIssuerId = IssuerA,
+            FinancialConceptId = NiiId,
+            Unit = "USD",
+            PeriodType = FactPeriodType.Duration,
+            PeriodStart = new DateOnly(2012, 4, 1),
+            PeriodEnd = new DateOnly(2012, 6, 30),
+            FiscalYear = 2012,
+            FiscalPeriod = SecFiscalPeriod.Q2,
+            Value = 33_819_000m,
+            WorkedOutFrom = [evidence[0].Fact],
+        };
+        var derivedRevenue = new FinancialFact
+        {
+            EquityIssuerId = IssuerA,
+            FinancialConceptId = NoninterestId,
+            Unit = "USD",
+            PeriodType = FactPeriodType.Duration,
+            PeriodStart = new DateOnly(2012, 4, 1),
+            PeriodEnd = new DateOnly(2012, 6, 30),
+            FiscalYear = 2012,
+            FiscalPeriod = SecFiscalPeriod.Q2,
+            Value = 46_350_000m,
+            WorkedOutFrom = [evidence[0].Fact],
+        };
+
+        var derivedQ4FromWithheldQ2 = new FinancialFact
+        {
+            EquityIssuerId = IssuerA,
+            FinancialConceptId = NiiId,
+            Unit = "USD",
+            PeriodType = FactPeriodType.Duration,
+            PeriodStart = new DateOnly(2012, 10, 1),
+            PeriodEnd = new DateOnly(2012, 12, 31),
+            FiscalYear = 2012,
+            FiscalPeriod = SecFiscalPeriod.Q4,
+            Value = 34_000_000m,
+            WorkedOutFrom = [derivedNii],
+        };
+
+        var filtered = reading.FilterDerived([derivedNii, derivedQ4FromWithheldQ2, derivedRevenue]);
+        filtered.Should().ContainSingle().Which.Should().BeSameAs(derivedRevenue);
+    }
 }

@@ -136,6 +136,13 @@ public static class NormalizedNetInterestIncome
     )
     {
         /// <summary>
+        /// Concept ids governed by this reading; null when a caller did not scope by concept id.
+        /// When populated, <see cref="WithholdsDerivedPeriod"/> withholds only derived rows belonging
+        /// to those concepts so unrelated lines on a mixed statement remain untouched.
+        /// </summary>
+        public IReadOnlySet<Guid> ConceptIds { get; init; }
+
+        /// <summary>
         /// True when <paramref name="fact"/> is a derived normalized net copy, restamped from one, or a
         /// worked-out quarter/half-year that used one as an input (<see cref="FinancialFact.WorkedOutFrom"/>).
         /// </summary>
@@ -150,16 +157,24 @@ public static class NormalizedNetInterestIncome
 
         /// <summary>
         /// True when <paramref name="fact"/> is a worked-out (derived-quarter/half-year) row covering a
-        /// period withheld by this reading.
+        /// period withheld by this reading (or derived from a withheld intermediate row).
         /// </summary>
         public bool WithholdsDerivedPeriod(FinancialFact fact)
         {
             if (fact == null || WithheldPeriods.Count == 0)
                 return false;
+            if (
+                ConceptIds is { Count: > 0 } concepts
+                && !concepts.Contains(fact.FinancialConceptId)
+                && !concepts.Contains(fact.AliasRankConceptId)
+            )
+                return false;
             if (fact.WorkedOutFrom == null && !StatementQuarterDerivation.IsDerived(fact))
                 return false;
             var period = RevenuePeriod.Of(fact);
-            return WithheldPeriods.Any(withheld => withheld.IsSamePeriodAs(period));
+            if (WithheldPeriods.Any(withheld => withheld.IsSamePeriodAs(period)))
+                return true;
+            return fact.WorkedOutFrom is { } inputs && inputs.Any(WithholdsDerivedPeriod);
         }
 
         /// <summary>Drops worked-out rows that would silently fill a period withheld by this reading.</summary>
@@ -213,7 +228,11 @@ public static class NormalizedNetInterestIncome
 
         // Eligible direct net columns indexed by EXACT (IssuerId, Unit, Start, End): a row starting one
         // day later has a different PeriodStart and is never treated as direct for this span.
-        var directByExactPeriod = new Dictionary<RevenuePeriod, List<(Column Column, decimal Amount, List<FinancialFact> Facts)>>();
+        var directByExactPeriod = new Dictionary<
+            RevenuePeriod,
+            List<(Column Column, decimal Amount, List<FinancialFact> Facts)>
+        >();
+        var allDirect = new List<(Column Column, decimal Amount)>();
         foreach (var (column, facts) in evidence.RawNetInterest)
         {
             if (
@@ -223,6 +242,7 @@ public static class NormalizedNetInterestIncome
                 || evidence.RawNetInterestAmount(column) is not { } amount
             )
                 continue;
+            allDirect.Add((column, amount));
             if (!directByExactPeriod.TryGetValue(column.Period, out var bucket))
             {
                 bucket = [];
@@ -230,6 +250,14 @@ public static class NormalizedNetInterestIncome
             }
             bucket.Add((column, amount, facts));
         }
+
+        bool HasInterveningDifferentDirect(Column directCol, Column grossCol, decimal expectedNet) =>
+            allDirect.Any(other =>
+                other.Amount != expectedNet
+                && other.Column.Period.IsSamePeriodAs(grossCol.Period)
+                && StrictlyOutranks(other.Column, directCol)
+                && StrictlyOutranks(grossCol, other.Column)
+            );
 
         // Columns with >1 distinct NetInterest value where at least one value is a proven gross amount for the period.
         var conflictedColumns = new HashSet<Column>();
@@ -257,9 +285,17 @@ public static class NormalizedNetInterestIncome
             }
             if (evidence.ProvenGross.TryGetValue(column, out var proven))
             {
+                // Only an exact-span direct figure filed on or before this column (with no intervening
+                // disagreeing direct figure between them) can replace this filing without losing the
+                // earliest provable date for as-originally-reported reads or letting an older figure win.
                 var exactDirect = directByExactPeriod.TryGetValue(column.Period, out var matches)
                     ? matches
-                        .Where(d => d.Amount == proven.ReconciledNet && d.Column.Rank <= column.Rank)
+                        .Where(d =>
+                            d.Amount == proven.ReconciledNet
+                            && d.Column.Rank <= column.Rank
+                            && d.Column.Filed <= column.Filed
+                            && !HasInterveningDifferentDirect(d.Column, column, proven.ReconciledNet)
+                        )
                         .SelectMany(d => d.Facts)
                         .ToList()
                     : [];
@@ -354,19 +390,35 @@ public static class NormalizedNetInterestIncome
                 continue;
             }
 
-            var bestAuthority = survivors
+            // Include DropForDirect alongside Direct and Derive when judging authority and same-day
+            // ties: a later filing reconciling to an earlier direct amount still carries its own filing
+            // authority and must conflict with an equally authoritative filing stating a different amount.
+            static decimal? ResolvedAmount(EvaluatedColumn item) =>
+                item.Decision is ColumnDecision.Direct or ColumnDecision.Derive ? item.Amount
+                : item.Decision == ColumnDecision.DropForDirect ? item.ExpectedNet
+                : null;
+
+            var authoritative = cluster.Where(e => ResolvedAmount(e) != null).ToList();
+            var bestAuthority = authoritative
                 .OrderBy(e => e.Column.Rank)
                 .ThenByDescending(e => e.Column.Filed)
                 .First();
-            var tiedAtBest = survivors
+            var bestAmount = ResolvedAmount(bestAuthority).Value;
+            var tiedAtBest = authoritative
                 .Where(e =>
                     e.Column.Rank == bestAuthority.Column.Rank
                     && e.Column.Filed == bestAuthority.Column.Filed
                 )
                 .ToList();
             // Irresolvable conflict: two different amounts at the same authoritative rank and filing date.
-            var sameAuthorityConflict = tiedAtBest.Select(e => e.Amount).Distinct().Count() > 1;
-            // Conflicted column or superseding unproved/repeat veto contradicting the winning survivor.
+            var sameAuthorityConflict =
+                tiedAtBest.Select(ResolvedAmount).Distinct().Count() > 1;
+            var bestSurvivor = survivors
+                .OrderBy(e => e.Column.Rank)
+                .ThenByDescending(e => e.Column.Filed)
+                .First();
+            var survivorDisagrees = bestSurvivor.Amount != bestAmount;
+            // Conflicted column or superseding unproved/repeat veto contradicting the winning authority.
             var supersedingConflict = cluster.Any(e =>
                 e.Decision
                     is ColumnDecision.DropConflict
@@ -376,10 +428,10 @@ public static class NormalizedNetInterestIncome
                 && (
                     e.Decision == ColumnDecision.DropConflict
                     || e.RepeatContradicts
-                    || e.ExpectedNet != bestAuthority.Amount
+                    || e.ExpectedNet != bestAmount
                 )
             );
-            if (sameAuthorityConflict || supersedingConflict)
+            if (sameAuthorityConflict || survivorDisagrees || supersedingConflict)
             {
                 foreach (var item in cluster)
                 {
@@ -459,8 +511,22 @@ public static class NormalizedNetInterestIncome
             }
         }
 
-        return new Reading(result, derivedSet, withheldPeriods);
+        var governedConceptIds = new HashSet<Guid>();
+        if (netInterestConceptIds != null)
+            governedConceptIds.UnionWith(netInterestConceptIds);
+        foreach (var rawFacts in evidence.RawNetInterest.Values)
+            foreach (var rawFact in rawFacts)
+                governedConceptIds.Add(rawFact.FinancialConceptId);
+
+        return new Reading(result, derivedSet, withheldPeriods)
+        {
+            ConceptIds = governedConceptIds.Count > 0 ? governedConceptIds : null,
+        };
     }
+
+    private static bool StrictlyOutranks(Column candidate, Column incumbent) =>
+        candidate.Rank < incumbent.Rank
+        || (candidate.Rank == incumbent.Rank && candidate.Filed > incumbent.Filed);
 
     private static FinancialFact MakeDerived(FinancialFact fact, ProvenGrossColumn proven)
     {

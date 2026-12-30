@@ -968,4 +968,345 @@ public class FinancialToolsNetInterestIncomeTests : ParadeDbMcpTestBase
                 "| 2012-10-01 | 2012-12-31 | 2012 | Q4 | $34,291,000 (calculated) | USD | 10-K | 2014-02-21 |"
             );
     }
+
+    [Fact]
+    public async Task GetFinancialFact_FormFilter_KeepsProvableFilingWhenOtherFormHasDirect()
+    {
+        // Reproduces Blocking Finding 1: 10-K filter keeps provable 10-K despite 10-Q direct, and
+        // 10-Q filter keeps provable 10-Q despite 10-K direct.
+        await SeedEightPeriods();
+        var bankD = EquityIssuerSeed.Create(
+            Id: Guid.NewGuid(),
+            Ticker: "BNKD",
+            Name: "Regional Bank Delta",
+            Cik: "0000900004"
+        );
+        DbContext.Set<EquityIssuer>().Add(bankD);
+        AddColumn(
+            bankD,
+            "0000900004-12-000010",
+            DocumentType.TenQ,
+            "2012-05-10",
+            "2012-01-01",
+            "2012-03-31",
+            2012,
+            SecFiscalPeriod.Q1,
+            ("InterestIncomeExpenseNet", 39_140),
+            ("InterestExpense", 5_819),
+            ("InterestIncomeExpenseAfterProvisionForLoanLoss", 24_049),
+            ("ProvisionForLoanAndLeaseLosses", 9_272)
+        );
+        AddColumn(
+            bankD,
+            "0000900004-13-000001",
+            DocumentType.TenK,
+            "2013-02-25",
+            "2012-01-01",
+            "2012-03-31",
+            2012,
+            SecFiscalPeriod.Q1,
+            ("InterestIncomeExpenseNet", 33_321)
+        );
+        await DbContext.SaveChangesAsync();
+
+        var bankATenK = await FactsSut()
+            .GetFinancialFact("BNKA", "net-interest-income", form: "10-K");
+        bankATenK
+            .Should()
+            .Contain(
+                "| 2012-01-01 | 2012-03-31 | 2012 | Q1 | $33,321,000 (calculated) | USD | 10-K | 2014-02-21 |"
+            );
+
+        var bankDTenQ = await FactsSut()
+            .GetFinancialFact("BNKD", "net-interest-income", form: "10-Q");
+        bankDTenQ
+            .Should()
+            .Contain(
+                "| 2012-01-01 | 2012-03-31 | 2012 | Q1 | $33,321,000 (calculated) | USD | 10-Q | 2012-05-10 |"
+            );
+    }
+
+    [Fact]
+    public async Task GetFinancialFact_AsOriginallyReported_PreservesEarlierProvableDateBeforeLaterDirect()
+    {
+        // Reproduces Blocking Finding 2: earlier provable gross (2011-11-18) followed by later
+        // matching direct (2013-11-26) returns 2011-11-18 (calculated) for original and 2013-11-26 direct for latest.
+        var bankE = EquityIssuerSeed.Create(
+            Id: Guid.NewGuid(),
+            Ticker: "BNKE",
+            Name: "Regional Bank Epsilon",
+            Cik: "0000900005"
+        );
+        DbContext.Set<EquityIssuer>().Add(bankE);
+        AddColumn(
+            bankE,
+            "0000900005-11-000001",
+            DocumentType.TenK,
+            "2011-11-18",
+            "2010-10-01",
+            "2011-09-30",
+            2011,
+            SecFiscalPeriod.FullYear,
+            ("InterestIncomeExpenseNet", 644_635),
+            ("InterestExpense", 227_696),
+            ("InterestIncomeExpenseAfterProvisionForLoanLoss", 323_835),
+            ("ProvisionForLoanAndLeaseLosses", 93_104)
+        );
+        AddColumn(
+            bankE,
+            "0000900005-13-000001",
+            DocumentType.TenK,
+            "2013-11-26",
+            "2010-10-01",
+            "2011-09-30",
+            2011,
+            SecFiscalPeriod.FullYear,
+            ("InterestIncomeExpenseNet", 416_939)
+        );
+        await DbContext.SaveChangesAsync();
+
+        var original = await FactsSut()
+            .GetFinancialFact("BNKE", "net-interest-income", asOriginallyReported: true);
+        original
+            .Should()
+            .Contain(
+                "| 2010-10-01 | 2011-09-30 | 2011 | FY | $416,939,000 (calculated) | USD | 10-K | 2011-11-18 |"
+            );
+
+        var latest = await FactsSut().GetFinancialFact("BNKE", "net-interest-income");
+        latest
+            .Should()
+            .Contain(
+                "| 2010-10-01 | 2011-09-30 | 2011 | FY | $416,939,000 | USD | 10-K | 2013-11-26 |"
+            );
+    }
+
+    [Fact]
+    public async Task AllReaders_DropForDirectTiedWithConflictingDirect_WithholdPeriod()
+    {
+        // Reproduces Blocking Finding 3 across GetFinancialFact, CompareFinancialFact,
+        // GetFinancialStatement and StockTabService.
+        var bankF = EquityIssuerSeed.Create(
+            Id: Guid.NewGuid(),
+            Ticker: "BNKF",
+            Name: "Regional Bank Zeta",
+            Cik: "0000900006"
+        );
+        DbContext.Set<EquityIssuer>().Add(bankF);
+        AddColumn(
+            bankF,
+            "0000900006-12-000010",
+            DocumentType.TenQ,
+            "2012-05-10",
+            "2012-01-01",
+            "2012-03-31",
+            2012,
+            SecFiscalPeriod.Q1,
+            ("InterestIncomeExpenseNet", 80_000),
+            ("NoninterestIncome", 10_000)
+        );
+        AddColumn(
+            bankF,
+            "0000900006-14-000001",
+            DocumentType.TenK,
+            "2014-02-21",
+            "2012-01-01",
+            "2012-03-31",
+            2012,
+            SecFiscalPeriod.Q1,
+            ("InterestIncomeExpenseNet", 100_000),
+            ("InterestExpense", 20_000),
+            ("InterestIncomeExpenseAfterProvisionForLoanLoss", 70_000),
+            ("ProvisionForLoanAndLeaseLosses", 10_000),
+            ("NoninterestIncome", 10_000)
+        );
+        AddColumn(
+            bankF,
+            "0000900006-14-000002",
+            DocumentType.TenK,
+            "2014-02-21",
+            "2012-01-01",
+            "2012-03-31",
+            2012,
+            SecFiscalPeriod.Q1,
+            ("InterestIncomeExpenseNet", 79_000),
+            ("NoninterestIncome", 10_000)
+        );
+        await DbContext.SaveChangesAsync();
+
+        var factHistory = await FactsSut().GetFinancialFact("BNKF", "net-interest-income");
+        factHistory.Should().NotContain("$79,000,000").And.NotContain("$80,000,000");
+
+        var compared = await FactsSut()
+            .CompareFinancialFact(["BNKF"], "net-interest-income", 2012, "Q1");
+        compared.Should().NotContain("$79,000,000").And.NotContain("$80,000,000");
+
+        var statement = await StatementSut()
+            .GetFinancialStatement("BNKF", "income", year: 2012, period: "Q1");
+        statement.Should().NotContain("Net Interest Income").And.NotContain("$79,000,000");
+
+        var tab = await TabSut()
+            .LoadFinancialsTab(bankF, FinancialStatementType.IncomeStatement, 2012, SecFiscalPeriod.Q1);
+        tab.Lines.Should().NotContain(l => l.Label == "Net Interest Income" && l.HasValue);
+    }
+
+    [Fact]
+    public async Task MixedStatementAndWebTab_WithheldNetInterestQuarter_KeepDerivedRevenueAndNetIncome()
+    {
+        // Reproduces Blocking Finding 4: withholding a conflicted Q2 net-interest row must NOT remove
+        // valid derived Q2 revenue or net income on GetFinancialStatement or StockTabService.
+        var bankG = EquityIssuerSeed.Create(
+            Id: Guid.NewGuid(),
+            Ticker: "BNKG",
+            Name: "Regional Bank Eta",
+            Cik: "0000900007"
+        );
+        DbContext.Set<EquityIssuer>().Add(bankG);
+        // Q1 standalone figures.
+        AddColumn(
+            bankG,
+            "0000900007-12-000010",
+            DocumentType.TenQ,
+            "2012-05-10",
+            "2012-01-01",
+            "2012-03-31",
+            2012,
+            SecFiscalPeriod.Q1,
+            ("Revenues", 50_000),
+            ("NetIncomeLoss", 12_000),
+            ("InterestIncomeExpenseNet", 30_000)
+        );
+        // 6M cumulative figures for Revenue and Net Income (so Q2 is derived: 105k - 50k = 55k; 27k - 12k = 15k)
+        // plus 6M NII (which would derive Q2 NII if not withheld), and a multi-provision withheld discrete Q2 NII.
+        AddColumn(
+            bankG,
+            "0000900007-12-000020",
+            DocumentType.TenQ,
+            "2012-08-02",
+            "2012-01-01",
+            "2012-06-30",
+            2012,
+            SecFiscalPeriod.Q2,
+            ("Revenues", 105_000),
+            ("NetIncomeLoss", 27_000),
+            ("InterestIncomeExpenseNet", 62_000)
+        );
+        AddColumn(
+            bankG,
+            "0000900007-12-000020",
+            DocumentType.TenQ,
+            "2012-08-02",
+            "2012-04-01",
+            "2012-06-30",
+            2012,
+            SecFiscalPeriod.Q2,
+            ("InterestIncomeExpenseNet", 39_370),
+            ("InterestExpense", 5_551),
+            ("InterestIncomeExpenseAfterProvisionForLoanLoss", 26_796),
+            ("ProvisionForLoanAndLeaseLosses", 7_023),
+            ("ProvisionForLoanLeaseAndOtherLosses", 7_500)
+        );
+        await DbContext.SaveChangesAsync();
+
+        var statement = await StatementSut()
+            .GetFinancialStatement("BNKG", "income", year: 2012, period: "Q2");
+        statement
+            .Should()
+            .Contain("| Revenue | $55,000,000 | USD | Derived quarter |")
+            .And.Contain("| Net Income | $15,000,000 | USD | Derived quarter |")
+            .And.NotContain("Net Interest Income");
+
+        var tab = await TabSut()
+            .LoadFinancialsTab(bankG, FinancialStatementType.IncomeStatement, 2012, SecFiscalPeriod.Q2);
+        tab.Lines.Single(l => l.Label == "Revenue").Value.Should().Be(55_000_000m);
+        tab.Lines.Single(l => l.Label == "Net Income").Value.Should().Be(15_000_000m);
+        tab.Lines.Should().NotContain(l => l.Label == "Net Interest Income" && l.HasValue);
+    }
+
+    [Fact]
+    public async Task FactHistoryAndStatement_WithheldSecondHalf_DoesNotReappearAsFyMinusH1()
+    {
+        // Reproduces Blocking Finding 5 across both half-year creation sites (FinancialFactsTools
+        // and FinancialStatementTools): a withheld H2 net-interest conflict must not be filled by FY - H1,
+        // while unrelated Revenue on the same statement still derives H2.
+        var bankH = EquityIssuerSeed.Create(
+            Id: Guid.NewGuid(),
+            Ticker: "BNKH",
+            Name: "Foreign Bank Theta",
+            Cik: "0000900008"
+        );
+        DbContext.Set<EquityIssuer>().Add(bankH);
+        // 6-K interim report establishes half-year reporting (H1 stamped Q2, comparative prior H1,
+        // no quarterly profit).
+        AddColumn(
+            bankH,
+            "0000900008-12-000010",
+            DocumentType.SixK,
+            "2012-08-15",
+            "2011-01-01",
+            "2011-06-30",
+            2011,
+            SecFiscalPeriod.Q2,
+            ("Revenues", 95_000),
+            ("InterestIncomeExpenseNet", 58_000)
+        );
+        AddColumn(
+            bankH,
+            "0000900008-12-000010",
+            DocumentType.SixK,
+            "2012-08-15",
+            "2012-01-01",
+            "2012-06-30",
+            2012,
+            SecFiscalPeriod.Q2,
+            ("Revenues", 100_000),
+            ("InterestIncomeExpenseNet", 60_000)
+        );
+        // 20-F annual report gives FY totals (FY - H1 would give Revenue H2 = 120m, NII H2 = 70m).
+        AddColumn(
+            bankH,
+            "0000900008-13-000001",
+            DocumentType.TwentyF,
+            "2013-03-15",
+            "2012-01-01",
+            "2012-12-31",
+            2012,
+            SecFiscalPeriod.FullYear,
+            ("Revenues", 220_000),
+            ("InterestIncomeExpenseNet", 130_000)
+        );
+        // Multi-provision withheld H2 (2012-07-01..2012-12-31) for NII.
+        AddColumn(
+            bankH,
+            "0000900008-13-000001",
+            DocumentType.TwentyF,
+            "2013-03-15",
+            "2012-07-01",
+            "2012-12-31",
+            2012,
+            SecFiscalPeriod.FullYear,
+            ("InterestIncomeExpenseNet", 80_000),
+            ("InterestExpense", 10_000),
+            ("InterestIncomeExpenseAfterProvisionForLoanLoss", 55_000),
+            ("ProvisionForLoanAndLeaseLosses", 15_000),
+            ("ProvisionForLoanLeaseAndOtherLosses", 16_000)
+        );
+        await DbContext.SaveChangesAsync();
+
+        var factHistory = await FactsSut().GetFinancialFact("BNKH", "net-interest-income");
+        factHistory
+            .Should()
+            .Contain("| 2012-01-01 | 2012-12-31 | 2012 | FY | $130,000,000 |")
+            .And.Contain("| 2012-01-01 | 2012-06-30 | 2012 | H1 | $60,000,000 |")
+            .And.NotContain("| 2012 | H2 |")
+            .And.NotContain("$70,000,000");
+
+        var h2Statement = await StatementSut()
+            .GetFinancialStatement("BNKH", "income", year: 2012, period: "H2");
+        h2Statement
+            .Should()
+            .Contain("| Revenue | $120,000,000 | USD | Derived half-year |")
+            .And.NotContain("Net Interest Income")
+            .And.NotContain("$70,000,000");
+    }
 }
