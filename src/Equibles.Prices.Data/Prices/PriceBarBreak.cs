@@ -9,4 +9,9 @@ public readonly record struct PriceBarBreak(DateOnly Date, PriceBarBreakKind Kin
     /// <summary>One break for each effective split day.</summary>
     public static IEnumerable<PriceBarBreak> Splits(IEnumerable<DateOnly> days) =>
         days.Select(day => new PriceBarBreak(day, PriceBarBreakKind.Split));
+
+    /// <summary>One break for each first session on the new side of a confirmed price discrepancy.</summary>
+    public static IEnumerable<PriceBarBreak> PriceDiscrepancies(
+        IEnumerable<DateOnly> firstSessions
+    ) => firstSessions.Select(day => new PriceBarBreak(day, PriceBarBreakKind.PriceDiscrepancy));
 }

@@ -158,7 +158,9 @@ public static class PriceBarAggregation
                 parts[^1].Add(bar);
                 continue;
             }
-            gaps.Add(between);
+            // A split beside a discrepancy explains the same cut, so the parts name the split alone.
+            var splits = between.Where(item => item.Kind == PriceBarBreakKind.Split).ToList();
+            gaps.Add(splits.Count > 0 ? splits : between);
             parts.Add([bar]);
         }
         if (parts.Count == 1)

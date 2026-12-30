@@ -68,6 +68,9 @@ public class StockPriceTools
     private readonly ICloseSessionGapSource _closeGaps;
     private readonly IVenueSessionCalendarSource _venueCalendars;
 
+    // Optional confirmed price discrepancies; with none registered only splits divide a weekly or monthly bar.
+    private readonly IPriceDiscrepancySource _priceDiscrepancies;
+
     public StockPriceTools(
         EquityDailyStockPriceRepository priceRepository,
         EquityIssuerRepository commonStockRepository,
@@ -80,7 +83,8 @@ public class StockPriceTools
         IEnumerable<IDailyRawCloseSource> rawCloses = null,
         IEnumerable<INewerCloseSource> newerCloses = null,
         IEnumerable<ICloseSessionGapSource> closeGaps = null,
-        IEnumerable<IVenueSessionCalendarSource> venueCalendars = null
+        IEnumerable<IVenueSessionCalendarSource> venueCalendars = null,
+        IEnumerable<IPriceDiscrepancySource> priceDiscrepancies = null
     )
     {
         _retiredTickers = retiredTickers;
@@ -88,6 +92,7 @@ public class StockPriceTools
         _newerCloses = newerCloses?.FirstOrDefault();
         _closeGaps = closeGaps?.FirstOrDefault();
         _venueCalendars = venueCalendars?.FirstOrDefault();
+        _priceDiscrepancies = priceDiscrepancies?.FirstOrDefault();
         _priceRepository = priceRepository;
         _commonStockRepository = commonStockRepository;
         _stockSplitRepository = stockSplitRepository;
@@ -99,7 +104,7 @@ public class StockPriceTools
 
     [McpServerTool(Name = "GetStockPrices", Title = "Price History", ReadOnly = true)]
     [Description(
-        "Get daily, weekly or monthly OHLCV (Open, High, Low, Close, Volume) price history for a stock. Useful for technical analysis, charting, and price trend analysis. Weekly (ISO week) and monthly bars roll up the daily rows, dated by their last session; an incomplete one is marked partial. If a split not confirmed restated divides one, it holds only its latest part. A US listing is in USD; one elsewhere (MIC:TICKER) in its own currency, which the output names. Adj Close (shown when it differs from Close) is adjusted for splits and cash dividends; a dash there means no valid adjusted close is stored, and Close is no substitute. Captured corporate-action changes trigger a full-history refresh of the exact listed series, but the stored rows do not certify which split basis the provider returned. Do not treat reconciliation status alone as proof that a window is a consistent total-return series. Zero-volume carry-forward candles are excluded because they do not establish a traded market price."
+        "Get daily, weekly or monthly OHLCV (Open, High, Low, Close, Volume) price history for a stock. Useful for technical analysis, charting, and price trend analysis. Weekly (ISO week) and monthly bars roll up the daily rows, dated by their last session; an incomplete one is marked partial. If a price discrepancy or unconfirmed split divides one, it holds only its latest part. US listings are in USD, others (MIC:TICKER) in local currency, named in the output. Adj Close (shown when it differs from Close) is adjusted for splits and cash dividends; a dash there means no valid adjusted close is stored, and Close is no substitute. Captured corporate-action changes trigger a full-history refresh of the exact listed series, but the stored rows do not certify which split basis the provider returned. Do not treat reconciliation status alone as proof that a window is a consistent total-return series. Zero-volume carry-forward candles are excluded because they do not establish a traded market price."
     )]
     public Task<string> GetStockPrices(
         [Description(
@@ -119,7 +124,7 @@ public class StockPriceTools
         )]
             string interval = "daily",
         [Description(
-            "Weekly or monthly only: for a week or month divided by a split that is not confirmed restated, true lists each part as its own bar, false (default) only the latest part"
+            "Weekly or monthly only: for a week or month divided by a split that is not confirmed restated or by a confirmed price discrepancy, true lists each part as its own bar, false (default) only the latest part"
         )]
             bool includeAllSegments = false
     )
@@ -1573,7 +1578,7 @@ public class StockPriceTools
                 total,
                 records,
                 await AdjustedCloses(listing, token),
-                withBreaks ? await PriceBarBreaks(listing, token) : []
+                withBreaks ? await PriceBarBreaks(listing, records, token) : []
             );
         });
     }
@@ -1581,6 +1586,7 @@ public class StockPriceTools
     // Untracked, like the bars: a stamp the context already holds may be older than this snapshot.
     private async Task<List<PriceBarBreak>> PriceBarBreaks(
         PricedListing listing,
+        List<EquityDailyStockPrice> records,
         CancellationToken cancellationToken
     )
     {
@@ -1594,7 +1600,34 @@ public class StockPriceTools
                     ? StoredBarSplitBoundaries.ForUsSeries(splits, listing.PriceTicker)
                     : StoredBarSplitBoundaries.ForVenue(splits, listing.Venue.Id)
             )
+            .Concat(
+                PriceBarBreak.PriceDiscrepancies(
+                    await PriceDiscrepancies(listing, records, cancellationToken)
+                )
+            )
             .ToList();
+    }
+
+    // The confirmed discrepancies among the bars just read. A date that opens none of them after the first says
+    // nothing about two sessions of this answer, so it divides nothing.
+    private async Task<List<DateOnly>> PriceDiscrepancies(
+        PricedListing listing,
+        List<EquityDailyStockPrice> records,
+        CancellationToken cancellationToken
+    )
+    {
+        if (
+            _priceDiscrepancies == null
+            || listing.Venue != null
+            || listing.SeriesId is not { } listingId
+            || records.Count < 2
+        )
+            return [];
+        var bars = records.OrderBy(bar => bar.Date).ToList();
+        var days =
+            await _priceDiscrepancies.GetPriceDiscrepancies(listingId, bars, cancellationToken)
+            ?? [];
+        return bars.Skip(1).Select(bar => bar.Date).Intersect(days).ToList();
     }
 
     private async Task<AdjustedCloseBoundary> AdjustedCloses(
@@ -2133,13 +2166,15 @@ public class StockPriceTools
                 "_* Not a complete week or month: the date range covers only part of it, it is still trading, "
                     + (
                         hasSegments
-                            ? "its last weekday has no price stored yet, or a split divides it._"
+                            ? "its last weekday has no price stored yet, or a break its Sessions Covered cell names divides it._"
                             : "or its last weekday has no price stored yet._"
                     )
             );
         if (hasSegments)
             result.AppendLine(
-                "_Sessions Covered: the stored prices and volumes before and after the split it names are not confirmed on one share basis, so no bar combines them. Open, High, Low, Close and Volume cover only the sessions listed. "
+                "_Sessions Covered: "
+                    + BreakMeanings(shown)
+                    + "No bar combines the two sides. Open, High, Low, Close and Volume cover only the sessions listed. "
                     + (
                         includeAllSegments
                             ? "Each part of the week or month is its own bar: do not add their volumes or compare their prices._"
@@ -2147,7 +2182,7 @@ public class StockPriceTools
                     )
             );
         result.AppendLine(
-            "_Each bar rolls up the stored daily rows (first open, highest high, lowest low, last close and Adj Close, summed volume) and is dated by its last session. No bar combines sessions across a captured split that is not confirmed restated, but bars on opposite sides of such a split can sit on different share bases._"
+            "_Each bar rolls up the stored daily rows (first open, highest high, lowest low, last close and Adj Close, summed volume) and is dated by its last session. No bar combines sessions across a captured split that is not confirmed restated, but bars on opposite sides of such a split, or of a price discrepancy, can sit on different bases._"
         );
         if (shown.Any(bar => bar.AdjustedClose == null))
             result.AppendLine(UnusableAdjustedCloseNote(adjustedCloses));
@@ -2173,10 +2208,33 @@ public class StockPriceTools
             return "—";
         var breaks = new List<string>();
         if (segment.PrecedingBreak is { } preceding)
-            breaks.Add($"from the {preceding.Date:yyyy-MM-dd} split");
+            breaks.Add($"from the {preceding.Date:yyyy-MM-dd} {BreakName(preceding.Kind)}");
         if (segment.FollowingBreak is { } following)
-            breaks.Add($"before the {following.Date:yyyy-MM-dd} split");
+            breaks.Add($"before the {following.Date:yyyy-MM-dd} {BreakName(following.Kind)}");
         return $"{segment.FirstSession:yyyy-MM-dd} to {bar.Date:yyyy-MM-dd}, part {segment.Number} of {segment.Count}, {string.Join(", ", breaks)}";
+    }
+
+    private static string BreakName(PriceBarBreakKind kind) =>
+        kind == PriceBarBreakKind.Split ? "split" : "price discrepancy";
+
+    // What each kind of break in the shown rows means, so an answer never explains one it does not hold.
+    private static string BreakMeanings(IReadOnlyCollection<PriceBar> shown)
+    {
+        var kinds = shown
+            .Where(bar => bar.Segment != null)
+            .SelectMany(bar => new[] { bar.Segment.PrecedingBreak, bar.Segment.FollowingBreak })
+            .Select(item => item?.Kind)
+            .ToHashSet();
+        return (
+                kinds.Contains(PriceBarBreakKind.Split)
+                    ? "the stored prices and volumes before and after a split named there are not confirmed on one share basis. "
+                    : ""
+            )
+            + (
+                kinds.Contains(PriceBarBreakKind.PriceDiscrepancy)
+                    ? "At a price discrepancy the stored prices change level in a way the closes as traded do not; no split is recorded for it, so do not read it as one or as a market move. "
+                    : ""
+            );
     }
 
     // High and Low are the traded extremes and Close is the exchange's published close, so a reader who takes the close

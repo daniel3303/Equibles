@@ -237,4 +237,109 @@ public class PriceBarSegmentTests
             .Should()
             .Equal(null, 19m);
     }
+
+    private static PriceBarBreak Discrepancy(DateOnly day) =>
+        new(day, PriceBarBreakKind.PriceDiscrepancy);
+
+    private static List<PriceBar> EveryPart(
+        IEnumerable<EquityDailyStockPrice> daily,
+        params PriceBarBreak[] breaks
+    ) =>
+        PriceBarAggregation.Aggregate(
+            daily,
+            PriceBarInterval.Monthly,
+            March(1),
+            March(31),
+            Settled,
+            breaks: breaks,
+            includeAllSegments: true
+        );
+
+    // A week across New Year whose last session alone opens a new level: the default bar is that one session.
+    [Fact]
+    public void Weekly_DiscrepancyOnTheLastSession_KeepsThatSessionAndNamesNoSplit()
+    {
+        var opens = new DateOnly(2026, 1, 2);
+        var daily = new[]
+        {
+            Bar(new DateOnly(2025, 12, 29), 3.5m, 3.6m, 3.4m, 3.5m, 30_000),
+            Bar(new DateOnly(2025, 12, 31), 3.3m, 3.3m, 3m, 3.2m, 40_000),
+            Bar(opens, 21.8m, 23m, 21.5m, 22.7m, 2_700),
+        };
+
+        var bar = PriceBarAggregation
+            .Aggregate(
+                daily,
+                PriceBarInterval.Weekly,
+                new DateOnly(2025, 12, 29),
+                opens,
+                Settled,
+                breaks: [Discrepancy(opens)]
+            )
+            .Single();
+
+        (bar.Open, bar.High, bar.Low, bar.Close, bar.Volume)
+            .Should()
+            .Be((21.8m, 23m, 21.5m, 22.7m, 2_700L));
+        bar.Partial.Should().BeTrue();
+        bar.Segment.Should().Be(new PriceBarSegment(opens, 2, 2, Discrepancy(opens), null));
+    }
+
+    // One stray session between two levels: each step is its own break, and the sessions beside it are not rejoined.
+    [Fact]
+    public void ConsecutiveDiscrepancies_LeaveTheStraySessionAPartOfItsOwn()
+    {
+        var daily = new[]
+        {
+            Flat(March(11), 0.05m, 70_000),
+            Flat(March(12), 0.007m, 1),
+            Flat(March(13), 0.04m, 9_000),
+            Flat(March(16), 0.041m, 8_000),
+        };
+
+        EveryPart(daily, Discrepancy(March(13)), Discrepancy(March(12)))
+            .Select(bar => (bar.Date, bar.Volume, bar.Segment.PrecedingBreak, bar.Segment.FollowingBreak))
+            .Should()
+            .Equal(
+                (March(11), 70_000L, null, Discrepancy(March(12))),
+                (March(12), 1L, Discrepancy(March(12)), Discrepancy(March(13))),
+                (March(16), 17_000L, Discrepancy(March(13)), null)
+            );
+    }
+
+    // The split took effect on a day without trades and the discrepancy is dated by the next session: one cut, one name.
+    [Fact]
+    public void SplitAndDiscrepancyBetweenTheSameSessions_CutOnceAndNameTheSplit()
+    {
+        var daily = new[] { Flat(March(6), 1m), Flat(March(9), 10m), Flat(March(10), 11m) };
+
+        EveryPart(daily, Discrepancy(March(9)), Split(March(7)))
+            .Select(bar => (bar.Date, bar.Segment.PrecedingBreak, bar.Segment.FollowingBreak))
+            .Should()
+            .Equal(
+                (March(6), null, Split(March(7))),
+                (March(10), Split(March(7)), null)
+            );
+    }
+
+    [Fact]
+    public void SplitAndDiscrepancyOnDifferentDays_EachKeepsItsOwnName()
+    {
+        var daily = new[] { Flat(March(2), 1m), Flat(March(9), 10m), Flat(March(20), 40m) };
+
+        EveryPart(daily, Split(March(9)), Discrepancy(March(20)))[1]
+            .Segment.Should()
+            .Be(new PriceBarSegment(March(9), 2, 3, Split(March(9)), Discrepancy(March(20))));
+    }
+
+    // A step nobody confirmed is not a break, however large.
+    [Fact]
+    public void AnUnconfirmedStep_LeavesTheBarWhole()
+    {
+        EveryPart([Flat(March(2), 1m), Flat(March(31), 500m)])
+            .Should()
+            .ContainSingle()
+            .Which.Segment.Should()
+            .BeNull();
+    }
 }
