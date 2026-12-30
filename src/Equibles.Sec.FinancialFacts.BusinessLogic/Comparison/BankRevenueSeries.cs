@@ -231,8 +231,9 @@ public static class BankRevenueSeries
                 )
         );
         // A held fourth quarter can still be derived by the statement when its annual input was replaced.
-        List<FinancialFact> rows =
-            baselineFourths is { Count: > 0 } ? [.. series, .. baselineFourths] : series;
+        List<FinancialFact> rows = baselineFourths is { Count: > 0 }
+            ? [.. series, .. baselineFourths]
+            : series;
         // Most series hold no quarter that stands or falls with its year, and need nothing more read.
         var quarters = rows.FindAll(row => row.FiscalPeriod != SecFiscalPeriod.FullYear);
         if (DerivedFourthQuarter.WithoutReplacedYears(quarters).Count == quarters.Count)
