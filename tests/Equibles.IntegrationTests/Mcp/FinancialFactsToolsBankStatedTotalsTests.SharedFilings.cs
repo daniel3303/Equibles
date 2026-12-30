@@ -391,7 +391,8 @@ public partial class FinancialFactsToolsBankStatedTotalsTests
     }
 
     private const string SignedYearFacts =
-        SignedAccession + " 10-K 2025-03-11 2024-01-01 2024-12-31 2024 FY "
+        SignedAccession
+        + " 10-K 2025-03-11 2024-01-01 2024-12-31 2024 FY "
         + "GROSS=360120 IE=206415 NII=153705 NONII=-213066 PROV3=19320 COST=136890 "
         + "PRETAX2=-215571 TAX=-67836 NI=-147735";
     private static readonly DateOnly SignedDay = new(2025, 3, 11);
@@ -409,7 +410,8 @@ public partial class FinancialFactsToolsBankStatedTotalsTests
         var receipt = SignedDocument(loss);
         await AddSharedCopy(receipt, sibling);
         await SeedOrdinaryBank();
-        var ordinary = await Reads.Set<EquityIssuer>()
+        var ordinary = await Reads
+            .Set<EquityIssuer>()
             .SingleAsync(issuer => issuer.Name == "PLAIN Bancorp");
         var ownership = await new ReportedFinancialStatementRepository(DbContext)
             .GetOwnership(receipt)
@@ -427,16 +429,20 @@ public partial class FinancialFactsToolsBankStatedTotalsTests
         var batch = await Load(SignedDay, held.Id, loss.Id, ordinary.Id);
         batch.Reads.Should().Be((1, 1));
         AssertLoss(batch.Proofs[loss.Id]);
-        var component = await Reads.Set<FinancialFact>().SingleAsync(fact =>
-            fact.DocumentId == statement.DocumentId && fact.FinancialConcept.Tag == "NoninterestIncome"
-        );
+        var component = await Reads
+            .Set<FinancialFact>()
+            .SingleAsync(fact =>
+                fact.DocumentId == statement.DocumentId
+                && fact.FinancialConcept.Tag == "NoninterestIncome"
+            );
         batch.Proofs[held.Id].RevenueNoninterest(component).Should().BeNull();
         batch.Proofs[held.Id].ReadVerifiedNegativeRevenue().Should().BeEmpty();
 
         var before = await Load(SignedDay.AddDays(-1), loss.Id);
         before.Reads.Should().Be((0, 0));
         before.Proofs.Should().NotContainKey(loss.Id);
-        (await Facts().GetFinancialFact("LOSS", "revenue")).Should()
+        (await Facts().GetFinancialFact("LOSS", "revenue"))
+            .Should()
             .Contain("| 2024 | FY | -$59,361,000 | USD | 10-K | 2025-03-11 |")
             .And.Contain(SignedAccession);
         (await Statements().GetFinancialStatement("LOSS", "income", 2024, "FY", "2025-03-10"))
@@ -465,7 +471,8 @@ public partial class FinancialFactsToolsBankStatedTotalsTests
         static bool IsStatementRead(string sql) => sql.Contains("\"ReportedFinancialStatement\"");
 
         void AssertLoss(BankSumProof proof) =>
-            proof.ReadVerifiedNegativeRevenue()
+            proof
+                .ReadVerifiedNegativeRevenue()
                 .Should()
                 .ContainSingle()
                 .Which.Should()
@@ -506,7 +513,8 @@ public partial class FinancialFactsToolsBankStatedTotalsTests
                 unrelated.ReportingDate = receipt.ReportingDate;
                 unrelated.ReportingForDate = receipt.ReportingForDate;
                 DbContext.Add(unrelated);
-                DbContext.Set<FinancialFact>()
+                DbContext
+                    .Set<FinancialFact>()
                     .Local.Single(fact => fact.FinancialConcept.Tag == "IncomeTaxExpenseBenefit")
                     .Document = unrelated;
                 break;
@@ -522,7 +530,10 @@ public partial class FinancialFactsToolsBankStatedTotalsTests
         }
         await Save();
 
-        var proofs = await BankTopLineFacts.LoadProofs(new StatementFactRepository(Reads), [issuer.Id]);
+        var proofs = await BankTopLineFacts.LoadProofs(
+            new StatementFactRepository(Reads),
+            [issuer.Id]
+        );
         proofs[issuer.Id].ReadVerifiedNegativeRevenue().Should().BeEmpty();
         (await Facts().GetFinancialFact("LOSS", "revenue")).Should().NotContain("-$59,361,000");
     }
@@ -565,7 +576,9 @@ public partial class FinancialFactsToolsBankStatedTotalsTests
         {
             using var capture = McpResultCapture.Begin();
             await Facts().GetFinancialFact("TOTAL", "revenue", fiscalPeriod: "FY");
-            return capture.Get<FinancialFactHistoryCapture>().Rows.ToDictionary(row => row.FiscalYear);
+            return capture
+                .Get<FinancialFactHistoryCapture>()
+                .Rows.ToDictionary(row => row.FiscalYear);
         }
 
         static void AssertLossRefusesGrowth(Dictionary<int, FinancialFactCaptureRow> rows)
@@ -576,9 +589,11 @@ public partial class FinancialFactsToolsBankStatedTotalsTests
     }
 
     private Document SignedDocument(EquityIssuer issuer) =>
-        DbContext.Set<Document>().Local.Single(document =>
-            document.EquityIssuerId == issuer.Id && document.AccessionNumber == SignedAccession
-        );
+        DbContext
+            .Set<Document>()
+            .Local.Single(document =>
+                document.EquityIssuerId == issuer.Id && document.AccessionNumber == SignedAccession
+            );
 
     private async Task<string> ProveCover(Document document)
     {

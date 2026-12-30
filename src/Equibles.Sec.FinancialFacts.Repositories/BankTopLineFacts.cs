@@ -429,18 +429,19 @@ public static class BankTopLineFacts
             return byIssuer.ToDictionary(pair => pair.Key, pair => BankSumProof.Of(pair.Value));
 
         // A reconciled loss can need a source receipt without needing a statement read.
-        var (statements, held) = candidates.Count == 0
-            ? (
-                new List<PublishedIncomeStatement>(),
-                new List<PublishedIncomeStatement.SourceFiling>()
-            )
-            : await BankStatedTotalFacts.LoadStatements(
-                financialFactRepository,
-                candidates.Select(f => f.Issuer).Distinct().ToList(),
-                candidates.Select(f => f.Accession).Distinct().ToList(),
-                cancellationToken,
-                includeHeld: true
-            );
+        var (statements, held) =
+            candidates.Count == 0
+                ? (
+                    new List<PublishedIncomeStatement>(),
+                    new List<PublishedIncomeStatement.SourceFiling>()
+                )
+                : await BankStatedTotalFacts.LoadStatements(
+                    financialFactRepository,
+                    candidates.Select(f => f.Issuer).Distinct().ToList(),
+                    candidates.Select(f => f.Accession).Distinct().ToList(),
+                    cancellationToken,
+                    includeHeld: true
+                );
         List<PublishedIncomeStatement.SourceFiling> signedFilings =
             signedDocuments.Count == 0
                 ? []

@@ -389,11 +389,7 @@ public partial class PerShareScaleGateTests
 
         scan.Take()
             .Should()
-            .Equal(
-                (ScanStage.Json, false),
-                (ScanStage.Currency, false),
-                (ScanStage.Scale, false)
-            );
+            .Equal((ScanStage.Json, false), (ScanStage.Currency, false), (ScanStage.Scale, false));
         reads.Should().Equal(json.XbrlContentId);
         var version = XbrlFactExtractionService.CurrentVersion;
         // The tries spent before are gone, which only the currency list grants.
@@ -861,10 +857,12 @@ public partial class PerShareScaleGateTests
             if (
                 sql.Contains("\"Document\"")
                 && sql.Contains("\"XbrlFactsVersion\"")
-                && command.Parameters.Cast<DbParameter>().Any(parameter =>
-                    parameter.Value is int version
-                    && version == XbrlFactExtractionService.PerShareScaleReplayVersion
-                )
+                && command
+                    .Parameters.Cast<DbParameter>()
+                    .Any(parameter =>
+                        parameter.Value is int version
+                        && version == XbrlFactExtractionService.PerShareScaleReplayVersion
+                    )
             )
                 return ScanStage.Scale;
             return sql.Contains("___/shares") && sql.Contains("\"CreationTime\"")

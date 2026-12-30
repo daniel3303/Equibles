@@ -150,12 +150,22 @@ public class BankSumProofTests
             .Should()
             .Be(withheld);
         BankSumProof
-            .OfWithOwnership(facts, [], signedFilings: [], heldFilings: [filing with { DocumentId = Guid.NewGuid() }])
+            .OfWithOwnership(
+                facts,
+                [],
+                signedFilings: [],
+                heldFilings: [filing with { DocumentId = Guid.NewGuid() }]
+            )
             .WithholdsReportedComponent(candidate)
             .Should()
             .BeFalse();
         BankSumProof
-            .OfWithOwnership(facts, [], signedFilings: [], heldFilings: [filing with { FiledDate = filing.FiledDate.AddDays(1) }])
+            .OfWithOwnership(
+                facts,
+                [],
+                signedFilings: [],
+                heldFilings: [filing with { FiledDate = filing.FiledDate.AddDays(1) }]
+            )
             .WithholdsReportedComponent(candidate)
             .Should()
             .BeFalse();
