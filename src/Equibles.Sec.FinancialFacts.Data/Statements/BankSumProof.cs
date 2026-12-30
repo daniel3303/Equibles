@@ -50,10 +50,12 @@ public sealed class BankSumProof
         List<(RevenuePeriod Period, decimal Part)> partial = null,
         List<FinancialFact> splits = null,
         BankSumEvidence evidence = null,
-        BankNoninterestEvidence noninterest = null
+        BankNoninterestEvidence noninterest = null,
+        BankSumEvidence rawEvidence = null
     )
     {
         Evidence = evidence;
+        RawEvidence = rawEvidence ?? evidence;
         Sums = sums;
         Refused = refused;
         _gross = gross;
@@ -64,6 +66,9 @@ public sealed class BankSumProof
 
     /// <summary>The filings' lines the proof was read from; null where they prove and withhold nothing.</summary>
     internal BankSumEvidence Evidence { get; }
+
+    /// <summary>The raw filed lines before noninterest component substitutions; null when nothing was proved or vetoed.</summary>
+    internal BankSumEvidence RawEvidence { get; }
 
     /// <summary>
     /// One figure for each period of which no sum may be shown or worked out: a filing tags its net interest income
@@ -287,7 +292,8 @@ public sealed class BankSumProof
                 partial,
                 splits,
                 evidence,
-                components
+                components,
+                original
             );
     }
 

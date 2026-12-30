@@ -59,6 +59,16 @@ internal sealed class BankSumEvidence
 
     public static readonly string[] Earnings = [Profit, "NetIncomeLoss"];
 
+    /// <summary>The seven us-gaap tags that prove or veto a mistagged net interest column.</summary>
+    public static readonly string[] NetInterestEvidenceTags =
+    [
+        NetInterest,
+        InterestExpense,
+        AfterProvision,
+        GrossInterest,
+        .. Provision,
+    ];
+
     /// <summary>Every us-gaap tag a proof reads.</summary>
     public static readonly string[] Tags =
     [
@@ -79,12 +89,31 @@ internal sealed class BankSumEvidence
         .. Earnings,
     ];
 
+    /// <summary>
+    /// One column whose net interest tag is proven by exact column arithmetic to hold gross interest.
+    /// <see cref="CanDerive"/> additionally requires an unambiguous provision amount and an ISO currency unit.
+    /// </summary>
+    internal sealed record ProvenGrossColumn(
+        Column Column,
+        decimal Tagged,
+        decimal InterestExpense,
+        decimal AfterProvision,
+        decimal? UnambiguousProvision,
+        decimal ReconciledNet,
+        IReadOnlyList<FinancialFact> EvidenceFacts
+    )
+    {
+        public bool CanDerive =>
+            UnambiguousProvision.HasValue && CurrencyUnits.IsCurrency(Column.Period.Unit);
+    }
+
     private readonly Dictionary<Column, Dictionary<string, List<FinancialFact>>> _columns;
 
     public BankSumEvidence(IEnumerable<(string Tag, FinancialFact Fact)> facts)
     {
+        // A derived normalized net copy is never raw filed evidence.
         _columns = facts
-            .Where(f => FiledBankRevenue.IsFiled(f.Fact))
+            .Where(f => FiledBankRevenue.IsFiled(f.Fact) && !f.Fact.IsNormalizedNetInterest)
             .GroupBy(f => new Column(f.Fact))
             .ToDictionary(
                 column => column.Key,
@@ -93,17 +122,38 @@ internal sealed class BankSumEvidence
                         .GroupBy(f => f.Tag)
                         .ToDictionary(tag => tag.Key, tag => tag.Select(f => f.Fact).ToList())
             );
+        var rawNet = new Dictionary<Column, List<FinancialFact>>();
+        foreach (var (column, lines) in _columns)
+            if (lines.TryGetValue(NetInterest, out var nii))
+                rawNet[column] = [.. nii];
+        RawNetInterest = rawNet;
+
         var proven = Columns.Where(TagsGrossAsNet).ToList();
+        ProvenGross = proven.ToDictionary(c => c, BuildProvenGross);
+
         // Another filing that tags the very figure for the period tags the same line, with or without the arithmetic.
-        GrossColumns = Columns
-            .Where(c =>
-                proven.Exists(gross =>
-                    gross == c
-                    || gross.Period.IsSamePeriodAs(c.Period)
-                        && Amount(gross, NetInterest) == Amount(c, NetInterest)
+        var disprovedBy = new Dictionary<Column, IReadOnlyList<ProvenGrossColumn>>();
+        foreach (var column in Columns)
+        {
+            if (ProvenGross.TryGetValue(column, out var own))
+            {
+                disprovedBy[column] = [own];
+                continue;
+            }
+            if (RawNetInterestAmount(column) is not { } tagged)
+                continue;
+            var matched = proven
+                .Where(gross =>
+                    gross.Period.IsSamePeriodAs(column.Period)
+                    && ProvenGross[gross].Tagged == tagged
                 )
-            )
-            .ToHashSet();
+                .Select(gross => ProvenGross[gross])
+                .ToList();
+            if (matched.Count > 0)
+                disprovedBy[column] = matched;
+        }
+        DisprovedBy = disprovedBy;
+        GrossColumns = disprovedBy.Keys.ToHashSet();
         foreach (var column in GrossColumns)
             if (_columns[column].Remove(NetInterest, out var gross))
                 _columns[column].TryAdd(GrossInterest, gross);
@@ -115,6 +165,49 @@ internal sealed class BankSumEvidence
     /// plus the 179.909 million provision.
     /// </summary>
     public IReadOnlySet<Column> GrossColumns { get; }
+
+    /// <summary>Columns that independently satisfy <see cref="TagsGrossAsNet"/> in their own filing.</summary>
+    internal IReadOnlyDictionary<Column, ProvenGrossColumn> ProvenGross { get; }
+
+    /// <summary>For each vetoed column in <see cref="GrossColumns"/>, the proven column(s) that disprove it.</summary>
+    internal IReadOnlyDictionary<Column, IReadOnlyList<ProvenGrossColumn>> DisprovedBy { get; }
+
+    /// <summary>Raw filed <see cref="NetInterest"/> facts per column before gross columns are moved to gross.</summary>
+    internal IReadOnlyDictionary<Column, List<FinancialFact>> RawNetInterest { get; }
+
+    internal decimal? RawNetInterestAmount(Column column) =>
+        RawNetInterest.TryGetValue(column, out var facts)
+        && facts.Select(f => f.Value).Distinct().ToList() is [var amount]
+            ? amount
+            : null;
+
+    private ProvenGrossColumn BuildProvenGross(Column column)
+    {
+        var tagged = Amount(column, NetInterest).Value;
+        var expense = Amount(column, InterestExpense).Value;
+        var after = Amount(column, AfterProvision).Value;
+        var expectedProvision = tagged - expense - after;
+        var unambiguousProvision =
+            Amount(column, Provision) is { } single && single == expectedProvision
+                ? single
+                : (decimal?)null;
+        var evidence = new List<FinancialFact>();
+        evidence.AddRange(Facts(column, NetInterest));
+        evidence.AddRange(Facts(column, InterestExpense));
+        evidence.AddRange(Facts(column, AfterProvision));
+        evidence.AddRange(Facts(column, Provision).Where(f => f.Value == expectedProvision));
+        if (States(column, GrossInterest))
+            evidence.AddRange(Facts(column, GrossInterest));
+        return new ProvenGrossColumn(
+            column,
+            tagged,
+            expense,
+            after,
+            unambiguousProvision,
+            tagged - expense,
+            evidence
+        );
+    }
 
     // Every stated provision is asked, since the figure is known not to be net by any of them. One that makes the tag
     // net after all, or an interest income stated apart from it, leaves the tag as filed.

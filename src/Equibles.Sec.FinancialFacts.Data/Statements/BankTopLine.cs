@@ -414,6 +414,7 @@ public static class BankTopLine
         if (
             netInterestIncome == null
             || noninterestIncome == null
+            || NormalizedNetInterestIncome.IsDerived(netInterestIncome)
             || !IsConsolidatedDuration(netInterestIncome)
             || !IsConsolidatedDuration(noninterestIncome)
             || !SamePeriod(netInterestIncome, noninterestIncome)
@@ -442,7 +443,7 @@ public static class BankTopLine
             .GroupBy(f => new BankSumEvidence.Column(f))
             .ToDictionary(g => g.Key, g => g.OrderByDescending(f => f.FiledDate).First());
         return netInterestIncome
-            .Where(IsConsolidatedDuration)
+            .Where(f => IsConsolidatedDuration(f) && !NormalizedNetInterestIncome.IsDerived(f))
             .GroupBy(f => new BankSumEvidence.Column(f))
             .Select(g =>
                 noninterestByFiling.TryGetValue(g.Key, out var noninterest)

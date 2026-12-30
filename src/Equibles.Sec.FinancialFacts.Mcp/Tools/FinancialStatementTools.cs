@@ -730,6 +730,32 @@ public class FinancialStatementTools
             );
             facts = costSign.Facts;
         }
+        // A bank's net interest income tagged with gross interest reads the normalized figure
+        // (NormalizedNetInterestIncome); reuses the already-loaded BankSumProof when available.
+        var normalizedNetInterest = NormalizedNetInterestIncome.Unchanged(facts);
+        HashSet<Guid> netInterestConceptIds = null;
+        var netInterestLine = statementLines.FirstOrDefault(line =>
+            NormalizedNetInterestIncome.IsNetInterestIncome(line.Concepts)
+        );
+        if (netInterestLine != null)
+        {
+            netInterestConceptIds = netInterestLine
+                .Concepts.Where(concept =>
+                    conceptIdByKey.ContainsKey((concept.Taxonomy, concept.Tag))
+                )
+                .Select(concept => conceptIdByKey[(concept.Taxonomy, concept.Tag)])
+                .ToHashSet();
+            normalizedNetInterest =
+                bank != null
+                    ? NormalizedNetInterestIncome.Read(facts, bank.Proof, netInterestConceptIds)
+                    : await NormalizedNetInterestIncomeFacts.Read(
+                        knownFacts,
+                        [stock.Id],
+                        facts,
+                        netInterestConceptIds
+                    );
+            facts = normalizedNetInterest.Facts;
+        }
 
         // Revenue's fourth quarter as first filed, kept apart from the figures the statement shows without it.
         List<FinancialFact> revenueAsFirstFiled = [];
@@ -748,10 +774,12 @@ public class FinancialStatementTools
                 conceptIdByKey,
                 rejectNegativeConceptIds
             );
-            facts = StatementQuarterDerivation
-                .AppendDerived(facts, rejectNegativeConceptIds)
-                .Concat(halfYearFacts)
-                .ToList();
+            facts = normalizedNetInterest.FilterDerived(
+                StatementQuarterDerivation
+                    .AppendDerived(facts, rejectNegativeConceptIds)
+                    .Concat(halfYearFacts)
+                    .ToList()
+            );
             if (deriveFourthQuarter)
             {
                 var withQuarters = facts;
@@ -765,17 +793,28 @@ public class FinancialStatementTools
                     .. nextYear,
                     .. await FlowsStamped(knownFacts, stock, selectedYear + 2, conceptIds),
                 ];
-                facts = StatementFourthQuarter.Append(
-                    withQuarters,
-                    allEvidence,
-                    vintages,
-                    statementLines,
-                    conceptIdByKey,
-                    rejectNegativeConceptIds,
-                    selectedYear,
-                    removed: removed,
-                    revenueTotals: revenueTotals,
-                    laterVersions: laterVersions
+                if (bank != null && netInterestConceptIds is { Count: > 0 })
+                {
+                    vintages = NormalizedNetInterestIncome
+                        .Read(vintages, bank.Proof, netInterestConceptIds)
+                        .Facts;
+                    laterVersions = NormalizedNetInterestIncome
+                        .Read(laterVersions, bank.Proof, netInterestConceptIds)
+                        .Facts;
+                }
+                facts = normalizedNetInterest.FilterDerived(
+                    StatementFourthQuarter.Append(
+                        withQuarters,
+                        allEvidence,
+                        vintages,
+                        statementLines,
+                        conceptIdByKey,
+                        rejectNegativeConceptIds,
+                        selectedYear,
+                        removed: removed,
+                        revenueTotals: revenueTotals,
+                        laterVersions: laterVersions
+                    )
                 );
                 if (firstFiled != null && revenueConceptIds.Count > 0)
                 {

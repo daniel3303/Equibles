@@ -333,6 +333,17 @@ public class FinancialFactComparisonReader
                         conceptPriority.Keys.ToHashSet()
                     )
                 ).Facts;
+            // A bank's net interest income tagged with gross interest reads the normalized figure,
+            // as GetFinancialFact reads it (NormalizedNetInterestIncome).
+            if (NormalizedNetInterestIncome.IsNetInterestIncome(conceptRefs))
+                facts = (
+                    await NormalizedNetInterestIncomeFacts.Read(
+                        _financialFactRepository,
+                        stockIds,
+                        facts,
+                        conceptPriority.Keys.ToHashSet()
+                    )
+                ).Facts;
             if (hostNetIncome.Count > 0)
                 facts =
                 [
