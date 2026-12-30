@@ -10,24 +10,17 @@ using Microsoft.Extensions.Caching.Memory;
 namespace Equibles.Holdings.BusinessLogic;
 
 /// <summary>
-/// Reads which filers have a 13F in a quarter. The answer is the same for every stock, so a quarter is read once and
-/// shared for as long as the change log vouches that no 13F has been written since; where it cannot vouch, every call
-/// reads the filings.
+/// Reads which filers have a 13F in a quarter. The answer is the same for every stock, so each quarter is read once
+/// and shared for as long as the change log vouches that no 13F has been written since; where it cannot vouch, every
+/// call reads the filings.
 /// </summary>
 [Service]
 public class QuarterFilersReader(
     InstitutionalHoldingRepository holdingRepository,
     HolderListChangeRepository changeRepository = null,
-    IMemoryCache memoryCache = null,
-    TimeProvider timeProvider = null
+    IMemoryCache memoryCache = null
 )
 {
-    /// <summary>
-    /// How far back a quarter is shared, which bounds the memory: the longest holder mix with the quarter it compares
-    /// first. Only a long ownership history asks for older ones, and it reads them each time.
-    /// </summary>
-    internal const int SharedQuarters = HolderMixReader.MaxPeriods + 4;
-
     public async Task<IReadOnlyDictionary<DateOnly, QuarterFilers>> Read(
         IReadOnlyCollection<DateOnly> reportDates,
         CancellationToken cancellationToken = default
@@ -109,13 +102,11 @@ public class QuarterFilersReader(
         return read;
     }
 
+    // Every quarter is shared under its own key; memory stays bounded by the stored 13F quarter dates and
+    // ChangeGatedMemo's expiry.
     private void Share(Dictionary<DateOnly, QuarterFilers> read, string revision)
     {
-        var today = DateOnly.FromDateTime(
-            (timeProvider ?? TimeProvider.System).GetUtcNow().UtcDateTime
-        );
-        var oldest = today.AddMonths(-3 * SharedQuarters);
-        foreach (var (date, quarter) in read.Where(entry => entry.Key >= oldest))
+        foreach (var (date, quarter) in read)
             ChangeGatedMemo.Set(memoryCache, Key(date), revision, quarter);
     }
 

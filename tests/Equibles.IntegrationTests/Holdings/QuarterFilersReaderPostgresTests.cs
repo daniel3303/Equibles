@@ -1,6 +1,7 @@
 using System.Data.Common;
 using Equibles.Data;
 using Equibles.Holdings.BusinessLogic;
+using Equibles.Holdings.BusinessLogic.Models;
 using Equibles.Holdings.Data.Models;
 using Equibles.Holdings.Repositories;
 using Equibles.IntegrationTests.Helpers;
@@ -147,20 +148,43 @@ public sealed class QuarterFilersReaderPostgresTests(ParadeDbFixture fixture) : 
             );
     }
 
-    // Long ownership histories reach back a decade; keeping every quarter they name would grow the memory without bound.
     [Fact]
-    public async Task Read_AQuarterBeyondTheSharedOnes_IsReadForItsRequestAlone()
+    public async Task Read_AnOlderHistoricalQuarter_IsSharedUntilAFilingIsWritten()
     {
-        await using var db = Context();
-        for (var request = 0; request < 2; request++)
-            (await Reader(db).Read([SixYearsBack, Q3]))
-                .Values.Should()
-                .OnlyContain(quarter => quarter.HasFiled(_early.Id));
+        async Task<IReadOnlyDictionary<DateOnly, QuarterFilers>> ReadQuarters(
+            params DateOnly[] quarters
+        )
+        {
+            await using var db = Context();
+            return await Reader(db).Read(quarters);
+        }
 
+        var first = await ReadQuarters(SixYearsBack, Q3);
+        var second = await ReadQuarters(SixYearsBack, Q3);
+
+        first.Values.Should().OnlyContain(quarter => quarter.HasFiled(_early.Id));
+        first[SixYearsBack].HasFiledEvidence(_late.Id).Should().BeFalse();
+        second[SixYearsBack].HasFiledEvidence(_late.Id).Should().BeFalse();
         _reads
             .Quarters.Should()
             .BeEquivalentTo(
-                new[] { new[] { SixYearsBack, Q3 }, new[] { SixYearsBack } },
+                new[] { new[] { SixYearsBack, Q3 } },
+                options => options.WithStrictOrdering()
+            );
+
+        await using var write = fixture.CreateDbContext();
+        write.Add(Filing(_late, SixYearsBack));
+        await write.SaveChangesAsync();
+
+        var refreshed = await ReadQuarters(SixYearsBack, Q3);
+        var reshared = await ReadQuarters(SixYearsBack);
+
+        refreshed[SixYearsBack].HasFiledEvidence(_late.Id).Should().BeTrue();
+        reshared[SixYearsBack].HasFiledEvidence(_late.Id).Should().BeTrue();
+        _reads
+            .Quarters.Should()
+            .BeEquivalentTo(
+                new[] { new[] { SixYearsBack, Q3 }, new[] { SixYearsBack, Q3 } },
                 options => options.WithStrictOrdering()
             );
     }
@@ -169,7 +193,7 @@ public sealed class QuarterFilersReaderPostgresTests(ParadeDbFixture fixture) : 
         fixture.CreateDbContext(options => options.AddInterceptors(_reads));
 
     private QuarterFilersReader Reader(EquiblesFinancialDbContext db) =>
-        new(new(db), new(db), _cache, new FixedTime(new DateOnly(2026, 12, 1)));
+        new(new(db), new(db), _cache);
 
     private static InstitutionalFiling Filing(
         InstitutionalHolder holder,
@@ -185,12 +209,6 @@ public sealed class QuarterFilersReaderPostgresTests(ParadeDbFixture fixture) : 
             FilingType = FilingType.Form13F,
             PositionCount = positions,
         };
-
-    private sealed class FixedTime(DateOnly today) : TimeProvider
-    {
-        public override DateTimeOffset GetUtcNow() =>
-            new(today.ToDateTime(TimeOnly.MinValue), TimeSpan.Zero);
-    }
 
     // The quarters of each statement that reads the filings, and a write to commit right before the next one.
     private sealed class FilingReads : DbCommandInterceptor
