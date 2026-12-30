@@ -666,6 +666,8 @@ namespace Equibles.Migrations.Migrations
 
                     b.HasKey("Id");
 
+                    b.HasIndex("SourceDocumentId");
+
                     b.HasIndex("Ticker", "FiledDate");
 
                     b.HasIndex("EquityIssuerId", "Ticker", "SourceDocumentId")
@@ -10914,6 +10916,10 @@ namespace Equibles.Migrations.Migrations
                         .IsRequired()
                         .HasMaxLength(64)
                         .HasColumnType("character varying(64)");
+
+                    b.Property<string>("Unit")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
 
                     b.Property<int>("Version")
                         .HasColumnType("integer");

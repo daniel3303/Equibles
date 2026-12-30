@@ -970,7 +970,19 @@ public class FinancialFactsImportService
             )
             .RunAsync(cancellationToken);
 
-        return await ReadConceptIds(scope.ServiceProvider, pairs, cancellationToken);
+        var conceptIds = await ReadConceptIds(scope.ServiceProvider, pairs, cancellationToken);
+        if (
+            conceptIds.Count < pairs.Count
+            && scope.ServiceProvider.GetService<FinancialConceptCatalog>() is { } catalog
+        )
+        {
+            // A newly upserted standard concept can miss a warm catalog snapshot;
+            // invalidate once and re-read so this import immediately links its facts.
+            catalog.Invalidate();
+            conceptIds = await ReadConceptIds(scope.ServiceProvider, pairs, cancellationToken);
+        }
+
+        return conceptIds;
     }
 
     private static async Task<Dictionary<(FactTaxonomy, string), Guid>> ReadConceptIds(

@@ -24,8 +24,10 @@ public record ImportResult(
     IReadOnlyList<string> ConflictedFilings = null,
     bool NoTrackedStocks = false,
     bool HoldingsUntouched = false,
-    bool UntrackedPositionsOnly = false
+    bool UntrackedPositionsOnly = false,
+    IReadOnlyList<DateOnly> VacatedDates = null
 )
 {
     public IReadOnlyList<string> ConflictedFilings { get; init; } = ConflictedFilings ?? [];
+    public IReadOnlyList<DateOnly> VacatedDates { get; init; } = VacatedDates ?? [];
 }

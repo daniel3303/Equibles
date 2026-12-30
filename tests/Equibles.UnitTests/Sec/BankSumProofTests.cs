@@ -573,6 +573,23 @@ public class BankSumProofTests
         proven?.FinancialConceptId.Should().Be(BankTopLine.ConceptId);
     }
 
+    [Theory]
+    [InlineData(nameof(RecordedBankQuarters.Cvb), "2012-04-01", -6)]
+    [InlineData(nameof(RecordedBankQuarters.Zions), "2011-10-01", null)]
+    [InlineData(nameof(RecordedBankQuarters.StBancorp), "2017-04-01", null)]
+    public void Confirm_OnlyAProvenPairHasThePrecisionOfItsCoarserPart(
+        string filings,
+        string start,
+        int? decimals
+    )
+    {
+        var facts = RecordedBankQuarters.Read(Rows(filings));
+        foreach (var (tag, fact) in facts)
+            fact.Decimals = tag == RecordedBankQuarters.Tags["NONII"] ? -6 : -3;
+
+        Shown(facts, start).Decimals.Should().Be(decimals);
+    }
+
     // A starred line is the part the later filing moves: without it nothing contradicts the pair, which then stands.
     // Case, quarter proven, then the columns the proof reads: accession, first day, the lines it needs there.
     public static TheoryData<string, string, string, string, string> Needed =>

@@ -22,7 +22,9 @@ public static class DerivedFourthQuarter
     /// revenue total and a part of it (<see cref="ComparableRevenueTotals.Comparable(IEnumerable{FinancialFact})"/>).
     /// <paramref name="firstFiled"/> reads the quarter of a year restated without its quarters as first
     /// filed, marked <see cref="FinancialFact.AsFirstFiled"/>, where the company's release allows it; that one
-    /// adds up with the three quarters to the year first filed, not to the one shown. <paramref name="laterReports"/> is as
+    /// adds up with the three quarters to the year first filed, not to the one shown. A quarter worked out
+    /// without it stays and is at most labelled (<see cref="FirstFiledReleaseChecks.TakesOver"/>).
+    /// <paramref name="laterReports"/> is as
     /// <see cref="FourthQuarterProof.Read"/> takes it, and so is <paramref name="removed"/>.
     /// </summary>
     public static List<FinancialFact> Append(
@@ -33,60 +35,136 @@ public static class DerivedFourthQuarter
         FirstFiledReleaseChecks firstFiled = null,
         IReadOnlyCollection<FinancialFact> laterReports = null,
         IReadOnlyCollection<FinancialFact> removed = null
+    ) => Append(picked, rejectNegative, stated, totals, firstFiled, laterReports, removed, keeping: null);
+
+    internal static List<FinancialFact> Append(
+        IReadOnlyCollection<FinancialFact> picked,
+        bool rejectNegative,
+        IReadOnlyCollection<FinancialFact> stated,
+        ComparableRevenueTotals totals,
+        FirstFiledReleaseChecks firstFiled,
+        IReadOnlyCollection<FinancialFact> laterReports,
+        IReadOnlyCollection<FinancialFact> removed,
+        Func<FinancialFact, bool> keeping
     )
     {
         var result = picked.ToList();
         foreach (var year in picked.Where(IsYear))
         {
-            var rows = picked
-                .Where(f =>
-                    f != year
-                    && f.PeriodType == FactPeriodType.Duration
-                    && f.Unit == year.Unit
-                    && f.PeriodStart >= year.PeriodStart
-                    && f.PeriodEnd <= year.PeriodEnd
-                    && Span(f) <= FiscalPeriodSpanDays.MaxQuarter
-                )
-                .OrderBy(f => f.PeriodStart)
-                .ToList();
-            // A quarter already ending with the year, under any tag, is a reported fourth quarter.
             if (
-                rows.Count != 3
-                || rows[2].PeriodEnd >= year.PeriodEnd
-                || !rows.All(f => StatementQuarterDerivation.OneBasis(f, year))
-                || !Chains(year, rows)
+                QuartersOf(year, picked) is not { } rows
                 || totals?.Comparable([year, .. rows]) == false
             )
                 continue;
-            var reading = FourthQuarterProof.Read(
-                year,
-                rows,
-                (stated ?? []).Concat(rows).Append(year),
-                firstFiled,
-                laterReports,
-                removed,
-                totals
-            );
-            if (reading == null)
-                continue;
-            List<FinancialFact> sources =
-                reading.FirstFiled is { } first
-                    ? [first.Year.Fact, .. first.Subtracted.Select(period => period.Fact)]
-                : reading.ConfirmedNineMonths is { } confirmed ? [reading.Witness, confirmed]
-                : [year, .. rows];
-
-            var start = rows[2].PeriodEnd.AddDays(1);
+            List<FinancialFact> versions = [.. stated ?? [], .. rows, year];
+            FinancialFact Read(FirstFiledReleaseChecks checks) =>
+                Fourth(year, rows, versions, rejectNegative, checks, laterReports, removed, totals);
+            var quarter = Read(null);
+            // A candidate the series will hold back cannot displace an eligible ordinary quarter.
             if (
-                year.PeriodEnd.DayNumber - start.DayNumber
-                is < FiscalPeriodSpanDays.MinQuarter
-                    or > FiscalPeriodSpanDays.MaxQuarter
+                firstFiled != null
+                && Read(firstFiled) is { AsFirstFiled: true } first
+                && keeping?.Invoke(first) != false
+                && firstFiled.TakesOver(first, quarter)
             )
-                continue;
-            var fourth = Remainder(year, start, sources, reading);
-            if (!rejectNegative || fourth.Value >= 0m)
-                result.Add(fourth);
+                quarter = first;
+            if (quarter != null)
+                result.Add(quarter);
         }
         return result;
+    }
+
+    /// <summary>
+    /// The quarter as first filed of the one year in <paramref name="picked"/>, or null, for a caller that weighs it
+    /// against its own quarter (<see cref="FirstFiledReleaseChecks.TakesOver"/>). The shown year is none of the
+    /// figures it comes from, so <paramref name="totals"/> compares those and not the year.
+    /// </summary>
+    internal static FinancialFact AsFirstFiled(
+        IReadOnlyCollection<FinancialFact> picked,
+        bool rejectNegative,
+        IReadOnlyCollection<FinancialFact> stated,
+        ComparableRevenueTotals totals,
+        FirstFiledReleaseChecks firstFiled,
+        IReadOnlyCollection<FinancialFact> laterReports,
+        IReadOnlyCollection<FinancialFact> removed
+    ) =>
+        picked.SingleOrDefault(IsYear) is { } year
+        && QuartersOf(year, picked) is { } rows
+        && Fourth(
+            year,
+            rows,
+            [.. stated, .. rows, year],
+            rejectNegative,
+            firstFiled,
+            laterReports,
+            removed,
+            totals
+        )
+            is { AsFirstFiled: true } first
+        && totals?.Comparable(first.WorkedOutFrom) != false
+            ? first
+            : null;
+
+    // The three quarters a year shows back to back from its first day, or null where they leave no fourth to work out.
+    private static List<FinancialFact> QuartersOf(
+        FinancialFact year,
+        IReadOnlyCollection<FinancialFact> picked
+    )
+    {
+        var rows = picked
+            .Where(f =>
+                f != year
+                && f.PeriodType == FactPeriodType.Duration
+                && f.Unit == year.Unit
+                && f.PeriodStart >= year.PeriodStart
+                && f.PeriodEnd <= year.PeriodEnd
+                && Span(f) <= FiscalPeriodSpanDays.MaxQuarter
+            )
+            .OrderBy(f => f.PeriodStart)
+            .ToList();
+        // A quarter already ending with the year, under any tag, is a reported fourth quarter.
+        return
+            rows.Count == 3
+            && rows[2].PeriodEnd < year.PeriodEnd
+            && rows.All(f => StatementQuarterDerivation.OneBasis(f, year))
+            && Chains(year, rows)
+            && year.PeriodEnd.DayNumber - rows[2].PeriodEnd.DayNumber - 1
+                is >= FiscalPeriodSpanDays.MinQuarter
+                    and <= FiscalPeriodSpanDays.MaxQuarter
+            ? rows
+            : null;
+    }
+
+    // Null where nothing proves the quarter, or the line cannot be below zero and the remainder is.
+    private static FinancialFact Fourth(
+        FinancialFact year,
+        List<FinancialFact> rows,
+        List<FinancialFact> versions,
+        bool rejectNegative,
+        FirstFiledReleaseChecks checks,
+        IReadOnlyCollection<FinancialFact> laterReports,
+        IReadOnlyCollection<FinancialFact> removed,
+        ComparableRevenueTotals totals
+    )
+    {
+        var reading = FourthQuarterProof.Read(
+            year,
+            rows,
+            versions,
+            checks,
+            laterReports,
+            removed,
+            totals
+        );
+        if (reading == null)
+            return null;
+        List<FinancialFact> sources =
+            reading.FirstFiled is { } first
+                ? [first.Year.Fact, .. first.Subtracted.Select(period => period.Fact)]
+            : reading.ConfirmedNineMonths is { } confirmed ? [reading.Witness, confirmed]
+            : [year, .. rows];
+        var fourth = Remainder(year, rows[2].PeriodEnd.AddDays(1), sources, reading);
+        return rejectNegative && fourth.Value < 0m ? null : fourth;
     }
 
     /// <summary>

@@ -26,13 +26,21 @@ public static class LateYearFourthQuarter
     public static HashSet<FinancialFact> Withheld(
         IReadOnlyCollection<FinancialFact> shown,
         IReadOnlyCollection<FinancialFact> stated
-    )
-    {
-        var fourths = shown.Where(IsUnderAnotherLabel).ToList();
-        var reported = fourths.Count == 0 ? [] : ReportedYearEnds(stated);
-        return fourths
-            .Where(fourth => !HasOwnReport(fourth.PeriodEnd, reported))
+    ) => Withheld(shown, Keeping(stated));
+
+    internal static HashSet<FinancialFact> Withheld(
+        IReadOnlyCollection<FinancialFact> shown,
+        Func<FinancialFact, bool> keeping
+    ) =>
+        shown.Where(fourth => !keeping(fourth))
             .ToHashSet<FinancialFact>(ReferenceEqualityComparer.Instance);
+
+    internal static Func<FinancialFact, bool> Keeping(IReadOnlyCollection<FinancialFact> stated)
+    {
+        List<DateOnly> reported = null;
+        return fourth =>
+            !IsUnderAnotherLabel(fourth)
+            || HasOwnReport(fourth.PeriodEnd, reported ??= ReportedYearEnds(stated));
     }
 
     /// <summary>

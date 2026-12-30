@@ -1,5 +1,4 @@
 using Equibles.Sec.Data.Models;
-using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
 using static Equibles.Sec.FinancialFacts.Data.Statements.BankSumEvidence;
 
@@ -51,24 +50,6 @@ public sealed class BankStatedTotals
         List<FinancialFact> rows,
         bool asOriginallyReported = false,
         DocumentType formFilter = null
-    ) => Fill(rows, asOriginallyReported, formFilter, [], replacedYears: null);
-
-    /// <summary>
-    /// Fills a statement series and records the years whose derived fourth quarters use a replaced figure.
-    /// A fourth quarter held by the fiscal-year rule can name a replaced year without taking a slot in the series.
-    /// </summary>
-    public List<FinancialFact> FillForStatement(
-        List<FinancialFact> rows,
-        IReadOnlyCollection<FinancialFact> baselineFourths,
-        ISet<int> replacedYears
-    ) => Fill(rows, asOriginallyReported: false, formFilter: null, baselineFourths, replacedYears);
-
-    private List<FinancialFact> Fill(
-        List<FinancialFact> rows,
-        bool asOriginallyReported,
-        DocumentType formFilter,
-        IReadOnlyCollection<FinancialFact> baselineFourths,
-        ISet<int> replacedYears
     )
     {
         var missing = _proven
@@ -95,28 +76,34 @@ public sealed class BankStatedTotals
             )
             .Select(VersionOf)
             .ToHashSet();
-        if (replacedYears != null && replaced.Count > 0)
-            replacedYears.UnionWith(
-                rows.Concat(baselineFourths)
-                    .Where(row =>
-                        row.FiscalPeriod == SecFiscalPeriod.Q4
-                        && row.WorkedOutFrom != null
-                        && UsesReplacedFigure(row)
-                    )
-                    .Select(row => row.FiscalYear)
-            );
-        return [.. rows.Where(row => !UsesReplacedFigure(row)), .. additions];
-
-        static (Column Filing, Guid Concept, decimal Value) VersionOf(FinancialFact fact) =>
-            (new Column(fact), fact.FinancialConceptId, fact.Value);
-
-        bool UsesReplacedFigure(FinancialFact fact) =>
-            replaced.Count > 0
-            && (
-                replaced.Contains(VersionOf(fact))
-                || fact.WorkedOutFrom?.Any(UsesReplacedFigure) == true
-            );
+        return [.. rows.Where(row => !Uses(row, replaced)), .. additions];
     }
+
+    private static (Column Filing, Guid Concept, decimal Value) VersionOf(FinancialFact fact) =>
+        (new Column(fact), fact.FinancialConceptId, fact.Value);
+
+    /// <summary>Rejects a calculation that uses any version the stated-total fill superseded.</summary>
+    public static Func<FinancialFact, bool> KeepingInputs(
+        List<FinancialFact> before,
+        List<FinancialFact> after
+    )
+    {
+        if (ReferenceEquals(before, after))
+            return _ => true;
+        var kept = after.ToHashSet<FinancialFact>(ReferenceEqualityComparer.Instance);
+        var replaced = before.Where(row => !kept.Contains(row)).Select(VersionOf).ToHashSet();
+        return row => !Uses(row, replaced);
+    }
+
+    private static bool Uses(
+        FinancialFact fact,
+        HashSet<(Column Filing, Guid Concept, decimal Value)> replaced
+    ) =>
+        replaced.Count > 0
+        && (
+            replaced.Contains(VersionOf(fact))
+            || fact.WorkedOutFrom?.Any(input => Uses(input, replaced)) == true
+        );
 
     /// <summary>
     /// Whether the rows show nothing for the figure's fiscal period or for its dates, and nothing but bank sums in its

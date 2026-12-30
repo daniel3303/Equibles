@@ -1103,17 +1103,42 @@ public class EquityIssuerRepository : BaseRepository<EquityIssuer>
                 && !UsEquityDirectory.MainLine(issuer).Active
             );
 
-    public IQueryable<EquityIssuer> GetUsByTickers(IEnumerable<string> tickers) =>
-        GetCurrentUsListedCompanies()
-            .Where(issuer =>
-                issuer.Securities.Any(security =>
-                    security.Listings.Any(listing =>
-                        listing.MarketCountryCode == "US"
-                        && (listing.IsDirectoryListed || listing.IsReferenceListed)
-                        && tickers.Contains(listing.Ticker)
+    public IQueryable<EquityIssuer> GetUsByTickers(IEnumerable<string> tickers)
+    {
+        var matchesTicker = MatchesUsTickers(tickers);
+        if (DbContext == null || !DbContext.Database.IsRelational())
+        {
+            return GetCurrentUsListedCompanies()
+                .Where(issuer =>
+                    issuer.Securities.Any(security =>
+                        security.Listings.AsQueryable().Any(matchesTicker)
                     )
-                )
+                );
+        }
+
+        // Joining distinct matching issuer IDs from the listing table keeps PostgreSQL under
+        // join_collapse_limit so IX_EquityListing_MarketCountryCode_Ticker drives the query.
+        var matchingIssuerIds = GetListings()
+            .Where(matchesTicker)
+            .Select(listing => listing.Security.EquityIssuerId)
+            .Distinct();
+
+        return GetCurrentUsListedCompanies()
+            .Join(
+                matchingIssuerIds,
+                issuer => issuer.Id,
+                issuerId => issuerId,
+                (issuer, _) => issuer
             );
+    }
+
+    private static Expression<Func<EquityListing, bool>> MatchesUsTickers(
+        IEnumerable<string> tickers
+    ) =>
+        listing =>
+            listing.MarketCountryCode == "US"
+            && (listing.IsDirectoryListed || listing.IsReferenceListed)
+            && tickers.Contains(listing.Ticker);
 
     /// <summary>The given companies among <see cref="GetCurrentUsListedCompanies"/>.</summary>
     public virtual IQueryable<EquityIssuer> GetCurrentUsDirectoryByIds(IEnumerable<Guid> ids)

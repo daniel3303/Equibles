@@ -525,11 +525,12 @@ public static class BankTopLine
         );
         sum.FinancialConceptId = ConceptId;
         sum.Value = value;
-        sum.BankParts = new BankSumParts(
+        SetParts(
+            sum,
             netInterestIncome,
             noninterestIncome,
-            netInterestIncomeVersions ?? [],
-            noninterestIncomeVersions ?? []
+            netInterestIncomeVersions,
+            noninterestIncomeVersions
         );
         // A copy inherits just one component's document. Cite it only when both rows
         // identify that same report, even outside a reader that confirms the sum.
@@ -551,6 +552,28 @@ public static class BankTopLine
             sum.DocumentId = null;
         }
         return sum;
+    }
+
+    // A copy of one component cannot tell what the other is, nor how finely it was reported. Without every filed
+    // version of both lines, the sum confirms nothing (BankSumParts.Confirm).
+    internal static void SetParts(
+        FinancialFact sum,
+        FinancialFact netInterestIncome,
+        FinancialFact noninterestIncome,
+        IReadOnlyCollection<FinancialFact> netInterestIncomeVersions = null,
+        IReadOnlyCollection<FinancialFact> noninterestIncomeVersions = null
+    )
+    {
+        sum.BankParts = new BankSumParts(
+            netInterestIncome,
+            noninterestIncome,
+            netInterestIncomeVersions ?? [],
+            noninterestIncomeVersions ?? []
+        );
+        sum.Decimals =
+            netInterestIncome.Decimals is { } interest && noninterestIncome.Decimals is { } other
+                ? Math.Min(interest, other)
+                : null;
     }
 
     // An equal line is the sum itself and keeps its own tag and filing; a line above the sum by

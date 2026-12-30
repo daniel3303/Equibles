@@ -256,10 +256,11 @@ public class FinancialFactsToolsLaterReportRevenueTests(ParadeDbFixture fixture)
             .Should()
             .Contain("| 2023 | FY | $90,000,000 |")
             .And.NotContain("| 2023 | Q4 |");
-        (await Statements().GetFinancialStatement("SOLD", "income", 2023, "Q4"))
-            .Should()
-            .NotContain("| Revenue |")
-            .And.NotContain("$25,000,000");
+        foreach (var option in new[] { null, new AsFirstFiledRevenueQuarterOptIn() })
+            (await Statements(option).GetFinancialStatement("SOLD", "income", 2023, "Q4"))
+                .Should()
+                .NotContain("| Revenue |")
+                .And.NotContain("$25,000,000");
     }
 
     [Fact]
@@ -302,7 +303,7 @@ public class FinancialFactsToolsLaterReportRevenueTests(ParadeDbFixture fixture)
             reportedStatementRepository: new ReportedFinancialStatementRepository(DbContext)
         );
 
-    private FinancialStatementTools Statements() =>
+    private FinancialStatementTools Statements(AsFirstFiledRevenueQuarterOptIn option = null) =>
         new(
             new StatementFactRepository(DbContext),
             new FinancialConceptRepository(DbContext),
@@ -311,7 +312,9 @@ public class FinancialFactsToolsLaterReportRevenueTests(ParadeDbFixture fixture)
             ErrorManager,
             NullLogger<FinancialStatementTools>(),
             new DocumentRepository(DbContext),
-            reportedStatementRepository: new ReportedFinancialStatementRepository(DbContext)
+            reportedStatementRepository: new ReportedFinancialStatementRepository(DbContext),
+            asFirstFiledRevenueOptIn: option,
+            statedRevenueRepository: option == null ? null : new ReleaseStatedRevenueRepository(DbContext)
         );
 
     private static string AnnualReport(int year) => $"0000999077-{year - 1999}-000001";
