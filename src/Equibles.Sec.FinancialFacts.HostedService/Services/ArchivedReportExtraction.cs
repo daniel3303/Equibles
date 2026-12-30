@@ -132,8 +132,7 @@ internal sealed class ArchivedReportExtraction(
             );
         }
         catch (Exception ex)
-            when (ex is not OperationCanceledException
-                || !cancellationToken.IsCancellationRequested
+            when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested
             )
         {
             logger.LogWarning(
