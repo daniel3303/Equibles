@@ -241,21 +241,20 @@ internal static class PerShareScaleReplay
     )
     {
         foreach (
-            var group in figures.GroupBy(figure =>
-                (
-                    figure.EquityIssuerId,
-                    figure.FinancialConceptId,
-                    figure.Unit,
-                    figure.PeriodStart,
-                    figure.PeriodEnd
+            var members in figures
+                .GroupBy(figure =>
+                    (
+                        figure.EquityIssuerId,
+                        figure.FinancialConceptId,
+                        figure.Unit,
+                        figure.PeriodStart,
+                        figure.PeriodEnd
+                    )
                 )
-            )
+                .Select(group => group.ToList())
+                .Where(members => members.Count > 1)
         )
         {
-            var members = group.ToList();
-            if (members.Count < 2)
-                continue;
-
             foreach (var larger in members)
             {
                 var key = (larger.EquityIssuerId, larger.AccessionNumber);
@@ -264,30 +263,27 @@ internal static class PerShareScaleReplay
                 if (!hasCopies && !hasMinorUnits)
                     continue;
 
-                foreach (var smaller in members)
+                foreach (var smaller in members.Where(figure => figure.Value != 0))
                 {
-                    if (smaller.Value == 0)
-                        continue;
-
                     if (hasCopies && IsCopyScale(larger.Value, smaller.Value))
-                    {
-                        foreach (var id in copiesByKey[key])
-                            due.Add(id);
-                    }
+                        due.UnionWith(copiesByKey[key]);
 
                     if (hasMinorUnits && IsHundredfold(larger.Value, smaller.Value))
                     {
-                        foreach (var document in minorUnitsByKey[key])
-                        {
-                            if (
-                                document.BelowFirstMinorUnit
-                                || document.IsInline
-                                    && larger.AccessionNumber != smaller.AccessionNumber
-                                    && earnings.Contains(larger.FinancialConceptId)
-                                    && larger.Unit is "AUD/shares" or "EUR/shares" or "USD/shares"
-                            )
-                                due.Add(document.Id);
-                        }
+                        due.UnionWith(
+                            minorUnitsByKey[key]
+                                .Where(document =>
+                                    document.BelowFirstMinorUnit
+                                    || document.IsInline
+                                        && larger.AccessionNumber != smaller.AccessionNumber
+                                        && earnings.Contains(larger.FinancialConceptId)
+                                        && larger.Unit
+                                            is "AUD/shares"
+                                                or "EUR/shares"
+                                                or "USD/shares"
+                                )
+                                .Select(document => document.Id)
+                        );
                     }
                 }
             }
