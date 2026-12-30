@@ -1553,6 +1553,80 @@ public class FinancialFactsToolsBankStatedTotalsTests(ParadeDbFixture fixture)
         }
     }
 
+    // A directly verified negative bank quarter beside a smaller fee tag and a restated positive bank year
+    // stays protected like a stated total and shows as on main under both first-filed settings.
+    [Fact]
+    public async Task Tools_ADirectlyVerifiedNegativeBankQuarterBesideASmallerTag_ShowsAsOnMain()
+    {
+        var issuer = AddFacts(
+            "BANK",
+            $"""
+            0000000001-24-000001 10-Q 2024-05-05 2024-01-01 2024-03-31 2024 Q1 NII=43592 NONII=4526 FEE2=1600
+            0000000001-24-000002 10-Q 2024-08-05 2024-04-01 2024-06-30 2024 Q2 NII=43592 NONII=4526 FEE2=1500
+            0000000001-24-000003 10-Q 2024-11-05 2024-07-01 2024-09-30 2024 Q3 NII=43592 NONII=4525 FEE2=1667
+            {SignedAccession} 10-K 2025-03-11 2024-01-01 2024-12-31 2024 FY NII=182011 NONII=-57445 FEE2=6947
+            {SignedAccession} 10-K 2025-03-11 2024-10-01 2024-12-31 2024 Q4 {SignedLines}
+            0000000001-26-000001 10-K 2026-03-06 2024-01-01 2024-12-31 2024 FY NII=182011 NONII=-58000 FEE2=6947
+            """
+        );
+        AddSignedFiling(issuer);
+        await Save();
+
+        var repository = new StatementFactRepository(Reads);
+        var concepts = new FinancialConceptRepository(Reads);
+        var bank = await BankTopLineFacts.Load(repository, concepts, issuer.Id);
+        var without = await BankRevenueSeries.LoadWithReplacedYears(
+            repository,
+            bank,
+            [],
+            ComparableRevenueTotals.None,
+            issuer.Id,
+            firstFiled: null,
+            statements: null,
+            AnnualFactRows.Empty,
+            _ => false
+        );
+        var with = await BankRevenueSeries.LoadWithReplacedYears(
+            repository,
+            bank,
+            [],
+            ComparableRevenueTotals.None,
+            issuer.Id,
+            firstFiled: null,
+            statements: null,
+            AnnualFactRows.Empty,
+            row => row.FiscalYear == 2024 && row.FiscalPeriod == SecFiscalPeriod.Q4
+        );
+        without.WithheldYears.Should().Contain(row => row.FiscalYear == 2024);
+        with.WithheldYears.Select(row => row.FiscalYear)
+            .Should()
+            .Equal(without.WithheldYears.Select(row => row.FiscalYear));
+        var quarter = with
+            .Today.Should()
+            .ContainSingle(row => row.FiscalYear == 2024 && row.FiscalPeriod == SecFiscalPeriod.Q4)
+            .Which;
+        quarter.Value.Should().Be(-19_787_000m);
+        BankSumProof.IsVerifiedNegativeRevenue(quarter).Should().BeTrue();
+
+        foreach (var option in new[] { null, new AsFirstFiledRevenueQuarterOptIn(true) })
+        {
+            var series = await Facts(option).GetFinancialFact("BANK", "revenue");
+            var statement = await Statements(option)
+                .GetFinancialStatement("BANK", "income", 2024, "Q4");
+            Rows(series)
+                .Should()
+                .ContainSingle(row =>
+                    row.Contains(
+                        $"| 2024 | Q4 | -$19,787,000 | USD | 10-K | 2025-03-11 | {SignedAccession} |"
+                    )
+                );
+            statement
+                .Should()
+                .Contain("| Revenue | -$19,787,000 | USD | Reported | 2024-10-01 | 2024-12-31 |")
+                .And.NotContain("$2,180,000");
+        }
+    }
+
     private Task<string> Series(bool original = false) =>
         Facts()
             .GetFinancialFact("BANK", "revenue", maxResults: 200, asOriginallyReported: original);
