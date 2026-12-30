@@ -129,7 +129,7 @@ public class HoldingsImportRecoveryService(
         var outOfScope = filings
             .Where(f => f.ReportDate != default && f.ReportDate < minReportDate)
             .Select(f => f.AccessionNumber)
-            .ToHashSet();
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
         var entries = filings
             .Where(f => f.Form is "13F-HR" or "13F-HR/A")
             .Where(f => !outOfScope.Contains(f.AccessionNumber))
@@ -138,6 +138,7 @@ public class HoldingsImportRecoveryService(
                 Cik = cik,
                 AccessionNumber = f.AccessionNumber,
                 DateFiled = f.FilingDate,
+                ReportDate = f.ReportDate != default ? f.ReportDate : null,
                 FormType = f.Form,
             })
             .DistinctBy(entry => entry.AccessionNumber)
@@ -195,9 +196,18 @@ public class HoldingsImportRecoveryService(
             minReportDate,
             cancellationToken
         );
+        // Out-of-scope filings never enter the replay tail; settle them under OutsideHistoryWindow
+        // even when other books in the tail still fail.
+        var outOfScopePending = pending
+            .Where(row => outOfScope.Contains(row.AccessionNumber))
+            .Select(row => row.AccessionNumber)
+            .ToList();
         var resolved = replay.Complete
             ? pending.Select(row => row.AccessionNumber).ToList()
-            : replay.Resolvable;
+            : replay
+                .Resolvable.Concat(outOfScopePending)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
         // A row closed without storing anything names the source's proof, so a resolved row that
         // kept its failure reason always means the filing's holdings were written.
         foreach (var accession in resolved)

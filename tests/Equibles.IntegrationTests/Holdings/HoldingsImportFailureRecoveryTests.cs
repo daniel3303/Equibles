@@ -1,3 +1,9 @@
+using System.Text;
+using Equibles.CommonStocks.Data.Models;
+using Equibles.CommonStocks.Repositories;
+using Equibles.Core.Configuration;
+using Equibles.Core.Contracts;
+using Equibles.Data;
 using Equibles.Holdings.BusinessLogic;
 using Equibles.Holdings.Data.Models;
 using Equibles.Holdings.HostedService.Models;
@@ -9,6 +15,7 @@ using Equibles.IntegrationTests.Helpers;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using NSubstitute;
 using Xunit;
 
@@ -1059,5 +1066,640 @@ public class HoldingsImportFailureRecoveryTests(ParadeDbFixture fixture) : IAsyn
         );
         await db.SaveChangesAsync();
         (await coverage.GetIncompleteReason(Quarter)).Should().BeNull();
+    }
+
+    [Fact]
+    public void CikJitterMultiplier_IsDeterministicAndLengthenOnly()
+    {
+        var stripped = HoldingsImportFailureRepository.CikJitterMultiplier("123");
+        var padded = HoldingsImportFailureRepository.CikJitterMultiplier("0000000123");
+        stripped.Should().Be(padded);
+        stripped.Should().BeInRange(1.0, 1.10);
+
+        var distinctMultipliers = Enumerable
+            .Range(1000, 50)
+            .Select(cik => HoldingsImportFailureRepository.CikJitterMultiplier(cik.ToString()))
+            .Distinct()
+            .ToList();
+        distinctMultipliers.Should().OnlyContain(m => m >= 1.0 && m <= 1.10);
+        distinctMultipliers.Count.Should().BeGreaterThan(10);
+    }
+
+    [Fact]
+    public async Task Defer_UsesEpisodeAgeLadderWithCikJitter_IncludingZeroAttemptOmittedRows()
+    {
+        await using var db = fixture.CreateDbContext();
+        var failures = new HoldingsImportFailureRepository(db);
+        var now = DateTime.UtcNow;
+        var cases = new[]
+        {
+            (Accession: "age-2h", Age: TimeSpan.FromHours(2), BaseDelay: TimeSpan.FromHours(6)),
+            (Accession: "age-25h", Age: TimeSpan.FromHours(25), BaseDelay: TimeSpan.FromHours(24)),
+            (Accession: "age-8d", Age: TimeSpan.FromDays(8), BaseDelay: TimeSpan.FromHours(72)),
+            (Accession: "age-31d", Age: TimeSpan.FromDays(31), BaseDelay: TimeSpan.FromDays(7)),
+        };
+        foreach (var item in cases)
+        {
+            await failures.EnqueueRecovery(item.Accession, "123", Quarter, CancellationToken.None);
+            var firstFailedAt = now - item.Age;
+            await failures
+                .GetAll()
+                .Where(row => row.AccessionNumber == item.Accession)
+                .ExecuteUpdateAsync(setters =>
+                    setters
+                        .SetProperty(row => row.FirstFailedAt, firstFailedAt)
+                        .SetProperty(row => row.NextAttemptAt, now.AddMinutes(-5))
+                );
+        }
+
+        await failures.Defer("123", now, CancellationToken.None);
+
+        var rows = await failures.GetAll().AsNoTracking().ToDictionaryAsync(r => r.AccessionNumber);
+        foreach (var item in cases)
+        {
+            rows[item.Accession].Attempts.Should().Be(0);
+            var expected =
+                now + HoldingsImportFailureRepository.ComputeBackoffDelay(item.Age, "123");
+            rows[item.Accession]
+                .NextAttemptAt.Should()
+                .BeCloseTo(expected, TimeSpan.FromSeconds(2));
+            rows[item.Accession].NextAttemptAt.Should().BeOnOrAfter(now + item.BaseDelay);
+        }
+    }
+
+    [Fact]
+    public async Task Defer_SkipsFutureSiblingsAndFreshDiscoveries_AndNeverShortensLaterBackoff()
+    {
+        await using var db = fixture.CreateDbContext();
+        var failures = new HoldingsImportFailureRepository(db);
+        var now = DateTime.UtcNow;
+        var futureSiblingAt = now.AddDays(5);
+        var freshDiscoveryAt = now.AddMinutes(1);
+        foreach (var accession in new[] { "due", "future-sibling", "fresh-discovery" })
+            await failures.EnqueueRecovery(accession, "123", Quarter, CancellationToken.None);
+        await failures
+            .GetAll()
+            .Where(r => r.AccessionNumber == "due")
+            .ExecuteUpdateAsync(s =>
+                s.SetProperty(r => r.FirstFailedAt, now.AddDays(-2))
+                    .SetProperty(r => r.NextAttemptAt, now.AddMinutes(-1))
+            );
+        await failures
+            .GetAll()
+            .Where(r => r.AccessionNumber == "future-sibling")
+            .ExecuteUpdateAsync(s =>
+                s.SetProperty(r => r.FirstFailedAt, now.AddDays(-2))
+                    .SetProperty(r => r.NextAttemptAt, futureSiblingAt)
+            );
+        await failures
+            .GetAll()
+            .Where(r => r.AccessionNumber == "fresh-discovery")
+            .ExecuteUpdateAsync(s =>
+                s.SetProperty(r => r.FirstFailedAt, freshDiscoveryAt)
+                    .SetProperty(r => r.NextAttemptAt, freshDiscoveryAt)
+            );
+
+        await failures.Defer("123", now, CancellationToken.None);
+
+        var rows = await failures.GetAll().AsNoTracking().ToDictionaryAsync(r => r.AccessionNumber);
+        rows["due"]
+            .NextAttemptAt.Should()
+            .BeCloseTo(
+                now
+                    + HoldingsImportFailureRepository.ComputeBackoffDelay(
+                        TimeSpan.FromDays(2),
+                        "123"
+                    ),
+                TimeSpan.FromSeconds(2)
+            );
+        rows["future-sibling"]
+            .NextAttemptAt.Should()
+            .BeCloseTo(futureSiblingAt, TimeSpan.FromMilliseconds(10));
+        rows["fresh-discovery"]
+            .NextAttemptAt.Should()
+            .BeCloseTo(freshDiscoveryAt, TimeSpan.FromMilliseconds(10));
+    }
+
+    [Fact]
+    public async Task Record_OnUnresolvedConflict_UsesEpisodeAgeAndNeverShortensExistingNextAttemptAt()
+    {
+        await using var db = fixture.CreateDbContext();
+        var failures = new HoldingsImportFailureRepository(db);
+        var now = DateTime.UtcNow;
+        var tenDaysAgo = now.AddDays(-10);
+        var farFuture = now.AddDays(5);
+
+        await failures.Record(
+            "aged-due",
+            "123",
+            Quarter,
+            Quarter,
+            HoldingsImportFailureReason.Incomplete,
+            CancellationToken.None
+        );
+        await failures.Record(
+            "aged-future",
+            "123",
+            Quarter,
+            Quarter,
+            HoldingsImportFailureReason.Incomplete,
+            CancellationToken.None
+        );
+        await failures
+            .GetAll()
+            .Where(r => r.AccessionNumber == "aged-due")
+            .ExecuteUpdateAsync(s =>
+                s.SetProperty(r => r.FirstFailedAt, tenDaysAgo)
+                    .SetProperty(r => r.NextAttemptAt, now.AddMinutes(-5))
+            );
+        await failures
+            .GetAll()
+            .Where(r => r.AccessionNumber == "aged-future")
+            .ExecuteUpdateAsync(s =>
+                s.SetProperty(r => r.FirstFailedAt, tenDaysAgo)
+                    .SetProperty(r => r.NextAttemptAt, farFuture)
+            );
+
+        await failures.Record(
+            "aged-due",
+            "123",
+            Quarter,
+            Quarter,
+            HoldingsImportFailureReason.ImportFailed,
+            CancellationToken.None
+        );
+        await failures.Record(
+            "aged-future",
+            "123",
+            Quarter,
+            Quarter,
+            HoldingsImportFailureReason.ImportFailed,
+            CancellationToken.None
+        );
+
+        var rows = await failures.GetAll().AsNoTracking().ToDictionaryAsync(r => r.AccessionNumber);
+        rows["aged-due"].Attempts.Should().Be(2);
+        rows["aged-due"].FirstFailedAt.Should().BeCloseTo(tenDaysAgo, TimeSpan.FromSeconds(1));
+        rows["aged-due"]
+            .NextAttemptAt.Should()
+            .BeCloseTo(
+                DateTime.UtcNow
+                    + HoldingsImportFailureRepository.ComputeBackoffDelay(
+                        TimeSpan.FromDays(10),
+                        "123"
+                    ),
+                TimeSpan.FromSeconds(5)
+            );
+
+        rows["aged-future"].Attempts.Should().Be(2);
+        rows["aged-future"].FirstFailedAt.Should().BeCloseTo(tenDaysAgo, TimeSpan.FromSeconds(1));
+        rows["aged-future"]
+            .NextAttemptAt.Should()
+            .BeCloseTo(farFuture, TimeSpan.FromMilliseconds(10));
+    }
+
+    [Fact]
+    public async Task Reopen_ResetsFirstFailedAtToNow_WhilePreservingLifetimeAttempts()
+    {
+        await using var db = fixture.CreateDbContext();
+        var failures = new HoldingsImportFailureRepository(db);
+        var fortyDaysAgo = DateTime.UtcNow.AddDays(-40);
+
+        // Reopen via Record resets FirstFailedAt and starts a fresh 6h episode while incrementing lifetime Attempts.
+        await failures.Record(
+            "reopen-record",
+            "123",
+            Quarter,
+            Quarter,
+            HoldingsImportFailureReason.Incomplete,
+            CancellationToken.None
+        );
+        await failures
+            .GetAll()
+            .Where(r => r.AccessionNumber == "reopen-record")
+            .ExecuteUpdateAsync(s =>
+                s.SetProperty(r => r.FirstFailedAt, fortyDaysAgo)
+                    .SetProperty(r => r.NextAttemptAt, DateTime.UtcNow.AddDays(6))
+            );
+        await failures.Resolve("reopen-record", CancellationToken.None);
+        await failures.Record(
+            "reopen-record",
+            "123",
+            Quarter,
+            Quarter,
+            HoldingsImportFailureReason.ImportFailed,
+            CancellationToken.None
+        );
+
+        // Reopen via EnqueueRecovery resets FirstFailedAt and schedules immediately while preserving lifetime Attempts.
+        await failures.Record(
+            "reopen-enqueue",
+            "123",
+            Quarter,
+            Quarter,
+            HoldingsImportFailureReason.Incomplete,
+            CancellationToken.None
+        );
+        await failures
+            .GetAll()
+            .Where(r => r.AccessionNumber == "reopen-enqueue")
+            .ExecuteUpdateAsync(s =>
+                s.SetProperty(r => r.FirstFailedAt, fortyDaysAgo).SetProperty(r => r.Attempts, 3)
+            );
+        await failures.Resolve("reopen-enqueue", CancellationToken.None);
+        var reopened = await failures.EnqueueRecovery(
+            "reopen-enqueue",
+            "123",
+            Quarter,
+            CancellationToken.None
+        );
+        reopened.Should().Be(1);
+
+        var rows = await failures.GetAll().AsNoTracking().ToDictionaryAsync(r => r.AccessionNumber);
+        var now = DateTime.UtcNow;
+        rows["reopen-record"].Attempts.Should().Be(2);
+        rows["reopen-record"].ResolvedAt.Should().BeNull();
+        rows["reopen-record"].FirstFailedAt.Should().BeCloseTo(now, TimeSpan.FromSeconds(5));
+        rows["reopen-record"]
+            .NextAttemptAt.Should()
+            .BeCloseTo(
+                now + HoldingsImportFailureRepository.ComputeBackoffDelay(TimeSpan.Zero, "123"),
+                TimeSpan.FromSeconds(5)
+            );
+
+        rows["reopen-enqueue"].Attempts.Should().Be(3);
+        rows["reopen-enqueue"].ResolvedAt.Should().BeNull();
+        rows["reopen-enqueue"].FirstFailedAt.Should().BeCloseTo(now, TimeSpan.FromSeconds(5));
+        rows["reopen-enqueue"].NextAttemptAt.Should().BeCloseTo(now, TimeSpan.FromSeconds(5));
+    }
+
+    [Fact]
+    public async Task RetrySoon_ShortensDeferredFreshRowWithinOneHour_AndLeavesOlderRowDeferred()
+    {
+        await using var db = fixture.CreateDbContext();
+        var failures = new HoldingsImportFailureRepository(db);
+        var now = DateTime.UtcNow;
+        await failures.EnqueueRecovery("fresh", "123", Quarter, CancellationToken.None);
+        await failures.EnqueueRecovery("older", "123", Quarter, CancellationToken.None);
+        await failures
+            .GetAll()
+            .Where(r => r.AccessionNumber == "fresh")
+            .ExecuteUpdateAsync(s =>
+                s.SetProperty(r => r.FirstFailedAt, now.AddMinutes(-10))
+                    .SetProperty(r => r.NextAttemptAt, now.AddMinutes(-1))
+            );
+        await failures
+            .GetAll()
+            .Where(r => r.AccessionNumber == "older")
+            .ExecuteUpdateAsync(s =>
+                s.SetProperty(r => r.FirstFailedAt, now.AddHours(-2))
+                    .SetProperty(r => r.NextAttemptAt, now.AddMinutes(-1))
+            );
+
+        await failures.Defer("123", now, CancellationToken.None);
+        var soon = now + HoldingsImportRecoveryService.ListingLagRetry;
+        var retried = await failures.RetrySoon(
+            "123",
+            now - HoldingsImportRecoveryService.ListingLagWindow,
+            soon,
+            CancellationToken.None
+        );
+
+        retried.Should().Be(1);
+        var rows = await failures.GetAll().AsNoTracking().ToDictionaryAsync(r => r.AccessionNumber);
+        rows["fresh"].NextAttemptAt.Should().BeCloseTo(soon, TimeSpan.FromSeconds(1));
+        rows["older"].NextAttemptAt.Should().BeAfter(now.AddHours(5));
+    }
+
+    [Fact]
+    public async Task Recovery_ResolvesOutOfScopePendingRowEvenWhenAnotherBookFails()
+    {
+        await using var db = fixture.CreateDbContext();
+        var failures = new HoldingsImportFailureRepository(db);
+        var filed = new DateOnly(2026, 8, 1);
+        await failures.Record(
+            "old",
+            "123",
+            filed,
+            new DateOnly(2019, 3, 31),
+            HoldingsImportFailureReason.Incomplete,
+            CancellationToken.None
+        );
+        await failures.Record(
+            "broken",
+            "123",
+            filed,
+            Quarter,
+            HoldingsImportFailureReason.Incomplete,
+            CancellationToken.None
+        );
+        await failures
+            .GetAll()
+            .ExecuteUpdateAsync(s =>
+                s.SetProperty(r => r.NextAttemptAt, DateTime.UtcNow.AddDays(-1))
+            );
+        var edgar = Substitute.For<ISecEdgarClient>();
+        edgar
+            .GetCompanyFilings("123", null, filed, Arg.Any<DateOnly?>())
+            .Returns(
+                new List<FilingData>
+                {
+                    new()
+                    {
+                        AccessionNumber = "old",
+                        Form = "13F-HR",
+                        FilingDate = filed,
+                        ReportDate = new(2019, 3, 31),
+                    },
+                    new()
+                    {
+                        AccessionNumber = "broken",
+                        Form = "13F-HR",
+                        FilingDate = filed,
+                        ReportDate = Quarter,
+                    },
+                }
+            );
+        var ingestion = Substitute.For<Realtime13FIngestionService>(
+            edgar,
+            new Filing13FXmlParser(),
+            new Realtime13FArchiveBuilder(),
+            null,
+            Substitute.For<IServiceScopeFactory>(),
+            Substitute.For<ILogger<Realtime13FIngestionService>>()
+        );
+        ingestion
+            .ReplayRecoveryTail(
+                Arg.Any<IReadOnlyCollection<EdgarDailyIndexEntry>>(),
+                Arg.Any<IReadOnlySet<string>>(),
+                Arg.Any<DateOnly>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(new RecoveryReplayResult(1, 0, 0, [], Complete: false));
+        var recovery = new HoldingsImportRecoveryService(
+            failures,
+            new InstitutionalHoldingRepository(db),
+            new RealtimeSweepStateRepository(db),
+            edgar,
+            ingestion,
+            Substitute.For<ILogger<HoldingsImportRecoveryService>>()
+        );
+
+        await recovery.Recover(new DateOnly(2020, 1, 1), CancellationToken.None);
+
+        var rows = await failures.GetAll().AsNoTracking().ToDictionaryAsync(r => r.AccessionNumber);
+        rows["old"].ResolvedAt.Should().NotBeNull();
+        rows["old"].Reason.Should().Be(HoldingsImportFailureReason.OutsideHistoryWindow);
+        rows["broken"].ResolvedAt.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task Recovery_EndToEnd_ReplaysOnlySameQuarterAndSkipsUnrelatedProcessedQuarters()
+    {
+        var q1 = new DateOnly(2026, 3, 31);
+        var q2 = new DateOnly(2026, 6, 30);
+        var q3 = new DateOnly(2026, 9, 30);
+        var issuer = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Id: Guid.NewGuid(),
+            Ticker: "AAPL",
+            Name: "Apple Inc",
+            Cik: "0000320193",
+            Cusip: "037833100"
+        );
+        var holder = new InstitutionalHolder { Cik = "1067983", Name = "BIG FUND" };
+        await using (var seed = fixture.CreateDbContext())
+        {
+            seed.AddRange(issuer, holder);
+            // Q1 original already has a stored holding (e.g. StoredReplay), so the neighbour guard
+            // does not need to dirty Q2.
+            seed.Add(
+                new InstitutionalHolding
+                {
+                    EquityIssuerId = issuer.Id,
+                    InstitutionalHolderId = holder.Id,
+                    ReportDate = q1,
+                    FilingDate = new DateOnly(2026, 5, 1),
+                    FilingType = FilingType.Form13F,
+                    AccessionNumber = "0001067983-26-000001",
+                    Shares = 1000,
+                    Value = 100_000,
+                    ShareType = ShareType.Shares,
+                    Cusip = "037833100",
+                }
+            );
+            seed.AddRange(
+                new ProcessedFiling { AccessionNumber = "0001067983-26-000002" },
+                new ProcessedFiling { AccessionNumber = "0001067983-26-000003" },
+                new ProcessedFiling { AccessionNumber = "0001067983-26-000004" }
+            );
+            await seed.SaveChangesAsync();
+            await new HoldingsImportFailureRepository(seed).EnqueueRecovery(
+                "0001067983-26-000001",
+                "1067983",
+                new DateOnly(2026, 5, 1),
+                CancellationToken.None,
+                reason: HoldingsImportFailureReason.StoredReplay
+            );
+        }
+
+        var edgar = Substitute.For<ISecEdgarClient>();
+        edgar
+            .GetCompanyFilings("1067983", null, Arg.Any<DateOnly?>(), Arg.Any<DateOnly?>())
+            .Returns(
+                new List<FilingData>
+                {
+                    new()
+                    {
+                        AccessionNumber = "0001067983-26-000001",
+                        Form = "13F-HR",
+                        FilingDate = new(2026, 5, 1),
+                        ReportDate = q1,
+                    },
+                    new()
+                    {
+                        AccessionNumber = "0001067983-26-000002",
+                        Form = "13F-HR",
+                        FilingDate = new(2026, 8, 1),
+                        ReportDate = q2,
+                    },
+                    new()
+                    {
+                        AccessionNumber = "0001067983-26-000003",
+                        Form = "13F-HR/A",
+                        FilingDate = new(2026, 8, 15),
+                        ReportDate = q1,
+                    },
+                    new()
+                    {
+                        AccessionNumber = "0001067983-26-000004",
+                        Form = "13F-HR",
+                        FilingDate = new(2026, 11, 1),
+                        ReportDate = q3,
+                    },
+                }
+            );
+        edgar
+            .GetFilingArtifactNames("1067983", Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(["primary_doc.xml", "infotable.xml"]);
+        edgar
+            .GetDocumentFileBytes(
+                "1067983",
+                Arg.Any<string>(),
+                Arg.Any<string>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(call =>
+            {
+                var accession = call.ArgAt<string>(1);
+                var file = call.ArgAt<string>(2);
+                var isAmendment = accession == "0001067983-26-000003";
+                var xml = file.Equals("primary_doc.xml", StringComparison.OrdinalIgnoreCase)
+                    ? $"""
+                        <edgarSubmission xmlns="http://www.sec.gov/edgar/thirteenffiler">
+                          <headerData><filerInfo><filer><credentials><cik>0001067983</cik></credentials></filer></filerInfo></headerData>
+                          <formData><coverPage>
+                            <reportCalendarOrQuarter>03-31-2026</reportCalendarOrQuarter>
+                            <isAmendment>{(isAmendment ? "true" : "false")}</isAmendment>
+                            {(
+                            isAmendment
+                                ? "<amendmentInfo><amendmentType>RESTATEMENT</amendmentType></amendmentInfo>"
+                                : ""
+                        )}
+                            <filingManager><name>BIG FUND</name></filingManager>
+                            <form13FFileNumber>028-1</form13FFileNumber>
+                          </coverPage></formData>
+                        </edgarSubmission>
+                        """
+                    : $"""
+                        <informationTable xmlns="http://www.sec.gov/edgar/document/thirteenf/informationtable">
+                          <infoTable>
+                            <nameOfIssuer>APPLE INC</nameOfIssuer><titleOfClass>COM</titleOfClass>
+                            <cusip>037833100</cusip><value>{(
+                            isAmendment ? 200_000 : 100_000
+                        )}</value>
+                            <shrsOrPrnAmt><sshPrnamt>{(
+                            isAmendment ? 2000 : 1000
+                        )}</sshPrnamt><sshPrnamtType>SH</sshPrnamtType></shrsOrPrnAmt>
+                            <investmentDiscretion>SOLE</investmentDiscretion>
+                            <votingAuthority><Sole>{(
+                            isAmendment ? 2000 : 1000
+                        )}</Sole><Shared>0</Shared><None>0</None></votingAuthority>
+                          </infoTable>
+                        </informationTable>
+                        """;
+                return Encoding.UTF8.GetBytes(xml);
+            });
+
+        var contexts = new List<EquiblesFinancialDbContext>();
+        try
+        {
+            var scopeFactory = Substitute.For<IServiceScopeFactory>();
+            scopeFactory
+                .CreateScope()
+                .Returns(_ =>
+                {
+                    var ctx = fixture.CreateDbContext();
+                    contexts.Add(ctx);
+                    var sp = Substitute.For<IServiceProvider>();
+                    sp.GetService(typeof(EquiblesFinancialDbContext)).Returns(ctx);
+                    sp.GetService(typeof(EquityIssuerRepository))
+                        .Returns(new EquityIssuerRepository(ctx));
+                    sp.GetService(typeof(InstitutionalHolderRepository))
+                        .Returns(new InstitutionalHolderRepository(ctx));
+                    sp.GetService(typeof(InstitutionalHoldingRepository))
+                        .Returns(new InstitutionalHoldingRepository(ctx));
+                    sp.GetService(typeof(ProcessedFilingRepository))
+                        .Returns(new ProcessedFilingRepository(ctx));
+                    sp.GetService(typeof(HoldingsImportFailureRepository))
+                        .Returns(new HoldingsImportFailureRepository(ctx));
+                    var scope = Substitute.For<IServiceScope>();
+                    scope.ServiceProvider.Returns(sp);
+                    return scope;
+                });
+            var prices = Substitute.For<IStockPriceProvider>();
+            prices
+                .GetClosingPrices(
+                    Arg.Any<IEnumerable<(Guid, string, DateOnly)>>(),
+                    Arg.Any<CancellationToken>()
+                )
+                .Returns(call =>
+                {
+                    var dict = new Dictionary<(Guid, string, DateOnly), decimal>();
+                    foreach (
+                        var (id, ticker, date) in call.ArgAt<IEnumerable<(Guid, string, DateOnly)>>(
+                            0
+                        )
+                    )
+                        dict[(id, ticker, date)] = 100m;
+                    return Task.FromResult(dict);
+                });
+            var importService = new HoldingsImportService(
+                scopeFactory,
+                Substitute.For<ILogger<HoldingsImportService>>(),
+                Options.Create(new WorkerOptions()),
+                prices,
+                Substitute.For<MassTransit.IBus>()
+            );
+            var ingestion = new Realtime13FIngestionService(
+                edgar,
+                new Filing13FXmlParser(),
+                new Realtime13FArchiveBuilder(),
+                importService,
+                scopeFactory,
+                Substitute.For<ILogger<Realtime13FIngestionService>>()
+            );
+
+            await using var db = fixture.CreateDbContext();
+            var recovery = new HoldingsImportRecoveryService(
+                new HoldingsImportFailureRepository(db),
+                new InstitutionalHoldingRepository(db),
+                new RealtimeSweepStateRepository(db),
+                edgar,
+                ingestion,
+                Substitute.For<ILogger<HoldingsImportRecoveryService>>()
+            );
+
+            await recovery.Recover(new DateOnly(2020, 1, 1), CancellationToken.None);
+
+            await edgar
+                .Received(1)
+                .GetFilingArtifactNames(
+                    "1067983",
+                    "0001067983-26-000001",
+                    Arg.Any<CancellationToken>()
+                );
+            await edgar
+                .Received(1)
+                .GetFilingArtifactNames(
+                    "1067983",
+                    "0001067983-26-000003",
+                    Arg.Any<CancellationToken>()
+                );
+            await edgar
+                .DidNotReceive()
+                .GetFilingArtifactNames(
+                    "1067983",
+                    "0001067983-26-000002",
+                    Arg.Any<CancellationToken>()
+                );
+            await edgar
+                .DidNotReceive()
+                .GetFilingArtifactNames(
+                    "1067983",
+                    "0001067983-26-000004",
+                    Arg.Any<CancellationToken>()
+                );
+
+            var failureRow = await db.Set<HoldingsImportFailure>().AsNoTracking().SingleAsync();
+            failureRow.ResolvedAt.Should().NotBeNull();
+            var holding = await db.Set<InstitutionalHolding>().AsNoTracking().SingleAsync();
+            holding.AccessionNumber.Should().Be("0001067983-26-000003");
+            holding.Shares.Should().Be(2000);
+        }
+        finally
+        {
+            foreach (var ctx in contexts)
+                ctx.Dispose();
+        }
     }
 }
