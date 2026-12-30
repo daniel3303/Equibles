@@ -757,11 +757,180 @@ public sealed class FinancialConceptCatalogTests : IDisposable
 
         catalog.Invalidate();
         firstLoadGate.SetResult([staleKey]);
-        await coldCaller;
+        var coldResult = await coldCaller;
 
+        coldResult.Keys.Should().BeEquivalentTo([(FactTaxonomy.UsGaap, "FreshTag")]);
         var afterInvalidate = await catalog.GetSnapshotAsync();
         afterInvalidate.Keys.Should().BeEquivalentTo([(FactTaxonomy.UsGaap, "FreshTag")]);
         calls.Should().Be(2);
+    }
+
+    [Fact]
+    public async Task Invalidate_WithConcurrentCallersDuringColdAndBackgroundLoads_SerializesLoaderCallsWithZeroOverlap()
+    {
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 6, 1, 12, 0, 0, TimeSpan.Zero));
+        var staleCold = Key(FactTaxonomy.UsGaap, "StaleCold");
+        var freshCold = Key(FactTaxonomy.UsGaap, "FreshCold");
+        var staleBg = Key(FactTaxonomy.UsGaap, "StaleBackground");
+        var freshBg = Key(FactTaxonomy.UsGaap, "FreshBackground");
+
+        var coldGate = new TaskCompletionSource<IReadOnlyList<ConceptKey>>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var coldStarted = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var bgGate = new TaskCompletionSource<IReadOnlyList<ConceptKey>>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var bgStarted = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+
+        var calls = 0;
+        var activeLoads = 0;
+        var maxConcurrentLoads = 0;
+
+        var catalog = Track(
+            new FinancialConceptCatalog(
+                async _ =>
+                {
+                    var current = Interlocked.Increment(ref activeLoads);
+                    UpdateMax(ref maxConcurrentLoads, current);
+                    try
+                    {
+                        var call = Interlocked.Increment(ref calls);
+                        return call switch
+                        {
+                            1 => await WaitOnGate(coldStarted, coldGate),
+                            2 => [freshCold],
+                            3 => await WaitOnGate(bgStarted, bgGate),
+                            _ => [freshBg],
+                        };
+                    }
+                    finally
+                    {
+                        Interlocked.Decrement(ref activeLoads);
+                    }
+                },
+                clock
+            )
+        );
+
+        // Cold load blocked in flight while multiple invalidations and concurrent callers arrive.
+        var initialColdCaller = catalog.GetSnapshotAsync().AsTask();
+        await coldStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        catalog.Invalidate();
+        catalog.Invalidate();
+        var postInvalidateColdCallers = Enumerable
+            .Range(0, 8)
+            .Select(_ => catalog.GetSnapshotAsync().AsTask())
+            .ToArray();
+        catalog.Invalidate();
+
+        // While load #1 is still running, no overlapping second load may start.
+        Volatile.Read(ref calls).Should().Be(1);
+        Volatile.Read(ref maxConcurrentLoads).Should().Be(1);
+
+        coldGate.SetResult([staleCold]);
+
+        var coldResults = await Task.WhenAll(postInvalidateColdCallers.Prepend(initialColdCaller));
+        coldResults
+            .Should()
+            .AllSatisfy(snapshot =>
+                snapshot.Keys.Should().BeEquivalentTo([(FactTaxonomy.UsGaap, "FreshCold")])
+            );
+        Volatile.Read(ref calls).Should().Be(2);
+        Volatile.Read(ref maxConcurrentLoads).Should().Be(1);
+
+        // Advance past 60s to start a background refresh, then invalidate repeatedly while it runs.
+        clock.Advance(TimeSpan.FromSeconds(61));
+        var staleServe = await catalog.GetSnapshotAsync();
+        staleServe.Keys.Should().BeEquivalentTo([(FactTaxonomy.UsGaap, "FreshCold")]);
+        await bgStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        catalog.Invalidate();
+        var postInvalidateBgCallers = Enumerable
+            .Range(0, 8)
+            .Select(_ => catalog.GetSnapshotAsync().AsTask())
+            .ToArray();
+        catalog.Invalidate();
+
+        Volatile.Read(ref calls).Should().Be(3);
+        Volatile.Read(ref maxConcurrentLoads).Should().Be(1);
+
+        bgGate.SetResult([staleBg]);
+
+        var bgResults = await Task.WhenAll(postInvalidateBgCallers);
+        bgResults
+            .Should()
+            .AllSatisfy(snapshot =>
+                snapshot.Keys.Should().BeEquivalentTo([(FactTaxonomy.UsGaap, "FreshBackground")])
+            );
+        Volatile.Read(ref calls).Should().Be(4);
+        Volatile.Read(ref maxConcurrentLoads).Should().Be(1);
+    }
+
+    [Fact]
+    public async Task Dispose_DuringInvalidatedInFlightLoad_ExitsCleanlyWithoutStartingAnotherLoad()
+    {
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 6, 1, 12, 0, 0, TimeSpan.Zero));
+        var gate = new TaskCompletionSource<IReadOnlyList<ConceptKey>>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var calls = 0;
+        var observedToken = CancellationToken.None;
+
+        var catalog = new FinancialConceptCatalog(
+            async ct =>
+            {
+                Interlocked.Increment(ref calls);
+                observedToken = ct;
+                started.TrySetResult();
+                return await gate.Task;
+            },
+            clock
+        );
+
+        var coldCaller = catalog.GetSnapshotAsync().AsTask();
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        catalog.Invalidate();
+        catalog.Dispose();
+        observedToken.IsCancellationRequested.Should().BeTrue();
+
+        // Even if the in-flight loader finishes returning rows instead of throwing OCE,
+        // disposal must terminate the loop without starting a reload for the new generation.
+        gate.SetResult([Key(FactTaxonomy.UsGaap, "StaleTag")]);
+
+        var result = await coldCaller.WaitAsync(TimeSpan.FromSeconds(5));
+        await catalog.WaitForInFlightRefreshAsync().WaitAsync(TimeSpan.FromSeconds(5));
+
+        result.Should().BeNull();
+        calls.Should().Be(1);
+        (await catalog.GetSnapshotAsync()).Should().BeNull();
+        calls.Should().Be(1);
+    }
+
+    private static async Task<IReadOnlyList<ConceptKey>> WaitOnGate(
+        TaskCompletionSource started,
+        TaskCompletionSource<IReadOnlyList<ConceptKey>> gate
+    )
+    {
+        started.TrySetResult();
+        return await gate.Task;
+    }
+
+    private static void UpdateMax(ref int target, int candidate)
+    {
+        int observed;
+        while ((observed = Volatile.Read(ref target)) < candidate)
+        {
+            if (Interlocked.CompareExchange(ref target, candidate, observed) == observed)
+                return;
+        }
     }
 
     private T Track<T>(T disposable)

@@ -41,8 +41,6 @@ public sealed class FinancialConceptCatalog : IDisposable
     private volatile Snapshot _snapshot;
     private Task<Snapshot> _inFlightLoad;
     private long _generation;
-    private long _loadSequence;
-    private long _inFlightLoadId;
     private DateTimeOffset? _retryBackgroundAfterUtc;
     private bool _disposed;
 
@@ -106,6 +104,8 @@ public sealed class FinancialConceptCatalog : IDisposable
 
     /// <summary>
     /// Drops the cached snapshot so the next read reloads fresh from the database.
+    /// Any load already in flight continues to completion and loops to reload the new
+    /// generation serially rather than starting an overlapping database query.
     /// </summary>
     public void Invalidate()
     {
@@ -113,8 +113,6 @@ public sealed class FinancialConceptCatalog : IDisposable
         {
             _generation++;
             _snapshot = null;
-            _inFlightLoad = null;
-            _inFlightLoadId = 0;
             _retryBackgroundAfterUtc = null;
         }
     }
@@ -136,8 +134,6 @@ public sealed class FinancialConceptCatalog : IDisposable
                 return;
             _disposed = true;
             inFlight = _inFlightLoad;
-            _inFlightLoad = null;
-            _inFlightLoadId = 0;
         }
 
         try
@@ -182,7 +178,7 @@ public sealed class FinancialConceptCatalog : IDisposable
                 && (_retryBackgroundAfterUtc == null || now >= _retryBackgroundAfterUtc.Value)
             )
             {
-                StartLoadLocked(_generation);
+                StartLoadLocked();
             }
 
             return (current ?? staleSnapshot).Entries;
@@ -193,27 +189,36 @@ public sealed class FinancialConceptCatalog : IDisposable
         IReadOnlyDictionary<(FactTaxonomy Taxonomy, string Tag), ConceptKey>
     > AwaitColdLoadAsync(CancellationToken cancellationToken)
     {
-        Task<Snapshot> loadTask;
+        long requiredGeneration;
         lock (_gate)
         {
-            var current = _snapshot;
-            if (current != null)
-                return current.Entries;
-            if (_disposed)
-                return null;
-
-            loadTask = _inFlightLoad ?? StartLoadLocked(_generation);
+            requiredGeneration = _generation;
         }
 
-        var loaded = await loadTask.WaitAsync(cancellationToken).ConfigureAwait(false);
-        return loaded?.Entries;
+        while (true)
+        {
+            Task<Snapshot> loadTask;
+            lock (_gate)
+            {
+                var current = _snapshot;
+                if (current != null && current.Generation >= requiredGeneration)
+                    return current.Entries;
+                if (_disposed)
+                    return null;
+
+                loadTask = _inFlightLoad ?? StartLoadLocked();
+            }
+
+            var loaded = await loadTask.WaitAsync(cancellationToken).ConfigureAwait(false);
+            if (loaded == null)
+                return null;
+            if (loaded.Generation >= requiredGeneration)
+                return loaded.Entries;
+        }
     }
 
-    private Task<Snapshot> StartLoadLocked(long generation)
+    private Task<Snapshot> StartLoadLocked()
     {
-        var loadId = ++_loadSequence;
-        _inFlightLoadId = loadId;
-
         // Suppress ExecutionContext flow before queueing to the thread pool so ambient
         // AsyncLocal state (such as batch query-reuse interceptors) cannot capture or
         // replay the catalog's refresh query.
@@ -221,7 +226,7 @@ public sealed class FinancialConceptCatalog : IDisposable
         var flow = shouldSuppress ? ExecutionContext.SuppressFlow() : default;
         try
         {
-            _inFlightLoad = Task.Run(() => LoadSnapshotAsync(generation, loadId, _shutdownToken));
+            _inFlightLoad = Task.Run(() => LoadSnapshotAsync(_shutdownToken));
         }
         finally
         {
@@ -232,54 +237,73 @@ public sealed class FinancialConceptCatalog : IDisposable
         return _inFlightLoad;
     }
 
-    private async Task<Snapshot> LoadSnapshotAsync(
-        long startedGeneration,
-        long loadId,
-        CancellationToken cancellationToken
-    )
+    private async Task<Snapshot> LoadSnapshotAsync(CancellationToken cancellationToken)
     {
-        var startedAt = _clock.GetUtcNow();
-        try
+        while (true)
         {
-            var keys = await _loader(cancellationToken).ConfigureAwait(false);
-            var loaded = BuildSnapshot(keys, startedAt, startedGeneration);
+            long targetGeneration;
+            lock (_gate)
+            {
+                if (_disposed)
+                {
+                    _inFlightLoad = null;
+                    return null;
+                }
+
+                targetGeneration = _generation;
+            }
+
+            var startedAt = _clock.GetUtcNow();
+            Snapshot loaded = null;
+            Exception failure = null;
+
+            try
+            {
+                var keys = await _loader(cancellationToken).ConfigureAwait(false);
+                loaded = BuildSnapshot(keys, startedAt, targetGeneration);
+            }
+            catch (Exception ex)
+            {
+                failure = ex;
+                if (!cancellationToken.IsCancellationRequested)
+                {
+                    _logger?.LogWarning(
+                        ex,
+                        "Failed to load standard financial concept catalog; falling back to prior state."
+                    );
+                }
+            }
 
             lock (_gate)
             {
-                if (!_disposed && _generation == startedGeneration)
+                if (_disposed)
+                {
+                    _inFlightLoad = null;
+                    return null;
+                }
+
+                if (_generation != targetGeneration)
+                {
+                    // Another Invalidate() occurred while this load was running: discard
+                    // the stale result and loop serially in the same single-flight task.
+                    continue;
+                }
+
+                if (failure == null)
                 {
                     _snapshot = loaded;
                     _retryBackgroundAfterUtc = null;
                 }
-
-                if (_inFlightLoadId == loadId)
-                    _inFlightLoad = null;
-            }
-
-            return loaded;
-        }
-        catch (Exception ex)
-        {
-            if (!cancellationToken.IsCancellationRequested)
-            {
-                _logger?.LogWarning(
-                    ex,
-                    "Failed to load standard financial concept catalog; falling back to prior state."
-                );
-            }
-
-            lock (_gate)
-            {
-                // Back off only when a prior snapshot can keep serving readers; cold-start
-                // failures stay uncached so the next caller retries cleanly.
-                if (!_disposed && _generation == startedGeneration && _snapshot != null)
+                else if (_snapshot != null)
+                {
+                    // Back off only when a prior snapshot can keep serving readers; cold-start
+                    // failures stay uncached so the next caller retries cleanly.
                     _retryBackgroundAfterUtc = _clock.GetUtcNow() + _backgroundRetryBackoff;
+                }
 
-                if (_inFlightLoadId == loadId)
-                    _inFlightLoad = null;
+                _inFlightLoad = null;
+                return loaded;
             }
-
-            return null;
         }
     }
 
