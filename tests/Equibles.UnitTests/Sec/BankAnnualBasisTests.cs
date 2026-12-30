@@ -26,21 +26,41 @@ public sealed class BankAnnualBasisTests
         var noninterest = Fact(24_753_000m);
         var expense = Fact(5_200_000m);
         var gross = Fact(81_200_000m);
-        BankTopLine.ReadAnnualBasis([interest], [noninterest], [expense])(gross)
-            .Should().Be(BankRevenueBasis.BeforeInterest);
+        BankTopLine
+            .ReadAnnualBasis([interest], [noninterest], [expense])(gross)
+            .Should()
+            .Be(BankRevenueBasis.BeforeInterest);
 
         List<FinancialFact> expenses = [expense];
         switch (difference)
         {
-            case "issuer": expense.EquityIssuerId = Guid.NewGuid(); break;
-            case "span": expense.PeriodStart = expense.PeriodStart.AddDays(1); break;
-            case "currency": expense.Unit = "CAD"; break;
-            case "accession": expense.AccessionNumber = "0000000001-25-000002"; break;
-            case "date": expense.FiledDate = expense.FiledDate.AddDays(1); break;
-            case "document": expense.DocumentId = Guid.NewGuid(); break;
-            case "segment": expense.DimensionsKey = "Segment"; break;
-            case "reporting basis": expense.Source = FinancialFactSource.ReportedStatement; break;
-            case "conflicting expense": expenses.Add(Fact(5_200_001m)); break;
+            case "issuer":
+                expense.EquityIssuerId = Guid.NewGuid();
+                break;
+            case "span":
+                expense.PeriodStart = expense.PeriodStart.AddDays(1);
+                break;
+            case "currency":
+                expense.Unit = "CAD";
+                break;
+            case "accession":
+                expense.AccessionNumber = "0000000001-25-000002";
+                break;
+            case "date":
+                expense.FiledDate = expense.FiledDate.AddDays(1);
+                break;
+            case "document":
+                expense.DocumentId = Guid.NewGuid();
+                break;
+            case "segment":
+                expense.DimensionsKey = "Segment";
+                break;
+            case "reporting basis":
+                expense.Source = FinancialFactSource.ReportedStatement;
+                break;
+            case "conflicting expense":
+                expenses.Add(Fact(5_200_001m));
+                break;
         }
 
         BankTopLine.ReadAnnualBasis([interest], [noninterest], expenses)(gross).Should().BeNull();
@@ -54,7 +74,9 @@ public sealed class BankAnnualBasisTests
         var expense = Fact(5_200_000m, form: DocumentType.EightK);
         var basis = BankTopLine.ReadAnnualBasis([interest], [noninterest], [expense]);
 
-        basis(BankTopLine.PickForPeriod(null, interest, noninterest)).Should().Be(BankRevenueBasis.Net);
+        basis(BankTopLine.PickForPeriod(null, interest, noninterest))
+            .Should()
+            .Be(BankRevenueBasis.Net);
         basis(Fact(76_000_000m, form: DocumentType.EightK)).Should().BeNull();
         basis(Fact(81_200_000m, form: DocumentType.EightK)).Should().BeNull();
     }
@@ -77,12 +99,24 @@ public sealed class BankAnnualBasisTests
         sum.FinancialConceptId = BankTopLine.ConceptId;
         switch (difference)
         {
-            case "unfiled": sum.AccessionNumber = null; break;
-            case "dimension": sum.DimensionsKey = "Segment"; break;
-            case "currency": sum.Unit = "shares"; break;
-            case "fiscal period": sum.FiscalPeriod = SecFiscalPeriod.Q4; break;
-            case "span": sum.PeriodStart = new(2025, 10, 1); break;
-            case "filed date": sum.FiledDate = sum.PeriodEnd.AddDays(-1); break;
+            case "unfiled":
+                sum.AccessionNumber = null;
+                break;
+            case "dimension":
+                sum.DimensionsKey = "Segment";
+                break;
+            case "currency":
+                sum.Unit = "shares";
+                break;
+            case "fiscal period":
+                sum.FiscalPeriod = SecFiscalPeriod.Q4;
+                break;
+            case "span":
+                sum.PeriodStart = new(2025, 10, 1);
+                break;
+            case "filed date":
+                sum.FiledDate = sum.PeriodEnd.AddDays(-1);
+                break;
         }
 
         BankTopLine.ReadAnnualBasis([], [], [])(sum).Should().BeNull();
@@ -104,7 +138,10 @@ public sealed class BankAnnualBasisTests
             [firstGross, net, latestGross, unclassified],
             ComparableRevenueTotals.None,
             []
-        ) { AnnualRevenueBasis = basis };
+        )
+        {
+            AnnualRevenueBasis = basis,
+        };
         refusals.Against(latestGross, 1).Should().Be(ChangeRefusal.BankRevenueBasisChanged);
         refusals.Against(latestGross, 3).Should().BeNull();
         refusals.Against(latestGross, 5).Should().BeNull();
@@ -116,21 +153,22 @@ public sealed class BankAnnualBasisTests
         int year = 2025,
         DocumentType form = null,
         IReadOnlyList<FinancialFact> workedOutFrom = null
-    ) => new()
-    {
-        EquityIssuerId = Issuer,
-        DocumentId = Filing,
-        AccessionNumber = "0000000001-26-000001",
-        Form = form ?? DocumentType.TenK,
-        FiledDate = new(2026, 3, 5),
-        FiscalYear = year,
-        FiscalPeriod = SecFiscalPeriod.FullYear,
-        PeriodType = FactPeriodType.Duration,
-        PeriodStart = new(year, 1, 1),
-        PeriodEnd = new(year, 12, 31),
-        Value = value,
-        Unit = "USD",
-        Source = FinancialFactSource.CompanyFacts,
-        WorkedOutFrom = workedOutFrom,
-    };
+    ) =>
+        new()
+        {
+            EquityIssuerId = Issuer,
+            DocumentId = Filing,
+            AccessionNumber = "0000000001-26-000001",
+            Form = form ?? DocumentType.TenK,
+            FiledDate = new(2026, 3, 5),
+            FiscalYear = year,
+            FiscalPeriod = SecFiscalPeriod.FullYear,
+            PeriodType = FactPeriodType.Duration,
+            PeriodStart = new(year, 1, 1),
+            PeriodEnd = new(year, 12, 31),
+            Value = value,
+            Unit = "USD",
+            Source = FinancialFactSource.CompanyFacts,
+            WorkedOutFrom = workedOutFrom,
+        };
 }

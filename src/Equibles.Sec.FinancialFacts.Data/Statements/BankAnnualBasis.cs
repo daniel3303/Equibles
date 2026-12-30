@@ -97,13 +97,23 @@ internal sealed class BankAnnualBasis(
         // A comparative can have been re-homed under the year it actually covers. Check the
         // selected filing's own stamp and exact column when matching its parts.
         var column = new Column(fact);
-        if (fact.Unmodified(_ => false) is not { } filed
-            || filed.Value != fact.Value || new Column(filed) != column)
+        if (
+            fact.Unmodified(_ => false) is not { } filed
+            || filed.Value != fact.Value
+            || new Column(filed) != column
+        )
             return null;
 
         var expenses = _expense[column];
-        var documents = _interest[column].Concat(_other[column]).Concat(expenses).Append(filed)
-            .Select(f => f.DocumentId).OfType<Guid>().Distinct().Take(2).Count();
+        var documents = _interest[column]
+            .Concat(_other[column])
+            .Concat(expenses)
+            .Append(filed)
+            .Select(f => f.DocumentId)
+            .OfType<Guid>()
+            .Distinct()
+            .Take(2)
+            .Count();
         if (documents > 1 || expenses.Any() && Single(expenses, filed) == null)
             return null;
 

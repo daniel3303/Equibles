@@ -39,8 +39,11 @@ public sealed class ChangeRefusals(
     /// </summary>
     public ChangeRefusal? Against(FinancialFact row, int yearsBack)
     {
-        if (_refusesNothing && ShareBasisChanges.Count == 0
-            && (row.FiscalPeriod != SecFiscalPeriod.FullYear || AnnualRevenueBasis == null))
+        if (
+            _refusesNothing
+            && ShareBasisChanges.Count == 0
+            && (row.FiscalPeriod != SecFiscalPeriod.FullYear || AnnualRevenueBasis == null)
+        )
             return null;
         // Two spans can carry one year's label; a reader may set the row against either.
         return series
