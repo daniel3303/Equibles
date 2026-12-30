@@ -40,7 +40,10 @@ public class SecEdgarClientShutdownCancellationTests
 
         var requestTask = Task.Run(async () =>
         {
-            WorkerLane.Enter(typeof(SecEdgarClientShutdownCancellationTests), workerLinked.Token);
+            using var _ = WorkerLane.Enter(
+                typeof(SecEdgarClientShutdownCancellationTests),
+                workerLinked.Token
+            );
             return await sut.GetCompanyFilings("0000320193");
         });
 
@@ -67,7 +70,10 @@ public class SecEdgarClientShutdownCancellationTests
 
         var requestTask = Task.Run(async () =>
         {
-            WorkerLane.Enter(typeof(SecEdgarClientShutdownCancellationTests), workerStopping.Token);
+            using var _ = WorkerLane.Enter(
+                typeof(SecEdgarClientShutdownCancellationTests),
+                workerStopping.Token
+            );
             return await sut.GetActiveCompanies();
         });
 

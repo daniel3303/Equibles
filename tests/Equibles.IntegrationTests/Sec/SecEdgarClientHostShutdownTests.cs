@@ -117,7 +117,10 @@ public class SecEdgarClientHostShutdownTests
         var act = () =>
             Task.Run(async () =>
             {
-                WorkerLane.Enter(typeof(SecEdgarClientHostShutdownTests), workerLinked.Token);
+                using var _ = WorkerLane.Enter(
+                    typeof(SecEdgarClientHostShutdownTests),
+                    workerLinked.Token
+                );
                 try
                 {
                     await sut.GetCompanyFacts("0001234567", workerLinked.Token);

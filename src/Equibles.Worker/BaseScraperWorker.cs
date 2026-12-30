@@ -216,7 +216,7 @@ public abstract class BaseScraperWorker : BackgroundService
             _hostStopping
         );
         var token = linked.Token;
-        WorkerLane.Enter(GetType(), token);
+        using var _ = WorkerLane.Enter(GetType(), token);
         if (!ValidateConfiguration())
             return;
 

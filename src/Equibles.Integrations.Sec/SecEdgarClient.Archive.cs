@@ -619,7 +619,7 @@ public partial class SecEdgarClient
                         or IOException
                         or InvalidDataException
                         or OperationCanceledException
-                && !run.Token.IsCancellationRequested
+                && !IsStopping(run.Token)
             )
         {
             _logger.LogWarning(ex, "Archive submission {Accession} was not read", accession);

@@ -43,7 +43,7 @@ public class FundSeriesRefreshWorker : BackgroundService
             _hostStopping
         );
         var token = linked.Token;
-        WorkerLane.Enter(GetType(), token);
+        using var _ = WorkerLane.Enter(GetType(), token);
         if (StartupDelay > TimeSpan.Zero)
         {
             try

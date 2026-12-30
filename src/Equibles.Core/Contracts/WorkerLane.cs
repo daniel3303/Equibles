@@ -22,15 +22,38 @@ public static class WorkerLane
     /// Call it first in the worker's async <c>ExecuteAsync</c>: the name flows into everything started
     /// there and ends with that method.
     /// </summary>
-    public static void Enter(Type worker) => Enter(worker, CancellationToken.None);
+    public static void Enter(Type worker)
+    {
+        Ambient.Value = worker.Name;
+        AmbientStoppingToken.Value = CancellationToken.None;
+    }
 
     /// <summary>
     /// Call it first in the worker's async <c>ExecuteAsync</c>: both the worker name and its linked
-    /// stopping token flow into everything started there and end with that method.
+    /// stopping token flow into everything started there and are restored when the returned scope is
+    /// disposed.
     /// </summary>
-    public static void Enter(Type worker, CancellationToken stoppingToken)
+    public static IDisposable Enter(Type worker, CancellationToken stoppingToken)
     {
+        var previousName = Ambient.Value;
+        var previousStoppingToken = AmbientStoppingToken.Value;
         Ambient.Value = worker.Name;
         AmbientStoppingToken.Value = stoppingToken;
+        return new Scope(previousName, previousStoppingToken);
+    }
+
+    private sealed class Scope(string previousName, CancellationToken previousStoppingToken)
+        : IDisposable
+    {
+        private bool _disposed;
+
+        public void Dispose()
+        {
+            if (_disposed)
+                return;
+            _disposed = true;
+            Ambient.Value = previousName;
+            AmbientStoppingToken.Value = previousStoppingToken;
+        }
     }
 }

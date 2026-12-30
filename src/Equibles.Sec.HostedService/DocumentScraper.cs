@@ -6,6 +6,7 @@ using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.Core.Configuration;
+using Equibles.Core.Contracts;
 using Equibles.Errors.BusinessLogic;
 using Equibles.Errors.Data.Models;
 using Equibles.Integrations.Sec.Contracts;
@@ -120,6 +121,7 @@ public class DocumentScraper : IDocumentScraper
     private bool IsStopping(CancellationToken cancellationToken = default) =>
         cancellationToken.IsCancellationRequested
         || _cycleCancellationToken.IsCancellationRequested
+        || WorkerLane.StoppingToken.IsCancellationRequested
         || _hostStopping.IsCancellationRequested;
 
     public async Task<ScrapingResult> ScrapeDocuments(CancellationToken cancellationToken = default)
@@ -1949,12 +1951,9 @@ public class DocumentScraper : IDocumentScraper
             .AddRetry(
                 new RetryStrategyOptions
                 {
-                    // Retrying a host stop's cancellation would only hold the stop for the backoff.
+                    // Retrying a shutdown cancellation would only hold teardown for the backoff.
                     ShouldHandle = new PredicateBuilder().Handle<Exception>(exception =>
-                        !(
-                            exception is OperationCanceledException
-                            && _hostStopping.IsCancellationRequested
-                        )
+                        !(exception is OperationCanceledException && IsStopping())
                     ),
                     BackoffType = DelayBackoffType.Exponential,
                     UseJitter = true,
