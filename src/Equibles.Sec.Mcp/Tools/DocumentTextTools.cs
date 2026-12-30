@@ -6,6 +6,7 @@ using Equibles.Mcp;
 using Equibles.Mcp.Helpers;
 using Equibles.Media.BusinessLogic;
 using Equibles.Sec.BusinessLogic.Search;
+using Equibles.Sec.Mcp.Captures;
 using Equibles.Sec.Repositories;
 using Microsoft.Extensions.Logging;
 using ModelContextProtocol.Server;
@@ -138,6 +139,15 @@ public class DocumentTextTools
                     );
                 }
 
+                McpResultCapture.Record(
+                    new DocumentLinesCapture(
+                        document.Id,
+                        document.DocumentType,
+                        startLine,
+                        endLine,
+                        totalLines
+                    )
+                );
                 return result.ToString();
             },
             "ReadDocumentLines",
