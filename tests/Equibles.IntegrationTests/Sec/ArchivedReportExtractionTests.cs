@@ -859,7 +859,8 @@ public class ArchivedReportExtractionTests(ParadeDbFixture fixture) : ParadeDbMc
                     : $"<xbrli:startDate>{fact.Start:yyyy-MM-dd}</xbrli:startDate><xbrli:endDate>{fact.End:yyyy-MM-dd}</xbrli:endDate>";
             body.Append(
                 $"""
-                <xbrli:context id="c{i}"><xbrli:entity><xbrli:identifier scheme="http://www.sec.gov/CIK">{fact.Cik ?? cik}</xbrli:identifier>{segment}</xbrli:entity>
+                <xbrli:context id="c{i}"><xbrli:entity><xbrli:identifier scheme="http://www.sec.gov/CIK">{fact.Cik
+                    ?? cik}</xbrli:identifier>{segment}</xbrli:entity>
                 <xbrli:period>{period}</xbrli:period></xbrli:context>
                 <ix:nonFraction name="{fact.Name}" contextRef="c{i}" unitRef="usd" decimals="0">{fact.Value}</ix:nonFraction>
                 """
