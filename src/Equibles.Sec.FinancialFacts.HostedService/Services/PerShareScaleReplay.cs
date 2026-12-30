@@ -136,12 +136,10 @@ internal static class PerShareScaleReplay
 
             var copiesByKey = copies.ToLookup(
                 document => (document.EquityIssuerId, document.AccessionNumber),
-                document => document.Id,
-                DocumentKeyComparer.Instance
+                document => document.Id
             );
-            var minorUnitsByKey = minorUnits.ToLookup(
-                document => (document.EquityIssuerId, document.AccessionNumber),
-                DocumentKeyComparer.Instance
+            var minorUnitsByKey = minorUnits.ToLookup(document =>
+                (document.EquityIssuerId, document.AccessionNumber)
             );
             var issuerIds = copies
                 .Select(document => document.EquityIssuerId)
@@ -243,16 +241,14 @@ internal static class PerShareScaleReplay
     )
     {
         foreach (
-            var group in figures.GroupBy(
-                figure =>
-                    (
-                        figure.EquityIssuerId,
-                        figure.FinancialConceptId,
-                        figure.Unit,
-                        figure.PeriodStart,
-                        figure.PeriodEnd
-                    ),
-                SeriesKeyComparer.Instance
+            var group in figures.GroupBy(figure =>
+                (
+                    figure.EquityIssuerId,
+                    figure.FinancialConceptId,
+                    figure.Unit,
+                    figure.PeriodStart,
+                    figure.PeriodEnd
+                )
             )
         )
         {
@@ -286,13 +282,9 @@ internal static class PerShareScaleReplay
                             if (
                                 document.BelowFirstMinorUnit
                                 || document.IsInline
-                                    && !string.Equals(
-                                        larger.AccessionNumber,
-                                        smaller.AccessionNumber,
-                                        StringComparison.Ordinal
-                                    )
+                                    && larger.AccessionNumber != smaller.AccessionNumber
                                     && earnings.Contains(larger.FinancialConceptId)
-                                    && IsInlineMinorUnit(larger.Unit)
+                                    && larger.Unit is "AUD/shares" or "EUR/shares" or "USD/shares"
                             )
                                 due.Add(document.Id);
                         }
@@ -335,11 +327,6 @@ internal static class PerShareScaleReplay
         }
     }
 
-    private static bool IsInlineMinorUnit(string unit) =>
-        string.Equals(unit, "AUD/shares", StringComparison.Ordinal)
-        || string.Equals(unit, "EUR/shares", StringComparison.Ordinal)
-        || string.Equals(unit, "USD/shares", StringComparison.Ordinal);
-
     private sealed record DueCopy(Guid Id, Guid EquityIssuerId, string AccessionNumber);
 
     private sealed record DueMinorUnit(
@@ -359,55 +346,4 @@ internal static class PerShareScaleReplay
         string AccessionNumber,
         decimal Value
     );
-
-    private sealed class DocumentKeyComparer : IEqualityComparer<(Guid IssuerId, string Accession)>
-    {
-        public static readonly DocumentKeyComparer Instance = new();
-
-        public bool Equals(
-            (Guid IssuerId, string Accession) x,
-            (Guid IssuerId, string Accession) y
-        ) =>
-            x.IssuerId == y.IssuerId
-            && string.Equals(x.Accession, y.Accession, StringComparison.Ordinal);
-
-        public int GetHashCode((Guid IssuerId, string Accession) obj) =>
-            HashCode.Combine(
-                obj.IssuerId,
-                obj.Accession is null ? 0 : StringComparer.Ordinal.GetHashCode(obj.Accession)
-            );
-    }
-
-    private sealed class SeriesKeyComparer
-        : IEqualityComparer<(
-            Guid IssuerId,
-            Guid ConceptId,
-            string Unit,
-            DateOnly Start,
-            DateOnly End
-        )>
-    {
-        public static readonly SeriesKeyComparer Instance = new();
-
-        public bool Equals(
-            (Guid IssuerId, Guid ConceptId, string Unit, DateOnly Start, DateOnly End) x,
-            (Guid IssuerId, Guid ConceptId, string Unit, DateOnly Start, DateOnly End) y
-        ) =>
-            x.IssuerId == y.IssuerId
-            && x.ConceptId == y.ConceptId
-            && string.Equals(x.Unit, y.Unit, StringComparison.Ordinal)
-            && x.Start == y.Start
-            && x.End == y.End;
-
-        public int GetHashCode(
-            (Guid IssuerId, Guid ConceptId, string Unit, DateOnly Start, DateOnly End) obj
-        ) =>
-            HashCode.Combine(
-                obj.IssuerId,
-                obj.ConceptId,
-                obj.Unit is null ? 0 : StringComparer.Ordinal.GetHashCode(obj.Unit),
-                obj.Start,
-                obj.End
-            );
-    }
 }
