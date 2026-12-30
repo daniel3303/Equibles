@@ -952,7 +952,10 @@ public class FinancialFactsToolsBankStatedTotalsTests(ParadeDbFixture fixture)
             0000000001-21-000001 10-Q 2021-05-05 2021-01-01 2021-03-31 2021 Q1 NII=117661 NONII=24272
             0000000001-21-000002 10-Q 2021-08-05 2021-04-01 2021-06-30 2021 Q2 NII=127554 NONII=22336
             0000000001-21-000003 10-Q 2021-11-04 2021-07-01 2021-09-30 2021 Q3 NII=130146 NONII=25334
-            """ : "0000000001-21-000002 6-K 2021-08-05 2021-01-01 2021-06-30 2021 Q2 NII=245215 NONII=46608";
+            """ : """
+            0000000001-21-000002 6-K 2021-08-05 2020-01-01 2020-06-30 2020 Q2 NII=238838 NONII=46885 NI=40000
+            0000000001-21-000002 6-K 2021-08-05 2021-01-01 2021-06-30 2021 Q2 NII=245215 NONII=46608 NI=42000
+            """;
         var year = RecordedBankStatements.YearFacts.Split('\n').Single(row => row.Contains(" 2021 FY "));
         var issuer = AddFacts("BANK", inputs + "\n" + releaseYear + "\n" + year);
         await Save();
@@ -991,6 +994,7 @@ public class FinancialFactsToolsBankStatedTotalsTests(ParadeDbFixture fixture)
         var issuer = await SeedRestatedQuarter(false, 163_028);
         var doc = FactDocumentSeed.Filing(issuer, DocumentType.EightK, "Earnings release");
         doc.ReportingDate = new DateOnly(2024, 2, 1);
+        doc.AccessionNumber = "0000000001-24-000009";
         var read = new ReleaseStatementRead
         {
             Document = doc,

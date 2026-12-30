@@ -1002,8 +1002,12 @@ public class FinancialStatementTools
             var (concept, picked) = Pick(line, factByConceptId);
             if (bank == null)
                 return (concept, picked, false);
-            // Read before the sum its filings prove takes the component's place, which may leave nothing.
-            var isComponentWithheld = bank.Proof.WithholdsRevenueComponent(picked, concept);
+            // The raw tag can be a component even when selection first tried to sum its filing's other tags.
+            var isComponentWithheld = line.Concepts.Any(reference =>
+                conceptIdByKey.TryGetValue((reference.Taxonomy, reference.Tag), out var id)
+                && factByConceptId.TryGetValue(id, out var fact)
+                && bank.Proof.WithholdsRevenueComponent(fact, reference)
+            );
             var own = Confirmed(picked, concept);
             var series = bankRows.Find(row =>
                 row.FiscalYear == selectedYear
@@ -1063,6 +1067,13 @@ public class FinancialStatementTools
             foreach (var quarter in revenueAsFirstFiled.Where(f => f.PeriodEnd == statementEnd))
                 withFirstFiled[quarter.FinancialConceptId] = quarter;
             var (concept, asked, _) = PickRevenue(line, withFirstFiled, bankRevenue.WithFirstFiled);
+            if (asked == null && today.Fact == null && revenueAsFirstFiled.Count > 0)
+            {
+                // An unconfirmed independent pick cannot block a separately proven first-filed candidate.
+                var candidates = withFirstFiled.Where(row => row.Value.AsFirstFiled)
+                    .ToDictionary(row => row.Key, row => row.Value);
+                (concept, asked, _) = PickRevenue(line, candidates, bankRevenue.WithFirstFiled);
+            }
             if (
                 asked is not { AsFirstFiled: true }
                 || FallsWithSeriesYear(asked, bankRevenue.WithFirstFiled)
