@@ -393,7 +393,16 @@ public static class BankRevenueSeries
             asOriginallyReported
         );
         List<FinancialFact> Select(FirstFiledReleaseChecks checks) =>
-            PickRows(facts, priority, withheld, totals, revenue, checks, asOriginallyReported);
+            PickRows(
+                facts,
+                priority,
+                withheld,
+                totals,
+                revenue,
+                checks,
+                asOriginallyReported,
+                bank.Proof.Periods
+            );
         var rows = Select(null);
         var quarters = rows.FindAll(row => row.FiscalPeriod != SecFiscalPeriod.FullYear);
         var replacedYears = new HashSet<int>();
@@ -557,7 +566,8 @@ public static class BankRevenueSeries
             totals,
             revenue,
             firstFiled,
-            asOriginallyReported
+            asOriginallyReported,
+            bank.Proof.Periods
         );
     }
 
@@ -587,7 +597,8 @@ public static class BankRevenueSeries
         ComparableRevenueTotals totals,
         List<FinancialFact> revenue,
         FirstFiledReleaseChecks firstFiled,
-        bool asOriginallyReported
+        bool asOriginallyReported,
+        BankPeriodEvidence bankPeriods
     ) =>
         asOriginallyReported
             ? FlowFactRows.Pick(facts, priority, true, null)
@@ -599,6 +610,7 @@ public static class BankRevenueSeries
                 revenue,
                 new HashSet<FinancialFact>(ReferenceEqualityComparer.Instance),
                 firstFiled,
-                withheld
+                withheld,
+                bankPeriods
             );
 }

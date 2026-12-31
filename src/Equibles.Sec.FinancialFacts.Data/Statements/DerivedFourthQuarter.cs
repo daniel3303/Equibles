@@ -26,6 +26,9 @@ public static class DerivedFourthQuarter
     /// without it stays and is at most labelled (<see cref="FirstFiledReleaseChecks.TakesOver"/>).
     /// <paramref name="laterReports"/> is as
     /// <see cref="FourthQuarterProof.Read"/> takes it, and so is <paramref name="removed"/>.
+    /// <paramref name="bankPeriods"/> (<see cref="BankSumProof.Periods"/>) adds the quarter of a bank whose filings
+    /// date the year and its quarters a day apart, where they prove it
+    /// (<see cref="FourthQuarterProof.ReadBankPeriods"/>); without it such a year has none.
     /// </summary>
     public static List<FinancialFact> Append(
         IReadOnlyCollection<FinancialFact> picked,
@@ -34,17 +37,43 @@ public static class DerivedFourthQuarter
         ComparableRevenueTotals totals = null,
         FirstFiledReleaseChecks firstFiled = null,
         IReadOnlyCollection<FinancialFact> laterReports = null,
-        IReadOnlyCollection<FinancialFact> removed = null
+        IReadOnlyCollection<FinancialFact> removed = null,
+        BankPeriodEvidence bankPeriods = null
     )
     {
         var result = picked.ToList();
         foreach (var year in picked.Where(IsYear))
         {
             if (
-                QuartersOf(year, picked) is not { } rows
+                RowsOf(year, picked) is not { } rows
                 || totals?.Comparable([year, .. rows]) == false
             )
                 continue;
+            if (!Chains(year, rows))
+            {
+                if (
+                    FourthQuarterProof.ReadBankPeriods(
+                        year,
+                        rows,
+                        stated ?? picked,
+                        bankPeriods,
+                        removed,
+                        totals
+                    )
+                    is { } matched
+                )
+                {
+                    var bank = Remainder(
+                        year,
+                        rows[2].PeriodEnd.AddDays(1),
+                        matched.Sources,
+                        matched
+                    );
+                    if (!rejectNegative || bank.Value >= 0m)
+                        result.Add(bank);
+                }
+                continue;
+            }
             List<FinancialFact> versions = [.. stated ?? [], .. rows, year];
             FinancialFact Read(FirstFiledReleaseChecks checks) =>
                 Fourth(year, rows, versions, rejectNegative, checks, laterReports, removed, totals);
@@ -96,6 +125,12 @@ public static class DerivedFourthQuarter
     private static List<FinancialFact> QuartersOf(
         FinancialFact year,
         IReadOnlyCollection<FinancialFact> picked
+    ) => RowsOf(year, picked) is { } rows && Chains(year, rows) ? rows : null;
+
+    // The same three whatever days their dates leave out.
+    private static List<FinancialFact> RowsOf(
+        FinancialFact year,
+        IReadOnlyCollection<FinancialFact> picked
     )
     {
         var rows = picked
@@ -114,7 +149,6 @@ public static class DerivedFourthQuarter
             rows.Count == 3
             && rows[2].PeriodEnd < year.PeriodEnd
             && rows.All(f => StatementQuarterDerivation.OneBasis(f, year))
-            && Chains(year, rows)
             && year.PeriodEnd.DayNumber - rows[2].PeriodEnd.DayNumber - 1
                 is >= FiscalPeriodSpanDays.MinQuarter
                     and <= FiscalPeriodSpanDays.MaxQuarter
@@ -159,7 +193,7 @@ public static class DerivedFourthQuarter
     /// (<see cref="FourthQuarterReading.ConfirmedNineMonths"/>), not less three quarters.
     /// </summary>
     internal static bool IsConfirmed(FinancialFact row) =>
-        row is { FiscalPeriod: SecFiscalPeriod.Q4, AsFirstFiled: false }
+        row is { FiscalPeriod: SecFiscalPeriod.Q4, AsFirstFiled: false, BankPeriods: null }
         && row.WorkedOutFrom is [var year, var nineMonths]
         && nineMonths.PeriodStart == year.PeriodStart
         && nineMonths.PeriodEnd < row.PeriodStart;
@@ -176,15 +210,16 @@ public static class DerivedFourthQuarter
     /// <paramref name="rows"/> without each fourth quarter that holds only beside the figure its year is shown at,
     /// once that year shows another one, for a reader that replaces years after the quarters are worked out
     /// (<see cref="LaterReportRevenue"/>, a host's annual reading). A confirmed quarter's others were restated after
-    /// that year's report, and a total that is a bank's sum says nothing of the one that replaced it, so unlike an
-    /// ordinary fourth quarter neither belongs to a report of its own.
+    /// that year's report, a total that is a bank's sum says nothing of the one that replaced it, and a filing that
+    /// proves a bank's dates proves them for the shown figure alone, so unlike an ordinary fourth quarter none of them
+    /// belongs to a report of its own.
     /// </summary>
     public static List<FinancialFact> WithoutReplacedYears(
         IReadOnlyCollection<FinancialFact> rows
     ) =>
         [
             .. rows.Where(row =>
-                !IsConfirmed(row) && !RestsOnABanksSum(row)
+                !IsConfirmed(row) && !RestsOnABanksSum(row) && row.BankPeriods == null
                 || rows.Any(year =>
                     IsYear(year)
                     && year.PeriodEnd == row.PeriodEnd
@@ -211,12 +246,16 @@ public static class DerivedFourthQuarter
             Value = sources[0].Value - sources.Skip(1).Sum(f => f.Value),
             FiscalYear = year.FiscalYear,
             FiscalPeriod = SecFiscalPeriod.Q4,
-            FiledDate = sources.Max(f => f.FiledDate),
+            FiledDate =
+                reading.BankPeriods is { } match && match.KnownFrom > sources.Max(f => f.FiledDate)
+                    ? match.KnownFrom
+                    : sources.Max(f => f.FiledDate),
             DimensionsKey = year.DimensionsKey,
             // A statement-table year stays apart from tagged figures downstream.
             Source = reading.Witness.Source,
             WorkedOutFrom = sources,
             AsFirstFiled = reading.FirstFiled != null,
+            BankPeriods = reading.BankPeriods,
         };
 
     private static bool IsYear(FinancialFact fact) =>
