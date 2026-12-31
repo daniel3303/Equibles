@@ -25,15 +25,13 @@ internal sealed class BankFiledZeros
     public static BankFiledZeros Read(BankSumEvidence evidence, BankNoninterestEvidence components)
     {
         var earning = new Dictionary<Column, List<FinancialFact>>();
-        foreach (var column in evidence.Columns)
+        var positive = evidence.Columns.Where(column =>
+            CurrencyUnits.IsCurrency(column.Period.Unit)
+            && !(column.Period.End > column.Filed)
+            && evidence.Amount(column, NetInterest) + evidence.Amount(column, Noninterest) is > 0m
+        );
+        foreach (var column in positive)
         {
-            if (
-                !CurrencyUnits.IsCurrency(column.Period.Unit)
-                || column.Period.End > column.Filed
-                || evidence.Amount(column, NetInterest) + evidence.Amount(column, Noninterest)
-                    is not > 0m
-            )
-                continue;
             var interest = evidence.Facts(column, NetInterest);
             var other = evidence.Facts(column, Noninterest);
             if (
