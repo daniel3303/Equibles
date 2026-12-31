@@ -26,10 +26,9 @@ internal static class FactSplitScope
             return kind != FactSplitKind.PerShare
                 || split.PerShareEvidence != StockSplitPerShareEvidence.Moved;
         // Last, because it rests on the issuer's words: a ratio change of the receipts touches neither the
-        // earnings nor the count of the shares below them.
+        // earnings nor the count of the shares below them, at any ratio.
         return split.DepositaryRatioOnly == true
-            && split.PerShareEvidence != StockSplitPerShareEvidence.Moved
-            && (kind != FactSplitKind.ObservedShareCount || IsBeyondCapitalReturn(split));
+            && split.PerShareEvidence != StockSplitPerShareEvidence.Moved;
     }
 
     // A consolidation that comes with a cash return leaves earlier earnings per share unrestated and

@@ -636,6 +636,34 @@ public class FactSplitBasisTests
         Shown(734_600_000m, FactSplitKind.StatedShareCount).Should().Be(weighted);
     }
 
+    // The guard for consolidations that return cash is for a verdict measured on earnings, which such a one leaves alone. A report that gives
+    // the ratio to the receipts says that no share was cancelled, however small the ratio.
+    [Theory]
+    [InlineData(true, null, 100_000_000)]
+    [InlineData(true, StockSplitPerShareEvidence.Unmoved, 100_000_000)]
+    [InlineData(null, StockSplitPerShareEvidence.Unmoved, 125_000_000)]
+    public void Restate_ASmallRatioOfTheReceipts_LeavesTheLiteralCount(
+        bool? depositaryRatioOnly,
+        StockSplitPerShareEvidence? perShare,
+        decimal expected
+    )
+    {
+        var split = JudgedSplit(new DateOnly(2026, 6, 1), 5m, 4m, perShare);
+        split.DepositaryRatioOnly = depositaryRatioOnly;
+
+        FactSplitBasis
+            .Restate(
+                100_000_000m,
+                FactSplitKind.ObservedShareCount,
+                new DateOnly(2025, 12, 31),
+                new DateOnly(2026, 3, 30),
+                [split],
+                ListingId
+            )
+            .Value.Should()
+            .Be(expected);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(null)]
