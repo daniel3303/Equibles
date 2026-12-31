@@ -100,16 +100,8 @@ public class BankPeriodEvidenceTests
     // One report's two contexts are one statement, however it dates them.
     [Theory]
     [InlineData(YearApart, "first 10-K 2012-02-24 2011-01-01", "later 10-K 2013-02-22 2011-01-01")]
-    [InlineData(
-        QuarterApart,
-        "q2 10-Q 2011-08-05 2011-04-01",
-        "again 10-Q 2012-08-03 2011-04-01"
-    )]
-    [InlineData(
-        EarlyQuarter,
-        "q2 10-Q 2011-08-05 2011-04-01",
-        "again 10-Q 2012-08-03 2011-04-01"
-    )]
+    [InlineData(QuarterApart, "q2 10-Q 2011-08-05 2011-04-01", "again 10-Q 2012-08-03 2011-04-01")]
+    [InlineData(EarlyQuarter, "q2 10-Q 2011-08-05 2011-04-01", "again 10-Q 2012-08-03 2011-04-01")]
     public void Read_OnlyTheShownReportHasTheExactDates_ProvesNothing(
         string rows,
         string filed,
@@ -312,7 +304,9 @@ public class BankPeriodEvidenceTests
                 rows,
                 facts =>
                     facts
-                        .Where(f => f.Fact.PeriodEnd.DayNumber - f.Fact.PeriodStart.DayNumber == 272)
+                        .Where(f =>
+                            f.Fact.PeriodEnd.DayNumber - f.Fact.PeriodStart.DayNumber == 272
+                        )
                         .ToList()
                         .ForEach(f => f.Fact.Source = FinancialFactSource.ReportedStatement)
             )
@@ -354,10 +348,7 @@ public class BankPeriodEvidenceTests
     public void Read_NineMonthsAreCompletedLater_DateTheProofByThatFiling(string rows, string filed)
     {
         rows =
-            rows.Replace(
-                NineMonths,
-                "q3 10-Q 2011-11-04 2011-01-01 2011-09-30 2011 Q3 NII=330\n"
-            )
+            rows.Replace(NineMonths, "q3 10-Q 2011-11-04 2011-01-01 2011-09-30 2011 Q3 NII=330\n")
             + NineMonths.Replace("q3 10-Q 2011-11-04", $"whole 10-Q {filed}")
             + NineMonths.Replace("q3 10-Q 2011-11-04", "repeat 10-Q 2014-05-02");
 

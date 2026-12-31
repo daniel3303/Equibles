@@ -59,8 +59,8 @@ public static class DerivedFourthQuarter
                         bankPeriods,
                         removed,
                         totals
-                    )
-                    is { } matched
+                    ) is
+                    { } matched
                 )
                 {
                     var bank = Remainder(

@@ -206,10 +206,10 @@ public class BankPeriodFourthQuarterTests
     )]
     [InlineData(
         """
-        r1 10-Q/A 2012-06-05 2011-01-01 2011-03-31 2011 Q1 NII=100 NONII=40 GROSS=130 IE=30 AFTER=90 PROV=10
-        r2 10-Q/A 2012-06-05 2011-04-01 2011-06-30 2011 Q2 NII=110 NONII=50 GROSS=140 IE=30 AFTER=100 PROV=10
-        r3 10-Q/A 2012-06-05 2011-07-01 2011-09-30 2011 Q3 NII=120 NONII=45 GROSS=150 IE=30 AFTER=110 PROV=10
-        """,
+            r1 10-Q/A 2012-06-05 2011-01-01 2011-03-31 2011 Q1 NII=100 NONII=40 GROSS=130 IE=30 AFTER=90 PROV=10
+            r2 10-Q/A 2012-06-05 2011-04-01 2011-06-30 2011 Q2 NII=110 NONII=50 GROSS=140 IE=30 AFTER=100 PROV=10
+            r3 10-Q/A 2012-06-05 2011-07-01 2011-09-30 2011 Q3 NII=120 NONII=45 GROSS=150 IE=30 AFTER=110 PROV=10
+            """,
         165
     )]
     public void AlignedYear_ARestatedYear_NeedsItsQuartersFiledAgain(string refiled, int? thousands)
@@ -417,8 +417,7 @@ public class BankPeriodFourthQuarterTests
 
             // The exact quarter by itself, so that the rest of its report stays.
             var span = $"2011-11-20 {start} {end} 2011 Q{quarter}";
-            string Later(string first) =>
-                $"\nnew 10-Q 2012-06-01 {first} {end} 2011 Q{quarter} ";
+            string Later(string first) => $"\nnew 10-Q 2012-06-01 {first} {end} 2011 Q{quarter} ";
             var early = DateOnly.Parse(start).AddDays(-1).ToString("yyyy-MM-dd");
             var instead = change switch
             {
@@ -427,8 +426,10 @@ public class BankPeriodFourthQuarterTests
                 "one unit" => $"{filing} {span} {Lines(0, 1)}",
                 "bare" => $"{filing} {span} NII={lines.Interest} NONII={lines.Other}",
                 "same report" => $"{filing} {span} {Lines(0, 0)}",
-                "other end" =>
-                    $"{filing} {span} {Lines(0, 0)}".Replace(end, end.Replace("30", "29")),
+                "other end" => $"{filing} {span} {Lines(0, 0)}".Replace(
+                    end,
+                    end.Replace("30", "29")
+                ),
                 "amended" => $"{filing} {span} {Lines(0, 0)}{Later(start)}{Lines(0, -5)}",
                 "one line, exact dates" =>
                     $"{filing} {span} {Lines(0, 0)}{Later(start)}NONII={lines.Other - 5}",
@@ -503,8 +504,7 @@ public class BankPeriodFourthQuarterTests
     public void EarlyQuarter_OnlyTheYearIsRestated_LeavesTheQuarterEmpty(string restated)
     {
         var rows =
-            EarlyQuarter(2)
-            + $"\nlater 10-K 2013-02-22 2011-01-01 2011-12-31 2011 FY {restated}";
+            EarlyQuarter(2) + $"\nlater 10-K 2013-02-22 2011-01-01 2011-12-31 2011 FY {restated}";
 
         Fourth(rows, "2013-02-21").Value.Should().Be(185_000m);
         Fourth(rows).Should().BeNull();

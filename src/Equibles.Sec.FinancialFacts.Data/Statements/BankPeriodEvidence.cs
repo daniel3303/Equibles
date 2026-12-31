@@ -273,7 +273,8 @@ public sealed class BankPeriodEvidence
             .OfType<BankSumReading>()
             .ToList();
         var standing = whole.Find(reading => reading.Columns[0].Filed <= year.FiledDate);
-        nineMonths = standing == null ? whole.FindLast(Settles)
+        nineMonths =
+            standing == null ? whole.FindLast(Settles)
             : Settles(standing) ? standing
             : null;
         return nineMonths != null;
@@ -304,11 +305,7 @@ public sealed class BankPeriodEvidence
             var stated = taken.ConvertAll(period =>
                 filings.FindAll(c =>
                     c.Period.IsSamePeriodAs(period.Period)
-                    && (
-                        interest
-                            ? StatesInterest(_evidence, c)
-                            : _evidence.States(c, Noninterest)
-                    )
+                    && (interest ? StatesInterest(_evidence, c) : _evidence.States(c, Noninterest))
                 )
             );
             // As FourthQuarterProof reads the sums: all as filed with the year when each had a version by then,
@@ -334,10 +331,7 @@ public sealed class BankPeriodEvidence
                 && !FilingVintage.Refuses(
                     whole,
                     parts,
-                    filings
-                        .Select(c => VersionOf(c, interest))
-                        .OfType<BankLineVersion>()
-                        .ToList()
+                    filings.Select(c => VersionOf(c, interest)).OfType<BankLineVersion>().ToList()
                 );
         }
     }
