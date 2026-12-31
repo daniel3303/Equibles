@@ -1464,8 +1464,8 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
     }
 
     // Precomputed per-stock activity + churn for a quarter, maintained by
-    // HoldingsAggregateRefreshService. The conviction heat map reads this instead
-    // of deriving GetQuarterlyActivity + GetQuarterlyNewSoldOutPositions live.
+    // HoldingsAggregateRefreshService, for readers that ask about whole issuers. A
+    // market-wide ranking reads GetMarketRanking.
     public IQueryable<StockQuarterlyActivity> GetStockActivitySnapshots(DateOnly reportDate) =>
         DbContext
             .Set<StockQuarterlyActivity>()

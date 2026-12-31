@@ -740,11 +740,11 @@ public class HoldingsAggregateRefreshService
             .ExecuteDeleteAsync(cancellationToken);
     }
 
-    // Per-stock cross-sectional activity for the conviction heat map: current vs
+    // Per-stock cross-sectional activity, one row per issuer: current vs
     // prior-quarter shares/value/filer counts plus the new/sold-out filer counts.
     // Mirrors InstitutionalHoldingRepository.GetQuarterlyActivity and
-    // GetQuarterlyNewSoldOutPositions exactly — the same numbers the heat map used
-    // to derive live (a two-quarter scan + ~millions of correlated NOT-EXISTS
+    // GetQuarterlyNewSoldOutPositions exactly — the numbers a reader would otherwise
+    // derive live (a two-quarter scan + ~millions of correlated NOT-EXISTS
     // probes), here computed once per dirty quarter and read back per row.
     private async Task UpsertStockActivitySnapshots(
         EquiblesFinancialDbContext dbContext,
@@ -963,7 +963,7 @@ public class HoldingsAggregateRefreshService
         }
 
         // Stocks with no exposure in either quarter — drop their stale rows for
-        // this quarter so the heat map can't render a phantom point.
+        // this quarter so no reader renders a phantom one.
         var currentStockIds = rows.Select(r => r.EquityIssuerId).ToList();
         await dbContext
             .Set<StockQuarterlyActivity>()

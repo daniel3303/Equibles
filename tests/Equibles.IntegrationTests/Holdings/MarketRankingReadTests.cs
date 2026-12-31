@@ -319,6 +319,19 @@ public class MarketRankingReadTests : IAsyncLifetime
         var company = new RankedSecurity(recorded.Issuer("GOOGL").Id, null);
         var securities = new[] { "IVV", "VOO", "SPY", "ITOT", "AAXJ" }.Select(Product).ToList();
 
+        var note = new EquitySecurity { EquityIssuerId = company.EquityIssuerId };
+        note.Listings.Add(
+            new EquityListing
+            {
+                EquitySecurityId = note.Id,
+                Ticker = "NOTE",
+                MarketCountryCode = "US",
+                IsReferenceListed = true,
+                Active = true,
+            }
+        );
+        var onlyNote = new RankedSecurity(company.EquityIssuerId, note.Listings.Single().Id);
+
         var labels = await directory.Label(
             [.. securities, company],
             new Dictionary<Guid, string>
@@ -341,10 +354,10 @@ public class MarketRankingReadTests : IAsyncLifetime
                     Active = false,
                 }
             );
-            db.Add(ended);
+            db.AddRange(ended, note);
             return await db.SaveChangesAsync();
         });
-        var later = await directory.Label([Product("SPY")]);
+        var later = await directory.Label([Product("SPY"), onlyNote]);
 
         labels[Product("IVV")].Should().Be(new RankedSecurityLabel("IVV", "Host's name for IVV"));
         labels[Product("VOO")].Name.Should().Be("VANGUARD 500 INDEX FUND");
@@ -353,6 +366,7 @@ public class MarketRankingReadTests : IAsyncLifetime
         labels[Product("AAXJ")].Name.Should().BeNull("it presents a trust of nine funds");
         labels[company].Should().Be(new RankedSecurityLabel("GOOGL", "Alphabet Inc."));
         later[Product("SPY")].Name.Should().BeNull("the trust has listed another product");
+        later[onlyNote].Should().Be(new RankedSecurityLabel("NOTE", null), "a note is no company");
     }
 
     private static (long, long, long, long) Shares(MarketWideStockActivity row) =>
