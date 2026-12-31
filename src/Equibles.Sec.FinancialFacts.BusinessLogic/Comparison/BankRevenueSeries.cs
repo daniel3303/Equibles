@@ -608,12 +608,12 @@ public static class BankRevenueSeries
                     .ToLookup(row =>
                         (row.EquityIssuerId, row.Unit, row.DimensionsKey, row.FiscalPeriod)
                     );
+                var byQuarter = others.Select(p =>
+                    bankQuarters[(annual.EquityIssuerId, annual.Unit, annual.DimensionsKey, p)]
+                );
                 HashSet<DateOnly> starts = [annual.PeriodStart];
-                foreach (var period in others)
+                foreach (var matches in byQuarter)
                 {
-                    var matches = bankQuarters[
-                        (annual.EquityIssuerId, annual.Unit, annual.DimensionsKey, period)
-                    ];
                     starts = matches
                         .Where(row =>
                             starts.Contains(row.PeriodStart)
