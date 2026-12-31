@@ -256,6 +256,68 @@ public static class AnchoredStandIns
     };
 
     /// <summary>
+    /// Accounts receivable under the us-gaap tag that does not say when they fall due, where the filing's balance sheet
+    /// presents it as its receivables line (<see cref="PresentedLine"/>): Evercore, Houlihan Lokey and Trinity
+    /// Industries tag only <c>AccountsReceivableNet</c>. It is the company's own accounts receivable, so it reads
+    /// unmarked. The tag never joins the alias's chain, because beside the chain's own tags it is often a note's figure
+    /// that differs from the balance sheet's.
+    /// </summary>
+    public static readonly AnchoredStandIn AccountsReceivable = new(
+        Alias: "accounts-receivable",
+        ConceptId: new Guid("6425e155-7d0f-4860-a4c8-965c6431792d"),
+        PeriodType: FactPeriodType.Instant,
+        WiderIfrsTag: null,
+        NarrowerIfrsTag: null,
+        CombinedIfrsTag: null,
+        ReadsSize: false,
+        Note: null,
+        Marker: null,
+        Basis: null,
+        Describes: null,
+        Symbol: null
+    )
+    {
+        Presented = new PresentedLine(
+            ReportedStatementKind.BalanceSheet,
+            [PresentedLine.AccountsReceivableNet],
+            PresentedLineMeasure.AccountsReceivable
+        ),
+    };
+
+    /// <summary>
+    /// Accounts receivable under a us-gaap tag that combines them with notes, loans or other receivables, where the
+    /// filing's balance sheet presents it as its receivables line: Stanley Black &amp; Decker's "Accounts and notes
+    /// receivable, net". Pentair files a plain "Accounts receivable, net" under such a tag, so the label only says what
+    /// the line may include.
+    /// </summary>
+    public static readonly AnchoredStandIn CombinedReceivables = new(
+        Alias: "accounts-receivable",
+        ConceptId: new Guid("a9bbcd34-6752-4229-a400-0557ea911bc7"),
+        PeriodType: FactPeriodType.Instant,
+        WiderIfrsTag: null,
+        NarrowerIfrsTag: null,
+        CombinedIfrsTag: null,
+        ReadsSize: false,
+        Note: "Accounts receivable may include notes or other receivables where the company files its balance sheet "
+            + "line under a tag that combines them.",
+        Marker: "(may incl. other receivables)",
+        Basis: "May include notes or other receivables",
+        Describes: "accounts receivable that may include notes or other receivables",
+        Symbol: "r"
+    )
+    {
+        Presented = new PresentedLine(
+            ReportedStatementKind.BalanceSheet,
+            [
+                "AccountsNotesAndLoansReceivableNetCurrent",
+                "AccountsAndOtherReceivablesNetCurrent",
+                "AccountsAndNotesReceivableNet",
+            ],
+            PresentedLineMeasure.AccountsReceivable
+        ),
+    };
+
+    /// <summary>
     /// Short-term debt that includes finance lease obligations, where the filing's balance sheet presents the combined
     /// tag as its one current debt line: Marriott's current maturities (31 December 2025: 1,209M), under the same rules
     /// as <see cref="LongTermDebtWithLeases"/>. On a date the filer reclassifies current debt as long-term, the alias
@@ -439,6 +501,8 @@ public static class AnchoredStandIns
         ShortTermDebtWithLeases,
         CapitalImprovements,
         ParentsDividends,
+        AccountsReceivable,
+        CombinedReceivables,
     ];
 
     /// <summary>

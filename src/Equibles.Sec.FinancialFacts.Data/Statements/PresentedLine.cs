@@ -21,6 +21,9 @@ public enum PresentedLineMeasure
 
     /// <summary>Capital expenditures: the one property or development payment among the investing cash flows.</summary>
     CapitalExpenditures,
+
+    /// <summary>Accounts receivable: the receivables row of the current assets, named for accounts or trade.</summary>
+    AccountsReceivable,
 }
 
 /// <summary>
@@ -66,6 +69,9 @@ public sealed record PresentedLine(
     public (string Operating, string Finance)? LeaseTags { get; init; }
 
     private const string UsGaap = "us-gaap";
+
+    /// <summary>The us-gaap tag of accounts receivable alone, with no word on when they fall due.</summary>
+    public const string AccountsReceivableNet = "AccountsReceivableNet";
 
     // The classes of property, plant and equipment a balance sheet may state beside the line, such as oil and gas
     // properties under the full cost method (SandRidge, 2025: other property, plant and equipment of 75.649M beside
@@ -115,7 +121,11 @@ public sealed record PresentedLine(
                 rows,
                 candidates[0]
             ),
-            _ => !HasStrayLineOfMeasure(rows, candidates[0]),
+            PresentedLineMeasure.AccountsReceivable => IsAccountsReceivableLine(
+                rows,
+                candidates[0]
+            ),
+            _ => !HasStrayLine(rows, candidates[0], rows.Count, IsOfMeasure),
         };
         return presented ? Presence.Presented : Presence.Refused;
     }
@@ -316,17 +326,22 @@ public sealed record PresentedLine(
     private static bool IsBorrowing(ReportedStatementRow row) =>
         IsDebtConcept(row) && !FinanceLeaseRows.Contains(row.Concept);
 
-    // Another row of the measure beside the line, unless the line totals it (it sits above the line, under the same
-    // section header: American Airlines' flight equipment above its total property and equipment) or it totals the
-    // line (it comes after it). Vroom's interest on corporate debt sits under an interest total stated above it, so
-    // it is a part, never the whole.
-    private bool HasStrayLineOfMeasure(List<ReportedStatementRow> rows, int at)
+    // Another row of the measure beside the line, among the rows before end, unless the line totals it (it sits above
+    // the line, under the same section header: American Airlines' flight equipment above its total property and
+    // equipment) or it totals the line (it comes after it). Vroom's interest on corporate debt sits under an interest
+    // total stated above it, so it is a part, never the whole.
+    private static bool HasStrayLine(
+        List<ReportedStatementRow> rows,
+        int at,
+        int end,
+        Func<ReportedStatementRow, bool> isOfMeasure
+    )
     {
         var line = rows[at];
-        for (var i = 0; i < rows.Count; i++)
+        for (var i = 0; i < end; i++)
         {
             var row = rows[i];
-            if (i == at || !IsLine(row) || !IsOfMeasure(row) || !HasNonzeroValue(row))
+            if (i == at || !IsLine(row) || !isOfMeasure(row) || !HasNonzeroValue(row))
                 continue;
             var partOfLine =
                 line.IsTotal
@@ -396,6 +411,32 @@ public sealed record PresentedLine(
                     )
                 )
             );
+    }
+
+    // The line is named for accounts or trade receivables, or is a bare "Receivables". Among current assets no other
+    // row may name them (WEX's securitized pool, Metech's related-party row), while notes, taxes or unbilled revenue
+    // beside it are lines of their own. A sheet with no current assets total (REITs, lenders, asset managers) says less
+    // about which receivables are trade, so there any other receivable, note or loan but a tax refund refuses the line,
+    // and a bare "Receivables" under a combined tag may be loans or rents.
+    private static bool IsAccountsReceivableLine(List<ReportedStatementRow> rows, int at)
+    {
+        var line = rows[at];
+        var isBare = ReceivablesLabel.IsBare(line.Label);
+        if (!isBare && !ReceivablesLabel.IsLine(line.Label))
+            return false;
+        var current = rows.FindIndex(row => IsUsGaap(row, "AssetsCurrent"));
+        if (current >= 0)
+            return at < current
+                && !HasStrayLine(
+                    rows,
+                    at,
+                    current,
+                    row => ReceivablesLabel.NamesAccounts(row.Label)
+                );
+        var assets = rows.FindIndex(row => IsUsGaap(row, "Assets"));
+        return at < assets
+            && (!isBare || line.Concept == AccountsReceivableNet)
+            && !HasStrayLine(rows, at, assets, row => ReceivablesLabel.NamesLending(row.Label));
     }
 
     private static readonly Regex NamesCapitalExpenditures = new(
