@@ -49,6 +49,7 @@ public static class FlowFactRows
     /// <param name="firstFiled">
     /// As <see cref="DerivedFourthQuarter.Append"/> takes it; given, it only adds fourth quarters to these rows or labels one.
     /// </param>
+    /// <param name="bankPeriods">As <see cref="DerivedFourthQuarter.Append"/> takes it.</param>
     /// <param name="operatingCashFlow">
     /// Whether the alias is operating cash flow, whose second quarter is withheld, before a fourth is worked out,
     /// where its filing repeats the half-year there (<see cref="OperatingCashFlowQuarterEvidence"/>).
@@ -62,6 +63,7 @@ public static class FlowFactRows
         HashSet<FinancialFact> derived,
         FirstFiledReleaseChecks firstFiled,
         WithheldBankRevenue withheld = null,
+        BankPeriodEvidence bankPeriods = null,
         bool operatingCashFlow = false
     )
     {
@@ -93,7 +95,8 @@ public static class FlowFactRows
             revenueTotals,
             firstFiled,
             // The figures another one stands for still show that a year was restated.
-            removed: revenueTotals.RemovedFrom(filedFacts)
+            removed: revenueTotals.RemovedFrom(filedFacts),
+            bankPeriods: bankPeriods
         );
         withFourth = withheld.Filter(withFourth, facts);
         derived.UnionWith(withFourth.Where(f => !shown.Contains(f)));

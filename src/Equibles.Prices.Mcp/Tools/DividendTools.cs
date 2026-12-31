@@ -31,6 +31,9 @@ public class DividendTools
     // Optional: a host that resolves a retired US ticker reads its retired line's dividends, led by its note.
     private readonly IRetiredTickerSource _retiredTickers;
 
+    // Optional: a host that knows which payments are regular or special gets both columns, always.
+    private readonly IDividendTypeReader _dividendTypes;
+
     // The filed-dividend evidence comes from the financial-facts module; a host without it marks
     // every empty answer, as before.
     public DividendTools(
@@ -39,9 +42,11 @@ public class DividendTools
         ErrorManager errorManager,
         ILogger<DividendTools> logger,
         IFiledDividendEvidence filedDividends = null,
-        IRetiredTickerSource retiredTickers = null
+        IRetiredTickerSource retiredTickers = null,
+        IDividendTypeReader dividendTypes = null
     )
     {
+        _dividendTypes = dividendTypes;
         _retiredTickers = retiredTickers;
         _cashDividendRepository = cashDividendRepository;
         _commonStockRepository = commonStockRepository;
@@ -126,12 +131,14 @@ public class DividendTools
                 var converted = dividends.Any(dividend => dividend.ConvertedFromCurrency != null);
                 var shares = dividends.Any(dividend => dividend.InKindPerShare > 0m);
                 var unconfirmed = dividends.Any(dividend => dividend.InKindPerShare == null);
+                var types = await ReadTypes(listing.Id, dividends);
                 var amountHeader = unconfirmed ? "Amount Per Share" : "Cash Per Share";
                 var result = MarkdownTable.Start(
                     $"Dividend history for {label} by ex-dividend date, newest first:",
                     (dated ? "Ex-Date | Record Date | Payment Date | " : "Ex-Date | ")
                         + amountHeader
                         + (shares ? " | Value In Shares Per Share" : "")
+                        + (types != null ? " | Type | Of Which Special" : "")
                         + (classified ? " | Kind | Of Which Return Of Capital" : "")
                         + (converted ? " | Converted From" : ""),
                     (
@@ -140,6 +147,7 @@ public class DividendTools
                             : "--------|-----------------"
                     )
                         + (shares ? "|---------------------------" : "")
+                        + (types != null ? "|------|-----------------" : "")
                         + (classified ? "|------|---------------------------" : "")
                         + (converted ? "|----------------" : "")
                 );
@@ -168,6 +176,14 @@ public class DividendTools
                         var row = dated
                             ? $"{exDate} | {Day(dividend.RecordDate)} | {Day(dividend.PaymentDate)} | {amount}"
                             : $"{exDate} | {amount}";
+                        if (types != null)
+                        {
+                            var stated = types[dividend.Id];
+                            var special = stated.SpecialAmountPerShare is { } part
+                                ? Amount(part)
+                                : "-";
+                            row = $"{row} | {stated.Type} | {special}";
+                        }
                         if (classified)
                         {
                             var kinds = string.Join(
@@ -182,6 +198,10 @@ public class DividendTools
                         return converted ? $"{row} | {ConvertedFrom(dividend)}" : row;
                     }
                 );
+                if (types != null)
+                    result.AppendLine(
+                        "\nRegular is part of the payer's normal schedule and its amount can vary. Mixed is a regular and a special payment on one ex-date. Unknown means no source settles it: never read it as regular."
+                    );
                 if (shares)
                     result.AppendLine(
                         "\nThe first amount is cash where the payment form is known. The value in shares is separate and does not count as dividend income."
@@ -225,7 +245,8 @@ public class DividendTools
                         offset,
                         start,
                         end,
-                        retired?.Note
+                        retired?.Note,
+                        types
                     )
                 );
 
@@ -234,6 +255,31 @@ public class DividendTools
             "GetDividendHistory",
             $"ticker: {ticker}",
             lead: ListingIdLead.For(_commonStockRepository, ticker)
+        );
+    }
+
+    // The type of every payment shown, unknown where the reader leaves one out; null without a reader.
+    private async Task<IReadOnlyDictionary<Guid, StatedDividendType>> ReadTypes(
+        Guid listingId,
+        List<CashDividend> dividends
+    )
+    {
+        if (_dividendTypes == null)
+            return null;
+        var stated = await _dividendTypes.Read(
+            listingId,
+            [
+                .. dividends.Select(dividend => new DividendTypePayment(
+                    dividend.Id,
+                    dividend.ExDate,
+                    dividend.Currency,
+                    dividend.AmountPerShare
+                )),
+            ]
+        );
+        return dividends.ToDictionary(
+            dividend => dividend.Id,
+            dividend => stated.GetValueOrDefault(dividend.Id, StatedDividendType.Unknown)
         );
     }
 

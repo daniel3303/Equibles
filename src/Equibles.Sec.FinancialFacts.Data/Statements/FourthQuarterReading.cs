@@ -15,4 +15,13 @@ public sealed record FourthQuarterReading(
     /// calculation by. Null for the ordinary and first-filed readings.
     /// </summary>
     public FinancialFact ConfirmedNineMonths { get; init; }
+
+    /// <summary>
+    /// What proves a bank's quarter where its dates are a day apart (<see cref="FourthQuarterProof.ReadBankPeriods"/>).
+    /// Null for every other reading.
+    /// </summary>
+    public BankPeriodMatch BankPeriods { get; init; }
+
+    /// <summary>With <see cref="BankPeriods"/>, the year and then each figure to take from it.</summary>
+    public IReadOnlyList<FinancialFact> Sources { get; init; }
 }

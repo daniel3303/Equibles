@@ -597,7 +597,8 @@ public class FinancialFactsTools
                         formFilter,
                         derived,
                         firstFiled,
-                        withheld
+                        withheld,
+                        bank?.Proof.Periods
                     )
                 );
                 // A year a later annual report restates under another tag shows that report's figure
@@ -684,7 +685,8 @@ public class FinancialFactsTools
                             null,
                             derived,
                             firstFiled: null,
-                            withheld
+                            withheld,
+                            bank?.Proof.Periods
                         )
                     );
                     return DerivedFourthQuarter.WithoutReplacedYears([
@@ -953,7 +955,8 @@ public class FinancialFactsTools
                                 null,
                                 new HashSet<FinancialFact>(ReferenceEqualityComparer.Instance),
                                 firstFiled,
-                                withheld
+                                withheld,
+                                bank?.Proof.Periods
                             )
                         );
                         var without = ReadWithoutFirstFiled(onRecord);
@@ -1256,7 +1259,8 @@ public class FinancialFactsTools
         DocumentType formFilter,
         HashSet<FinancialFact> derived,
         FirstFiledReleaseChecks firstFiled,
-        WithheldBankRevenue withheld
+        WithheldBankRevenue withheld,
+        BankPeriodEvidence bankPeriods
     )
     {
         if (FinancialConceptAliases.IsInstant(concept))
@@ -1285,6 +1289,7 @@ public class FinancialFactsTools
                 derived,
                 firstFiled,
                 withheld: withheld,
+                bankPeriods: bankPeriods,
                 operatingCashFlow: FinancialConceptAliases.Canonical(concept)
                     == "operating-cash-flow"
             );
