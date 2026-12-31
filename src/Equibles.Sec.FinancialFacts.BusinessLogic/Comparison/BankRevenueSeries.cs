@@ -636,7 +636,7 @@ public static class BankRevenueSeries
         BankPeriodEvidence bankPeriods
     ) =>
         asOriginallyReported
-            ? FlowFactRows.Pick(facts, priority, true, null)
+            ? withheld.KeepPlaces(FlowFactRows.Pick(facts, priority, true, null), facts)
             : FlowFactRows.PickWithDerivedQuarters(
                 facts,
                 priority,

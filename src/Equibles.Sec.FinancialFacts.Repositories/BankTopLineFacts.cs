@@ -14,7 +14,9 @@ namespace Equibles.Sec.FinancialFacts.Repositories;
 public static class BankTopLineFacts
 {
     /// <summary>What an issuer's filings prove of its sums, with the lines around its provision that the read also held.</summary>
-    /// <param name="Proof"><see cref="BankSumProof.None"/> for an ordinary bank, which can still have lines.</param>
+    /// <param name="Proof">
+    /// <see cref="BankSumProof.None"/> where nothing filed proves or withholds a figure; there can still be lines.
+    /// </param>
     /// <param name="ProvisionLines">
     /// Every fetched row under <see cref="BankProvisionLines.Tags"/>, as stored: a filing's disagreeing amounts all stay.
     /// </param>
@@ -174,10 +176,13 @@ public static class BankTopLineFacts
             var partial = facts.FindAll(f =>
                 Proof.WithholdsFee(f, conceptsById.GetValueOrDefault(f.FinancialConceptId))
             );
-            partial.AddRange(components);
+            partial.AddRange(components.Where(f => !Proof.WithholdsFiledZero(f)));
             partial.AddRange(Proof.UnsupportedComponentQuarters);
             if (partial.Count > 0)
                 withheld = withheld.And(partial);
+            var zeros = components.FindAll(Proof.WithholdsFiledZero);
+            if (zeros.Count > 0)
+                withheld = withheld.AndFiledZeros(zeros);
             return (withheld.Without(facts), priority, withheld);
         }
 
@@ -254,7 +259,8 @@ public static class BankTopLineFacts
 
         /// <summary>
         /// The periods the series leaves empty because the tagged figure is smaller than one part of the
-        /// bank's revenue (<see cref="BankSumProof.WithholdsRevenueComponent"/>) and nothing filed proves the total.
+        /// bank's revenue, a filed zero included (<see cref="BankSumProof.WithholdsRevenueComponent"/>), and nothing
+        /// filed proves the total.
         /// </summary>
         /// <param name="rows">The series' rows.</param>
         public List<FinancialFact> PartialOnly(

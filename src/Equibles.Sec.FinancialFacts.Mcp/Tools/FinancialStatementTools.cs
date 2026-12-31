@@ -688,6 +688,15 @@ public class FinancialStatementTools
         // A part gives its place to the proven total before a quarter is derived from it.
         var removedRevenue = RemovedFrom(facts);
         facts = revenueTotals.Read(facts);
+        // A filed zero that states no revenue leaves before a quarter is derived from it, as in the series.
+        bool IsFiledZero(FinancialFact fact) =>
+            bank != null
+            && revenueConceptIds.Contains(fact.FinancialConceptId)
+            && bank.Proof.WithholdsFiledZero(fact);
+        List<FinancialFact> WithoutFiledZeros(List<FinancialFact> flows) =>
+            flows.Exists(IsFiledZero) ? flows.FindAll(f => !IsFiledZero(f)) : flows;
+        var filedZeros = facts.FindAll(IsFiledZero);
+        facts = WithoutFiledZeros(facts);
         // A foreign filer's owners' profit tagged with the opposite sign reads the sign its filing
         // proves, before a quarter is derived from it (OwnersProfitSign).
         var ownersProfitSign = OwnersProfitSign.Unchanged(facts);
@@ -789,14 +798,18 @@ public class FinancialStatementTools
             {
                 var withQuarters = facts;
                 var priorYear = await FlowsStamped(knownFacts, stock, selectedYear - 1, conceptIds);
-                var vintages = revenueTotals.Read(priorYear);
+                var vintages = WithoutFiledZeros(revenueTotals.Read(priorYear));
                 List<FinancialFact> removed = [.. removedRevenue, .. RemovedFrom(priorYear)];
                 // An annual report compares with the two years before it.
-                var nextYear = await FlowsStamped(knownFacts, stock, selectedYear + 1, conceptIds);
+                var nextYear = WithoutFiledZeros(
+                    await FlowsStamped(knownFacts, stock, selectedYear + 1, conceptIds)
+                );
                 List<FinancialFact> laterVersions =
                 [
                     .. nextYear,
-                    .. await FlowsStamped(knownFacts, stock, selectedYear + 2, conceptIds),
+                    .. WithoutFiledZeros(
+                        await FlowsStamped(knownFacts, stock, selectedYear + 2, conceptIds)
+                    ),
                 ];
                 if (bank != null && netInterestConceptIds is { Count: > 0 })
                 {
@@ -1122,8 +1135,12 @@ public class FinancialStatementTools
         // though it is printed later. Without figures of its own the statement is read from the first-filed ones, and
         // none of those is a figure it shows without them.
         var addsRevenue = false;
-        // The filing tags a component for the line, so leaving it out is not the filer's silence.
-        var componentWithheld = false;
+        // The filing tags a component, or a zero, for the line, so leaving it out is not the filer's silence.
+        var componentWithheld = filedZeros.Exists(zero =>
+            zero.FiscalPeriod == selectedPeriod
+            && zero.PeriodEnd == statementEnd
+            && StatementLineFacts.MeasuresGranularity(zero, selectedPeriod)
+        );
         (FinancialConceptAliases.ConceptRef Concept, FinancialFact Fact) Revenue(StatementLine line)
         {
             var today = TodaysRevenue(line);
