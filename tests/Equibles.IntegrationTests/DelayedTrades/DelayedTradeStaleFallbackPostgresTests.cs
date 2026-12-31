@@ -748,7 +748,11 @@ public class DelayedTradeStaleFallbackPostgresTests(ParadeDbFixture fixture)
                     setters.SetProperty(price => price.SourceTicker, "EDP")
                 );
         var withdrawal = Task.Run(() =>
-            writer.ResolveProvisional(record, _ => true, CancellationToken.None)
+            writer.ResolveProvisional(
+                record,
+                _ => ProvisionalBarVerdict.Absent,
+                CancellationToken.None
+            )
         );
         if (feedTakesTheRow)
         {

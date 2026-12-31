@@ -156,7 +156,7 @@ public class SkippedSessionService(
     }
 
     // Removes the gaps whose session has settled whole since. One settled without a companion file is still a gap, and
-    // so is one with a provisional bar that no file of the session wrote, withdrew or found replaced.
+    // so is one with a provisional bar the session's last settled file neither prices nor proves absent.
     public async Task<IReadOnlyList<DateOnly>> ClearRecovered(
         EquityMarket market,
         CancellationToken cancellationToken
@@ -170,7 +170,7 @@ public class SkippedSessionService(
             .Where(marker => marker.UnreadFileCount == 0);
         var unproven = partitions
             .GetByMarketItems(DelayedTradeDataset.ProvisionalBar, market.Code)
-            .Where(record => record.MatchedCount == 0 && record.BarsRederived == 0);
+            .Where(record => record.MatchedCount == 0);
         var recovered = await partitions
             .GetByScope(DelayedTradeDataset.SessionGap, market.Code)
             .Where(gap =>

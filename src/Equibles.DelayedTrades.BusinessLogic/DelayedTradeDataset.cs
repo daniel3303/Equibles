@@ -19,8 +19,8 @@ public static class DelayedTradeDataset
     public const string SessionGap = "delayed-trades-session-gap-v1";
 
     // One owner per daily bar SkippedSessionService inserted, saved with it (ProvisionalBarRecord); the scope key is
-    // MARKET:PRICE-ID. MatchedCount one says the venue's own file has settled the bar since, BarsRederived one that a kept
-    // closing file wrote it; with neither, the bar rests on the session's last reading alone.
+    // MARKET:PRICE-ID. MatchedCount one says the last settled file of the session prices the bar; with zero no file does,
+    // and the session's gap stands. The record outlives the settlement, as a later file can still cancel every trade.
     public const string ProvisionalBar = "delayed-trades-provisional-bar-v1";
 
     public static string ProvisionalBarScope(string marketCode, Guid priceId) =>

@@ -883,6 +883,9 @@ public class DelayedTradeSkippedSessionTests : IDisposable
     [InlineData("feed took the row over", true)]
     [InlineData("feed stored another row", true)]
     [InlineData("another writer restated the row", true)]
+    [InlineData("another writer moved the row to another listing", true)]
+    [InlineData("another writer rekeyed the row", true)]
+    [InlineData("another writer changed the adjusted close", true)]
     [InlineData("listing no longer matches its prints", false)]
     [InlineData("a row that cannot be read", false)]
     [InlineData("funds file unread", false)]
@@ -895,6 +898,7 @@ public class DelayedTradeSkippedSessionTests : IDisposable
     {
         var source = new VenueSource();
         var db = Database(source);
+        var other = db.ListingOf(db.SeedListing("AI", "FR0000120073", mic: "XPAR", country: "FR"));
         var (process, listing) = await SkipThe24th(db, source);
         await process.Settle(Paris, Dec29, Utc(Dec30, 9));
         Change(
@@ -929,6 +933,15 @@ public class DelayedTradeSkippedSessionTests : IDisposable
                     case "another writer restated the row":
                         bar.Volume = 66;
                         break;
+                    case "another writer moved the row to another listing":
+                        bar.EquityListingId = other.Id;
+                        break;
+                    case "another writer rekeyed the row":
+                        bar.SourceTicker = "XPAR:FR0000120073";
+                        break;
+                    case "another writer changed the adjusted close":
+                        bar.AdjustedClose = 58m;
+                        break;
                     case "listing no longer matches its prints":
                         context
                             .Set<EquityListing>()
@@ -938,7 +951,8 @@ public class DelayedTradeSkippedSessionTests : IDisposable
                 }
             }
         );
-        var before = db.Prices(listing.Id).Should().ContainSingle().Subject;
+        List<EquityDailyStockPrice> Stored() => [.. db.Prices(listing.Id), .. db.Prices(other.Id)];
+        var before = Stored().Should().ContainSingle().Subject;
 
         var trades = condition switch
         {
@@ -991,7 +1005,7 @@ public class DelayedTradeSkippedSessionTests : IDisposable
                 .Contain(row =>
                     row.Dataset == DelayedTradeDataset.SettledBars && row.PartitionDate == Dec24
                 );
-        db.Prices(listing.Id)
+        Stored()
             .Should()
             .ContainSingle()
             .Which.Should()
@@ -1106,5 +1120,144 @@ public class DelayedTradeSkippedSessionTests : IDisposable
         var report = GapReports(db).Single(error => error.Message.Contains("session 2026-12-24"));
         report.Message.Should().Contain("1 missing daily bar(s) filled provisionally");
         report.Message.Should().Contain("daily bars already stored are unchanged");
+    }
+
+    private static DelayedTradeFile OwnFile(
+        DelayedTradeWindow window,
+        DateTime utcNow,
+        Trade[] trades,
+        Func<DelayedTradeFile, DelayedTradeFile> funds = null
+    )
+    {
+        var file = DayFile(Paris, Dec24, window, utcNow, trades);
+        return funds == null ? file : TradesFixture.WithFunds(file, funds);
+    }
+
+    [Theory]
+    [InlineData("partial")]
+    [InlineData("whole")]
+    [InlineData("kept")]
+    public async Task ProvisionalBar_ConfirmedThenCancelledByACompleteFile_IsWithdrawn(string first)
+    {
+        var source = new VenueSource();
+        var db = Database(source);
+        var (process, listing) = await SkipThe24th(db, source);
+        db.SeedPrice(listing, Dec23, 60m, "BNP");
+        await process.Settle(Paris, Dec29, Utc(Dec30, 9));
+        Trade[] corrected = [Total, .. Quiet, Quiet[1] with { Quantity = 500 }];
+        if (first == "kept")
+        {
+            new DelayedTradeSessionFileStore(_cacheRoot).Keep(
+                Paris.Code,
+                Dec24,
+                OwnFile(DelayedTradeWindow.CurrentSession, Utc(Dec24, 17), corrected),
+                isWhole: true,
+                unreadCount: 0
+            );
+            await process.Settle(Paris, Dec29, Utc(Dec30, 10));
+        }
+        else
+        {
+            source.OnFetch = (_, window) =>
+                OwnFile(
+                    window,
+                    Utc(Dec30, 10),
+                    corrected,
+                    first == "partial"
+                        ? TradesFixture.FundsFailing(new HttpRequestException("503"))
+                        : null
+                );
+            await process.Run(Paris, SettlePlan, Utc(Dec30, 10));
+        }
+        db.Prices(listing.Id).Single(bar => bar.Date == Dec24).Volume.Should().Be(565);
+        Gaps(db)
+            .Any(gap => gap.PartitionDate == Dec24)
+            .Should()
+            .Be(first == "partial", "a session read partly is still a gap");
+
+        source.OnFetch = (_, window) => OwnFile(window, Utc(Dec30, 12), QuietCancelled());
+        await process.Run(Paris, RecheckPlan, Utc(Dec30, 12));
+
+        var left = db.Prices(listing.Id).Should().ContainSingle().Subject;
+        (left.Date, left.SourceTicker).Should().Be((Dec23, "BNP"));
+        Gaps(db).Should().NotContain(gap => gap.PartitionDate == Dec24);
+    }
+
+    [Fact]
+    public async Task ProvisionalBar_ConfirmedPartly_ThenMissingFromAFileThatProvesNothing_KeepsTheGap()
+    {
+        var source = new VenueSource();
+        var db = Database(source);
+        var (process, listing) = await SkipThe24th(db, source);
+        await process.Settle(Paris, Dec29, Utc(Dec30, 9));
+        source.OnFetch = (_, window) =>
+            OwnFile(
+                window,
+                Utc(Dec30, 10),
+                [Total, .. Quiet],
+                TradesFixture.FundsFailing(new HttpRequestException("503"))
+            );
+        await process.Run(Paris, SettlePlan, Utc(Dec30, 10));
+
+        source.OnFetch = (_, window) =>
+            OwnFile(window, Utc(Dec30, 12), QuietCancelled(), TradesFixture.FundsNotServed());
+        await process.Run(Paris, RecheckPlan, Utc(Dec30, 12));
+
+        db.Prices(listing.Id).Should().ContainSingle();
+        Gaps(db).Should().Contain(gap => gap.PartitionDate == Dec24);
+
+        source.OnFetch = (_, window) => OwnFile(window, Utc(Dec30, 14), QuietCancelled());
+        await process.Run(Paris, RecheckPlan, Utc(Dec30, 14));
+
+        db.Prices(listing.Id).Should().BeEmpty();
+        Gaps(db).Should().NotContain(gap => gap.PartitionDate == Dec24);
+    }
+
+    [Fact]
+    public async Task ProvisionalBar_AdjustedElsewhere_TakesCorrectionsAndIsNeverWithdrawn()
+    {
+        var source = new VenueSource();
+        var db = Database(source);
+        var (process, listing) = await SkipThe24th(db, source);
+        await process.Settle(Paris, Dec29, Utc(Dec30, 9));
+        Change(
+            db,
+            context =>
+                context
+                    .Set<EquityDailyStockPrice>()
+                    .Single(price => price.EquityListingId == listing.Id)
+                    .AdjustedClose = 58.1875m
+        );
+        source.OnFetch = (_, window) =>
+            OwnFile(window, Utc(Dec30, 10), [Total, Quiet[0] with { Price = 62m }]);
+        await process.Run(Paris, SettlePlan, Utc(Dec30, 10));
+        db.Prices(listing.Id).Single().AdjustedClose.Should().Be(58.9m);
+
+        source.OnFetch = (_, window) => OwnFile(window, Utc(Dec30, 12), QuietCancelled());
+        await process.Run(Paris, RecheckPlan, Utc(Dec30, 12));
+
+        db.Prices(listing.Id).Should().ContainSingle().Which.AdjustedClose.Should().Be(58.9m);
+    }
+
+    [Fact]
+    public async Task BarTheSettlementItselfInserted_CancelledLater_IsLeftToTheOrdinaryRules()
+    {
+        var source = new VenueSource();
+        var db = Database(source);
+        var (process, _) = await SkipThe24th(db, source);
+        await process.Settle(Paris, Dec29, Utc(Dec30, 9));
+        source.OnFetch = (_, window) => OwnFile(window, Utc(Dec30, 10), [Total, .. Quiet]);
+        await process.Run(Paris, SettlePlan, Utc(Dec30, 10));
+
+        source.OnFetch = (_, window) => OwnFile(window, Utc(Dec30, 12), Quiet);
+        await process.Run(Paris, RecheckPlan, Utc(Dec30, 12));
+
+        using var context = db.NewContext();
+        context
+            .Set<EquityDailyStockPrice>()
+            .Where(price => price.Date == Dec24)
+            .Select(price => price.SourceTicker)
+            .Should()
+            .BeEquivalentTo("XPAR:FR0000120271", "XPAR:FR0000131104");
     }
 }

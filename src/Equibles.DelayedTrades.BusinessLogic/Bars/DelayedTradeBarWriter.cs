@@ -100,11 +100,13 @@ public class DelayedTradeBarWriter(
                         cancellationToken
                     )
                     : null;
+            var ownsAdjustment =
+                record != null && ProvisionalBarRecord.OwnsAdjustment(record, stored);
             if (IsSameBar(stored, bar))
             {
                 if (record != null)
                 {
-                    ProvisionalBarRecord.Confirm(record, stored, provisional.IsAuthoritative);
+                    ProvisionalBarRecord.Confirm(record, stored, ownsAdjustment);
                     await prices.SaveChanges();
                     await transaction.CommitAsync(cancellationToken);
                 }
@@ -118,7 +120,7 @@ public class DelayedTradeBarWriter(
             if (record != null)
             {
                 stored.AdjustedClose = adjustedClose.Value;
-                ProvisionalBarRecord.Confirm(record, stored, provisional.IsAuthoritative);
+                ProvisionalBarRecord.Confirm(record, stored, ownsAdjustment);
             }
             outcome = DelayedTradeBarOutcome.Rederived;
         }
@@ -250,12 +252,13 @@ public class DelayedTradeBarWriter(
         return DelayedTradeBarOutcome.Inserted;
     }
 
-    // Settles what becomes of a provisional bar no file of its session has written. One another writer took over,
-    // replaced or restated is only let go of. One still as inserted is withdrawn when isAbsent says the venue's own
-    // file states no price for its MIC:ISIN, and otherwise stays provisional. Returns whether it was withdrawn.
+    // Settles what becomes of a provisional bar once a file of its session is settled. A row another writer took over,
+    // rekeyed, replaced or restated is only let go of. One still ours is withdrawn when the file proves it absent, unless
+    // its adjusted close was changed elsewhere, and loses its confirmation when the file proves nothing about it.
+    // Returns whether it was withdrawn.
     public async Task<bool> ResolveProvisional(
         DelayedTradeImportPartition unresolved,
-        Func<string, bool> isAbsent,
+        Func<EquityDailyStockPrice, ProvisionalBarVerdict> judge,
         CancellationToken cancellationToken
     )
     {
@@ -288,20 +291,27 @@ public class DelayedTradeBarWriter(
         if (record == null)
             return false;
         var owned = stored != null && ProvisionalBarRecord.Owns(record, stored);
-        if (owned && !isAbsent(stored.SourceTicker))
+        var verdict = owned ? judge(stored) : ProvisionalBarVerdict.Unproven;
+        if (verdict == ProvisionalBarVerdict.Priced)
             return false;
-        if (owned)
+        var withdrawn =
+            verdict == ProvisionalBarVerdict.Absent
+            && ProvisionalBarRecord.OwnsAdjustment(record, stored);
+        if (withdrawn)
             prices.Delete(stored);
-        partitions.Delete(record);
+        if (owned && verdict == ProvisionalBarVerdict.Unproven)
+            record.MatchedCount = 0;
+        else
+            partitions.Delete(record);
         await prices.SaveChanges();
         await transaction.CommitAsync(cancellationToken);
-        if (owned)
+        if (withdrawn)
             logger.LogWarning(
                 "Provisional daily bar of {Listing} on {Date} is withdrawn: the session's own file states no price for it",
                 stored.SourceTicker,
                 stored.Date
             );
-        return owned;
+        return withdrawn;
     }
 
     // The bar's record while the bar is still as the record left it; one another writer restated is an ordinary bar.

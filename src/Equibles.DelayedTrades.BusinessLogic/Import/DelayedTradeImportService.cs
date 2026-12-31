@@ -10,6 +10,7 @@ using Equibles.DelayedTrades.Data.Models;
 using Equibles.DelayedTrades.Repositories;
 using Equibles.EquityMarkets.Data.Catalog;
 using Equibles.Integrations.DelayedTrades;
+using Equibles.Prices.Data.Models;
 using Equibles.Prices.Data.Prices;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -729,8 +730,7 @@ public partial class DelayedTradeImportService(
                 );
                 var provisionalSettle = new ProvisionalBarSettle(
                     market.Code,
-                    provisional.Select(ProvisionalBarRecord.PriceId).ToHashSet(),
-                    file.Window == DelayedTradeWindow.PreviousSession
+                    provisional.Select(ProvisionalBarRecord.PriceId).ToHashSet()
                 );
                 var failures = 0;
                 var unchanged = 0;
@@ -851,12 +851,21 @@ public partial class DelayedTradeImportService(
 
                 // A line the file prints but could not be matched, or a row that could not be read, is not an absent line.
                 var provesAbsence =
-                    provisionalSettle.IsAuthoritative
+                    file.Window == DelayedTradeWindow.PreviousSession
                     && counters.MalformedRows == 0
                     && members.ProvesAbsence(sessionDate.Value);
-                var printed = aggregation
+                var priced = aggregation
                     .Bars.Where(bar => bar.HasBar && bar.SessionDate == sessionDate)
                     .Select(bar => (bar.Isin, bar.Venue))
+                    .ToList();
+                var pricedListings = priced
+                    .Select(line =>
+                        map.TryResolve(line.Isin, line.Venue, out var listing)
+                            ? listing.EquityListingId
+                            : Guid.Empty
+                    )
+                    .ToHashSet();
+                var printed = priced
                     .Concat(unmatched)
                     .Concat(ambiguous)
                     .Concat(mismatched)
@@ -865,7 +874,12 @@ public partial class DelayedTradeImportService(
                 var unresolved = await ResolveProvisionalBars(
                     market,
                     sessionDate.Value,
-                    key => provesAbsence && !printed.Contains(key),
+                    price =>
+                        pricedListings.Contains(price.EquityListingId)
+                            ? ProvisionalBarVerdict.Priced
+                        : provesAbsence && !printed.Contains(price.SourceTicker)
+                            ? ProvisionalBarVerdict.Absent
+                        : ProvisionalBarVerdict.Unproven,
                     cancellationToken
                 );
                 if (unresolved > 0)
@@ -947,22 +961,22 @@ public partial class DelayedTradeImportService(
             .ToListAsync(cancellationToken);
     }
 
-    // Settles the session's provisional bars this file did not write, and returns how many failed: the session then stays
-    // unmarked, so the next settle checks them again.
+    // Judges every bar of the session that was inserted provisionally, one an earlier file confirmed included, and returns
+    // how many failed: the session then stays unmarked, so the next settle checks them again.
     private async Task<int> ResolveProvisionalBars(
         EquityMarket market,
         DateOnly sessionDate,
-        Func<string, bool> isAbsent,
+        Func<EquityDailyStockPrice, ProvisionalBarVerdict> judge,
         CancellationToken cancellationToken
     )
     {
         var failures = 0;
         var records = await ProvisionalBars(market, sessionDate, cancellationToken);
-        foreach (var record in records.Where(record => record.MatchedCount == 0))
+        foreach (var record in records)
         {
             try
             {
-                await barWriter.ResolveProvisional(record, isAbsent, cancellationToken);
+                await barWriter.ResolveProvisional(record, judge, cancellationToken);
             }
             catch (Exception exception)
                 when (exception is not OperationCanceledException
