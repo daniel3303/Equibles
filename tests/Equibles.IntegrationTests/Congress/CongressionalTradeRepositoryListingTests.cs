@@ -45,19 +45,95 @@ public class CongressionalTradeRepositoryListingTests : ParadeDbMcpTestBase
         );
     }
 
+    // Many companies keep an ended duplicate of a dashed line, spelled as trades are filed.
+    [Theory]
+    [InlineData("DUAL-B", new[] { "DUALB", "" })]
+    [InlineData("DUALB", new[] { "DUALB" })]
+    public async Task EndedDuplicate_NeverStopsTheActiveLineFromMatching(
+        string listedTicker,
+        string[] expected
+    )
+    {
+        await AssertFiledTickers(
+            "DUAL-B",
+            "DUALB",
+            listedTicker,
+            ["DUALB", ""],
+            expected,
+            ended: ["DUALB"]
+        );
+    }
+
+    [Theory]
+    [InlineData("HUBX", new[] { "HUBX", "" })]
+    [InlineData("HUB-X", new string[0])]
+    public async Task EndedDashedLine_LeavesTheTradesToTheActiveLineOfThatIdentity(
+        string listedTicker,
+        string[] expected
+    )
+    {
+        await AssertFiledTickers(
+            "HUBX",
+            "HUB-X",
+            listedTicker,
+            ["HUBX", ""],
+            expected,
+            ended: ["HUB-X"]
+        );
+    }
+
+    [Theory]
+    [InlineData("AMB-C", new[] { "" })]
+    [InlineData("AMBC", new[] { "AMBC" })]
+    public async Task TwoActiveLinesOfOneIdentity_MatchOnlyTheirExactSpelling(
+        string listedTicker,
+        string[] expected
+    )
+    {
+        await AssertFiledTickers("AMB-C", "AMBC", listedTicker, ["AMBC", ""], expected);
+    }
+
+    [Theory]
+    [InlineData("GONE-A", new[] { "GONEA" })]
+    [InlineData("GONEA", new[] { "GONEA" })]
+    public async Task EndedLines_MatchTheirIdentityWhenNoActiveLineHasIt(
+        string listedTicker,
+        string[] expected
+    )
+    {
+        await AssertFiledTickers(
+            "GONE",
+            "GONE-A",
+            listedTicker,
+            ["GONEA"],
+            expected,
+            ended: ["GONE", "GONE-A", "GONEA"]
+        );
+    }
+
     private async Task AssertFiledTickers(
         string mainTicker,
         string siblingTicker,
         string listedTicker,
         string[] filedTickers,
-        string[] expected
+        string[] expected,
+        string[] ended = null
     )
     {
+        ended ??= [];
         EquityIssuer stock = Equibles.TestSupport.EquityIssuerSeed.Create(
             Ticker: mainTicker,
             Name: "Example Holdings",
-            SecondaryTickers: [siblingTicker]
+            SecondaryTickers: [.. ended.Append(siblingTicker).Where(ticker => ticker != mainTicker)]
         );
+        foreach (
+            var line in stock
+                .Securities.SelectMany(security => security.Listings)
+                .Where(line => ended.Contains(line.Ticker))
+        )
+        {
+            line.Active = false;
+        }
         var member = new CongressMember
         {
             Name = "Test, Member",
@@ -82,10 +158,25 @@ public class CongressionalTradeRepositoryListingTests : ParadeDbMcpTestBase
         await DbContext.SaveChangesAsync();
         DbContext.ChangeTracker.Clear();
 
+        // Without lazy loading, only the presented line is in the issuer's collection.
+        DbContext.ChangeTracker.LazyLoadingEnabled = false;
+        var partlyLoaded = await DbContext
+            .Set<EquityIssuer>()
+            .Include(row => row.Presentation)
+                .ThenInclude(row => row.Listing)
+                    .ThenInclude(row => row.Security)
+            .SingleAsync(row => row.Id == stock.Id);
+        var withPartOfItsLines = await new CongressionalTradeRepository(DbContext)
+            .GetByListing(partlyLoaded, listedTicker)
+            .Select(trade => trade.FiledTicker)
+            .ToListAsync();
+        DbContext.ChangeTracker.LazyLoadingEnabled = true;
+        DbContext.ChangeTracker.Clear();
+
         var tracked = await DbContext.Set<EquityIssuer>().SingleAsync(row => row.Id == stock.Id);
-        var line = tracked
+        var listing = tracked
             .Securities.SelectMany(security => security.Listings)
-            .Single(listing => listing.Ticker == listedTicker);
+            .Single(row => row.Ticker == listedTicker);
         var repository = new CongressionalTradeRepository(DbContext);
 
         var byTicker = await repository
@@ -93,10 +184,11 @@ public class CongressionalTradeRepositoryListingTests : ParadeDbMcpTestBase
             .Select(trade => trade.FiledTicker)
             .ToListAsync();
         var byLine = await CongressionalTradeRepository
-            .OfLine(repository.GetAll(), tracked, line, UsListingDays.Open)
+            .OfLine(repository.GetAll(), tracked, listing, UsListingDays.Open)
             .Select(trade => trade.FiledTicker)
             .ToListAsync();
 
+        withPartOfItsLines.Should().BeEquivalentTo(expected);
         byTicker.Should().BeEquivalentTo(expected);
         byLine.Should().BeEquivalentTo(expected);
     }

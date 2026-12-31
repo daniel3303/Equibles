@@ -46,7 +46,8 @@ public sealed class UsListingSpellings
             )
         )
         {
-            // A line that trades names the symbol before one that ended; two spellings left name neither.
+            // The line that trades names the symbol, not an ended duplicate such as BRKB beside BRK-B. Two spellings
+            // left name neither.
             var candidates = group.Any(line => line.Active)
                 ? group.Where(line => line.Active)
                 : group;

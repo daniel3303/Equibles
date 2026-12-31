@@ -453,6 +453,45 @@ public class CongressToolsTests : ParadeDbMcpTestBase
         all.Should().Contain("| DUALP |", "no listing of the company matches what was filed");
     }
 
+    [Theory]
+    [InlineData(true, false, "DUAL-B")]
+    [InlineData(true, true, "DUALB")]
+    [InlineData(false, false, "DUALB")]
+    public async Task GetMemberTrades_TwoSpellingsOfOneIdentity_PrintTheOnlyActiveOne(
+        bool dashedActive,
+        bool plainActive,
+        string printed
+    )
+    {
+        EquityIssuer dual = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "DUAL",
+            Name: "Dual Class Holdings",
+            SecondaryTickers: ["DUAL-B", "DUALB"]
+        );
+        foreach (var line in dual.Securities.SelectMany(security => security.Listings))
+        {
+            line.Active = line.Ticker switch
+            {
+                "DUAL-B" => dashedActive,
+                "DUALB" => plainActive,
+                _ => true,
+            };
+        }
+        var pelosi = PelosiMember();
+        DbContext.Set<EquityIssuer>().Add(dual);
+        DbContext.Set<CongressMember>().Add(pelosi);
+        await DbContext.SaveChangesAsync();
+        var trade = TradeFor(pelosi, dual, new DateOnly(2026, 3, 15));
+        trade.FiledTicker = "DUALB";
+        DbContext.Set<CongressionalTrade>().Add(trade);
+        await DbContext.SaveChangesAsync();
+
+        var result = await Sut()
+            .GetMemberTrades("Nancy Pelosi", startDate: "2026-01-01", endDate: "2026-04-30");
+
+        result.Should().Contain($"| {printed} |");
+    }
+
     private async Task SeedDashedClassTrades()
     {
         EquityIssuer dual = Equibles.TestSupport.EquityIssuerSeed.Create(
