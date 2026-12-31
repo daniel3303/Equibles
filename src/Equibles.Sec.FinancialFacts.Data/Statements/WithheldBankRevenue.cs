@@ -105,6 +105,59 @@ public sealed class WithheldBankRevenue
             .Where(f => f.FiscalPeriod != SecFiscalPeriod.FullYear)
             .ToList();
 
+    /// <summary>
+    /// Whether a shown year is the bank's sum: the sum itself, or the bank's own tag where its report proves the two
+    /// equal. Those are the tagged years whose sums the reading keeps beside the tag (<see cref="BankFeeYears"/>); a
+    /// year totalled on another basis, such as before interest expense, has none there.
+    /// </summary>
+    /// <param name="facts">As <see cref="Quarters"/> takes them.</param>
+    public static bool ShowsTheSum(FinancialFact year, List<FinancialFact> facts) =>
+        year.FinancialConceptId == BankTopLine.ConceptId
+        || RevenueFiling.TryOf(year, out var filing)
+            && facts.Exists(sum =>
+                sum.FinancialConceptId == BankTopLine.ConceptId
+                && sum.BankParts != null
+                && sum.FiscalYear == year.FiscalYear
+                && sum.FiscalPeriod == SecFiscalPeriod.FullYear
+                && RevenueFiling.TryOf(sum, out var stating)
+                && stating == filing
+            );
+
+    /// <summary>The positive sums a filing states for a quarter and a later filing contradicts.</summary>
+    internal IEnumerable<FinancialFact> ContradictedQuarters(List<FinancialFact> facts) =>
+        Quarters(facts).Where(quarter => quarter.BankParts != null && quarter.Value > 0m);
+
+    /// <summary>
+    /// Whether a filing states both parts of a sum for this quarter of the year, though a later one contradicts it.
+    /// The marker of a refused period is no such quarter: it has no parts, since no filing states that sum. A quarter
+    /// filed only inside a contradicted half-year or nine-month sum is not found.
+    /// </summary>
+    /// <param name="year">The full-year sum, whose dates and unit the quarter has to share, not only its stamp.</param>
+    /// <param name="facts">As <see cref="Quarters"/> takes them.</param>
+    public bool HasContradictedQuarter(
+        FinancialFact year,
+        SecFiscalPeriod period,
+        List<FinancialFact> facts
+    ) =>
+        ContradictedQuarters(facts).Any(quarter => IsQuarterOf(quarter, year, period));
+
+    /// <summary>
+    /// Whether a figure is this quarter of the year by its dates, unit and length too. A report can stamp the prior
+    /// year's quarter with its own year, so the stamp alone does not say so.
+    /// </summary>
+    public static bool IsQuarterOf(
+        FinancialFact quarter,
+        FinancialFact year,
+        SecFiscalPeriod period
+    ) =>
+        quarter.FiscalYear == year.FiscalYear
+        && quarter.FiscalPeriod == period
+        && quarter.Unit == year.Unit
+        && quarter.PeriodStart >= year.PeriodStart
+        && quarter.PeriodEnd < year.PeriodEnd
+        && quarter.PeriodEnd.DayNumber - quarter.PeriodStart.DayNumber
+            >= FiscalPeriodSpanDays.MinQuarter;
+
     /// <summary>A derived quarter cannot fill a withheld span, nor an older comparative take its label.</summary>
     public List<FinancialFact> Filter(List<FinancialFact> rows, List<FinancialFact> facts)
     {

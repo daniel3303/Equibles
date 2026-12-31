@@ -464,6 +464,87 @@ public class FinancialFactsToolsBankStatedTotalsTests(ParadeDbFixture fixture)
             .NotContain("| Revenue | $510,000 |");
     }
 
+    // Even when the bank's own fourth quarter is unavailable or only interim fee operands sit inside noninterest
+    // income, UsesFeeRemainder still leaves the fourth-quarter revenue line empty.
+    [Theory]
+    [InlineData("restated bank year")]
+    [InlineData("annual fee above noninterest")]
+    [InlineData("missing bank quarter")]
+    [InlineData("refused gross quarter")]
+    [InlineData("other quarter dates")]
+    [InlineData("before split corroboration")]
+    public async Task GetFinancialStatement_Q4FeeRemainderIsEmptyWheneverAnOperandIsProvenAFee(
+        string scenario
+    )
+    {
+        var (year, knownOn, rows) = scenario switch
+        {
+            "before split corroboration" => (
+                2011,
+                "2013-03-12",
+                """
+                0000000001-11-000010 10-Q 2011-05-09 2011-01-01 2011-03-31 2011 Q1 NII=13500 NONII=3500 FEE=1000
+                0000000001-11-000001 10-Q 2011-08-08 2011-04-01 2011-06-30 2011 Q2 FEE=1000
+                0000000001-11-000012 10-Q 2011-11-08 2011-07-01 2011-09-30 2011 Q3 NII=13900 NONII=3600 FEE=1000
+                0000000001-12-000001 10-K 2012-03-12 2011-01-01 2011-12-31 2011 FY NII=55000 NONII=14000 FEE=4200
+                """
+                    + "\n"
+                    + RecordedBankQuarters.SplitQuarter
+            ),
+            _ => (
+                2022,
+                (string)null,
+                scenario switch
+                {
+                    "annual fee above noninterest" => """
+                    0000000003-22-000001 10-Q 2022-05-05 2022-01-01 2022-03-31 2022 Q1 NII=24298 NONII=9309 FEE=7370
+                    0000000003-22-000002 10-Q 2022-08-03 2022-04-01 2022-06-30 2022 Q2 NII=26519 NONII=8961 FEE=7485
+                    0000000003-22-000003 10-Q 2022-11-04 2022-07-01 2022-09-30 2022 Q3 NII=29910 NONII=8823 FEE=7384
+                    0000000003-23-000001 10-K 2023-03-14 2022-01-01 2022-12-31 2022 FY NII=113681 NONII=35321 FEE=120000
+                    0000000003-25-000001 10-K 2025-03-11 2022-01-01 2022-12-31 2022 FY NII=113681 NONII=34647
+                    """,
+                    "missing bank quarter" => """
+                    0000000003-22-000001 10-Q 2022-05-05 2022-01-01 2022-03-31 2022 Q1 NII=24298 NONII=9309 FEE=7370
+                    0000000003-22-000002 10-Q 2022-08-03 2022-04-01 2022-06-30 2022 Q2 NII=26519 NONII=8961 FEE=7485
+                    0000000003-22-000003 10-Q 2022-11-04 2022-07-01 2022-09-30 2022 Q3 NII=29910 FEE=7384
+                    0000000003-23-000001 10-K 2023-03-14 2022-01-01 2022-12-31 2022 FY NII=113681 NONII=35321 FEE=29364
+                    0000000003-25-000001 10-K 2025-03-11 2022-01-01 2022-12-31 2022 FY NII=113681 NONII=34647
+                    """,
+                    "refused gross quarter" => """
+                    0000000003-22-000001 10-Q 2022-05-05 2022-01-01 2022-03-31 2022 Q1 NII=24298 NONII=9309 FEE=7370
+                    0000000003-22-000002 10-Q 2022-08-03 2022-04-01 2022-06-30 2022 Q2 NII=26519 IE=2519 PROV=1000 AFTER=23000 FEE=7485
+                    0000000003-22-000003 10-Q 2022-11-04 2022-07-01 2022-09-30 2022 Q3 NII=29910 NONII=8823 FEE=7384
+                    0000000003-23-000001 10-K 2023-03-14 2022-01-01 2022-12-31 2022 FY NII=113681 NONII=35321 FEE=29364
+                    0000000003-25-000001 10-K 2025-03-11 2022-01-01 2022-12-31 2022 FY NII=113681 NONII=34647
+                    """,
+                    "other quarter dates" => """
+                    0000000003-22-000001 10-Q 2022-05-05 2022-01-01 2022-03-31 2022 Q1 NII=24298 NONII=9309 FEE=7370
+                    0000000003-22-000002 10-Q 2022-08-03 2021-04-01 2021-06-30 2022 Q2 NII=26519 NONII=8961
+                    0000000003-23-000002 10-Q 2023-05-05 2021-04-01 2021-06-30 2022 Q2 NII=27519
+                    0000000003-22-000002 10-Q 2022-08-03 2022-04-01 2022-06-30 2022 Q2 FEE=7485
+                    0000000003-22-000003 10-Q 2022-11-04 2022-07-01 2022-09-30 2022 Q3 NII=29910 NONII=8823 FEE=7384
+                    0000000003-23-000001 10-K 2023-03-14 2022-01-01 2022-12-31 2022 FY NII=113681 NONII=35321 FEE=29364
+                    0000000003-25-000001 10-K 2025-03-11 2022-01-01 2022-12-31 2022 FY NII=113681 NONII=34647
+                    """,
+                    _ => """
+                    0000000003-22-000001 10-Q 2022-05-05 2022-01-01 2022-03-31 2022 Q1 NII=24298 NONII=9309 FEE=7370
+                    0000000003-22-000002 10-Q 2022-08-03 2022-04-01 2022-06-30 2022 Q2 NII=26519 NONII=8961 FEE=7485
+                    0000000003-22-000003 10-Q 2022-11-04 2022-07-01 2022-09-30 2022 Q3 NII=29910 NONII=8823 FEE=7384
+                    0000000003-23-000001 10-K 2023-03-14 2022-01-01 2022-12-31 2022 FY NII=113681 NONII=35321 FEE=29364
+                    0000000003-23-000001 10-K 2023-03-14 2022-10-01 2022-12-31 2023 Q1 FEE=7125
+                    0000000003-25-000001 10-K 2025-03-11 2022-01-01 2022-12-31 2022 FY NII=113681 NONII=34647
+                    """,
+                }
+            ),
+        };
+        AddFacts("FEES", rows);
+        await Save();
+
+        (await Statements().GetFinancialStatement("FEES", "income", year, "Q4", knownOn))
+            .Should()
+            .NotContain("| Revenue |");
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -1587,6 +1668,210 @@ public class FinancialFactsToolsBankStatedTotalsTests(ParadeDbFixture fixture)
             ]);
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task Tools_AContradictedPairLeavesRoomOnlyForAnUncontradictedStatementTotal(
+        bool contradicted,
+        bool yearsFromReports
+    )
+    {
+        const string own = "0000000001-12-000001";
+        // The fees' own annual and three quarters leave a $1.2m remainder. The bank's filings identify the
+        // fees as a part, while the separate statement column can prove the quarter's revenue.
+        var rows =
+            """
+                0000000001-11-000010 10-Q 2011-05-09 2011-01-01 2011-03-31 2011 Q1 NII=13500 NONII=3500 FEE2=1000
+                0000000001-11-000001 10-Q 2011-08-08 2011-04-01 2011-06-30 2011 Q2 FEE2=1000
+                0000000001-11-000012 10-Q 2011-11-08 2011-07-01 2011-09-30 2011 Q3 NII=13900 NONII=3600 FEE2=1000
+                0000000001-12-000001 10-K 2012-02-14 2011-01-01 2011-12-31 2011 FY NII=170000 NONII=47000 FEE2=4200
+                0000000001-12-000001 10-K 2012-02-14 2011-10-01 2011-12-31 2011 Q4 NII=146443 OPINC=15585 AFTER=140356 COST=95034 PROV2=6087 DOMESTIC=60907
+                0000000001-12-000019 10-Q 2012-05-09 2011-01-01 2011-03-31 2011 Q1 NII=13500 AFTER=13000 COST=8000
+                0000000001-12-000020 10-Q 2012-11-08 2011-07-01 2011-09-30 2011 Q3 NII=14900 AFTER=14500 COST=10000
+                0000000001-13-000001 10-K 2013-02-14 2011-01-01 2011-12-31 2011 FY NII=170000 AFTER=160000 COST=130000
+                """
+            + "\n"
+            + RecordedBankQuarters.SplitQuarter;
+        if (contradicted)
+            rows +=
+                "\n0000000001-13-000004 10-K 2013-02-14 2011-10-01 2011-12-31 2011 Q4 NONII=14999";
+        var payload = PrintedFourth().Payload;
+        payload.Columns[0].PeriodEnd = new DateOnly(2011, 12, 31);
+        var issuer = await Seed(
+            rows,
+            yearsFromReports,
+            filed:
+            [
+                new RecordedBankStatements.Statement(
+                    own,
+                    DocumentType.TenK,
+                    new(2012, 2, 14),
+                    new(2011, 12, 31),
+                    payload
+                ),
+            ]
+        );
+
+        var repository = new StatementFactRepository(Reads);
+        var concepts = new FinancialConceptRepository(Reads);
+        var bank = await BankTopLineFacts.Load(repository, concepts, issuer.Id);
+        var without = await BankRevenueSeries.LoadWithReplacedYears(
+            repository,
+            bank,
+            [],
+            ComparableRevenueTotals.None,
+            issuer.Id,
+            firstFiled: null,
+            statements: null,
+            AnnualFactRows.Empty,
+            _ => false,
+            yearsFromReports: issuer.FiscalYearsFromReports
+        );
+        var with = await BankRevenueSeries.LoadWithReplacedYears(
+            repository,
+            bank,
+            [],
+            ComparableRevenueTotals.None,
+            issuer.Id,
+            firstFiled: null,
+            statements: null,
+            AnnualFactRows.Empty,
+            row => row.FiscalYear == 2011 && row.FiscalPeriod == SecFiscalPeriod.Q4,
+            yearsFromReports: issuer.FiscalYearsFromReports
+        );
+        without
+            .Today.Should()
+            .ContainSingle(row => row.FiscalYear == 2011 && row.FiscalPeriod == SecFiscalPeriod.Q2)
+            .Which.FiledDate.Should()
+            .Be(new DateOnly(2013, 3, 13));
+        without.WithheldYears.Should().Contain(row => row.FiscalYear == 2011);
+        with.WithheldYears.Select(row => row.FiscalYear)
+            .Should()
+            .Equal(without.WithheldYears.Select(row => row.FiscalYear));
+        with.ReplacedYears.Should().BeEquivalentTo(without.ReplacedYears);
+        with.Today.Any(row => row.FiscalYear == 2011 && row.FiscalPeriod == SecFiscalPeriod.Q4)
+            .Should()
+            .Be(!contradicted);
+        (await Statements().GetFinancialStatement("BANK", "income", 2011, "Q4", asOf: "2012-02-13"))
+            .Should()
+            .NotContain("$162,028,000");
+        (await StatementRevenue(2011, "Q4", "2012-02-14"))
+            .Should()
+            .Contain("| Revenue | $182,784,000 | USD | Derived quarter |");
+        var afterQuarterEvidence = await StatementRevenue(2011, "Q4", "2013-03-13");
+        if (contradicted)
+            afterQuarterEvidence.Should().BeNull();
+        else
+            afterQuarterEvidence.Should().Contain("| Revenue | $162,028,000 |");
+
+        foreach (var option in new[] { null, new AsFirstFiledRevenueQuarterOptIn() })
+        {
+            var series = await Facts(option).GetFinancialFact("BANK", "revenue");
+            var statement = await Statements(option)
+                .GetFinancialStatement("BANK", "income", 2011, "Q4");
+            if (contradicted)
+            {
+                Rows(series).Should().NotContain(row => row.Contains("| 2011 | Q4 |"));
+                statement.Should().NotContain("| Revenue |");
+            }
+            else
+            {
+                Rows(series)
+                    .Should()
+                    .ContainSingle(row => row.Contains("| 2011 | Q4 | $162,028,000 |"));
+                statement.Should().Contain("| Revenue | $162,028,000 |");
+            }
+        }
+    }
+
+    // A directly verified negative bank quarter beside a smaller fee tag and a restated positive bank year
+    // stays protected like a stated total and shows as on main under both first-filed settings.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Tools_ADirectlyVerifiedNegativeBankQuarterBesideASmallerTag_ShowsAsOnMain(
+        bool yearsFromReports
+    )
+    {
+        var issuer = AddFacts(
+            "BANK",
+            $"""
+            0000000001-24-000001 10-Q 2024-05-05 2024-01-01 2024-03-31 2024 Q1 NII=43592 NONII=4526 FEE2=1600
+            0000000001-24-000002 10-Q 2024-08-05 2024-04-01 2024-06-30 2024 Q2 NII=43592 NONII=4526 FEE2=1500
+            0000000001-24-000003 10-Q 2024-11-05 2024-07-01 2024-09-30 2024 Q3 NII=43592 NONII=4525 FEE2=1667
+            {SignedAccession} 10-K 2025-03-11 2024-01-01 2024-12-31 2024 FY NII=182011 NONII=-57445 FEE2=6947
+            {SignedAccession} 10-K 2025-03-11 2024-10-01 2024-12-31 2024 Q4 {SignedLines}
+            0000000001-26-000001 10-K 2026-03-06 2024-01-01 2024-12-31 2024 FY NII=182011 NONII=-58000 FEE2=6947
+            """
+        );
+        if (yearsFromReports)
+            PlaceYearsFromReports(issuer);
+        AddSignedFiling(issuer);
+        await Save();
+        (await Statements().GetFinancialStatement("BANK", "income", 2024, "Q4", asOf: "2025-03-10"))
+            .Should()
+            .NotContain("-$19,787,000");
+        (await StatementRevenue(2024, "Q4", "2025-03-11")).Should().Contain("-$19,787,000");
+
+        var repository = new StatementFactRepository(Reads);
+        var concepts = new FinancialConceptRepository(Reads);
+        var bank = await BankTopLineFacts.Load(repository, concepts, issuer.Id);
+        var without = await BankRevenueSeries.LoadWithReplacedYears(
+            repository,
+            bank,
+            [],
+            ComparableRevenueTotals.None,
+            issuer.Id,
+            firstFiled: null,
+            statements: null,
+            AnnualFactRows.Empty,
+            _ => false,
+            yearsFromReports: issuer.FiscalYearsFromReports
+        );
+        var with = await BankRevenueSeries.LoadWithReplacedYears(
+            repository,
+            bank,
+            [],
+            ComparableRevenueTotals.None,
+            issuer.Id,
+            firstFiled: null,
+            statements: null,
+            AnnualFactRows.Empty,
+            row => row.FiscalYear == 2024 && row.FiscalPeriod == SecFiscalPeriod.Q4,
+            yearsFromReports: issuer.FiscalYearsFromReports
+        );
+        without.WithheldYears.Should().Contain(row => row.FiscalYear == 2024);
+        with.WithheldYears.Select(row => row.FiscalYear)
+            .Should()
+            .Equal(without.WithheldYears.Select(row => row.FiscalYear));
+        var quarter = with
+            .Today.Should()
+            .ContainSingle(row => row.FiscalYear == 2024 && row.FiscalPeriod == SecFiscalPeriod.Q4)
+            .Which;
+        quarter.Value.Should().Be(-19_787_000m);
+        BankSumProof.IsVerifiedNegativeRevenue(quarter).Should().BeTrue();
+
+        foreach (var option in new[] { null, new AsFirstFiledRevenueQuarterOptIn(true) })
+        {
+            var series = await Facts(option).GetFinancialFact("BANK", "revenue");
+            var statement = await Statements(option)
+                .GetFinancialStatement("BANK", "income", 2024, "Q4");
+            Rows(series)
+                .Should()
+                .ContainSingle(row =>
+                    row.Contains(
+                        $"| 2024 | Q4 | -$19,787,000 | USD | 10-K | 2025-03-11 | {SignedAccession} |"
+                    )
+                );
+            statement
+                .Should()
+                .Contain("| Revenue | -$19,787,000 | USD | Reported | 2024-10-01 | 2024-12-31 |")
+                .And.NotContain("$2,180,000");
+        }
+    }
+
     private Task<string> Series(bool original = false) =>
         Facts()
             .GetFinancialFact("BANK", "revenue", maxResults: 200, asOriginallyReported: original);
@@ -1622,16 +1907,20 @@ public class FinancialFactsToolsBankStatedTotalsTests(ParadeDbFixture fixture)
     {
         var issuer = AddFacts("BANK", RecordedBankStatements.Facts + "\n" + more);
         if (yearsFromReports)
-        {
-            issuer.FiscalYearEndMonth = 12;
-            issuer.FiscalYearEndDay = 31;
-            issuer.FiscalYearLabelOffset = 0;
-            issuer.FiscalYearEndMonthChangedAt = DateTime.UtcNow;
-        }
+            PlaceYearsFromReports(issuer);
         foreach (var own in RecordedBankStatements.Read().Concat(filed))
             AddStatement(issuer, own);
         await Save();
         return issuer;
+    }
+
+    private static void PlaceYearsFromReports(EquityIssuer issuer)
+    {
+        issuer.FiscalYearEndMonth = 12;
+        issuer.FiscalYearEndDay = 31;
+        issuer.FiscalYearLabelOffset = 0;
+        issuer.FiscalYearEndMonthChangedAt = DateTime.UtcNow;
+        issuer.FiscalYearsFromReports.Should().BeTrue();
     }
 
     private void AddStatement(

@@ -460,6 +460,26 @@ public class EquityIssuerMergeManager
                 """,
                 cancellationToken
             );
+            // Union owed FINRA coverage ranges onto the surviving listing before duplicate rows drop.
+            await _context.Database.ExecuteSqlInterpolatedAsync(
+                $"""
+                UPDATE "FinraListingCoverage" AS kept SET
+                    "OwedFrom" = LEAST(kept."OwedFrom", dropped."OwedFrom"),
+                    "OwedThrough" = GREATEST(kept."OwedThrough", dropped."OwedThrough"),
+                    "OwedSince" = LEAST(kept."OwedSince", dropped."OwedSince"),
+                    "AbsentSince" = CASE
+                        WHEN kept."AbsentSince" IS NULL OR dropped."AbsentSince" IS NULL THEN NULL
+                        ELSE LEAST(kept."AbsentSince", dropped."AbsentSince")
+                    END,
+                    "LastConflictDate" = GREATEST(kept."LastConflictDate", dropped."LastConflictDate"),
+                    "UpdatedAt" = GREATEST(kept."UpdatedAt", dropped."UpdatedAt")
+                FROM "FinraListingCoverage" AS dropped
+                WHERE kept."EquityListingId" = {to.Id} AND dropped."EquityListingId" = {from.Id}
+                  AND dropped."Dataset" = kept."Dataset"
+                  AND dropped."SourceTicker" = kept."SourceTicker"
+                """,
+                cancellationToken
+            );
             foreach (var reference in references)
             {
                 await rekeyer.Rekey(reference, from.Id, to.Id, cancellationToken);
