@@ -56,7 +56,7 @@ public class FormDTools
             async () =>
             {
                 var (stock, stockError) =
-                    await _commonStockRepository.ResolveByTickerIncludingDelisted(ticker);
+                    await _commonStockRepository.ResolveCompanyHistoryIncludingDelisted(ticker);
                 if (stockError != null)
                     return stockError;
                 ticker = UsListingId.Printed(ticker, UsEquityDirectory.MainLine(stock).Ticker);

@@ -1304,6 +1304,15 @@ public class StockPriceTools
             .Select(result => result.Request.Definition.ShortName)
             .Distinct()
             .ToList();
+        var withoutRange = results
+            .Where(result => result.RangeCut)
+            .Select(result => result.Request.Definition.ShortName)
+            .Distinct()
+            .ToList();
+        if (withoutRange.Count > 0)
+            notes.Add(
+                $"_{Listed(withoutRange)} {(withoutRange.Count == 1 ? "leaves" : "leave")} out values that read a day without a published open, high and low._"
+            );
         if (totals.Count > 0)
             notes.Add(
                 $"_{Listed(totals)} {(totals.Count == 1 ? "is a running total" : "are running totals")} counted from {firstDay:yyyy-MM-dd} (the first day of the range); {(totals.Count == 1 ? "its level shifts" : "their levels shift")} with startDate, so compare slopes, not levels._"

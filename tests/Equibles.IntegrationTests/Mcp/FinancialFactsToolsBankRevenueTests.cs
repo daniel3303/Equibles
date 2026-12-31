@@ -534,6 +534,72 @@ public class FinancialFactsToolsBankRevenueTests : ParadeDbMcpTestBase
         }
     }
 
+    // Reports date the year and its quarters a day apart, and another report's exact dates prove the fourth quarter.
+    [Theory]
+    [InlineData("the year", 2011, "2013-11-26", "$109,237,000")]
+    [InlineData("a quarter", 2015, "2018-02-27", "$117,357,000")]
+    [InlineData("an early quarter", 2010, "2013-02-22", "$4,668,000,000")]
+    public async Task GetFinancialFact_DatesADayApart_ShowsTheFourthAnotherReportProves(
+        string misdated,
+        int year,
+        string filed,
+        string shown
+    )
+    {
+        await SeedRecorded(
+            "BANK",
+            misdated switch
+            {
+                "the year" => WashingtonFederal2011,
+                "a quarter" => RecordedBankQuarters.HomeBancShares,
+                _ => RecordedBankQuarters.UsBancorp2010,
+            }
+        );
+
+        (await FactsSut().GetFinancialFact("BANK", "revenue"))
+            .Should()
+            .Contain($"| {year} | Q4 | {shown} (derived) | USD |  | {filed} |");
+        (await FactsSut().GetFinancialFact("BANK", "revenue", asOriginallyReported: true))
+            .Should()
+            .NotContain(shown);
+        // A form filter and one tag ask for filed figures.
+        foreach (var form in new[] { "10-K", "10-Q" })
+            (await FactsSut().GetFinancialFact("BANK", "revenue", form: form))
+                .Should()
+                .NotContain(shown)
+                .And.NotContain("(derived)");
+        (await FactsSut().GetFinancialFact("BANK", "us-gaap:NoninterestIncome"))
+            .Should()
+            .NotContain($"| {year} | Q4 |");
+    }
+
+    // Two provisions in the 10-K for 2012 leave the year unproven until the next one.
+    [Fact]
+    public async Task GetFinancialStatement_DatesADayApart_ShowsTheFourthFromTheDayItIsProven()
+    {
+        await SeedRecorded("BANK", WashingtonFederal2011);
+
+        foreach (
+            var (day, isKnown) in new[]
+            {
+                ("2011-11-18", true),
+                ("2012-11-21", false),
+                ("2013-11-25", false),
+                ("2013-11-26", true),
+            }
+        )
+            (await StatementSut().GetFinancialStatement("BANK", "income", 2011, "Q4", day))
+                .Contains("| Revenue | $109,237,000 |")
+                .Should()
+                .Be(isKnown, day);
+        (await StatementRevenue("BANK", 2011, "Q4")).Should().Contain("| $109,237,000 |");
+    }
+
+    private const string WashingtonFederal2011 =
+        RecordedBankQuarters.WashingtonFederal
+        + "\n"
+        + RecordedBankQuarters.WashingtonFederalInterims2011;
+
     // The annual report stamps the comparative quarter into its own fiscal year, where the compared period does not look.
     [Theory]
     [InlineData("2011 Q2")]

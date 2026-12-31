@@ -1,6 +1,7 @@
 using Equibles.Cftc.Data.Models;
 using Equibles.Cftc.Mcp.Tools;
 using Equibles.Cftc.Repositories;
+using Equibles.Core.Contracts;
 using Equibles.IntegrationTests.Helpers;
 using Xunit;
 
@@ -70,7 +71,7 @@ public class CftcToolsStrictArgsAndDiscoveryTests : ParadeDbMcpTestBase
         result
             .Should()
             .Be(
-                "Unknown category 'ZZZZZT'. Accepted: Agriculture, Energy, Metals, EquityIndices, InterestRates, Currencies."
+                "Unknown category 'ZZZZZT'. Accepted: Agriculture, Energy, Metals, EquityIndices, InterestRates, Currencies, Crypto."
             );
     }
 
@@ -133,7 +134,7 @@ public class CftcToolsStrictArgsAndDiscoveryTests : ParadeDbMcpTestBase
     [Fact]
     public async Task SearchCftcMarkets_NoQuery_ListsAllTrackedContracts()
     {
-        // With a ~35-contract curated universe, enumerating everything is the natural
+        // With a ~39-contract curated universe, enumerating everything is the natural
         // discovery call; it used to require exploiting the Contains search with "(".
         DbContext
             .Set<CftcContract>()
@@ -222,5 +223,72 @@ public class CftcToolsStrictArgsAndDiscoveryTests : ParadeDbMcpTestBase
         result.Should().Contain("Showing the newest 2 of 3 reports");
         result.Should().Contain("2026-04-21");
         result.Should().NotContain("2026-04-07");
+    }
+
+    // ── Crypto category ──────────────────────────────────────────────────
+
+    [Fact]
+    public async Task GetLatestCftcPositioning_CryptoCategory_ReturnsOnlyCryptoContracts()
+    {
+        DbContext
+            .Set<CftcContract>()
+            .AddRange(
+                Contract("133741", "Bitcoin (CME)", CftcContractCategory.Crypto),
+                Contract("133742", "Micro Bitcoin (CME)", CftcContractCategory.Crypto),
+                Contract("088691", "Gold (COMEX)", CftcContractCategory.Metals)
+            );
+        await DbContext.SaveChangesAsync();
+
+        var result = await Sut().GetLatestCftcPositioning(category: "crypto");
+
+        result.Should().Contain("| Bitcoin (CME) | 133741 |");
+        result.Should().Contain("| Micro Bitcoin (CME) | 133742 |");
+        result.Should().NotContain("Gold");
+        result.Should().Contain("do not add their counts together");
+    }
+
+    // ── Answer outcomes ──────────────────────────────────────────────────
+
+    [Theory]
+    [InlineData("last year", null)]
+    [InlineData(null, "soon")]
+    [InlineData("2026-07-01", "2026-01-01")]
+    public async Task GetCftcPositioning_InvalidRange_MarksInvalidInput(
+        string startDate,
+        string endDate
+    )
+    {
+        DbContext
+            .Set<CftcContract>()
+            .Add(Contract("088691", "Gold (COMEX)", CftcContractCategory.Metals));
+        await DbContext.SaveChangesAsync();
+
+        var outcome = AnswerOutcome.Begin();
+        await Sut().GetCftcPositioning("088691", startDate, endDate);
+
+        outcome.Read().Should().Be((AnswerOutcome.InvalidInput, "088691"));
+    }
+
+    [Fact]
+    public async Task GetLatestCftcPositioning_UnknownCategory_MarksInvalidInput()
+    {
+        var outcome = AnswerOutcome.Begin();
+        await Sut().GetLatestCftcPositioning(category: "ZZZZZT");
+
+        outcome.Read().Should().Be((AnswerOutcome.InvalidInput, "ZZZZZT"));
+    }
+
+    [Theory]
+    [InlineData(null, "cftc")]
+    [InlineData("crypto", "Crypto")]
+    public async Task GetLatestCftcPositioning_NoContracts_MarksNoData(
+        string category,
+        string expectedSubject
+    )
+    {
+        var outcome = AnswerOutcome.Begin();
+        await Sut().GetLatestCftcPositioning(category);
+
+        outcome.Read().Should().Be((AnswerOutcome.NoData, expectedSubject));
     }
 }

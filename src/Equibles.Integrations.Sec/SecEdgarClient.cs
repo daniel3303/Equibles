@@ -6,6 +6,7 @@ using System.Net.Sockets;
 using System.Security.Authentication;
 using System.Security.Cryptography;
 using Equibles.Core.AutoWiring;
+using Equibles.Core.Contracts;
 using Equibles.Integrations.Common.RateLimiter;
 using Equibles.Integrations.Sec.Contracts;
 using Equibles.Integrations.Sec.Models;
@@ -115,9 +116,10 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
         RateLimiter rateLimiter,
         HttpClient httpClient,
         ILogger<SecEdgarClient> logger,
-        IConfiguration configuration
+        IConfiguration configuration,
+        IHostApplicationLifetime hostLifetime = null
     )
-        : this(httpClient, logger, configuration)
+        : this(httpClient, logger, configuration, hostLifetime: hostLifetime)
     {
         _rateLimiter = rateLimiter;
     }
@@ -133,6 +135,10 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
                 companies.Count
             );
             return companies;
+        }
+        catch (OperationCanceledException) when (IsStopping(CancellationToken.None))
+        {
+            throw;
         }
         catch (Exception ex)
         {
@@ -151,7 +157,7 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
     private async Task<CompanyTickersResponse> ReadTickerDirectory()
     {
         var url = $"{FilesBaseUrl}/files/company_tickers_exchange.json";
-        _logger.LogInformation("Requesting: {Url}", url);
+        _logger.LogDebug("Requesting: {Url}", url);
 
         var capture = new SecTickerDirectoryCapture(new Uri(url), DateTime.UtcNow);
         CompanyTickersResponse directory;
@@ -187,7 +193,7 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
                     CompletedAt = capture.CompletedAt ?? DateTime.UtcNow,
                     Failure = exception,
                     Abandoned =
-                        _hostStopping.IsCancellationRequested
+                        IsStopping(CancellationToken.None)
                         && exception
                             is OperationCanceledException { InnerException: not TimeoutException },
                 }
@@ -245,7 +251,7 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
         try
         {
             var url = $"{FilesBaseUrl}/files/company_tickers_mf.json";
-            _logger.LogInformation("Requesting: {Url}", url);
+            _logger.LogDebug("Requesting: {Url}", url);
 
             var content = await FetchStringAsync(url);
             var response = JsonConvert.DeserializeObject<CompanyTickersResponse>(content);
@@ -256,6 +262,10 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
                 tickers.Count
             );
             return tickers;
+        }
+        catch (OperationCanceledException) when (IsStopping(CancellationToken.None))
+        {
+            throw;
         }
         catch (Exception ex)
         {
@@ -378,7 +388,7 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
             _logger.LogError(ex, "HTTP error retrieving metadata for CIK: {Cik}", cik);
             throw;
         }
-        catch (OperationCanceledException) when (_hostStopping.IsCancellationRequested)
+        catch (OperationCanceledException) when (IsStopping(CancellationToken.None))
         {
             throw;
         }
@@ -400,14 +410,17 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
         }
     }
 
-    public async Task<CompanyFactsResponse> GetCompanyFacts(string cik)
+    public async Task<CompanyFactsResponse> GetCompanyFacts(
+        string cik,
+        CancellationToken cancellationToken = default
+    )
     {
         try
         {
             var formattedCik = FormatCik(cik);
             var url = BuildUrl($"/api/xbrl/companyfacts/CIK{formattedCik}.json");
 
-            using var response = await SendWithRetryAsync(url);
+            using var response = await SendWithRetryAsync(url, cancellationToken);
 
             // Companies with no XBRL facts return 404 — a normal "nothing to
             // ingest" outcome, not an error.
@@ -416,7 +429,7 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
 
             response.EnsureSuccessStatusCode();
 
-            var content = await response.Content.ReadAsStringAsync();
+            var content = await response.Content.ReadAsStringAsync(cancellationToken);
             return JsonConvert.DeserializeObject<CompanyFactsResponse>(content);
         }
         catch (HttpRequestException ex)
@@ -425,14 +438,14 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
             _logger.LogError(ex, "HTTP error retrieving company facts for CIK: {Cik}", cik);
             throw;
         }
-        catch (OperationCanceledException) when (_hostStopping.IsCancellationRequested)
+        catch (OperationCanceledException) when (IsStopping(cancellationToken))
         {
             throw;
         }
         catch (OperationCanceledException ex)
         {
-            // No caller token reaches this read, so any other cancellation is the HttpClient timeout: a
-            // failed read like any HTTP error, never the "not found" a null stands for.
+            // Neither the caller nor the host is stopping, so this cancellation is the HttpClient
+            // timeout: a failed read like any HTTP error, never the "not found" a null stands for.
             _logger.LogError(ex, "Timed out retrieving company facts for CIK: {Cik}", cik);
             throw new HttpRequestException(
                 $"SEC EDGAR timed out reading company facts for CIK {cik}",
@@ -522,7 +535,7 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
         if (cached != null)
         {
             if (logCacheHit)
-                _logger.LogInformation("Using cached content for URL: {Url}", url);
+                _logger.LogDebug("Using cached content for URL: {Url}", url);
             return cached;
         }
 
@@ -571,7 +584,8 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
         string cik,
         string edgarForm = null,
         DateOnly? fromDate = null,
-        DateOnly? toDate = null
+        DateOnly? toDate = null,
+        CancellationToken cancellationToken = default
     )
     {
         try
@@ -579,7 +593,11 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
             var formattedCik = FormatCik(cik);
             var url = BuildUrl($"/submissions/CIK{formattedCik}.json");
 
-            var mainEntry = await GetCachedSubmissionsEntry(url, logCacheHit: true);
+            var mainEntry = await GetCachedSubmissionsEntry(
+                url,
+                logCacheHit: true,
+                cancellationToken: cancellationToken
+            );
             var parsedMain = GetOrParseMainSubmissions(mainEntry);
 
             var filteredFilings = new List<FilingData>();
@@ -604,15 +622,20 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
                 fromDate,
                 toDate,
                 seenAccessions,
-                filteredFilings
+                filteredFilings,
+                cancellationToken
             );
 
-            _logger.LogInformation(
+            _logger.LogDebug(
                 "Successfully retrieved {Count} filings for CIK: {Cik}",
                 filteredFilings.Count,
                 formattedCik
             );
             return filteredFilings;
+        }
+        catch (OperationCanceledException) when (IsStopping(cancellationToken))
+        {
+            throw;
         }
         catch (Exception ex)
         {
@@ -646,7 +669,7 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
 
             return mostRecent;
         }
-        catch (OperationCanceledException) when (_hostStopping.IsCancellationRequested)
+        catch (OperationCanceledException) when (IsStopping(CancellationToken.None))
         {
             throw;
         }
@@ -674,7 +697,8 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
         DateOnly? fromDate,
         DateOnly? toDate,
         HashSet<string> seenAccessions,
-        List<FilingData> filteredFilings
+        List<FilingData> filteredFilings,
+        CancellationToken cancellationToken
     )
     {
         if (archiveFiles == null || archiveFiles.Length == 0)
@@ -706,7 +730,7 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
             }
 
             var archiveUrl = BuildUrl($"/submissions/{archiveFile.Name}");
-            _logger.LogInformation(
+            _logger.LogDebug(
                 "Loading archive filings from {File} ({Count} filings)",
                 archiveFile.Name,
                 archiveFile.FilingCount
@@ -714,7 +738,11 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
 
             // Cached within the current company scope: the scraper re-enumerates
             // the same archives once per synced document type.
-            var archiveEntry = await GetCachedSubmissionsArtifactEntry(mainUrl, archiveUrl);
+            var archiveEntry = await GetCachedSubmissionsArtifactEntry(
+                mainUrl,
+                archiveUrl,
+                cancellationToken: cancellationToken
+            );
             var archiveRows = GetOrParseArchiveSubmissions(archiveEntry);
             AppendFilteredFilings(
                 archiveRows,
@@ -805,19 +833,17 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
         {
             var url = GetDocumentUrl(cik, accessionNumber);
 
-            _logger.LogInformation("Requesting document: {Url}", url);
+            _logger.LogDebug("Requesting document: {Url}", url);
 
             var content = await FetchStringAsync(url, cancellationToken);
 
-            _logger.LogInformation(
+            _logger.LogDebug(
                 "Successfully retrieved document content ({Length} characters)",
                 content.Length
             );
             return content;
         }
-        catch (OperationCanceledException)
-            when (cancellationToken.IsCancellationRequested || _hostStopping.IsCancellationRequested
-            )
+        catch (OperationCanceledException) when (IsStopping(cancellationToken))
         {
             throw;
         }
@@ -864,7 +890,7 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
 
         var url = BuildArchiveUrl(cik, accessionNumber, Uri.EscapeDataString(filename));
 
-        _logger.LogInformation("Requesting filing artifact: {Url}", url);
+        _logger.LogDebug("Requesting filing artifact: {Url}", url);
 
         using var response = await SendWithRetryAsync(
             url,
@@ -930,7 +956,7 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
     {
         var url =
             $"{FilesBaseUrl}/cgi-bin/browse-edgar?action=getcurrent&type=&company=&dateb=&owner=include&start={start}&count={count}&output=atom";
-        var content = await FetchStringAsync(url);
+        var content = await FetchStringAsync(url, cancellationToken);
         return ParseRecentFilingsAtom(content);
     }
 
@@ -1314,6 +1340,22 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
         CancellationToken cancellationToken = default
     ) => SendWithRetryAsync(url, HttpCompletionOption.ResponseContentRead, cancellationToken);
 
+    // Inside a background worker, chain off the worker's linked stopping token rather than
+    // registering directly on ApplicationStopping: .NET invokes CTS callbacks LIFO, so a direct
+    // per-request link would fire before the worker's own token flips to cancelled.
+    private CancellationTokenSource LinkShutdownToken(CancellationToken cancellationToken)
+    {
+        var shutdown = WorkerLane.StoppingToken.CanBeCanceled
+            ? WorkerLane.StoppingToken
+            : _hostStopping;
+        return CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, shutdown);
+    }
+
+    private bool IsStopping(CancellationToken cancellationToken) =>
+        cancellationToken.IsCancellationRequested
+        || WorkerLane.StoppingToken.IsCancellationRequested
+        || _hostStopping.IsCancellationRequested;
+
     private async Task<HttpResponseMessage> SendWithRetryAsync(
         string url,
         HttpCompletionOption completionOption,
@@ -1324,12 +1366,9 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
         bool behindOthers = false
     )
     {
-        // Many callers pass no token, so without the host's stop a backoff (up to five minutes)
+        // Many callers pass no token, so without the shutdown link a backoff (up to five minutes)
         // or a rate-limit pause would hold the whole host's shutdown open until it is killed.
-        using var stopOrCaller = CancellationTokenSource.CreateLinkedTokenSource(
-            cancellationToken,
-            _hostStopping
-        );
+        using var stopOrCaller = LinkShutdownToken(cancellationToken);
         cancellationToken = stopOrCaller.Token;
 
         // Inside an archive slice every request, retries included, waits behind all others and

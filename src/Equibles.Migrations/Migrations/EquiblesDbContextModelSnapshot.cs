@@ -3267,6 +3267,9 @@ namespace Equibles.Migrations.Migrations
                         .HasMaxLength(80)
                         .HasColumnType("character varying(80)");
 
+                    b.Property<DateTime?>("FirstImportedAt")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<DateTime>("ImportedAt")
                         .HasColumnType("timestamp with time zone");
 
@@ -3275,6 +3278,46 @@ namespace Equibles.Migrations.Migrations
                     b.HasIndex("Dataset", "ScopeKey", "PartitionDate");
 
                     b.ToTable("FinraImportPartition");
+                });
+
+            modelBuilder.Entity("Equibles.Finra.Data.Models.FinraListingCoverage", b =>
+                {
+                    b.Property<string>("Dataset")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<Guid>("EquityListingId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("SourceTicker")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<DateTime?>("AbsentSince")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateOnly?>("LastConflictDate")
+                        .HasColumnType("date");
+
+                    b.Property<DateOnly?>("OwedFrom")
+                        .HasColumnType("date");
+
+                    b.Property<DateTime?>("OwedSince")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateOnly?>("OwedThrough")
+                        .HasColumnType("date");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Dataset", "EquityListingId", "SourceTicker");
+
+                    b.HasIndex("EquityListingId");
+
+                    b.HasIndex("Dataset", "OwedSince");
+
+                    b.ToTable("FinraListingCoverage");
                 });
 
             modelBuilder.Entity("Equibles.Finra.Data.Models.OffExchangeVolume", b =>
@@ -11713,6 +11756,17 @@ namespace Equibles.Migrations.Migrations
                         .WithMany()
                         .HasForeignKey("SupersedesId")
                         .OnDelete(DeleteBehavior.Restrict);
+                });
+
+            modelBuilder.Entity("Equibles.Finra.Data.Models.FinraListingCoverage", b =>
+                {
+                    b.HasOne("Equibles.CommonStocks.Data.Models.EquityListing", "Listing")
+                        .WithMany()
+                        .HasForeignKey("EquityListingId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Listing");
                 });
 
             modelBuilder.Entity("Equibles.Finra.Data.Models.OffExchangeVolume", b =>

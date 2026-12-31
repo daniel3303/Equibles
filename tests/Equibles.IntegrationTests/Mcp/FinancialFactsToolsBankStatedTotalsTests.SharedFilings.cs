@@ -420,27 +420,45 @@ public partial class FinancialFactsToolsBankStatedTotalsTests
         ownership.Key.Should().BeNull();
 
         using var assertions = new AssertionScope();
-        (await Load(SignedDay, ordinary.Id)).Reads.Should().Be((0, 0));
-        (await Load(SignedDay, held.Id)).Reads.Should().Be((1, 0));
+        var ordinaryOnly = await Load(SignedDay, ordinary.Id);
+        ordinaryOnly.Reads.Should().Be((0, 0));
+        AssertOrdinary(ordinaryOnly.ByIssuer[ordinary.Id]);
+        var heldOnly = await Load(SignedDay, held.Id);
+        heldOnly.Reads.Should().Be((1, 0));
+        AssertHeld(heldOnly.ByIssuer[held.Id]);
         var signedOnly = await Load(SignedDay, loss.Id);
         signedOnly.Reads.Should().Be((0, 1));
-        AssertLoss(signedOnly.Proofs[loss.Id]);
+        AssertSigned(signedOnly.ByIssuer[loss.Id]);
 
         var batch = await Load(SignedDay, held.Id, loss.Id, ordinary.Id);
         batch.Reads.Should().Be((1, 1));
-        AssertLoss(batch.Proofs[loss.Id]);
+        AssertOrdinary(batch.ByIssuer[ordinary.Id]);
+        AssertHeld(batch.ByIssuer[held.Id]);
+        AssertSigned(batch.ByIssuer[loss.Id]);
         var component = await Reads
             .Set<FinancialFact>()
             .SingleAsync(fact =>
                 fact.DocumentId == statement.DocumentId
                 && fact.FinancialConcept.Tag == "NoninterestIncome"
             );
-        batch.Proofs[held.Id].RevenueNoninterest(component).Should().BeNull();
-        batch.Proofs[held.Id].ReadVerifiedNegativeRevenue().Should().BeEmpty();
+        var wrapped = await BankTopLineFacts.LoadProofs(
+            new StatementFactRepository(Reads).KnownOn(SignedDay),
+            [held.Id, loss.Id, ordinary.Id]
+        );
+        wrapped.Keys.Should().BeEquivalentTo(batch.ByIssuer.Keys);
+        AssertLoss(wrapped[loss.Id]);
+        wrapped[held.Id].RevenueNoninterest(component).Should().BeNull();
+        wrapped[held.Id].ReadVerifiedNegativeRevenue().Should().BeEmpty();
 
-        var before = await Load(SignedDay.AddDays(-1), loss.Id);
+        var cutoff = SignedDay.AddDays(-1);
+        var before = await Load(cutoff, loss.Id);
         before.Reads.Should().Be((0, 0));
-        before.Proofs.Should().NotContainKey(loss.Id);
+        before.ByIssuer.Should().NotContainKey(loss.Id);
+        var earlierBatch = await Load(cutoff, held.Id, loss.Id, ordinary.Id);
+        earlierBatch.Reads.Should().Be((1, 0));
+        earlierBatch.ByIssuer.Keys.Should().BeEquivalentTo([held.Id, ordinary.Id]);
+        AssertHeld(earlierBatch.ByIssuer[held.Id]);
+        AssertOrdinary(earlierBatch.ByIssuer[ordinary.Id]);
         (await Facts().GetFinancialFact("LOSS", "revenue"))
             .Should()
             .Contain("| 2024 | FY | -$59,361,000 | USD | 10-K | 2025-03-11 |")
@@ -450,13 +468,13 @@ public partial class FinancialFactsToolsBankStatedTotalsTests
             .NotContain("-$59,361,000");
 
         async Task<(
-            Dictionary<Guid, BankSumProof> Proofs,
+            Dictionary<Guid, BankTopLineFacts.ProofReading> ByIssuer,
             (int Statements, int Receipts) Reads
         )> Load(DateOnly day, params Guid[] issuerIds)
         {
             _commands.Texts.Clear();
             var facts = new StatementFactRepository(Reads).KnownOn(day);
-            var results = await BankTopLineFacts.LoadProofs(facts, issuerIds);
+            var results = await BankTopLineFacts.LoadProofReadings(facts, issuerIds);
             return (
                 results,
                 (
@@ -469,6 +487,30 @@ public partial class FinancialFactsToolsBankStatedTotalsTests
         }
 
         static bool IsStatementRead(string sql) => sql.Contains("\"ReportedFinancialStatement\"");
+
+        void AssertOrdinary(BankTopLineFacts.ProofReading reading) =>
+            AssertProvision(reading, ordinary.Id, ("AFTER", 140_356_000m), ("PROV2", 6_087_000m));
+
+        void AssertHeld(BankTopLineFacts.ProofReading reading) =>
+            AssertProvision(reading, held.Id, ("AFTER", 124_164_000m), ("PROV2", 5_448_000m));
+
+        void AssertSigned(BankTopLineFacts.ProofReading reading)
+        {
+            AssertProvision(reading, loss.Id, ("PROV3", 19_320_000m));
+            AssertLoss(reading.Proof);
+        }
+
+        static void AssertProvision(
+            BankTopLineFacts.ProofReading reading,
+            Guid issuerId,
+            params (string Key, decimal Amount)[] expected
+        )
+        {
+            reading.ProvisionLines.Should().OnlyContain(line => line.Fact.EquityIssuerId == issuerId);
+            reading.ProvisionLines.Select(line => (line.Tag, line.Fact.Value))
+                .Should()
+                .BeEquivalentTo(expected.Select(line => (RecordedBankQuarters.Tags[line.Key], line.Amount)));
+        }
 
         void AssertLoss(BankSumProof proof) =>
             proof

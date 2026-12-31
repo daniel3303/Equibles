@@ -380,7 +380,7 @@ public class HoldingsImportService
             await _bus.Publish(new Filings13FImported(reportDate, count), cancellationToken);
         }
 
-        _logger.LogInformation(
+        _logger.LogDebug(
             "Published Filings13FImported for {Quarters} distinct quarter(s)",
             byQuarter.Count
         );
@@ -429,7 +429,7 @@ public class HoldingsImportService
             return false;
         }
 
-        _logger.LogInformation("Found {Count} submissions", submissions.Count);
+        _logger.LogDebug("Found {Count} submissions", submissions.Count);
         context.Submissions = submissions;
         return true;
     }
@@ -695,7 +695,7 @@ public class HoldingsImportService
             }
         }
 
-        _logger.LogInformation("Parsed {Count} summary pages with declared totals", parsed);
+        _logger.LogDebug("Parsed {Count} summary pages with declared totals", parsed);
     }
 
     private async Task<bool> ParseCoverPages(
@@ -713,7 +713,7 @@ public class HoldingsImportService
             context.Submissions
         );
 
-        _logger.LogInformation("Parsed {Count} cover pages", coverPages.Count);
+        _logger.LogDebug("Parsed {Count} cover pages", coverPages.Count);
         context.CoverPages = coverPages;
         return true;
     }
@@ -815,7 +815,7 @@ public class HoldingsImportService
             }
         }
 
-        _logger.LogInformation("Found {Count} unique CUSIPs in INFOTABLE", uniqueCusips.Count);
+        _logger.LogDebug("Found {Count} unique CUSIPs in INFOTABLE", uniqueCusips.Count);
 
         using var scope = _scopeFactory.CreateScope();
         EquityIssuerRepository stockRepo =
@@ -868,7 +868,7 @@ public class HoldingsImportService
         var cusipAliases = claims.Aliases;
         var listedCusips = claims.Listed;
 
-        _logger.LogInformation(
+        _logger.LogDebug(
             "Mapped {Count} CUSIPs to tracked stocks ({AliasCount} retired aliases, {ListedCount} secondary listings, out of {Total} in data set)",
             cusipMapping.Count,
             cusipAliases.Count,
@@ -996,7 +996,7 @@ public class HoldingsImportService
             cancellationToken
         );
 
-        _logger.LogInformation(
+        _logger.LogDebug(
             "Read stored closing prices for {Found}/{Requested} (stock, date) pairs",
             context.StockPrices.Count,
             requests.Count
@@ -1029,7 +1029,7 @@ public class HoldingsImportService
             cancellationToken
         );
 
-        _logger.LogInformation(
+        _logger.LogDebug(
             "Loaded {Splits} split(s) across {Stocks} stock(s) for share-basis restatement",
             splits.Count,
             context.StockSplits.Count
@@ -1261,7 +1261,7 @@ public class HoldingsImportService
 
         await holderRepo.SaveChanges();
 
-        _logger.LogInformation("Upserted {Count} institutional holders", cikToHolderId.Count);
+        _logger.LogDebug("Upserted {Count} institutional holders", cikToHolderId.Count);
         context.CikToHolderId = cikToHolderId;
     }
 
@@ -1552,7 +1552,7 @@ public class HoldingsImportService
         }
 
         context.OtherManagers = managers;
-        _logger.LogInformation("Parsed other-manager mappings for {Count} filings", managers.Count);
+        _logger.LogDebug("Parsed other-manager mappings for {Count} filings", managers.Count);
     }
 
     /// <summary>
@@ -1607,7 +1607,7 @@ public class HoldingsImportService
             pair => pair.Value.OrderBy(item => item.Sort).Select(item => item.Identity).ToList(),
             StringComparer.OrdinalIgnoreCase
         );
-        _logger.LogInformation(
+        _logger.LogDebug(
             "Parsed cover-page other-manager lists for {Count} filings",
             context.CoverPageOtherManagers.Count
         );
@@ -1811,7 +1811,8 @@ public class HoldingsImportService
                     .Where(m => staleIds.Contains(m.Id))
                     .ExecuteDeleteAsync(cancellationToken);
 
-        _logger.LogInformation(
+        _logger.Log(
+            removed > 0 ? LogLevel.Information : LogLevel.Debug,
             "Stored {Count} other-manager row(s) across {Filings} filing(s), removing {Removed} stale row(s)",
             deduped.Count,
             accessions.Count,
@@ -3688,7 +3689,7 @@ public class HoldingsImportService
         );
         var synced = await RefreshFilingSummaries(dbContext, affected, context, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
-        _logger.LogInformation(
+        _logger.LogDebug(
             "Synced {Count} filing summaries across {Pairs} (holder, quarter) pair(s)",
             synced,
             affected.Count

@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using Equibles.Sec.FinancialFacts.Data;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
@@ -12,6 +13,16 @@ namespace Equibles.Sec.FinancialFacts.Repositories;
 /// </summary>
 public static class BankTopLineFacts
 {
+    /// <summary>What an issuer's filings prove of its sums, with the lines around its provision that the read also held.</summary>
+    /// <param name="Proof"><see cref="BankSumProof.None"/> for an ordinary bank, which can still have lines.</param>
+    /// <param name="ProvisionLines">
+    /// Every fetched row under <see cref="BankProvisionLines.Tags"/>, as stored: a filing's disagreeing amounts all stay.
+    /// </param>
+    public sealed record ProofReading(
+        BankSumProof Proof,
+        IReadOnlyList<(string Tag, FinancialFact Fact)> ProvisionLines
+    );
+
     public sealed record Components(
         List<FinancialFact> NetInterestIncome,
         List<FinancialFact> NoninterestIncome,
@@ -23,6 +34,21 @@ public static class BankTopLineFacts
 
         /// <summary>What the filings' other lines prove of the sums.</summary>
         public BankSumProof Proof { get; private init; } = BankSumProof.None;
+
+        /// <summary>
+        /// The rows of <see cref="ProofReading.ProvisionLines"/>. Only a load fills them, so parts put together by a
+        /// caller have none.
+        /// </summary>
+        [JsonIgnore]
+        public IReadOnlyList<(string Tag, FinancialFact Fact)> ProvisionLines
+        {
+            get;
+            private init;
+        } = [];
+
+        internal Components WithProvisionLines(
+            IReadOnlyList<(string Tag, FinancialFact Fact)> provisionLines
+        ) => this with { ProvisionLines = provisionLines };
 
         /// <summary>Classify canonical annual revenue against these already loaded filing components.</summary>
         public Func<FinancialFact, BankRevenueBasis?> ReadAnnualBasis() =>
@@ -381,13 +407,15 @@ public static class BankTopLineFacts
             .ToList();
         if (supported.Count != 0)
             foreach (
-                var (id, proof) in await LoadProofs(
+                var (id, reading) in await LoadProofReadings(
                     financialFactRepository,
                     supported,
                     cancellationToken
                 )
             )
-                components[id] = components[id].With(proof);
+                components[id] = components[id]
+                    .With(reading.Proof)
+                    .WithProvisionLines(reading.ProvisionLines);
         return components;
 
         List<FinancialFact> Of(Guid id, HashSet<(FactTaxonomy, string)> part) =>
@@ -396,6 +424,19 @@ public static class BankTopLineFacts
 
     /// <summary>What the banks' filings prove of their sums, read once for all of them.</summary>
     public static async Task<Dictionary<Guid, BankSumProof>> LoadProofs(
+        FinancialFactRepository financialFactRepository,
+        IReadOnlyCollection<Guid> issuerIds,
+        CancellationToken cancellationToken = default
+    ) =>
+        (
+            await LoadProofReadings(financialFactRepository, issuerIds, cancellationToken)
+        ).ToDictionary(reading => reading.Key, reading => reading.Value.Proof);
+
+    /// <summary>
+    /// <see cref="LoadProofs"/> with the provision lines of the same read, for a caller that would otherwise query
+    /// them again. An issuer without any stored evidence line has no entry.
+    /// </summary>
+    public static async Task<Dictionary<Guid, ProofReading>> LoadProofReadings(
         FinancialFactRepository financialFactRepository,
         IReadOnlyCollection<Guid> issuerIds,
         CancellationToken cancellationToken = default
@@ -416,7 +457,7 @@ public static class BankTopLineFacts
             .GroupBy(f => f.EquityIssuerId)
             .ToDictionary(
                 own => own.Key,
-                own => own.Select(f => (tagById[f.FinancialConceptId], f)).ToList()
+                own => own.Select(f => (Tag: tagById[f.FinancialConceptId], Fact: f)).ToList()
             );
         var candidates = byIssuer
             .Values.SelectMany(BankSumProof.ComponentStatementAccessions)
@@ -425,8 +466,6 @@ public static class BankTopLineFacts
             .Values.SelectMany(BankSumProof.CandidateNegativeRevenueDocuments)
             .Distinct()
             .ToList();
-        if (candidates.Count == 0 && signedDocuments.Count == 0)
-            return byIssuer.ToDictionary(pair => pair.Key, pair => BankSumProof.Of(pair.Value));
 
         // A reconciled loss can need a source receipt without needing a statement read.
         var (statements, held) =
@@ -453,13 +492,15 @@ public static class BankTopLineFacts
         var heldByIssuer = held.ToLookup(filing => filing.EquityIssuerId);
         return byIssuer.ToDictionary(
             pair => pair.Key,
-            pair =>
+            pair => new ProofReading(
                 BankSumProof.OfWithOwnership(
                     pair.Value,
                     byStatementIssuer[pair.Key].ToList(),
                     signedFilings: signedByIssuer[pair.Key].ToList(),
                     heldFilings: heldByIssuer[pair.Key].ToList()
-                )
+                ),
+                [.. pair.Value.Where(line => BankProvisionLines.Tags.Contains(line.Tag))]
+            )
         );
     }
 

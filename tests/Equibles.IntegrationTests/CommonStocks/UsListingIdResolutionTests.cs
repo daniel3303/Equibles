@@ -96,6 +96,57 @@ public class UsListingIdResolutionTests : IDisposable
             .Be("Second owner");
     }
 
+    // A former owner that trades on is named by its ticker of today, not as a company that ended.
+    [Fact]
+    public async Task TwoFormerOwners_OneRenamed_IsNamedByItsCurrentTicker()
+    {
+        var departed = Departed("TWICE", "Departed Corp", "4211", new DateOnly(2004, 5, 6));
+        var renamed = Trading("NEWT", "Renamed Co", "4212");
+        var former = UsEquityDirectory.GetOrAddListing(renamed, "TWICE");
+        former.Active = false;
+        former.DelistedOn = new DateOnly(2020, 6, 1);
+        await Seed(departed, renamed);
+
+        var (_, error) = await _repository.ResolveByTickerIncludingDelisted("TWICE");
+
+        error
+            .Should()
+            .Be(
+                "Listed security 'TWICE' is ambiguous. Name the listing by its ID: "
+                    + $"Departed Corp (TWICE), delisted on 2004-05-06, listing ID {Id(departed)}; "
+                    + $"Renamed Co (TWICE), now listed as NEWT, listing ID {former.Id}."
+            );
+    }
+
+    [Fact]
+    public async Task MoreThanFiveFormerOwners_NamesTheFirstFiveAndSaysThereAreMore()
+    {
+        var owners = Enumerable
+            .Range(1, 6)
+            .Select(index =>
+                Departed("OFTEN", $"Owner {index}", $"422{index}", new DateOnly(2000 + index, 1, 2))
+            )
+            .ToArray();
+        await Seed([.. owners.Reverse()]);
+
+        var (_, error) = await _repository.ResolveByTickerIncludingDelisted("OFTEN");
+
+        error
+            .Should()
+            .Be(
+                "Listed security 'OFTEN' is ambiguous. Name the listing by its ID: "
+                    + string.Join(
+                        "; ",
+                        owners
+                            .Take(5)
+                            .Select(owner =>
+                                $"{owner.Name} (OFTEN), delisted on {owner.Presentation.Listing.DelistedOn:yyyy-MM-dd}, listing ID {Id(owner)}"
+                            )
+                    )
+                    + ", among others."
+            );
+    }
+
     [Fact]
     public async Task UnknownOrForeignId_IsRefusedAsNoUsListing()
     {
@@ -193,6 +244,63 @@ public class UsListingIdResolutionTests : IDisposable
         (await _repository.ResolveByTickerIncludingDelisted(closed.Id.ToString()))
             .Stock!.Name.Should()
             .Be("Fund trust");
+    }
+
+    [Theory]
+    [InlineData(null, 2, true)]
+    [InlineData("investment", 0, true)]
+    [InlineData("Investment", 1, true)]
+    [InlineData(null, 1, false)]
+    [InlineData(null, 0, false)]
+    public async Task DepartedLine_OnlyFallsBackToCompanyHistoryWhenTheIssuerCanStandForIt(
+        string entityType,
+        int referenceCount,
+        bool refused
+    )
+    {
+        string[] references = ["REFONE", "REFTWO"];
+        references = references[..referenceCount];
+        var issuer = EquityIssuerSeed.Create(
+            Ticker: "MAINF",
+            Name: "Registrant",
+            Cik: "4711",
+            SecondaryTickers: [.. references],
+            ReferenceTickers: [.. references]
+        );
+        issuer.EntityType = entityType;
+        var departed = UsEquityDirectory.GetOrAddListing(issuer, "ENDED");
+        departed.Active = false;
+        departed.DelistedOn = new DateOnly(2020, 6, 9);
+        await Seed(issuer);
+
+        var (stock, ticker, error) = await _repository.ResolveByTickerForHistory($"{departed.Id}");
+        if (refused)
+        {
+            stock.Should().BeNull();
+            ticker.Should().BeNull();
+            error
+                .Should()
+                .Be(
+                    $"{UsListingId.Describe(issuer.Name, departed)}: this data is kept for the company as a whole, so it cannot be read for this one listing."
+                );
+        }
+        else
+        {
+            stock!.Id.Should().Be(issuer.Id);
+            ticker.Should().Be("MAINF");
+            error.Should().BeNull();
+        }
+
+        foreach (var reference in references)
+        {
+            var active = Line(issuer, reference);
+            var (owner, readTicker, activeError) = await _repository.ResolveByTickerForHistory(
+                $"{active.Id}"
+            );
+            owner!.Id.Should().Be(issuer.Id);
+            readTicker.Should().Be(reference);
+            activeError.Should().BeNull();
+        }
     }
 
     // Recorded dates come first. A missing one is taken from another holder of the ticker, since two never hold it at once.
