@@ -1364,7 +1364,8 @@ public class FinancialFactsToolsBankRevenueTests : ParadeDbMcpTestBase
             .Append(revenue, rejectNegative: true)
             .Should()
             .ContainSingle(row => row.FiscalYear == 2021 && row.FiscalPeriod == SecFiscalPeriod.Q4)
-            .Which.Value.Should().Be(1_200_000m);
+            .Which.Value.Should()
+            .Be(1_200_000m);
         var (facts, ranks, withheld) = bank.Read(
             revenue,
             new Dictionary<Guid, int> { [revenueId] = 0 },
@@ -1394,20 +1395,27 @@ public class FinancialFactsToolsBankRevenueTests : ParadeDbMcpTestBase
         var annual = baseline.Single(IsAnnual);
         annual.FinancialConceptId.Should().Be(BankTopLine.ConceptId);
         annual.Value.Should().Be(400_000_000m);
-        var fourth = baseline.Should()
+        var fourth = baseline
+            .Should()
             .ContainSingle(row => row.FiscalYear == 2021 && row.FiscalPeriod == SecFiscalPeriod.Q4)
             .Which;
         fourth.Value.Should().Be(115_000_000m);
         fourth.WorkedOutFrom[0].Should().BeSameAs(annual);
         fourth.WorkedOutFrom.Skip(1).Should().Contain(row => row.FiscalYear == 2022);
         fourth.BankPeriods.Should().NotBeNull();
-        fourth.BankPeriods.Kind.Should().Be(
-            shape == "aligned-year" ? BankPeriodMatchKind.AlignedYear : BankPeriodMatchKind.NineMonths
-        );
+        fourth
+            .BankPeriods.Kind.Should()
+            .Be(
+                shape == "aligned-year"
+                    ? BankPeriodMatchKind.AlignedYear
+                    : BankPeriodMatchKind.NineMonths
+            );
         LateYearFourthQuarter.Withheld(baseline, facts).Should().Contain(fourth);
         var recovered = Pick(true);
         recovered.Single(IsAnnual).Should().BeSameAs(annual);
-        recovered.Should().NotContain(row => row.FiscalYear == 2021 && row.FiscalPeriod == SecFiscalPeriod.Q4);
+        recovered
+            .Should()
+            .NotContain(row => row.FiscalYear == 2021 && row.FiscalPeriod == SecFiscalPeriod.Q4);
 
         using var assertions = new AssertionScope();
         foreach (var option in new[] { null, new AsFirstFiledRevenueQuarterOptIn(true) })
@@ -1421,22 +1429,38 @@ public class FinancialFactsToolsBankRevenueTests : ParadeDbMcpTestBase
 
             var statements = StatementSut(option);
             var before = await statements.GetFinancialStatement(
-                "BANK", "income", 2021, "Q4", asOf: "2023-03-05"
+                "BANK",
+                "income",
+                2021,
+                "Q4",
+                asOf: "2023-03-05"
             );
             before.Should().NotContain("$1,200,000").And.NotContain("$115,000,000");
             if (shape == "aligned-year")
             {
                 var beforeShift = await statements.GetFinancialStatement(
-                    "BANK", "income", 2021, "Q4", asOf: "2023-03-06"
+                    "BANK",
+                    "income",
+                    2021,
+                    "Q4",
+                    asOf: "2023-03-06"
                 );
                 beforeShift.Should().Contain("| $24,000,000 | USD | Derived quarter |");
                 if (yearsFromReports)
                     beforeShift.Should().NotContain("| Revenue |");
                 else
-                    beforeShift.Should().Contain("| Revenue | $115,000,000 | USD | Derived quarter |");
+                    beforeShift
+                        .Should()
+                        .Contain("| Revenue | $115,000,000 | USD | Derived quarter |");
             }
             var cutoff = shape == "aligned-year" ? "2024-03-06" : "2023-03-06";
-            var on = await statements.GetFinancialStatement("BANK", "income", 2021, "Q4", asOf: cutoff);
+            var on = await statements.GetFinancialStatement(
+                "BANK",
+                "income",
+                2021,
+                "Q4",
+                asOf: cutoff
+            );
             var current = await statements.GetFinancialStatement("BANK", "income", 2021, "Q4");
             foreach (var statement in new[] { on, current })
             {
@@ -1444,7 +1468,9 @@ public class FinancialFactsToolsBankRevenueTests : ParadeDbMcpTestBase
                 if (yearsFromReports)
                     statement.Should().NotContain("| Revenue |");
                 else
-                    statement.Should().Contain("| Revenue | $115,000,000 | USD | Derived quarter |");
+                    statement
+                        .Should()
+                        .Contain("| Revenue | $115,000,000 | USD | Derived quarter |");
             }
         }
     }
@@ -1481,7 +1507,10 @@ public class FinancialFactsToolsBankRevenueTests : ParadeDbMcpTestBase
         if (pair.Length > 0)
             rows += $"\n{comparative} 10-Q 2022-11-04 {start} {end} 2022 Q3 {pair}";
         if (shape is "aligned-year" or "nine-months")
-            rows = rows.Replace("NII=310000 NONII=90000 NI", "NII=310000 NONII=90000 GROSS=330000 IE=20000 NI");
+            rows = rows.Replace(
+                "NII=310000 NONII=90000 NI",
+                "NII=310000 NONII=90000 GROSS=330000 IE=20000 NI"
+            );
         if (shape == "aligned-year")
             rows += """
 
@@ -1489,7 +1518,8 @@ public class FinancialFactsToolsBankRevenueTests : ParadeDbMcpTestBase
                 0000000009-24-000001 10-K 2024-03-06 2023-01-01 2023-12-31 2023 FY NII=400000 NONII=110000
                 """;
         if (shape == "nine-months")
-            rows += "\n0000000009-22-000006 10-Q 2022-12-01 2021-01-01 2021-09-30 2022 Q3 NII=225000 NONII=60000 GROSS=240000 IE=15000";
+            rows +=
+                "\n0000000009-22-000006 10-Q 2022-12-01 2021-01-01 2021-09-30 2022 Q3 NII=225000 NONII=60000 GROSS=240000 IE=15000";
         if (shape == "contradicted")
             rows +=
                 "\n0000000009-22-000004 10-Q 2022-12-01 2021-07-01 2021-09-30 2022 Q3 NII=85000";

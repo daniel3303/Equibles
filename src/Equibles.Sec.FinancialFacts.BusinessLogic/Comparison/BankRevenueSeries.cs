@@ -633,12 +633,15 @@ public static class BankRevenueSeries
                 );
             }
 
-            var bankPeriodFourths = baselineFourths.Count == 0
-                ? []
-                : LateYearFourthQuarter.Withheld(
-                    baselineFourths.FindAll(row => row is { Value: > 0m, BankPeriods: not null }),
-                    facts
-                );
+            var bankPeriodFourths =
+                baselineFourths.Count == 0
+                    ? []
+                    : LateYearFourthQuarter.Withheld(
+                        baselineFourths.FindAll(row =>
+                            row is { Value: > 0m, BankPeriods: not null }
+                        ),
+                        facts
+                    );
             var years = new List<FinancialFact>();
             var alignedYears = new List<(FinancialFact Annual, FinancialFact Aligned)>();
             foreach (var year in rows.GroupBy(row => row.FiscalYear))

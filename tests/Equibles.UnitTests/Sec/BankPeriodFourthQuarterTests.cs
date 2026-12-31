@@ -286,15 +286,20 @@ public class BankPeriodFourthQuarterTests
         bool sourceHasOwnLabel
     )
     {
-        var rows = QuarterApart.Replace(ExactQuarter, "")
+        var rows = QuarterApart
+            .Replace(ExactQuarter, "")
             .Replace("first 10-K 2012-02-24", "first 10-K 2013-02-22");
-        rows = (sourceHasOwnLabel
-                ? rows.Replace("2011-04-02 2011-06-30 2011 Q2", "2011-04-02 2011-06-30 2012 Q2")
-                : rows.Replace(
-                    NineMonthsOfQ3,
-                    NineMonthsOfQ3.Replace("q3 10-Q 2011-11-04", "months 10-Q 2012-11-04")
-                        .Replace("2011 Q3", "2012 Q3")
-                ))
+        rows =
+            (
+                sourceHasOwnLabel
+                    ? rows.Replace("2011-04-02 2011-06-30 2011 Q2", "2011-04-02 2011-06-30 2012 Q2")
+                    : rows.Replace(
+                        NineMonthsOfQ3,
+                        NineMonthsOfQ3
+                            .Replace("q3 10-Q 2011-11-04", "months 10-Q 2012-11-04")
+                            .Replace("2011 Q3", "2012 Q3")
+                    )
+            )
             + "\nfirst 10-K 2013-02-22 2012-01-01 2012-12-31 2012 FY NII=600 NONII=200 GROSS=720 IE=120";
 
         var fourth = Series(rows, yearsFromReports: yearsFromReports)
