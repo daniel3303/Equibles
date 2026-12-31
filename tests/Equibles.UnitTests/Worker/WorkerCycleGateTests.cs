@@ -125,7 +125,9 @@ public class WorkerCycleGateTests
     [Fact]
     public async Task PaceStartup_ConsecutiveCallers_SpacesAdmissionsByIntervalWithoutBlockingIdleGap()
     {
-        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 6, 1, 12, 0, 0, TimeSpan.Zero));
+        using var clock = new DelaySignalingClock(
+            new DateTimeOffset(2026, 6, 1, 12, 0, 0, TimeSpan.Zero)
+        );
         using var gate = CreateGate(startupPaceIntervalMs: 250, timeProvider: clock);
 
         // First caller proceeds immediately and sets the next admission window to T+250ms.
@@ -134,17 +136,16 @@ public class WorkerCycleGateTests
 
         var second = gate.PaceStartup(CancellationToken.None);
         var third = gate.PaceStartup(CancellationToken.None);
-        await YieldPendingContinuations();
+        (await clock.WaitForDelay(second)).Should().Be(TimeSpan.FromMilliseconds(250));
         second.IsCompleted.Should().BeFalse();
         third.IsCompleted.Should().BeFalse();
 
         clock.Advance(TimeSpan.FromMilliseconds(249));
-        await YieldPendingContinuations();
         second.IsCompleted.Should().BeFalse();
 
         clock.Advance(TimeSpan.FromMilliseconds(1));
         await second.WaitAsync(TimeSpan.FromSeconds(10));
-        await YieldPendingContinuations();
+        (await clock.WaitForDelay(third)).Should().Be(TimeSpan.FromMilliseconds(250));
         third.IsCompleted.Should().BeFalse();
 
         clock.Advance(TimeSpan.FromMilliseconds(250));
@@ -167,11 +168,51 @@ public class WorkerCycleGateTests
         task.IsCompletedSuccessfully.Should().BeTrue();
     }
 
-    private static async Task YieldPendingContinuations()
+    // The gate reads the clock and then registers its delay. Advancing between the two pushes the delay's due time past
+    // the advance, so nothing would ever fire it; a test must see the registration before it moves the clock.
+    private sealed class DelaySignalingClock(DateTimeOffset start)
+        : FakeTimeProvider(start),
+            IDisposable
     {
-        for (var i = 0; i < 5; i++)
+        private readonly SemaphoreSlim _registeredDelays = new(0);
+        private TimeSpan _lastDelay;
+
+        public override ITimer CreateTimer(
+            TimerCallback callback,
+            object state,
+            TimeSpan dueTime,
+            TimeSpan period
+        )
         {
-            await Task.Yield();
+            var timer = base.CreateTimer(callback, state, dueTime, period);
+            if (dueTime != Timeout.InfiniteTimeSpan)
+            {
+                _lastDelay = dueTime;
+                _registeredDelays.Release();
+            }
+
+            return timer;
         }
+
+        // Returns the delay's length because a caller released too early completes on another thread, where checking its
+        // task right after an advance can miss it.
+        public async Task<TimeSpan> WaitForDelay(Task caller)
+        {
+            using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            var registered = _registeredDelays.WaitAsync(limit.Token);
+
+            // A caller admitted without a delay never registers one, so its completion ends the wait too.
+            await Task.WhenAny(registered, caller);
+            await limit.CancelAsync();
+            await registered.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+
+            caller.IsCompleted.Should().BeFalse("the caller must wait for its delay");
+            registered
+                .IsCompletedSuccessfully.Should()
+                .BeTrue("the caller must register its delay within 10 seconds");
+            return _lastDelay;
+        }
+
+        public void Dispose() => _registeredDelays.Dispose();
     }
 }

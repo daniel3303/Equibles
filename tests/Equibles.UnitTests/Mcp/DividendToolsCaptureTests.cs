@@ -1,6 +1,7 @@
 using Equibles.CommonStocks.Data;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
+using Equibles.Core.Contracts;
 using Equibles.CorporateActions.Data;
 using Equibles.CorporateActions.Data.Models;
 using Equibles.CorporateActions.Repositories;
@@ -235,6 +236,98 @@ public class DividendToolsCaptureTests
         }
     }
 
+    [Fact]
+    public async Task GetDividendHistory_WithoutTypeReader_AnswersExactlyAsBefore()
+    {
+        await using var ctx = NewContext();
+        SeedTyped(ctx);
+
+        using var scope = McpResultCapture.Begin();
+        var text = await Tools(ctx).GetDividendHistory("AAPL", maxResults: 2);
+
+        text.ReplaceLineEndings("\n")
+            .Should()
+            .Be(
+                "Dividend history for Apple Inc. (AAPL) by ex-dividend date, newest first:\n\n"
+                    + "Ex-Date | Cash Per Share\n"
+                    + "--------|-----------------\n"
+                    + "2025-11-10 | $0.26\n"
+                    + "2025-08-11 | $1.00\n\n"
+                    + "_Showing results 1-2 of 4 - raise maxResults (max 500) or pass offset=2 to continue._\n"
+            );
+        scope.Get<DividendHistoryCapture>().Types.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task GetDividendHistory_WithTypeReader_StatesTypeAndSpecialPartOfEveryPayment()
+    {
+        await using var ctx = NewContext();
+        var (listingId, rows) = SeedTyped(ctx);
+        var reader = Substitute.For<IDividendTypeReader>();
+        IReadOnlyCollection<DividendTypePayment> asked = null;
+        reader
+            .Read(
+                listingId,
+                Arg.Do<IReadOnlyCollection<DividendTypePayment>>(payments => asked = payments),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(
+                new Dictionary<Guid, StatedDividendType>
+                {
+                    [rows[0].Id] = new(DividendType.Regular, 0m),
+                    [rows[1].Id] = new(DividendType.Special, 1m),
+                    [rows[2].Id] = new(DividendType.Mixed, 0.5m),
+                }
+            );
+
+        using var scope = McpResultCapture.Begin();
+        var text = await Tools(ctx, dividendTypes: reader).GetDividendHistory("AAPL");
+
+        text.Should()
+            .Contain("Ex-Date | Cash Per Share | Type | Of Which Special")
+            .And.Contain("2025-11-10 | $0.26 | Regular | $0.00")
+            .And.Contain("2025-08-11 | $1.00 | Special | $1.00")
+            .And.Contain("2025-05-12 | $0.76 | Mixed | $0.50")
+            .And.Contain("2025-02-10 | $0.25 | Unknown | -");
+        asked
+            .Should()
+            .Equal(
+                rows.Select(row => new DividendTypePayment(
+                    row.Id,
+                    row.ExDate,
+                    "USD",
+                    row.AmountPerShare
+                ))
+            );
+        var types = scope.Get<DividendHistoryCapture>().Types;
+        types.Should().HaveCount(4);
+        types[rows[2].Id].Should().Be(new StatedDividendType(DividendType.Mixed, 0.5m));
+        types[rows[3].Id].Should().Be(StatedDividendType.Unknown);
+    }
+
+    // Four cash payments of one US listing, newest first.
+    private static (Guid ListingId, List<CashDividend> Rows) SeedTyped(
+        EquiblesFinancialDbContext ctx
+    )
+    {
+        var stock = EquityIssuerSeed.Create(Ticker: "AAPL", Name: "Apple Inc.", Cik: "0000320193");
+        ctx.Add(stock);
+        ctx.SaveChanges();
+        var listingId = stock.Presentation.Listing.Id;
+        List<CashDividend> rows =
+        [
+            Dividend(stock.Id, listingId, "USD", new DateOnly(2025, 11, 10), 0.26m),
+            Dividend(stock.Id, listingId, "USD", new DateOnly(2025, 8, 11), 1m),
+            Dividend(stock.Id, listingId, "USD", new DateOnly(2025, 5, 12), 0.76m),
+            Dividend(stock.Id, listingId, "USD", new DateOnly(2025, 2, 10), 0.25m),
+        ];
+        foreach (var row in rows)
+            row.InKindPerShare = 0m;
+        ctx.AddRange(rows);
+        ctx.SaveChanges();
+        return (listingId, rows);
+    }
+
     private static CashDividend Dividend(
         Guid issuerId,
         Guid listingId,
@@ -254,14 +347,16 @@ public class DividendToolsCaptureTests
 
     private static DividendTools Tools(
         EquiblesFinancialDbContext ctx,
-        IRetiredTickerSource retiredTickers = null
+        IRetiredTickerSource retiredTickers = null,
+        IDividendTypeReader dividendTypes = null
     ) =>
         new(
             new CashDividendRepository(ctx),
             new EquityIssuerRepository(ctx),
             new ErrorManager(null),
             NullLogger<DividendTools>.Instance,
-            retiredTickers: retiredTickers
+            retiredTickers: retiredTickers,
+            dividendTypes: dividendTypes
         );
 
     private static EquiblesFinancialDbContext NewContext()

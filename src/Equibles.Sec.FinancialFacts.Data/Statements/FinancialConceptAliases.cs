@@ -276,6 +276,9 @@ public static class FinancialConceptAliases
             I("CurrentFinancialAssetsAtFairValueThroughOtherComprehensiveIncome"),
         ],
         ["current-financial-assets-amortised-cost"] = [I("CurrentFinancialAssetsAtAmortisedCost")],
+        // The tags with no due date or combined with notes, loans or other receivables stand in only where a balance
+        // sheet presents them as this line (AnchoredStandIns.AccountsReceivable, CombinedReceivables): beside the tags
+        // here they often hold a note's figure.
         ["accounts-receivable"] =
         [
             G("AccountsReceivableNetCurrent"),
