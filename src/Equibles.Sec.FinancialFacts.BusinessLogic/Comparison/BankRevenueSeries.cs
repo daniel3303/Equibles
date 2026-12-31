@@ -633,27 +633,31 @@ public static class BankRevenueSeries
                 );
             }
 
+            // A bank quarter can cancel to zero and still prove the annual measure.
             var bankPeriodFourths =
                 baselineFourths.Count == 0
                     ? []
                     : LateYearFourthQuarter.Withheld(
-                        baselineFourths.FindAll(row =>
-                            row is { Value: > 0m, BankPeriods: not null }
-                        ),
+                        baselineFourths.FindAll(row => row.BankPeriods != null),
                         facts
                     );
+            var bankYearsWithoutFourth = rows.GroupBy(row => row.FiscalYear)
+                .Where(year => year.All(row => row.FiscalPeriod != SecFiscalPeriod.Q4))
+                .Select(year =>
+                    (
+                        Rows: year,
+                        Annual: year.FirstOrDefault(row =>
+                            row.FiscalPeriod == SecFiscalPeriod.FullYear
+                        )
+                    )
+                )
+                .Where(pair =>
+                    pair.Annual != null && WithheldBankRevenue.ShowsTheSum(pair.Annual, facts)
+                );
             var years = new List<FinancialFact>();
             var alignedYears = new List<(FinancialFact Annual, FinancialFact Aligned)>();
-            foreach (var year in rows.GroupBy(row => row.FiscalYear))
+            foreach (var (year, annual) in bankYearsWithoutFourth)
             {
-                if (
-                    year.Any(row => row.FiscalPeriod == SecFiscalPeriod.Q4)
-                    || year.FirstOrDefault(row => row.FiscalPeriod == SecFiscalPeriod.FullYear)
-                        is not { } annual
-                    || !WithheldBankRevenue.ShowsTheSum(annual, facts)
-                )
-                    continue;
-
                 var hasQuarters = others.All(period =>
                     year.Any(row => WithheldBankRevenue.IsQuarterOf(row, annual, period))
                     || ContradictedQuarters()
