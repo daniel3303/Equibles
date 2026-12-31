@@ -92,10 +92,10 @@ public class DelayedTradeBarWriter(
         else if (VenuePriceSource.IsVenueOwned(stored))
         {
             var record =
-                provisional?.PriceIds.Contains(stored.Id) == true
+                provisional is { } settle && settle.PriceIds.Contains(stored.Id)
                     ? await ProvisionalRecord(
                         scope.ServiceProvider,
-                        provisional.MarketCode,
+                        settle.MarketCode,
                         stored,
                         cancellationToken
                     )
@@ -114,14 +114,16 @@ public class DelayedTradeBarWriter(
                     await transaction.RollbackAsync(cancellationToken);
                 return DelayedTradeBarOutcome.Unchanged;
             }
-            // The adjusted close of a provisional bar was scaled from its neighbours, so the factor is kept, not the price.
-            var adjustedClose = record == null ? (decimal?)null : Scaled(bar.Close.Value, stored);
-            Overwrite(stored, bar, sourceKey);
             if (record != null)
             {
-                stored.AdjustedClose = adjustedClose.Value;
+                // The adjusted close of a provisional bar was scaled from its neighbours, so the factor is kept, not the price.
+                var adjustedClose = Scaled(bar.Close.Value, stored);
+                Overwrite(stored, bar, sourceKey);
+                stored.AdjustedClose = adjustedClose;
                 ProvisionalBarRecord.Confirm(record, stored, ownsAdjustment);
             }
+            else
+                Overwrite(stored, bar, sourceKey);
             outcome = DelayedTradeBarOutcome.Rederived;
         }
         // The last trade here is not the closing price a feed bar states, so a session the feed holds as traded keeps its bar.

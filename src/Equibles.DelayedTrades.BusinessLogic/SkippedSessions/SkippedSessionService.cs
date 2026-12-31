@@ -47,10 +47,10 @@ public class SkippedSessionService(
         if (gap is { BarsUnsettled: 0 })
             return new SessionGapResult(SessionGapOutcome.AlreadyAcknowledged, []);
 
-        if (gap == null)
-            ArgumentNullException.ThrowIfNull(passedBy);
-        var fill = NewGap(market, sessionDate, passedBy?.SourceUrl ?? "", passedBy?.TermsUrl ?? "");
-        fill.FileSha256 = passedBy?.FileSha256;
+        // Only a new gap reaches the report below, and without a stored gap the witness is always the later marker.
+        var witness = passedBy ?? gap ?? throw new ArgumentNullException(nameof(passedBy));
+        var fill = NewGap(market, sessionDate, witness.SourceUrl, witness.TermsUrl);
+        fill.FileSha256 = witness.FileSha256;
         var failures = await FillDailyBars(
             scope.ServiceProvider,
             market,
@@ -75,7 +75,7 @@ public class SkippedSessionService(
             partitions,
             fill,
             $"DelayedTradesGap({market.Code})",
-            $"{market.Code} session {sessionDate:yyyy-MM-dd} was skipped by the venue: its previous-session file moved on to {passedBy.PartitionDate:yyyy-MM-dd} and no closing file was kept. "
+            $"{market.Code} session {sessionDate:yyyy-MM-dd} was skipped by the venue: its previous-session file moved on to {witness.PartitionDate:yyyy-MM-dd} and no closing file was kept. "
                 + $"{fill.BarsInserted} missing daily bar(s) filled provisionally from complete readings, {fill.BarsUnsettled} to retry; daily bars already stored are unchanged. "
                 + "The session's minute bars stay missing, and only the venue's own file of it can settle it."
         );
