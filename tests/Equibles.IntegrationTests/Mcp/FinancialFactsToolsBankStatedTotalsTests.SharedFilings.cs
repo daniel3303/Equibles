@@ -506,10 +506,15 @@ public partial class FinancialFactsToolsBankStatedTotalsTests
             params (string Key, decimal Amount)[] expected
         )
         {
-            reading.ProvisionLines.Should().OnlyContain(line => line.Fact.EquityIssuerId == issuerId);
-            reading.ProvisionLines.Select(line => (line.Tag, line.Fact.Value))
+            reading
+                .ProvisionLines.Should()
+                .OnlyContain(line => line.Fact.EquityIssuerId == issuerId);
+            reading
+                .ProvisionLines.Select(line => (line.Tag, line.Fact.Value))
                 .Should()
-                .BeEquivalentTo(expected.Select(line => (RecordedBankQuarters.Tags[line.Key], line.Amount)));
+                .BeEquivalentTo(
+                    expected.Select(line => (RecordedBankQuarters.Tags[line.Key], line.Amount))
+                );
         }
 
         void AssertLoss(BankSumProof proof) =>

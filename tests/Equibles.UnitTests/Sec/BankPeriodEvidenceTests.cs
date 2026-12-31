@@ -72,10 +72,15 @@ public class BankPeriodEvidenceTests
                 .ThenByDescending(f => f.PeriodStart)
                 .Last();
 
-        var evidence = heldFilings == null
-            ? BankSumProof.Of(facts).Periods
-            : BankSumProof.OfWithOwnership(facts, [], signedFilings: [], heldFilings: heldFilings)
-                .Periods;
+        var evidence =
+            heldFilings == null
+                ? BankSumProof.Of(facts).Periods
+                : BankSumProof.OfWithOwnership(
+                    facts,
+                    [],
+                    signedFilings: [],
+                    heldFilings: heldFilings
+                ).Periods;
         return FourthQuarterProof.ReadBankPeriods(
             Newest(new(2011, 12, 31), 350, 380),
             [
@@ -250,13 +255,16 @@ public class BankPeriodEvidenceTests
             "amended 10-K/A 2012-06-01 2011-01-01 2011-12-31 2011 FY "
             + "NII=460 NONII=190 GROSS=580 IE=120 AFTER=420 PROV=40 COST=400 PRETAX=270\n";
         const string day = "2013-02-22";
-        var rows = (closed
-            ? YearApart.Replace(
-                "AFTER=420 PROV=40\nlater",
-                "AFTER=420 PROV=40 COST=400 PRETAX=210\nlater",
-                StringComparison.Ordinal
-            )
-            : YearApart) + amendments;
+        var rows =
+            (
+                closed
+                    ? YearApart.Replace(
+                        "AFTER=420 PROV=40\nlater",
+                        "AFTER=420 PROV=40 COST=400 PRETAX=210\nlater",
+                        StringComparison.Ordinal
+                    )
+                    : YearApart
+            ) + amendments;
         BankPeriodEvidence On(BankPeriodEvidence evidence) => evidence.KnownOn(DateOnly.Parse(day));
 
         var full = Read(rows, holds: facts => Hold(facts, "amended"));
@@ -280,7 +288,17 @@ public class BankPeriodEvidenceTests
         var column = facts.Where(line => line.Fact.AccessionNumber == accession).ToList();
         column.ForEach(line => line.Fact.DocumentId = documentId);
         var fact = column[0].Fact;
-        return [new(documentId, fact.EquityIssuerId, accession, fact.Form, fact.FiledDate, fact.PeriodEnd)];
+        return
+        [
+            new(
+                documentId,
+                fact.EquityIssuerId,
+                accession,
+                fact.Form,
+                fact.FiledDate,
+                fact.PeriodEnd
+            ),
+        ];
     }
 
     // The provision route closes, but the report states the interest income of that very column twice.
