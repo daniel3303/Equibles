@@ -445,10 +445,10 @@ public sealed class StatementPartialRevenueTests : IDisposable
         (line?.Value).Should().Be(hidden ? null : 7_125_000m);
     }
 
-    // Keep-side control for HasContradictedQuarter's BankParts check on a non-fee tag:
-    // a refused gross-interest quarter has no parts and does not count as a contradicted sum.
+    // The second quarter's bank lines refuse its sum and prove nothing of the 7.485 million the other tag states for it.
+    // No fourth quarter comes from a figure that cannot stand itself.
     [Fact]
-    public async Task RevenueLine_AQuartersNetInterestIsRefusedAsGross_KeepsNonFeeTagsQuarter()
+    public async Task RevenueLine_AQuartersNetInterestIsRefusedAsGross_GivesNoFourthQuarter()
     {
         await Seed(
             Without(BankAndItsOtherTag, "NoninterestIncome 2022-04-01")
@@ -460,7 +460,7 @@ public sealed class StatementPartialRevenueTests : IDisposable
                 """
         );
 
-        (await RevenueLine()).Value.Should().Be(7_125_000m);
+        (await RevenueLine()).Should().BeNull();
     }
 
     // The report that moves income between the two parts proves each quarter's sum, and the fourth with them.

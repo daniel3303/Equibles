@@ -13,11 +13,20 @@ public sealed class WithheldBankRevenue
     public static readonly WithheldBankRevenue None = new([], []);
     private readonly HashSet<FinancialFact> _lines;
     private readonly List<FinancialFact> _zeros;
+    private readonly BankSumProof _proof;
+    private readonly IReadOnlyDictionary<Guid, FinancialConceptAliases.ConceptRef> _concepts;
 
-    private WithheldBankRevenue(HashSet<FinancialFact> lines, List<FinancialFact> zeros)
+    private WithheldBankRevenue(
+        HashSet<FinancialFact> lines,
+        List<FinancialFact> zeros,
+        BankSumProof proof = null,
+        IReadOnlyDictionary<Guid, FinancialConceptAliases.ConceptRef> concepts = null
+    )
     {
         _lines = lines;
         _zeros = zeros;
+        _proof = proof;
+        _concepts = concepts;
     }
 
     /// <summary>Judge an issuer's revenue after the bank fold has supplied its totals.</summary>
@@ -78,7 +87,9 @@ public sealed class WithheldBankRevenue
     public WithheldBankRevenue And(IEnumerable<FinancialFact> more) =>
         new(
             _lines.Concat(more).ToHashSet<FinancialFact>(ReferenceEqualityComparer.Instance),
-            _zeros
+            _zeros,
+            _proof,
+            _concepts
         );
 
     /// <summary>
@@ -87,12 +98,65 @@ public sealed class WithheldBankRevenue
     /// (<see cref="KeepPlaces"/>).
     /// </summary>
     public WithheldBankRevenue AndFiledZeros(IEnumerable<FinancialFact> zeros) =>
-        new(_lines, [.. _zeros, .. zeros]);
+        new(_lines, [.. _zeros, .. zeros], _proof, _concepts);
+
+    /// <summary>
+    /// The same figures, with every row a reader works out or restores later judged like the tags it started from
+    /// (<see cref="BankSumProof.WithholdsRevenue"/>). For the current reading only.
+    /// </summary>
+    public WithheldBankRevenue JudgedBy(
+        BankSumProof proof,
+        IReadOnlyDictionary<Guid, FinancialConceptAliases.ConceptRef> concepts
+    ) => proof.JudgesRevenue ? new(_lines, _zeros, proof, concepts) : this;
+
+    /// <summary>The rows without one that cannot stand beside a refused sum, or that comes from a figure that cannot.</summary>
+    public List<FinancialFact> Standing(List<FinancialFact> rows) =>
+        _proof == null ? rows : rows.FindAll(row => !_proof.WithholdsRevenue(row, _concepts));
+
+    /// <summary>
+    /// The rows after a reader replaced some of them, each beside its own: a replacement that cannot stand gives its
+    /// place back.
+    /// </summary>
+    public List<FinancialFact> Standing(
+        IReadOnlyList<FinancialFact> rows,
+        IReadOnlyList<FinancialFact> replaced
+    ) =>
+        _proof == null
+            ? [.. replaced]
+            :
+            [
+                .. rows.Zip(
+                    replaced,
+                    (own, other) => _proof.WithholdsRevenue(other, _concepts) ? own : other
+                ),
+            ];
 
     public List<FinancialFact> Without(List<FinancialFact> facts) =>
         _lines.Count == 0 ? facts : facts.FindAll(f => !_lines.Contains(f));
 
     private IEnumerable<FinancialFact> All => _lines.Concat(_zeros);
+
+    /// <summary>
+    /// Whether a tag left out beside a refused sum was the only figure of the sum's exact dates. A proven sum then has to
+    /// be shown, also in a year that keeps other tags.
+    /// </summary>
+    public bool LeavesEmpty(FinancialFact sum, List<FinancialFact> facts) =>
+        _proof != null && LeavesEmpty(sum, _lines, facts, _proof);
+
+    internal static bool LeavesEmpty(
+        FinancialFact sum,
+        IEnumerable<FinancialFact> leftOut,
+        List<FinancialFact> facts,
+        BankSumProof proof
+    )
+    {
+        var period = RevenuePeriod.Of(sum);
+        return leftOut.Any(f =>
+                f.FinancialConceptId != BankTopLine.ConceptId
+                && RevenuePeriod.Of(f) == period
+                && proof.RefusesRevenueOf(f)
+            ) && !facts.Exists(f => RevenuePeriod.Of(f) == period);
+    }
 
     /// <summary>The withheld fiscal years.</summary>
     public IEnumerable<FinancialFact> Years =>
@@ -181,6 +245,7 @@ public sealed class WithheldBankRevenue
     /// <summary>A derived quarter cannot fill a withheld span, nor an older comparative take its label.</summary>
     public List<FinancialFact> Filter(List<FinancialFact> rows, List<FinancialFact> facts)
     {
+        rows = Standing(rows);
         if (_lines.Count == 0)
             return rows;
         var quarters = QuartersOf(_lines, facts);
@@ -189,7 +254,12 @@ public sealed class WithheldBankRevenue
                 q.EquityIssuerId == row.EquityIssuerId
                 && q.Unit == row.Unit
                 && (
-                    (q.PeriodEnd == row.PeriodEnd && StatementQuarterDerivation.IsDerived(row))
+                    (
+                        q.PeriodEnd == row.PeriodEnd
+                        && StatementQuarterDerivation.IsDerived(row)
+                        // A quarter whose tag or sum cannot stand can have a proof of its own.
+                        && _proof?.ProvesRemainder(row, _concepts) != true
+                    )
                     || (
                         q.FiscalYear == row.FiscalYear
                         && q.FiscalPeriod == row.FiscalPeriod
