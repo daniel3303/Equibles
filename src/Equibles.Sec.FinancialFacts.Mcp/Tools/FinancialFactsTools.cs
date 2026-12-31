@@ -879,10 +879,16 @@ public class FinancialFactsTools
                 // What the answer goes on to check, sum up and compare is the rows without the noted ones.
                 var shown = printed.Where(f => noted.Of(f) == null).ToList();
                 var shownNoted = printed.Where(f => noted.Of(f) != null).ToList();
+                // A quarter whose zero another form states is missing because of the filter, whatever its year measures.
+                bool IsCutByForm(FinancialFact f) =>
+                    formFilter != null
+                    && StatementTableForms.Filed(f.Form) != formFilter
+                    && bank.Proof.WithholdsFiledZero(f);
                 var emptyQuarters = OtherBasisNote(
                     stock,
                     (bank?.OnAnotherBasis(withheld, facts, picked) ?? []).Where(f =>
                         InRequestedSpan(f)
+                        && !IsCutByForm(f)
                         && (
                             printed.Count == perPeriod.Count || f.PeriodEnd >= printed[^1].PeriodEnd
                         )
@@ -1263,8 +1269,11 @@ public class FinancialFactsTools
                 withheld,
                 bankPeriods
             );
-        return withheld.Filter(
-            FlowFactRows.Pick(facts, conceptPriority, asOriginallyReported, formFilter),
+        return withheld.KeepPlaces(
+            withheld.Filter(
+                FlowFactRows.Pick(facts, conceptPriority, asOriginallyReported, formFilter),
+                facts
+            ),
             facts
         );
     }
