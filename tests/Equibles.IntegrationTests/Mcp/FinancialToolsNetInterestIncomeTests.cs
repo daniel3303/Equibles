@@ -685,7 +685,8 @@ public class FinancialToolsNetInterestIncomeTests : ParadeDbMcpTestBase
 
         var q4 = await FactsSut().CompareFinancialFact(["BNKP"], "net-interest-income", 2012, "Q4");
         q4.Should().Contain("No company reported").And.NotContain("$34,067,000");
-        var annual = await FactsSut().CompareFinancialFact(["BNKP"], "net-interest-income", 2012, "FY");
+        var annual = await FactsSut()
+            .CompareFinancialFact(["BNKP"], "net-interest-income", 2012, "FY");
         annual.Should().Contain("$140,000,000");
 
         AddColumn(

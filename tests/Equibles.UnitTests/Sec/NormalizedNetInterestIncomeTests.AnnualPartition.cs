@@ -121,7 +121,9 @@ public partial class NormalizedNetInterestIncomeTests
         reading.Facts.Should().NotContain(f => f.FiscalPeriod == SecFiscalPeriod.Q4);
         reading
             .WithheldPeriods.Should()
-            .Contain(p => p.Start == new DateOnly(2011, 10, 1) && p.End == new DateOnly(2011, 12, 31));
+            .Contain(p =>
+                p.Start == new DateOnly(2011, 10, 1) && p.End == new DateOnly(2011, 12, 31)
+            );
     }
 
     [Theory]
@@ -175,7 +177,8 @@ public partial class NormalizedNetInterestIncomeTests
             .WithheldPeriods.Any(p =>
                 p.Start == new DateOnly(2011, 10, 1) && p.End == new DateOnly(2011, 12, 31)
             )
-            .Should().Be(!expected);
+            .Should()
+            .Be(!expected);
         reading.Facts.Should().Contain(f => f.Value == 33_321_000m);
     }
 
