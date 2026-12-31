@@ -1184,10 +1184,14 @@ public class RagSearchTools
         if (resolved.Count == 0)
             return string.Join("\n", unresolved.Select(u => u.Error));
 
+        // Bound total returned excerpts across both default and explicit per-company limits:
+        // cap at maxResults when it covers at least one hit per company, and otherwise allow
+        // one top hit per company so smaller maxResults values never drop later tickers silently.
+        var totalBudget = Math.Max(maxResults, resolved.Count);
         var perCompany =
             maxResultsPerCompany > 0
-                ? Math.Min(maxResultsPerCompany, maxResults)
-                : Math.Max(1, (int)Math.Ceiling((double)maxResults / resolved.Count));
+                ? Math.Min(maxResultsPerCompany, totalBudget)
+                : Math.Max(1, (int)Math.Ceiling((double)totalBudget / resolved.Count));
         var targets = resolved
             .Select(item => new CompanySearchTarget(item.Filer, item.Fund))
             .ToList();
@@ -1210,6 +1214,12 @@ public class RagSearchTools
                 McpToolErrorReason.Timeout
             );
 
+        var keptByCompany = TrimToBudget(results, totalBudget);
+        var precomputedAnnotations = await AnnotateMultiCompanyDocuments(
+            keptByCompany,
+            cancellationToken
+        );
+
         var hasFilters = startDate.HasValue || endDate.HasValue || parsedTypes is { Count: > 0 };
         var body = new StringBuilder();
         var outcomes = new List<string>(resolved.Count);
@@ -1219,17 +1229,29 @@ public class RagSearchTools
         {
             var item = resolved[i];
             var result = results[i];
+            var kept = keptByCompany[i];
             var label = item.FilerTicker;
-            if (result.Chunks.Count > 0)
+            if (kept.Count > 0)
             {
-                var context = await _ragManager.BuildContext(
-                    result.Chunks,
-                    includeDocumentIds: true,
-                    maxExcerptChars: maxExcerptChars,
-                    includeExcerptLinks: true,
-                    query: query,
-                    cancellationToken: cancellationToken
-                );
+                var context =
+                    precomputedAnnotations != null
+                        ? await _ragManager.BuildContext(
+                            kept,
+                            includeDocumentIds: true,
+                            maxExcerptChars: maxExcerptChars,
+                            includeExcerptLinks: true,
+                            query: query,
+                            precomputedAnnotations: precomputedAnnotations,
+                            cancellationToken: cancellationToken
+                        )
+                        : await _ragManager.BuildContext(
+                            kept,
+                            includeDocumentIds: true,
+                            maxExcerptChars: maxExcerptChars,
+                            includeExcerptLinks: true,
+                            query: query,
+                            cancellationToken: cancellationToken
+                        );
                 if (totalExcerpts > 0)
                     context = StripContextLeadHeader(context);
                 if (item.Retired != null)
@@ -1237,13 +1259,18 @@ public class RagSearchTools
                 if (body.Length > 0 && !body.ToString().EndsWith('\n'))
                     body.AppendLine();
                 body.Append(context);
-                totalExcerpts += result.Chunks.Count;
+                totalExcerpts += kept.Count;
 
                 var note =
                     result.Unread ? " (partial — some fund passages could not be read)"
                     : result.TimedOut || result.Incomplete ? " (partial — search ran out of time)"
                     : "";
-                outcomes.Add($"- {label}: {result.Chunks.Count} excerpt(s){note}");
+                var trimmed = result.Chunks.Count - kept.Count;
+                var countText =
+                    trimmed > 0
+                        ? $"{kept.Count} of {result.Chunks.Count} excerpt(s) (trimmed by total limit)"
+                        : $"{kept.Count} excerpt(s)";
+                outcomes.Add($"- {label}: {countText}{note}");
             }
             else if (result.TimedOut)
             {
@@ -1299,9 +1326,11 @@ public class RagSearchTools
             body.AppendLine();
         }
 
-        body.AppendLine(
-            $"**Company outcomes** (grouped in requested order, up to {perCompany} excerpt(s) per company):"
-        );
+        var capSummary =
+            totalBudget > maxResults
+                ? $"up to {perCompany} excerpt(s) per company, capped at {totalBudget} total — 1 per company minimum"
+                : $"up to {perCompany} excerpt(s) per company, capped at {totalBudget} total";
+        body.AppendLine($"**Company outcomes** (grouped in requested order, {capSummary}):");
         foreach (var line in outcomes)
             body.AppendLine(line);
         foreach (var (alias, kept) in foldedAliases)
@@ -1316,6 +1345,88 @@ public class RagSearchTools
         }
 
         return body.ToString().TrimEnd();
+    }
+
+    // Round-robin by per-company rank so every matching company keeps its top hit(s) before any
+    // company takes a deeper rank, while total excerpts stay within totalBudget.
+    private static List<List<Chunk>> TrimToBudget(
+        IReadOnlyList<CompanySearchResult> results,
+        int totalBudget
+    )
+    {
+        var totalFound = results.Sum(result => result.Chunks.Count);
+        if (totalFound <= totalBudget)
+            return results.Select(result => result.Chunks).ToList();
+
+        var keptCounts = new int[results.Count];
+        var remaining = totalBudget;
+        while (remaining > 0)
+        {
+            var progressed = false;
+            for (var i = 0; i < results.Count && remaining > 0; i++)
+            {
+                if (keptCounts[i] < results[i].Chunks.Count)
+                {
+                    keptCounts[i]++;
+                    remaining--;
+                    progressed = true;
+                }
+            }
+            if (!progressed)
+                break;
+        }
+
+        var trimmed = new List<List<Chunk>>(results.Count);
+        for (var i = 0; i < results.Count; i++)
+        {
+            var count = keptCounts[i];
+            trimmed.Add(
+                count == results[i].Chunks.Count
+                    ? results[i].Chunks
+                    : results[i].Chunks.GetRange(0, count)
+            );
+        }
+        return trimmed;
+    }
+
+    private static readonly IReadOnlyDictionary<Guid, string> EmptyAnnotations =
+        new Dictionary<Guid, string>();
+
+    // Batch host document annotations once across every returned company block rather than invoking
+    // the annotator inside each company's BuildContext call. On a non-cancellation error, return an
+    // empty dictionary so BuildContext degrades once instead of retrying per company.
+    private async Task<IReadOnlyDictionary<Guid, string>> AnnotateMultiCompanyDocuments(
+        IReadOnlyList<List<Chunk>> keptByCompany,
+        CancellationToken cancellationToken
+    )
+    {
+        if (_metadataAnnotator == null)
+            return null;
+
+        var documents = keptByCompany
+            .SelectMany(chunks => chunks)
+            .Select(chunk => chunk.Document)
+            .Where(document => document != null)
+            .DistinctBy(document => document.Id)
+            .ToList();
+        if (documents.Count == 0)
+            return null;
+
+        cancellationToken.ThrowIfCancellationRequested();
+        try
+        {
+            return await _metadataAnnotator.Annotate(documents, cancellationToken)
+                ?? EmptyAnnotations;
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            _logger.LogWarning(
+                exception,
+                "Annotating {Count} document(s) with host metadata failed",
+                documents.Count
+            );
+            return EmptyAnnotations;
+        }
     }
 
     private static string StripContextLeadHeader(string context)
