@@ -23,12 +23,15 @@ public class ReceivablesLabelTests
     [InlineData(
         "Accounts Receivable (net of allowances of $5,310 and $2,983 at September 30, 2026)"
     )]
-    [InlineData("Accounts and other receivables, net (2025 - $5,452 from related party)")]
     [InlineData("Total accounts receivable")]
     [InlineData("Trade and other receivables, net (note 3)")]
     [InlineData("Trade receivables and unbilled revenues")]
     [InlineData("Accounts receivable and other")]
     [InlineData("Receivables from customers")]
+    [InlineData("Trade accounts and financing receivables, net")]
+    [InlineData("Trade and notes receivables, net of allowance of $25 and $31")]
+    // Made up: a customer item beside loans.
+    [InlineData("Customer and loan receivables")]
     public void IsLine_AccountsTradeOrCustomerReceivables_IsTrue(string label)
     {
         ReceivablesLabel.IsLine(label).Should().BeTrue();
@@ -43,7 +46,16 @@ public class ReceivablesLabelTests
     [InlineData("Receivables from related parties")]
     [InlineData("Accounts receivable from related parties")]
     [InlineData("Accounts receivable - related parties")]
-    // Made up: the party stands in a parenthesis, or after the allowance.
+    // Made up: customers may owe loans, notes or interest too.
+    [InlineData("Loans receivable from customers")]
+    [InlineData("Loans receivable from trade accounts")]
+    [InlineData("Notes receivable - trade")]
+    [InlineData("Trade loans and notes receivable")]
+    [InlineData("Interest receivable from customers and others")]
+    // A party a parenthesis names stays, even beside a figure (NuScale) or a note reference (made up).
+    [InlineData("Accounts and other receivables, net (2025 - $5,452 from related party)")]
+    [InlineData("Accounts receivable (related parties, Note 7)")]
+    // Made up: the party stands alone in a parenthesis, or after the allowance.
     [InlineData("Accounts receivable (related party)")]
     [InlineData("Accounts receivable, net of allowance of $5 - related party")]
     [InlineData("Other receivables, net")]
@@ -100,7 +112,11 @@ public class ReceivablesLabelTests
     [InlineData("Loans held for sale, at fair value", true)]
     [InlineData("Mortgage notes receivable, net", true)]
     [InlineData("Straight-line rent receivables, net", true)]
+    [InlineData("Loans and income tax receivables", true)]
+    [InlineData("Taxes and other receivables", true)]
     [InlineData("Income tax receivable", false)]
+    [InlineData("Corporate tax and other current taxes receivable", false)]
+    [InlineData("Income tax receivable and prepaid income taxes", false)]
     [InlineData("Deferred tax assets, net (Note 8)", false)]
     [InlineData(
         "Unbilled work in progress, net of allowance for credit losses of $5 and $8",
@@ -111,5 +127,20 @@ public class ReceivablesLabelTests
     public void NamesLending_AReceivableNoteOrLoan_IsTrueButForTaxes(string label, bool expected)
     {
         ReceivablesLabel.NamesLending(label).Should().Be(expected);
+    }
+
+    // Made up: unbounded, the patterns take minutes over a label this long that names no receivable.
+    [Fact]
+    public void IsLine_ALabelFarLongerThanAnyFiled_ReadsItsNameAtOnce()
+    {
+        var words = string.Concat(Enumerable.Repeat("accounts (net trade ", 50_000));
+        var read = () =>
+        {
+            ReceivablesLabel.IsLine(words).Should().BeFalse();
+            ReceivablesLabel.NamesLending(words).Should().BeFalse();
+            ReceivablesLabel.IsLine("Accounts receivable, net, " + words).Should().BeTrue();
+        };
+
+        read.ExecutionTime().Should().BeLessThan(TimeSpan.FromSeconds(10));
     }
 }

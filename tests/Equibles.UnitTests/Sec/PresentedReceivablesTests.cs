@@ -205,6 +205,42 @@ public class PresentedReceivablesTests
             .Be(PresentedLine.Presence.Presented);
     }
 
+    // Made up: a later total smaller than the line, or in another section, totals something else.
+    [Theory]
+    [InlineData(20, false)]
+    [InlineData(120, true)]
+    public void PresenceOf_BesideATotalOfOtherReceivables_IsRefused(int total, bool newSection)
+    {
+        var pool = Row(
+            "Total",
+            "Total securitized accounts receivable",
+            total,
+            total: true,
+            taxonomy: "company"
+        );
+        ReportedStatementRow[] others = newSection
+            ? [Row("PoolAbstract", "Securitized receivables:", null, taxonomy: "company"), pool]
+            : [pool];
+
+        PresenceOf(Net, [Row(Net, "Accounts receivable, net", 90m), .. others, CurrentAssets(347m)])
+            .Should()
+            .Be(PresentedLine.Presence.Refused);
+    }
+
+    // Made up: the total covers the line on the newest date and not on the comparative one.
+    [Fact]
+    public void PresenceOf_ATotalBelowTheLineInOneColumn_IsRefused()
+    {
+        var line = Row(Net, "Accounts receivable, net", 90m);
+        line.Values.Add(80m);
+        var total = Row("Total", "Total accounts receivable", 100m, total: true, taxonomy: "x");
+        total.Values.Add(70m);
+
+        PresenceOf(Net, line, total, CurrentAssets(347m))
+            .Should()
+            .Be(PresentedLine.Presence.Refused);
+    }
+
     [Fact]
     public void PresenceOf_TwoRowsOfTheTag_IsRefused()
     {
@@ -255,6 +291,37 @@ public class PresentedReceivablesTests
             )
             .Should()
             .Be(PresentedLine.Presence.Refused);
+    }
+
+    // Made up: with no current assets total, a later total of loans is no total of the line.
+    [Fact]
+    public void PresenceOf_AboveATotalOfLoansOnAnUnclassifiedSheet_IsRefused()
+    {
+        PresenceOf(
+                Net,
+                Row(Net, "Accounts receivable", 75m),
+                Row("Loans", "Total loans receivable", 284m, total: true, taxonomy: "company"),
+                Assets(1_000m)
+            )
+            .Should()
+            .Be(PresentedLine.Presence.Refused);
+    }
+
+    // Lazard (30 September 2026: 843.007M) totals its fees and its customers' receivables above the line; its "Fees" row
+    // is relabelled here, so that a part names a receivable.
+    [Fact]
+    public void PresenceOf_ATotalUnderItsPartsOnAnUnclassifiedSheet_IsPresented()
+    {
+        PresenceOf(
+                Net,
+                Row("AccountsReceivableNetAbstract", "Receivables:", null),
+                Row("AccruedFeesAndOtherRevenueReceivable", "Fees receivable", 606.427m),
+                Row("Customers", "Customers and other", 236.58m, taxonomy: "laz"),
+                Row(Net, "Receivables", 843.007m, total: true),
+                Assets(4_547.91m)
+            )
+            .Should()
+            .Be(PresentedLine.Presence.Presented);
     }
 
     // Trinity's "Receivables, net of allowance" (30 September 2026: 358.4M) is filed as accounts receivable; NNN REIT's

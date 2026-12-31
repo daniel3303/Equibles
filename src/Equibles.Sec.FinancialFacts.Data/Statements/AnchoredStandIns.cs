@@ -300,7 +300,7 @@ public static class AnchoredStandIns
         ReadsSize: false,
         Note: "Accounts receivable may include notes or other receivables where the company files its balance sheet "
             + "line under a tag that combines them.",
-        Marker: "(may incl. other receivables)",
+        Marker: "(may include notes or other receivables)",
         Basis: "May include notes or other receivables",
         Describes: "accounts receivable that may include notes or other receivables",
         Symbol: "r"

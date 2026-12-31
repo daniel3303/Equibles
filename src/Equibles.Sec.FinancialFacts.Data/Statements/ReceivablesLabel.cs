@@ -16,8 +16,11 @@ public static class ReceivablesLabel
 
     private const string OtherKinds = "others?|unbilled|non-?trade|employees?|officers?|directors?";
 
-    // A parenthesis that holds a figure or explains one, and an unclosed one; "(related party)" stays, as it names whose
-    // receivable it is.
+    // A label opens with its name (one recorded label in a thousand passes 287 characters), and the patterns are quadratic.
+    private const int LongestName = 300;
+
+    // A parenthesis that holds a figure or explains one, and an unclosed one. A party it names stays, as it says whose
+    // receivable it is: "(related parties, Note 7)".
     private static readonly Regex Parenthesis = new(
         @"\((?=[^)]*\d|\s*(net|less|note|see|including|includes|allowance))[^)]*(\)|$)",
         Options
@@ -34,11 +37,22 @@ public static class ReceivablesLabel
         Options
     );
 
+    private static readonly Regex Party = new($@"\b({Parties})\b", Options);
+
     private static readonly Regex AccountsReceivable = new(
         @"\baccounts?\b.*\breceivables?\b"
-            + @"|(?<!\bnon[ -]?)\btrade\b(?! (loans?|notes?|financ\w+) receivables?).*\breceivables?\b"
+            + @"|(?<!\bnon[ -]?)\btrade\b.*\breceivables?\b"
             + @"|(?<!\bnon[ -]?)\bcustomers?( (and|or) \w+)? receivables?\b"
             + @"|\breceivables?\W+((due )?from )?(trade|customers?)\b",
+        Options
+    );
+
+    // Lending or interest with no accounts, trade or customer receivables named as an item beside it: customers may owe a
+    // loan too, so "Loans receivable from customers" and "Trade notes receivable" are lending, and "Trade and notes
+    // receivables" is not.
+    private static readonly Regex OnlyLending = new(
+        @"^(?!.*\baccounts?\b.*\breceivables?\b)(?!.*(?<!\b(from|to) )\b(trade|customers?)( receivables?\b|( and| or|,| ?/).*\breceivables?\b))"
+            + @".*\b(loans?|notes?|mortgages?|financ\w+|interest)\b",
         Options
     );
 
@@ -65,7 +79,13 @@ public static class ReceivablesLabel
 
     private static readonly Regex Bare = new(@"^receivables?$", Options);
 
-    private static readonly Regex TaxOnly = new(@"\btax(es)?\b(?!.*\bother\b)", Options);
+    // Every word is of a tax receivable, so "Loans and income tax receivables" and "Taxes and other receivables" are not.
+    private static readonly Regex OnlyTax = new(
+        @"^(?=.*\btax(es)?\b)((tax(es)?|receivables?|income|corporate|federal|state|local|foreign|sales|property|payroll"
+            + @"|withholding|value|added|solar|credits?|refunds?|refundable|recoverable|prepaid|current"
+            + @"|other(?= (\w+ )?tax)|and|or|from|parent)\b\W*)+$",
+        Options
+    );
 
     private static readonly Regex Lending = new(
         @"\breceivables?\b|\bloans?\b(?! (costs?|fees?))|(?<!\btreasury )\bnotes?\b(?! \d)",
@@ -87,18 +107,29 @@ public static class ReceivablesLabel
 
     /// <summary>
     /// True where a label names accounts, trade or customer receivables, whoever owes them: a related party's or a
-    /// securitized pool's too, but not other, unbilled or employee receivables.
+    /// securitized pool's too, but not lending, other, unbilled or employee receivables.
     /// </summary>
     public static bool NamesAccounts(string label) =>
-        NameOf(label) is var name && AccountsReceivable.IsMatch(name) && !OtherKind.IsMatch(name);
+        NameOf(label) is var name
+        && AccountsReceivable.IsMatch(name)
+        && !OnlyLending.IsMatch(name)
+        && !OtherKind.IsMatch(name);
 
     /// <summary>True where a label names any receivable, note or loan other than a tax receivable.</summary>
     public static bool NamesLending(string label) =>
-        NameOf(label) is var name && Lending.IsMatch(name) && !TaxOnly.IsMatch(name);
+        NameOf(label) is var name && Lending.IsMatch(name) && !OnlyTax.IsMatch(name);
 
     private static string NameOf(string label)
     {
-        var name = Parenthesis.Replace(label ?? "", " ").Replace("&", " and ");
+        var name = label ?? "";
+        if (name.Length > LongestName)
+            name = name[..LongestName];
+        name = Parenthesis
+            .Replace(
+                name,
+                held => Party.Match(held.Value) is { Success: true } party ? $", {party} " : " "
+            )
+            .Replace("&", " and ");
         name = Allowance.Replace(name, "");
         name = Regex.Replace(name, @"\s+", " ");
         name = Qualifiers.Replace(name, "");

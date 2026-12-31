@@ -125,7 +125,13 @@ public sealed record PresentedLine(
                 rows,
                 candidates[0]
             ),
-            _ => !HasStrayLine(rows, candidates[0], rows.Count, IsOfMeasure),
+            _ => !HasStrayLine(
+                rows,
+                candidates[0],
+                rows.Count,
+                IsOfMeasure,
+                i => rows[i].IsTotal && i > candidates[0]
+            ),
         };
         return presented ? Presence.Presented : Presence.Refused;
     }
@@ -328,13 +334,14 @@ public sealed record PresentedLine(
 
     // Another row of the measure beside the line, among the rows before end, unless the line totals it (it sits above
     // the line, under the same section header: American Airlines' flight equipment above its total property and
-    // equipment) or it totals the line (it comes after it). Vroom's interest on corporate debt sits under an interest
-    // total stated above it, so it is a part, never the whole.
+    // equipment) or it totals the line (totalsLine: it comes after it). Vroom's interest on corporate debt sits under an
+    // interest total stated above it, so it is a part, never the whole.
     private static bool HasStrayLine(
         List<ReportedStatementRow> rows,
         int at,
         int end,
-        Func<ReportedStatementRow, bool> isOfMeasure
+        Func<ReportedStatementRow, bool> isOfMeasure,
+        Func<int, bool> totalsLine
     )
     {
         var line = rows[at];
@@ -348,8 +355,7 @@ public sealed record PresentedLine(
                 && !row.IsTotal
                 && i < at
                 && !Enumerable.Range(i + 1, at - i - 1).Any(k => rows[k].IsAbstract);
-            var totalOfLine = row.IsTotal && i > at;
-            if (!partOfLine && !totalOfLine)
+            if (!partOfLine && !totalsLine(i))
                 return true;
         }
         return false;
@@ -417,7 +423,7 @@ public sealed record PresentedLine(
     // row may name them (WEX's securitized pool, Metech's related-party row), while notes, taxes or unbilled revenue
     // beside it are lines of their own. A sheet with no current assets total (REITs, lenders, asset managers) says less
     // about which receivables are trade, so there any other receivable, note or loan but a tax refund refuses the line,
-    // and a bare "Receivables" under a combined tag may be loans or rents.
+    // a later total of them included, and a bare "Receivables" under a combined tag may be loans or rents.
     private static bool IsAccountsReceivableLine(List<ReportedStatementRow> rows, int at)
     {
         var line = rows[at];
@@ -431,13 +437,28 @@ public sealed record PresentedLine(
                     rows,
                     at,
                     current,
-                    row => ReceivablesLabel.NamesAccounts(row.Label)
+                    row => ReceivablesLabel.NamesAccounts(row.Label),
+                    i => IsTotalOfLine(rows, at, i)
                 );
         var assets = rows.FindIndex(row => IsUsGaap(row, "Assets"));
         return at < assets
             && (!isBare || line.Concept == AccountsReceivableNet)
-            && !HasStrayLine(rows, at, assets, row => ReceivablesLabel.NamesLending(row.Label));
+            && !HasStrayLine(
+                rows,
+                at,
+                assets,
+                row => ReceivablesLabel.NamesLending(row.Label),
+                _ => false
+            );
     }
+
+    // A total after the line, in the same section, that is no smaller in any column both state: a total of some other
+    // receivables, such as a securitized pool's, can stand there too.
+    private static bool IsTotalOfLine(List<ReportedStatementRow> rows, int at, int i) =>
+        rows[i].IsTotal
+        && i > at
+        && !Enumerable.Range(at + 1, i - at - 1).Any(k => rows[k].IsAbstract)
+        && !rows[at].Values.Zip(rows[i].Values).Any(pair => pair.Second < pair.First);
 
     private static readonly Regex NamesCapitalExpenditures = new(
         "capital expenditure|(propert|plant|fixed asset).*equipment|equipment.*propert|fixed asset",
