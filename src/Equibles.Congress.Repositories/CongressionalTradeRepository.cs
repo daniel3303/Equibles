@@ -22,10 +22,12 @@ public class CongressionalTradeRepository : BaseRepository<CongressionalTrade>
             UsEquityDirectory.MainLine(stock).Ticker,
             StringComparison.OrdinalIgnoreCase
         );
+        // Trades are stored without class separators: BRK-B is filed as BRKB.
+        var filedTicker = TickerNormalizer.NormalizeIdentity(listedTicker);
         return GetAll()
             .Where(t =>
                 t.EquityIssuerId == stock.Id
-                && (t.FiledTicker == listedTicker || (isPrimary && t.FiledTicker == ""))
+                && (t.FiledTicker == filedTicker || (isPrimary && t.FiledTicker == ""))
             );
     }
 
@@ -59,11 +61,11 @@ public class CongressionalTradeRepository : BaseRepository<CongressionalTrade>
     )
     {
         var isMain = UsEquityDirectory.MainLine(stock)?.Id == line.Id;
-        var ticker = line.Ticker;
+        var filedTicker = TickerNormalizer.NormalizeIdentity(line.Ticker);
         return days.OwnAlone(
             trades.Where(t =>
                 t.EquityIssuerId == stock.Id
-                && (t.FiledTicker == ticker || (isMain && t.FiledTicker == ""))
+                && (t.FiledTicker == filedTicker || (isMain && t.FiledTicker == ""))
             ),
             t => t.TransactionDate
         );
