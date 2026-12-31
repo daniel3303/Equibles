@@ -15,7 +15,9 @@ public static class BankTopLineFacts
 {
     /// <summary>What an issuer's filings prove of its sums, with the lines around its provision that the read also held.</summary>
     /// <param name="Proof">
-    /// <see cref="BankSumProof.None"/> where nothing filed proves or withholds a figure; there can still be lines.
+    /// A proof that proves and withholds nothing for an ordinary bank, which can still have lines. It is
+    /// <see cref="BankSumProof.None"/> itself only where no filing states a positive sum either, so read its content
+    /// and never compare it with that object.
     /// </param>
     /// <param name="ProvisionLines">
     /// Every fetched row under <see cref="BankProvisionLines.Tags"/>, as stored: a filing's disagreeing amounts all stay.
