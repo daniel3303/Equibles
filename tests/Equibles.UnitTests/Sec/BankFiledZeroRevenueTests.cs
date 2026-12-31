@@ -23,7 +23,8 @@ namespace Equibles.UnitTests.Sec;
 /// </summary>
 public sealed class BankFiledZeroRevenueTests : IDisposable
 {
-    private const string Quarter = "0000000001-21-000001 10-Q 2021-05-05 2021-01-01 2021-03-31 2021 Q1";
+    private const string Quarter =
+        "0000000001-21-000001 10-Q 2021-05-05 2021-01-01 2021-03-31 2021 Q1";
 
     private readonly EquiblesFinancialDbContext _db = NewDb();
 
@@ -246,7 +247,9 @@ public sealed class BankFiledZeroRevenueTests : IDisposable
         (await Series(original: true)).Should().Equal("2021 Q1 435 2021-05-05");
         (await Facts().GetFinancialFact("BANK", "revenue"))
             .Should()
-            .Contain("No revenue is shown for FY2021 Q1: the filing's tagged figure does not cover");
+            .Contain(
+                "No revenue is shown for FY2021 Q1: the filing's tagged figure does not cover"
+            );
         (await Statements().GetFinancialStatement("BANK", "income", 2021, "Q1"))
             .Should()
             .Contain("Revenue is left out although the filing tags some")

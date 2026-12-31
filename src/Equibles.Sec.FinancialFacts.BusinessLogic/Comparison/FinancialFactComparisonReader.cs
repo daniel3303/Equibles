@@ -440,9 +440,7 @@ public class FinancialFactComparisonReader
                     priority,
                     units: unitsByIssuer.GetValueOrDefault(g.Key)
                 );
-                return
-                    selected?.FinancialConceptId != BankTopLine.ConceptId
-                    && filedTotals != null
+                return selected?.FinancialConceptId != BankTopLine.ConceptId && filedTotals != null
                     ? filedTotals.ForSelection(selected)
                     : selected;
             }

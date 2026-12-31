@@ -103,8 +103,7 @@ public sealed class WithheldBankRevenue
 
     /// <summary>The withheld quarters under their own labels, a fourth filed under its year among them.</summary>
     /// <param name="facts">What the series reads, whose years name the fourth quarters.</param>
-    public List<FinancialFact> Quarters(List<FinancialFact> facts) =>
-        QuartersOf(All, facts);
+    public List<FinancialFact> Quarters(List<FinancialFact> facts) => QuartersOf(All, facts);
 
     private static List<FinancialFact> QuartersOf(
         IEnumerable<FinancialFact> lines,

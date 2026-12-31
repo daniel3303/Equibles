@@ -8,7 +8,8 @@ namespace Equibles.UnitTests.Sec;
 /// <summary>What proves that a bank's revenue tag filed at zero states no revenue.</summary>
 public class BankFiledZerosTests
 {
-    private const string Quarter = "0000000001-21-000001 10-Q 2021-05-05 2021-01-01 2021-03-31 2021 Q1";
+    private const string Quarter =
+        "0000000001-21-000001 10-Q 2021-05-05 2021-01-01 2021-03-31 2021 Q1";
 
     // The zero is judged by one filing's lines for its exact dates, and by nothing else.
     [Theory]
