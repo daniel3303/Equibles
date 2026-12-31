@@ -48,7 +48,10 @@ public static class DelayedTradeSchedule
 
         var retriableKeptFallbackDue =
             !readsParts
-            && state.KeptOwedSessions.Any(day => FallbackDue(day, null, local, market))
+            && (
+                state.GapWorkPending
+                || state.KeptOwedSessions.Any(day => FallbackDue(day, null, local, market))
+            )
             && IsDue(state.LastSettleAttemptUtc, utcNow, options.SettlePollMinutes);
 
         var recheckTime = market.SessionOpen.AddMinutes(options.RecheckMinutesAfterOpen);

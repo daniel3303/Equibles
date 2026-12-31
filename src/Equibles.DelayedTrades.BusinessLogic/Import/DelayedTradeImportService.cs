@@ -367,7 +367,9 @@ public partial class DelayedTradeImportService(
                     );
                     continue;
                 }
-                var kept = ReadClosingSession(market, day);
+                // A read that fails is this day's error, retried like any other; only an absent or invalid snapshot is
+                // a missing one, as a missing one ends in a gap (SkippedSessionService).
+                var kept = SessionStore.Read(market.Code, day);
                 if (kept == null)
                 {
                     entries.Add(new DelayedTradeFallbackEntry(day, null, KeptFileMissing: true));
@@ -453,24 +455,6 @@ public partial class DelayedTradeImportService(
                 sessionDate
             );
             return false;
-        }
-    }
-
-    private KeptDelayedTradeSession ReadClosingSession(EquityMarket market, DateOnly sessionDate)
-    {
-        try
-        {
-            return SessionStore.Read(market.Code, sessionDate);
-        }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-        {
-            logger.LogWarning(
-                exception,
-                "{Market} {Session}: kept closing session could not be read from disk",
-                market.Code,
-                sessionDate
-            );
-            return null;
         }
     }
 

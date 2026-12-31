@@ -11,6 +11,13 @@ public static class DelayedTradeDataset
     // table. The closed-date sweep reads it to remove placeholder bars the feed puts back, without asking again.
     public const string SessionResultsRepair = "session-results-repair-v1";
 
+    // One acknowledgement per market and session no file will settle any more: the venue's previous-session file rolled
+    // past it and no closing file was kept, or it expired unsettled. It is written in the save that reports the gap, so a
+    // restart reports it once, and is removed when the session settles whole. It is never a settled marker: the session
+    // stays owed, and its minutes stay missing. BarsInserted counts the daily bars filled provisionally from the
+    // session's last readings (SkippedSessionService) and BarsUnsettled the fills still to retry.
+    public const string SessionGap = "delayed-trades-session-gap-v1";
+
     // One marker per market and ISIN of a line its register records as terminated, written once the line is stored
     // withdrawn with its history (MatchedCount one) or refused for good (MatchedCount zero); the scope key is
     // MARKET:ISIN and the date the line's last session, or the register's termination date for a refused line. Bump the

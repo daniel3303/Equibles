@@ -74,6 +74,31 @@ public class DelayedTradeFileCaptureRepository(EquiblesFinancialDbContext dbCont
         return urls.ToHashSet(StringComparer.Ordinal);
     }
 
+    // The current-session files a source served with prints of the session, the evidence a stored reading is checked
+    // against. A session's files are fetched from a day before it at the earliest, which keeps the read on the
+    // market's fetch-time index.
+    public async Task<HashSet<(string SourceUrl, string Sha256)>> GetServedSessionFiles(
+        string marketCode,
+        string sourceKey,
+        string locationCode,
+        DateOnly sessionDate,
+        CancellationToken cancellationToken = default
+    )
+    {
+        var files = await PartCaptures(marketCode, sessionDate)
+            .Where(row =>
+                row.SourceKey == sourceKey
+                && row.LocationCode == locationCode
+                && row.Outcome == DelayedTradeFetchOutcome.Served
+                && row.Rows > 0
+                && row.Sha256 != null
+            )
+            .Select(row => new { row.SourceUrl, row.Sha256 })
+            .Distinct()
+            .ToListAsync(cancellationToken);
+        return files.Select(file => (file.SourceUrl, file.Sha256)).ToHashSet();
+    }
+
     // Whether the venue served this file of the window with prints of the session: a later answer that the file is
     // missing is then a failed read, never a session in which nothing traded.
     public Task<bool> HasServedFileOfSession(
