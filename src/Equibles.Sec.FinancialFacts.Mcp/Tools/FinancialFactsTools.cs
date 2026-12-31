@@ -1043,8 +1043,13 @@ public class FinancialFactsTools
                     facts
                 )
                 {
-                    AnnualRevenueBasis = bank is { StatesBothParts: true }
-                        ? bank.ReadAnnualBasis(conceptsById)
+                    AnnualMeasures = bank is { StatesBothParts: true }
+                        ? bank.ReadAnnualMeasures(
+                            conceptsById,
+                            filedFacts,
+                            picked,
+                            asOriginallyReported
+                        )
                         : null,
                     ShareBasisChanges =
                         FinancialConceptAliases.Canonical(concept) == RegulatorBalances.SharesIssued
@@ -1086,18 +1091,25 @@ public class FinancialFactsTools
                         : null
                 );
                 var notes = capture.Notes.ToList();
-                if (
-                    capture.Rows.Any(row =>
-                        row.YearChangeRefusal == ChangeRefusal.BankRevenueBasisChanged
-                        || row.FiveYearChangeRefusal == ChangeRefusal.BankRevenueBasisChanged
-                    )
-                )
+                void NoteRefusal(ChangeRefusal refusal, string note)
                 {
-                    const string note =
-                        "Growth comparisons are withheld between annual revenue before and after interest expense.";
+                    if (
+                        !capture.Rows.Any(row =>
+                            row.YearChangeRefusal == refusal || row.FiveYearChangeRefusal == refusal
+                        )
+                    )
+                        return;
                     table += $"\n_{note}_\n";
                     notes.Add(note);
                 }
+                NoteRefusal(
+                    ChangeRefusal.BankRevenueBasisChanged,
+                    "Growth comparisons are withheld between annual revenue before and after interest expense."
+                );
+                NoteRefusal(
+                    ChangeRefusal.BankRevenueBasisUnconfirmed,
+                    "Growth comparisons are withheld where the filings do not confirm that both years state revenue on one basis, before or after interest expense."
+                );
                 table += DepreciationFootnotes(shown, notes);
                 var shownStandIns = AnchoredStandIns
                     .All.Where(s => s.IsLabelled && shown.Any(s.IsStandIn))

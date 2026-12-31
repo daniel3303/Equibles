@@ -1,0 +1,400 @@
+using Equibles.CommonStocks.Data;
+using Equibles.CommonStocks.Repositories;
+using Equibles.CorporateActions.Data;
+using Equibles.CorporateActions.Repositories;
+using Equibles.Data;
+using Equibles.Mcp;
+using Equibles.Sec.FinancialFacts.Data;
+using Equibles.Sec.FinancialFacts.Data.Enums;
+using Equibles.Sec.FinancialFacts.Data.Models;
+using Equibles.Sec.FinancialFacts.Data.Statements;
+using Equibles.Sec.FinancialFacts.Mcp.Captures;
+using Equibles.Sec.FinancialFacts.Mcp.Tools;
+using Equibles.Sec.FinancialFacts.Repositories;
+using Equibles.TestSupport;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
+
+namespace Equibles.UnitTests.Sec;
+
+/// <summary>
+/// What a bank's annual reports prove of its annual revenue: which measure a total is, and what may be compared with it.
+/// The recorded reports are First BanCorp's, QCR's and C&amp;F Financial's.
+/// </summary>
+public sealed class BankAnnualEvidenceTests : IDisposable
+{
+    private readonly EquiblesFinancialDbContext _db = NewDb();
+
+    public void Dispose() => _db.Dispose();
+
+    // The report for 2015 repeats 630.299 million without the line that says it is before interest expense.
+    [Fact]
+    public async Task FirstBanCorp_ARepeatedTotal_KeepsItsFilingAndTakesTheMeasureEarlierReportsProve()
+    {
+        await Seed(RecordedBankQuarters.FirstBanCorp);
+
+        var rows = await Years();
+
+        (rows[2013].Value, rows[2013].Filed)
+            .Should()
+            .Be((630_299_000m, (DateOnly?)new DateOnly(2016, 3, 14)));
+        rows[2012].Value.Should().Be(511_096_000m);
+        rows[2014].Value.Should().Be(579_421_000m);
+        rows[2013].YearChangeRefusal.Should().Be(ChangeRefusal.BankRevenueBasisChanged);
+        rows[2014].YearChangeRefusal.Should().Be(ChangeRefusal.BankRevenueBasisChanged);
+        rows[2015].YearChangeRefusal.Should().BeNull();
+    }
+
+    // The same reports with 1 thousand more of interest expense come near the total and do not add up to it. Each still
+    // reads its own total as before interest expense, but lends that to no other report.
+    [Fact]
+    public async Task FirstBanCorp_ReportsThatOnlyComeNearTheTotal_LendNoMeasure()
+    {
+        await Seed(RecordedBankQuarters.FirstBanCorp.Replace("IE=130843", "IE=130844"));
+
+        var rows = await Years();
+
+        rows[2013].Value.Should().Be(630_299_000m);
+        rows[2013].YearChangeRefusal.Should().Be(ChangeRefusal.BankRevenueBasisUnconfirmed);
+        rows[2014].YearChangeRefusal.Should().Be(ChangeRefusal.BankRevenueBasisUnconfirmed);
+    }
+
+    // 94,516,777, 31,036,875 and 11,950,958 make 137,504,610, not the 137,502,624 the later report states.
+    [Fact]
+    public async Task Qcr_AChangedTotalBesideUnchangedLines_KeepsTheRevisedFigureUnconfirmed()
+    {
+        await Seed(RecordedBankQuarters.Qcr);
+
+        var rows = await Years();
+
+        rows[2016].Value.Should().Be(137_502_624m);
+        rows[2016].YearChangeRefusal.Should().Be(ChangeRefusal.BankRevenueBasisUnconfirmed);
+        rows[2016].FiveYearChangeRefusal.Should().Be(ChangeRefusal.BankRevenueBasisUnconfirmed);
+        rows[2017].YearChangeRefusal.Should().Be(ChangeRefusal.BankRevenueBasisUnconfirmed);
+        (await Text())
+            .Should()
+            .Contain("do not confirm that both years state revenue on one basis");
+    }
+
+    // The first report of 2012 leaves out noninterest income, and the original reading may not learn it from a later one.
+    // The year after it is a net sum, and the bank's first total for 2020 is before interest expense.
+    [Fact]
+    public async Task CandF_TheOriginalReading_RefusesAnUnprovenYearInAHistoryOfBothMeasures()
+    {
+        await Seed(RecordedBankQuarters.CandF);
+
+        var rows = await Years(original: true);
+
+        (rows[2012].Value, rows[2013].Value).Should().Be((110_466_000m, 93_809_000m));
+        rows[2013].YearChangeRefusal.Should().Be(ChangeRefusal.BankRevenueBasisUnconfirmed);
+        rows[2014].Value.Should().Be(97_541_000m);
+        rows[2014].YearChangeRefusal.Should().BeNull();
+        // Two proven ends of opposite measures, each by its own first report.
+        (rows[2015].Value, rows[2020].Value)
+            .Should()
+            .Be((99_069_000m, 152_331_000m));
+        rows[2020].FiveYearChangeRefusal.Should().Be(ChangeRefusal.BankRevenueBasisChanged);
+        var current = await Years();
+        (current[2012].Value, current[2013].Value).Should().Be((97_586_000m, 93_257_000m));
+        current[2013].YearChangeRefusal.Should().Be(ChangeRefusal.BankRevenueBasisChanged);
+    }
+
+    [Fact]
+    public async Task CandF_BeforeAnyReportProvesASecondMeasure_TheChangeIsUnquestioned()
+    {
+        await Seed(
+            string.Join(
+                '\n',
+                RecordedBankQuarters
+                    .CandF.Split('\n')
+                    .Where(row => string.CompareOrdinal(row.Split(' ')[2], "2015") < 0)
+            )
+        );
+
+        (await Years(original: true))[2013].YearChangeRefusal.Should().BeNull();
+    }
+
+    private const string Proven =
+        "0000000001-22-000001 10-K 2022-03-05 2021-01-01 2021-12-31 2021 FY REV=1700 NII=1200 NONII=400 IE=100\n";
+
+    private const string Repeat =
+        "0000000001-24-000001 10-K 2024-03-05 2021-01-01 2021-12-31 2021 FY REV=1700 NII=1200";
+
+    [Fact]
+    public void ARepeat_WithoutALine_CarriesTheMeasureAlone()
+    {
+        var (measures, selected) = Measures(Proven + Repeat);
+
+        measures.BasisOf(selected).Should().Be(BankRevenueBasis.BeforeInterest);
+        measures.IsContradicted(selected).Should().BeFalse();
+        selected.AccessionNumber.Should().Be("0000000001-24-000001");
+    }
+
+    [Fact]
+    public void ARepeat_AsOriginallyReported_CarriesNothing()
+    {
+        var (measures, selected) = Measures(Proven + Repeat, original: true);
+
+        measures.BasisOf(selected).Should().BeNull();
+    }
+
+    [Theory]
+    // Another amount, even by a thousand, another tag, other dates, a later witness, an earnings release.
+    [InlineData(
+        "0000000001-22-000001 10-K 2022-03-05 2021-01-01 2021-12-31 2021 FY REV=1701 NII=1200 NONII=401 IE=100\n"
+    )]
+    [InlineData(
+        "0000000001-22-000001 10-K 2022-03-05 2021-01-01 2021-12-31 2021 FY NETREV=1600 NII=1200 NONII=400 IE=100\n"
+    )]
+    [InlineData(
+        "0000000001-22-000001 10-K 2022-03-05 2021-01-02 2021-12-31 2021 FY REV=1700 NII=1200 NONII=400 IE=100\n"
+    )]
+    [InlineData(
+        "0000000001-25-000001 10-K 2025-03-05 2021-01-01 2021-12-31 2021 FY REV=1700 NII=1200 NONII=400 IE=100\n"
+    )]
+    [InlineData(
+        "0000000001-22-000001 8-K 2022-03-05 2021-01-01 2021-12-31 2021 FY REV=1700 NII=1200 NONII=400 IE=100\n"
+    )]
+    // A line changed, or the total changed and changed back, since the witness.
+    [InlineData(
+        Proven + "0000000001-23-000001 10-K 2023-03-05 2021-01-01 2021-12-31 2021 FY NONII=390\n"
+    )]
+    [InlineData(
+        Proven + "0000000001-23-000001 10-K 2023-03-05 2021-01-01 2021-12-31 2021 FY REV=1690\n"
+    )]
+    [InlineData(
+        Proven + "0000000001-25-000001 10-K 2025-03-05 2021-01-01 2021-12-31 2021 FY IE=90\n"
+    )]
+    // Two reports prove two measures of one amount.
+    [InlineData(
+        Proven
+            + "0000000001-21-000001 10-K 2022-02-05 2021-01-01 2021-12-31 2021 FY REV=1700 NII=1250 NONII=450 IE=90\n"
+    )]
+    public void ARepeat_WithoutOneUndisputedWitness_StaysUnproven(string others)
+    {
+        var (measures, selected) = Measures(others + Repeat);
+
+        measures.BasisOf(selected).Should().BeNull();
+    }
+
+    // 1,200,000 and 400,000 make 1,600,000. The total's trailing zeros are no precision, so 1,590,000 lends no measure, and
+    // the report's own reading of it stays what it was.
+    [Fact]
+    public void ARepeat_OfATotalReadOnlyByItsTrailingZeros_StaysUnproven()
+    {
+        var (measures, revenue) = Measures(
+            """
+            0000000001-22-000001 10-K 2022-03-05 2021-01-01 2021-12-31 2021 FY REV=1590 NII=1200 NONII=400 IE=100
+            0000000001-24-000001 10-K 2024-03-05 2021-01-01 2021-12-31 2021 FY REV=1590 NII=1200
+            """,
+            out _
+        );
+
+        measures.BasisOf(revenue[0]).Should().Be(BankRevenueBasis.Net);
+        measures.BasisOf(revenue[1]).Should().BeNull();
+    }
+
+    // A tag that names net revenue cannot hold the amount before interest expense, whatever adds up.
+    [Theory]
+    [InlineData(1700, null)]
+    [InlineData(1600, BankRevenueBasis.Net)]
+    public void ARepeat_UnderATagThatNamesNetRevenue_CarriesOnlyThatMeasure(
+        int total,
+        BankRevenueBasis? expected
+    )
+    {
+        var (measures, selected) = Measures(
+            $"""
+            0000000001-22-000001 10-K 2022-03-05 2021-01-01 2021-12-31 2021 FY NETREV={total} NII=1200 NONII=400 IE=100
+            0000000001-24-000001 10-K 2024-03-05 2021-01-01 2021-12-31 2021 FY NETREV={total} NII=1200
+            """
+        );
+
+        measures.BasisOf(selected).Should().Be(expected);
+    }
+
+    // Lines in thousands can miss their total by two thousand. Only a stated precision says that they are in thousands.
+    [Theory]
+    [InlineData("REV=1702111 NII=1200111 NONII=400111 IE=99887", true)]
+    [InlineData("REV=1702111@-3 NII=1200111@-3 NONII=400111@-3 IE=99887@-3", true)]
+    [InlineData("REV=1700111@-3 NII=1200111@-3 NONII=400111@-3 IE=99887@-3", false)]
+    [InlineData("REV=1700111@-3 NII=1200111@-3 NONII=400111@-3 IE=99887", true)]
+    public void IsContradicted_TakesOnlyAStatedPrecisionForRounding(string lines, bool contradicted)
+    {
+        var (measures, selected) = Measures(
+            "0000000001-24-000001 10-K 2024-03-05 2021-01-01 2021-12-31 2021 FY " + lines
+        );
+
+        measures.BasisOf(selected).Should().BeNull();
+        measures.IsContradicted(selected).Should().Be(contradicted);
+    }
+
+    // Only the ends of a change count, but every year of a sum.
+    [Fact]
+    public void Compare_TestsTheEndsOfAChangeAndEveryYearOfASum()
+    {
+        var (measures, _) = Measures(
+            """
+            0000000001-22-000001 10-K 2022-03-05 2021-01-01 2021-12-31 2021 FY REV=1700 NII=1200 NONII=400 IE=100
+            0000000001-23-000001 10-K 2023-03-05 2022-01-01 2022-12-31 2022 FY REV=1600 NII=1200 NONII=400 IE=100
+            0000000001-24-000001 10-K 2024-03-05 2023-01-01 2023-12-31 2023 FY REV=1700 NII=1200 NONII=400 IE=100
+            0000000001-25-000001 10-K 2025-03-05 2024-01-01 2024-12-31 2024 FY REV=1650 NII=1200
+            """,
+            out var years
+        );
+
+        measures.Compare(years[2023], years[2021]).Should().Be(BankMeasureComparison.Same);
+        measures.Compare(years[2022], years[2021]).Should().Be(BankMeasureComparison.Changed);
+        measures.Compare(years[2024], years[2023]).Should().Be(BankMeasureComparison.Unconfirmed);
+        measures
+            .Compare([years[2021], years[2022], years[2023]])
+            .Should()
+            .Be(BankMeasureComparison.Changed);
+    }
+
+    // A missing line is no reason for doubt while the bank's history holds one measure.
+    [Fact]
+    public void Compare_AnIncompleteHistoryOfOneMeasure_IsUnquestioned()
+    {
+        var (measures, _) = Measures(
+            """
+            0000000001-24-000001 10-K 2024-03-05 2023-01-01 2023-12-31 2023 FY REV=1700 NII=1200 NONII=400 IE=100
+            0000000001-25-000001 10-K 2025-03-05 2024-01-01 2024-12-31 2024 FY REV=1650 NII=1200
+            """,
+            out var years
+        );
+
+        measures.Compare(years[2024], years[2023]).Should().Be(BankMeasureComparison.Unquestioned);
+    }
+
+    private static (BankAnnualMeasures Measures, FinancialFact Selected) Measures(
+        string rows,
+        bool original = false
+    )
+    {
+        var measures = Measures(rows, out _, out var revenue, original);
+        return (measures, revenue.Single(f => f.AccessionNumber == "0000000001-24-000001"));
+    }
+
+    private static (BankAnnualMeasures Measures, List<FinancialFact> Revenue) Measures(
+        string rows,
+        out Dictionary<int, FinancialFact> years
+    )
+    {
+        var measures = Measures(rows, out years, out var revenue, false);
+        return (measures, revenue);
+    }
+
+    private static BankAnnualMeasures Measures(
+        string rows,
+        out Dictionary<int, FinancialFact> years,
+        out List<FinancialFact> revenue,
+        bool original
+    )
+    {
+        var recorded = RecordedBankQuarters.Read(rows);
+        var ids = recorded
+            .Select(f => f.Tag)
+            .Distinct()
+            .ToDictionary(tag => tag, _ => Guid.NewGuid());
+        var issuer = Guid.NewGuid();
+        foreach (var (tag, fact) in recorded)
+            (fact.EquityIssuerId, fact.FinancialConceptId) = (issuer, ids[tag]);
+        List<FinancialFact> Of(string line) =>
+            recorded
+                .Where(f => f.Tag == RecordedBankQuarters.Tags[line])
+                .Select(f => f.Fact)
+                .ToList();
+        revenue = [.. Of("REV"), .. Of("NETREV")];
+        years = revenue
+            .GroupBy(f => f.FiscalYear)
+            .ToDictionary(year => year.Key, year => year.MaxBy(f => f.FiledDate));
+        return new BankTopLineFacts.Components(Of("NII"), Of("NONII"), Of("IE")).ReadAnnualMeasures(
+            ids.ToDictionary(
+                pair => pair.Value,
+                pair => new FinancialConceptAliases.ConceptRef(FactTaxonomy.UsGaap, pair.Key)
+            ),
+            revenue,
+            [.. years.Values],
+            original
+        );
+    }
+
+    private async Task<List<FinancialFactCaptureRow>> Rows(
+        bool original = false,
+        string period = null
+    )
+    {
+        using var capture = McpResultCapture.Begin();
+        await Facts()
+            .GetFinancialFact(
+                "BANK",
+                "revenue",
+                fiscalPeriod: period,
+                asOriginallyReported: original
+            );
+        return [.. capture.Get<FinancialFactHistoryCapture>()?.Rows ?? []];
+    }
+
+    private async Task<Dictionary<int, FinancialFactCaptureRow>> Years(bool original = false) =>
+        (await Rows(original, "FY")).ToDictionary(row => row.FiscalYear);
+
+    private Task<string> Text() => Facts().GetFinancialFact("BANK", "revenue", fiscalPeriod: "FY");
+
+    private async Task Seed(string rows)
+    {
+        var issuer = EquityIssuerSeed.Create(
+            Id: Guid.NewGuid(),
+            Ticker: "BANK",
+            Name: "Bank Bancorp",
+            Cik: "0000936528"
+        );
+        _db.Add(issuer);
+        foreach (var line in RecordedBankQuarters.Read(rows).GroupBy(f => f.Tag))
+        {
+            var concept = new FinancialConcept
+            {
+                Id = Guid.NewGuid(),
+                Taxonomy = FactTaxonomy.UsGaap,
+                Tag = line.Key,
+                Label = line.Key,
+            };
+            _db.Add(concept);
+            foreach (var (_, fact) in line)
+            {
+                fact.EquityIssuerId = issuer.Id;
+                fact.FinancialConceptId = concept.Id;
+                _db.Add(fact);
+            }
+        }
+        await _db.SaveChangesAsync();
+    }
+
+    private FinancialFactsTools Facts() =>
+        new(
+            new StatementFactRepository(_db),
+            new FinancialConceptRepository(_db),
+            new EquityIssuerRepository(_db),
+            new StockSplitRepository(_db),
+            null,
+            NullLogger<FinancialFactsTools>.Instance
+        );
+
+    private static EquiblesFinancialDbContext NewDb()
+    {
+        var db = new EquiblesFinancialDbContext(
+            new DbContextOptionsBuilder<EquiblesFinancialDbContext>()
+                .UseInMemoryDatabase(Guid.NewGuid().ToString())
+                .Options,
+            new IModuleConfiguration[]
+            {
+                new CommonStocksModuleConfiguration(),
+                new CorporateActionsModuleConfiguration(),
+                new FinancialFactsTestModuleConfiguration(),
+                new ReportedStatementsTestModuleConfiguration(),
+            }
+        );
+        db.Database.EnsureCreated();
+        return db;
+    }
+}

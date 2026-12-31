@@ -101,6 +101,30 @@ public static class BankTopLineFacts
         }
 
         /// <summary>
+        /// What the filings prove of each annual total a reading shows, for growth and for windows over several years
+        /// (<see cref="BankAnnualMeasures"/>). It loads nothing.
+        /// </summary>
+        /// <param name="revenue">The revenue alias's rows as filed, before any reading replaced one.</param>
+        /// <param name="shown">Every row the reading shows, before a cut by date or number of rows.</param>
+        public BankAnnualMeasures ReadAnnualMeasures(
+            IReadOnlyDictionary<Guid, FinancialConceptAliases.ConceptRef> concepts,
+            IReadOnlyCollection<FinancialFact> revenue,
+            IReadOnlyCollection<FinancialFact> shown,
+            bool asOriginallyReported = false
+        ) =>
+            BankTopLine.ReadAnnualMeasures(
+                NetInterestIncome,
+                NoninterestIncome,
+                InterestExpense,
+                Proof,
+                Judge(concepts, asOriginallyReported),
+                concepts,
+                revenue,
+                shown,
+                asOriginallyReported
+            );
+
+        /// <summary>
         /// The same parts with what the filings prove of them. A net interest figure that holds interest before
         /// interest expense leaves every reading: no sum, first filed or later, may count it.
         /// </summary>

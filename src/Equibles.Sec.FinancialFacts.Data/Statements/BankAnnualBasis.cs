@@ -78,32 +78,44 @@ internal sealed class BankAnnualBasis(
 
     internal BankRevenueBasis? Classify(FinancialFact fact)
     {
-        if (
-            fact?.FiscalPeriod != SecFiscalPeriod.FullYear
-            || !IsFiledInCurrency(fact)
-            || !new Column(fact).IsYear
-            || fact.FiledDate < fact.PeriodEnd
-            || fact.WorkedOutFrom != null
-        )
+        if (!IsFiledYear(fact))
             return null;
 
         // The selected net sum can come from two lines cofiled on an earnings release.
         if (fact.FinancialConceptId == BankTopLine.ConceptId)
             return BankRevenueBasis.Net;
 
-        if (!FinancialFactSourcePriority.IsAnnualPeriodicForm(fact.Form))
+        if (FiledTotal(fact) is not { } filed || !StatesOneSplit(filed))
             return null;
+        return IsReportedBeforeInterest(filed) ? BankRevenueBasis.BeforeInterest
+            : Matches(filed) ? BankRevenueBasis.Net
+            : null;
+    }
 
-        // A comparative can have been re-homed under the year it actually covers. Check the
-        // selected filing's own stamp and exact column when matching its parts.
-        var column = new Column(fact);
-        if (
-            fact.Unmodified(_ => false) is not { } filed
-            || filed.Value != fact.Value
-            || new Column(filed) != column
-        )
-            return null;
+    private static bool IsFiledYear(FinancialFact fact) =>
+        fact?.FiscalPeriod == SecFiscalPeriod.FullYear
+        && IsFiledInCurrency(fact)
+        && new Column(fact).IsYear
+        && fact.FiledDate >= fact.PeriodEnd
+        && fact.WorkedOutFrom == null;
 
+    /// <summary>
+    /// The tagged total as its annual report files it, or null where the row is no such total. A comparative can have
+    /// been re-homed under the year it actually covers, so the parts are matched against the filing's own stamp.
+    /// </summary>
+    internal static FinancialFact FiledTotal(FinancialFact fact) =>
+        IsFiledYear(fact)
+        && fact.FinancialConceptId != BankTopLine.ConceptId
+        && FinancialFactSourcePriority.IsAnnualPeriodicForm(fact.Form)
+        && fact.Unmodified(_ => false) is { } filed
+        && filed.Value == fact.Value
+        && new Column(filed) == new Column(fact)
+            ? filed
+            : null;
+
+    private bool StatesOneSplit(FinancialFact filed)
+    {
+        var column = new Column(filed);
         var expenses = _expense[column];
         var documents = _interest[column]
             .Concat(_other[column])
@@ -114,12 +126,88 @@ internal sealed class BankAnnualBasis(
             .Distinct()
             .Take(2)
             .Count();
-        if (documents > 1 || expenses.Any() && Single(expenses, filed) == null)
-            return null;
+        return documents <= 1 && (!expenses.Any() || Single(expenses, filed) != null);
+    }
 
-        return IsReportedBeforeInterest(filed) ? BankRevenueBasis.BeforeInterest
-            : Matches(filed) ? BankRevenueBasis.Net
+    /// <summary>
+    /// Whether the total's own lines add up to it as this measure, to the unit. <see cref="Classify"/> also reads a total
+    /// within a rounding it infers from trailing zeros: 1,590,000 beside 1,200,000 and 400,000 reads as net. That says
+    /// nothing of any other filing.
+    /// </summary>
+    internal bool Proves(FinancialFact filed, BankRevenueBasis basis) =>
+        Sum(filed) is { } sum
+        && StatesOneSplit(filed)
+        && (
+            basis == BankRevenueBasis.Net
+                ? sum == filed.Value
+                : Single(_expense[new Column(filed)], filed) is > 0m and var expense
+                    && sum + expense == filed.Value
+        );
+
+    /// <summary>
+    /// Whether the total's own column states both lines and the interest expense, one amount each, and they add up to
+    /// neither measure. Only a precision that every one of the amounts states can explain a difference.
+    /// </summary>
+    internal bool Contradicts(FinancialFact filed)
+    {
+        var column = new Column(filed);
+        if (
+            Sum(filed) is not { } sum
+            || Single(_expense[column], filed) is not { } expense
+            || !StatesOneSplit(filed)
+        )
+            return false;
+        var allowance =
+            HalfUnit([filed])
+            + HalfUnit(_interest[column])
+            + HalfUnit(_other[column])
+            + HalfUnit(_expense[column]);
+        return Math.Abs(sum - filed.Value) > (allowance ?? 0m)
+            && Math.Abs(sum + expense - filed.Value) > (allowance ?? 0m);
+    }
+
+    // The coarsest precision stated of one line; null where a copy of it states none.
+    private static decimal? HalfUnit(IEnumerable<FinancialFact> line)
+    {
+        var facts = line.ToList();
+        return facts.TrueForAll(f => f.Decimals != null)
+            ? CostSign.HalfUnit(facts[0].Value, facts.Min(f => f.Decimals))
             : null;
+    }
+
+    /// <summary>
+    /// Whether the total's own column leaves out a line that would say which measure it is. A line stated twice is a
+    /// conflict, not a line left out.
+    /// </summary>
+    internal bool LacksOperands(FinancialFact filed)
+    {
+        var column = new Column(filed);
+        ILookup<Column, FinancialFact>[] lines = [_interest, _other, _expense];
+        return lines.Any(line => !line[column].Any())
+            && lines.All(line => !line[column].Any() || Single(line[column], filed) != null)
+            && StatesOneSplit(filed);
+    }
+
+    /// <summary>
+    /// Whether every periodic report since the witness's, its own day included, states the witness's lines at exactly
+    /// its amounts wherever it states them for the same twelve months.
+    /// </summary>
+    internal bool KeepsLines(FinancialFact witness)
+    {
+        var column = new Column(witness);
+        ILookup<Column, FinancialFact>[] lines = [_interest, _other, _expense];
+        return lines.All(line =>
+            line.Where(c =>
+                    c.Key.IsPeriodic
+                    && c.Key.Filed >= column.Filed
+                    && c.Key.Period.IsSamePeriodAs(column.Period)
+                )
+                .SelectMany(c => c)
+                .Select(f => f.Value)
+                .Distinct()
+                .Take(2)
+                .Count() <= 1
+        );
     }
 
     /// <summary>

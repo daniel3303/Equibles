@@ -1,0 +1,163 @@
+using Equibles.Sec.FinancialFacts.Data.Enums;
+using Equibles.Sec.FinancialFacts.Data.Models;
+using static Equibles.Sec.FinancialFacts.Data.Statements.BankSumEvidence;
+
+namespace Equibles.Sec.FinancialFacts.Data.Statements;
+
+/// <summary>
+/// What a bank's filings prove of the annual totals one reading shows: revenue net of interest expense, before it, or
+/// neither. A figure keeps its amount, its filing and its date; only what may be compared or added up depends on this.
+/// <para>
+/// A later annual report can repeat a year's total without the lines that say which measure it is. The current reading
+/// then takes the measure, and nothing else, from the earlier annual report that proves it. First BanCorp's reports filed
+/// in 2014 and 2015 prove its 630.299 million for 2013 to be before interest expense; the one of 2016 repeats the amount
+/// without the noninterest income.
+/// </para>
+/// </summary>
+public sealed class BankAnnualMeasures
+{
+    private readonly BankAnnualBasis _basis;
+    private readonly Func<FinancialFact, BankRevenueBasis?> _stated;
+    private readonly Func<FinancialFact, bool> _namesNet;
+    private readonly List<FinancialFact> _filed;
+    private readonly bool _asOriginallyReported;
+    private readonly Dictionary<FinancialFact, BankRevenueBasis?> _read = new(
+        ReferenceEqualityComparer.Instance
+    );
+    private readonly Lazy<HashSet<(Guid Issuer, string Unit)>> _mixed;
+
+    /// <param name="stated">The measure of a total whose filing tags gross interest as net.</param>
+    /// <param name="namesNet">Whether a total's tag names revenue net of interest expense.</param>
+    /// <param name="revenue">The filed totals that can stand as revenue; empty for the original reading.</param>
+    /// <param name="shown">The rows the reading shows.</param>
+    internal BankAnnualMeasures(
+        BankAnnualBasis basis,
+        Func<FinancialFact, BankRevenueBasis?> stated,
+        Func<FinancialFact, bool> namesNet,
+        IReadOnlyCollection<FinancialFact> revenue,
+        IReadOnlyCollection<FinancialFact> shown,
+        bool asOriginallyReported
+    )
+    {
+        _basis = basis;
+        _stated = stated;
+        _namesNet = namesNet;
+        _filed = [.. revenue.Select(BankAnnualBasis.FiledTotal).OfType<FinancialFact>()];
+        _asOriginallyReported = asOriginallyReported;
+        _mixed = new(() =>
+            [
+                .. _filed
+                    .Concat(shown.Where(f => f.FiscalPeriod == SecFiscalPeriod.FullYear))
+                    .GroupBy(f => (f.EquityIssuerId, f.Unit))
+                    .Where(history =>
+                        history.Select(BasisOf).OfType<BankRevenueBasis>().Distinct().Count() > 1
+                    )
+                    .Select(history => history.Key),
+            ]
+        );
+    }
+
+    /// <summary>The proven measure of an annual total; null where nothing on record proves one.</summary>
+    public BankRevenueBasis? BasisOf(FinancialFact annual)
+    {
+        if (annual == null)
+            return null;
+        if (!_read.TryGetValue(annual, out var basis))
+            _read[annual] = basis = Own(annual) ?? Carried(annual);
+        return basis;
+    }
+
+    /// <summary>
+    /// Whether the total's own report states every line and they add up to neither measure. QCR's 137,502,624 for 2016
+    /// stands beside lines that make 137,504,610 before interest expense, so no earlier report speaks for it either.
+    /// </summary>
+    public bool IsContradicted(FinancialFact annual) =>
+        BasisOf(annual) == null
+        && BankAnnualBasis.FiledTotal(annual) is { } filed
+        && _basis.Contradicts(filed);
+
+    /// <summary>
+    /// Whether the bank's annual history in one currency proves both measures, so that a total of neither can be either.
+    /// It is every total on record in this reading, never only the rows a request asks for.
+    /// </summary>
+    public bool HoldsBothMeasures(Guid issuerId, string unit) =>
+        _mixed.Value.Contains((issuerId, unit));
+
+    /// <summary>
+    /// Whether two annual totals of one bank are one measure. Only the two ends count: a change of measure between them
+    /// leaves two ends of one measure comparable.
+    /// </summary>
+    public BankMeasureComparison Compare(FinancialFact row, FinancialFact earlier) =>
+        Compare([row, earlier]);
+
+    /// <summary>
+    /// The same for every figure a sum, an average or a window is made of. It permits no calculation by itself: the
+    /// periods still have to fit together.
+    /// </summary>
+    public BankMeasureComparison Compare(IReadOnlyCollection<FinancialFact> annuals)
+    {
+        var bases = annuals.Select(BasisOf).ToList();
+        var proven = bases.OfType<BankRevenueBasis>().Distinct().Count();
+        if (proven > 1)
+            return BankMeasureComparison.Changed;
+        if (!bases.Contains(null))
+            return BankMeasureComparison.Same;
+        return annuals.Any(f => IsContradicted(f) || HoldsBothMeasures(f.EquityIssuerId, f.Unit))
+            ? BankMeasureComparison.Unconfirmed
+            : BankMeasureComparison.Unquestioned;
+    }
+
+    private BankRevenueBasis? Own(FinancialFact annual) =>
+        _basis.Classify(annual) ?? _stated(annual);
+
+    // The measure an earlier annual report proves of the very amount, to the unit and under a tag that allows it, where no
+    // report since states the year, or a line of it, otherwise. A report that only comes near a measure lends none, but
+    // still disputes another. The original reading knows only the figure's own filing.
+    private BankRevenueBasis? Carried(FinancialFact annual)
+    {
+        if (
+            _asOriginallyReported
+            || BankAnnualBasis.FiledTotal(annual) is not { } filed
+            || !_basis.LacksOperands(filed)
+        )
+            return null;
+        var column = new Column(filed);
+        var versions = _filed.FindAll(f =>
+            new Column(f).Period.IsSamePeriodAs(column.Period)
+            && StatementQuarterDerivation.OneBasis(f, filed)
+        );
+        var witnesses = versions
+            .Where(f =>
+                f.FinancialConceptId == filed.FinancialConceptId
+                && f.DimensionsKey == filed.DimensionsKey
+                && f.Value == filed.Value
+                && new Column(f) is var own
+                && own.Period == column.Period
+                && own.Filed < column.Filed
+                && own.Rank <= column.Rank
+            )
+            .Select(f => (Fact: f, Basis: Own(f)))
+            .Where(witness => witness.Basis != null)
+            .OrderByDescending(witness => witness.Fact.FiledDate)
+            .ThenByDescending(witness => witness.Fact.AccessionNumber, StringComparer.Ordinal)
+            .ToList();
+        if (witnesses.Select(witness => witness.Basis).Distinct().Count() != 1)
+            return null;
+        var basis = witnesses[0].Basis.Value;
+        var witness = witnesses.Find(w => _basis.Proves(w.Fact, basis)).Fact;
+        if (witness == null || basis == BankRevenueBasis.BeforeInterest && _namesNet(filed))
+            return null;
+        return
+            _basis.KeepsLines(witness)
+            && versions
+                .Where(f => f.FiledDate >= witness.FiledDate)
+                .All(f =>
+                    f.FinancialConceptId == filed.FinancialConceptId
+                        ? f.Value == filed.Value && !_basis.Contradicts(f)
+                        // Another tag may state the other measure, never another amount of this one.
+                        : f.Value == filed.Value || Own(f) != basis
+                )
+            ? basis
+            : null;
+    }
+}

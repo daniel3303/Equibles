@@ -314,6 +314,32 @@ public static class BankTopLine
         IReadOnlyCollection<FinancialFact> expense
     ) => new BankAnnualBasis(interest, noninterest, expense).Classify;
 
+    /// <summary>What the filings prove of each annual total a reading shows (<see cref="BankAnnualMeasures"/>).</summary>
+    /// <param name="revenue">The revenue alias's rows as filed, of the same knowledge date as the lines.</param>
+    /// <param name="shown">The rows the reading shows.</param>
+    /// <param name="concepts">The tag of each revenue concept.</param>
+    /// <param name="candidates">Which filed totals can stand as revenue at all.</param>
+    /// <param name="asOriginallyReported">Reads each total by its own filing alone, and the history as first reported.</param>
+    public static BankAnnualMeasures ReadAnnualMeasures(
+        IReadOnlyCollection<FinancialFact> interest,
+        IReadOnlyCollection<FinancialFact> noninterest,
+        IReadOnlyCollection<FinancialFact> expense,
+        BankSumProof proof,
+        BankRevenueCandidates candidates,
+        IReadOnlyDictionary<Guid, FinancialConceptAliases.ConceptRef> concepts,
+        IReadOnlyCollection<FinancialFact> revenue,
+        IReadOnlyCollection<FinancialFact> shown,
+        bool asOriginallyReported = false
+    ) =>
+        new(
+            new BankAnnualBasis(interest, noninterest, expense),
+            annual => proof.StatedAnnualBasis(annual, concepts),
+            annual => IsNetOfInterest(concepts?.GetValueOrDefault(annual.FinancialConceptId)),
+            asOriginallyReported ? [] : [.. revenue.Where(f => !candidates.Withholds(f))],
+            shown,
+            asOriginallyReported
+        );
+
     /// <summary>A filed net-revenue quarter beside a year reported before interest expense.</summary>
     public sealed record FiledQuarter(
         FinancialFact Revenue,
