@@ -250,7 +250,8 @@ public sealed class BankSumProof
                             }
                         )
                     )
-                    .Where(pair => pair.Fact != null)
+                    .Where(pair => pair.Fact != null),
+                original
             );
         var periods = evidence
             .Columns.Where(c =>
@@ -585,11 +586,27 @@ public sealed class BankSumProof
             if (
                 moving.TrueForAll(c => IsIsolatedSlip(evidence, c, pair))
                 || moving.TrueForAll(c => IsMisdatedBlock(evidence, c, pair))
+                || BankGrossInterestPartition.DocumentOf(evidence, pair) is { } document
+                    && evidence.Facts(pair, Tags).All(f => f.DocumentId == document)
+                    && ClosesPair(evidence, pair)
+                    && moving.TrueForAll(c => RepeatsPartitionPair(evidence, c, pair))
             )
                 return ((pair, total), false);
         }
         return (null, gross >= 0);
     }
+
+    // Keep a pair its own report proves where the later note contests neither component once the tag is refused.
+    private static bool RepeatsPartitionPair(BankSumEvidence evidence, Column note, Column pair) =>
+        evidence.GrossInterestPartitions.ContainsKey(note)
+        && BankGrossInterestPartition.TaggedQuarter(evidence, note) is { } amounts
+        && amounts.Net == evidence.Amount(pair, NetInterest)
+        && amounts.Expense == evidence.Amount(pair, InterestExpense)
+        && amounts.Gross == evidence.Amount(pair, GrossInterest)
+        && (
+            !evidence.States(note, Noninterest)
+            || evidence.Amount(note, Noninterest) == evidence.Amount(pair, Noninterest)
+        );
 
     // A quarter without a provision tags none.
     private static decimal? ProvisionOf(BankSumEvidence evidence, Column column) =>
@@ -705,15 +722,20 @@ public sealed class BankSumProof
     private static bool IsProvenPair(BankSumEvidence evidence, Column pair) =>
         evidence.Columns.Any(c =>
             c.Period == pair.Period
-            && c.IsPeriodic
-            && IsPair(evidence, c)
             && evidence.Amount(c, NetInterest) == evidence.Amount(pair, NetInterest)
             && evidence.Amount(c, Noninterest) == evidence.Amount(pair, Noninterest)
-            && NetInterestRoutes(evidence, c) is { Count: 2 } routes
-            && routes.TrueForAll(route => route == evidence.Amount(c, NetInterest))
-            && evidence.Amount(c, Pretax) + evidence.Amount(c, Costs) + ProvisionOf(evidence, c)
-                == Sum(evidence, c)
+            && ClosesPair(evidence, c)
         );
+
+    private static bool ClosesPair(BankSumEvidence evidence, Column column) =>
+        column.IsPeriodic
+        && IsPair(evidence, column)
+        && NetInterestRoutes(evidence, column) is { Count: 2 } routes
+        && routes.TrueForAll(route => route == evidence.Amount(column, NetInterest))
+        && evidence.Amount(column, Pretax)
+            + evidence.Amount(column, Costs)
+            + ProvisionOf(evidence, column)
+            == Sum(evidence, column);
 
     // CVB's 10-K for 2013 tags one quarter's net interest income 462.960 million where its own year less the other
     // three quarters leaves 62.960 million, the figure first filed, on the same earnings.
@@ -859,7 +881,10 @@ public sealed class BankSumProof
     )
     {
         var operands = evidence.Facts(column, BankSumEvidence.Tags);
-        var sum = operands[0].RestampedAsComputed(operands[0].FiscalYear, operands[0].FiscalPeriod);
+        var sum =
+            total == 0m && evidence.GrossInterestPartitions.TryGetValue(column, out var block)
+                ? operands[0].RestampedAsComputed(block.FiscalYear, block.QuarterLabel(column))
+                : operands[0].RestampedAsComputed(operands[0].FiscalYear, operands[0].FiscalPeriod);
         sum.FinancialConceptId = BankTopLine.ConceptId;
         sum.Value = total;
         // A total proved by other lines (or a refused period) has no two reported parts.

@@ -70,13 +70,16 @@ public static class StatementFourthQuarter
         var promoted = ReportedQuarterPromotion.PromotedFourthQuartersForYearSlice(own).ToList();
         var result = facts.Concat(promoted).ToList();
 
-        var reportedFourth = result
+        var establishedFourth = result
             .Where(f =>
                 f.FiscalYear == fiscalYear
                 && f.FiscalPeriod == SecFiscalPeriod.Q4
                 && f.PeriodType == FactPeriodType.Duration
                 && IsQuarter(f)
-                && !StatementQuarterDerivation.IsDerived(f)
+                && (
+                    !StatementQuarterDerivation.IsDerived(f)
+                    || NormalizedNetInterestIncome.IsAnnualPartitionCalculation(f)
+                )
             )
             .Select(f => f.FinancialConceptId)
             .ToHashSet();
@@ -103,9 +106,8 @@ public static class StatementFourthQuarter
         var lineConcepts = lines
             .Where(line => FinancialConceptAliases.IsAdditiveFlow(line.Alias))
             .Select(IdsOf)
-            // A reported fourth quarter of a line wins over a worked-out one, whatever the
-            // priority of the tags.
-            .Where(concepts => !concepts.Any(reportedFourth.Contains))
+            // A reported or separately proven fourth quarter wins over the generic remainder.
+            .Where(concepts => !concepts.Any(establishedFourth.Contains))
             .ToList();
         // Each concept is read alone, but its report may state the year, or the one before, under another
         // tag of the line too.
@@ -224,7 +226,7 @@ public static class StatementFourthQuarter
         )
         {
             var concepts = IdsOf(revenueLine);
-            if (!concepts.Any(reportedFourth.Contains))
+            if (!concepts.Any(establishedFourth.Contains))
                 FindPartialRevenue(concepts, withheldBankYears ?? []);
         }
         if (refusedStandIns == null)

@@ -1591,7 +1591,9 @@ public class FinancialStatementTools
             // A figure a host states names no filing when none states it alone, which is how a worked-out quarter
             // is told apart; it is never one.
             var derivedQuarter =
-                annual.FigureOf(fact) == null && StatementQuarterDerivation.IsDerived(fact);
+                annual.FigureOf(fact) == null
+                && StatementQuarterDerivation.IsDerived(fact)
+                && !NormalizedNetInterestIncome.IsAnnualPartitionCalculation(fact);
             // A quarter derived from a negated cumulative figure carries the proven sign too.
             netIncomeNegated |=
                 line.Alias == NetIncomeAlias
