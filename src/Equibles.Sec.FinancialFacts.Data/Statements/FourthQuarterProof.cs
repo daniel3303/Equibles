@@ -166,9 +166,10 @@ public static class FourthQuarterProof
     }
 
     /// <summary>
-    /// The proof for a bank whose year and first three quarters leave exactly one day out between them, which
+    /// The proof for a bank whose year and first three quarters leave exactly one day out between them, or whose second
+    /// or third quarter starts on the day the one before it ends, which
     /// <see cref="Read(FinancialFact, IReadOnlyList{FinancialFact}, IEnumerable{FinancialFact}, FirstFiledReleaseChecks, IEnumerable{FinancialFact}, IEnumerable{FinancialFact})"/>
-    /// does not judge. Null where the dates leave none or more than one out, and where no filing states the same net
+    /// does not judge. Null where the dates have no such slip or more than one, and where no filing states the same net
     /// interest income and the same noninterest income on exact dates. It never reads a quarter as first filed. A
     /// reading of the figures as originally reported does not ask for it, since the other filing can be a later one.
     /// </summary>

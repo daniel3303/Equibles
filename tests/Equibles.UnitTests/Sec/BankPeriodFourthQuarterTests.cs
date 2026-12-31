@@ -327,6 +327,254 @@ public class BankPeriodFourthQuarterTests
         Fourth(QuarterApart.Replace(again + lines, again + restated)).Should().BeNull();
     }
 
+    // The next year's report starts the second or the third quarter on the day the one before it ends.
+    private static string EarlyQuarter(int quarter) =>
+        quarter == 2
+            ? QuarterApart.Replace("2012-08-03 2011-04-02", "2012-08-03 2011-03-31")
+            : QuarterApart[..QuarterApart.IndexOf("again")]
+                + "again 10-Q 2012-11-02 2011-06-30 2011-09-30 2011 Q3 NII=120 NONII=45 GROSS=150 IE=30 AFTER=110 PROV=10";
+
+    [Theory]
+    [InlineData(2, "2012-08-03", "2011-03-31")]
+    [InlineData(3, "2012-11-02", "2011-06-30")]
+    public void EarlyQuarter_SubtractsTheQuarterOnItsExactDates(
+        int quarter,
+        string filed,
+        string early
+    )
+    {
+        var fourth = Fourth(EarlyQuarter(quarter));
+
+        fourth.Value.Should().Be(185_000m);
+        fourth.FiledDate.Should().Be(DateOnly.Parse(filed));
+        fourth
+            .WorkedOutFrom.Select(f => f.AccessionNumber)
+            .Should()
+            .Equal("first", "q1", "q2", "q3");
+        fourth.WorkedOutFrom[quarter].PeriodStart.Should().Be(DateOnly.Parse(early).AddDays(1));
+        fourth.BankPeriods.Kind.Should().Be(BankPeriodMatchKind.AlignedQuarter);
+        fourth.BankPeriods.Selected.AccessionNumber.Should().Be("again");
+        fourth.BankPeriods.Selected.PeriodStart.Should().Be(DateOnly.Parse(early));
+        fourth.BankPeriods.Aligned.AccessionNumber.Should().Be($"q{quarter}");
+        fourth
+            .BankPeriods.Evidence.Select(f => f.AccessionNumber)
+            .Distinct()
+            .Should()
+            .BeEquivalentTo("first", "q1", "q2", "q3", "again");
+    }
+
+    [Theory]
+    [InlineData(2)]
+    [InlineData(3)]
+    public void EarlyQuarter_BeforeTheLaterReport_IsTheOrdinaryQuarter(int quarter)
+    {
+        var fourth = Fourth(EarlyQuarter(quarter), "2012-08-02");
+
+        fourth.Value.Should().Be(185_000m);
+        fourth.BankPeriods.Should().BeNull();
+    }
+
+    // The same lines stated on the exact dates are the whole proof, for either quarter.
+    [Theory]
+    // No report states the quarter on its exact dates, though the nine months still add up.
+    [InlineData("exact 8-K", "missing")]
+    // An amount moved between the lines, so only the totals agree.
+    [InlineData("exact 10-Q", "moved")]
+    // One line is one unit off.
+    [InlineData("exact 10-Q", "one unit")]
+    // Nothing reconciles its net interest income.
+    [InlineData("exact 10-Q", "bare")]
+    // The report that misdates the quarter is the one that states it exactly too.
+    [InlineData("again 10-Q", "same report")]
+    // It ends a day earlier.
+    [InlineData("exact 10-Q", "other end")]
+    // A newer report on the exact dates replaced it.
+    [InlineData("exact 10-Q", "amended")]
+    // A newer report states one line otherwise, on the exact dates or on the early ones.
+    [InlineData("exact 10-Q", "one line, exact dates")]
+    [InlineData("exact 10-Q", "one line, early dates")]
+    // It is stated in another currency or for a part of the company.
+    [InlineData("exact 10-Q", "other unit")]
+    [InlineData("exact 10-Q", "segment")]
+    public void EarlyQuarter_WithoutTheSameLinesFromAnotherReport_LeavesTheQuarterEmpty(
+        string filing,
+        string change
+    )
+    {
+        foreach (var quarter in new[] { 2, 3 })
+        {
+            var (start, end, form) =
+                quarter == 2
+                    ? ("2011-04-01", "2011-06-30", "q2 10-Q 2011-08-05")
+                    : ("2011-07-01", "2011-09-30", "q3 10-Q 2011-11-04");
+            var lines =
+                quarter == 2
+                    ? (Interest: 110, Other: 50, Gross: 140, After: 100)
+                    : (Interest: 120, Other: 45, Gross: 150, After: 110);
+            var stated = $"{form} {start} {end} 2011 Q{quarter} {Lines(0, 0)}";
+            var rows = EarlyQuarter(quarter);
+            rows.Should().Contain(stated);
+
+            // The exact quarter by itself, so that the rest of its report stays.
+            var span = $"2011-11-20 {start} {end} 2011 Q{quarter}";
+            string Later(string first) =>
+                $"\nnew 10-Q 2012-06-01 {first} {end} 2011 Q{quarter} ";
+            var early = DateOnly.Parse(start).AddDays(-1).ToString("yyyy-MM-dd");
+            var instead = change switch
+            {
+                "missing" => $"{filing} {span} {Lines(0, 0)}",
+                "moved" => $"{filing} {span} {Lines(5, -5)}",
+                "one unit" => $"{filing} {span} {Lines(0, 1)}",
+                "bare" => $"{filing} {span} NII={lines.Interest} NONII={lines.Other}",
+                "same report" => $"{filing} {span} {Lines(0, 0)}",
+                "other end" =>
+                    $"{filing} {span} {Lines(0, 0)}".Replace(end, end.Replace("30", "29")),
+                "amended" => $"{filing} {span} {Lines(0, 0)}{Later(start)}{Lines(0, -5)}",
+                "one line, exact dates" =>
+                    $"{filing} {span} {Lines(0, 0)}{Later(start)}NONII={lines.Other - 5}",
+                "one line, early dates" =>
+                    $"{filing} {span} {Lines(0, 0)}{Later(early)}NII={lines.Interest - 5}",
+                _ => $"{filing} {span} {Lines(0, 0)}",
+            };
+
+            Fourth(rows.Replace(stated, instead), change: Restate)
+                .Should()
+                .BeNull($"quarter {quarter} with {change}");
+
+            // The unchanged quarter from that same added report is accepted, so the change alone refuses it.
+            Fourth(rows.Replace(stated, $"exact 10-Q {span} {Lines(0, 0)}"))
+                .Value.Should()
+                .Be(185_000m);
+
+            string Lines(int interest, int other) =>
+                $"NII={lines.Interest + interest} NONII={lines.Other + other}"
+                + $" GROSS={lines.Gross + interest} IE=30 AFTER={lines.After + interest} PROV=10";
+
+            void Restate(List<(string Tag, FinancialFact Fact)> facts)
+            {
+                foreach (var (_, fact) in facts.Where(f => f.Fact.AccessionNumber == "exact"))
+                {
+                    if (change == "other unit")
+                        fact.Unit = "EUR";
+                    if (change == "segment")
+                        fact.DimensionsKey = "segment";
+                }
+            }
+        }
+    }
+
+    [Theory]
+    // The first quarter starts on the day before the year.
+    [InlineData("q1 10-Q 2011-05-05 2011-01-01", "q1 10-Q 2011-05-05 2010-12-31")]
+    // Two days early.
+    [InlineData("2012-08-03 2011-03-31", "2012-08-03 2011-03-30")]
+    // The third quarter is early too.
+    [InlineData("q3 10-Q 2011-11-04 2011-07-01", "q3 10-Q 2011-11-04 2011-06-30")]
+    // The third quarter leaves a day out.
+    [InlineData("q3 10-Q 2011-11-04 2011-07-01", "q3 10-Q 2011-11-04 2011-07-02")]
+    // The year starts a day before the first quarter.
+    [InlineData("first 10-K 2012-02-24 2011-01-01", "first 10-K 2012-02-24 2010-12-31")]
+    // The nine months are one unit from the quarters in one line.
+    [InlineData("NII=330 NONII=135", "NII=330 NONII=136")]
+    // Also where they carry an early first day themselves.
+    [InlineData(
+        "2011-01-01 2011-09-30 2011 Q3 NII=330 NONII=135",
+        "2010-12-30 2011-09-30 2011 Q3 NII=330 NONII=136"
+    )]
+    // Their total agrees and their lines do not.
+    [InlineData(
+        "NII=330 NONII=135 GROSS=420 IE=90 AFTER=300",
+        "NII=331 NONII=134 GROSS=421 IE=90 AFTER=301"
+    )]
+    public void EarlyQuarter_AnotherSlipOrOtherNineMonths_LeavesTheQuarterEmpty(
+        string filed,
+        string instead
+    )
+    {
+        var rows = EarlyQuarter(2);
+        rows.Should().Contain(filed);
+        Fourth(rows.Replace(filed, instead)).Should().BeNull();
+    }
+
+    // A later report restates the year, in total or between its lines, and none restates the quarters.
+    [Theory]
+    [InlineData("NII=460 NONII=170 GROSS=580 IE=120 AFTER=420 PROV=40")]
+    [InlineData("NII=470 NONII=180 GROSS=590 IE=120 AFTER=430 PROV=40")]
+    public void EarlyQuarter_OnlyTheYearIsRestated_LeavesTheQuarterEmpty(string restated)
+    {
+        var rows =
+            EarlyQuarter(2)
+            + $"\nlater 10-K 2013-02-22 2011-01-01 2011-12-31 2011 FY {restated}";
+
+        Fourth(rows, "2013-02-21").Value.Should().Be(185_000m);
+        Fourth(rows).Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData("2011-02-28", "2011-02-28", null)]
+    [InlineData("2011-08-07", "2011-05-06", null)]
+    [InlineData("2011-08-08", "2011-08-08", "0000950123-10-074384")]
+    [InlineData(null, "2013-02-22", "0000950123-10-074384")]
+    public void UsBancorp_TheQuarterFirstFiledProvesTheEarlyOne(
+        string day,
+        string filed,
+        string exact
+    )
+    {
+        var fourth = Fourth(RecordedBankQuarters.UsBancorp2010, day, 2010);
+
+        fourth.Value.Should().Be(4_668_000_000m);
+        fourth.FiledDate.Should().Be(DateOnly.Parse(filed));
+        (fourth.BankPeriods?.Aligned.AccessionNumber).Should().Be(exact);
+    }
+
+    // The quarters miss the nine months by one million, which only a stated precision could explain.
+    [Theory]
+    [InlineData(null, false)]
+    [InlineData(-6, true)]
+    public void FifthThird_OneMillionFromTheNineMonths_NeedsTheFilingsOwnPrecision(
+        int? decimals,
+        bool shown
+    )
+    {
+        var fourth = Fourth(
+            RecordedBankQuarters.FifthThird2010,
+            year: 2010,
+            change: facts => facts.ForEach(f => f.Fact.Decimals = decimals)
+        );
+
+        (fourth?.Value).Should().Be(shown ? 1_568_000_000m : null);
+    }
+
+    [Theory]
+    [InlineData("2011-08-08", 520_107_000, false)]
+    [InlineData("2013-02-27", 520_107_000, true)]
+    [InlineData("2013-02-28", null, false)]
+    public void Zions_TheYearMovesIncomeBetweenItsLines_LeavesTheQuarterEmpty(
+        string day,
+        int? value,
+        bool aligned
+    )
+    {
+        var fourth = Fourth(RecordedBankQuarters.Zions2010, day, 2010);
+
+        (fourth?.Value).Should().Be(value);
+        (fourth?.BankPeriods != null).Should().Be(aligned);
+    }
+
+    // The year and the second quarter are both a day off until the 10-K for 2013. Its quarters are the revised ones, as
+    // the newest nine months have them.
+    [Theory]
+    [InlineData("2014-02-25", null)]
+    [InlineData("2014-02-26", 347_656_000)]
+    public void FirstCitizens_TwoSlips_WaitForTheYearOnItsExactDates(string day, int? value)
+    {
+        var fourth = Fourth(RecordedBankQuarters.FirstCitizens2011, day);
+
+        (fourth?.Value).Should().Be(value);
+        (fourth?.FiledDate).Should().Be(value == null ? null : DateOnly.Parse(day));
+    }
+
     [Theory]
     [InlineData(null, false)]
     [InlineData(-3, true)]

@@ -4,11 +4,11 @@ using Equibles.Sec.FinancialFacts.Data.Models;
 namespace Equibles.Sec.FinancialFacts.Data.Statements;
 
 /// <summary>
-/// The filings that prove a bank's fourth quarter where the dates of its year and quarters leave a day out
+/// The filings that prove a bank's fourth quarter where the dates of its year and quarters are a day apart
 /// (<see cref="FourthQuarterProof.ReadBankPeriods"/>).
 /// </summary>
 /// <param name="Kind">What the proof rests on.</param>
-/// <param name="Selected">The figure whose dates leave the day out, as shown: the year, or one quarter of it.</param>
+/// <param name="Selected">The figure whose dates are a day off, as shown: the year, or one quarter of it.</param>
 /// <param name="Aligned">
 /// The bank sum on the exact dates: the same year or quarter in another filing, or the nine months.
 /// </param>

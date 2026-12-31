@@ -4,10 +4,10 @@ using Equibles.Sec.FinancialFacts.Data.Models;
 namespace Equibles.Sec.FinancialFacts.Data.Statements;
 
 /// <summary>
-/// A bank's fourth quarter where the dates of its year and first three quarters leave exactly one day out. The day
-/// is never let pass: a filing has to state the same two lines, each at the same amount, on dates that leave none
-/// out. Which filing speaks for a period is settled before any amount is compared, so one that merely happens to
-/// match proves nothing.
+/// A bank's fourth quarter where the dates of its year and first three quarters leave exactly one day out, or count
+/// one twice where the second or third quarter starts. The day is never let pass: a filing has to state the same two
+/// lines, each at the same amount, on dates that do neither. Which filing speaks for a period is settled before any
+/// amount is compared, so one that merely happens to match proves nothing.
 /// </summary>
 internal sealed class BankPeriodProof(
     FinancialFact year,
@@ -40,7 +40,7 @@ internal sealed class BankPeriodProof(
                 || q.Unit != year.Unit
                 || !StatementQuarterDerivation.OneBasis(q, year)
             )
-            || GapOf(year, quarters) is not { } gap
+            || SlipOf(year, quarters) is not (var slipped, var days)
         )
             return null;
 
@@ -51,7 +51,9 @@ internal sealed class BankPeriodProof(
             || evidence.IsContradicted(proof._year, year.PeriodStart)
         )
             return null;
-        return gap == 0 ? proof.AlignYear() : proof.AlignQuarter(gap) ?? proof.CoverNineMonths(gap);
+        return days < 0 ? proof.AlignEarlyQuarter(slipped)
+            : slipped == 0 ? proof.AlignYear()
+            : proof.AlignQuarter(slipped) ?? proof.CoverNineMonths(slipped);
     }
 
     // A sum of two lines, not a total read off a statement and not one worked out on another day's figures.
@@ -65,11 +67,15 @@ internal sealed class BankPeriodProof(
         && CurrencyUnits.IsCurrency(fact.Unit);
 
     // The one quarter that starts two days after the period before it ends, or, for the first, a day after the
-    // year starts. Null for any other set of dates.
-    private static int? GapOf(FinancialFact year, IReadOnlyList<FinancialFact> quarters)
+    // year starts; or the one second or third quarter that starts on the day the one before it ends. Null for any
+    // other set of dates.
+    private static (int Quarter, int Days)? SlipOf(
+        FinancialFact year,
+        IReadOnlyList<FinancialFact> quarters
+    )
     {
         SecFiscalPeriod[] order = [SecFiscalPeriod.Q1, SecFiscalPeriod.Q2, SecFiscalPeriod.Q3];
-        int? gap = null;
+        (int Quarter, int Days)? slip = null;
         var expected = year.PeriodStart;
         for (var index = 0; index < quarters.Count; index++)
         {
@@ -80,12 +86,12 @@ internal sealed class BankPeriodProof(
                 || Days(quarter.PeriodStart, quarter.PeriodEnd)
                     is < FiscalPeriodSpanDays.MinQuarter
                         or > FiscalPeriodSpanDays.MaxQuarter
-                || left is not (0 or 1)
-                || left == 1 && gap != null
+                || left is not (0 or 1) && (left != -1 || index == 0)
+                || left != 0 && slip != null
             )
                 return null;
-            if (left == 1)
-                gap = index;
+            if (left != 0)
+                slip = (index, left);
             expected = quarter.PeriodEnd.AddDays(1);
         }
         return
@@ -96,7 +102,7 @@ internal sealed class BankPeriodProof(
             && Days(expected, year.PeriodEnd)
                 is >= FiscalPeriodSpanDays.MinQuarter
                     and <= FiscalPeriodSpanDays.MaxQuarter
-            ? gap
+            ? slip
             : null;
     }
 
@@ -142,6 +148,44 @@ internal sealed class BankPeriodProof(
             shown,
             aligned,
             [year, .. quarters.Select((q, i) => i == gap ? evidence.SumOf(aligned) : q)]
+        );
+    }
+
+    // The same for a quarter that starts on the day the one before it ends. The exact quarter has to come from
+    // another report, both have to reconcile, and any nine months on record have to agree whatever first day they
+    // carry. Nothing else proves this quarter: nine months say only that the three add up.
+    private FourthQuarterReading AlignEarlyQuarter(int early)
+    {
+        var shown = quarters[early];
+        var aligned = evidence.Newest(
+            RevenuePeriod.Of(shown) with
+            {
+                Start = shown.PeriodStart.AddDays(1),
+            }
+        );
+        if (
+            !evidence.Reconciles(_quarters[early])
+            || !evidence.Reconciles(aligned)
+            || aligned.Columns[0].Accession == _quarters[early].Columns[0].Accession
+            || !evidence
+                .EvidenceOf(aligned)
+                .All(fact => StatementQuarterDerivation.OneBasis(fact, year))
+            || !aligned.StatesSameLines(_quarters[early])
+            || evidence.IsContradicted(aligned, shown.PeriodStart)
+            || !StandWith(_year, [.. _quarters.Select((q, i) => i == early ? aligned : q)])
+            || !StandWith(_year, _quarters)
+            || evidence.DisagreesWithNineMonths(
+                NineMonths(year.PeriodStart),
+                year.FiledDate,
+                _quarters
+            )
+        )
+            return null;
+        return Proven(
+            BankPeriodMatchKind.AlignedQuarter,
+            shown,
+            aligned,
+            [year, .. quarters.Select((q, i) => i == early ? evidence.SumOf(aligned) : q)]
         );
     }
 

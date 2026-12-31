@@ -1,6 +1,6 @@
 namespace Equibles.Sec.FinancialFacts.Data.Enums;
 
-/// <summary>What shows that a bank's year and quarters cover one period although their dates leave a day out.</summary>
+/// <summary>What shows that a bank's year and quarters cover one period although their dates are a day apart.</summary>
 public enum BankPeriodMatchKind
 {
     /// <summary>Another report states the same year from the first quarter's own first day.</summary>

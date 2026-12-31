@@ -17,7 +17,7 @@ public sealed record FourthQuarterReading(
     public FinancialFact ConfirmedNineMonths { get; init; }
 
     /// <summary>
-    /// What proves a bank's quarter where its dates leave a day out (<see cref="FourthQuarterProof.ReadBankPeriods"/>).
+    /// What proves a bank's quarter where its dates are a day apart (<see cref="FourthQuarterProof.ReadBankPeriods"/>).
     /// Null for every other reading.
     /// </summary>
     public BankPeriodMatch BankPeriods { get; init; }

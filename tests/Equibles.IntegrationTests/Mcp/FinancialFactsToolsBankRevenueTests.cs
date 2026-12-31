@@ -538,6 +538,7 @@ public class FinancialFactsToolsBankRevenueTests : ParadeDbMcpTestBase
     [Theory]
     [InlineData("the year", 2011, "2013-11-26", "$109,237,000")]
     [InlineData("a quarter", 2015, "2018-02-27", "$117,357,000")]
+    [InlineData("an early quarter", 2010, "2013-02-22", "$4,668,000,000")]
     public async Task GetFinancialFact_DatesADayApart_ShowsTheFourthAnotherReportProves(
         string misdated,
         int year,
@@ -547,7 +548,12 @@ public class FinancialFactsToolsBankRevenueTests : ParadeDbMcpTestBase
     {
         await SeedRecorded(
             "BANK",
-            misdated == "the year" ? WashingtonFederal2011 : RecordedBankQuarters.HomeBancShares
+            misdated switch
+            {
+                "the year" => WashingtonFederal2011,
+                "a quarter" => RecordedBankQuarters.HomeBancShares,
+                _ => RecordedBankQuarters.UsBancorp2010,
+            }
         );
 
         (await FactsSut().GetFinancialFact("BANK", "revenue"))

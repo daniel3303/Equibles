@@ -5,9 +5,9 @@ namespace Equibles.Sec.FinancialFacts.Data.Statements;
 
 /// <summary>
 /// The two lines of a bank's sum in every periodic filing, for a bank whose filings date adjoining periods a day
-/// apart: a later annual report starts the year on December 31 where its quarters start on January 1. It lets a
-/// reader prove that such dates name one period (<see cref="FourthQuarterProof.ReadBankPeriods"/>), and never
-/// treats a day as nothing.
+/// apart: a later annual report starts the year on December 31 where its quarters start on January 1, or a later
+/// quarterly report starts the second quarter on March 31, the day the first one ends. It lets a reader prove that
+/// such dates name one period (<see cref="FourthQuarterProof.ReadBankPeriods"/>), and never treats a day as nothing.
 /// </summary>
 public sealed class BankPeriodEvidence
 {
@@ -22,7 +22,10 @@ public sealed class BankPeriodEvidence
         _periods = columns.Select(c => c.Period).ToHashSet();
     }
 
-    /// <summary>Null where no year and quarter, and no two quarters, leave a day out between them.</summary>
+    /// <summary>
+    /// Null where no year and quarter, and no two quarters, leave a day out between them, and no two quarters share
+    /// one.
+    /// </summary>
     internal static BankPeriodEvidence Of(BankSumEvidence evidence)
     {
         var columns = evidence
@@ -34,18 +37,21 @@ public sealed class BankPeriodEvidence
             )
             .ToList();
         var spans = columns.Where(c => StatesBoth(evidence, c)).ToList();
+        var next = spans
+            .Where(c => c.IsQuarter)
+            .Select(c => (c.Period.IssuerId, c.Period.Unit, Start: c.Period.End.AddDays(1)))
+            .ToHashSet();
         var due = spans
             .Where(c => c.IsYear)
             .Select(c => (c.Period.IssuerId, c.Period.Unit, Start: c.Period.Start))
-            .Concat(
-                spans
-                    .Where(c => c.IsQuarter)
-                    .Select(c => (c.Period.IssuerId, c.Period.Unit, Start: c.Period.End.AddDays(1)))
-            )
+            .Concat(next)
             .ToHashSet();
         return spans.Exists(c =>
             c.IsQuarter
-            && due.Contains((c.Period.IssuerId, c.Period.Unit, c.Period.Start.AddDays(-1)))
+            && (
+                due.Contains((c.Period.IssuerId, c.Period.Unit, c.Period.Start.AddDays(-1)))
+                || next.Contains((c.Period.IssuerId, c.Period.Unit, c.Period.Start.AddDays(1)))
+            )
         )
             ? new(evidence, columns)
             : null;
@@ -140,13 +146,46 @@ public sealed class BankPeriodEvidence
         return _columns.Exists(c =>
             c.Filed >= own.Filed
             && (c.Period == own.Period || c.Period == own.Period with { Start = otherStart })
-            && (
-                StatesInterest(_evidence, c) && InterestOf(c)?.Value != reading.Interest.Value
-                || _evidence.States(c, Noninterest)
-                    && _evidence.Amount(c, Noninterest) != reading.Noninterest.Value
-            )
+            && StatesOtherwise(c, reading)
         );
     }
+
+    /// <summary>
+    /// Whether nine months on record do not add up to the quarters, line by line, whatever first day a filing gives
+    /// them. The newest by <paramref name="filedBy"/> decides, where one was filed by then, and none filed since may
+    /// state either line otherwise. False where none is on record.
+    /// </summary>
+    internal bool DisagreesWithNineMonths(
+        RevenuePeriod period,
+        DateOnly filedBy,
+        IReadOnlyList<BankSumReading> quarters
+    )
+    {
+        var filings = _columns
+            .Where(c =>
+                c.Period == period with { Start = c.Period.Start }
+                && c.Period.Days
+                    is >= FiscalPeriodSpanDays.MinNineMonths
+                        and <= FiscalPeriodSpanDays.MaxNineMonths
+            )
+            .OrderByDescending(c => c.Filed)
+            .ThenByDescending(c => c.Accession, StringComparer.Ordinal)
+            .ToList();
+        var whole = filings.FindAll(c => StatesBoth(_evidence, c));
+        if (whole.Count == 0)
+            return filings.Count > 0;
+        var newest = whole.Find(c => c.Filed <= filedBy);
+        if (newest.Accession == null)
+            newest = whole[0];
+        return Read(newest) is not { } nineMonths
+            || !nineMonths.IsSumOf(quarters)
+            || filings.Exists(c => c.Filed >= newest.Filed && StatesOtherwise(c, nineMonths));
+    }
+
+    private bool StatesOtherwise(Column column, BankSumReading reading) =>
+        StatesInterest(_evidence, column) && InterestOf(column)?.Value != reading.Interest.Value
+        || _evidence.States(column, Noninterest)
+            && _evidence.Amount(column, Noninterest) != reading.Noninterest.Value;
 
     /// <summary>
     /// Whether each line of the year is on the basis of the periods taken from it. A filing that recast the year
