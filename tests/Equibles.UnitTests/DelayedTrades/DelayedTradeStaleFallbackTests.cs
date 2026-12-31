@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using Equibles.DelayedTrades.BusinessLogic;
 using Equibles.DelayedTrades.BusinessLogic.Bars;
@@ -128,7 +129,7 @@ public class DelayedTradeStaleFallbackTests : IDisposable
         var csv =
             "(c) 2025 Euronext N.V. All Rights Reserved.\n"
             + "TradingDateTime,PublicationDateTime,MifidInstrumentID,MifidPrice,MifidQuantity,MifidPriceNotation,MifidCurrency,MmtMarketMechanism,MmtNegotiationIndicator,MmtModificationIndicator,MmtBenchMarkIndicator,MmtContributionToPrice,MmtAlgorithmicIndicator,MmtPublicationMode,Venue,ThirdCountryTradingVenueExecution,TradeUniqueIdentifier,MissingPrice,MmtContingentTransactionIndicator,VenueOfPublication\n"
-            + $"\"{sessionDate:yyyy-MM-dd}T10:00:00.000000Z\",\"{sessionDate:yyyy-MM-dd}T10:00:00.100000Z\",\"PTEDP0AM0009\",\"{closePrice:0.0000000}\",\"100.0\",\"MONE\",\"EUR\",\"1\",\"-\",\"-\",\"-\",\"-\",\"-\",\"-\",\"XLIS\",\"\",\"T-{sessionDate:yyyyMMdd}-1\",\"\",\"-\",\"XLIS\"\n";
+            + $"\"{sessionDate:yyyy-MM-dd}T10:00:00.000000Z\",\"{sessionDate:yyyy-MM-dd}T10:00:00.100000Z\",\"PTEDP0AM0009\",\"{closePrice.ToString("0.0000000", CultureInfo.InvariantCulture)}\",\"100.0\",\"MONE\",\"EUR\",\"1\",\"-\",\"-\",\"-\",\"-\",\"-\",\"-\",\"XLIS\",\"\",\"T-{sessionDate:yyyyMMdd}-1\",\"\",\"-\",\"XLIS\"\n";
         return TradesFixture.Served(TradesFixture.Zip(csv), window, fetchedAtUtc, "LIS");
     }
 
