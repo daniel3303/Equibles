@@ -592,7 +592,8 @@ public static class BankRevenueSeries
 
                 // A later fiscal label can hide an exact bank quarter in selection. Its dates can
                 // prove that the smaller tag is a part, but this evidence supplies no Q4 value.
-                bankQuarters ??= rows.Concat(facts)
+                bankQuarters ??= rows
+                    .Concat(facts)
                     .Concat(ContradictedQuarters())
                     .Where(row =>
                         row.FinancialConceptId == BankTopLine.ConceptId
@@ -601,7 +602,8 @@ public static class BankRevenueSeries
                         && !StatementQuarterDerivation.IsDerived(row)
                         && row.FiscalPeriod is >= SecFiscalPeriod.Q1 and <= SecFiscalPeriod.Q3
                         && row.PeriodEnd.DayNumber - row.PeriodStart.DayNumber
-                            is >= FiscalPeriodSpanDays.MinQuarter and <= FiscalPeriodSpanDays.MaxQuarter
+                                is >= FiscalPeriodSpanDays.MinQuarter
+                                    and <= FiscalPeriodSpanDays.MaxQuarter
                     )
                     .ToLookup(row => (
                         row.EquityIssuerId,
@@ -612,7 +614,9 @@ public static class BankRevenueSeries
                 HashSet<DateOnly> starts = [annual.PeriodStart];
                 foreach (var period in others)
                 {
-                    var matches = bankQuarters[(annual.EquityIssuerId, annual.Unit, annual.DimensionsKey, period)];
+                    var matches = bankQuarters[
+                        (annual.EquityIssuerId, annual.Unit, annual.DimensionsKey, period)
+                    ];
                     starts = matches
                         .Where(row =>
                             starts.Contains(row.PeriodStart)
