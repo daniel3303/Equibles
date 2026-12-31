@@ -1479,9 +1479,8 @@ public class FinancialFactsToolsBankRevenueTests : ParadeDbMcpTestBase
             if (shape == "aligned-year")
             {
                 const string beforeShiftDate = "2023-03-06";
-                var preShiftFacts = (StatementFactRepository)repository.KnownOn(
-                    DateOnly.Parse(beforeShiftDate)
-                );
+                var preShiftFacts = (StatementFactRepository)
+                    repository.KnownOn(DateOnly.Parse(beforeShiftDate));
                 CheckHistory(
                     await FactsSut(option, preShiftFacts).GetFinancialFact("BANK", "revenue")
                 );
