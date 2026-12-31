@@ -316,6 +316,76 @@ public sealed class BankSumProof
             ?.Restamped(selected.FiscalYear, selected.FiscalPeriod);
     }
 
+    /// <summary>
+    /// The bank sums whose own filing proves both of their lines on its other ones: net interest income by a route the
+    /// filing states, with none that disagrees, and the sum by its pre-tax income and costs, to the unit. Each carries
+    /// the filing and day that prove it. That is enough to show a sum in place of a fee where the bank's other years say
+    /// nothing of the measure (<see cref="BankFeeYears.WithoutFeesInside"/>).
+    /// </summary>
+    /// <param name="facts">As <see cref="Of(IEnumerable{ValueTuple{string, FinancialFact}})"/> takes them.</param>
+    /// <param name="proof">The proof read from the same facts: a line it rules out completes nothing.</param>
+    public static List<FinancialFact> CompleteSums(
+        IEnumerable<(string Tag, FinancialFact Fact)> facts,
+        BankSumProof proof
+    )
+    {
+        var evidence = new BankSumEvidence(facts);
+        return evidence
+            .Columns.Where(c =>
+                IsComplete(evidence, c)
+                && evidence
+                    .Facts(c, NetInterest)
+                    .TrueForAll(f => ReferenceEquals(proof.RevenueInterest(f), f))
+                && evidence
+                    .Facts(c, Noninterest)
+                    .TrueForAll(f => ReferenceEquals(proof.RevenueNoninterest(f), f))
+            )
+            .Select(c => Stated(evidence, c, Sum(evidence, c)))
+            .ToList();
+    }
+
+    private static bool IsComplete(BankSumEvidence evidence, Column column)
+    {
+        if (
+            !column.IsPeriodic
+            || !CurrencyUnits.IsCurrency(column.Period.Unit)
+            || evidence.GrossColumns.Contains(column)
+            || !IsPair(evidence, column)
+            || Sum(evidence, column) <= 0m
+            || evidence.States(column, ForeignPretax)
+            || evidence.Amount(column, [.. Pretax, DomesticPretax]) is not { } pretax
+            || evidence.Amount(column, Costs) is not { } costs
+        )
+            return false;
+        var facts = evidence.Facts(column, Tags);
+        if (
+            facts.Select(f => f.DocumentId).OfType<Guid>().Distinct().Count() > 1
+            || !facts.TrueForAll(f => StatementQuarterDerivation.OneBasis(f, facts[0]))
+        )
+            return false;
+
+        var net = evidence.Amount(column, NetInterest).Value;
+        var after = evidence.Amount(column, AfterProvision);
+        // A filing can tag a provision for loans beside one for all credit losses. The line after it says which it takes.
+        var provisions = evidence.Facts(column, Provision).ConvertAll(f => f.Value);
+        var byGross =
+            evidence.Amount(column, GrossInterest) - evidence.Amount(column, InterestExpense);
+        var byProvision = after != null && provisions.Contains(net - after.Value);
+        if (
+            byGross != null && byGross != net
+            || after != null && provisions.Count > 0 && !byProvision
+            || after == null && evidence.States(column, AfterProvision)
+            || byGross == null && !byProvision
+        )
+            return false;
+        // Without a line after it, only one provision can close the statement. A lender without one states none, and then
+        // its two lines less costs have to be the pre-tax income by themselves.
+        return (after ?? net - ProvisionOf(evidence, column))
+                + evidence.Amount(column, Noninterest)
+                - costs
+            == pretax;
+    }
+
     /// <summary>The periodic filings whose statement could identify a noninterest total.</summary>
     public static IEnumerable<(Guid Issuer, string Accession)> ComponentStatementAccessions(
         IEnumerable<(string Tag, FinancialFact Fact)> facts

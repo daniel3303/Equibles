@@ -22,12 +22,12 @@ using Microsoft.EntityFrameworkCore.Diagnostics;
 namespace Equibles.IntegrationTests.Mcp;
 
 /// <summary>
-/// Every reader's answer, over stored facts, for a revenue tag beside a bank sum its filing refuses. The bank lines are
-/// Washington Federal's. It tagged no revenue, so the revenue figures are made up.
+/// Every reader's answer, over stored facts, for a bank's revenue tag that may not be its total. The refused sum's lines
+/// are Washington Federal's. It tagged no revenue, so the revenue figures are made up.
 /// </summary>
 [Collection(ParadeDbCollection.Name)]
 [Trait("Category", "Postgres")]
-public class RefusedBankRevenueReadersPostgresTests(ParadeDbFixture fixture)
+public class BankRevenueTagReadersPostgresTests(ParadeDbFixture fixture)
     : ParadeDbMcpTestBase(fixture)
 {
     private const string Refused =
@@ -94,6 +94,47 @@ public class RefusedBankRevenueReadersPostgresTests(ParadeDbFixture fixture)
         )
             .Should()
             .Be(tagged * 1_000m);
+    }
+
+    // A fee inside noninterest income gives way to the sum its own report proves.
+    [Theory]
+    [InlineData("FEE=40")]
+    [InlineData("ESTATE=400")]
+    public async Task Readers_AFeeInsideNoninterestIncome_ShowTheSumOfItsOwnReport(string tagged)
+    {
+        var bank = Seed(
+            "BANK",
+            "0000000001-22-000001 10-K 2022-02-25 2021-01-01 2021-12-31 2021 FY "
+                + $"NII=1200 NONII=400 GROSS=1300 IE=100 AFTER=1150 PROV=50 COST=1000 PRETAX=550 {tagged}"
+        );
+        await Save();
+
+        await ShouldAllShow(bank, 2021, 1_600_000m, "$1,600,000");
+    }
+
+    private async Task ShouldAllShow(EquityIssuer bank, int year, decimal amount, string shown)
+    {
+        (await Facts().GetFinancialFact("BANK", "revenue"))
+            .Should()
+            .Contain($"| {year} | FY | {shown} |");
+        (await Facts().CompareFinancialFact(["BANK"], "revenue", year, "FY"))
+            .Should()
+            .Contain(shown);
+        (await Statements().GetFinancialStatement("BANK", "income", year, "FY"))
+            .Should()
+            .Contain($"| Revenue | {shown} |");
+        (
+            await Tab()
+                .LoadFinancialsTab(
+                    bank,
+                    FinancialStatementType.IncomeStatement,
+                    year,
+                    SecFiscalPeriod.FullYear
+                )
+        )
+            .Lines.Single(row => row.Label == "Revenue")
+            .Value.Should()
+            .Be(amount);
     }
 
     // The check loads evidence for a figure the bank's own two lines do not explain, never for one they do.

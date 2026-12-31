@@ -117,6 +117,128 @@ public static class BankFeeYears
                 );
     }
 
+    /// <summary>
+    /// The facts without the fees <see cref="Replace"/> leaves, one by one, that their own filing shows inside its
+    /// noninterest income. That a fee is no total says nothing of the total, so its period stays empty unless a filing
+    /// proves the sum whole (<see cref="BankSumProof.CompleteSums"/>): the bank's other years can stand on a basis
+    /// nothing explains. A year that keeps a total of its own takes no sum.
+    /// </summary>
+    /// <param name="inside">The fees to leave out.</param>
+    /// <param name="complete">The sums proven whole that the reading may show.</param>
+    /// <param name="left">The fees whose dates stay empty.</param>
+    public static List<FinancialFact> WithoutFeesInside(
+        List<FinancialFact> facts,
+        IReadOnlyCollection<FinancialFact> inside,
+        IReadOnlyDictionary<Guid, FinancialConceptAliases.ConceptRef> concepts,
+        IReadOnlyCollection<FinancialFact> complete,
+        out List<FinancialFact> left
+    )
+    {
+        var excluded = inside.ToHashSet<FinancialFact>(ReferenceEqualityComparer.Instance);
+        var kept = facts.FindAll(f => !excluded.Contains(f));
+        bool IsFee(FinancialFact f) =>
+            BankTopLine.IsFee(concepts.GetValueOrDefault(f.FinancialConceptId));
+        var years = inside.Select(f => (f.EquityIssuerId, f.FiscalYear)).ToHashSet();
+        years.ExceptWith(kept.Where(f => !IsFee(f)).Select(f => (f.EquityIssuerId, f.FiscalYear)));
+        var sums = complete
+            .Where(sum => years.Contains((sum.EquityIssuerId, sum.FiscalYear)))
+            .ToList();
+        var proven = sums.Select(RevenuePeriod.Of).ToHashSet();
+        left = [.. inside.Where(f => !proven.Contains(RevenuePeriod.Of(f)))];
+        // A fee another filing tags for the same dates, without the lines around it, does not outrank the proven total.
+        return [.. kept.Where(f => !proven.Contains(RevenuePeriod.Of(f)) || !IsFee(f)), .. sums];
+    }
+
+    /// <summary>
+    /// The versions of each sum proven whole that a reading may show for a fee. The current one takes them only while
+    /// the newest is what the reports since still say: one that states a line of it at another amount, however near,
+    /// leaves the sum unproven. The original one also takes the earlier reports of the very same two lines. The sum was
+    /// on record from the first of them, as a reading of that day shows; what came later is only the proof that a tag is
+    /// a fee.
+    /// <para>
+    /// A total another tag gives the same dates at another amount leaves the sum unproven too, under whatever fiscal year
+    /// its filing stamps it. The original reading minds only one filed by the sum's own day.
+    /// </para>
+    /// </summary>
+    /// <param name="complete"><see cref="BankSumProof.CompleteSums"/>.</param>
+    /// <param name="totals">The revenue the reading keeps that is no fee.</param>
+    /// <param name="confirm">The sum as the newest reports state it, or null.</param>
+    public static List<FinancialFact> StandingVersions(
+        IReadOnlyCollection<FinancialFact> complete,
+        IReadOnlyCollection<FinancialFact> totals,
+        IReadOnlyCollection<FinancialFact> netInterestIncome,
+        IReadOnlyCollection<FinancialFact> noninterestIncome,
+        Func<FinancialFact, FinancialFact> confirm,
+        bool asOriginallyReported
+    )
+    {
+        complete = [.. complete.Where(sum => !IsContested(sum))];
+        if (complete.Count == 0)
+            return [];
+        if (asOriginallyReported)
+        {
+            var stated = BankTopLine.Sums(netInterestIncome, noninterestIncome);
+            return
+            [
+                .. complete,
+                .. stated.Where(sum =>
+                    new BankSumEvidence.Column(sum).IsPeriodic
+                    && complete
+                        .Where(whole => RevenuePeriod.Of(whole) == RevenuePeriod.Of(sum))
+                        .ToList()
+                        is { Count: > 0 } versions
+                    && versions.TrueForAll(whole =>
+                        whole.FiledDate > sum.FiledDate && StatesSameLines(whole, sum)
+                    )
+                ),
+            ];
+        }
+        return
+        [
+            .. complete
+                .GroupBy(RevenuePeriod.Of)
+                .Where(versions =>
+                    versions
+                        .OrderByDescending(sum => sum.FiledDate)
+                        .ThenByDescending(sum => sum.AccessionNumber, StringComparer.Ordinal)
+                        .First()
+                        is var newest
+                    && confirm(newest)?.Value == newest.Value
+                    && Repeats(netInterestIncome, newest, newest.BankParts?.NetInterestIncome)
+                    && Repeats(noninterestIncome, newest, newest.BankParts?.NoninterestIncome)
+                )
+                .SelectMany(versions => versions),
+        ];
+
+        bool IsContested(FinancialFact sum) =>
+            totals.Any(f =>
+                f.FinancialConceptId != BankTopLine.ConceptId
+                && RevenuePeriod.Of(f).IsSamePeriodAs(RevenuePeriod.Of(sum))
+                && f.Value != sum.Value
+                && (!asOriginallyReported || f.FiledDate <= sum.FiledDate)
+            );
+
+        static bool StatesSameLines(FinancialFact whole, FinancialFact sum) =>
+            whole.BankParts is { } own
+            && sum.BankParts is { } other
+            && own.NetInterestIncome.Value == other.NetInterestIncome.Value
+            && own.NoninterestIncome.Value == other.NoninterestIncome.Value;
+
+        static bool Repeats(
+            IReadOnlyCollection<FinancialFact> line,
+            FinancialFact newest,
+            FinancialFact part
+        ) =>
+            part != null
+            && !line.Any(f =>
+                FiledBankRevenue.IsFiled(f)
+                && new BankSumEvidence.Column(f).IsPeriodic
+                && f.FiledDate >= newest.FiledDate
+                && RevenuePeriod.Of(f).IsSamePeriodAs(RevenuePeriod.Of(newest))
+                && f.Value != part.Value
+            );
+    }
+
     private static RevenueFiling Filing(FinancialFact fact)
     {
         RevenueFiling.TryOf(fact, out var filing);
