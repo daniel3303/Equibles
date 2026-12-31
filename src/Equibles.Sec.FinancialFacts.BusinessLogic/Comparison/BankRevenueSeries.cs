@@ -593,8 +593,7 @@ public static class BankRevenueSeries
 
                 // A later fiscal label can hide an exact bank quarter in selection. Its dates can
                 // prove that the smaller tag is a part, but this evidence supplies no Q4 value.
-                bankQuarters ??= rows
-                    .Concat(facts)
+                bankQuarters ??= rows.Concat(facts)
                     .Concat(ContradictedQuarters())
                     .Where(row =>
                         row.FinancialConceptId == BankTopLine.ConceptId
