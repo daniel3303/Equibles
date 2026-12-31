@@ -167,7 +167,7 @@ public class FinraScraperWorker : BaseScraperWorker
         // Adopt any legacy partition markers before symbol-start or former-symbol refreshes can
         // write coverage rows.
         await EnsureLegacyPartitionsAdopted(stoppingToken);
-        // First, so a fund's rows that belong to a known earlier company move there before the symbol
+        // These two first, so rows that belong to a known earlier company move there before the symbol
         // starts could withdraw them.
         await RefreshAlone(
             "fund symbol starts",
@@ -177,6 +177,19 @@ public class FinraScraperWorker : BaseScraperWorker
                 var service = services.GetRequiredService<ReusedFundSymbolService>();
                 var count = await service.Refresh(stoppingToken);
                 Logger.LogInformation("{Count} fund listings carry a recorded start", count);
+            }
+        );
+        await RefreshAlone(
+            "company symbol starts",
+            "CompanySymbolStarts.Refresh",
+            async services =>
+            {
+                var service = services.GetRequiredService<ReusedCompanySymbolService>();
+                var count = await service.Refresh(stoppingToken);
+                Logger.LogInformation(
+                    "{Count} listings carry a symbol a closed company used before",
+                    count
+                );
             }
         );
         await RefreshAlone(

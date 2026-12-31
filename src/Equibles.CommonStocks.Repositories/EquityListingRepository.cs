@@ -16,6 +16,10 @@ public class EquityListingRepository : BaseRepository<EquityListing>
     public IQueryable<EquityListingSymbolStart> GetSymbolStarts() =>
         DbContext.Set<EquityListingSymbolStart>().AsQueryable();
 
+    /// <summary>The listings whose symbol a closed company used before, per <see cref="EquityListingCompanySymbolStart"/>.</summary>
+    public IQueryable<EquityListingCompanySymbolStart> GetCompanySymbolStarts() =>
+        DbContext.Set<EquityListingCompanySymbolStart>().AsQueryable();
+
     /// <summary>The recorded spans each former symbol named its listing, per <see cref="EquityListingFormerSymbol"/>.</summary>
     public IQueryable<EquityListingFormerSymbol> GetFormerSymbols() =>
         DbContext.Set<EquityListingFormerSymbol>().AsQueryable();

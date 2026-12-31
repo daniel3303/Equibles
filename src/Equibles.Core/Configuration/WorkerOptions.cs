@@ -39,4 +39,12 @@ public class WorkerOptions
     /// or other start changes.
     /// </summary>
     public bool ReconcileReusedFundSymbols { get; set; }
+
+    /// <summary>
+    /// The same for a company, not a fund, that took the ticker of a closed one: whether the rows proven to
+    /// be the closed company's are moved to its listing, the fails archive is read again by each row's own
+    /// number, and the imports stop filing them. Off, a daily check stores what it would do and changes
+    /// nothing else. Rows it cannot prove stay where they are either way.
+    /// </summary>
+    public bool ReconcileReusedCompanySymbols { get; set; }
 }

@@ -460,6 +460,21 @@ public class EquityIssuerMergeManager
                 """,
                 cancellationToken
             );
+            // The same for a company's start. The survivor also takes the dropped listing's fails, so the
+            // archive is read again for every proven number.
+            await _context.Database.ExecuteSqlInterpolatedAsync(
+                $"""
+                UPDATE "EquityListingCompanySymbolStart" AS kept SET
+                    "FailsReadCusips" = ARRAY[]::text[],
+                    "WithdrawnFrom" = LEAST(kept."WithdrawnFrom", dropped."WithdrawnFrom"),
+                    "FailsSkippedFrom" = LEAST(kept."FailsSkippedFrom", dropped."FailsSkippedFrom"),
+                    "OwedBefore" = GREATEST(kept."OwedBefore", dropped."OwedBefore")
+                FROM "EquityListingCompanySymbolStart" AS dropped
+                WHERE kept."EquityListingId" = {to.Id} AND dropped."EquityListingId" = {from.Id}
+                  AND dropped."Ticker" = kept."Ticker"
+                """,
+                cancellationToken
+            );
             // Union owed FINRA coverage ranges onto the surviving listing before duplicate rows drop.
             await _context.Database.ExecuteSqlInterpolatedAsync(
                 $"""

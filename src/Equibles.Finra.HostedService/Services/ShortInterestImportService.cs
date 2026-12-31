@@ -165,7 +165,7 @@ public class ShortInterestImportService
 
         var allDates = new HashSet<DateOnly>(knownDates);
         allDates.UnionWith(newDates);
-        if (_workerOptions.ReconcileReusedFundSymbols)
+        if (ReconcilesReusedSymbols)
             allDates.UnionWith(await RecordSettlements(newDates, cancellationToken));
 
         var datesToProcess = allDates.Where(d => d >= minDate).OrderByDescending(d => d).ToList();
@@ -259,6 +259,9 @@ public class ShortInterestImportService
             datesSkipped
         );
     }
+
+    private bool ReconcilesReusedSymbols =>
+        _workerOptions.ReconcileReusedFundSymbols || _workerOptions.ReconcileReusedCompanySymbols;
 
     // Recorded before any row is refused: a settlement left without a row between stored ones is found
     // by no later request.
@@ -595,7 +598,7 @@ public class ShortInterestImportService
         var existing = await repo.GetBySettlementDate(date)
             .Where(row => listingIds.Contains(row.EquityListingId))
             .ToDictionaryAsync(row => row.EquityListingId, cancellationToken);
-        // A proved extension belongs to the writer that owns its dated evidence. With fund symbols
+        // A proved extension belongs to the writer that owns its dated evidence. With reused symbols
         // reconciled, reopened dates meet rows under a listing's former symbol, and none of those may
         // take another security's figures.
         var filed = validBatch
@@ -604,10 +607,7 @@ public class ShortInterestImportService
                 || (
                     stored.OtcExtensionId == null
                     && (
-                        (
-                            !_workerOptions.ReconcileReusedFundSymbols
-                            && !guardedListings.Contains(row.EquityListingId)
-                        )
+                        (!ReconcilesReusedSymbols && !guardedListings.Contains(row.EquityListingId))
                         || string.Equals(
                             stored.ListedTicker,
                             row.ListedTicker,

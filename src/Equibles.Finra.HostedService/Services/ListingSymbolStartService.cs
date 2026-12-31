@@ -28,6 +28,7 @@ public class ListingSymbolStartService
     private readonly FinraImportPartitionRepository _partitions;
     private readonly FinraListingCoverageRepository _coverage;
     private readonly ReusedFundSymbolService _fundSymbols;
+    private readonly ReusedCompanySymbolService _companySymbols;
     private readonly TimeProvider _timeProvider;
     private readonly ILogger<ListingSymbolStartService> _logger;
 
@@ -40,6 +41,7 @@ public class ListingSymbolStartService
         FinraImportPartitionRepository partitions,
         FinraListingCoverageRepository coverage,
         ReusedFundSymbolService fundSymbols,
+        ReusedCompanySymbolService companySymbols,
         TimeProvider timeProvider,
         ILogger<ListingSymbolStartService> logger
     )
@@ -52,6 +54,7 @@ public class ListingSymbolStartService
         _partitions = partitions;
         _coverage = coverage;
         _fundSymbols = fundSymbols;
+        _companySymbols = companySymbols;
         _timeProvider = timeProvider;
         _logger = logger;
     }
@@ -182,9 +185,15 @@ public class ListingSymbolStartService
         }
 
         await _starts.SaveChanges();
-        // A fund's rows from before its start can still move to the company they belong to; withdrawn
-        // here first, they would be lost to it.
-        var waiting = await _fundSymbols.LoadWaiting(cancellationToken);
+        // A fund's rows from before its start can still move to the company they belong to, and so can a
+        // company's; withdrawn here first, they would be lost to it.
+        var waiting = (await _fundSymbols.LoadWaiting(cancellationToken)).ToHashSet();
+        waiting.UnionWith(
+            await _companySymbols.LoadWaiting(
+                [.. held.Select(row => (row.EquityListingId, row.Ticker))],
+                cancellationToken
+            )
+        );
         foreach (var row in held.Where(row => !waiting.Contains((row.EquityListingId, row.Ticker))))
             await Withdraw(row, cancellationToken);
         await _starts.SaveChanges();

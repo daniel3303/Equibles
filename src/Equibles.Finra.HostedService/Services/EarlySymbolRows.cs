@@ -1,5 +1,6 @@
 using System.Linq.Expressions;
 using Equibles.CommonStocks.Data.Models;
+using Equibles.Core.Calendars;
 using Equibles.Finra.Data.Models;
 using Equibles.Finra.HostedService.Contracts;
 using Equibles.Finra.HostedService.Models;
@@ -16,6 +17,7 @@ namespace Equibles.Finra.HostedService.Services;
 /// <param name="beforeWithdrawal">Called with the dates of the rows about to be deleted.</param>
 internal sealed class EarlySymbolRows<TRow>(
     DbContext dbContext,
+    CompanySymbolDataset kind,
     string dataset,
     string dateColumn,
     int daysCovered,
@@ -29,6 +31,8 @@ internal sealed class EarlySymbolRows<TRow>(
     private const string Id = nameof(DailyShortVolume.Id);
     private const string ListingId = nameof(DailyShortVolume.EquityListingId);
     private const string ListedTicker = nameof(DailyShortVolume.ListedTicker);
+
+    public CompanySymbolDataset Dataset => kind;
 
     public async Task<List<(Guid EquityListingId, string Ticker)>> WithEarlyRows(
         CancellationToken cancellationToken
@@ -123,21 +127,178 @@ internal sealed class EarlySymbolRows<TRow>(
         {
             if (plan.TargetListingId is not { } targetListingId)
                 throw new InvalidOperationException("Rows can move only to a proven listing.");
-            await ByIds(moved)
-                .ExecuteUpdateAsync(
-                    set =>
-                        set.SetProperty(row => EF.Property<Guid>(row, ListingId), targetListingId),
-                    cancellationToken
-                );
+            await Move(moved, targetListingId, cancellationToken);
         }
-        List<DatedRow> removed = [.. withdrawn, .. collided];
-        if (removed.Count > 0)
-        {
-            if (beforeWithdrawal != null)
-                await beforeWithdrawal([.. removed.Select(row => row.Date)], cancellationToken);
-            await ByIds(removed).ExecuteDeleteAsync(cancellationToken);
-        }
+        await Remove([.. withdrawn, .. collided], cancellationToken);
         return counts;
+    }
+
+    public async Task<List<PlacedSymbolRows>> Place(
+        CompanySymbolRowPlan plan,
+        bool write,
+        CancellationToken cancellationToken
+    )
+    {
+        var ticker = plan.Symbol.Listing.ListedTicker;
+        var questioned = Before(
+                plan.Symbol.Listing.EquityListingId,
+                plan.Symbol.QuestionedBefore ?? DateOnly.MaxValue
+            )
+            .Where(row => EF.Property<string>(row, ListedTicker) == ticker);
+        var rows = await Dated(FiledByImport(questioned)).ToListAsync(cancellationToken);
+        var closedIds = plan.Destinations.Keys.ToList();
+        var taken =
+            closedIds.Count == 0
+                ? []
+                : (
+                    await dbContext
+                        .Set<TRow>()
+                        .AsNoTracking()
+                        .Where(row => closedIds.Contains(EF.Property<Guid>(row, ListingId)))
+                        .Select(row => new
+                        {
+                            ListingId = EF.Property<Guid>(row, ListingId),
+                            Date = EF.Property<DateOnly>(row, dateColumn),
+                            Figures = row,
+                        })
+                        .ToListAsync(cancellationToken)
+                ).ToDictionary(row => (row.ListingId, row.Date), row => row.Figures);
+
+        var placed =
+            new List<(DatedRow Row, Guid? ClosedListingId, CompanySymbolRowOutcome Outcome)>();
+        foreach (var row in rows)
+        {
+            var (closedListingId, unresolved) = CompanySymbolStartRule.Place(
+                plan.Symbol,
+                DaysOf(row.Date)
+            );
+            if (closedListingId is { } closed)
+            {
+                var outcome = Settle(
+                    row,
+                    plan.Destinations[closed],
+                    taken.GetValueOrDefault((closed, row.Date))
+                );
+                placed.Add((row, Leaves(outcome) ? closed : null, outcome));
+            }
+            else if (unresolved is { } reason)
+            {
+                placed.Add((row, null, reason));
+            }
+        }
+
+        if (write)
+        {
+            foreach (
+                var group in placed
+                    .Where(row => row.Outcome == CompanySymbolRowOutcome.Moves)
+                    .GroupBy(row => row.ClosedListingId.Value)
+            )
+                await Move([.. group.Select(row => row.Row)], group.Key, cancellationToken);
+            await Remove(
+                [
+                    .. placed
+                        .Where(row =>
+                            row.Outcome
+                                is CompanySymbolRowOutcome.IdenticalDuplicate
+                                    or CompanySymbolRowOutcome.ConflictingDuplicate
+                        )
+                        .Select(row => row.Row),
+                ],
+                cancellationToken
+            );
+        }
+
+        var outcomes = placed
+            .GroupBy(row => (row.Outcome, row.ClosedListingId))
+            .Select(group => new PlacedSymbolRows(
+                kind,
+                group.Key.Outcome,
+                group.Key.ClosedListingId,
+                [.. group.Select(row => row.Row.Date).Order()]
+            ))
+            .ToList();
+        var others = await OtherWriters(questioned, rows, cancellationToken);
+        if (others.Count > 0)
+            outcomes.Add(new(kind, CompanySymbolRowOutcome.OtherWriter, null, others));
+        return outcomes;
+    }
+
+    private static bool Leaves(CompanySymbolRowOutcome outcome) =>
+        outcome
+            is CompanySymbolRowOutcome.Moves
+                or CompanySymbolRowOutcome.IdenticalDuplicate
+                or CompanySymbolRowOutcome.ConflictingDuplicate;
+
+    // The order the fund pass settles its rows in: the closed company's own row for the date stands, and
+    // a row its listing's starts refuse would only be withdrawn there.
+    private CompanySymbolRowOutcome Settle(DatedRow row, DestinationStarts destination, TRow taken)
+    {
+        if (destination.IsUndecided)
+            return CompanySymbolRowOutcome.ClosedListingUndecided;
+        if (taken != null)
+            return sameFigures(row.Figures, taken)
+                ? CompanySymbolRowOutcome.IdenticalDuplicate
+                : CompanySymbolRowOutcome.ConflictingDuplicate;
+        var lastDay = row.Date.AddDays(daysCovered - 1);
+        if (destination.Waits(lastDay))
+            return CompanySymbolRowOutcome.ClosedListingUndecided;
+        return destination.Refuses(lastDay)
+            ? CompanySymbolRowOutcome.ClosedListingRefuses
+            : CompanySymbolRowOutcome.Moves;
+    }
+
+    // The archive settles nothing on a closed market, so a row of several days is judged by its trading
+    // days alone.
+    private List<DateOnly> DaysOf(DateOnly date)
+    {
+        if (daysCovered == 1)
+            return [date];
+        var trading = Enumerable
+            .Range(0, daysCovered)
+            .Select(date.AddDays)
+            .Where(UsMarketCalendar.IsTradingDay)
+            .ToList();
+        return trading.Count > 0 ? trading : [date];
+    }
+
+    private async Task<List<DateOnly>> OtherWriters(
+        IQueryable<TRow> questioned,
+        IReadOnlyCollection<DatedRow> imported,
+        CancellationToken cancellationToken
+    )
+    {
+        if (filedByImport == null)
+            return [];
+        var filed = imported.Select(row => row.Date).ToHashSet();
+        var all = await questioned
+            .Select(row => EF.Property<DateOnly>(row, dateColumn))
+            .OrderBy(date => date)
+            .ToListAsync(cancellationToken);
+        return all.Where(date => !filed.Contains(date)).ToList();
+    }
+
+    private Task<int> Move(
+        IReadOnlyCollection<DatedRow> rows,
+        Guid listingId,
+        CancellationToken cancellationToken
+    ) =>
+        ByIds(rows)
+            .ExecuteUpdateAsync(
+                set => set.SetProperty(row => EF.Property<Guid>(row, ListingId), listingId),
+                cancellationToken
+            );
+
+    private async Task Remove(
+        IReadOnlyCollection<DatedRow> rows,
+        CancellationToken cancellationToken
+    )
+    {
+        if (rows.Count == 0)
+            return;
+        if (beforeWithdrawal != null)
+            await beforeWithdrawal([.. rows.Select(row => row.Date)], cancellationToken);
+        await ByIds(rows).ExecuteDeleteAsync(cancellationToken);
     }
 
     private IQueryable<TRow> Before(Guid listingId, DateOnly date) =>

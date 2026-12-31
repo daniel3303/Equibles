@@ -47,7 +47,7 @@ public static class FundSymbolSeed
             logger ?? Substitute.For<ILogger<ReusedFundSymbolService>>()
         );
 
-    private static ListingSymbolStartDeriver Deriver(EquiblesFinancialDbContext db) =>
+    public static ListingSymbolStartDeriver Deriver(EquiblesFinancialDbContext db) =>
         new(
             new EquityListingRepository(db),
             new EquityIssuerTickerEvidenceRepository(db),
@@ -56,7 +56,8 @@ public static class FundSymbolSeed
 
     public static ListingSymbolStartService SymbolStarts(
         EquiblesFinancialDbContext db,
-        bool acts = true
+        bool acts = true,
+        bool companiesAct = false
     ) =>
         new(
             Deriver(db),
@@ -67,6 +68,7 @@ public static class FundSymbolSeed
             new FinraImportPartitionRepository(db),
             new FinraListingCoverageRepository(db),
             Service(db, acts),
+            CompanySymbolSeed.Service(db, companiesAct),
             TimeProvider.System,
             Substitute.For<ILogger<ListingSymbolStartService>>()
         );

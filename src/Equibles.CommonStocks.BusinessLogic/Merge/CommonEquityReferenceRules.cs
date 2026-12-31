@@ -54,6 +54,14 @@ public static class CommonEquityReferenceRules
             RecordRemaps = false,
             SurvivorResets = ["ConfirmedAt"],
         },
+        new("EquityListingCompanySymbolStart")
+        {
+            OnCollision = EquityReferenceCollision.KeepSurvivor,
+            RecordRemaps = false,
+            SurvivorResets = ["ConfirmedAt"],
+        },
+        // A preview of the rows each listing held before the fold; the next daily check lists them again.
+        new("EquityListingCompanySymbolRows") { DropRetired = true },
         new("EquityListingFormerSymbol")
         {
             OnCollision = EquityReferenceCollision.KeepSurvivor,
