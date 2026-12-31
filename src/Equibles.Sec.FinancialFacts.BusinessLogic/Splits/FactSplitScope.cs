@@ -5,8 +5,8 @@ namespace Equibles.Sec.FinancialFacts.BusinessLogic.Splits;
 
 /// <summary>
 /// Which captured events move a fact. The issuer's own filings decide: an event is dropped only when
-/// one witness (its share counts, its restated per-share figures) says it left the basis alone and
-/// none shows it moved.
+/// one witness (its share counts, its restated per-share figures, its report on the event) says it left
+/// the basis alone and none shows it moved.
 /// </summary>
 internal static class FactSplitScope
 {
@@ -22,11 +22,14 @@ internal static class FactSplitScope
             return true;
         // Restated per-share figures prove their own unit moved, whatever the counts say: an issuer
         // reporting per receipt restates them for a ratio change that leaves its share count alone.
-        return split.ShareCountEvidence == StockSplitShareCountEvidence.Contradicted
-            && !(
-                kind == FactSplitKind.PerShare
-                && split.PerShareEvidence == StockSplitPerShareEvidence.Moved
-            );
+        if (split.ShareCountEvidence == StockSplitShareCountEvidence.Contradicted)
+            return kind != FactSplitKind.PerShare
+                || split.PerShareEvidence != StockSplitPerShareEvidence.Moved;
+        // Last, because it rests on the issuer's words: a ratio change of the receipts touches neither the
+        // earnings nor the count of the shares below them.
+        return split.DepositaryRatioOnly == true
+            && split.PerShareEvidence != StockSplitPerShareEvidence.Moved
+            && (kind != FactSplitKind.ObservedShareCount || IsBeyondCapitalReturn(split));
     }
 
     // A consolidation that comes with a cash return leaves earlier earnings per share unrestated and
