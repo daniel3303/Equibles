@@ -641,9 +641,8 @@ public static class BankRevenueSeries
                     && (
                         others.All(period =>
                             year.Any(row => WithheldBankRevenue.IsQuarterOf(row, annual, period))
-                            || ContradictedQuarters().Exists(row =>
-                                WithheldBankRevenue.IsQuarterOf(row, annual, period)
-                            )
+                            || ContradictedQuarters()
+                                .Exists(row => WithheldBankRevenue.IsQuarterOf(row, annual, period))
                         )
                         || yearsFromReports && HasRecoveredQuarterChain(annual)
                     )
