@@ -5,6 +5,17 @@ namespace Equibles.Holdings.Repositories.Models;
 public class MarketWideStockActivity
 {
     public Guid CommonStockId { get; set; }
+
+    /// <summary>
+    /// The exchange-traded product a ranking row stands for; null for an issuer row and for the
+    /// row of an issuer's other lines. One issuer can have many rows, so nothing may key a ranking
+    /// by the issuer alone (<see cref="Security"/>).
+    /// </summary>
+    public Guid? EquityListingId { get; set; }
+
+    /// <summary>The product's symbol when it was ranked, null with the listing.</summary>
+    public string ProductTicker { get; set; }
+
     public long CurrentShares { get; set; }
     public long PreviousShares { get; set; }
     public long CurrentValue { get; set; }
@@ -20,7 +31,25 @@ public class MarketWideStockActivity
     public long UnmatchedCurrentValue { get; set; }
     public long UnmatchedPreviousValue { get; set; }
 
+    /// <summary>
+    /// The parts of the share totals by listed symbol, for restating splits. A ranking row carries
+    /// only its own: the lines no product claims, and none for a product.
+    /// </summary>
     public IReadOnlyList<StockQuarterlyListingActivity> ListingShares { get; set; } = [];
+
+    /// <summary>
+    /// The row's symbols that more than one security of the issuer has used, so a split under one
+    /// cannot be told to belong to these shares.
+    /// </summary>
+    public IReadOnlyList<string> ReusedSymbols { get; set; } = [];
+
+    /// <summary>
+    /// The two quarters' share counts cannot be put on one split basis: the share figures hold what
+    /// was filed and state no change. The value and filer figures stand.
+    /// </summary>
+    public bool SharesUnavailable { get; set; }
+
+    public RankedSecurity Security => new(CommonStockId, EquityListingId);
 
     // Changes over the filers with a 13F in both quarters.
     public long DeltaShares =>

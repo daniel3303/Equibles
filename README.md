@@ -394,8 +394,8 @@ This self-hosted build exposes 74 tools over MCP. The hosted server at `https://
 - GetInstitutionPortfolio — an institution's 13F portfolio, with how long each position has been held and its estimated cost per share
 - SearchInstitutions — strict-first tokenized name/CIK search with filing date, 13F AUM, position count, and holder type
 - GetTopInstitutionalBuyersSellers — biggest adds/reductions on a stock this quarter
-- GetMarketWide13FActivity — market-wide 13F leaderboards
-- GetMostHeldStocks — stocks by institutional breadth, conviction or crowding
+- GetMarketWide13FActivity — market-wide 13F leaderboards of stocks and ETFs
+- GetMostHeldStocks — stocks and ETFs by institutional breadth, conviction or crowding
 - GetInstitutionSummary — filer summary (value, concentration, turnover, holder profile, style bands)
 - GetInstitutionStyleHistory — a filer's measured style, turnover and horizon bands quarter by quarter
 - GetInstitutionSectorAllocation — allocation by sector

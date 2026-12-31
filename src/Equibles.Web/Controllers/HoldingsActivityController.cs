@@ -1,5 +1,4 @@
-using Equibles.CommonStocks.Data.Helpers;
-using Equibles.CommonStocks.Repositories;
+using Equibles.Holdings.BusinessLogic;
 using Equibles.Holdings.Repositories;
 using Equibles.Holdings.Repositories.Extensions;
 using Equibles.Holdings.Repositories.Models;
@@ -19,7 +18,6 @@ public class HoldingsActivityController : BaseController
     private const int MinHeatMapFilers = 3;
 
     private readonly InstitutionalHoldingRepository _holdingRepository;
-    private readonly EquityIssuerRepository _commonStockRepository;
     private readonly AumQuarterlySnapshotRepository _aumSnapshotRepository;
     private readonly SectorQuarterlySnapshotRepository _sectorSnapshotRepository;
     private readonly MarketActivityLoader _marketActivityLoader;
@@ -27,7 +25,6 @@ public class HoldingsActivityController : BaseController
 
     public HoldingsActivityController(
         InstitutionalHoldingRepository holdingRepository,
-        EquityIssuerRepository commonStockRepository,
         AumQuarterlySnapshotRepository aumSnapshotRepository,
         SectorQuarterlySnapshotRepository sectorSnapshotRepository,
         MarketActivityLoader marketActivityLoader,
@@ -37,7 +34,6 @@ public class HoldingsActivityController : BaseController
         : base(logger)
     {
         _holdingRepository = holdingRepository;
-        _commonStockRepository = commonStockRepository;
         _aumSnapshotRepository = aumSnapshotRepository;
         _sectorSnapshotRepository = sectorSnapshotRepository;
         _marketActivityLoader = marketActivityLoader;
@@ -61,12 +57,10 @@ public class HoldingsActivityController : BaseController
         var selectedDate = viewModel.SelectedDate;
         var previousDate = viewModel.PreviousDate.Value;
 
-        // Snapshot-first: the plain per-quarter snapshot for a closed quarter, the
-        // materialised combined lane while the filing window is open — the live
-        // two-quarter aggregation (~30s cold for the churn/combined shapes) only runs
-        // when the matching snapshot has no rows yet. Buckets and caps then apply in
-        // memory over the ~6k mapped rows, keeping the shared bucket definitions.
-        var (activityRows, churnRows) = await LoadActivityAndChurn(
+        // Stored rows for a closed quarter or the open window's lane; the live two-quarter
+        // aggregation (~30s cold) only runs where nobody ranked yet. Buckets and caps then
+        // apply in memory, keeping the shared bucket definitions.
+        var (activityRows, churnRows) = await _marketActivityLoader.Load(
             selectedDate,
             previousDate,
             viewModel.IsCombinedSelected
@@ -85,30 +79,22 @@ public class HoldingsActivityController : BaseController
             .Take(HoldingsActivityViewModel.RowCap)
             .ToList();
 
-        var stockIds = topBuysAgg
-            .Concat(topSellsAgg)
-            .Select(a => a.CommonStockId)
-            .Concat(newPositionsAgg.Select(c => c.CommonStockId))
-            .Concat(soldOutPositionsAgg.Select(c => c.CommonStockId))
-            .Distinct()
-            .ToList();
-        var stocks = await LoadStockLabels(stockIds);
+        var labels = await _marketActivityLoader.Label(
+            topBuysAgg
+                .Concat(topSellsAgg)
+                .Select(a => a.Security)
+                .Concat(newPositionsAgg.Concat(soldOutPositionsAgg).Select(c => c.Security))
+        );
 
-        viewModel.TopBuys = topBuysAgg.Select(a => MapRow(a, stocks)).ToList();
-        viewModel.TopSells = topSellsAgg.Select(a => MapRow(a, stocks)).ToList();
-        viewModel.NewPositions = newPositionsAgg.Select(c => MapChurnRow(c, stocks)).ToList();
+        viewModel.TopBuys = topBuysAgg.Select(a => MapRow(a, labels)).ToList();
+        viewModel.TopSells = topSellsAgg.Select(a => MapRow(a, labels)).ToList();
+        viewModel.NewPositions = newPositionsAgg.Select(c => MapChurnRow(c, labels)).ToList();
         viewModel.SoldOutPositions = soldOutPositionsAgg
-            .Select(c => MapChurnRow(c, stocks))
+            .Select(c => MapChurnRow(c, labels))
             .ToList();
 
         return View(viewModel);
     }
-
-    private Task<(
-        List<MarketWideStockActivity> Activity,
-        List<MarketWideStockChurn> Churn
-    )> LoadActivityAndChurn(DateOnly selectedDate, DateOnly previousDate, bool combined) =>
-        _marketActivityLoader.Load(selectedDate, previousDate, combined);
 
     [HttpGet("~/holdings/latest-13f-filings")]
     public async Task<IActionResult> LatestFilings(int page = 1)
@@ -248,11 +234,10 @@ public class HoldingsActivityController : BaseController
         ApplyDateSelection(viewModel, date, combined);
 
         var selectedDate = viewModel.SelectedDate;
-        var priorForRepo = viewModel.PreviousDate ?? selectedDate;
 
-        var (activityRows, _) = await LoadActivityAndChurn(
+        var (activityRows, _) = await _marketActivityLoader.Load(
             selectedDate,
-            priorForRepo,
+            viewModel.PreviousDate,
             viewModel.IsCombinedSelected
         );
         var ranking = activityRows.Where(a => a.CurrentFilerCount > 0).ToList();
@@ -260,7 +245,7 @@ public class HoldingsActivityController : BaseController
         viewModel.TotalRows = ranking.Count;
         viewModel.TotalUniverseFilers = await _holdingRepository.Get13FUniverseFilerCount(
             selectedDate,
-            priorForRepo,
+            viewModel.PreviousDate ?? selectedDate,
             viewModel.IsCombinedSelected
         );
 
@@ -277,22 +262,25 @@ public class HoldingsActivityController : BaseController
                 .ThenByDescending(a => a.CurrentValue),
         };
 
+        // Funds of one trust tie often, so the order settles before the page is cut.
         var pageRows = ordered
+            .ThenBy(a => a.CommonStockId)
+            .ThenBy(a => a.EquityListingId)
             .Skip((viewModel.Page - 1) * HoldingsMostHeldViewModel.PageSize)
             .Take(HoldingsMostHeldViewModel.PageSize)
             .ToList();
 
-        var stockIds = pageRows.Select(r => r.CommonStockId).ToList();
-        var stocks = await LoadStockLabels(stockIds);
+        var labels = await _marketActivityLoader.Label(pageRows.Select(r => r.Security));
 
         var universe = viewModel.TotalUniverseFilers;
         viewModel.Rows = pageRows
             .Select(r =>
             {
-                var (ticker, name) = ResolveStockCells(stocks, r.CommonStockId);
+                var (ticker, name) = ResolveCells(labels, r.Security);
                 return new HoldingsMostHeldRow
                 {
                     CommonStockId = r.CommonStockId,
+                    EquityListingId = r.EquityListingId,
                     Ticker = ticker,
                     Name = name,
                     CurrentFilerCount = r.CurrentFilerCount,
@@ -308,14 +296,15 @@ public class HoldingsActivityController : BaseController
     }
 
     private static HoldingsActivityRow MapChurnRow(
-        Equibles.Holdings.Repositories.Models.MarketWideStockChurn churn,
-        IDictionary<Guid, StockLabel> stocks
+        MarketWideStockChurn churn,
+        IReadOnlyDictionary<RankedSecurity, RankedSecurityLabel> labels
     )
     {
-        var (ticker, name) = ResolveStockCells(stocks, churn.CommonStockId);
+        var (ticker, name) = ResolveCells(labels, churn.Security);
         return new HoldingsActivityRow
         {
             CommonStockId = churn.CommonStockId,
+            EquityListingId = churn.EquityListingId,
             Ticker = ticker,
             Name = name,
             NewFilerCount = churn.NewFilerCount,
@@ -324,14 +313,15 @@ public class HoldingsActivityController : BaseController
     }
 
     private static HoldingsActivityRow MapRow(
-        Equibles.Holdings.Repositories.Models.MarketWideStockActivity activity,
-        IDictionary<Guid, StockLabel> stocks
+        MarketWideStockActivity activity,
+        IReadOnlyDictionary<RankedSecurity, RankedSecurityLabel> labels
     )
     {
-        var (ticker, name) = ResolveStockCells(stocks, activity.CommonStockId);
+        var (ticker, name) = ResolveCells(labels, activity.Security);
         return new HoldingsActivityRow
         {
             CommonStockId = activity.CommonStockId,
+            EquityListingId = activity.EquityListingId,
             Ticker = ticker,
             Name = name,
             DeltaShares = activity.DeltaShares,
@@ -365,24 +355,26 @@ public class HoldingsActivityController : BaseController
         );
         viewModel.TotalUniverseFilers = totalFilers;
 
-        var (allActivity, churnRows) = await LoadActivityAndChurn(
+        var (allActivity, churnRows) = await _marketActivityLoader.Load(
             selectedDate,
             previousDate,
             viewModel.IsCombinedSelected
         );
         var activity = allActivity.Where(a => a.CurrentFilerCount >= MinHeatMapFilers).ToList();
-        var churnLookup = churnRows.ToDictionary(c => c.CommonStockId);
-        var stocks = await LoadStockLabels(activity.Select(a => a.CommonStockId).ToList());
+        var churnLookup = churnRows.ToDictionary(c => c.Security);
+        var labels = await _marketActivityLoader.Label(activity.Select(a => a.Security));
         var points = activity
             .Select(a =>
             {
-                churnLookup.TryGetValue(a.CommonStockId, out var churn);
-                return BuildHeatMapPoint(a, churn, totalFilers, stocks);
+                churnLookup.TryGetValue(a.Security, out var churn);
+                return BuildHeatMapPoint(a, churn, totalFilers, labels);
             })
             .ToList();
 
         viewModel.Points = points
             .OrderByDescending(p => p.ConvictionScore)
+            .ThenBy(p => p.CommonStockId)
+            .ThenBy(p => p.EquityListingId)
             .Take(HoldingsHeatMapViewModel.MaxPoints)
             .ToList();
 
@@ -395,17 +387,6 @@ public class HoldingsActivityController : BaseController
     // silently degrades to quarter-vs-single-day.
     private Task<List<DateOnly>> LoadAvailableReportDates() =>
         _holdingRepository.Get13FAvailableReportDatesCached();
-
-    private Task<Dictionary<Guid, StockLabel>> LoadStockLabels(List<Guid> stockIds) =>
-        _commonStockRepository
-            .GetCurrentUsDirectoryByIds(stockIds)
-            .Select(s => new StockLabel
-            {
-                Id = s.Id,
-                Ticker = UsEquityDirectory.MainLine(s).Ticker,
-                Name = s.Name,
-            })
-            .ToDictionaryAsync(s => s.Id);
 
     private static void ApplyDateSelection(
         QuarterlySelectionViewModel viewModel,
@@ -446,21 +427,22 @@ public class HoldingsActivityController : BaseController
         return (selected, reportDates.PreviousFrom(selected));
     }
 
-    private static (string Ticker, string Name) ResolveStockCells(
-        IDictionary<Guid, StockLabel> stocks,
-        Guid stockId
+    // A product nothing names shows a dash, never its trust's name.
+    private static (string Ticker, string Name) ResolveCells(
+        IReadOnlyDictionary<RankedSecurity, RankedSecurityLabel> labels,
+        RankedSecurity security
     )
     {
-        stocks.TryGetValue(stockId, out var stock);
-        return (stock?.Ticker ?? "—", stock?.Name ?? "Unknown");
+        var label = labels.GetValueOrDefault(security);
+        return (label?.Ticker ?? "—", label?.Name ?? "—");
     }
 
-    // Live (combined-quarter) source: cross-sectional activity + a separate churn row.
+    // The conviction score is the sum of the three component percentages, rounded for display.
     private static HeatMapPoint BuildHeatMapPoint(
-        Equibles.Holdings.Repositories.Models.MarketWideStockActivity activity,
-        Equibles.Holdings.Repositories.Models.MarketWideStockChurn churn,
+        MarketWideStockActivity activity,
+        MarketWideStockChurn churn,
         int totalFilers,
-        IDictionary<Guid, StockLabel> stocks
+        IReadOnlyDictionary<RankedSecurity, RankedSecurityLabel> labels
     )
     {
         var newFilers = churn?.NewFilerCount ?? 0;
@@ -472,81 +454,21 @@ public class HoldingsActivityController : BaseController
                 ? (1.0 - (double)soldOut / activity.PreviousFilerCount) * 100.0
                 : 0;
         var universePct = Percentage.Of(activity.CurrentFilerCount, totalFilers);
-
-        return BuildHeatMapPoint(
-            activity.CommonStockId,
-            activity.CurrentFilerCount,
-            activity.CurrentValue,
-            netConviction,
-            retention,
-            universePct,
-            stocks
-        );
-    }
-
-    // Materialised single-quarter source: filer counts and new/sold-out churn are
-    // already aggregated onto one StockQuarterlyActivity row, so no separate churn
-    // lookup is needed. Same conviction-score math as the live overload above.
-    private static HeatMapPoint BuildHeatMapPoint(
-        Equibles.Holdings.Data.Models.StockQuarterlyActivity activity,
-        int totalFilers,
-        IDictionary<Guid, StockLabel> stocks
-    )
-    {
-        var netConviction = Percentage.Of(
-            activity.NewFilerCount - activity.SoldOutFilerCount,
-            activity.CurrentFilerCount
-        );
-        var retention =
-            activity.PreviousFilerCount > 0
-                ? (1.0 - (double)activity.SoldOutFilerCount / activity.PreviousFilerCount) * 100.0
-                : 0;
-        var universePct = Percentage.Of(activity.CurrentFilerCount, totalFilers);
-
-        return BuildHeatMapPoint(
-            activity.EquityIssuerId,
-            activity.CurrentFilerCount,
-            activity.CurrentValue,
-            netConviction,
-            retention,
-            universePct,
-            stocks
-        );
-    }
-
-    // Shared scoring + projection for both heat-map sources: conviction score is the
-    // sum of the three component percentages, rounded for display.
-    private static HeatMapPoint BuildHeatMapPoint(
-        Guid commonStockId,
-        int currentFilerCount,
-        long currentValue,
-        double netConviction,
-        double retention,
-        double universePct,
-        IDictionary<Guid, StockLabel> stocks
-    )
-    {
         var score = netConviction + retention + universePct;
 
-        var (ticker, name) = ResolveStockCells(stocks, commonStockId);
+        var (ticker, name) = ResolveCells(labels, activity.Security);
         return new HeatMapPoint
         {
-            CommonStockId = commonStockId,
+            CommonStockId = activity.CommonStockId,
+            EquityListingId = activity.EquityListingId,
             Ticker = ticker,
             Name = name,
-            CurrentFilerCount = currentFilerCount,
-            CurrentValue = currentValue,
+            CurrentFilerCount = activity.CurrentFilerCount,
+            CurrentValue = activity.CurrentValue,
             ConvictionScore = Math.Round(score, 1),
             NetConvictionPct = Math.Round(netConviction, 1),
             RetentionPct = Math.Round(retention, 1),
             UniversePct = Math.Round(universePct, 2),
         };
-    }
-
-    private class StockLabel
-    {
-        public Guid Id { get; set; }
-        public string Ticker { get; set; }
-        public string Name { get; set; }
     }
 }

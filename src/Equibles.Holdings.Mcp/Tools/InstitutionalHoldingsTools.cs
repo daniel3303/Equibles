@@ -124,6 +124,10 @@ public class InstitutionalHoldingsTools
     // Optional: without it, a fund of a multi-series trust reads under the trust's name.
     private readonly FundSeriesRepository _fundSeriesRepository;
 
+    // Optional: a host with verified product names answers the rankings with them first.
+    private readonly IListedProductNameSource _productNameSource;
+    private readonly RankedSecurityDirectory _rankedSecurities;
+
     public InstitutionalHoldingsTools(
         InstitutionalHoldingRepository holdingRepository,
         InstitutionalHolderRepository holderRepository,
@@ -145,10 +149,20 @@ public class InstitutionalHoldingsTools
         IInstitutionLinkBuilder institutionLinkBuilder = null,
         IRetiredTickerSource retiredTickers = null,
         FundSeriesRepository fundSeriesRepository = null,
-        QuarterFilersReader quarterFilers = null
+        QuarterFilersReader quarterFilers = null,
+        IListedProductNameSource productNameSource = null,
+        RankedSecurityDirectory rankedSecurities = null
     )
     {
         _fundSeriesRepository = fundSeriesRepository;
+        _productNameSource = productNameSource;
+        _rankedSecurities =
+            rankedSecurities
+            ?? new RankedSecurityDirectory(
+                commonStockRepository,
+                holdingRepository,
+                fundSeriesRepository
+            );
         _quarterFilers = quarterFilers ?? new QuarterFilersReader(holdingRepository);
         _retiredTickers = retiredTickers;
         _strategyStatements = strategyStatements?.FirstOrDefault();
@@ -1662,39 +1676,12 @@ public class InstitutionalHoldingsTools
             ? seriesName
             : holding.Issuer?.Name;
 
-    // The fund behind each listing its trust files under one issuer, by the class tickers SEC assigns
-    // the issuer's own series. A ticker two series claim, or none does, keeps the issuer's name.
     private async Task<
         IReadOnlyDictionary<(Guid IssuerId, string Ticker), string>
-    > LoadFundSeriesNames(IEnumerable<(Guid IssuerId, string Ticker)> listings)
-    {
-        var requested = listings.Where(listing => listing.Ticker != null).Distinct().ToList();
-        if (_fundSeriesRepository == null || requested.Count == 0)
-            return new Dictionary<(Guid, string), string>();
-        var series = await _fundSeriesRepository
-            .GetByIssuerClassTickers(
-                requested.Select(listing => listing.IssuerId).Distinct().ToList(),
-                requested.Select(listing => listing.Ticker).Distinct().ToList()
-            )
-            .Select(fund => new
-            {
-                fund.EquityIssuerId,
-                fund.SeriesName,
-                fund.ClassTickers,
-            })
-            .ToListAsync();
-        var byListing = series
-            .SelectMany(fund =>
-                fund.ClassTickers.Select(ticker =>
-                    (IssuerId: fund.EquityIssuerId.Value, Ticker: ticker, fund.SeriesName)
-                )
-            )
-            .ToLookup(fund => (fund.IssuerId, fund.Ticker), fund => fund.SeriesName);
-        return requested
-            .Select(listing => (Listing: listing, Names: byListing[listing].ToList()))
-            .Where(match => match.Names.Count == 1 && !string.IsNullOrWhiteSpace(match.Names[0]))
-            .ToDictionary(match => match.Listing, match => match.Names[0]);
-    }
+    > LoadFundSeriesNames(IEnumerable<(Guid IssuerId, string Ticker)> listings) =>
+        _fundSeriesRepository == null
+            ? new Dictionary<(Guid, string), string>()
+            : await _fundSeriesRepository.LoadNames(listings);
 
     private async Task NameFundSeries(IReadOnlyCollection<FundOverlapRow> rows)
     {
@@ -2594,7 +2581,7 @@ public class InstitutionalHoldingsTools
 
     // A row can establish an entry or exit even when it contributes nothing to either delta.
     private const string MarketActivityFilerScope =
-        "Entries and exits count each filer once across all listings of the issuer. "
+        "Each ETF ranks on its own, a company's share classes together, and entries and exits count a filer once per row. "
         + "Any 13F row counts, including options, principal amounts and zero-quantity rows.";
 
     [McpServerTool(
@@ -2604,7 +2591,7 @@ public class InstitutionalHoldingsTools
     )]
     [Description(
         "Get the market-wide 13F leaderboards for a quarter versus the prior quarter. All buckets count only filers with a 13F in both quarters. "
-            + "Use new-positions or sold-out-positions to rank issuers by how many filers started or stopped reporting them. "
+            + "Use new-positions or sold-out-positions to rank stocks and ETFs by how many filers started or stopped reporting them. "
             + MarketActivityFilerScope
             + " Use top-buys or top-sells to rank by Δ Value. Δ Shares and Δ Value cover common shares only. "
             + "Δ Value is the change in position value and includes price movement on held shares, so use Δ Shares to read the position change itself. Values normally use report-date closing prices, may fall back to filer values, and can be zero when unavailable. The first complete 13F quarter is published; comparisons that cross it are refused."
@@ -2739,101 +2726,23 @@ public class InstitutionalHoldingsTools
         return -1;
     }
 
-    // Snapshot-first loads for the market-wide surfaces: a closed quarter reads the
-    // plain StockQuarterlyActivity snapshot, the open filing window reads the
-    // materialised combined lane — either is ~6k pre-aggregated rows instead of the
-    // live two-quarter scan (+ correlated NOT-EXISTS probes for churn/combined) that
-    // measured ~30s cold. The live aggregation remains only as a fallback for an
-    // empty snapshot: a historical gap before the first-boot backfill, or the window
-    // just opened and the first combined drain has not landed yet.
-    private async Task<List<MarketWideStockActivity>> LoadMarketActivity(
+    // The market-wide surfaces rank one security at a time (GetMarketRanking): the stored rows for a
+    // closed quarter or the open window's lane, a live computation only where nobody ranked yet.
+    // The previous quarter is null for the first one on record.
+    private async Task<MarketRanking> LoadMarketRanking(
         DateOnly targetDate,
-        DateOnly previousDate,
+        DateOnly? previousDate,
         bool windowOpen
     )
     {
         var cached = await GetMarketAggregateCached(
-            "activity",
+            "ranking",
             targetDate,
             previousDate,
             windowOpen,
-            async () =>
-            {
-                return await _holdingRepository.GetMarketActivitySnapshotBacked(
-                    targetDate,
-                    previousDate,
-                    windowOpen
-                );
-            }
+            () => _holdingRepository.GetMarketRanking(targetDate, previousDate, windowOpen)
         );
-
-        var activeIds = await GetActiveStockIds(cached.Select(row => row.CommonStockId));
-        // Split restatement mutates the returned rows. Keep the cached source pristine so a
-        // second request cannot compound the adjustment applied by the first request.
-        return cached
-            .Where(row => activeIds.Contains(row.CommonStockId))
-            .Select(CloneActivity)
-            .ToList();
-    }
-
-    // Churn twin of LoadMarketActivity — same lanes, same empty-snapshot fallback.
-    private async Task<List<MarketWideStockChurn>> LoadMarketChurn(
-        DateOnly targetDate,
-        DateOnly previousDate,
-        bool windowOpen
-    )
-    {
-        var cached = await GetMarketAggregateCached(
-            "churn",
-            targetDate,
-            previousDate,
-            windowOpen,
-            async () =>
-            {
-                var snapshot = windowOpen
-                    ? (
-                        await _holdingRepository
-                            .GetStockActivitySnapshotsCombined(targetDate)
-                            .AsNoTracking()
-                            .ToListAsync()
-                    )
-                        .Select(s => s.ToChurn())
-                        .ToList()
-                    : (
-                        await _holdingRepository
-                            .GetStockActivitySnapshots(targetDate)
-                            .AsNoTracking()
-                            .ToListAsync()
-                    )
-                        .Select(s => s.ToChurn())
-                        .ToList();
-                if (snapshot.Count > 0)
-                    return snapshot;
-                return await _holdingRepository
-                    .GetQuarterlyNewSoldOutPositions(targetDate, previousDate, windowOpen)
-                    .ToListAsync();
-            }
-        );
-
-        var activeIds = await GetActiveStockIds(cached.Select(row => row.CommonStockId));
-        return cached
-            .Where(row => activeIds.Contains(row.CommonStockId))
-            .Select(CloneChurn)
-            .ToList();
-    }
-
-    private async Task<HashSet<Guid>> GetActiveStockIds(IEnumerable<Guid> stockIds)
-    {
-        var ids = stockIds.Distinct().ToList();
-        if (ids.Count == 0)
-        {
-            return [];
-        }
-
-        return await _commonStockRepository
-            .GetCurrentUsDirectoryByIds(ids)
-            .Select(stock => stock.Id)
-            .ToHashSetAsync();
+        return await _rankedSecurities.Current(cached);
     }
 
     // Only resolved 13F quarter dates reach this key builder, so the process-wide lock set grows
@@ -2841,25 +2750,25 @@ public class InstitutionalHoldingsTools
     private static string MarketActivityCacheKey(
         string source,
         DateOnly targetDate,
-        DateOnly previousDate,
+        DateOnly? previousDate,
         bool windowOpen
     ) =>
         $"holdings:{source}:{(windowOpen ? "combined" : "closed")}:"
         + $"{targetDate.ToString("O", CultureInfo.InvariantCulture)}:"
-        + previousDate.ToString("O", CultureInfo.InvariantCulture);
+        + previousDate?.ToString("O", CultureInfo.InvariantCulture);
 
-    private sealed record VersionedMarketCacheEntry<T>(DateTime Version, T Value);
+    private sealed record VersionedMarketCacheEntry<T>(MarketRankingVersion Version, T Value);
 
     private async Task<T> GetMarketAggregateCached<T>(
         string source,
         DateOnly targetDate,
-        DateOnly previousDate,
+        DateOnly? previousDate,
         bool windowOpen,
         Func<Task<T>> factory
     )
     {
         var key = MarketActivityCacheKey(source, targetDate, previousDate, windowOpen);
-        var state = await _holdingRepository.GetMarketActivitySnapshotState(
+        var state = await _holdingRepository.GetMarketRankingState(
             targetDate,
             previousDate,
             windowOpen
@@ -2869,12 +2778,12 @@ public class InstitutionalHoldingsTools
             _memoryCache.Remove(key);
             // A dirty quarter bypasses the process cache, but still reads the bounded snapshot.
             // Falling back to the holdings corpus here would put the 7-30s aggregates back on
-            // every request for the drain's one-hour ingest cooldown. Each snapshot loader falls
-            // back to live rows only when its materialized table is genuinely empty.
+            // every request for the drain's one-hour ingest cooldown. The read computes live only
+            // for a quarter that was never ranked.
             return await factory();
         }
 
-        var version = state.ComputedAt!.Value;
+        var version = state.Version;
         if (
             _memoryCache.TryGetValue(key, out VersionedMarketCacheEntry<T> existing)
             && existing.Version == version
@@ -2887,12 +2796,12 @@ public class InstitutionalHoldingsTools
             MarketActivityCacheDuration,
             async () => new VersionedMarketCacheEntry<T>(version, await factory())
         );
-        var latestState = await _holdingRepository.GetMarketActivitySnapshotState(
+        var latestState = await _holdingRepository.GetMarketRankingState(
             targetDate,
             previousDate,
             windowOpen
         );
-        if (latestState.CanCache && latestState.ComputedAt == cached.Version)
+        if (latestState.CanCache && latestState.Version == cached.Version)
             return cached.Value;
 
         // A refresh can land between the first version read and the single-flight factory.
@@ -2906,6 +2815,8 @@ public class InstitutionalHoldingsTools
         new()
         {
             CommonStockId = activity.CommonStockId,
+            EquityListingId = activity.EquityListingId,
+            ProductTicker = activity.ProductTicker,
             CurrentShares = activity.CurrentShares,
             PreviousShares = activity.PreviousShares,
             CurrentValue = activity.CurrentValue,
@@ -2916,15 +2827,9 @@ public class InstitutionalHoldingsTools
             UnmatchedPreviousValue = activity.UnmatchedPreviousValue,
             CurrentFilerCount = activity.CurrentFilerCount,
             PreviousFilerCount = activity.PreviousFilerCount,
-            ListingShares = activity.ListingShares.ToList(),
-        };
-
-    private static MarketWideStockChurn CloneChurn(MarketWideStockChurn churn) =>
-        new()
-        {
-            CommonStockId = churn.CommonStockId,
-            NewFilerCount = churn.NewFilerCount,
-            SoldOutFilerCount = churn.SoldOutFilerCount,
+            ListingShares = activity.ListingShares,
+            ReusedSymbols = activity.ReusedSymbols,
+            SharesUnavailable = activity.SharesUnavailable,
         };
 
     private async Task<string> RenderMarketActivityMovers(
@@ -2942,8 +2847,10 @@ public class InstitutionalHoldingsTools
         // read as a phantom buyer/seller. Δ Value is a dollar figure and is split-invariant (it
         // drives the ordering). The restatement is per-stock, so it cannot translate to SQL.
         // While the filing window is open the combined variant carries non-filers forward at a
-        // zero delta, so only real reported moves rank.
-        var activity = await LoadMarketActivity(targetDate, previousDate, windowOpen);
+        // zero delta, so only real reported moves rank. Restatement writes into the rows, so it
+        // works on copies: the cached ranking must not take a second request's factors.
+        var ranking = await LoadMarketRanking(targetDate, previousDate, windowOpen);
+        var activity = ranking.Activity.Select(CloneActivity).ToList();
         await _marketActivityShareRestater.RestateMarketActivity(
             activity,
             targetDate,
@@ -2956,9 +2863,9 @@ public class InstitutionalHoldingsTools
                 ? movers.TopBuyers().Take(maxResults).ToList()
                 : movers.TopSellers().Take(maxResults).ToList();
         if (rows.Count == 0)
-            return result + "_No stocks moved in this direction this quarter._";
+            return result + "_No stocks or ETFs moved in this direction this quarter._";
 
-        var stocks = await LoadStocksByIds(rows.Select(r => r.CommonStockId).ToList());
+        var labels = await LoadRankedLabels(rows.Select(r => r.Security));
 
         result.AppendNumberedTable(
             "| # | Ticker | Company | Δ Shares | Δ Value ($M) |",
@@ -2966,13 +2873,40 @@ public class InstitutionalHoldingsTools
             rows,
             (rank, r) =>
             {
-                var (ticker, name) = ResolveStockCells(stocks, r.CommonStockId);
+                var (ticker, name) = RankedCells(labels, r.Security);
                 return $"| {rank} | {ticker} | {name} | {FormatSignedShares(r.DeltaShares)} | {FormatSignedMillions(r.DeltaValue)} |";
             }
         );
         result.AppendLine();
         result.AppendLine(DeltaValueCaveat);
         return result.ToString();
+    }
+
+    private async Task<IReadOnlyDictionary<RankedSecurity, RankedSecurityLabel>> LoadRankedLabels(
+        IEnumerable<RankedSecurity> securities
+    )
+    {
+        var requested = securities.ToList();
+        var listingIds = requested
+            .Where(security => security.EquityListingId != null)
+            .Select(security => security.EquityListingId.Value)
+            .Distinct()
+            .ToList();
+        var productNames =
+            _productNameSource == null || listingIds.Count == 0
+                ? null
+                : await _productNameSource.ResolveExchangeTraded(listingIds);
+        return await _rankedSecurities.Label(requested, productNames);
+    }
+
+    // A product nothing names shows a dash, never its trust's name.
+    private static (string Ticker, string Name) RankedCells(
+        IReadOnlyDictionary<RankedSecurity, RankedSecurityLabel> labels,
+        RankedSecurity security
+    )
+    {
+        var label = labels.GetValueOrDefault(security);
+        return (label?.Ticker ?? "-", MarkdownTable.EscapeCell(label?.Name, "-"));
     }
 
     // Δ Value is the change in published position value, so it moves with the stock's own price on
@@ -2996,16 +2930,16 @@ public class InstitutionalHoldingsTools
     {
         // Combined while the window is open: the plain variant counts every fund that has not
         // filed yet as "exited", so sold-out-positions would rank by non-filers, not exits.
-        var churn = await LoadMarketChurn(targetDate, previousDate, windowOpen);
+        var churn = (await LoadMarketRanking(targetDate, previousDate, windowOpen)).Churn;
         var rows = (
             normalizedBucket == "new-positions"
                 ? churn.NewPositions().Take(maxResults)
                 : churn.SoldOutPositions().Take(maxResults)
         ).ToList();
         if (rows.Count == 0)
-            return result + "_No stocks in this bucket this quarter._";
+            return result + "_No stocks or ETFs in this bucket this quarter._";
 
-        var stocks = await LoadStocksByIds(rows.Select(r => r.CommonStockId).ToList());
+        var labels = await LoadRankedLabels(rows.Select(r => r.Security));
 
         var label = normalizedBucket == "new-positions" ? "# Filers Initiated" : "# Filers Exited";
         result.AppendNumberedTable(
@@ -3014,7 +2948,7 @@ public class InstitutionalHoldingsTools
             rows,
             (rank, r) =>
             {
-                var (ticker, name) = ResolveStockCells(stocks, r.CommonStockId);
+                var (ticker, name) = RankedCells(labels, r.Security);
                 var count =
                     normalizedBucket == "new-positions" ? r.NewFilerCount : r.SoldOutFilerCount;
                 // Format with InvariantCulture so the MCP markdown does not fork the
@@ -3037,7 +2971,7 @@ public class InstitutionalHoldingsTools
 
     [McpServerTool(Name = "GetMostHeldStocks", Title = "Most Widely Held Stocks", ReadOnly = true)]
     [Description(
-        "Rank stocks by institutional 13F breadth for a quarter: by filer count (default), its quarterly change, total position value, conviction (filers holding it among their ten largest positions) or crowding (high-turnover and private-fund adviser shares as % of shares outstanding), the last two among stocks 10+ filers hold and for the newest closed quarter measured (an open or unmeasured quarter snaps to it, noted). Includes Δ filers, total value, Δ value and share of the 13F universe. Values use report-date closing prices, may fall back to filer values, and can be zero when unvalued. Rankings before the first complete quarter, and changes across it, are unavailable. Only currently held stocks rank; for sold-out names use GetMarketWide13FActivity. During the newest quarter's open filing window, non-filers carry prior-quarter positions (noted in output)."
+        "Rank stocks and ETFs by institutional 13F breadth for a quarter: by filer count (default), its quarterly change, total position value, conviction (filers holding it among their ten largest positions) or crowding (high-turnover and private-fund adviser shares as % of shares outstanding), the last two among those 10+ filers hold and for the newest closed quarter measured (an open or unmeasured quarter snaps to it, noted). Each ETF ranks on its own, share classes together, a filer once per row. Includes Δ filers, total value, Δ value and share of the 13F universe. Values use report-date closing prices, may fall back to filer values, and can be zero when unvalued. Rankings before the first complete quarter, and changes across it, are unavailable. Sold-out names are in GetMarketWide13FActivity. During the newest quarter's open filing window, non-filers carry prior-quarter positions (noted in output)."
     )]
     public Task<string> GetMostHeldStocks(
         [Description(
@@ -3093,41 +3027,43 @@ public class InstitutionalHoldingsTools
                     previousDate ?? HoldingsCorpusCoverage.PreviousQuarterEnd(targetDate);
 
                 // Combined while the window is open — the as-filed ranking would order the
-                // whole market by which funds happened to file early. Snapshot-first like
-                // the movers/churn buckets; GetMostHeld's CurrentFilerCount > 0 filter and
-                // the sort run in memory over the ~6k mapped rows.
-                var ranking = (
-                    await LoadMarketActivity(targetDate, queryPreviousDate, windowOpen)
-                ).Where(a => a.CurrentFilerCount > 0);
-                ranking = normalizedSort switch
+                // whole market by which funds happened to file early.
+                var held = (
+                    await LoadMarketRanking(targetDate, previousDate, windowOpen)
+                ).Activity.Where(a => a.CurrentFilerCount > 0);
+                var ranking = normalizedSort switch
                 {
-                    "filersdelta" => ranking
-                        .OrderByDescending(a => a.CurrentFilerCount - a.PreviousFilerCount)
+                    "filersdelta" => held.OrderByDescending(a =>
+                            a.CurrentFilerCount - a.PreviousFilerCount
+                        )
                         .ThenByDescending(a => a.CurrentFilerCount)
                         .ThenByDescending(a => a.CurrentValue)
-                        .ThenBy(a => a.CommonStockId),
-                    "filersdeltaasc" => ranking
-                        .OrderBy(a => a.CurrentFilerCount - a.PreviousFilerCount)
+                        .ThenBy(a => a.CommonStockId)
+                        .ThenBy(a => a.EquityListingId),
+                    "filersdeltaasc" => held.OrderBy(a =>
+                            a.CurrentFilerCount - a.PreviousFilerCount
+                        )
                         .ThenByDescending(a => a.CurrentFilerCount)
                         .ThenByDescending(a => a.CurrentValue)
-                        .ThenBy(a => a.CommonStockId),
-                    "value" => ranking
-                        .OrderByDescending(a => a.CurrentValue)
+                        .ThenBy(a => a.CommonStockId)
+                        .ThenBy(a => a.EquityListingId),
+                    "value" => held.OrderByDescending(a => a.CurrentValue)
                         .ThenByDescending(a => a.CurrentFilerCount)
-                        .ThenBy(a => a.CommonStockId),
-                    _ => ranking
-                        .OrderByDescending(a => a.CurrentFilerCount)
+                        .ThenBy(a => a.CommonStockId)
+                        .ThenBy(a => a.EquityListingId),
+                    _ => held.OrderByDescending(a => a.CurrentFilerCount)
                         .ThenByDescending(a => a.CurrentValue)
-                        .ThenBy(a => a.CommonStockId),
+                        .ThenBy(a => a.CommonStockId)
+                        .ThenBy(a => a.EquityListingId),
                 };
                 var rows = ranking.Take(McpLimit.Clamp(maxResults)).ToList();
                 if (rows.Count == 0)
-                    return $"No stocks were held by 13F filers as of {FormatDate(targetDate)}.";
+                    return $"No stocks or ETFs were held by 13F filers as of {FormatDate(targetDate)}.";
 
                 var universeFilers = await GetMarketAggregateCached(
                     "universe-filers",
                     targetDate,
-                    queryPreviousDate,
+                    previousDate,
                     windowOpen,
                     () =>
                         _holdingRepository.Get13FUniverseFilerCount(
@@ -3136,7 +3072,7 @@ public class InstitutionalHoldingsTools
                             windowOpen
                         )
                 );
-                var stocks = await LoadStocksByIds(rows.Select(r => r.CommonStockId).ToList());
+                var labels = await LoadRankedLabels(rows.Select(r => r.Security));
 
                 var table = RenderMostHeldStocksTable(
                     targetDate,
@@ -3145,7 +3081,7 @@ public class InstitutionalHoldingsTools
                     universeFilers,
                     coverage.ComparisonAvailable,
                     rows,
-                    stocks
+                    labels
                 );
                 var trailingNotes = JoinNotes(
                     dateNote,
@@ -3182,25 +3118,33 @@ public class InstitutionalHoldingsTools
         var rows = await _holderSignalsReader.RankQuarter(targetDate, sort);
         if (rows.Count == 0)
             return $"No stocks have holder signals for {FormatDate(targetDate)}.";
+        var shown = rows.Take(maxResults).ToList();
+        var labels = await LoadRankedLabels(
+            shown.Where(row => row.EquityListingId != null).Select(row => row.Security)
+        );
         var label = sort == StockSignalsSort.Crowding ? "crowding" : "conviction";
         var result = new StringBuilder();
         result.AppendLine(
-            $"Most-held 13F stocks as of {FormatDate(targetDate)}, sorted by {label}"
+            $"Most-held 13F stocks and ETFs as of {FormatDate(targetDate)}, sorted by {label}"
         );
         result.AppendLine(
             sort == StockSignalsSort.Crowding
                 ? $"{McpFormat.WholeNumber(rows.Count)} primary listings held by at least {StockHolderSignalsCalculator.MinimumRankedFilers} filers, with a current single-class share count; crowding is shares held by high-turnover filers and private-fund advisers over shares outstanding"
-                : $"{McpFormat.WholeNumber(rows.Count)} primary listings held by at least {StockHolderSignalsCalculator.MinimumRankedFilers} filers; conviction holders are filers with the stock among their ten largest positions"
+                : $"{McpFormat.WholeNumber(rows.Count)} primary listings held by at least {StockHolderSignalsCalculator.MinimumRankedFilers} filers; conviction holders are filers with the issuer among their ten largest positions, so a fund of a trust with other ranked funds is left out"
         );
         result.AppendLine();
         result.AppendNumberedTable(
             "| # | Ticker | Company | # Filers | Conviction holders | % of filers | Crowding (% of shares out) | Crowding percentile | Private-fund advisers (% of shares out) | Total $ Value ($M) |",
             "|---|--------|---------|----------|--------------------|-------------|----------------------------|---------------------|-----------------------------------------|--------------------|",
-            rows.Take(maxResults).ToList(),
+            shown,
             (rank, row) =>
             {
                 var signals = row.Signals;
-                return $"| {rank} | {row.Ticker} | {MarkdownTable.EscapeCell(row.Name)} | "
+                var (ticker, name) =
+                    row.EquityListingId == null
+                        ? (row.Ticker, MarkdownTable.EscapeCell(row.Name))
+                        : RankedCells(labels, row.Security);
+                return $"| {rank} | {ticker} | {name} | "
                     + $"{McpFormat.WholeNumber(signals.Filers)} | "
                     + $"{McpFormat.WholeNumber(signals.ConvictionHolders)} | "
                     + $"{SignalPercent(StockHolderSignalsMath.ConvictionShare(signals))} | "
@@ -3264,11 +3208,11 @@ public class InstitutionalHoldingsTools
         int universeFilers,
         bool comparisonAvailable,
         List<MarketWideStockActivity> rows,
-        IDictionary<Guid, EquityIssuer> stocks
+        IReadOnlyDictionary<RankedSecurity, RankedSecurityLabel> labels
     )
     {
         var result = new StringBuilder();
-        result.AppendLine($"Most-held 13F stocks as of {FormatDate(targetDate)}");
+        result.AppendLine($"Most-held 13F stocks and ETFs as of {FormatDate(targetDate)}");
         var comparisonNote =
             comparisonAvailable && previousDate.HasValue
                 ? PriorQuarterSubtitle(previousDate.Value)
@@ -3284,7 +3228,7 @@ public class InstitutionalHoldingsTools
             rows,
             (rank, r) =>
             {
-                var (ticker, name) = ResolveStockCells(stocks, r.CommonStockId);
+                var (ticker, name) = RankedCells(labels, r.Security);
                 var pct = Percentage.Of(r.CurrentFilerCount, universeFilers);
                 var deltaFilers = comparisonAvailable
                     ? FormatSignedShares(r.CurrentFilerCount - r.PreviousFilerCount)
@@ -4894,9 +4838,6 @@ public class InstitutionalHoldingsTools
         DateOnly reportDate
     ) => _holdingRepository.Get13FByHolderWithStock(holder, reportDate).ToListAsync();
 
-    private Task<Dictionary<Guid, EquityIssuer>> LoadStocksByIds(List<Guid> stockIds) =>
-        _commonStockRepository.GetCurrentUsDirectoryByIds(stockIds).ToDictionaryAsync(s => s.Id);
-
     // Batch-loads the splits for a set of stocks once, grouped by stock, so cross-sectional
     // tools can restate each row's share counts onto today's basis without an N+1 query.
     private async Task<Dictionary<Guid, List<StockSplit>>> LoadSplitsByStock(
@@ -4983,15 +4924,6 @@ public class InstitutionalHoldingsTools
             r.ChangeType = type;
             grouped[type].Add(r);
         }
-    }
-
-    private static (string Ticker, string Name) ResolveStockCells(
-        IDictionary<Guid, EquityIssuer> stocks,
-        Guid stockId
-    )
-    {
-        stocks.TryGetValue(stockId, out EquityIssuer s);
-        return (UsEquityDirectory.MainLine(s)?.Ticker ?? "—", s?.Name ?? "Unknown");
     }
 
     // Raw dollar values rendered in $millions with an explicit leading +/- sign.

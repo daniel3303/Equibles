@@ -1,4 +1,5 @@
 using System.Reflection;
+using Equibles.Holdings.BusinessLogic;
 using Equibles.Holdings.Repositories.Models;
 using Equibles.Web.Controllers;
 using Equibles.Web.ViewModels.Holdings;
@@ -46,9 +47,7 @@ public class HoldingsActivityControllerMapChurnRowTests
     public void MapChurnRow_DistinctCounts_RoutesNewAndSoldOutToCorrespondingFields()
     {
         var controllerType = typeof(HoldingsActivityController);
-        var stockLabelType = controllerType.GetNestedType("StockLabel", BindingFlags.NonPublic);
-        var dictType = typeof(Dictionary<,>).MakeGenericType(typeof(Guid), stockLabelType!);
-        var stocks = Activator.CreateInstance(dictType);
+        var labels = new Dictionary<RankedSecurity, RankedSecurityLabel>();
 
         var method = controllerType.GetMethod(
             "MapChurnRow",
@@ -63,7 +62,7 @@ public class HoldingsActivityControllerMapChurnRowTests
             SoldOutFilerCount = 20,
         };
 
-        var row = (HoldingsActivityRow)method!.Invoke(null, [churn, stocks]);
+        var row = (HoldingsActivityRow)method!.Invoke(null, [churn, labels]);
 
         row.CommonStockId.Should().Be(stockId);
         row.NewFilerCount.Should().Be(10);

@@ -2,6 +2,7 @@ using System.Text;
 using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
+using Equibles.Holdings.BusinessLogic;
 using Equibles.Holdings.Data.Models;
 using Equibles.Holdings.Repositories;
 using Equibles.Holdings.Repositories.Extensions;
@@ -190,8 +191,8 @@ public class HoldingsExportController : BaseController
             selectedDate == reportDates[0]
             && CombinedQuarterHelper.IsFilingWindowOpen(selectedDate);
 
-        // Per-stock buy/sell movers (CSV has no row cap — analysts expect the full set).
-        var (activityRows, churnRows) = await LoadActivityAndChurn(
+        // Buy and sell movers, one security a row (no row cap — analysts expect the full set).
+        var (activityRows, churnRows) = await _marketActivityLoader.Load(
             selectedDate,
             previousDate,
             windowOpen
@@ -204,16 +205,12 @@ public class HoldingsExportController : BaseController
         var newPositions = churn.NewPositions().ToList();
         var soldOut = churn.SoldOutPositions().ToList();
 
-        var stockIds = topBuys
-            .Concat(topSells)
-            .Select(a => a.CommonStockId)
-            .Concat(newPositions.Concat(soldOut).Select(c => c.CommonStockId))
-            .Distinct()
-            .ToList();
-        var stocks = await _stockRepository
-            .GetCurrentUsDirectoryByIds(stockIds)
-            .Select(s => new StockLabel(s.Id, UsEquityDirectory.MainLine(s).Ticker, s.Name))
-            .ToDictionaryAsync(s => s.Id);
+        var labels = await _marketActivityLoader.Label(
+            topBuys
+                .Concat(topSells)
+                .Select(a => a.Security)
+                .Concat(newPositions.Concat(soldOut).Select(c => c.Security))
+        );
 
         string[] headers =
         [
@@ -232,23 +229,17 @@ public class HoldingsExportController : BaseController
 
         var rows = new List<string[]>();
         foreach (var row in topBuys)
-            rows.Add(ActivityRow("TopBuys", row, selectedDate, previousDate, stocks));
+            rows.Add(ActivityRow("TopBuys", row, selectedDate, previousDate, labels));
         foreach (var row in topSells)
-            rows.Add(ActivityRow("TopSells", row, selectedDate, previousDate, stocks));
+            rows.Add(ActivityRow("TopSells", row, selectedDate, previousDate, labels));
         foreach (var row in newPositions)
-            rows.Add(ChurnRow("NewPositions", row, selectedDate, previousDate, stocks));
+            rows.Add(ChurnRow("NewPositions", row, selectedDate, previousDate, labels));
         foreach (var row in soldOut)
-            rows.Add(ChurnRow("SoldOutPositions", row, selectedDate, previousDate, stocks));
+            rows.Add(ChurnRow("SoldOutPositions", row, selectedDate, previousDate, labels));
 
         var csv = CsvExportService.BuildCsv(headers, rows);
         return CsvFile(csv, $"13F-activity-{selectedDate:yyyy-MM-dd}.csv");
     }
-
-    private Task<(
-        List<MarketWideStockActivity> Activity,
-        List<MarketWideStockChurn> Churn
-    )> LoadActivityAndChurn(DateOnly selectedDate, DateOnly previousDate, bool combined) =>
-        _marketActivityLoader.Load(selectedDate, previousDate, combined);
 
     private FileContentResult CsvFile(string csv, string filename)
     {
@@ -258,13 +249,13 @@ public class HoldingsExportController : BaseController
 
     private static string[] ActivityRow(
         string board,
-        Equibles.Holdings.Repositories.Models.MarketWideStockActivity row,
+        MarketWideStockActivity row,
         DateOnly current,
         DateOnly previous,
-        IDictionary<Guid, StockLabel> stocks
+        IReadOnlyDictionary<RankedSecurity, RankedSecurityLabel> labels
     )
     {
-        var (ticker, name) = ResolveStockCells(stocks, row.CommonStockId);
+        var (ticker, name) = ResolveCells(labels, row.Security);
         return
         [
             board,
@@ -283,13 +274,13 @@ public class HoldingsExportController : BaseController
 
     private static string[] ChurnRow(
         string board,
-        Equibles.Holdings.Repositories.Models.MarketWideStockChurn row,
+        MarketWideStockChurn row,
         DateOnly current,
         DateOnly previous,
-        IDictionary<Guid, StockLabel> stocks
+        IReadOnlyDictionary<RankedSecurity, RankedSecurityLabel> labels
     )
     {
-        var (ticker, name) = ResolveStockCells(stocks, row.CommonStockId);
+        var (ticker, name) = ResolveCells(labels, row.Security);
         return
         [
             board,
@@ -306,17 +297,17 @@ public class HoldingsExportController : BaseController
         ];
     }
 
-    private static (string Ticker, string Name) ResolveStockCells(
-        IDictionary<Guid, StockLabel> stocks,
-        Guid stockId
+    private static (string Ticker, string Name) ResolveCells(
+        IReadOnlyDictionary<RankedSecurity, RankedSecurityLabel> labels,
+        RankedSecurity security
     )
     {
-        stocks.TryGetValue(stockId, out var stock);
+        var label = labels.GetValueOrDefault(security);
         // Guarded here rather than at each call site so both the activity and churn rows are
-        // covered by one rule.
+        // covered by one rule. A product nothing names leaves its cell empty.
         return (
-            CsvExportService.FormatText(stock?.Ticker),
-            CsvExportService.FormatText(stock?.Name)
+            CsvExportService.FormatText(label?.Ticker),
+            CsvExportService.FormatText(label?.Name)
         );
     }
 
@@ -324,8 +315,6 @@ public class HoldingsExportController : BaseController
         value.HasValue
             ? value.Value.ToString("F2", System.Globalization.CultureInfo.InvariantCulture)
             : string.Empty;
-
-    private record StockLabel(Guid Id, string Ticker, string Name);
 
     // CIKs are numeric strings in production, but the URL could carry a hand-typed value.
     // Strip anything that's unsafe in a filename (slashes / quotes / control chars) so the

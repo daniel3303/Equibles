@@ -111,11 +111,35 @@ public class HolderSignalsReader
     /// <summary>
     /// The primary listings of one closed quarter ranked by <paramref name="sort"/>: only listings
     /// enough filers hold rank, and crowding only those whose share count divides their holders.
+    /// Conviction counts filers by the issuer among their ten largest, so it leaves out the issuers
+    /// whose count is several funds' (<see cref="IssuersOfSeveralProducts"/>).
     /// </summary>
     public async Task<List<StockSignalsRankingRow>> RankQuarter(
         DateOnly reportDate,
         StockSignalsSort sort,
         CancellationToken cancellationToken = default
+    )
+    {
+        var ranked = await LoadRanking(reportDate, sort, cancellationToken);
+        // A fund that ended since ranks no more; the cached ranking does not know it.
+        var productIds = ranked
+            .Where(row => row.EquityListingId != null)
+            .Select(row => row.EquityListingId.Value)
+            .ToArray();
+        if (sort != StockSignalsSort.Conviction || productIds.Length == 0)
+            return ranked;
+        var live = await _issuerRepository
+            .GetListings()
+            .Where(listing => productIds.Contains(listing.Id) && listing.Active)
+            .Select(listing => listing.Id)
+            .ToHashSetAsync(cancellationToken);
+        return ranked.Where(row => row.EquityListingId is not { } id || live.Contains(id)).ToList();
+    }
+
+    private async Task<List<StockSignalsRankingRow>> LoadRanking(
+        DateOnly reportDate,
+        StockSignalsSort sort,
+        CancellationToken cancellationToken
     )
     {
         var key = string.Create(
@@ -158,16 +182,74 @@ public class HolderSignalsReader
                     ranked.Select(row => row.EquityIssuerId).ToList(),
                     cancellationToken
                 );
+                var leftOut =
+                    sort == StockSignalsSort.Conviction
+                        ? await IssuersOfSeveralProducts(
+                            reportDate,
+                            names
+                                .Where(issuer => issuer.Value.ProductListingId != null)
+                                .Select(issuer => issuer.Key)
+                                .ToHashSet(),
+                            cancellationToken
+                        )
+                        : [];
                 return ranked
-                    .Where(row => names.ContainsKey(row.EquityIssuerId))
+                    .Where(row =>
+                        names.ContainsKey(row.EquityIssuerId)
+                        && !leftOut.Contains(row.EquityIssuerId)
+                    )
                     .Select(row => new StockSignalsRankingRow(
                         row,
                         names[row.EquityIssuerId].Ticker,
-                        names[row.EquityIssuerId].Name
+                        names[row.EquityIssuerId].Name,
+                        names[row.EquityIssuerId].ProductListingId
                     ))
                     .ToList();
             }
         );
+    }
+
+    // The issuers whose conviction count belongs to no one security: several ranked products, or a
+    // product that presents an issuer with other ranked lines. A company outweighing the notes it
+    // lists keeps its rank, since its own shares put it among a filer's ten largest. The quarter's
+    // own rows decide, ended funds included: their holders are in the count.
+    private async Task<HashSet<Guid>> IssuersOfSeveralProducts(
+        DateOnly reportDate,
+        IReadOnlySet<Guid> presentedByProduct,
+        CancellationToken cancellationToken
+    )
+    {
+        var securities = await _holdingRepository
+            .Get13FRankingRows(reportDate, combined: false)
+            .Select(row => new
+            {
+                row.EquityIssuerId,
+                IsProduct = row.EquityListingId != null,
+                row.CurrentValue,
+            })
+            .ToListAsync(cancellationToken);
+        if (securities.Count == 0)
+            return (
+                await _holdingRepository.Get13FProductCounts(presentedByProduct, cancellationToken)
+            )
+                .Where(issuer => issuer.Value > 1)
+                .Select(issuer => issuer.Key)
+                .ToHashSet();
+        return securities
+            .GroupBy(row => row.EquityIssuerId)
+            .Where(issuer =>
+            {
+                var products = issuer.Where(row => row.IsProduct).ToList();
+                var others = issuer.Where(row => !row.IsProduct).ToList();
+                return products.Count > 1
+                        && products.Sum(row => row.CurrentValue)
+                            >= others.Sum(row => row.CurrentValue)
+                    || products.Count == 1
+                        && others.Count > 0
+                        && presentedByProduct.Contains(issuer.Key);
+            })
+            .Select(issuer => issuer.Key)
+            .ToHashSet();
     }
 
     /// <summary>The signal row key of a requested ticker: null for the primary listing.</summary>
@@ -354,12 +436,12 @@ public class HolderSignalsReader
             .ToList();
     }
 
-    internal async Task<Dictionary<Guid, (string Ticker, string Name, Guid? SectorId)>> IssuerNames(
-        IReadOnlyCollection<Guid> issuerIds,
-        CancellationToken cancellationToken
-    )
+    // ProductListingId is the main line where that is an exchange-traded product.
+    internal async Task<
+        Dictionary<Guid, (string Ticker, string Name, Guid? SectorId, Guid? ProductListingId)>
+    > IssuerNames(IReadOnlyCollection<Guid> issuerIds, CancellationToken cancellationToken)
     {
-        var names = new Dictionary<Guid, (string, string, Guid?)>();
+        var names = new Dictionary<Guid, (string, string, Guid?, Guid?)>();
         foreach (var chunk in issuerIds.Chunk(5_000))
         {
             var rows = await _issuerRepository
@@ -372,10 +454,18 @@ public class HolderSignalsReader
                     issuer.Name,
                     UsEquityDirectory.MainLine(issuer).Ticker,
                     issuer.Industry.SectorId,
+                    MainLineId = (Guid?)UsEquityDirectory.MainLine(issuer).Id,
+                    IsProduct = UsEquityDirectory.MainLine(issuer).IsReferenceListed
+                        || UsEquityDirectory.MainLine(issuer).WasReferenceListed,
                 })
                 .ToListAsync(cancellationToken);
             foreach (var row in rows)
-                names[row.Id] = (row.Ticker, row.Name, row.SectorId);
+                names[row.Id] = (
+                    row.Ticker,
+                    row.Name,
+                    row.SectorId,
+                    row.IsProduct ? row.MainLineId : null
+                );
         }
         return names;
     }

@@ -31,6 +31,25 @@ public class ReusedListingSymbols
 
     public IReadOnlyCollection<(Guid EquityIssuerId, string Ticker)> Symbols => _symbols.Keys;
 
+    /// <summary>The US symbols <see cref="Load"/> would find, without the evidence about them.</summary>
+    internal static async Task<List<(Guid EquityIssuerId, string Ticker)>> LoadSymbols(
+        DbContext dbContext,
+        CancellationToken cancellationToken
+    ) =>
+        (
+            await dbContext
+                .Set<EquityListing>()
+                .Where(listing => listing.MarketCountryCode == "US")
+                .GroupBy(listing => new { listing.Security.EquityIssuerId, listing.Ticker })
+                .Where(symbol =>
+                    symbol.Select(listing => listing.EquitySecurityId).Distinct().Count() > 1
+                )
+                .Select(symbol => symbol.Key)
+                .ToListAsync(cancellationToken)
+        )
+            .Select(symbol => (symbol.EquityIssuerId, symbol.Ticker))
+            .ToList();
+
     public static async Task<ReusedListingSymbols> Load(
         DbContext dbContext,
         IReadOnlyCollection<Guid> issuerIds,

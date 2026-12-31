@@ -5,7 +5,8 @@
     ViewData["Menu"] = "Holdings";
 }
 
-<h1 class="text-2xl font-bold mb-4">13F Quarterly Activity</h1>
+<h1 class="text-2xl font-bold mb-1">13F Quarterly Activity</h1>
+<p class="text-sm text-base-content/60 mb-4">Each ETF ranks on its own, a company's share classes together, and a filer counts once per row.</p>
 
 @if (Model.AvailableDates.Count == 0) {
     <partial name="_EmptyStateCard" model='(IconName: "building-office", Heading: "No 13F data yet", Message: "Once at least one quarter of 13F filings has been ingested, the market-wide activity boards appear here.")' />
@@ -47,7 +48,7 @@
                         <partial name="_SectionHeading" model='(Title: board.Label, BadgeClass: board.BadgeCss, BadgeContent: board.Rows.Count.ToString("N0"))' />
                         <div class="text-xs text-base-content/50 mb-2" data-testid="@(board.TestId)-note">@board.Note</div>
                         @if (board.Rows.Count == 0) {
-                            <div class="text-xs text-base-content/50">No stocks in this bucket for the selected quarter.</div>
+                            <div class="text-xs text-base-content/50">No stocks or ETFs in this bucket for the selected quarter.</div>
                         } else {
                             <div class="overflow-x-auto">
                                 <table class="table table-sm">
@@ -72,7 +73,7 @@
                                                 <td class="text-right font-mono hidden md:table-cell @deltaValueCss"><compactable-number value="@row.DeltaValue" prefix="$" sign /></td>
                                                 <td class="text-right font-mono hidden lg:table-cell text-base-content/60"><compactable-number value="@row.PreviousFilerCount" /> → <compactable-number value="@row.CurrentFilerCount" /></td>
                                                 <td class="text-right">
-                                                    <partial name="_HoldingsLink" model='(Ticker: row.Ticker, Date: Model.SelectedDate)' />
+                                                    <partial name="_HoldingsLink" model='(Ticker: row.Ticker, Date: Model.SelectedDate, IsProduct: row.EquityListingId != null)' />
                                                 </td>
                                             </tr>
                                         }
@@ -97,7 +98,7 @@
                         <partial name="_SectionHeading" model='(Title: board.Label, BadgeClass: board.BadgeCss, BadgeContent: board.Rows.Count.ToString("N0"))' />
                         <div class="text-xs text-base-content/50 mb-2" data-testid="@(board.TestId)-note">@board.Note</div>
                         @if (board.Rows.Count == 0) {
-                            <div class="text-xs text-base-content/50">No stocks in this bucket for the selected quarter.</div>
+                            <div class="text-xs text-base-content/50">No stocks or ETFs in this bucket for the selected quarter.</div>
                         } else {
                             <div class="overflow-x-auto">
                                 <table class="table table-sm">
@@ -116,7 +117,7 @@
                                                 <td class="max-w-xs truncate">@row.Name</td>
                                                 <td class="text-right font-mono"><compactable-number value="@board.FilerSelector(row)" /></td>
                                                 <td class="text-right">
-                                                    <partial name="_HoldingsLink" model='(Ticker: row.Ticker, Date: Model.SelectedDate)' />
+                                                    <partial name="_HoldingsLink" model='(Ticker: row.Ticker, Date: Model.SelectedDate, IsProduct: row.EquityListingId != null)' />
                                                 </td>
                                             </tr>
                                         }
