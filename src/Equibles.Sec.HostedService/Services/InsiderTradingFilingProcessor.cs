@@ -136,6 +136,19 @@ public class InsiderTradingFilingProcessor : IFilingProcessor
             return false;
         }
 
+        // The download can wait minutes on a failing EDGAR, and a fresh pass that ran meanwhile may have
+        // stored the filing.
+        if (
+            await transactionRepository
+                .GetByAccessionNumber(filing.AccessionNumber)
+                .IgnoreQueryFilters()
+                .AnyAsync(row =>
+                    row.TransactionCode != TransactionCode.IngestMarker
+                    || row.ParserVersion >= InsiderTransaction.CurrentParserVersion
+                )
+        )
+            return false;
+
         var tombstoneRepository =
             scope.ServiceProvider.GetRequiredService<FailedFilingIngestRepository>();
 

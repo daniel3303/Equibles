@@ -114,12 +114,8 @@ public abstract class IssuerFeedFilingProcessor<TEntity, TRepository> : IFilingP
         var secEdgarClient = scope.ServiceProvider.GetRequiredService<ISecEdgarClient>();
         var repository = scope.ServiceProvider.GetRequiredService<TRepository>();
 
-        var existing = await GetByAccessionNumber(repository, filing.AccessionNumber).AnyAsync();
-        if (existing)
-        {
-            await ClaimUnattributed(repository, filing.AccessionNumber, companyId);
+        if (await IsStored(repository, filing.AccessionNumber, companyId))
             return false;
-        }
 
         var content = await secEdgarClient.GetDocumentContent(filing);
         if (string.IsNullOrWhiteSpace(content))
@@ -158,12 +154,29 @@ public abstract class IssuerFeedFilingProcessor<TEntity, TRepository> : IFilingP
             return false;
         }
 
+        // The download can wait minutes on a failing EDGAR, and a fresh pass that ran meanwhile may have
+        // stored the filing for another company it names.
+        if (await IsStored(repository, filing.AccessionNumber, companyId))
+            return false;
+
         await BeforeStore(repository, entity);
         repository.Add(entity);
         await repository.SaveChanges();
 
         LogImported(entity, companyTicker, filing.AccessionNumber);
 
+        return true;
+    }
+
+    private async Task<bool> IsStored(
+        TRepository repository,
+        string accessionNumber,
+        Guid companyId
+    )
+    {
+        if (!await GetByAccessionNumber(repository, accessionNumber).AnyAsync())
+            return false;
+        await ClaimUnattributed(repository, accessionNumber, companyId);
         return true;
     }
 }

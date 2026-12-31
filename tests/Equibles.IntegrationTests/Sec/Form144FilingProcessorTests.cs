@@ -4,6 +4,7 @@ using Equibles.Errors.BusinessLogic;
 using Equibles.Errors.Data;
 using Equibles.Errors.Repositories;
 using Equibles.InsiderTrading.Data;
+using Equibles.InsiderTrading.Data.Models;
 using Equibles.InsiderTrading.Repositories;
 using Equibles.Integrations.Sec.Contracts;
 using Equibles.Integrations.Sec.Models;
@@ -213,6 +214,34 @@ public class Form144FilingProcessorTests
 
         result.Should().BeFalse();
         (await repo.GetAll().AnyAsync()).Should().BeFalse();
+    }
+
+    // A download that waited out a failing EDGAR gives another pass time to store the same notice.
+    [Fact]
+    public async Task Process_StoredByAnotherPassDuringTheDownload_IsNotStoredTwice()
+    {
+        var (processor, repo, secClient) = CreateProcessorWithDeps();
+        var filing = MakeFiling();
+        secClient
+            .GetDocumentContent(Arg.Any<FilingData>())
+            .Returns(async _ =>
+            {
+                repo.Add(
+                    new Form144Filing
+                    {
+                        EquityIssuerId = Guid.NewGuid(),
+                        AccessionNumber = filing.AccessionNumber,
+                        SellerName = "Stored meanwhile",
+                    }
+                );
+                await repo.SaveChanges();
+                return ValidForm144Submission;
+            });
+
+        var result = await processor.Process(filing, MakeCompany());
+
+        result.Should().BeFalse();
+        (await repo.GetAll().SingleAsync()).SellerName.Should().Be("Stored meanwhile");
     }
 
     // ── Helpers ──

@@ -48,6 +48,7 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
     private readonly ILogger<SecEdgarClient> _logger;
     private readonly ISecRateLimitNotifier _rateLimitNotifier;
     private readonly CancellationToken _hostStopping;
+    private readonly TimeProvider _clock;
     private readonly ISecTickerDirectoryCaptureSink _tickerDirectorySink;
 
     // Caches the current company's submissions artifacts (main CIK*.json plus its
@@ -76,7 +77,8 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
         IConfiguration configuration,
         ISecRateLimitNotifier rateLimitNotifier = null,
         IHostApplicationLifetime hostLifetime = null,
-        ISecTickerDirectoryCaptureSink tickerDirectorySink = null
+        ISecTickerDirectoryCaptureSink tickerDirectorySink = null,
+        TimeProvider clock = null
     )
     {
         _httpClient = httpClient;
@@ -84,6 +86,7 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
         _rateLimitNotifier = rateLimitNotifier ?? NullSecRateLimitNotifier.Instance;
         _hostStopping = hostLifetime?.ApplicationStopping ?? CancellationToken.None;
         _tickerDirectorySink = tickerDirectorySink ?? NullSecTickerDirectoryCaptureSink.Instance;
+        _clock = clock ?? TimeProvider.System;
 
         var contactEmail = configuration["Sec:ContactEmail"];
         if (!string.IsNullOrWhiteSpace(contactEmail))
@@ -117,9 +120,10 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
         HttpClient httpClient,
         ILogger<SecEdgarClient> logger,
         IConfiguration configuration,
-        IHostApplicationLifetime hostLifetime = null
+        IHostApplicationLifetime hostLifetime = null,
+        TimeProvider clock = null
     )
-        : this(httpClient, logger, configuration, hostLifetime: hostLifetime)
+        : this(httpClient, logger, configuration, hostLifetime: hostLifetime, clock: clock)
     {
         _rateLimiter = rateLimiter;
     }
@@ -1348,13 +1352,18 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
         var shutdown = WorkerLane.StoppingToken.CanBeCanceled
             ? WorkerLane.StoppingToken
             : _hostStopping;
-        return CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, shutdown);
+        return CancellationTokenSource.CreateLinkedTokenSource(
+            cancellationToken,
+            shutdown,
+            ActiveBackoffWork?.Stopping ?? CancellationToken.None
+        );
     }
 
     private bool IsStopping(CancellationToken cancellationToken) =>
         cancellationToken.IsCancellationRequested
         || WorkerLane.StoppingToken.IsCancellationRequested
-        || _hostStopping.IsCancellationRequested;
+        || _hostStopping.IsCancellationRequested
+        || ActiveBackoffWork?.Stopping.IsCancellationRequested == true;
 
     private async Task<HttpResponseMessage> SendWithRetryAsync(
         string url,
@@ -1375,7 +1384,8 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
         // under the background ceiling, whatever the caller asked for.
         using var archive = ArchiveLane.Value?.Start(url, completionOption);
         Task Pause(TimeSpan delay) =>
-            archive?.Pause(delay, cancellationToken) ?? Task.Delay(delay, cancellationToken);
+            archive?.Pause(delay, cancellationToken)
+            ?? Task.Delay(delay, _clock, cancellationToken);
 
         for (var attempt = 0; attempt <= MaxRetries; attempt++)
         {
@@ -1413,7 +1423,7 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
                     attempt + 1,
                     MaxRetries
                 );
-                await Pause(delay);
+                await PauseTransient(archive, delay, cancellationToken);
                 continue;
             }
             sw.Stop();
@@ -1520,7 +1530,7 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
                 );
 
                 response.Dispose();
-                await Pause(delay);
+                await PauseTransient(archive, delay, cancellationToken);
                 continue;
             }
 
