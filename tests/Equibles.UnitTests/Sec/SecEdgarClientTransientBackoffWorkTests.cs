@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Sockets;
+using System.Runtime.CompilerServices;
 using System.Text;
 using Equibles.Integrations.Common.RateLimiter;
 using Equibles.Integrations.Sec;
@@ -48,7 +49,7 @@ public class SecEdgarClientTransientBackoffWorkTests
 
         static int Waits(double from, double to) => (int)Math.Ceiling((to - from) / 10);
 
-        // The scope is over: the next failure waits alone.
+        // The scope is over, so the next failure waits alone.
         _runs.Clear();
         await Read(new Handler(_clock) { Fail = n => n <= 2 ? Failure(status) : null });
         _runs.Should().BeEmpty();
@@ -92,7 +93,7 @@ public class SecEdgarClientTransientBackoffWorkTests
 
         nested.At.Should().Equal(0, 2, 6, 14);
         _runs.Should().Equal(0);
-        // The work outlasted the two-second wait; the retry follows it at once, with no second wait.
+        // The work outlasted the two-second wait. The retry follows it at once, with no second wait.
         handler.At.Should().Equal(0, 14);
     }
 
@@ -116,7 +117,7 @@ public class SecEdgarClientTransientBackoffWorkTests
             );
     }
 
-    // A time-out inside the work is no shutdown: only the request's own tokens end its wait.
+    // A time-out inside the work is no shutdown. Only the request's own tokens end its wait.
     [Fact]
     public async Task Request_TheWorkTimesOut_TheRequestGoesOn()
     {
@@ -189,6 +190,48 @@ public class SecEdgarClientTransientBackoffWorkTests
         handler.At.Should().Equal(0, 2, 6, 14);
     }
 
+    [Fact]
+    public async Task Request_StoppedWhileItsFailedResponseIsDisposed_NeverStartsTheWork()
+    {
+        using var caller = new CancellationTokenSource();
+        var failed = new TrackedResponse(caller.Cancel);
+        var handler = new Handler(_clock) { Fail = _ => failed };
+
+        using var work = Scope(Record);
+        var read = () => Read(handler, caller: caller.Token);
+
+        await read.Should().ThrowAsync<OperationCanceledException>();
+        _runs.Should().BeEmpty();
+        handler.At.Should().ContainSingle();
+    }
+
+    // The 16-second wait begins at 14 s. The work takes 5.999 s of it, and the ten-second timer after it
+    // wakes 2 ms late, 1 ms past the deadline.
+    [Fact]
+    public async Task Request_TimerWakesPastTheDeadline_RetriesAtOnceInsteadOfRunningTheWork()
+    {
+        var handler = new Handler(_clock) { Fail = n => n <= 4 ? Failure() : null };
+        _clock.OnWait = () =>
+        {
+            if (_clock.Elapsed == TimeSpan.FromSeconds(29.999))
+                _clock.Advance(TimeSpan.FromMilliseconds(2));
+        };
+
+        using (
+            Scope(() =>
+            {
+                Record();
+                if (_clock.Elapsed == TimeSpan.FromSeconds(14))
+                    _clock.Advance(TimeSpan.FromSeconds(5.999));
+                return Task.CompletedTask;
+            })
+        )
+            await Read(handler);
+
+        _runs.Should().Equal(0, 2, 6, 14);
+        handler.At.Should().Equal(0, 2, 6, 14, 30.001);
+    }
+
     [Theory]
     [InlineData(HttpStatusCode.TooManyRequests)]
     [InlineData(HttpStatusCode.Forbidden)]
@@ -217,8 +260,9 @@ public class SecEdgarClientTransientBackoffWorkTests
     }
 
     [Fact]
-    public async Task ArchiveSlice_ServerErrorInsideAScope_NeverRunsTheWork()
+    public async Task ArchiveSlice_ServerErrorInsideAStoppedScope_NeitherRunsTheWorkNorStops()
     {
+        using var stopping = new CancellationTokenSource();
         var handler = new Handler(_clock)
         {
             Fail = n =>
@@ -235,7 +279,9 @@ public class SecEdgarClientTransientBackoffWorkTests
                 "{\"cik\":\"1234567\",\"filings\":{\"recent\":{\"accessionNumber\":[],\"filingDate\":[],\"reportDate\":[],\"form\":[],\"primaryDocument\":[]},\"files\":[]}}",
         };
 
-        using (Scope(Record))
+        using (SecEdgarClient.RunDuringTransientBackoffs(Record, Interval, stopping.Token))
+        {
+            stopping.Cancel();
             await Client(handler)
                 .EnumerateArchiveSlice(
                     new([Cik], ["10-K"], new(2024, 1, 1), new(2024, 12, 31)),
@@ -243,6 +289,10 @@ public class SecEdgarClientTransientBackoffWorkTests
                     new(),
                     Substitute.For<ISecArchiveSliceStorage>()
                 );
+            // The slice's own opt-out ends with it.
+            var read = () => Read(new Handler(_clock) { Fail = _ => null });
+            await read.Should().ThrowAsync<OperationCanceledException>();
+        }
 
         handler.At.Count.Should().BeGreaterThan(1);
         _runs.Should().BeEmpty();
@@ -270,7 +320,7 @@ public class SecEdgarClientTransientBackoffWorkTests
         _runs.Should().BeEmpty();
     }
 
-    // Work the caller left running keeps the captured scope; once that is disposed it waits like anyone else.
+    // Work the caller left running keeps the captured scope. Once that is disposed it waits like anyone else.
     [Fact]
     public async Task Request_LeftRunningPastItsScope_NeverRunsTheWork()
     {
@@ -321,6 +371,54 @@ public class SecEdgarClientTransientBackoffWorkTests
         }
 
         (outer, inner).Should().Be((1, 1));
+    }
+
+    // What tells a filing processor that another pass may have stored its filing meanwhile.
+    [Fact]
+    public async Task TransientBackoffRuns_CountsOnlyTheRunsOfTheCallersOwnScope()
+    {
+        var inside = -1;
+
+        using (
+            Scope(() =>
+            {
+                inside = SecEdgarClient.TransientBackoffRuns;
+                return Task.CompletedTask;
+            })
+        )
+        {
+            await Read(new Handler(_clock) { Fail = _ => null });
+            SecEdgarClient.TransientBackoffRuns.Should().Be(0);
+
+            await Read(new Handler(_clock) { Fail = n => n <= 2 ? Failure() : null });
+            SecEdgarClient.TransientBackoffRuns.Should().Be(2);
+        }
+
+        inside.Should().Be(0);
+        await Read(new Handler(_clock) { Fail = n => n <= 2 ? Failure() : null });
+        SecEdgarClient.TransientBackoffRuns.Should().Be(0);
+    }
+
+    [Fact]
+    public void Scope_Disposed_ACapturedContextNoLongerHoldsTheWork()
+    {
+        var (context, owner) = CaptureInsideAScope();
+
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+
+        owner.IsAlive.Should().BeFalse();
+        GC.KeepAlive(context);
+    }
+
+    // On its own frame, so no local of the test keeps the owner alive.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static (ExecutionContext Context, WeakReference Owner) CaptureInsideAScope()
+    {
+        var owner = new List<string>();
+        using (Scope(() => Task.FromResult(owner.Count)))
+            return (ExecutionContext.Capture(), new WeakReference(owner));
     }
 
     // A clock set back mid-wait must not stretch the wait.
@@ -415,6 +513,7 @@ public class SecEdgarClientTransientBackoffWorkTests
             CancellationToken cancellationToken
         )
         {
+            cancellationToken.ThrowIfCancellationRequested();
             At.Add(clock.Elapsed.TotalSeconds);
             return Task.FromResult(
                 Fail(At.Count)
@@ -426,13 +525,15 @@ public class SecEdgarClientTransientBackoffWorkTests
         }
     }
 
-    private sealed class TrackedResponse() : HttpResponseMessage(HttpStatusCode.BadGateway)
+    private sealed class TrackedResponse(Action onDispose = null)
+        : HttpResponseMessage(HttpStatusCode.BadGateway)
     {
         public bool IsDisposed { get; private set; }
 
         protected override void Dispose(bool disposing)
         {
             IsDisposed = true;
+            onDispose?.Invoke();
             base.Dispose(disposing);
         }
     }

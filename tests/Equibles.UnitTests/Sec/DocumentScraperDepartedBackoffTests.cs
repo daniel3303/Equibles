@@ -49,7 +49,7 @@ public sealed class SecScrapeCycleCollection
 
 // A departed filer's request that EDGAR answered 502 or 504 kept the one scraping thread in its backoff
 // for eight minutes, and no filing accepted meanwhile was seen. The scraper, the feed discovery, the
-// Form 4 processor, the image capture and the EDGAR client here are the real ones; only HTTP and time are
+// Form 4 processor, the image capture and the EDGAR client here are the real ones. Only HTTP and time are
 // scripted.
 [Collection(SecScrapeCycleCollection.Name)]
 public class DocumentScraperDepartedBackoffTests
@@ -65,10 +65,10 @@ public class DocumentScraperDepartedBackoffTests
     private static readonly DateOnly DelistedOn = new(2024, 6, 28);
     private static readonly string[] AllImages = ["g1.jpg", "g2.jpg", "g3.jpg"];
 
-    // 2026-01-14 12:00 Eastern: outside the feed's 06:00 release sweep.
+    // 2026-01-14 12:00 Eastern, outside the feed's 06:00 release sweep.
     private static readonly DateTimeOffset Start = new(2026, 1, 14, 17, 0, 0, TimeSpan.Zero);
 
-    // The eight failures EDGAR gave one request, as recorded: a Form 4 and two images of registration
+    // The eight failures EDGAR gave one request, as recorded for a Form 4 and two images of registration
     // statements. The feed went unread for 517, 547 and 516 seconds.
     public static TheoryData<string, string, HttpStatusCode, int, double[]> Recorded =>
         new()
@@ -125,7 +125,7 @@ public class DocumentScraperDepartedBackoffTests
         harness.LastSyncedAt(live).Should().BeAfter(Start.UtcDateTime);
     }
 
-    // The outage that holds the departed request holds the poll too: it retries in its own time, alone.
+    // The outage that holds the departed request holds the poll too, which retries in its own time, alone.
     [Fact]
     public async Task DepartedRequest_FeedPollFailsMeanwhile_IsRetriedAloneAndDelaysNothingElse()
     {
@@ -195,7 +195,7 @@ public class DocumentScraperDepartedBackoffTests
             .Edgar.SentAt(Fresh)
             .Should()
             .Equal(new[] { 0, 2, 6, 14, 30, 62 }.Select(at => firstRead + at));
-        // Nothing else was asked meanwhile; the fresh filing took longer than the wait it ran in, and the
+        // Nothing else was asked meanwhile. The fresh filing took longer than the wait it ran in, and the
         // departed request followed it without a wait of its own.
         harness
             .Edgar.SentFrom(firstRead)
@@ -218,10 +218,10 @@ public class DocumentScraperDepartedBackoffTests
         harness.StoredAccessions().Should().BeEquivalentTo(FreshAccession, DepartedAccession);
     }
 
-    // A departed filer stores only what names it as a filer, through its bound; a followed company stores
+    // A departed filer stores only what names it as a filer, through its bound. A followed company stores
     // what its list holds. Neither rule may leak into the other pass.
     [Fact]
-    public async Task DepartedRequest_FreshPassMeanwhile_KeepsEachPasssOwnRules()
+    public async Task DepartedRequest_FreshPassMeanwhile_KeepsTheRulesOfEachPass()
     {
         using var harness = new Harness();
         harness.SeedDeparted("S-4/A");
@@ -261,7 +261,7 @@ public class DocumentScraperDepartedBackoffTests
         harness.StoredAccessions().Should().Equal(DepartedAccession);
     }
 
-    // Every other caller waits as before: here a followed company's own full pass.
+    // Every other caller waits as before, here a followed company's own full pass.
     [Fact]
     public async Task FollowedCompanyRequest_ServerErrors_PollsNothingMeanwhile()
     {
@@ -347,7 +347,7 @@ public class DocumentScraperDepartedBackoffTests
         }
     }
 
-    /// <summary>EDGAR over HTTP: two filers, their filings and the latest-filings feed.</summary>
+    /// <summary>EDGAR over HTTP, with two filers, their filings and the latest-filings feed.</summary>
     private sealed class ScriptedEdgar(BackoffClock clock) : HttpMessageHandler
     {
         private readonly List<Outage> _outages = [];
@@ -496,12 +496,11 @@ public class DocumentScraperDepartedBackoffTests
             );
 
         private string Submission(string accession, string filerCik, string form) =>
-            $"""
-                <SEC-HEADER>
-                FILER:
-                	COMPANY DATA:
-                		CENTRAL INDEX KEY:			{(OtherFilers.Contains(accession) ? "0000777777" : filerCik)}
-                </SEC-HEADER>
+            // The header is indented with tabs, as EDGAR writes it.
+            "<SEC-HEADER>\nFILER:\n\tCOMPANY DATA:\n\t\tCENTRAL INDEX KEY:\t\t\t"
+            + (OtherFilers.Contains(accession) ? "0000777777" : filerCik)
+            + "\n</SEC-HEADER>\n"
+            + $"""
                 <DOCUMENT>
                 <TYPE>{form}
                 <FILENAME>main.htm

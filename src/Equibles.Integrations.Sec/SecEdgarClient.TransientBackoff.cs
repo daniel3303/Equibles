@@ -12,12 +12,18 @@ public partial class SecEdgarClient
         AmbientBackoffWork.Value is { IsClosed: false } active ? active : null;
 
     /// <summary>
+    /// How often the calling flow's scope has started its work, zero outside one. A caller that sees the
+    /// count change across a request knows that other work ran while it waited.
+    /// </summary>
+    public static int TransientBackoffRuns => ActiveBackoffWork?.Runs ?? 0;
+
+    /// <summary>
     /// Until the returned scope is disposed, a request of the calling flow that waits out a 5xx answer
-    /// or a transport failure runs <paramref name="work"/> meanwhile: at once, then every
+    /// or a transport failure runs <paramref name="work"/> at once and then every
     /// <paramref name="interval"/>, one run at a time and always on the waiting flow. The wait is never
     /// shorter for it, and longer only when a run outlasts it. A run that fails is logged and the
-    /// request goes on; requests the run itself makes wait as usual. Rate-limit pauses and archive
-    /// slices never run it. Every request in the scope also stops with <paramref name="stopping"/>.
+    /// request goes on. Requests the run itself makes wait as usual. Rate-limit pauses and archive
+    /// slices never run it. Every other request in the scope also stops with <paramref name="stopping"/>.
     /// </summary>
     public static IDisposable RunDuringTransientBackoffs(
         Func<Task> work,
@@ -51,7 +57,8 @@ public partial class SecEdgarClient
     {
         // Measured from the start, so time the work takes counts towards the wait.
         var started = _clock.GetTimestamp();
-        while (true)
+        // A timer can wake late, and a retry that is due must not wait for another run.
+        while (_clock.GetElapsedTime(started) < delay)
         {
             await RunBackoffWork(work, cancellationToken);
             var left = delay - _clock.GetElapsedTime(started);
@@ -68,22 +75,24 @@ public partial class SecEdgarClient
 
     private async Task RunBackoffWork(BackoffWork work, CancellationToken cancellationToken)
     {
+        // The stop may have come before the wait began, and nothing new may start after it.
+        cancellationToken.ThrowIfCancellationRequested();
         // Another request of the same scope may be running it.
-        if (!work.TryStart())
+        if (work.Run is not { } run || !work.TryStart())
             return;
         try
         {
             // The run's own requests must not run the work again, and they stop with the request that
-            // waits: nothing else would tell them that its caller gave up.
+            // waits, since nothing else would tell them that its caller gave up.
             using var nested = new BackoffWork(null, TimeSpan.Zero, cancellationToken);
-            await work.Run();
+            await run();
         }
         catch (Exception ex)
         {
             if (!cancellationToken.IsCancellationRequested)
                 _logger.LogWarning(
                     ex,
-                    "Work run during a SEC EDGAR backoff failed; the waiting request goes on"
+                    "Work run during a SEC EDGAR backoff failed, and the waiting request goes on"
                 );
         }
         finally
@@ -98,6 +107,7 @@ public partial class SecEdgarClient
         private readonly BackoffWork _previous;
         private volatile bool _closed;
         private int _running;
+        private int _runs;
 
         public BackoffWork(Func<Task> run, TimeSpan interval, CancellationToken stopping)
         {
@@ -108,19 +118,28 @@ public partial class SecEdgarClient
             AmbientBackoffWork.Value = this;
         }
 
-        /// <summary>Null inside a run, whose requests wait as usual.</summary>
-        public Func<Task> Run { get; }
+        /// <summary>Null inside a run, whose requests wait as usual, and once disposed.</summary>
+        public Func<Task> Run { get; private set; }
         public TimeSpan Interval { get; }
         public CancellationToken Stopping { get; }
         public bool IsClosed => _closed;
+        public int Runs => Volatile.Read(ref _runs);
 
-        public bool TryStart() => !_closed && Interlocked.CompareExchange(ref _running, 1, 0) == 0;
+        public bool TryStart()
+        {
+            if (_closed || Interlocked.CompareExchange(ref _running, 1, 0) != 0)
+                return false;
+            Interlocked.Increment(ref _runs);
+            return true;
+        }
 
         public void Finish() => Volatile.Write(ref _running, 0);
 
         public void Dispose()
         {
             _closed = true;
+            // A context captured inside the scope outlives it, and must not keep the caller's objects alive.
+            Run = null;
             // A disposal from another flow must not replace what that flow has set.
             if (AmbientBackoffWork.Value == this)
                 AmbientBackoffWork.Value = _previous;

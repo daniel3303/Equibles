@@ -1,6 +1,7 @@
 using System.Xml.Linq;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.Errors.BusinessLogic;
+using Equibles.Integrations.Sec;
 using Equibles.Integrations.Sec.Contracts;
 using Equibles.Integrations.Sec.Models;
 using Equibles.Sec.Data.Models;
@@ -117,6 +118,7 @@ public abstract class IssuerFeedFilingProcessor<TEntity, TRepository> : IFilingP
         if (await IsStored(repository, filing.AccessionNumber, companyId))
             return false;
 
+        var runsBefore = SecEdgarClient.TransientBackoffRuns;
         var content = await secEdgarClient.GetDocumentContent(filing);
         if (string.IsNullOrWhiteSpace(content))
         {
@@ -154,9 +156,12 @@ public abstract class IssuerFeedFilingProcessor<TEntity, TRepository> : IFilingP
             return false;
         }
 
-        // The download can wait minutes on a failing EDGAR, and a fresh pass that ran meanwhile may have
-        // stored the filing for another company it names.
-        if (await IsStored(repository, filing.AccessionNumber, companyId))
+        // A fresh pass that ran while the download waited on a failing EDGAR may have stored the filing
+        // for another company it names.
+        if (
+            SecEdgarClient.TransientBackoffRuns != runsBefore
+            && await IsStored(repository, filing.AccessionNumber, companyId)
+        )
             return false;
 
         await BeforeStore(repository, entity);

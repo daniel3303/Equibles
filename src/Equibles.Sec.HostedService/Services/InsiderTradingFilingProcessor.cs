@@ -9,6 +9,7 @@ using Equibles.Errors.Data.Models;
 using Equibles.InsiderTrading.BusinessLogic;
 using Equibles.InsiderTrading.Data.Models;
 using Equibles.InsiderTrading.Repositories;
+using Equibles.Integrations.Sec;
 using Equibles.Integrations.Sec.Contracts;
 using Equibles.Integrations.Sec.Models;
 using Equibles.Media.BusinessLogic;
@@ -124,6 +125,7 @@ public class InsiderTradingFilingProcessor : IFilingProcessor
         if (existingRows.Count != staleIngestMarkers.Count)
             return false;
 
+        var runsBefore = SecEdgarClient.TransientBackoffRuns;
         var xmlContent = await secEdgarClient.GetDocumentContent(filing);
         if (string.IsNullOrWhiteSpace(xmlContent))
         {
@@ -136,10 +138,10 @@ public class InsiderTradingFilingProcessor : IFilingProcessor
             return false;
         }
 
-        // The download can wait minutes on a failing EDGAR, and a fresh pass that ran meanwhile may have
-        // stored the filing.
+        // A fresh pass that ran while the download waited on a failing EDGAR may have stored the filing.
         if (
-            await transactionRepository
+            SecEdgarClient.TransientBackoffRuns != runsBefore
+            && await transactionRepository
                 .GetByAccessionNumber(filing.AccessionNumber)
                 .IgnoreQueryFilters()
                 .AnyAsync(row =>

@@ -1,3 +1,5 @@
+using System.Net;
+using System.Net.Http.Headers;
 using Equibles.CommonStocks.Data;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.Errors.BusinessLogic;
@@ -6,12 +8,14 @@ using Equibles.Errors.Repositories;
 using Equibles.InsiderTrading.Data;
 using Equibles.InsiderTrading.Data.Models;
 using Equibles.InsiderTrading.Repositories;
+using Equibles.Integrations.Sec;
 using Equibles.Integrations.Sec.Contracts;
 using Equibles.Integrations.Sec.Models;
 using Equibles.IntegrationTests.Helpers;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.HostedService.Services;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using NSubstitute;
 
@@ -216,30 +220,45 @@ public class Form144FilingProcessorTests
         (await repo.GetAll().AnyAsync()).Should().BeFalse();
     }
 
-    // A download that waited out a failing EDGAR gives another pass time to store the same notice.
+    // The feed is read while the download waits out a failing EDGAR, and it flags the same notice for
+    // another company the notice names.
     [Fact]
-    public async Task Process_StoredByAnotherPassDuringTheDownload_IsNotStoredTwice()
+    public async Task Process_StoredByAFreshPassDuringTheDownload_IsNotStoredTwice()
     {
-        var (processor, repo, secClient) = CreateProcessorWithDeps();
-        var filing = MakeFiling();
-        secClient
-            .GetDocumentContent(Arg.Any<FilingData>())
-            .Returns(async _ =>
-            {
-                repo.Add(
-                    new Form144Filing
-                    {
-                        EquityIssuerId = Guid.NewGuid(),
-                        AccessionNumber = filing.AccessionNumber,
-                        SellerName = "Stored meanwhile",
-                    }
-                );
-                await repo.SaveChanges();
-                return ValidForm144Submission;
-            });
+        var filing = MakeFiling("0001921094-26-000555");
+        using var edgar = new FailingOnceHandler(ValidForm144Submission);
+        var (processor, repo, _) = CreateProcessorWithDeps(
+            new SecEdgarClient(
+                new HttpClient(edgar),
+                Substitute.For<ILogger<SecEdgarClient>>(),
+                new ConfigurationBuilder().Build()
+            )
+        );
 
-        var result = await processor.Process(filing, MakeCompany());
+        async Task FreshPass()
+        {
+            repo.Add(
+                new Form144Filing
+                {
+                    EquityIssuerId = Guid.NewGuid(),
+                    AccessionNumber = filing.AccessionNumber,
+                    SellerName = "Stored meanwhile",
+                }
+            );
+            await repo.SaveChanges();
+        }
 
+        bool result;
+        using (
+            SecEdgarClient.RunDuringTransientBackoffs(
+                FreshPass,
+                TimeSpan.FromMinutes(1),
+                CancellationToken.None
+            )
+        )
+            result = await processor.Process(filing, MakeCompany());
+
+        edgar.Requests.Should().Be(2);
         result.Should().BeFalse();
         (await repo.GetAll().SingleAsync()).SellerName.Should().Be("Stored meanwhile");
     }
@@ -250,7 +269,7 @@ public class Form144FilingProcessorTests
         Form144FilingProcessor processor,
         Form144FilingRepository repo,
         ISecEdgarClient secClient
-    ) CreateProcessorWithDeps()
+    ) CreateProcessorWithDeps(ISecEdgarClient client = null)
     {
         var dbContext = TestDbContextFactory.Create(
             new InsiderTradingModuleConfiguration(),
@@ -261,7 +280,7 @@ public class Form144FilingProcessorTests
         var repo = new Form144FilingRepository(dbContext);
         var errorRepo = new ErrorRepository(dbContext);
         var errorManager = new ErrorManager(errorRepo);
-        var secClient = Substitute.For<ISecEdgarClient>();
+        var secClient = client ?? Substitute.For<ISecEdgarClient>();
 
         var scopeFactory = ServiceScopeSubstitute.Create(
             (typeof(ISecEdgarClient), secClient),
@@ -280,6 +299,29 @@ public class Form144FilingProcessorTests
         );
 
         return (processor, repo, secClient);
+    }
+
+    private sealed class FailingOnceHandler(string body) : HttpMessageHandler
+    {
+        public int Requests { get; private set; }
+
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken
+        )
+        {
+            var response =
+                ++Requests == 1
+                    ? new HttpResponseMessage(HttpStatusCode.BadGateway)
+                    : new HttpResponseMessage(HttpStatusCode.OK)
+                    {
+                        Content = new StringContent(body),
+                    };
+            response.Headers.RetryAfter = new RetryConditionHeaderValue(
+                TimeSpan.FromMilliseconds(50)
+            );
+            return Task.FromResult(response);
+        }
     }
 
     private static FilingData MakeFiling(string accession = null)

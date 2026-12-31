@@ -48,7 +48,7 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
     private readonly ILogger<SecEdgarClient> _logger;
     private readonly ISecRateLimitNotifier _rateLimitNotifier;
     private readonly CancellationToken _hostStopping;
-    private readonly TimeProvider _clock;
+    private readonly TimeProvider _clock = TimeProvider.System;
     private readonly ISecTickerDirectoryCaptureSink _tickerDirectorySink;
 
     // Caches the current company's submissions artifacts (main CIK*.json plus its
@@ -77,8 +77,7 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
         IConfiguration configuration,
         ISecRateLimitNotifier rateLimitNotifier = null,
         IHostApplicationLifetime hostLifetime = null,
-        ISecTickerDirectoryCaptureSink tickerDirectorySink = null,
-        TimeProvider clock = null
+        ISecTickerDirectoryCaptureSink tickerDirectorySink = null
     )
     {
         _httpClient = httpClient;
@@ -86,7 +85,6 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
         _rateLimitNotifier = rateLimitNotifier ?? NullSecRateLimitNotifier.Instance;
         _hostStopping = hostLifetime?.ApplicationStopping ?? CancellationToken.None;
         _tickerDirectorySink = tickerDirectorySink ?? NullSecTickerDirectoryCaptureSink.Instance;
-        _clock = clock ?? TimeProvider.System;
 
         var contactEmail = configuration["Sec:ContactEmail"];
         if (!string.IsNullOrWhiteSpace(contactEmail))
@@ -123,9 +121,10 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
         IHostApplicationLifetime hostLifetime = null,
         TimeProvider clock = null
     )
-        : this(httpClient, logger, configuration, hostLifetime: hostLifetime, clock: clock)
+        : this(httpClient, logger, configuration, hostLifetime: hostLifetime)
     {
         _rateLimiter = rateLimiter;
+        _clock = clock ?? TimeProvider.System;
     }
 
     public async Task<List<CompanyInfo>> GetActiveCompanies()
@@ -1352,11 +1351,13 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
         var shutdown = WorkerLane.StoppingToken.CanBeCanceled
             ? WorkerLane.StoppingToken
             : _hostStopping;
-        return CancellationTokenSource.CreateLinkedTokenSource(
-            cancellationToken,
-            shutdown,
-            ActiveBackoffWork?.Stopping ?? CancellationToken.None
-        );
+        return ActiveBackoffWork is { } scope
+            ? CancellationTokenSource.CreateLinkedTokenSource(
+                cancellationToken,
+                shutdown,
+                scope.Stopping
+            )
+            : CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, shutdown);
     }
 
     private bool IsStopping(CancellationToken cancellationToken) =>

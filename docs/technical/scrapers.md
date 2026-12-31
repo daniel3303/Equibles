@@ -120,14 +120,14 @@ Two retry shapes appear across the clients; pick by upstream behaviour:
 
 ### New filings during an EDGAR backoff
 
-`SecEdgarClient` retries a 5xx answer or a transport failure with doubling waits, over eight minutes for eight failures. While a departed filer's history pass waits this way, [`DocumentScraper`](../../src/Equibles.Sec.HostedService/DocumentScraper.cs) keeps reading new filings (`SecEdgarClient.RunDuringTransientBackoffs`):
+`SecEdgarClient` retries a 5xx answer or a transport failure with doubling waits, over eight minutes for eight failures. While a departed filer's history pass waits this way, [`DocumentScraper`](../../src/Equibles.Sec.HostedService/DocumentScraper.cs) keeps reading new filings through `SecEdgarClient.RunDuringTransientBackoffs`.
 
 - `FreshFilingPreemption.RunFresh` runs on the waiting flow, at once and then every `DocumentScraper:RecentFeedPollSeconds` (10 when the setting is not positive). Nothing runs in parallel, and full passes never run there.
 - The waiting request keeps its attempts and its waits. It goes out late only when a fresh pass outlasts the wait.
 - The poll and the fresh passes wait out their own failures as usual, and never start a second poll.
-- A failed poll or fresh pass is logged and the request goes on; a host, cycle or caller stop ends both.
+- A failed poll or fresh pass is logged and the request goes on. A host, cycle or caller stop ends both.
 - Rate-limit pauses (a 429, or the 403 threshold page), archive slices and every other caller wait as before.
-- A filing processor checks again after its download that no other pass stored the filing meanwhile.
+- When a fresh pass or poll ran during its download, a filing processor checks again that the filing is not stored yet.
 
 Anything mid-cycle that the upstream guarantees is transient (e.g. a partial JSON response) is converted into a structured error and reported via `ErrorReporter`, not retried into oblivion.
 

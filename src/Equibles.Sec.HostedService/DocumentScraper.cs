@@ -668,7 +668,7 @@ public class DocumentScraper : IDocumentScraper
     }
 
     // One request EDGAR keeps answering with a 5xx waits over eight minutes, and this thread is the only
-    // one reading new filings. RunFresh alone, never DrainFullPasses: a followed company's backlog can take
+    // one reading new filings. RunFresh alone, never DrainFullPasses, since a followed company's backlog can take
     // hours, and a departed filer's request must not wait for it.
     private IDisposable ReadFreshFilingsDuringBackoffs()
     {
