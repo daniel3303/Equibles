@@ -112,6 +112,26 @@ public class BankRevenueTagReadersPostgresTests(ParadeDbFixture fixture)
         await ShouldAllShow(bank, 2021, 1_600_000m, "$1,600,000");
     }
 
+    // The year's own report states two lines and no total. Its quarter tags one, which says nothing of the year.
+    [Fact]
+    public async Task Readers_AYearStatedOnlyAsTwoLines_ShowTheirSum()
+    {
+        var bank = Seed(
+            "BANK",
+            """
+            0000000001-21-000001 10-Q 2021-05-05 2021-01-01 2021-03-31 2021 Q1 NII=300 NONII=100 IE=25 REV=425
+            0000000001-22-000001 10-K 2022-02-25 2021-01-01 2021-12-31 2021 FY NII=1200 NONII=400 IE=100
+            """
+        );
+        await Save();
+
+        await ShouldAllShow(bank, 2021, 1_600_000m, "$1,600,000");
+        (await Facts().GetFinancialFact("BANK", "revenue"))
+            .Should()
+            .Contain("| 2021 | Q1 | $425,000 |")
+            .And.NotContain("| 2021 | Q4 |");
+    }
+
     private async Task ShouldAllShow(EquityIssuer bank, int year, decimal amount, string shown)
     {
         (await Facts().GetFinancialFact("BANK", "revenue"))

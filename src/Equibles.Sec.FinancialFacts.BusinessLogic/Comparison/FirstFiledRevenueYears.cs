@@ -69,6 +69,7 @@ public static class FirstFiledRevenueYears
                 reading
             );
             (facts, withheld) = bank.WithoutContradicted(facts, withheld);
+            facts = bank.WithConfirmedYears(facts, priority, withheld);
             var series = FlowFactRows.PickWithDerivedQuarters(
                 facts,
                 priority,

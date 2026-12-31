@@ -376,6 +376,34 @@ public static class BankTopLineFacts
         }
 
         /// <summary>
+        /// The facts with the sum of each year they leave empty although one annual report states both lines, beside
+        /// quarters under a revenue tag too. Call it after <see cref="Read(IReadOnlyCollection{FinancialFact}, IReadOnlyDictionary{Guid, int}, IReadOnlyDictionary{Guid, FinancialConceptAliases.ConceptRef}, RevenueTotals, bool)"/>
+        /// and <see cref="WithoutContradicted"/>, so that a disputed year stays empty, and before any quarter is worked
+        /// out. It adds no quarter, and the year proves nothing of the quarters' measure.
+        /// </summary>
+        /// <param name="priority">The reading's own; it takes the sum's rank.</param>
+        public List<FinancialFact> WithConfirmedYears(
+            List<FinancialFact> facts,
+            Dictionary<Guid, int> priority,
+            WithheldBankRevenue withheld,
+            bool asOriginallyReported = false
+        )
+        {
+            var years = BankTopLine.MissingYears(
+                facts,
+                withheld,
+                NetInterestIncome,
+                NoninterestIncome,
+                Confirm,
+                asOriginallyReported
+            );
+            if (years.Count == 0)
+                return facts;
+            priority.TryAdd(BankTopLine.ConceptId, int.MaxValue);
+            return [.. facts, .. years];
+        }
+
+        /// <summary>
         /// The quarters a year's own total leaves empty in the series though one filing states the bank sum for
         /// them, which a statement of that quarter alone shows.
         /// </summary>

@@ -458,6 +458,12 @@ public class FinancialFactsTools
                     );
                     if (!asOriginallyReported && formFilter == null)
                         (facts, withheld) = bank.WithoutContradicted(facts, withheld);
+                    facts = bank.WithConfirmedYears(
+                        facts,
+                        conceptPriority,
+                        withheld,
+                        asOriginallyReported
+                    );
                 }
                 else if (NormalizedNetInterestIncome.IsNetInterestIncome(conceptRefs))
                 {

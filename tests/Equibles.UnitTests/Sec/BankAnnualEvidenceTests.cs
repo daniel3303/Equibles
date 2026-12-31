@@ -18,8 +18,8 @@ using Microsoft.Extensions.Logging.Abstractions;
 namespace Equibles.UnitTests.Sec;
 
 /// <summary>
-/// What a bank's annual reports prove of its annual revenue: which measure a total is, and what may be compared with it.
-/// The recorded reports are First BanCorp's, QCR's and C&amp;F Financial's.
+/// What a bank's annual reports prove of its annual revenue: which measure a total is, what may be compared with it, and
+/// the year they state only as two lines. The recorded reports are First BanCorp's, QCR's, WSFS's and C&amp;F Financial's.
 /// </summary>
 public sealed class BankAnnualEvidenceTests : IDisposable
 {
@@ -112,6 +112,69 @@ public sealed class BankAnnualEvidenceTests : IDisposable
         );
 
         (await Years(original: true))[2013].YearChangeRefusal.Should().BeNull();
+    }
+
+    // Three annual reports state 725.103 and 289.871 million. The first two quarters tag revenue, the year does not.
+    [Fact]
+    public async Task Wsfs_AYearStatedOnlyAsTwoLines_FillsTheYearAndNoQuarter()
+    {
+        await Seed(RecordedBankQuarters.Wsfs);
+
+        var current = await Rows();
+        var year = current.Single(r =>
+            (r.FiscalYear, r.Period) == (2023, SecFiscalPeriod.FullYear)
+        );
+        (year.Value, year.Filed).Should().Be((1_014_974_000m, (DateOnly?)new DateOnly(2026, 3, 2)));
+        year.YearChangeRefusal.Should().Be(ChangeRefusal.BankRevenueBasisChanged);
+        current
+            .Where(r => r.FiscalYear == 2023 && r.Period != SecFiscalPeriod.FullYear)
+            .Select(r => (r.Period, r.Value))
+            .Should()
+            .BeEquivalentTo([
+                (SecFiscalPeriod.Q1, 289_510_000m),
+                (SecFiscalPeriod.Q2, 348_486_000m),
+            ]);
+
+        var original = (await Rows(original: true)).Single(r =>
+            (r.FiscalYear, r.Period) == (2023, SecFiscalPeriod.FullYear)
+        );
+        (original.Value, original.Filed)
+            .Should()
+            .Be((1_014_974_000m, (DateOnly?)new DateOnly(2024, 2, 29)));
+    }
+
+    [Theory]
+    [InlineData("0000000009-25-000001 10-K 2025-03-01 2023-01-01 2023-12-31 2023 FY REV=1100000")]
+    [InlineData(
+        "0000000009-26-000001 10-K 2026-03-03 2023-01-01 2023-12-31 2023 FY NII=700000 NII=725103"
+    )]
+    [InlineData("0000000009-26-000001 10-K 2026-03-03 2023-01-01 2023-12-31 2023 FY NONII=250000")]
+    [InlineData(
+        "0000000009-24-000001 10-K 2024-03-01 2023-02-01 2024-01-31 2023 FY NII=726000 NONII=290000"
+    )]
+    public async Task AYear_WithATotalOrADispute_TakesNoSumOverIt(string more)
+    {
+        await Seed(RecordedBankQuarters.Wsfs + "\n" + more);
+
+        (await Rows())
+            .Where(r => r.FiscalYear == 2023 && r.Period == SecFiscalPeriod.FullYear)
+            .Should()
+            .NotContain(r => r.Value == 1_014_974_000m);
+    }
+
+    // Two lines of two reports are no report's sum.
+    [Fact]
+    public async Task AYear_WhoseLinesAreInTwoReports_StaysEmpty()
+    {
+        await Seed(
+            """
+            0000000001-24-000001 10-Q 2024-05-05 2024-01-01 2024-03-31 2024 Q1 REV=500 NII=300 NONII=100
+            0000000001-25-000001 10-K 2025-03-05 2024-01-01 2024-12-31 2024 FY NII=1200
+            0000000001-25-000002 10-K/A 2025-04-05 2024-01-01 2024-12-31 2024 FY NONII=400
+            """
+        );
+
+        (await Rows()).Should().NotContain(r => r.Period == SecFiscalPeriod.FullYear);
     }
 
     private const string Proven =

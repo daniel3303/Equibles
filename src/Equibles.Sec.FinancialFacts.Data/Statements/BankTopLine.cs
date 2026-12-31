@@ -314,6 +314,27 @@ public static class BankTopLine
         IReadOnlyCollection<FinancialFact> expense
     ) => new BankAnnualBasis(interest, noninterest, expense).Classify;
 
+    /// <summary>
+    /// The sums of the years a reading would leave empty although one annual report states both lines
+    /// (<see cref="ConfirmedBankYears"/>).
+    /// </summary>
+    public static List<FinancialFact> MissingYears(
+        IReadOnlyCollection<FinancialFact> facts,
+        WithheldBankRevenue withheld,
+        IReadOnlyCollection<FinancialFact> interest,
+        IReadOnlyCollection<FinancialFact> noninterest,
+        Func<FinancialFact, FinancialFact> confirm,
+        bool asOriginallyReported
+    ) =>
+        ConfirmedBankYears.Missing(
+            facts,
+            withheld.Years,
+            interest,
+            noninterest,
+            confirm,
+            asOriginallyReported
+        );
+
     /// <summary>What the filings prove of each annual total a reading shows (<see cref="BankAnnualMeasures"/>).</summary>
     /// <param name="revenue">The revenue alias's rows as filed, of the same knowledge date as the lines.</param>
     /// <param name="shown">The rows the reading shows.</param>
