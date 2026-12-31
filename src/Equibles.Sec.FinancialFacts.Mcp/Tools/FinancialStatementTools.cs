@@ -731,9 +731,37 @@ public class FinancialStatementTools
             );
             facts = costSign.Facts;
         }
+        // A bank's net interest income tagged with gross interest reads the normalized figure
+        // (NormalizedNetInterestIncome); reuses the already-loaded BankSumProof when available.
+        var normalizedNetInterest = NormalizedNetInterestIncome.Unchanged(facts);
+        HashSet<Guid> netInterestConceptIds = null;
+        var netInterestLine = statementLines.FirstOrDefault(line =>
+            NormalizedNetInterestIncome.IsNetInterestIncome(line.Concepts)
+        );
+        if (netInterestLine != null)
+        {
+            netInterestConceptIds = netInterestLine
+                .Concepts.Where(concept =>
+                    conceptIdByKey.ContainsKey((concept.Taxonomy, concept.Tag))
+                )
+                .Select(concept => conceptIdByKey[(concept.Taxonomy, concept.Tag)])
+                .ToHashSet();
+            normalizedNetInterest =
+                bank != null
+                    ? NormalizedNetInterestIncome.Read(facts, bank.Proof, netInterestConceptIds)
+                    : await NormalizedNetInterestIncomeFacts.Read(
+                        knownFacts,
+                        [stock.Id],
+                        facts,
+                        netInterestConceptIds
+                    );
+            facts = normalizedNetInterest.Facts;
+        }
 
         // Revenue's fourth quarter as first filed, kept apart from the figures the statement shows without it.
         List<FinancialFact> revenueAsFirstFiled = [];
+        // A partial quarter can leave the line empty for an independently proven first-filed quarter.
+        var partialRevenue = new Dictionary<Guid, (string Annual, string Interim)?>();
         // A half-year is read from the figures as filed, before a quarter is worked out from them.
         List<FinancialFact> halfYearFacts = [];
         if (statementType != FinancialStatementType.BalanceSheet)
@@ -742,17 +770,21 @@ public class FinancialStatementTools
                 statementLines,
                 conceptIdByKey
             );
-            halfYearFacts = HalfYearSelection.ForStatement(
-                halfYears,
-                facts,
-                statementLines,
-                conceptIdByKey,
-                rejectNegativeConceptIds
+            halfYearFacts = normalizedNetInterest.FilterDerived(
+                HalfYearSelection.ForStatement(
+                    halfYears,
+                    facts,
+                    statementLines,
+                    conceptIdByKey,
+                    rejectNegativeConceptIds
+                )
             );
-            facts = StatementQuarterDerivation
-                .AppendDerived(facts, rejectNegativeConceptIds)
-                .Concat(halfYearFacts)
-                .ToList();
+            facts = normalizedNetInterest.FilterDerived(
+                StatementQuarterDerivation
+                    .AppendDerived(facts, rejectNegativeConceptIds)
+                    .Concat(halfYearFacts)
+                    .ToList()
+            );
             if (deriveFourthQuarter)
             {
                 var withQuarters = facts;
@@ -766,17 +798,32 @@ public class FinancialStatementTools
                     .. nextYear,
                     .. await FlowsStamped(knownFacts, stock, selectedYear + 2, conceptIds),
                 ];
-                facts = StatementFourthQuarter.Append(
-                    withQuarters,
-                    allEvidence,
-                    vintages,
-                    statementLines,
-                    conceptIdByKey,
-                    rejectNegativeConceptIds,
-                    selectedYear,
-                    removed: removed,
-                    revenueTotals: revenueTotals,
-                    laterVersions: laterVersions
+                if (bank != null && netInterestConceptIds is { Count: > 0 })
+                {
+                    vintages = NormalizedNetInterestIncome
+                        .Read(vintages, bank.Proof, netInterestConceptIds)
+                        .Facts;
+                    laterVersions = NormalizedNetInterestIncome
+                        .Read(laterVersions, bank.Proof, netInterestConceptIds)
+                        .Facts;
+                }
+                facts = normalizedNetInterest.FilterDerived(
+                    StatementFourthQuarter.Append(
+                        withQuarters,
+                        allEvidence,
+                        vintages,
+                        statementLines,
+                        conceptIdByKey,
+                        rejectNegativeConceptIds,
+                        selectedYear,
+                        removed: removed,
+                        revenueTotals: revenueTotals,
+                        laterVersions: laterVersions,
+                        withheldBankYears: bankRevenue.WithheldYears.FindAll(f =>
+                            f.FiscalYear == selectedYear
+                        ),
+                        partialRevenue: partialRevenue
+                    )
                 );
                 if (firstFiled != null && revenueConceptIds.Count > 0)
                 {
@@ -1048,6 +1095,28 @@ public class FinancialStatementTools
                     ? sum
                     : null;
         }
+        if (partialRevenue.Count > 0 && showsWithoutFirstFiled)
+        {
+            var line = statementLines.First(l => BankTopLine.IsRevenue(l.Concepts));
+            var candidate = PickRevenue(line, latestByConcept, bankRevenue.Today).Fact;
+            if (
+                candidate != null
+                && !DropsTodaysRevenue(candidate)
+                && !BankStatedTotals.IsStated(candidate)
+                && StatementQuarterDerivation.IsDerived(candidate)
+                && partialRevenue.TryGetValue(candidate.FinancialConceptId, out var pair)
+                && await Corroborated(
+                    knownFacts,
+                    candidate,
+                    line.Concepts.Select(c => conceptIdByKey.GetValueOrDefault((c.Taxonomy, c.Tag)))
+                        .Where(id => id != Guid.Empty)
+                        .ToList(),
+                    pair
+                )
+            )
+                partialRevenue.Remove(candidate.FinancialConceptId);
+        }
+
         // The line is picked without the quarter as first filed, then with it: that one fills an empty line or
         // labels the figure already there, and otherwise the figure stays. A noted figure holds the line's place too,
         // though it is printed later. Without figures of its own the statement is read from the first-filed ones, and
@@ -1117,17 +1186,22 @@ public class FinancialStatementTools
                 bankRevenue.Today
             );
             componentWithheld |= isComponentWithheld;
-            // The two lines can each leave a fourth quarter of a year whose total another figure has since replaced.
-            // The series drops that quarter, and so does the statement.
             return
-                FallsWithSeriesYear(fact, bankRevenue.Today)
-                || selectedPeriod == SecFiscalPeriod.Q4
-                    && bankRevenue.ReplacedYears.Contains(selectedYear)
+                DropsTodaysRevenue(fact)
+                || fact != null
                     && !BankStatedTotals.IsStated(fact)
-                    && (fact is { WorkedOutFrom: not null } or { Form: null })
+                    && StatementQuarterDerivation.IsDerived(fact)
+                    && partialRevenue.ContainsKey(fact.FinancialConceptId)
                 ? default
                 : (concept, fact);
         }
+        // A locally worked-out quarter leaves with its replaced year.
+        bool DropsTodaysRevenue(FinancialFact fact) =>
+            FallsWithSeriesYear(fact, bankRevenue.Today)
+            || selectedPeriod == SecFiscalPeriod.Q4
+                && bankRevenue.ReplacedYears.Contains(selectedYear)
+                && !BankStatedTotals.IsStated(fact)
+                && (fact is { WorkedOutFrom: not null } or { Form: null });
         // A year proved by the printed statement cannot have a quarter rebuilt from unverified component tags.
         bool FallsWithSeriesYear(FinancialFact fact, List<FinancialFact> rows) =>
             selectedPeriod == SecFiscalPeriod.Q4
@@ -1330,6 +1404,63 @@ public class FinancialStatementTools
                 && f.PeriodEnd <= f.PeriodStart.AddDays(StatementLineFacts.MaxSupportedDurationDays)
             )
             .ToListAsync();
+
+    // Only a derived quarter about to leave the line can use this evidence. A discrete
+    // quarter can be stamped under another fiscal year, so check the measured dates.
+    private static async Task<bool> Corroborated(
+        StatementFactRepository knownFacts,
+        FinancialFact quarter,
+        IReadOnlyList<Guid> revenueIds,
+        (string Annual, string Interim)? original
+    )
+    {
+        var annual = original?.Annual;
+        var interim = original?.Interim;
+        var evidence = await (
+            from f in knownFacts.GetConsolidatedByIssuerId(quarter.EquityIssuerId)
+            where
+                revenueIds.Contains(f.FinancialConceptId) && f.PeriodType == FactPeriodType.Duration
+            let sameQuarter = f.Unit == quarter.Unit
+                && f.PeriodStart == quarter.PeriodStart
+                && f.PeriodEnd == quarter.PeriodEnd
+            let laterInAnnual = annual != null
+                && f.AccessionNumber == annual
+                && f.PeriodEnd > quarter.PeriodEnd
+            let laterInInterim = interim != null
+                && f.AccessionNumber == interim
+                && f.PeriodEnd >= quarter.PeriodStart
+            where sameQuarter || laterInAnnual || laterInInterim
+            select f
+        ).ToListAsync();
+        var preferred = revenueIds.TakeWhile(id => id != quarter.FinancialConceptId).ToHashSet();
+        bool Direct(FinancialFact f) =>
+            f.EquityIssuerId == quarter.EquityIssuerId
+            && f.PeriodType == FactPeriodType.Duration
+            && f.PeriodStart == quarter.PeriodStart
+            && f.PeriodEnd == quarter.PeriodEnd
+            && f.Unit == quarter.Unit
+            && !string.IsNullOrWhiteSpace(f.AccessionNumber)
+            && FinancialFactSourcePriority.Rank(f.Form) == 0
+            && StatementQuarterDerivation.OneBasis(f, quarter);
+
+        var direct = evidence.FindAll(Direct);
+        var same = direct.FindAll(f => f.FinancialConceptId == quarter.FinancialConceptId);
+        if (
+            same.Exists(f => f.Value != quarter.Value)
+            || direct.Exists(f =>
+                preferred.Contains(f.FinancialConceptId) && f.Value > quarter.Value
+            )
+        )
+            return false;
+
+        // A report stating a later period is repeating these amounts as comparatives.
+        return same.Count > 0
+            || original != null
+                && !evidence.Exists(f =>
+                    f.AccessionNumber == annual && f.PeriodEnd > quarter.PeriodEnd
+                    || f.AccessionNumber == interim && f.PeriodEnd >= quarter.PeriodStart
+                );
+    }
 
     private static string SkippedPeriodNote(
         EquityIssuer stock,

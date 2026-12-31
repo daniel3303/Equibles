@@ -51,6 +51,11 @@ public class OffExchangeVolumeImportServiceBackfillTests : IDisposable
 
         var scopeFactory = ServiceScopeSubstitute.Create(
             (typeof(OffExchangeVolumeRepository), _volumeRepo),
+            (typeof(FinraImportPartitionRepository), _partitionRepo),
+            (
+                typeof(FinraListingCoverageRepository),
+                new FinraListingCoverageRepository(_dbContext)
+            ),
             (typeof(EquityIssuerRepository), _stockRepo),
             (typeof(EquityListingRepository), new EquityListingRepository(_dbContext))
         );
@@ -402,7 +407,7 @@ public class OffExchangeVolumeImportServiceBackfillTests : IDisposable
         await _service.Import(CancellationToken.None);
 
         _partitionRepo
-            .GetPartition("off-exchange-weekly-v4", ResolveListingUniverse(apple), week)
+            .GetPartition("off-exchange-weekly-v4", FinraImportScope.WholeUniverseKey, week)
             .Should()
             .BeEmpty();
         _volumeRepo.GetByWeek(week).Should().BeEmpty();
@@ -415,7 +420,7 @@ public class OffExchangeVolumeImportServiceBackfillTests : IDisposable
         row.AtsVolume.Should().Be(5_000);
         row.NonAtsOtcVolume.Should().Be(3_000);
         _partitionRepo
-            .GetPartition("off-exchange-weekly-v4", ResolveListingUniverse(apple), week)
+            .GetPartition("off-exchange-weekly-v4", FinraImportScope.WholeUniverseKey, week)
             .Should()
             .ContainSingle();
 
@@ -508,7 +513,7 @@ public class OffExchangeVolumeImportServiceBackfillTests : IDisposable
         row.NonAtsOtcVolume.Should().Be(4_000);
         row.NonAtsOtcTradeCount.Should().Be(40);
         _partitionRepo
-            .GetPartition("off-exchange-weekly-v4", ResolveListingUniverse(apple), week)
+            .GetPartition("off-exchange-weekly-v4", FinraImportScope.WholeUniverseKey, week)
             .Single()
             .ImportedAt.Should()
             .Be(previousImport);

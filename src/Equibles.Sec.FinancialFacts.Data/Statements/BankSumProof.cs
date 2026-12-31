@@ -58,10 +58,12 @@ public sealed class BankSumProof
         List<FinancialFact> splits = null,
         BankSumEvidence evidence = null,
         BankNoninterestEvidence noninterest = null,
-        List<NegativeReading> negative = null
+        List<NegativeReading> negative = null,
+        BankSumEvidence rawEvidence = null
     )
     {
         Evidence = evidence;
+        RawEvidence = rawEvidence ?? evidence;
         Sums = sums;
         Refused = refused;
         _gross = gross;
@@ -73,6 +75,9 @@ public sealed class BankSumProof
 
     /// <summary>The filings' lines the proof was read from; null where they prove and withhold nothing.</summary>
     internal BankSumEvidence Evidence { get; }
+
+    /// <summary>The raw filed lines before noninterest component substitutions; null when nothing was proved or vetoed.</summary>
+    internal BankSumEvidence RawEvidence { get; }
 
     /// <summary>
     /// One figure for each period of which no sum may be shown or worked out: a filing tags its net interest income
@@ -310,7 +315,8 @@ public sealed class BankSumProof
                 splits,
                 evidence,
                 components,
-                negative
+                negative,
+                original
             );
     }
 
