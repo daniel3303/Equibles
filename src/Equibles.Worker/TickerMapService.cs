@@ -254,16 +254,23 @@ public class TickerMapService
         return new ListingSymbolStarts(
             await repository.GetSymbolStarts().AsNoTracking().ToListAsync(cancellationToken),
             await LoadFundStarts(scope, cancellationToken),
-            // A week counts from its last calendar day, so a start on a day without trading would admit
-            // the closed company's last whole week.
-            (await LoadCompanyStarts(scope, cancellationToken)).Select(start =>
-                (
+            Boundaries(await LoadCompanyStarts(scope, cancellationToken))
+        );
+    }
+
+    // The imports count a week from its last calendar day, so a start on a day without trading would
+    // admit the closed company's last whole week.
+    private static IEnumerable<(Guid EquityListingId, string Ticker, DateOnly StartsOn)> Boundaries(
+        IEnumerable<EquityListingCompanySymbolStart> starts
+    )
+    {
+        foreach (var start in starts)
+            if (start.OwedBefore is { } owedBefore)
+                yield return (
                     start.EquityListingId,
                     start.Ticker,
-                    UsMarketCalendar.NextOrSameTradingDay(start.OwedBefore.Value)
-                )
-            )
-        );
+                    UsMarketCalendar.NextOrSameTradingDay(owedBefore)
+                );
     }
 
     /// <summary>

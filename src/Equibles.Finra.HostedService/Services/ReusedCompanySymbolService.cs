@@ -166,13 +166,15 @@ public class ReusedCompanySymbolService
     private static bool IsMovedHere(CompanySymbolDataset dataset) =>
         dataset != CompanySymbolDataset.FailsToDeliver;
 
-    // Under the CUSIP identity lock besides the directory's: the fails import records what it keeps from
-    // a listing under the same lock, so nothing is recorded on a start this refresh lifts meanwhile.
+    // With the setting on, under the CUSIP identity lock besides the directory's: the fails import records
+    // what it keeps from a listing under the same lock, so nothing is recorded on a start this refresh
+    // lifts meanwhile.
     private async Task<List<ReusedCompanySymbol>> RefreshStarts(CancellationToken cancellationToken)
     {
         var now = _timeProvider.GetUtcNow().UtcDateTime;
         await using var transaction = await _issuers.BeginDirectoryIdentityHold(cancellationToken);
-        await _issuers.BeginCusipIdentityWrite(cancellationToken);
+        if (_acts)
+            await _issuers.BeginCusipIdentityWrite(cancellationToken);
         var symbols = await ReusedCompanySymbols.Load(
             _dbContext,
             onlyListingId: null,
@@ -442,7 +444,7 @@ public class ReusedCompanySymbolService
     private static List<Guid> IssuersOf(ReusedCompanySymbol symbol) =>
         [
             symbol.Listing.EquityIssuerId,
-            .. symbol.Proven.Select(number => number.ClosedIssuerId.Value).Distinct(),
+            .. symbol.Proven.Select(number => number.ClosedIssuerId).OfType<Guid>().Distinct(),
         ];
 
     private static void Count(
@@ -480,7 +482,8 @@ public class ReusedCompanySymbolService
         if (symbol.StartsOn != null)
             foreach (
                 var listingId in symbol
-                    .Proven.Select(number => number.ClosedListingId.Value)
+                    .Proven.Select(number => number.ClosedListingId)
+                    .OfType<Guid>()
                     .Distinct()
             )
                 destinations[listingId] = await _destinations.Load(

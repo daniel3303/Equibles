@@ -192,9 +192,14 @@ internal sealed class EarlySymbolRows<TRow>(
             foreach (
                 var group in placed
                     .Where(row => row.Outcome == CompanySymbolRowOutcome.Moves)
-                    .GroupBy(row => row.ClosedListingId.Value)
+                    .GroupBy(row => row.ClosedListingId)
             )
-                await Move([.. group.Select(row => row.Row)], group.Key, cancellationToken);
+                if (group.Key is { } targetListingId)
+                    await Move(
+                        [.. group.Select(row => row.Row)],
+                        targetListingId,
+                        cancellationToken
+                    );
             await Remove(
                 [
                     .. placed
