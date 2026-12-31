@@ -80,6 +80,13 @@ public sealed class BankSumProof
     internal BankSumEvidence RawEvidence { get; }
 
     /// <summary>
+    /// The filed lines of a bank whose filings date adjoining periods a day apart, for
+    /// <see cref="DerivedFourthQuarter.Append"/>; null for every other issuer. It holds what this proof was read from,
+    /// so it is of the same knowledge date.
+    /// </summary>
+    public BankPeriodEvidence Periods { get; private init; }
+
+    /// <summary>
     /// One figure for each period of which no sum may be shown or worked out: a filing tags its net interest income
     /// wrong, and nothing filed proves the sum. It only marks the period.
     /// </summary>
@@ -300,25 +307,37 @@ public sealed class BankSumProof
             .Concat(components.RefusedParts(original))
             .ToList();
         var negative = ReadNegative(original, components, signedFilings);
-        return
+        var dated = BankPeriodEvidence.Of(
+            evidence,
+            day =>
+                Of(
+                    source.Where(pair => pair.Fact.FiledDate <= day),
+                    [.. statements.Where(statement => statement.FiledDate <= day)]
+                ).Periods
+        );
+        if (
             negative.Count == 0
             && proven.Count == 0
             && splits.Count == 0
             && evidence.GrossColumns.Count == 0
             && partial.Count == 0
             && components.IsEmpty
-            ? None
-            : new(
-                [.. proven.Select(proof => Stated(evidence, proof.Column, proof.Total)), .. splits],
-                refused,
-                evidence.GrossColumns,
-                partial,
-                splits,
-                evidence,
-                components,
-                negative,
-                original
-            );
+        )
+            return dated == null ? None : new([], [], new HashSet<Column>()) { Periods = dated };
+        return new(
+            [.. proven.Select(proof => Stated(evidence, proof.Column, proof.Total)), .. splits],
+            refused,
+            evidence.GrossColumns,
+            partial,
+            splits,
+            evidence,
+            components,
+            negative,
+            original
+        )
+        {
+            Periods = dated,
+        };
     }
 
     /// <summary>Documents to verify for columns whose own signed facts reconcile a negative total.</summary>

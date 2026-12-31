@@ -49,6 +49,7 @@ public static class FlowFactRows
     /// <param name="firstFiled">
     /// As <see cref="DerivedFourthQuarter.Append"/> takes it; given, it only adds fourth quarters to these rows or labels one.
     /// </param>
+    /// <param name="bankPeriods">As <see cref="DerivedFourthQuarter.Append"/> takes it.</param>
     public static List<FinancialFact> PickWithDerivedQuarters(
         List<FinancialFact> facts,
         IReadOnlyDictionary<Guid, int> conceptPriority,
@@ -57,7 +58,8 @@ public static class FlowFactRows
         IReadOnlyCollection<FinancialFact> filedFacts,
         HashSet<FinancialFact> derived,
         FirstFiledReleaseChecks firstFiled,
-        WithheldBankRevenue withheld = null
+        WithheldBankRevenue withheld = null,
+        BankPeriodEvidence bankPeriods = null
     )
     {
         withheld ??= WithheldBankRevenue.None;
@@ -80,7 +82,8 @@ public static class FlowFactRows
             revenueTotals,
             firstFiled,
             // The figures another one stands for still show that a year was restated.
-            removed: revenueTotals.RemovedFrom(filedFacts)
+            removed: revenueTotals.RemovedFrom(filedFacts),
+            bankPeriods: bankPeriods
         );
         withFourth = withheld.Filter(withFourth, facts);
         derived.UnionWith(withFourth.Where(f => !shown.Contains(f)));

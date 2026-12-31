@@ -166,6 +166,29 @@ public static class FourthQuarterProof
     }
 
     /// <summary>
+    /// The proof for a bank whose year and first three quarters leave exactly one day out between them, or whose second
+    /// or third quarter starts on the day the one before it ends, which
+    /// <see cref="Read(FinancialFact, IReadOnlyList{FinancialFact}, IEnumerable{FinancialFact}, FirstFiledReleaseChecks, IEnumerable{FinancialFact}, IEnumerable{FinancialFact})"/>
+    /// does not judge. Null where the dates have no such slip or more than one, and where no filing states the same net
+    /// interest income and the same noninterest income on exact dates. It never reads a quarter as first filed. A
+    /// reading of the figures as originally reported does not ask for it, since the other filing can be a later one.
+    /// </summary>
+    /// <param name="year">The fiscal year as shown, a bank sum.</param>
+    /// <param name="quarters">The shown first, second and third quarters, in order, bank sums too.</param>
+    /// <param name="stated">Every filed version the rows were picked from.</param>
+    /// <param name="evidence">The bank's filed lines (<see cref="BankSumProof.Periods"/>), of the same knowledge date as the rows, or narrowed to it with <see cref="BankPeriodEvidence.KnownOn"/>.</param>
+    /// <param name="removed">As <see cref="Read(FinancialFact, IReadOnlyList{FinancialFact}, IEnumerable{FinancialFact}, FirstFiledReleaseChecks, IEnumerable{FinancialFact}, IEnumerable{FinancialFact})"/> takes it.</param>
+    /// <param name="totals">As <see cref="DerivedFourthQuarter.Append"/> takes it.</param>
+    public static FourthQuarterReading ReadBankPeriods(
+        FinancialFact year,
+        IReadOnlyList<FinancialFact> quarters,
+        IReadOnlyCollection<FinancialFact> stated,
+        BankPeriodEvidence evidence,
+        IReadOnlyCollection<FinancialFact> removed = null,
+        ComparableRevenueTotals totals = null
+    ) => BankPeriodProof.Read(year, quarters, stated ?? [], evidence, removed, totals);
+
+    /// <summary>
     /// The figures first filed that a worked-out fourth quarter already comes from, by one concept's own
     /// versions of them, or null where it is not the quarter as first filed. <paramref name="stated"/> is the
     /// line's figures as filed, every fiscal stamp included.
@@ -175,7 +198,7 @@ public static class FourthQuarterProof
         IEnumerable<FinancialFact> stated
     )
     {
-        if (fourth.WorkedOutFrom is not [var year, _, _, _] sources)
+        if (fourth.BankPeriods != null || fourth.WorkedOutFrom is not [var year, _, _, _] sources)
             return null;
         var filed = stated
             .Where(f =>
