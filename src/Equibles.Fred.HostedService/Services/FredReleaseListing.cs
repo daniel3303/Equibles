@@ -48,7 +48,7 @@ public sealed record FredReleaseListing
         };
     }
 
-    private static DateOnly? Date(string text) =>
+    internal static DateOnly? Date(string text) =>
         DateOnly.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.None, out var date)
             ? date
             : null;

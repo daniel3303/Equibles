@@ -27,6 +27,12 @@ public class FinraModuleConfiguration : Equibles.Data.IFinancialModule
                 row.TotalVolume,
             });
         builder.Entity<FinraImportPartition>();
+        builder
+            .Entity<FinraListingCoverage>()
+            .HasOne(row => row.Listing)
+            .WithMany()
+            .HasForeignKey(row => row.EquityListingId)
+            .OnDelete(DeleteBehavior.Cascade);
         builder.Entity<ShortInterestSettlement>();
         builder
             .Entity<FinraDailyListHead>()

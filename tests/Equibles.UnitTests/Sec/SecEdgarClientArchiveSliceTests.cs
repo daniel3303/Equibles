@@ -2,6 +2,8 @@ using System.Diagnostics;
 using System.Net;
 using System.Text;
 using System.Text.Json;
+using Equibles.Core.Contracts;
+using Equibles.Integrations.Common.RateLimiter;
 using Equibles.Integrations.Sec;
 using Equibles.Integrations.Sec.Contracts;
 using Equibles.Integrations.Sec.Models;
@@ -700,6 +702,60 @@ public class SecEdgarClientArchiveSliceTests
         var signal = new SecArchiveWorkSignal();
         signal.CompleteInitialFreshPass();
         return signal;
+    }
+
+    [Fact]
+    public async Task EnumerateArchiveSlice_HostStopsDuringDocumentDownload_RethrowsWithoutRecordingFailure()
+    {
+        using var hostStopping = new CancellationTokenSource();
+        using var explicitStop = new CancellationTokenSource();
+        using var workerLinked = CancellationTokenSource.CreateLinkedTokenSource(
+            explicitStop.Token,
+            hostStopping.Token
+        );
+        var lifetime = Substitute.For<IHostApplicationLifetime>();
+        lifetime.ApplicationStopping.Returns(hostStopping.Token);
+
+        using var handler = new Handler
+        {
+            Respond = request =>
+            {
+                if (request.Filename == IndexFile)
+                    return Json(Index(Cik, [new(First, "2024-02-10")]));
+
+                hostStopping.Cancel();
+                throw new OperationCanceledException(workerLinked.Token);
+            },
+        };
+        var client = new SecEdgarClient(
+            new RateLimiter(100, TimeSpan.FromSeconds(1)),
+            new HttpClient(handler, disposeHandler: false),
+            NullLogger<SecEdgarClient>.Instance,
+            new ConfigurationBuilder()
+                .AddInMemoryCollection(
+                    new Dictionary<string, string>
+                    {
+                        ["Sec:RateLimitPauseSeconds"] = "0",
+                        ["Sec:ArchiveRequestsPerSecond"] = "1000",
+                    }
+                )
+                .Build(),
+            lifetime
+        );
+        var state = new SecArchiveResumeState();
+        var storage = new Storage();
+
+        var act = async () =>
+        {
+            using var _ = WorkerLane.Enter(
+                typeof(SecEdgarClientArchiveSliceTests),
+                workerLinked.Token
+            );
+            await client.EnumerateArchiveSlice(Selection, Wide, state, storage);
+        };
+
+        await act.Should().ThrowAsync<OperationCanceledException>();
+        state.GetResolution(First).Should().BeNull();
     }
 
     private static SecEdgarClient BuildClient(

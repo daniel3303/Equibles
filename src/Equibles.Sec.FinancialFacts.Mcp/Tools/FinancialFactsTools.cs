@@ -431,6 +431,7 @@ public class FinancialFactsTools
                 var filedFacts = facts;
                 var revenueTotals = ComparableRevenueTotals.None;
                 var withheld = WithheldBankRevenue.None;
+                var normalizedNetInterest = NormalizedNetInterestIncome.Unchanged(facts);
                 BankTopLineFacts.Components bank = null;
                 if (readsRevenue)
                 {
@@ -456,6 +457,17 @@ public class FinancialFactsTools
                     );
                     if (!asOriginallyReported && formFilter == null)
                         (facts, withheld) = bank.WithoutContradicted(facts, withheld);
+                }
+                else if (NormalizedNetInterestIncome.IsNetInterestIncome(conceptRefs))
+                {
+                    normalizedNetInterest = await NormalizedNetInterestIncomeFacts.Read(
+                        _financialFactRepository,
+                        [stock.Id],
+                        facts,
+                        conceptPriority.Keys.ToHashSet(),
+                        formFilter: formFilter
+                    );
+                    facts = normalizedNetInterest.Facts;
                 }
                 if (
                     noOwnConcepts
@@ -573,18 +585,21 @@ public class FinancialFactsTools
                             stock.Id
                         )
                         : null;
-                var picked = PickRows(
-                    concept,
-                    facts,
-                    conceptPriority,
-                    hostNetIncome,
-                    revenueTotals,
-                    filedFacts,
-                    asOriginallyReported,
-                    formFilter,
-                    derived,
-                    firstFiled,
-                    withheld
+                var picked = normalizedNetInterest.FilterDerived(
+                    PickRows(
+                        concept,
+                        facts,
+                        conceptPriority,
+                        hostNetIncome,
+                        revenueTotals,
+                        filedFacts,
+                        asOriginallyReported,
+                        formFilter,
+                        derived,
+                        firstFiled,
+                        withheld,
+                        bank?.Proof.Periods
+                    )
                 );
                 // A year a later annual report restates under another tag shows that report's figure
                 // (LaterReportRevenue), read after the quarters are worked out so they keep the year as
@@ -641,33 +656,38 @@ public class FinancialFactsTools
                     bool original,
                     DocumentType onForm
                 ) =>
-                    HalfYearSelection.ForSeries(
-                        concept,
-                        halfYearReporting,
-                        halfYearFacts,
-                        halfYearPriority,
-                        beside,
-                        revenueTotals,
-                        original,
-                        onForm
+                    normalizedNetInterest.FilterDerived(
+                        HalfYearSelection.ForSeries(
+                            concept,
+                            halfYearReporting,
+                            halfYearFacts,
+                            halfYearPriority,
+                            beside,
+                            revenueTotals,
+                            original,
+                            onForm
+                        )
                     );
                 List<FinancialFact> ReadWithoutFirstFiled(List<FinancialFact> rows)
                 {
                     if (!rows.Exists(f => f.AsFirstFiled))
                         return rows;
                     // Rendering tracks derived facts by reference, including the freshly picked baseline rows.
-                    var without = PickRows(
-                        concept,
-                        facts,
-                        conceptPriority,
-                        hostNetIncome,
-                        revenueTotals,
-                        filedFacts,
-                        false,
-                        null,
-                        derived,
-                        firstFiled: null,
-                        withheld
+                    var without = normalizedNetInterest.FilterDerived(
+                        PickRows(
+                            concept,
+                            facts,
+                            conceptPriority,
+                            hostNetIncome,
+                            revenueTotals,
+                            filedFacts,
+                            false,
+                            null,
+                            derived,
+                            firstFiled: null,
+                            withheld,
+                            bank?.Proof.Periods
+                        )
                     );
                     return DerivedFourthQuarter.WithoutReplacedYears([
                         .. without.Where(f => f.FiscalPeriod != SecFiscalPeriod.FullYear),
@@ -923,18 +943,21 @@ public class FinancialFactsTools
                     var onRecord = picked;
                     if (formFilter != null || asOriginallyReported)
                     {
-                        onRecord = PickRows(
-                            concept,
-                            facts,
-                            conceptPriority,
-                            hostNetIncome,
-                            revenueTotals,
-                            filedFacts,
-                            false,
-                            null,
-                            new HashSet<FinancialFact>(ReferenceEqualityComparer.Instance),
-                            firstFiled,
-                            withheld
+                        onRecord = normalizedNetInterest.FilterDerived(
+                            PickRows(
+                                concept,
+                                facts,
+                                conceptPriority,
+                                hostNetIncome,
+                                revenueTotals,
+                                filedFacts,
+                                false,
+                                null,
+                                new HashSet<FinancialFact>(ReferenceEqualityComparer.Instance),
+                                firstFiled,
+                                withheld,
+                                bank?.Proof.Periods
+                            )
                         );
                         var without = ReadWithoutFirstFiled(onRecord);
                         List<FinancialFact> onRecordBeforeFill =
@@ -1208,7 +1231,8 @@ public class FinancialFactsTools
         DocumentType formFilter,
         HashSet<FinancialFact> derived,
         FirstFiledReleaseChecks firstFiled,
-        WithheldBankRevenue withheld
+        WithheldBankRevenue withheld,
+        BankPeriodEvidence bankPeriods
     )
     {
         if (FinancialConceptAliases.IsInstant(concept))
@@ -1236,7 +1260,8 @@ public class FinancialFactsTools
                 filedFacts,
                 derived,
                 firstFiled,
-                withheld
+                withheld,
+                bankPeriods
             );
         return withheld.Filter(
             FlowFactRows.Pick(facts, conceptPriority, asOriginallyReported, formFilter),
@@ -1462,7 +1487,9 @@ public class FinancialFactsTools
                 )
                 {
                     var (company, _) =
-                        await _commonStockRepository.ResolveByTickerIncludingDelisted(listingId);
+                        await _commonStockRepository.ResolveCompanyHistoryIncludingDelisted(
+                            listingId
+                        );
                     if (company == null)
                         continue;
                     stockByTicker.Add(listingId, company);

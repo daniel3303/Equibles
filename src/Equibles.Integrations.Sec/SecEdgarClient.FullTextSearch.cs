@@ -20,10 +20,7 @@ public partial class SecEdgarClient : ISecFullTextSearchClient
         CancellationToken cancellationToken = default
     )
     {
-        using var stopOrCaller = CancellationTokenSource.CreateLinkedTokenSource(
-            cancellationToken,
-            _hostStopping
-        );
+        using var stopOrCaller = LinkShutdownToken(cancellationToken);
         var body = await SendSearch(BuildSearchUrl(query, offset), stopOrCaller.Token);
         try
         {

@@ -60,6 +60,11 @@ public class ShortVolumeImportServiceTests : IDisposable
 
         var scopeFactory = ServiceScopeSubstitute.Create(
             (typeof(DailyShortVolumeRepository), _volumeRepo),
+            (typeof(FinraImportPartitionRepository), _partitionRepo),
+            (
+                typeof(FinraListingCoverageRepository),
+                new FinraListingCoverageRepository(_dbContext)
+            ),
             (typeof(EquityIssuerRepository), _stockRepo),
             (typeof(EquityListingRepository), new EquityListingRepository(_dbContext))
         );
@@ -343,7 +348,7 @@ public class ShortVolumeImportServiceTests : IDisposable
 
         await _finraClient.Received(1).GetDailyShortVolume(today);
         _partitionRepo
-            .GetPartition("daily-short-volume-files-v3", ResolveListingUniverse(apple), today)
+            .GetPartition("daily-short-volume-files-v3", FinraImportScope.WholeUniverseKey, today)
             .Should()
             .ContainSingle();
     }
@@ -426,7 +431,7 @@ public class ShortVolumeImportServiceTests : IDisposable
         _partitionRepo
             .GetPartition(
                 "daily-short-volume-files-v3",
-                ResolveListingUniverse(apple, microsoft),
+                FinraImportScope.WholeUniverseKey,
                 existingDate
             )
             .Should()

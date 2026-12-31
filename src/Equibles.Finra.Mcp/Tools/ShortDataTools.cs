@@ -53,6 +53,9 @@ public class ShortDataTools
     // Optional: a host that resolves a retired US ticker answers it from the line's own history, led by its note.
     private readonly IRetiredTickerSource _retiredTickers;
 
+    // Optional: a host that knows which listings are exchange-traded products names them on the market-wide board.
+    private readonly IListedProductNameSource _productNameSource;
+
     public ShortDataTools(
         DailyShortVolumeRepository shortVolumeRepository,
         ShortInterestRepository shortInterestRepository,
@@ -64,11 +67,13 @@ public class ShortDataTools
         ErrorManager errorManager,
         ILogger<ShortDataTools> logger,
         IListingShortSource listingSource = null,
-        IRetiredTickerSource retiredTickers = null
+        IRetiredTickerSource retiredTickers = null,
+        IListedProductNameSource productNameSource = null
     )
     {
         _listingSource = listingSource;
         _retiredTickers = retiredTickers;
+        _productNameSource = productNameSource;
         _shortVolumeRepository = shortVolumeRepository;
         _shortInterestRepository = shortInterestRepository;
         _commonStockRepository = commonStockRepository;
@@ -142,20 +147,24 @@ public class ShortDataTools
 
                 if (records.Count == 0)
                 {
-                    // Distinguish "range predates coverage" from a genuine per-stock gap —
-                    // the full-universe FINRA daily files were only loaded from a fixed
-                    // floor, so an older range would otherwise read as a false factual
-                    // "this stock had no short volume" claim.
-                    var earliest = await history
-                        .OrderBy(d => d.Date)
-                        .Select(d => (DateOnly?)d.Date)
-                        .FirstOrDefaultAsync();
-                    if (earliest != null && end < earliest.Value)
+                    // Distinguish "nothing stored" and "range predates coverage" from a genuine
+                    // per-stock gap — the full-universe FINRA daily files were only loaded from
+                    // a fixed floor, so an older range would otherwise read as a false factual
+                    // "this stock had no short volume" claim. A gap names the stored span, since
+                    // a line delisted before the default window holds rows a wider range reads.
+                    var storedDays = history.Select(d => (DateOnly?)d.Date);
+                    var earliest = await storedDays.MinAsync();
+                    var latest = await storedDays.MaxAsync();
+                    if (earliest == null)
+                        return retired.Lead(
+                            $"No FINRA short volume history is stored for {listedTicker}."
+                        );
+                    if (end < earliest.Value)
                         return retired.Lead(
                             $"No short volume data for {listedTicker} before {earliest:yyyy-MM-dd} — coverage starts on {earliest:yyyy-MM-dd}. Adjust the date range."
                         );
                     return retired.Lead(
-                        $"No short volume data found for {listedTicker} in the specified date range."
+                        $"No short volume data found for {listedTicker} in the specified date range (stored history spans {earliest:yyyy-MM-dd} to {latest:yyyy-MM-dd}). Adjust the date range."
                     );
                 }
 
@@ -765,6 +774,15 @@ public class ShortDataTools
                 if (records.Count == 0 && offset > 0)
                     return $"No results at offset {offset} - only {total} rows match; lower offset.";
 
+                IReadOnlyDictionary<Guid, string> productNames = null;
+                var referenceIds = records
+                    .Where(r => r.Row.Listing.IsReferenceListed)
+                    .Select(r => r.Row.EquityListingId)
+                    .Distinct()
+                    .ToList();
+                if (referenceIds.Count > 0 && _productNameSource != null)
+                    productNames = await _productNameSource.ResolveExchangeTraded(referenceIds);
+
                 var totalVolumeClause =
                     minTotalVolume > 0
                         ? $" and total volume >= {McpFormat.WholeNumber(minTotalVolume)}"
@@ -780,7 +798,7 @@ public class ShortDataTools
                     // renderer splices it in front of the volume cells verbatim.
                     r =>
                         RenderShortVolumeRow(
-                            $"{r.ListedTicker} | {ListingCompany(r.Row.Listing, r.ListedTicker)}",
+                            $"{r.ListedTicker} | {ListingCompany(r.Row.Listing, r.ListedTicker, productNames)}",
                             r.Row,
                             r.Factor
                         )
@@ -814,11 +832,24 @@ public class ShortDataTools
         return $"| {leadCell} | {McpFormat.WholeNumber(shortVolume)} | {McpFormat.WholeNumber(exemptVolume)} | {McpFormat.WholeNumber(totalVolume)} | {McpFormat.Invariant(shortPct, "F1")}% |";
     }
 
-    private static string ListingCompany(EquityListing listing, string listedTicker) =>
-        !listing.IsReferenceListed
-        && listing.Id == UsEquityDirectory.MainLine(listing.Security.Issuer)?.Id
+    // A reference line's issuer can be the trust of many funds, so only the product's own name stands for it.
+    private static string ListingCompany(
+        EquityListing listing,
+        string listedTicker,
+        IReadOnlyDictionary<Guid, string> productNames
+    )
+    {
+        if (listing.IsReferenceListed)
+        {
+            var productName = productNames?.GetValueOrDefault(listing.Id);
+            return string.IsNullOrWhiteSpace(productName)
+                ? "-"
+                : MarkdownTable.EscapeCell(productName);
+        }
+        return listing.Id == UsEquityDirectory.MainLine(listing.Security.Issuer)?.Id
             ? listing.Security.Issuer.Name
             : "-";
+    }
 
     // Render with InvariantCulture so the MCP markdown does not fork the separators by host
     // locale (e.g. de-DE would render 1.234.567 / 12,3). `shareFactor` restates the share

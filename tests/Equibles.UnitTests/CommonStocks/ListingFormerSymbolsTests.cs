@@ -130,4 +130,18 @@ public class ListingFormerSymbolsTests
             .Should()
             .BeSameAs(map);
     }
+
+    [Fact]
+    public void LastUnderAnotherSymbol_CountsOnlyTheListingsOtherSymbols()
+    {
+        var id = Renamed.EquityListingId;
+        var former = new ListingFormerSymbols([Span(id), Span(id, "HWMB")]);
+
+        former.LastUnderAnotherSymbol(id, "HWM").Should().Be(new DateOnly(2020, 3, 31));
+        former.LastUnderAnotherSymbol(Holder.EquityListingId, "HWM").Should().BeNull();
+        new ListingFormerSymbols([Span(id, "HWMB")])
+            .LastUnderAnotherSymbol(id, "HWM-B")
+            .Should()
+            .BeNull();
+    }
 }

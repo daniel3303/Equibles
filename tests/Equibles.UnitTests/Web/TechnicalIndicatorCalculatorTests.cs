@@ -263,8 +263,163 @@ public class TechnicalIndicatorCalculatorTests
         ratio.Should().BeApproximately((decimal)Math.Sqrt(365.0 / 252), 0.0002m);
     }
 
+    // A stored open, high or low of 0 is a price nobody published. A window that holds such a day has no high-low range.
+    [Fact]
+    public void Compute_AWindowHoldingADayWithoutItsRange_LeavesThoseValuesOut()
+    {
+        var known = TechnicalIndicatorCalculator.Compute(Requests("willr(5)"), Bars(40), 4, null)[
+            0
+        ];
+
+        var result = TechnicalIndicatorCalculator.Compute(
+            Requests("willr(5)"),
+            WithoutRange(Bars(40), 20),
+            4,
+            null
+        )[0];
+
+        result.Values[0].Skip(20).Take(5).Should().OnlyContain(value => value == null);
+        result.Values[0].Take(20).Should().Equal(known.Values[0].Take(20));
+        result.Values[0].Skip(25).Should().Equal(known.Values[0].Skip(25));
+        (result.RangeCut, known.RangeCut).Should().Be((true, false));
+    }
+
+    [Fact]
+    public void Compute_ARecursiveIndicatorAfterADayWithoutItsRange_RestartsThereAndCountsOnceItsWarmupFits()
+    {
+        var bars = Bars(300);
+        var known = TechnicalIndicatorCalculator.Compute(Requests("atr(5)"), bars, 100, null)[0];
+
+        var result = TechnicalIndicatorCalculator.Compute(
+            Requests("atr(5)"),
+            WithoutRange(Bars(300), 120, 150),
+            100,
+            null
+        )[0];
+
+        // atr(5) warms up on 100 bars, which never fit between the two days, so it counts from 100 after the second.
+        var after = bars.Skip(151).ToList();
+        var expected = TechnicalIndicatorService.ComputeAtr(
+            after.Select(bar => bar.High).ToList(),
+            after.Select(bar => bar.Low).ToList(),
+            after.Select(bar => bar.Close).ToList(),
+            5
+        );
+        result.Values[0].Take(120).Should().Equal(known.Values[0].Take(120));
+        result.Values[0].Skip(120).Take(131).Should().OnlyContain(value => value == null);
+        result.Values[0].Skip(251).Should().Equal(expected.Skip(100));
+        result.RangeCut.Should().BeTrue();
+    }
+
+    [Fact]
+    public void Compute_ADayWithoutItsRangeAfterASplit_CountsFromTheLaterOfTheTwo()
+    {
+        var bars = WithoutRange(Bars(300), 120);
+
+        var result = TechnicalIndicatorCalculator.Compute(
+            Requests("atr(5)"),
+            bars,
+            100,
+            bars[110].Date
+        )[0];
+
+        result.Values[0].Take(221).Should().OnlyContain(value => value == null);
+        result.Values[0].Skip(221).Should().OnlyContain(value => value != null);
+        (result.SplitCut, result.RangeCut).Should().Be((true, true));
+    }
+
+    // The total from that day on would leave its flow out, so it is not known.
+    [Fact]
+    public void Compute_ARunningTotalOverADayWithoutItsRange_StopsThere()
+    {
+        var known = TechnicalIndicatorCalculator.Compute(Requests("adl"), Bars(40), 0, null)[0];
+
+        var result = TechnicalIndicatorCalculator.Compute(
+            Requests("adl"),
+            WithoutRange(Bars(40), 20),
+            0,
+            null
+        )[0];
+
+        result.Values[0].Take(20).Should().Equal(known.Values[0].Take(20));
+        result.Values[0].Skip(20).Should().OnlyContain(value => value == null);
+    }
+
+    // Days that only warm an indicator up are not printed, so nothing printed was left out.
+    [Fact]
+    public void Compute_ADayWithoutItsRangeThatNoPrintedValueReads_IsNotReportedAsACut()
+    {
+        var result = TechnicalIndicatorCalculator.Compute(
+            Requests("willr(5)"),
+            WithoutRange(Bars(40), 2),
+            10,
+            null
+        )[0];
+
+        result.Values[0].Skip(10).Should().OnlyContain(value => value != null);
+        result.RangeCut.Should().BeFalse();
+    }
+
+    [Fact]
+    public void Compute_AnIndicatorOfClosesOrVolumes_KeepsItsValuesOverADayWithoutItsRange()
+    {
+        var requests = Defaults().Where(request => !request.Definition.UsesRange).ToList();
+
+        var known = TechnicalIndicatorCalculator.Compute(requests, Bars(300), 100, null);
+        var result = TechnicalIndicatorCalculator.Compute(
+            requests,
+            WithoutRange(Bars(300), 150, 299),
+            100,
+            null
+        );
+
+        for (var r = 0; r < requests.Count; r++)
+        {
+            result[r].RangeCut.Should().BeFalse(requests[r].Key);
+            for (var line = 0; line < known[r].Values.Count; line++)
+                result[r].Values[line].Should().Equal(known[r].Values[line], requests[r].Key);
+        }
+    }
+
+    [Fact]
+    public void Compute_ASeriesWithoutAnyRange_HasNoValueOfAnIndicatorThatReadsOne()
+    {
+        var requests = Defaults().Where(request => request.Definition.UsesRange).ToList();
+
+        var results = TechnicalIndicatorCalculator.Compute(
+            requests,
+            WithoutRange(Bars(300), Enumerable.Range(0, 300).ToArray()),
+            100,
+            null
+        );
+
+        results
+            .Should()
+            .OnlyContain(result =>
+                result.RangeCut && result.Values.All(line => line.All(v => v == null))
+            );
+    }
+
     private static decimal Ten(int power) =>
         Enumerable.Repeat(10m, power).Aggregate(1m, (x, y) => x * y);
+
+    private static List<TechnicalIndicatorRequest> Defaults() =>
+        TechnicalIndicatorCatalog
+            .All.Select(definition => new TechnicalIndicatorRequest(
+                definition,
+                definition.Parameters.Select(parameter => parameter.Default).ToList()
+            ))
+            .ToList();
+
+    private static List<EquityDailyStockPrice> WithoutRange(
+        List<EquityDailyStockPrice> bars,
+        params int[] days
+    )
+    {
+        foreach (var day in days)
+            (bars[day].Open, bars[day].High, bars[day].Low) = (0m, 0m, 0m);
+        return bars;
+    }
 
     private static List<TechnicalIndicatorRequest> Requests(string text) =>
         TechnicalIndicatorParser.Parse(text).Requests;

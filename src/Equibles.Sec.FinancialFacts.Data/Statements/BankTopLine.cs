@@ -155,6 +155,8 @@ public static class BankTopLine
             candidates.RemoveAll(excluded.Contains);
         }
         revenue = candidates;
+        if (proof != null)
+            netInterestIncome = netInterestIncome.Where(f => !proof.HoldsGrossInterest(f)).ToList();
         var priority = new Dictionary<Guid, int>(revenuePriority);
         var sums = Sums(netInterestIncome, noninterestIncome);
         if (sums.Count == 0)
@@ -424,6 +426,7 @@ public static class BankTopLine
         if (
             netInterestIncome == null
             || noninterestIncome == null
+            || NormalizedNetInterestIncome.IsDerived(netInterestIncome)
             || !IsConsolidatedDuration(netInterestIncome)
             || !IsConsolidatedDuration(noninterestIncome)
             || !SamePeriod(netInterestIncome, noninterestIncome)
@@ -452,7 +455,7 @@ public static class BankTopLine
             .GroupBy(f => new BankSumEvidence.Column(f))
             .ToDictionary(g => g.Key, g => g.OrderByDescending(f => f.FiledDate).First());
         return netInterestIncome
-            .Where(IsConsolidatedDuration)
+            .Where(f => IsConsolidatedDuration(f) && !NormalizedNetInterestIncome.IsDerived(f))
             .GroupBy(f => new BankSumEvidence.Column(f))
             .Select(g =>
                 noninterestByFiling.TryGetValue(g.Key, out var noninterest)
@@ -521,6 +524,8 @@ public static class BankTopLine
         IReadOnlyCollection<FinancialFact> noninterestIncomeVersions = null
     )
     {
+        if (NormalizedNetInterestIncome.UsesCalculation(netInterestIncome))
+            return null;
         var value = netInterestIncome.Value + noninterestIncome.Value;
         if (value <= 0m)
             return null;
