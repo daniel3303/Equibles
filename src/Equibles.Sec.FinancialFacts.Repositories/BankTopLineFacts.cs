@@ -312,7 +312,10 @@ public static class BankTopLineFacts
                 asOriginallyReported
             );
 
-        /// <summary><see cref="BankTopLine.Fold"/> over the revenue alias's facts of the same history.</summary>
+        /// <summary>
+        /// <see cref="BankTopLine.Fold"/> over the revenue alias's facts of the same history. It passes no proof, so a
+        /// filed zero that <see cref="BankSumProof.WithholdsFiledZero"/> names stays among the facts: take it out first.
+        /// </summary>
         public (List<FinancialFact> Facts, Dictionary<Guid, int> Priority) Fold(
             IReadOnlyCollection<FinancialFact> revenue,
             IReadOnlyDictionary<Guid, int> revenuePriority,
