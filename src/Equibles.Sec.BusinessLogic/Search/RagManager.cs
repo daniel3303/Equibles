@@ -294,12 +294,31 @@ public class RagManager : IRagManager
         );
     }
 
-    public async Task<string> BuildContext(
+    public Task<string> BuildContext(
         List<Chunk> chunks,
         bool includeDocumentIds = false,
         int maxExcerptChars = 0,
         bool includeExcerptLinks = false,
         string query = null,
+        CancellationToken cancellationToken = default
+    ) =>
+        BuildContext(
+            chunks,
+            includeDocumentIds,
+            maxExcerptChars,
+            includeExcerptLinks,
+            query,
+            precomputedAnnotations: null,
+            cancellationToken
+        );
+
+    public async Task<string> BuildContext(
+        List<Chunk> chunks,
+        bool includeDocumentIds,
+        int maxExcerptChars,
+        bool includeExcerptLinks,
+        string query,
+        IReadOnlyDictionary<Guid, string> precomputedAnnotations,
         CancellationToken cancellationToken = default
     )
     {
@@ -326,12 +345,13 @@ public class RagManager : IRagManager
             })
             .ToList();
 
-        var annotations = includeDocumentIds
-            ? await AnnotateDocuments(
-                groupedChunks.Select(group => group.First().Document).ToList(),
-                cancellationToken
-            )
-            : null;
+        var annotations = !includeDocumentIds
+            ? null
+            : precomputedAnnotations
+                ?? await AnnotateDocuments(
+                    groupedChunks.Select(group => group.First().Document).ToList(),
+                    cancellationToken
+                );
         var funds =
             _fundPassages == null ? null : await _fundPassages.NameFunds(chunks, cancellationToken);
         var canReadTexts = _documentRepository != null && _fileManager != null;

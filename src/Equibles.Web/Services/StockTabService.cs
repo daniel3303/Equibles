@@ -1138,10 +1138,12 @@ public class StockTabService
                     row.PeriodEnd = fact.PeriodEnd;
                     row.Form = fact.Form?.DisplayName;
                     row.FiledDate = fact.FiledDate;
-                    row.Derived = StatementQuarterDerivation.IsDerived(fact);
                     row.Calculated = NormalizedNetInterestIncome.IsDerived(fact);
-                    row.CalculationNote = row.Calculated
-                        ? NormalizedNetInterestIncome.DerivedNote
+                    row.Derived = !row.Calculated && StatementQuarterDerivation.IsDerived(fact);
+                    row.CalculationNote =
+                        NormalizedNetInterestIncome.IsAnnualPartitionCalculation(fact)
+                            ? NormalizedNetInterestIncome.AnnualPartitionNote
+                        : row.Calculated ? NormalizedNetInterestIncome.DerivedNote
                         : null;
                     row.Summed = DepreciationTotal.IsSum(fact);
                     row.WithImpairment = DepreciationTotal.IsImpairmentInclusive(fact);

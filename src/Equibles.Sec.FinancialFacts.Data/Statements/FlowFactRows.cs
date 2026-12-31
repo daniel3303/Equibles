@@ -73,6 +73,7 @@ public static class FlowFactRows
     /// As <see cref="DerivedFourthQuarter.Append"/> takes it; given, it only adds fourth quarters to these rows or labels one.
     /// </param>
     /// <param name="yearsFromReports">As <see cref="Pick"/> takes it.</param>
+    /// <param name="bankPeriods">As <see cref="DerivedFourthQuarter.Append"/> takes it.</param>
     public static List<FinancialFact> PickWithDerivedQuarters(
         List<FinancialFact> facts,
         IReadOnlyDictionary<Guid, int> conceptPriority,
@@ -82,7 +83,8 @@ public static class FlowFactRows
         HashSet<FinancialFact> derived,
         FirstFiledReleaseChecks firstFiled,
         bool yearsFromReports,
-        WithheldBankRevenue withheld = null
+        WithheldBankRevenue withheld = null,
+        BankPeriodEvidence bankPeriods = null
     ) =>
         PickWithDerivedQuarters(
             facts,
@@ -92,9 +94,10 @@ public static class FlowFactRows
             filedFacts,
             derived,
             firstFiled,
-            yearsFromReports,
-            withheld,
-            reportYearEvidence: null
+            yearsFromReports: yearsFromReports,
+            withheld: withheld,
+            reportYearEvidence: null,
+            bankPeriods: bankPeriods
         );
 
     /// <summary>Picks and derives from the selected facts, using separate evidence only to date each annual report.</summary>
@@ -108,7 +111,8 @@ public static class FlowFactRows
         FirstFiledReleaseChecks firstFiled,
         bool yearsFromReports,
         WithheldBankRevenue withheld,
-        IReadOnlyCollection<FinancialFact> reportYearEvidence
+        IReadOnlyCollection<FinancialFact> reportYearEvidence,
+        BankPeriodEvidence bankPeriods
     )
     {
         withheld ??= WithheldBankRevenue.None;
@@ -139,7 +143,8 @@ public static class FlowFactRows
             laterReports: null,
             // The figures another one stands for still show that a year was restated.
             removed: revenueTotals.RemovedFrom(filedFacts),
-            keeping
+            bankPeriods: bankPeriods,
+            keeping: keeping
         );
         withFourth = withheld.Filter(withFourth, facts);
         if (keeping != null)

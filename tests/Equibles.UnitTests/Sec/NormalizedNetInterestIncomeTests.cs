@@ -13,7 +13,7 @@ namespace Equibles.UnitTests.Sec;
 /// exclusion, exact-span direct preference, unambiguous same-filing derivation, conflict withholding,
 /// provenance across <see cref="FinancialFact.Restamped"/>, and bank revenue isolation.
 /// </summary>
-public class NormalizedNetInterestIncomeTests
+public partial class NormalizedNetInterestIncomeTests
 {
     private static readonly Guid IssuerA = Guid.Parse("10000000-0000-0000-0000-000000000001");
     private static readonly Guid IssuerB = Guid.Parse("10000000-0000-0000-0000-000000000002");

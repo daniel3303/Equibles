@@ -598,7 +598,8 @@ public class FinancialFactsTools
                         derived,
                         firstFiled,
                         yearsFromReports: stock.FiscalYearsFromReports,
-                        withheld: withheld
+                        withheld: withheld,
+                        bankPeriods: bank?.Proof.Periods
                     )
                 );
                 // A year a later annual report restates under another tag shows that report's figure
@@ -686,7 +687,8 @@ public class FinancialFactsTools
                             derived,
                             firstFiled: null,
                             yearsFromReports: stock.FiscalYearsFromReports,
-                            withheld: withheld
+                            withheld: withheld,
+                            bankPeriods: bank?.Proof.Periods
                         )
                     );
                     return DerivedFourthQuarter.WithoutReplacedYears([
@@ -964,7 +966,8 @@ public class FinancialFactsTools
                                 new HashSet<FinancialFact>(ReferenceEqualityComparer.Instance),
                                 firstFiled,
                                 yearsFromReports: stock.FiscalYearsFromReports,
-                                withheld: withheld
+                                withheld: withheld,
+                                bankPeriods: bank?.Proof.Periods
                             )
                         );
                         var without = ReadWithoutFirstFiled(onRecord);
@@ -1245,7 +1248,8 @@ public class FinancialFactsTools
         HashSet<FinancialFact> derived,
         FirstFiledReleaseChecks firstFiled,
         bool yearsFromReports,
-        WithheldBankRevenue withheld
+        WithheldBankRevenue withheld,
+        BankPeriodEvidence bankPeriods
     )
     {
         if (FinancialConceptAliases.IsInstant(concept))
@@ -1286,7 +1290,8 @@ public class FinancialFactsTools
                 firstFiled,
                 yearsFromReports: yearsFromReports,
                 withheld: withheld,
-                reportYearEvidence: reportYearEvidence
+                reportYearEvidence: reportYearEvidence,
+                bankPeriods: bankPeriods
             );
         return withheld.Filter(
             FlowFactRows.Pick(

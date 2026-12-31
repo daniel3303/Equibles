@@ -116,4 +116,16 @@ public interface IRagManager
         string query = null,
         CancellationToken cancellationToken = default
     );
+
+    // Same as BuildContext, reusing host document annotations fetched in one batch across several
+    // company blocks so multi-company answers do not invoke the annotator once per company.
+    public Task<string> BuildContext(
+        List<Chunk> chunks,
+        bool includeDocumentIds,
+        int maxExcerptChars,
+        bool includeExcerptLinks,
+        string query,
+        IReadOnlyDictionary<Guid, string> precomputedAnnotations,
+        CancellationToken cancellationToken = default
+    );
 }

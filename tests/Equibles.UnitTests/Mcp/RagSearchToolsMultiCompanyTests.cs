@@ -247,4 +247,206 @@ public class RagSearchToolsMultiCompanyTests
 
         await act.Should().ThrowAsync<McpToolFaultException>();
     }
+
+    [Fact]
+    public async Task SearchDocuments_DefaultSplitOvershoot_TrimsRoundRobinToMaxResultsAndReportsTrimmedCounts()
+    {
+        await using var db = NewDb();
+        var symbols = Enumerable.Range(1, 10).Select(i => $"T{i:00}").ToArray();
+        foreach (var symbol in symbols)
+            SeedUsIssuer(db, $"Company {symbol}", symbol);
+
+        var rag = Substitute.For<IRagManager>();
+        var results = symbols
+            .Select(symbol => new CompanySearchResult(
+                symbol,
+                Enumerable
+                    .Range(1, 3)
+                    .Select(rank => new Chunk
+                    {
+                        Id = Guid.NewGuid(),
+                        Content = $"{symbol} hit {rank}",
+                    })
+                    .ToList()
+            ))
+            .ToList();
+        rag.SearchRelevantChunksByCompaniesDetailed(
+                "margin",
+                Arg.Any<IReadOnlyList<CompanySearchTarget>>(),
+                3,
+                null,
+                null,
+                null,
+                true,
+                SearchMatch.Ranked,
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(results);
+        var renderedCounts = new List<int>();
+        rag.BuildContext(
+                Arg.Any<List<Chunk>>(),
+                true,
+                0,
+                true,
+                "margin",
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(call =>
+            {
+                var chunks = call.Arg<List<Chunk>>();
+                renderedCounts.Add(chunks.Count);
+                return "Relevant financial document excerpts:\n\n"
+                    + string.Join("\n", chunks.Select(c => c.Content))
+                    + "\n";
+            });
+
+        var tools = NewTools(db, rag);
+
+        var result = await tools.SearchDocuments("margin", maxResults: 25, tickers: symbols);
+
+        renderedCounts.Sum().Should().Be(25);
+        renderedCounts.Should().Equal(3, 3, 3, 3, 3, 2, 2, 2, 2, 2);
+        result.Should().Contain("up to 3 excerpt(s) per company, capped at 25 total");
+        result.Should().Contain("- T01: 3 excerpt(s)");
+        result.Should().Contain("- T06: 2 of 3 excerpt(s) (trimmed by total limit)");
+        result.Should().Contain("T06 hit 1").And.Contain("T06 hit 2").And.NotContain("T06 hit 3");
+    }
+
+    [Fact]
+    public async Task SearchDocuments_ExplicitPerCompanyLimit_CapsTotalAtMaxOfMaxResultsAndCompanyCount()
+    {
+        await using var db = NewDb();
+        SeedUsIssuer(db, "Alpha Inc.", "AAA");
+        SeedUsIssuer(db, "Beta Inc.", "BBB");
+        SeedUsIssuer(db, "Gamma Inc.", "CCC");
+
+        var rag = Substitute.For<IRagManager>();
+        rag.SearchRelevantChunksByCompaniesDetailed(
+                "margin",
+                Arg.Any<IReadOnlyList<CompanySearchTarget>>(),
+                5,
+                null,
+                null,
+                null,
+                true,
+                SearchMatch.Ranked,
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(
+                new[] { "AAA", "BBB", "CCC" }
+                    .Select(symbol => new CompanySearchResult(
+                        symbol,
+                        Enumerable
+                            .Range(1, 5)
+                            .Select(rank => new Chunk
+                            {
+                                Id = Guid.NewGuid(),
+                                Content = $"{symbol}-{rank}",
+                            })
+                            .ToList()
+                    ))
+                    .ToList()
+            );
+        var renderedCounts = new List<int>();
+        rag.BuildContext(
+                Arg.Any<List<Chunk>>(),
+                true,
+                0,
+                true,
+                "margin",
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(call =>
+            {
+                var chunks = call.Arg<List<Chunk>>();
+                renderedCounts.Add(chunks.Count);
+                return "Relevant financial document excerpts:\n\n"
+                    + string.Join("\n", chunks.Select(c => c.Content))
+                    + "\n";
+            });
+
+        var tools = NewTools(db, rag);
+
+        var result = await tools.SearchDocuments(
+            "margin",
+            maxResults: 5,
+            maxResultsPerCompany: 5,
+            tickers: ["AAA", "BBB", "CCC"]
+        );
+
+        renderedCounts.Sum().Should().Be(5);
+        renderedCounts.Should().Equal(2, 2, 1);
+        result.Should().Contain("- AAA: 2 of 5 excerpt(s) (trimmed by total limit)");
+        result.Should().Contain("- CCC: 1 of 5 excerpt(s) (trimmed by total limit)");
+    }
+
+    [Fact]
+    public async Task SearchDocuments_ExplicitPerCompanyLimitWithMoreCompaniesThanMaxResults_KeepsOnePerCompanyMinimum()
+    {
+        await using var db = NewDb();
+        var symbols = Enumerable.Range(1, 10).Select(i => $"S{i:00}").ToArray();
+        foreach (var symbol in symbols)
+            SeedUsIssuer(db, $"Stock {symbol}", symbol);
+
+        var rag = Substitute.For<IRagManager>();
+        rag.SearchRelevantChunksByCompaniesDetailed(
+                "margin",
+                Arg.Any<IReadOnlyList<CompanySearchTarget>>(),
+                5,
+                null,
+                null,
+                null,
+                true,
+                SearchMatch.Ranked,
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(
+                symbols
+                    .Select(symbol => new CompanySearchResult(
+                        symbol,
+                        Enumerable
+                            .Range(1, 5)
+                            .Select(rank => new Chunk
+                            {
+                                Id = Guid.NewGuid(),
+                                Content = $"{symbol}-{rank}",
+                            })
+                            .ToList()
+                    ))
+                    .ToList()
+            );
+        var renderedCounts = new List<int>();
+        rag.BuildContext(
+                Arg.Any<List<Chunk>>(),
+                true,
+                0,
+                true,
+                "margin",
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(call =>
+            {
+                var chunks = call.Arg<List<Chunk>>();
+                renderedCounts.Add(chunks.Count);
+                return "Relevant financial document excerpts:\n\n"
+                    + string.Join("\n", chunks.Select(c => c.Content))
+                    + "\n";
+            });
+
+        var tools = NewTools(db, rag);
+
+        var result = await tools.SearchDocuments(
+            "margin",
+            maxResults: 5,
+            maxResultsPerCompany: 5,
+            tickers: symbols
+        );
+
+        renderedCounts.Sum().Should().Be(10);
+        renderedCounts.Should().AllSatisfy(count => count.Should().Be(1));
+        result
+            .Should()
+            .Contain("capped at 10 total — 1 per company minimum")
+            .And.Contain("- S10: 1 of 5 excerpt(s) (trimmed by total limit)");
+    }
 }
