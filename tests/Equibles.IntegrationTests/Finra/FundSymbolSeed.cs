@@ -39,6 +39,7 @@ public static class FundSymbolSeed
             new EquityIssuerRepository(db),
             new BackfillStateRepository(db),
             new FinraImportPartitionRepository(db),
+            new FinraListingCoverageRepository(db),
             new ShortInterestSettlementRepository(db),
             Deriver(db),
             TimeProvider.System,
@@ -64,6 +65,7 @@ public static class FundSymbolSeed
             new ShortInterestRepository(db),
             new OffExchangeVolumeRepository(db),
             new FinraImportPartitionRepository(db),
+            new FinraListingCoverageRepository(db),
             Service(db, acts),
             TimeProvider.System,
             Substitute.For<ILogger<ListingSymbolStartService>>()

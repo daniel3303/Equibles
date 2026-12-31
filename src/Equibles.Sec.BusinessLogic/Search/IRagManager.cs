@@ -83,6 +83,20 @@ public interface IRagManager
         SearchMatch match = SearchMatch.Ranked,
         CancellationToken cancellationToken = default
     );
+
+    // Searches several resolved companies sequentially under one shared query embedding and budget,
+    // returning one outcome per target in caller order so every company gets an explicit answer.
+    public Task<List<CompanySearchResult>> SearchRelevantChunksByCompaniesDetailed(
+        string query,
+        IReadOnlyList<CompanySearchTarget> targets,
+        int maxResultsPerCompany,
+        IReadOnlyCollection<DocumentType> documentTypes = null,
+        DateOnly? startDate = null,
+        DateOnly? endDate = null,
+        bool broadenSparseResults = false,
+        SearchMatch match = SearchMatch.Ranked,
+        CancellationToken cancellationToken = default
+    );
     public Task<ChunkSearchOutcome> SearchRelevantChunksByDocumentDetailed(
         string query,
         Guid documentId,
@@ -100,6 +114,18 @@ public interface IRagManager
         int maxExcerptChars = 0,
         bool includeExcerptLinks = false,
         string query = null,
+        CancellationToken cancellationToken = default
+    );
+
+    // Same as BuildContext, reusing host document annotations fetched in one batch across several
+    // company blocks so multi-company answers do not invoke the annotator once per company.
+    public Task<string> BuildContext(
+        List<Chunk> chunks,
+        bool includeDocumentIds,
+        int maxExcerptChars,
+        bool includeExcerptLinks,
+        string query,
+        IReadOnlyDictionary<Guid, string> precomputedAnnotations,
         CancellationToken cancellationToken = default
     );
 }

@@ -123,7 +123,10 @@ internal sealed class BankSumEvidence
 
     private readonly Dictionary<Column, Dictionary<string, List<FinancialFact>>> _columns;
 
-    public BankSumEvidence(IEnumerable<(string Tag, FinancialFact Fact)> facts)
+    public BankSumEvidence(
+        IEnumerable<(string Tag, FinancialFact Fact)> facts,
+        BankSumEvidence original = null
+    )
     {
         // A derived normalized net copy is never raw filed evidence.
         _columns = facts
@@ -167,10 +170,17 @@ internal sealed class BankSumEvidence
                 disprovedBy[column] = matched;
         }
         DisprovedBy = disprovedBy;
-        GrossColumns = disprovedBy.Keys.ToHashSet();
-        foreach (var column in GrossColumns)
+        GrossInterestPartitions =
+            original?.GrossInterestPartitions ?? BankGrossInterestPartition.Find(this, ProvenGross);
+        GrossColumns = disprovedBy.Keys.Concat(GrossInterestPartitions.Keys).ToHashSet();
+        foreach (var column in disprovedBy.Keys)
             if (_columns[column].Remove(NetInterest, out var gross))
                 _columns[column].TryAdd(GrossInterest, gross);
+
+        // The block establishes a veto collectively. It does not supply a gross line in any one column.
+        foreach (var column in GrossInterestPartitions.Keys)
+            if (_columns.TryGetValue(column, out var lines))
+                lines.Remove(NetInterest);
     }
 
     /// <summary>
@@ -185,6 +195,11 @@ internal sealed class BankSumEvidence
 
     /// <summary>For each vetoed column in <see cref="GrossColumns"/>, the proven column(s) that disprove it.</summary>
     internal IReadOnlyDictionary<Column, IReadOnlyList<ProvenGrossColumn>> DisprovedBy { get; }
+
+    internal IReadOnlyDictionary<
+        Column,
+        BankGrossInterestPartition
+    > GrossInterestPartitions { get; }
 
     /// <summary>Raw filed <see cref="NetInterest"/> facts per column before gross columns are moved to gross.</summary>
     internal IReadOnlyDictionary<Column, List<FinancialFact>> RawNetInterest { get; }

@@ -35,6 +35,8 @@ public class ListingFormerSymbolServiceTests(ParadeDbFixture fixture) : ParadeDb
             new IssuerSecurityRegistrationRepository(DbContext),
             new EquityListingFormerSymbolRepository(DbContext),
             new DailyShortVolumeRepository(DbContext),
+            new FinraListingCoverageRepository(DbContext),
+            new FinraImportPartitionRepository(DbContext),
             TimeProvider.System,
             Substitute.For<ILogger<ListingFormerSymbolService>>()
         );

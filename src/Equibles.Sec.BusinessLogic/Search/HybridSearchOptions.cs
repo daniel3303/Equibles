@@ -43,4 +43,11 @@ public class HybridSearchOptions
     /// first look may use half, so a slow one leaves time for the second.
     /// </summary>
     public int FundSearchTimeoutSeconds { get; set; } = 15;
+
+    /// <summary>
+    /// Shared wall-clock budget across all companies in a sequential multi-company search. Once
+    /// elapsed, any companies not yet searched are reported as timed out rather than holding a
+    /// connection slot indefinitely.
+    /// </summary>
+    public int MultiCompanySearchTimeoutSeconds { get; set; } = 20;
 }

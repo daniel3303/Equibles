@@ -336,14 +336,25 @@ public class FinancialFactComparisonReader
             // A bank's net interest income tagged with gross interest reads the normalized figure,
             // as GetFinancialFact reads it (NormalizedNetInterestIncome).
             if (NormalizedNetInterestIncome.IsNetInterestIncome(conceptRefs))
-                facts = (
-                    await NormalizedNetInterestIncomeFacts.Read(
-                        _financialFactRepository,
-                        stockIds,
-                        facts,
-                        conceptPriority.Keys.ToHashSet()
+            {
+                var normalized = await NormalizedNetInterestIncomeFacts.Read(
+                    _financialFactRepository,
+                    stockIds,
+                    facts,
+                    conceptPriority.Keys.ToHashSet()
+                );
+                // A replacement can restore a comparative's own stamp. Keep the requested bucket
+                // and the annual rows needed to promote its FY-stamped fourth quarter.
+                facts = normalized
+                    .Facts.Where(f =>
+                        f.FiscalYear == year
+                        && (
+                            f.FiscalPeriod == period
+                            || (includeFullYearForQ4 && f.FiscalPeriod == SecFiscalPeriod.FullYear)
+                        )
                     )
-                ).Facts;
+                    .ToList();
+            }
             // A second quarter that repeats its filing's half-year is withheld, as in GetFinancialFact
             // (OperatingCashFlowQuarterEvidence). Only filed figures compare, so none is worked out for it.
             facts = await OperatingCashFlowQuarterFacts.WithoutRefused(

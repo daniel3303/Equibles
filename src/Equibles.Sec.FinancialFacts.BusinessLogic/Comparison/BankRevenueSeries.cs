@@ -25,13 +25,18 @@ public static class BankRevenueSeries
     /// The fiscal years whose fourth quarter <paramref name="Today"/> leaves out because another figure took the place
     /// of the year it was worked out from (<see cref="DerivedFourthQuarter.WithoutReplacedYears"/>).
     /// </param>
+    /// <param name="WithheldYears">
+    /// The filed versions, as a bank's sum, of each year that shows at that sum with no fourth quarter, each of the
+    /// other three shown or contradicted by a later filing.
+    /// </param>
     internal sealed record Rows(
         List<FinancialFact> Today,
         List<FinancialFact> WithFirstFiled,
-        IReadOnlySet<int> ReplacedYears
+        IReadOnlySet<int> ReplacedYears,
+        List<FinancialFact> WithheldYears
     )
     {
-        public static Rows None { get; } = new([], [], new HashSet<int>());
+        public static Rows None { get; } = new([], [], new HashSet<int>(), []);
     }
 
     /// <summary>Read the canonical revenue alias across an issuer's fiscal periods.</summary>
@@ -239,7 +244,8 @@ public static class BankRevenueSeries
                 row.FinancialConceptId == BankTopLine.ConceptId
                 || row.AsFirstFiled && rows.ReplacedYears.Contains(row.FiscalYear)
             ),
-            rows.ReplacedYears
+            rows.ReplacedYears,
+            rows.WithheldYears
         );
     }
 
@@ -433,6 +439,7 @@ public static class BankRevenueSeries
             // The statement renders a host's annual line itself; retain the series' filing basis for filling.
             rows = replaceNativeYears ? kept : rows.FindAll(row => !dropped.Contains(row));
         }
+        var withheldYears = annual == null ? [] : WithheldYears();
         // A bank's total only its own statement names fills what the finished series still lacks.
         Func<FinancialFact, bool> inScopeOrInput =
             canFill == null
@@ -473,7 +480,7 @@ public static class BankRevenueSeries
             );
         }
         if (asOriginallyReported || firstFiled == null)
-            return new Rows(filled, filled, replacedYears);
+            return new Rows(filled, filled, replacedYears, withheldYears);
 
         var candidates = Select(firstFiled);
         if (restated.Count > 0)
@@ -489,7 +496,35 @@ public static class BankRevenueSeries
             firstFiled,
             BankStatedTotals.KeepingInputs(rows, filled)
         );
-        return new Rows(filled, overlay, replacedYears);
+        return new Rows(filled, overlay, replacedYears, withheldYears);
+
+        List<FinancialFact> WithheldYears()
+        {
+            SecFiscalPeriod[] others = [SecFiscalPeriod.Q1, SecFiscalPeriod.Q2, SecFiscalPeriod.Q3];
+            // A contradicted quarter counts: the bank filed it, so its year still measures revenue though no fourth can
+            // be worked out. A refused marker does not: no filing states that sum.
+            var years = rows.GroupBy(row => row.FiscalYear)
+                .Where(year =>
+                    year.All(row => row.FiscalPeriod != SecFiscalPeriod.Q4)
+                    && year.FirstOrDefault(row => row.FiscalPeriod == SecFiscalPeriod.FullYear)
+                        is { } annual
+                    && WithheldBankRevenue.ShowsTheSum(annual, facts)
+                    && others.All(period =>
+                        year.Any(row => WithheldBankRevenue.IsQuarterOf(row, annual, period))
+                        || withheld.HasContradictedQuarter(annual, period, facts)
+                    )
+                )
+                .Select(year => year.First(row => row.FiscalPeriod == SecFiscalPeriod.FullYear))
+                .ToList();
+            return facts.FindAll(f =>
+                f.FinancialConceptId == BankTopLine.ConceptId
+                && years.Exists(year =>
+                    year.PeriodStart == f.PeriodStart
+                    && year.PeriodEnd == f.PeriodEnd
+                    && year.Unit == f.Unit
+                )
+            );
+        }
     }
 
     internal static List<FinancialFact> OverlayFirstFiled(

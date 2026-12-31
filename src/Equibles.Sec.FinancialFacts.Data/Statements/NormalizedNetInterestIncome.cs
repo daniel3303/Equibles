@@ -10,7 +10,7 @@ namespace Equibles.Sec.FinancialFacts.Data.Statements;
 /// <see cref="BankSumEvidence"/> gross-as-net veto and disproved-repeat exclusion: when a filing tags gross
 /// interest income under <c>InterestIncomeExpenseNet</c>, prefers an eligible direct net figure matching the
 /// exact span and reconciled amount; otherwise derives and marks normalized net solely from that same filing's
-/// complete, unambiguous arithmetic, withholding on irresolvable conflict or missing proof.
+/// complete, unambiguous arithmetic. An annual partition veto requires separate proof for each replacement.
 /// </summary>
 public static class NormalizedNetInterestIncome
 {
@@ -31,6 +31,15 @@ public static class NormalizedNetInterestIncome
     public const string DerivedCardNote =
         "Net interest income is derived from the same filing's interest income less interest expense.";
 
+    /// <summary>Explanation of a fourth quarter confirmed against the annual and nine-month figures.</summary>
+    public const string AnnualPartitionNote =
+        "Fourth-quarter net interest income is calculated as annual net interest income less the first nine months. "
+        + "That amount agrees with fourth-quarter interest income less interest expense.";
+
+    /// <summary>Shorter note for the calculated fourth quarter.</summary>
+    public const string AnnualPartitionCardNote =
+        "Fourth-quarter net interest income is calculated from the annual and nine-month figures.";
+
     /// <summary>The seven us-gaap tags whose consolidated facts prove or veto a mistagged net interest column.</summary>
     public static IReadOnlyList<string> EvidenceTags => BankSumEvidence.NetInterestEvidenceTags;
 
@@ -50,6 +59,13 @@ public static class NormalizedNetInterestIncome
     /// interest figure derived from a filing's gross interest less interest expense.
     /// </summary>
     public static bool IsDerived(FinancialFact fact) => fact is { IsNormalizedNetInterest: true };
+
+    /// <summary>Whether the normalized net is a fourth quarter verified using several filings.</summary>
+    public static bool IsAnnualPartitionCalculation(FinancialFact fact) =>
+        IsDerived(fact) && fact.WorkedOutFrom != null;
+
+    internal static bool UsesCalculation(FinancialFact fact) =>
+        IsDerived(fact) || fact?.WorkedOutFrom?.Any(UsesCalculation) == true;
 
     /// <summary>
     /// Normalize <paramref name="lineFacts"/> using the issuer's consolidated <paramref name="evidence"/> over
@@ -209,7 +225,10 @@ public static class NormalizedNetInterestIncome
         bool RepeatContradicts,
         IReadOnlyList<FinancialFact> DirectWitnesses,
         ProvenGrossColumn Proven
-    );
+    )
+    {
+        public IReadOnlyList<FinancialFact> PartitionInputs { get; init; }
+    }
 
     private static Reading ReadCore(
         IReadOnlyCollection<FinancialFact> lineFacts,
@@ -235,6 +254,11 @@ public static class NormalizedNetInterestIncome
 
         bool MatchesForm(Column c) =>
             formFilter == null || StatementTableForms.Filed(c.Form) == formFilter;
+
+        var partitionVersions =
+            evidence.GrossInterestPartitions.Count == 0
+                ? null
+                : evidence.RawNetInterest.Keys.Where(MatchesForm).ToLookup(c => c.Period);
 
         // Eligible direct net columns indexed by EXACT (IssuerId, Unit, Start, End): a row starting one
         // day later has a different PeriodStart and is never treated as direct for this span.
@@ -388,6 +412,17 @@ public static class NormalizedNetInterestIncome
                 );
                 continue;
             }
+            if (evidence.GrossInterestPartitions.TryGetValue(column, out var block))
+            {
+                evaluated[column] = EvaluatePartition(
+                    evidence,
+                    partitionVersions,
+                    column,
+                    block,
+                    MatchesForm
+                );
+                continue;
+            }
             if (evidence.RawNetInterestAmount(column) is { } direct)
                 evaluated[column] = new(
                     column,
@@ -492,6 +527,7 @@ public static class NormalizedNetInterestIncome
         var derivedSet = new HashSet<FinancialFact>(ReferenceEqualityComparer.Instance);
         var addedDirectWitnesses =
             new HashSet<(Column Column, int FiscalYear, SecFiscalPeriod FiscalPeriod)>();
+        var addedPartitionQuarters = new HashSet<Column>();
 
         foreach (var fact in lineFacts)
         {
@@ -521,7 +557,16 @@ public static class NormalizedNetInterestIncome
                     break;
                 case ColumnDecision.Derive:
                 {
-                    var derived = MakeDerived(fact, decision.Proven);
+                    if (decision.PartitionInputs != null && !addedPartitionQuarters.Add(column))
+                        break;
+                    var derived =
+                        decision.PartitionInputs == null
+                            ? MakeDerived(fact, decision.Proven)
+                            : MakePartitionQuarter(
+                                fact,
+                                decision,
+                                evidence.GrossInterestPartitions[column]
+                            );
                     derivedSet.Add(derived);
                     result.Add(derived);
                     break;
@@ -544,7 +589,11 @@ public static class NormalizedNetInterestIncome
                                     (wCol, fact.FiscalYear, fact.FiscalPeriod)
                                 )
                             )
-                                result.Add(witness.Restamped(fact.FiscalYear, fact.FiscalPeriod));
+                                result.Add(
+                                    decision.Proven == null
+                                        ? witness
+                                        : witness.Restamped(fact.FiscalYear, fact.FiscalPeriod)
+                                );
                         }
                     }
                     break;
@@ -567,6 +616,71 @@ public static class NormalizedNetInterestIncome
             ConceptIds = governedConceptIds.Count > 0 ? governedConceptIds : null,
         };
     }
+
+    private static EvaluatedColumn EvaluatePartition(
+        BankSumEvidence evidence,
+        ILookup<RevenuePeriod, Column> versions,
+        Column column,
+        BankGrossInterestPartition block,
+        Func<Column, bool> matchesForm
+    )
+    {
+        var expected = BankGrossInterestPartition.TaggedQuarter(evidence, column).Value;
+        var direct = block
+            .DirectQuarters(evidence, versions, column, expected)
+            .SelectMany(c => evidence.RawNetInterest[c])
+            .ToList();
+        if (direct.Count > 0)
+            return new(
+                column,
+                ColumnDecision.DropForDirect,
+                null,
+                expected.Net,
+                false,
+                direct,
+                null
+            );
+        if (
+            column == block.Quarters[3]
+            && block.CalculateFourthQuarter(evidence, versions, expected, matchesForm)
+                is { } calculation
+        )
+            return new(
+                column,
+                ColumnDecision.Derive,
+                calculation.Net,
+                expected.Net,
+                false,
+                [],
+                null
+            )
+            {
+                PartitionInputs = calculation.Sources,
+            };
+        // An older direct figure cannot fill this slot unless its own filing corroborates the exact quarter.
+        return new(column, ColumnDecision.DropUnproved, null, expected.Net, true, [], null);
+    }
+
+    private static FinancialFact MakePartitionQuarter(
+        FinancialFact fact,
+        EvaluatedColumn decision,
+        BankGrossInterestPartition block
+    ) =>
+        new()
+        {
+            EquityIssuerId = fact.EquityIssuerId,
+            FinancialConceptId = fact.FinancialConceptId,
+            Unit = fact.Unit,
+            PeriodType = fact.PeriodType,
+            PeriodStart = fact.PeriodStart,
+            PeriodEnd = fact.PeriodEnd,
+            FiscalYear = block.FiscalYear,
+            FiscalPeriod = SecFiscalPeriod.Q4,
+            FiledDate = decision.PartitionInputs.Max(f => f.FiledDate),
+            Value = decision.Amount.Value,
+            WorkedOutFrom = decision.PartitionInputs,
+            IsNormalizedNetInterest = true,
+        };
 
     private static bool StrictlyOutranks(Column candidate, Column incumbent) =>
         candidate.Rank < incumbent.Rank

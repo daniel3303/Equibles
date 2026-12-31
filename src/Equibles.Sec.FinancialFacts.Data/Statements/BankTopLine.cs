@@ -155,6 +155,8 @@ public static class BankTopLine
             candidates.RemoveAll(excluded.Contains);
         }
         revenue = candidates;
+        if (proof != null)
+            netInterestIncome = netInterestIncome.Where(f => !proof.HoldsGrossInterest(f)).ToList();
         var priority = new Dictionary<Guid, int>(revenuePriority);
         var sums = Sums(netInterestIncome, noninterestIncome);
         if (sums.Count == 0)
@@ -522,6 +524,8 @@ public static class BankTopLine
         IReadOnlyCollection<FinancialFact> noninterestIncomeVersions = null
     )
     {
+        if (NormalizedNetInterestIncome.UsesCalculation(netInterestIncome))
+            return null;
         var value = netInterestIncome.Value + noninterestIncome.Value;
         if (value <= 0m)
             return null;
