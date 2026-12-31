@@ -307,7 +307,14 @@ public sealed class BankSumProof
             .Concat(components.RefusedParts(original))
             .ToList();
         var negative = ReadNegative(original, components, signedFilings);
-        var dated = BankPeriodEvidence.Of(evidence);
+        var dated = BankPeriodEvidence.Of(
+            evidence,
+            day =>
+                Of(
+                    source.Where(pair => pair.Fact.FiledDate <= day),
+                    [.. statements.Where(statement => statement.FiledDate <= day)]
+                ).Periods
+        );
         if (
             negative.Count == 0
             && proven.Count == 0

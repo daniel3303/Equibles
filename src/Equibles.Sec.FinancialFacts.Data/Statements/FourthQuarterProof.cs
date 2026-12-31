@@ -176,7 +176,7 @@ public static class FourthQuarterProof
     /// <param name="year">The fiscal year as shown, a bank sum.</param>
     /// <param name="quarters">The shown first, second and third quarters, in order, bank sums too.</param>
     /// <param name="stated">Every filed version the rows were picked from.</param>
-    /// <param name="evidence">The bank's filed lines (<see cref="BankSumProof.Periods"/>), of the same knowledge date as the rows.</param>
+    /// <param name="evidence">The bank's filed lines (<see cref="BankSumProof.Periods"/>), of the same knowledge date as the rows, or narrowed to it with <see cref="BankPeriodEvidence.KnownOn"/>.</param>
     /// <param name="removed">As <see cref="Read(FinancialFact, IReadOnlyList{FinancialFact}, IEnumerable{FinancialFact}, FirstFiledReleaseChecks, IEnumerable{FinancialFact}, IEnumerable{FinancialFact})"/> takes it.</param>
     /// <param name="totals">As <see cref="DerivedFourthQuarter.Append"/> takes it.</param>
     public static FourthQuarterReading ReadBankPeriods(

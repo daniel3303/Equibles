@@ -18,8 +18,11 @@ internal sealed class BankPeriodProof(
     ComparableRevenueTotals totals
 )
 {
-    private readonly BankSumReading _year = evidence.Read(year);
-    private readonly List<BankSumReading> _quarters = [.. quarters.Select(evidence.Read)];
+    private readonly BankSumReading _year = evidence.Read(year, year);
+    private readonly List<BankSumReading> _quarters =
+    [
+        .. quarters.Select(quarter => evidence.Read(quarter, year)),
+    ];
 
     public static FourthQuarterReading Read(
         FinancialFact year,
@@ -44,16 +47,32 @@ internal sealed class BankPeriodProof(
         )
             return null;
 
-        var proof = new BankPeriodProof(year, quarters, stated, evidence, removed, totals);
+        var proof = new BankPeriodProof(
+            year,
+            quarters,
+            KnownThen(stated),
+            evidence,
+            KnownThen(removed),
+            totals
+        );
         if (
             !evidence.Reconciles(proof._year)
             || proof._quarters.Contains(null)
-            || evidence.IsContradicted(proof._year, year.PeriodStart)
+            || evidence.IsContradicted(proof._year)
         )
             return null;
-        return days < 0 ? proof.AlignEarlyQuarter(slipped)
-            : slipped == 0 ? proof.AlignYear()
-            : proof.AlignQuarter(slipped) ?? proof.CoverNineMonths(slipped);
+        if (slipped == 0)
+            return proof.AlignYear();
+        // Nine months say only that the three quarters add up. They never prove a quarter that starts a day early, nor
+        // one that another report states on its exact dates, whatever that report fails to prove.
+        return days < 0 || evidence.IsStated(proof.Exact(slipped, days), proof.ReportOf(slipped))
+            ? proof.AlignQuarter(slipped, days)
+            : proof.CoverNineMonths(slipped);
+
+        IReadOnlyCollection<FinancialFact> KnownThen(IReadOnlyCollection<FinancialFact> facts) =>
+            evidence.KnownBy is { } day
+                ? facts?.Where(fact => fact.FiledDate <= day).ToList()
+                : facts;
     }
 
     // A sum of two lines, not a total read off a statement and not one worked out on another day's figures.
@@ -106,132 +125,127 @@ internal sealed class BankPeriodProof(
             : null;
     }
 
-    // The newest filing of the year from the first quarter's own first day has to state the shown year's lines. The
-    // quarters have to be on the basis of that filing and of the shown one.
+    // The newest other report of the year from the first quarter's own first day has to state the shown year's lines.
+    // The quarters have to be of one vintage with that report and with the shown one.
     private FourthQuarterReading AlignYear()
     {
-        var start = quarters[0].PeriodStart;
-        var aligned = evidence.Newest(RevenuePeriod.Of(year) with { Start = start });
+        var aligned = evidence.Newest(
+            RevenuePeriod.Of(year) with
+            {
+                Start = quarters[0].PeriodStart,
+            },
+            SecFiscalPeriod.FullYear,
+            year,
+            _year.Columns[0].Accession
+        );
         if (
             !evidence.Reconciles(aligned)
             || !aligned.StatesSameLines(_year)
-            || evidence.IsContradicted(aligned, year.PeriodStart)
+            || evidence.IsContradicted(aligned)
             || !StandWith(aligned, _quarters)
             || !StandWith(_year, _quarters)
-            || !AgreesWithNineMonths(start)
-        )
-            return null;
-        return Proven(BankPeriodMatchKind.AlignedYear, year, aligned, [year, .. quarters]);
-    }
-
-    // The newest filing of the quarter from its exact first day has to state the shown quarter's lines.
-    private FourthQuarterReading AlignQuarter(int gap)
-    {
-        var shown = quarters[gap];
-        var aligned = evidence.Newest(
-            RevenuePeriod.Of(shown) with
-            {
-                Start = shown.PeriodStart.AddDays(-1),
-            }
-        );
-        if (
-            !evidence.Reconciles(aligned)
-            || !aligned.StatesSameLines(_quarters[gap])
-            || evidence.IsContradicted(aligned, shown.PeriodStart)
-            || !StandWith(_year, [.. _quarters.Select((q, i) => i == gap ? aligned : q)])
-            || !StandWith(_year, _quarters)
-            || !AgreesWithNineMonths(year.PeriodStart)
+            || !AgreesWithNineMonths(_quarters, out var nineMonths)
         )
             return null;
         return Proven(
-            BankPeriodMatchKind.AlignedQuarter,
-            shown,
+            BankPeriodMatchKind.AlignedYear,
+            year,
             aligned,
-            [year, .. quarters.Select((q, i) => i == gap ? evidence.SumOf(aligned) : q)]
+            [year, .. quarters],
+            nineMonths
         );
     }
 
-    // The same for a quarter that starts on the day the one before it ends. The exact quarter has to come from
-    // another report, both have to reconcile, and any nine months on record have to agree whatever first day they
-    // carry. Nothing else proves this quarter: nine months say only that the three add up.
-    private FourthQuarterReading AlignEarlyQuarter(int early)
+    // The newest other report of the quarter from its exact first day has to state the shown quarter's lines. It is
+    // the one subtracted, so the nine months are weighed against its figures.
+    private FourthQuarterReading AlignQuarter(int slipped, int days)
     {
-        var shown = quarters[early];
+        var shown = quarters[slipped];
         var aligned = evidence.Newest(
-            RevenuePeriod.Of(shown) with
-            {
-                Start = shown.PeriodStart.AddDays(1),
-            }
+            Exact(slipped, days),
+            shown.FiscalPeriod,
+            year,
+            ReportOf(slipped)
         );
         if (
-            !evidence.Reconciles(_quarters[early])
+            days < 0 && !evidence.Reconciles(_quarters[slipped])
             || !evidence.Reconciles(aligned)
-            || aligned.Columns[0].Accession == _quarters[early].Columns[0].Accession
-            || !evidence
-                .EvidenceOf(aligned)
-                .All(fact => StatementQuarterDerivation.OneBasis(fact, year))
-            || !aligned.StatesSameLines(_quarters[early])
-            || evidence.IsContradicted(aligned, shown.PeriodStart)
-            || !StandWith(_year, [.. _quarters.Select((q, i) => i == early ? aligned : q)])
+            || !aligned.StatesSameLines(_quarters[slipped])
+            || evidence.IsContradicted(aligned)
+        )
+            return null;
+        List<BankSumReading> exact =
+        [
+            .. _quarters.Select((quarter, index) => index == slipped ? aligned : quarter),
+        ];
+        if (
+            !StandWith(_year, exact)
             || !StandWith(_year, _quarters)
-            || evidence.DisagreesWithNineMonths(
-                NineMonths(year.PeriodStart),
-                year.FiledDate,
-                _quarters
-            )
+            || !AgreesWithNineMonths(exact, out var nineMonths)
         )
             return null;
         return Proven(
             BankPeriodMatchKind.AlignedQuarter,
             shown,
             aligned,
-            [year, .. quarters.Select((q, i) => i == early ? evidence.SumOf(aligned) : q)]
+            [
+                year,
+                .. quarters.Select(
+                    (quarter, index) => index == slipped ? evidence.SumOf(aligned) : quarter
+                ),
+            ],
+            nineMonths
         );
     }
 
     // Nine months from the year's first day that another report than the misdated quarter's states hold the day the
     // quarters leave out, where each line of the three quarters adds up to them. The year is then less those months.
+    // They add up as well where an amount only moved between a quarter's lines, so no filing may ever have stated the
+    // quarter's lines otherwise, whatever its dates.
     private FourthQuarterReading CoverNineMonths(int gap)
     {
-        var shown = quarters[gap];
-        var nineMonths = evidence.Newest(
-            NineMonths(year.PeriodStart),
-            year.FiledDate,
-            _quarters[gap].Columns.Select(c => c.Accession).ToList()
+        var covering = evidence.Newest(
+            RevenuePeriod.Of(year) with
+            {
+                End = quarters[2].PeriodEnd,
+            },
+            SecFiscalPeriod.Q3,
+            year,
+            ReportOf(gap),
+            year.FiledDate
         );
         if (
-            !evidence.Reconciles(nineMonths)
-            || !nineMonths.IsSumOf(_quarters)
-            || evidence.IsContradicted(nineMonths, year.PeriodStart.AddDays(1))
-            || evidence.IsContradicted(_quarters[gap], shown.PeriodStart.AddDays(-1))
-            || !StandWith(_year, [.. _quarters, nineMonths])
+            !evidence.Reconciles(covering)
+            || !covering.IsSumOf(_quarters)
+            || evidence.IsContradicted(covering)
+            || evidence.IsContradicted(_quarters[gap], ever: true)
+            || !StandWith(_year, [.. _quarters, covering])
+            || !AgreesWithNineMonths(_quarters, out var nineMonths)
         )
             return null;
         return Proven(
             BankPeriodMatchKind.NineMonths,
-            shown,
-            nineMonths,
-            [year, evidence.SumOf(nineMonths)]
+            quarters[gap],
+            covering,
+            [year, evidence.SumOf(covering)],
+            nineMonths
         );
     }
 
-    private RevenuePeriod NineMonths(DateOnly start) =>
-        RevenuePeriod.Of(year) with
+    private RevenuePeriod Exact(int slipped, int days) =>
+        RevenuePeriod.Of(quarters[slipped]) with
         {
-            Start = start,
-            End = quarters[2].PeriodEnd,
+            Start = quarters[slipped].PeriodStart.AddDays(-days),
         };
 
-    // Nine months on record as the year was filed must not disagree with the three quarters, line by line. One
-    // unit is a disagreement too unless the filings state the precision that explains it.
-    private bool AgreesWithNineMonths(DateOnly start)
-    {
-        var period = NineMonths(start);
-        return !evidence.IsStated(period)
-            || evidence.Newest(period, year.FiledDate) is { } nineMonths
-                && nineMonths.IsSumOf(_quarters)
-                && !evidence.IsContradicted(nineMonths, start);
-    }
+    private string ReportOf(int quarter) => _quarters[quarter].Columns[0].Accession;
+
+    // One unit is a disagreement too unless the figures subtracted and the nine months state the precision that
+    // explains it.
+    private bool AgreesWithNineMonths(
+        IReadOnlyList<BankSumReading> subtracted,
+        out BankSumReading nineMonths
+    ) => evidence.AgreesWithNineMonths(quarters[2].PeriodEnd, year, subtracted, out nineMonths);
 
     // Both the sums and each line by itself have to be of one filing vintage with the year. The versions of one
     // period are brought under one first day only here, so that a recast filed under the other day is not missed.
@@ -248,9 +262,7 @@ internal sealed class BankPeriodProof(
             .. stated.Select(fact =>
                 fact.FinancialConceptId == BankTopLine.ConceptId ? OnFirstDay(fact) : fact
             ),
-            .. evidence
-                .Sums(RevenuePeriod.Of(year), quarters[0].PeriodStart)
-                .Select(OnFirstDay),
+            .. evidence.Sums(RevenuePeriod.Of(year)).Select(OnFirstDay),
             .. inner,
             shown,
         ];
@@ -272,7 +284,8 @@ internal sealed class BankPeriodProof(
         BankPeriodMatchKind kind,
         FinancialFact selected,
         BankSumReading aligned,
-        IReadOnlyList<FinancialFact> sources
+        IReadOnlyList<FinancialFact> sources,
+        BankSumReading nineMonths
     )
     {
         var fact = evidence.SumOf(aligned);
@@ -295,6 +308,8 @@ internal sealed class BankPeriodProof(
                     .. _quarters
                         .Prepend(_year)
                         .Append(aligned)
+                        .Append(nineMonths)
+                        .OfType<BankSumReading>()
                         .SelectMany(evidence.EvidenceOf)
                         .Distinct(ReferenceEqualityComparer.Instance)
                         .Cast<FinancialFact>(),

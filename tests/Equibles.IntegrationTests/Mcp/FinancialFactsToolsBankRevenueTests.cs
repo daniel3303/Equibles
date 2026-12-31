@@ -562,6 +562,15 @@ public class FinancialFactsToolsBankRevenueTests : ParadeDbMcpTestBase
         (await FactsSut().GetFinancialFact("BANK", "revenue", asOriginallyReported: true))
             .Should()
             .NotContain(shown);
+        // A form filter and one tag ask for filed figures.
+        foreach (var form in new[] { "10-K", "10-Q" })
+            (await FactsSut().GetFinancialFact("BANK", "revenue", form: form))
+                .Should()
+                .NotContain(shown)
+                .And.NotContain("(derived)");
+        (await FactsSut().GetFinancialFact("BANK", "us-gaap:NoninterestIncome"))
+            .Should()
+            .NotContain($"| {year} | Q4 |");
     }
 
     // Two provisions in the 10-K for 2012 leave the year unproven until the next one.

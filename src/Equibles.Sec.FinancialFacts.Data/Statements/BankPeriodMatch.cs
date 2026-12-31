@@ -12,7 +12,10 @@ namespace Equibles.Sec.FinancialFacts.Data.Statements;
 /// <param name="Aligned">
 /// The bank sum on the exact dates: the same year or quarter in another filing, or the nine months.
 /// </param>
-/// <param name="Evidence">Every filed line the proof reads, those that reconcile net interest income included.</param>
+/// <param name="Evidence">
+/// Every filed line the proof reads, those that reconcile net interest income and the nine months the quarters had to
+/// agree with included.
+/// </param>
 public sealed record BankPeriodMatch(
     BankPeriodMatchKind Kind,
     FinancialFact Selected,
