@@ -29,7 +29,8 @@ public class ReusedFundSymbolImportTests(ParadeDbFixture fixture) : ParadeDbMcpT
 {
     private const string OwnCusip = "555555550";
 
-    private static readonly DateOnly Today = DateOnly.FromDateTime(DateTime.UtcNow);
+    // The day the short volume import reads up to. The UTC date is a day ahead of it from midnight UTC on.
+    private static readonly DateOnly Today = UsMarketCalendar.EasternDate(DateTimeOffset.UtcNow);
 
     private EquityListing _fund;
 
@@ -81,7 +82,13 @@ public class ReusedFundSymbolImportTests(ParadeDbFixture fixture) : ParadeDbMcpT
             new TickerMapService(scopes, workerOptions: Options.Create(options)),
             FundImports.Errors(),
             Options.Create(options),
-            Options.Create(new FinraScraperOptions { ShortVolumeBackfillDatesPerCycle = 1000 }),
+            Options.Create(
+                new FinraScraperOptions
+                {
+                    ShortVolumeBackfillDatesPerCycle = 1000,
+                    OwedHistoryCoalesceDays = 0,
+                }
+            ),
             new FinraImportPartitionTracker(new FinraImportPartitionRepository(db)),
             TimeProvider.System
         ).Import(CancellationToken.None);

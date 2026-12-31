@@ -489,6 +489,22 @@ public class ReusedFundSymbolServiceTests(ParadeDbFixture fixture) : ParadeDbMcp
         await Run(times: 2);
         (await Start()).OwedBefore.Should().NotBe(StartsOn);
 
+        if (acted)
+        {
+            // While the reopened dates are still owed in FinraListingCoverage, cover-page starts
+            // hold off withdrawing until the backfill completes.
+            await RefreshSymbolStarts(acts: true);
+            (await Rows(DbContext, Table.DailyShortVolume)).Should().HaveCount(3);
+
+            await DbContext
+                .Set<FinraListingCoverage>()
+                .ExecuteUpdateAsync(set =>
+                    set.SetProperty(r => r.OwedFrom, (DateOnly?)null)
+                        .SetProperty(r => r.OwedThrough, (DateOnly?)null)
+                        .SetProperty(r => r.OwedSince, (DateTime?)null)
+                );
+        }
+
         await RefreshSymbolStarts(acts: true);
 
         (await Rows(DbContext, Table.DailyShortVolume))
@@ -583,7 +599,18 @@ public class ReusedFundSymbolServiceTests(ParadeDbFixture fixture) : ParadeDbMcp
 
         await Run();
 
-        (await Partitions()).Should().Equal(InSpan, InSpan, partitions[2], partitions[2]);
+        (await WholeUniversePartitions()).Should().HaveCount(6);
+        (await FilteredPartitions()).Should().Equal(InSpan, InSpan, partitions[2], partitions[2]);
+        var movedCoverage = await DbContext
+            .Set<FinraListingCoverage>()
+            .AsNoTracking()
+            .SingleAsync(row =>
+                row.Dataset == ShortVolumeImportService.Dataset
+                && row.EquityListingId == _fund.Id
+                && row.SourceTicker == Ticker
+            );
+        movedCoverage.OwedFrom.Should().Be(new DateOnly(2023, 1, 1));
+        movedCoverage.OwedThrough.Should().Be(StartsOn.AddDays(-1));
         (await ReplayFrom()).Should().Be(new DateTime(2023, 1, 1, 0, 0, 0, DateTimeKind.Utc));
         (await Start()).OwedBefore.Should().Be(new DateOnly(2023, 1, 1));
 
@@ -594,7 +621,18 @@ public class ReusedFundSymbolServiceTests(ParadeDbFixture fixture) : ParadeDbMcp
         await Run();
 
         (await Start()).Should().BeNull();
-        (await Partitions()).Should().Equal(partitions[2], partitions[2]);
+        (await WholeUniversePartitions()).Should().HaveCount(6);
+        (await FilteredPartitions()).Should().Equal(partitions[2], partitions[2]);
+        var liftedCoverage = await DbContext
+            .Set<FinraListingCoverage>()
+            .AsNoTracking()
+            .SingleAsync(row =>
+                row.Dataset == ShortVolumeImportService.Dataset
+                && row.EquityListingId == _fund.Id
+                && row.SourceTicker == Ticker
+            );
+        liftedCoverage.OwedFrom.Should().Be(InSpan);
+        liftedCoverage.OwedThrough.Should().Be(StartsOn.AddDays(-1));
         (await ReplayFrom()).Should().Be(new DateTime(2019, 6, 1, 0, 0, 0, DateTimeKind.Utc));
         (await Rows(DbContext, Table.DailyShortVolume))
             .Should()
@@ -612,15 +650,26 @@ public class ReusedFundSymbolServiceTests(ParadeDbFixture fixture) : ParadeDbMcp
             }
         )
         foreach (var date in dates)
+        {
             DbContext.Add(
                 new FinraImportPartition
                 {
                     Dataset = dataset,
-                    ScopeKey = FinraImportScope.ListingUniversePrefix + "test",
+                    ScopeKey = FinraImportScope.WholeUniverseKey,
                     PartitionDate = date,
                     ImportedAt = DateTime.UtcNow,
                 }
             );
+            DbContext.Add(
+                new FinraImportPartition
+                {
+                    Dataset = dataset,
+                    ScopeKey = FinraImportScope.ListingFilterPrefix + "test",
+                    PartitionDate = date,
+                    ImportedAt = DateTime.UtcNow,
+                }
+            );
+        }
     }
 
     [Fact]
@@ -647,7 +696,18 @@ public class ReusedFundSymbolServiceTests(ParadeDbFixture fixture) : ParadeDbMcp
 
         await Run();
 
-        (await Partitions()).Should().Equal(early, early, own, own);
+        (await WholeUniversePartitions()).Should().HaveCount(8);
+        (await FilteredPartitions()).Should().Equal(early, early, own, own);
+        var firstCoverage = await DbContext
+            .Set<FinraListingCoverage>()
+            .AsNoTracking()
+            .SingleAsync(row =>
+                row.Dataset == ShortVolumeImportService.Dataset
+                && row.EquityListingId == _fund.Id
+                && row.SourceTicker == Ticker
+            );
+        firstCoverage.OwedFrom.Should().Be(new DateOnly(2024, 1, 1));
+        firstCoverage.OwedThrough.Should().Be(StartsOn.AddDays(-1));
         (await ReplayFrom()).Should().Be(new DateTime(2024, 1, 1, 0, 0, 0, DateTimeKind.Utc));
         var returned = await Start();
         returned.OwedBefore.Should().Be(new DateOnly(2024, 1, 1));
@@ -655,12 +715,29 @@ public class ReusedFundSymbolServiceTests(ParadeDbFixture fixture) : ParadeDbMcp
             .Should()
             .OnlyContain(row => row.Listing == _earlier.Id, "a moved row stays where it is");
 
-        ReadPartitions(later);
+        foreach (
+            var dataset in new[]
+            {
+                ShortVolumeImportService.Dataset,
+                OffExchangeVolumeImportService.Dataset,
+            }
+        )
+            DbContext.Add(
+                new FinraImportPartition
+                {
+                    Dataset = dataset,
+                    ScopeKey = FinraImportScope.ListingFilterPrefix + "test",
+                    PartitionDate = later,
+                    ImportedAt = DateTime.UtcNow,
+                }
+            );
+        await DbContext.Set<FinraListingCoverage>().ExecuteDeleteAsync();
         await Save();
         var after = await Fingerprint(DbContext);
         await Run();
 
         (await Fingerprint(DbContext)).Should().Be(after, "a repeated pass has nothing to return");
+        (await DbContext.Set<FinraListingCoverage>().CountAsync()).Should().Be(0);
         (await Start())
             .Should()
             .BeEquivalentTo(returned, options => options.Excluding(row => row.Listing));
@@ -669,7 +746,18 @@ public class ReusedFundSymbolServiceTests(ParadeDbFixture fixture) : ParadeDbMcp
         await Save();
         await Run();
 
-        (await Partitions()).Should().Equal(later, later, own, own);
+        (await WholeUniversePartitions()).Should().HaveCount(8);
+        (await FilteredPartitions()).Should().Equal(later, later, own, own);
+        var secondCoverage = await DbContext
+            .Set<FinraListingCoverage>()
+            .AsNoTracking()
+            .SingleAsync(row =>
+                row.Dataset == ShortVolumeImportService.Dataset
+                && row.EquityListingId == _fund.Id
+                && row.SourceTicker == Ticker
+            );
+        secondCoverage.OwedFrom.Should().Be(new DateOnly(2023, 9, 15));
+        secondCoverage.OwedThrough.Should().Be(new DateOnly(2023, 12, 31));
         (await Start()).OwedBefore.Should().Be(new DateOnly(2023, 9, 15));
     }
 
@@ -713,9 +801,18 @@ public class ReusedFundSymbolServiceTests(ParadeDbFixture fixture) : ParadeDbMcp
             );
     }
 
-    private Task<List<DateOnly>> Partitions() =>
+    private Task<List<DateOnly>> WholeUniversePartitions() =>
         DbContext
             .Set<FinraImportPartition>()
+            .Where(row => row.ScopeKey == FinraImportScope.WholeUniverseKey)
+            .OrderBy(row => row.PartitionDate)
+            .Select(row => row.PartitionDate)
+            .ToListAsync();
+
+    private Task<List<DateOnly>> FilteredPartitions() =>
+        DbContext
+            .Set<FinraImportPartition>()
+            .Where(row => row.ScopeKey == FinraImportScope.ListingFilterPrefix + "test")
             .OrderBy(row => row.PartitionDate)
             .Select(row => row.PartitionDate)
             .ToListAsync();

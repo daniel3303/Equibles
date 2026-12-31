@@ -19,6 +19,8 @@ public class DocumentTextTools
     private readonly DocumentRepository _documentRepository;
     private readonly IFileManager _fileManager;
     private readonly IDocumentExcerptLinkBuilder _excerptLinkBuilder;
+    private readonly IDocumentMetadataAnnotator _metadataAnnotator;
+    private readonly ILogger<DocumentTextTools> _logger;
     private readonly McpToolRunner _runner;
 
     public DocumentTextTools(
@@ -26,12 +28,15 @@ public class DocumentTextTools
         ErrorManager errorManager,
         IFileManager fileManager,
         ILogger<DocumentTextTools> logger,
-        IDocumentExcerptLinkBuilder excerptLinkBuilder = null
+        IDocumentExcerptLinkBuilder excerptLinkBuilder = null,
+        IDocumentMetadataAnnotator metadataAnnotator = null
     )
     {
         _documentRepository = documentRepository;
         _fileManager = fileManager;
         _excerptLinkBuilder = excerptLinkBuilder;
+        _metadataAnnotator = metadataAnnotator;
+        _logger = logger;
         _runner = new McpToolRunner(logger, errorManager.AsMcpErrorReporter());
     }
 
@@ -50,7 +55,9 @@ public class DocumentTextTools
                     documentId,
                     keyword,
                     maxResults,
-                    _excerptLinkBuilder
+                    _excerptLinkBuilder,
+                    metadataAnnotator: _metadataAnnotator,
+                    logger: _logger
                 ),
             "SearchDocument",
             $"documentId: {documentId}, query: {keyword}, searchMode: exact",
@@ -77,7 +84,8 @@ public class DocumentTextTools
         [Description(
             "Last line, inclusive; omit for 200 lines from startLine. An explicit range over 2,000 lines is cut, with a note on how to continue"
         )]
-            int? endLine = null
+            int? endLine = null,
+        CancellationToken cancellationToken = default
     )
     {
         return _runner.Execute(
@@ -86,7 +94,8 @@ public class DocumentTextTools
                 var (document, lines, error) = await DocumentKeywordScan.LoadDocumentLines(
                     _documentRepository,
                     _fileManager,
-                    documentId
+                    documentId,
+                    cancellationToken
                 );
                 if (error != null)
                     return error;
@@ -134,6 +143,14 @@ public class DocumentTextTools
                 result.AppendLine(
                     $"{DocumentTextFormat.Header(document)} — lines {McpFormat.WholeNumber(startLine)} to {McpFormat.WholeNumber(effectiveEnd)} of {McpFormat.WholeNumber(totalLines)}:"
                 );
+                var annotation = await DocumentKeywordScan.AnnotateOne(
+                    _metadataAnnotator,
+                    document,
+                    _logger,
+                    cancellationToken
+                );
+                if (annotation != null)
+                    result.AppendLine(annotation);
                 if (TableOpeningNotes.TableStartAbove(lines, startLine) is { } tableStart)
                     result.AppendLine(
                         $"_Line {startLine} is inside the table that begins on line {tableStart}; start there for the rows that name its period and columns._"

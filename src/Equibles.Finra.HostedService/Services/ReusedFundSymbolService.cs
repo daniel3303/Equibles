@@ -28,6 +28,7 @@ public class ReusedFundSymbolService
     private readonly EquityIssuerRepository _issuers;
     private readonly BackfillStateRepository _backfillStates;
     private readonly FinraImportPartitionRepository _partitions;
+    private readonly FinraListingCoverageRepository _coverage;
     private readonly ShortInterestSettlementRepository _settlements;
     private readonly ListingSymbolStartDeriver _symbolStarts;
     private readonly TimeProvider _timeProvider;
@@ -40,6 +41,7 @@ public class ReusedFundSymbolService
         EquityIssuerRepository issuers,
         BackfillStateRepository backfillStates,
         FinraImportPartitionRepository partitions,
+        FinraListingCoverageRepository coverage,
         ShortInterestSettlementRepository settlements,
         ListingSymbolStartDeriver symbolStarts,
         TimeProvider timeProvider,
@@ -51,6 +53,7 @@ public class ReusedFundSymbolService
         _issuers = issuers;
         _backfillStates = backfillStates;
         _partitions = partitions;
+        _coverage = coverage;
         _settlements = settlements;
         _symbolStarts = symbolStarts;
         _timeProvider = timeProvider;
@@ -219,7 +222,7 @@ public class ReusedFundSymbolService
         {
             if (!found.Remove(Key(start), out var firstTradedOn))
             {
-                await Lift(start, failsFloors, cancellationToken);
+                await Lift(start, now, failsFloors, cancellationToken);
                 continue;
             }
             kept.Add(start);
@@ -235,7 +238,7 @@ public class ReusedFundSymbolService
             start.ConfirmedAt = null;
         }
         if (_acts)
-            await SettleOwedDates(kept, failsFloors, cancellationToken);
+            await SettleOwedDates(kept, now, failsFloors, cancellationToken);
         foreach (var ((listingId, ticker), firstTradedOn) in found)
             _dbContext.Add(
                 new EquityListingFundSymbolStart
@@ -259,6 +262,7 @@ public class ReusedFundSymbolService
     // changed while the setting was off. Rows already moved stay where they are.
     private async Task SettleOwedDates(
         IReadOnlyCollection<EquityListingFundSymbolStart> starts,
+        DateTime now,
         Dictionary<string, DateTime> failsFloors,
         CancellationToken cancellationToken
     )
@@ -276,7 +280,7 @@ public class ReusedFundSymbolService
             var coveredBefore = contradictedFrom ?? start.StartsOn;
             if (start.OwedBefore is { } owedBefore && coveredBefore < owedBefore)
             {
-                await Reopen(start, coveredBefore, owedBefore, failsFloors, cancellationToken);
+                await Reopen(start, coveredBefore, owedBefore, now, failsFloors, cancellationToken);
                 start.OwedBefore = coveredBefore;
             }
             // Only a start that may act extends the record: one still unconfirmed or contradicted
@@ -291,6 +295,7 @@ public class ReusedFundSymbolService
     // reopened, so a start that owes dates stays, unconfirmed: it can then refuse none before it pays.
     private async Task Lift(
         EquityListingFundSymbolStart start,
+        DateTime now,
         Dictionary<string, DateTime> failsFloors,
         CancellationToken cancellationToken
     )
@@ -306,7 +311,7 @@ public class ReusedFundSymbolService
                 start.ConfirmedAt = null;
                 return;
             }
-            await Reopen(start, withdrawnFrom, owedBefore, failsFloors, cancellationToken);
+            await Reopen(start, withdrawnFrom, owedBefore, now, failsFloors, cancellationToken);
         }
         _dbContext.Remove(start);
     }
@@ -315,14 +320,25 @@ public class ReusedFundSymbolService
         EquityListingFundSymbolStart start,
         DateOnly from,
         DateOnly before,
+        DateTime now,
         Dictionary<string, DateTime> failsFloors,
         CancellationToken cancellationToken
     )
     {
-        var reopened = await SymbolStartPartitions.Reopen(
+        var through = before.AddDays(-1);
+        await SymbolStartPartitions.Owe(
+            _coverage,
+            start.EquityListingId,
+            start.Ticker,
+            from,
+            through,
+            now,
+            cancellationToken
+        );
+        var reopened = await SymbolStartPartitions.ReopenFiltered(
             _partitions,
             from,
-            before.AddDays(-1),
+            through,
             cancellationToken
         );
         var name = FailsArchive.SkippedTickerPrefix + start.Ticker;
@@ -330,13 +346,13 @@ public class ReusedFundSymbolService
         if (!failsFloors.TryGetValue(name, out var earlier) || floor < earlier)
             failsFloors[name] = floor;
         _logger.LogInformation(
-            "Fund start {StartsOn} of {Ticker} on listing {ListingId} moved, lifted or is contradicted; reopened {Count} daily and weekly partitions from {From} to before {Before} and the fails archive from the first",
+            "Fund start {StartsOn} of {Ticker} on listing {ListingId} moved, lifted or is contradicted; marked {From}..{Through} owed, reopened {Count} filtered partitions and the fails archive from the first",
             start.StartsOn,
             start.Ticker,
             start.EquityListingId,
-            reopened,
             from,
-            before
+            through,
+            reopened
         );
     }
 

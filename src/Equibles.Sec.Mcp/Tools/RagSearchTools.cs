@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Text;
 using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
@@ -28,6 +29,7 @@ namespace Equibles.Sec.Mcp.Tools;
 public class RagSearchTools
 {
     private const int MaxExcludedTickers = 25;
+    private const int MaxIncludedTickers = 10;
 
     // Attribute descriptions are compile-time constants, so they cannot enumerate types
     // registered at host startup (DocumentType.Register). They name the built-in filing
@@ -52,6 +54,7 @@ public class RagSearchTools
     private readonly DocumentRepository _documentRepository;
     private readonly IFileManager _fileManager;
     private readonly IDocumentExcerptLinkBuilder _excerptLinkBuilder;
+    private readonly IDocumentMetadataAnnotator _metadataAnnotator;
     private readonly IListingFilingSource _listingFilingSource;
     private readonly ILogger<RagSearchTools> _logger;
     private readonly McpToolRunner _runner;
@@ -62,9 +65,9 @@ public class RagSearchTools
     // Optional: without the fund directory a fund's ticker searches its registrant's filings as a whole.
     private readonly FundSeriesRepository _fundSeriesRepository;
 
-    // The excerpt link builder and listing filing source are optional by design — no framework
-    // registration exists, and the container falls back to null on deployments without a public
-    // viewer or non-US filing registers.
+    // The excerpt link builder, metadata annotator, and listing filing source are optional by design —
+    // no framework registration exists, and the container falls back to null on deployments without a
+    // public viewer, extra document metadata, or non-US filing registers.
     public RagSearchTools(
         IRagManager ragManager,
         ISecDocumentService secDocumentService,
@@ -76,7 +79,8 @@ public class RagSearchTools
         IDocumentExcerptLinkBuilder excerptLinkBuilder = null,
         IListingFilingSource listingFilingSource = null,
         IRetiredTickerSource retiredTickers = null,
-        FundSeriesRepository fundSeriesRepository = null
+        FundSeriesRepository fundSeriesRepository = null,
+        IDocumentMetadataAnnotator metadataAnnotator = null
     )
     {
         _fundSeriesRepository = fundSeriesRepository;
@@ -87,6 +91,7 @@ public class RagSearchTools
         _documentRepository = documentRepository;
         _fileManager = fileManager;
         _excerptLinkBuilder = excerptLinkBuilder;
+        _metadataAnnotator = metadataAnnotator;
         _listingFilingSource = listingFilingSource;
         _logger = logger;
         _runner = new McpToolRunner(logger, errorManager.AsMcpErrorReporter());
@@ -94,7 +99,7 @@ public class RagSearchTools
 
     [McpServerTool(Name = "SearchDocuments", Title = "Search SEC Filings", ReadOnly = true)]
     [Description(
-        "Search SEC filings and earnings-call transcripts with hybrid keyword and semantic retrieval, or with match 'phrase' for only the excerpts containing an exact phrase. Omit ticker to search every company. Returns excerpts with document IDs for SearchDocument or ReadDocumentLines. Use excludeTickers and maxResultsPerCompany only for market-wide discovery; to browse filings newest first without a text query use ListFilings."
+        "Search SEC filings and earnings-call transcripts with hybrid keyword and semantic retrieval, or with match 'phrase' for only the excerpts containing an exact phrase. Pass ticker for one company, tickers for up to 10 companies together, or omit both to search every company. Returns excerpts with document IDs for SearchDocument or ReadDocumentLines. Use excludeTickers for market-wide discovery; to browse filings newest first without a text query use ListFilings."
     )]
     public Task<string> SearchDocuments(
         [Description(
@@ -102,17 +107,19 @@ public class RagSearchTools
         )]
             string query,
         [Description(
-            "Stock ticker, MIC:TICKER for a non-US listing (XPAR:AIR), or a US listing's ID; omit to search every company. A fund's ticker searches that fund's parts of its trust's reports first"
+            "Stock ticker, MIC:TICKER for a non-US listing (XPAR:AIR), or a US listing's ID; omit to search every company (or pass tickers for up to 10). A fund's ticker searches that fund's parts of its trust's reports first"
         )]
             string ticker = null,
         [Description("Excerpts to return (default 5, max 500)")] int maxResults = 5,
         [Description(DocumentTypesDescription)] string[] documentTypes = null,
         [Description("First day, YYYY-MM-DD")] DateTime? startDate = null,
         [Description("Last day, YYYY-MM-DD")] DateTime? endDate = null,
-        [Description("Up to 25 tickers to leave out of a market-wide search; not with ticker")]
+        [Description(
+            "Up to 25 tickers to leave out of a market-wide search; not with ticker or tickers"
+        )]
             string[] excludeTickers = null,
         [Description(
-            "Results per company (default 0, unlimited); a small value such as 2 spreads results across companies"
+            "Results per company (default 0: unlimited market-wide, or spread evenly across tickers); a small value such as 2 spreads results across companies"
         )]
             int maxResultsPerCompany = 0,
         [Description(MaxExcerptCharsDescription)] int maxExcerptChars = 0,
@@ -120,6 +127,10 @@ public class RagSearchTools
             "'ranked' (default): relevance-ranked keyword and semantic search. 'phrase': only excerpts holding the query's words consecutively and in order, ignoring case and punctuation"
         )]
             string match = "ranked",
+        [Description(
+            "Up to 10 tickers (AAPL, XPAR:AIR, or US listing IDs) to search together instead of ticker; not with ticker or excludeTickers"
+        )]
+            string[] tickers = null,
         CancellationToken cancellationToken = default
     )
     {
@@ -132,7 +143,9 @@ public class RagSearchTools
                 return retired.Lead(answer);
             },
             "SearchDocuments",
-            $"ticker: {ticker}, query: {query}",
+            tickers is { Length: > 0 }
+                ? $"tickers: {string.Join(",", tickers)}, query: {query}"
+                : $"ticker: {ticker}, query: {query}",
             lead: ListingIdLead.For(_commonStockRepository, ticker, cancellationToken)
         );
 
@@ -158,6 +171,27 @@ public class RagSearchTools
                 return tickerError;
 
             maxResults = McpLimit.Clamp(maxResults);
+            if (tickers is { Length: > 0 })
+            {
+                if (!string.IsNullOrWhiteSpace(ticker))
+                    return "ticker and tickers cannot be combined.";
+                if (parsedTickers != null)
+                    return "tickers and excludeTickers cannot be combined.";
+
+                return await SearchMultipleCompanies(
+                    query,
+                    tickers,
+                    maxResults,
+                    parsedTypes,
+                    startDate,
+                    endDate,
+                    maxResultsPerCompany,
+                    maxExcerptChars,
+                    searchMatch,
+                    cancellationToken
+                );
+            }
+
             ChunkSearchOutcome outcome;
             string filer = null;
             string filerTicker = null;
@@ -319,7 +353,9 @@ public class RagSearchTools
                         maxResults,
                         _excerptLinkBuilder,
                         maxExcerptChars,
-                        cancellationToken
+                        cancellationToken,
+                        _metadataAnnotator,
+                        _logger
                     );
                     if (!scan.ReadableNoMatch || !DocumentKeywordScan.WarrantsSemanticRescue(query))
                         return scan.Text;
@@ -1070,4 +1106,225 @@ public class RagSearchTools
 
     private static DateOnly? ToDateOnly(DateTime? value) =>
         value.HasValue ? DateOnly.FromDateTime(value.Value) : null;
+
+    private sealed record ResolvedCompanySearch(
+        string Requested,
+        EquityIssuer Stock,
+        string Filer,
+        string FilerTicker,
+        string Fund,
+        RetiredTickerMatch Retired
+    );
+
+    private const string ContextLeadHeader = "Relevant financial document excerpts:";
+
+    private async Task<string> SearchMultipleCompanies(
+        string query,
+        string[] tickers,
+        int maxResults,
+        IReadOnlyCollection<DocumentType> parsedTypes,
+        DateTime? startDate,
+        DateTime? endDate,
+        int maxResultsPerCompany,
+        int maxExcerptChars,
+        SearchMatch searchMatch,
+        CancellationToken cancellationToken
+    )
+    {
+        if (tickers.Length > MaxIncludedTickers)
+            return $"At most {MaxIncludedTickers} tickers per SearchDocuments call — split a larger list into separate calls.";
+
+        var cleaned = new List<string>(tickers.Length);
+        foreach (var entry in tickers)
+        {
+            if (string.IsNullOrWhiteSpace(entry))
+                return "tickers cannot contain blank entries.";
+            cleaned.Add(entry.Trim());
+        }
+
+        var resolved = new List<ResolvedCompanySearch>();
+        var seenScopes = new Dictionary<(Guid IssuerId, string Fund), string>();
+        var foldedAliases = new List<(string Alias, string Kept)>();
+        var unresolved = new List<(string Input, string Error)>();
+        var seenUnresolved = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var entry in cleaned)
+        {
+            var (stock, venue, filer, _, retiredMatch, filerError) = await ResolveFiler(
+                entry,
+                RetiredTickerRead.FilingSearch,
+                cancellationToken: cancellationToken
+            );
+            if (filerError != null)
+            {
+                if (seenUnresolved.Add(entry))
+                    unresolved.Add((entry, filerError));
+                continue;
+            }
+
+            var filerTicker = TickerOf(filer, stock);
+            var fund =
+                venue == null && retiredMatch == null
+                    ? await ResolveFund(FundTickerOf(entry, stock), stock.Id, cancellationToken)
+                    : null;
+            var key = (stock.Id, fund);
+            if (seenScopes.TryGetValue(key, out var keptLabel))
+            {
+                if (!string.Equals(entry, keptLabel, StringComparison.OrdinalIgnoreCase))
+                    foldedAliases.Add((entry, keptLabel));
+                continue;
+            }
+
+            seenScopes[key] = filerTicker;
+            resolved.Add(
+                new ResolvedCompanySearch(entry, stock, filer, filerTicker, fund, retiredMatch)
+            );
+        }
+
+        if (resolved.Count == 0)
+            return string.Join("\n", unresolved.Select(u => u.Error));
+
+        var perCompany =
+            maxResultsPerCompany > 0
+                ? Math.Min(maxResultsPerCompany, maxResults)
+                : Math.Max(1, (int)Math.Ceiling((double)maxResults / resolved.Count));
+        var targets = resolved
+            .Select(item => new CompanySearchTarget(item.Filer, item.Fund))
+            .ToList();
+        var results = await _ragManager.SearchRelevantChunksByCompaniesDetailed(
+            query,
+            targets,
+            perCompany,
+            parsedTypes,
+            ToDateOnly(startDate),
+            ToDateOnly(endDate),
+            broadenSparseResults: true,
+            match: searchMatch,
+            cancellationToken: cancellationToken
+        );
+
+        if (results.All(result => result.TimedOut && result.Chunks.Count == 0))
+            throw new McpToolFaultException(
+                SearchTimeoutAdvice.For(scoped: true, searchMatch, query),
+                null,
+                McpToolErrorReason.Timeout
+            );
+
+        var hasFilters = startDate.HasValue || endDate.HasValue || parsedTypes is { Count: > 0 };
+        var body = new StringBuilder();
+        var outcomes = new List<string>(resolved.Count);
+        var totalExcerpts = 0;
+
+        for (var i = 0; i < resolved.Count; i++)
+        {
+            var item = resolved[i];
+            var result = results[i];
+            var label = item.FilerTicker;
+            if (result.Chunks.Count > 0)
+            {
+                var context = await _ragManager.BuildContext(
+                    result.Chunks,
+                    includeDocumentIds: true,
+                    maxExcerptChars: maxExcerptChars,
+                    includeExcerptLinks: true,
+                    query: query,
+                    cancellationToken: cancellationToken
+                );
+                if (totalExcerpts > 0)
+                    context = StripContextLeadHeader(context);
+                if (item.Retired != null)
+                    context = item.Retired.Lead(context);
+                if (body.Length > 0 && !body.ToString().EndsWith('\n'))
+                    body.AppendLine();
+                body.Append(context);
+                totalExcerpts += result.Chunks.Count;
+
+                var note =
+                    result.Unread ? " (partial — some fund passages could not be read)"
+                    : result.TimedOut || result.Incomplete ? " (partial — search ran out of time)"
+                    : "";
+                outcomes.Add($"- {label}: {result.Chunks.Count} excerpt(s){note}");
+            }
+            else if (result.TimedOut)
+            {
+                outcomes.Add(
+                    $"- {label}: not searched or timed out (retry with fewer tickers or narrower filters)"
+                );
+            }
+            else if (result.Unread)
+            {
+                outcomes.Add($"- {label}: fund passages could not be read");
+            }
+            else
+            {
+                var scopeNote = hasFilters
+                    ? await DescribeEmptyFilteredScope(
+                        item.Filer,
+                        item.FilerTicker,
+                        startDate,
+                        endDate,
+                        parsedTypes,
+                        cancellationToken
+                    )
+                    : null;
+                var retiredSuffix = string.IsNullOrWhiteSpace(item.Retired?.Note)
+                    ? ""
+                    : $" ({item.Retired.Note})";
+                outcomes.Add(
+                    scopeNote != null
+                        ? $"- {label}: {scopeNote}{retiredSuffix}"
+                        : $"- {label}: no matching excerpts{retiredSuffix}"
+                );
+            }
+        }
+
+        if (totalExcerpts == 0)
+        {
+            if (
+                searchMatch != SearchMatch.Phrase
+                && results.All(result => !result.TimedOut && !result.Unread)
+            )
+            {
+                AnswerOutcome.Mark(
+                    AnswerOutcome.NoData,
+                    string.Join(",", resolved.Select(item => item.FilerTicker))
+                );
+                AnswerOutcome.MarkQuery(query);
+            }
+            body.AppendLine("No matching excerpts found for the requested companies.");
+            body.AppendLine();
+        }
+        else if (!body.ToString().EndsWith("\n\n", StringComparison.Ordinal))
+        {
+            body.AppendLine();
+        }
+
+        body.AppendLine(
+            $"**Company outcomes** (grouped in requested order, up to {perCompany} excerpt(s) per company):"
+        );
+        foreach (var line in outcomes)
+            body.AppendLine(line);
+        foreach (var (alias, kept) in foldedAliases)
+            body.AppendLine($"- {alias}: same issuer as {kept} (searched once)");
+
+        if (unresolved.Count > 0)
+        {
+            body.AppendLine();
+            body.AppendLine("**Not found:**");
+            foreach (var (input, error) in unresolved)
+                body.AppendLine($"- {input}: {error}");
+        }
+
+        return body.ToString().TrimEnd();
+    }
+
+    private static string StripContextLeadHeader(string context)
+    {
+        if (
+            string.IsNullOrEmpty(context)
+            || !context.StartsWith(ContextLeadHeader, StringComparison.Ordinal)
+        )
+            return context;
+        return context[ContextLeadHeader.Length..].TrimStart('\r', '\n');
+    }
 }

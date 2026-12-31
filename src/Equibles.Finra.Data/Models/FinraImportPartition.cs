@@ -15,5 +15,7 @@ public class FinraImportPartition
     [MaxLength(80)]
     public string ScopeKey { get; set; }
 
+    public DateTime? FirstImportedAt { get; set; }
+
     public DateTime ImportedAt { get; set; } = DateTime.UtcNow;
 }

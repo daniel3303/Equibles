@@ -175,12 +175,14 @@ public class DocumentTextCaptureTests
             .GetMethod(nameof(DocumentTextTools.ReadDocumentLines))!
             .GetParameters();
 
-        parameters.Should().HaveCount(3);
+        parameters.Should().HaveCount(4);
         parameters[0].IsOptional.Should().BeFalse();
         parameters[1].IsOptional.Should().BeTrue();
         parameters[1].DefaultValue.Should().Be(1);
         parameters[2].IsOptional.Should().BeTrue();
         parameters[2].DefaultValue.Should().BeNull();
+        parameters[3].ParameterType.Should().Be(typeof(CancellationToken));
+        parameters[3].IsOptional.Should().BeTrue();
     }
 
     [Theory]
