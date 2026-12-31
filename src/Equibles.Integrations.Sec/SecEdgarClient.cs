@@ -162,7 +162,7 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
         var url = $"{FilesBaseUrl}/files/company_tickers_exchange.json";
         _logger.LogDebug("Requesting: {Url}", url);
 
-        var capture = new SecTickerDirectoryCapture(new Uri(url), DateTime.UtcNow);
+        var capture = new SecTickerDirectoryCapture(new Uri(url), _clock.GetUtcNow().UtcDateTime);
         CompanyTickersResponse directory;
         try
         {
@@ -173,7 +173,7 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
                     capture = capture with
                     {
                         RequestsSent = capture.RequestsSent + 1,
-                        LastRequestSentAt = DateTime.UtcNow,
+                        LastRequestSentAt = _clock.GetUtcNow().UtcDateTime,
                     }
             );
             response.EnsureSuccessStatusCode();
@@ -181,7 +181,7 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
             var content = await response.Content.ReadAsStringAsync();
             capture = capture with
             {
-                CompletedAt = DateTime.UtcNow,
+                CompletedAt = _clock.GetUtcNow().UtcDateTime,
                 Sha256 = Convert.ToHexString(SHA256.HashData(bytes)),
                 LastModified = HeaderAsSent(response.Content.Headers, "Last-Modified"),
                 ETag = HeaderAsSent(response.Headers, "ETag"),
@@ -193,7 +193,7 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
             await _tickerDirectorySink.Captured(
                 capture with
                 {
-                    CompletedAt = capture.CompletedAt ?? DateTime.UtcNow,
+                    CompletedAt = capture.CompletedAt ?? _clock.GetUtcNow().UtcDateTime,
                     Failure = exception,
                     Abandoned =
                         IsStopping(CancellationToken.None)
@@ -1562,7 +1562,7 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
 
         if (response.Headers.RetryAfter?.Date is { } date)
         {
-            var wait = date - DateTimeOffset.UtcNow;
+            var wait = date - _clock.GetUtcNow();
             if (wait <= TimeSpan.Zero)
             {
                 return TimeSpan.Zero;
@@ -1583,7 +1583,7 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
 
         if (response.Headers.RetryAfter?.Date is { } date)
         {
-            var wait = date - DateTimeOffset.UtcNow;
+            var wait = date - _clock.GetUtcNow();
             if (wait > TimeSpan.Zero)
             {
                 return wait > MaxRetryDelay ? MaxRetryDelay : wait;

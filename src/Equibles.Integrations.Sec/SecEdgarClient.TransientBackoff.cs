@@ -87,7 +87,15 @@ public partial class SecEdgarClient
             using var nested = new BackoffWork(null, TimeSpan.Zero, cancellationToken);
             await run();
         }
+        // The run's failures are its own, except running out of memory, which nothing may carry on after,
+        // and the cancellation of a real stop. A time-out inside the run is no stop.
         catch (Exception ex)
+            when (ex is not OutOfMemoryException
+                && (
+                    ex is not OperationCanceledException
+                    || !cancellationToken.IsCancellationRequested
+                )
+            )
         {
             if (!cancellationToken.IsCancellationRequested)
                 _logger.LogWarning(

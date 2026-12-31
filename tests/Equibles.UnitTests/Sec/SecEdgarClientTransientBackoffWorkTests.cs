@@ -112,7 +112,7 @@ public class SecEdgarClientTransientBackoffWorkTests
                 LogLevel.Warning,
                 Arg.Any<EventId>(),
                 Arg.Any<object>(),
-                Arg.Any<InvalidOperationException>(),
+                Arg.Is<InvalidOperationException>(failure => failure != null),
                 Arg.Any<Func<object, Exception, string>>()
             );
     }
@@ -125,6 +125,79 @@ public class SecEdgarClientTransientBackoffWorkTests
 
         using (Scope(() => throw new TaskCanceledException("timeout")))
             (await Read(handler)).Should().Be("body");
+    }
+
+    // Nothing may carry on after the process ran out of memory, so that failure is never logged away.
+    [Fact]
+    public async Task Request_TheWorkRunsOutOfMemory_EndsWithThatFailureAndFreesTheScope()
+    {
+        // Thrown by hand, so no memory is exhausted.
+        var outOfMemory = new OutOfMemoryException("simulated");
+        var handler = new Handler(_clock) { Fail = _ => Failure() };
+        var isOutOfMemory = true;
+
+        using var work = Scope(() => isOutOfMemory ? throw outOfMemory : Record());
+        var read = () => Read(handler);
+
+        (await read.Should().ThrowAsync<OutOfMemoryException>())
+            .Which.Should()
+            .BeSameAs(outOfMemory);
+        handler.At.Should().Equal(0);
+
+        isOutOfMemory = false;
+        await Read(new Handler(_clock) { Fail = n => n <= 1 ? Failure() : null });
+        _runs.Should().Equal(0);
+    }
+
+    [Fact]
+    public async Task Request_TheWorkFailsAsTheCallerStops_IsStoppedWithoutAWarningAndFreesTheScope()
+    {
+        using var caller = new CancellationTokenSource();
+        var handler = new Handler(_clock) { Fail = _ => Failure() };
+
+        using var work = Scope(() =>
+        {
+            if (caller.IsCancellationRequested)
+                return Record();
+            caller.Cancel();
+            throw new InvalidOperationException("poll failed");
+        });
+        var read = () => Read(handler, caller: caller.Token);
+
+        await read.Should().ThrowAsync<OperationCanceledException>();
+        handler.At.Should().Equal(0);
+        _logger
+            .DidNotReceive()
+            .Log(
+                LogLevel.Warning,
+                Arg.Any<EventId>(),
+                Arg.Any<object>(),
+                Arg.Is<InvalidOperationException>(failure => failure != null),
+                Arg.Any<Func<object, Exception, string>>()
+            );
+
+        await Read(new Handler(_clock) { Fail = n => n <= 1 ? Failure() : null });
+        _runs.Should().Equal(0);
+    }
+
+    [Fact]
+    public async Task Request_TheWorkIsCancelledByAStop_EndsWithThatCancellation()
+    {
+        using var caller = new CancellationTokenSource();
+        var cancelled = new OperationCanceledException("stopped");
+        var handler = new Handler(_clock) { Fail = _ => Failure() };
+
+        using var work = Scope(() =>
+        {
+            caller.Cancel();
+            throw cancelled;
+        });
+        var read = () => Read(handler, caller: caller.Token);
+
+        (await read.Should().ThrowAsync<OperationCanceledException>())
+            .Which.Should()
+            .BeSameAs(cancelled);
+        handler.At.Should().Equal(0);
     }
 
     public enum Stop
@@ -421,6 +494,33 @@ public class SecEdgarClientTransientBackoffWorkTests
             return (ExecutionContext.Capture(), new WeakReference(owner));
     }
 
+    // The date EDGAR names is read against the client's own clock, which runs months behind the real one here.
+    [Theory]
+    [InlineData(HttpStatusCode.BadGateway)]
+    [InlineData(HttpStatusCode.TooManyRequests)]
+    public async Task Request_RetryAfterADate_WaitsUntilThatDateOnTheClientsClock(
+        HttpStatusCode status
+    )
+    {
+        var handler = new Handler(_clock)
+        {
+            Fail = n =>
+            {
+                if (n > 1)
+                    return null;
+                var response = Failure(status);
+                response.Headers.RetryAfter = new RetryConditionHeaderValue(
+                    _clock.GetUtcNow().AddSeconds(7)
+                );
+                return response;
+            },
+        };
+
+        await Read(handler);
+
+        handler.At.Should().Equal(0, 7);
+    }
+
     // A clock set back mid-wait must not stretch the wait.
     [Fact]
     public async Task Request_WallClockSetBackDuringTheWait_KeepsTheBackoff()
@@ -483,7 +583,7 @@ public class SecEdgarClientTransientBackoffWorkTests
         var lifetime = Substitute.For<IHostApplicationLifetime>();
         lifetime.ApplicationStopping.Returns(host);
         return new SecEdgarClient(
-            new RateLimiter(10_000, TimeSpan.FromSeconds(1)),
+            new RateLimiter(_clock, 10_000, TimeSpan.FromSeconds(1)),
             new HttpClient(handler),
             _logger,
             new ConfigurationBuilder()
