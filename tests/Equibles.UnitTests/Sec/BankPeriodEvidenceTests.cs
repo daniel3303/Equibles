@@ -75,12 +75,9 @@ public class BankPeriodEvidenceTests
         var evidence =
             heldFilings == null
                 ? BankSumProof.Of(facts).Periods
-                : BankSumProof.OfWithOwnership(
-                    facts,
-                    [],
-                    signedFilings: [],
-                    heldFilings: heldFilings
-                ).Periods;
+                : BankSumProof
+                    .OfWithOwnership(facts, [], signedFilings: [], heldFilings: heldFilings)
+                    .Periods;
         return FourthQuarterProof.ReadBankPeriods(
             Newest(new(2011, 12, 31), 350, 380),
             [
