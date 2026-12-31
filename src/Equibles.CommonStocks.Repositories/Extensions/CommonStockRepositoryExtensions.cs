@@ -410,7 +410,7 @@ public static class CommonStockRepositoryExtensions
             main is { MarketCountryCode: "US" }
             && !main.WasReferenceListed
             && !line.WasReferenceListed
-            && !IsFundRegistrant(stock)
+            && !UsEquityDirectory.IsFundRegistrant(stock)
             ? (stock, main.Ticker, null)
             : (
                 null,
@@ -419,19 +419,10 @@ public static class CommonStockRepositoryExtensions
             );
     }
 
-    // A series can leave the market before its own listing ever acquires a reference flag. The SEC's issuer type or
-    // two US reference listings establish a fund registrant even when neither the requested nor main line carries one.
-    private static bool IsFundRegistrant(EquityIssuer stock) =>
-        string.Equals(stock.EntityType, "investment", StringComparison.OrdinalIgnoreCase)
-        || stock
-            .Securities.SelectMany(security => security.Listings)
-            .Where(listing => listing.MarketCountryCode == "US" && listing.IsReferenceListed)
-            .Skip(1)
-            .Any();
-
     /// <summary>
     /// What a bare ticker no current US issuer answers held before, read from retired US listings under the
-    /// literal and the dash-folded spelling: the one former issuer's new US ticker or its delisting, or a note that
+    /// literal and the dash-folded spelling: the one former issuer's new US ticker or its delisting (always the delisting
+    /// for a fund whose issuer's main line is another security, a sibling fund), or a note that
     /// several former issuers held it, naming each one's listing. A <see cref="UsListingId"/> describes that listing. A
     /// venue symbol, a listing that trades, or a ticker nothing retired carried, returns None.
     /// </summary>
@@ -445,18 +436,21 @@ public static class CommonStockRepositoryExtensions
         if (UsListingId.TryParse(ticker, out var listingId))
         {
             var (company, line) = await repository.ResolveUsListingById(listingId);
-            return line is { Active: false }
-                ? new RetiredUsTickerInfo(
-                    true,
-                    WhereItWent(
-                        line.Ticker,
-                        line.Ticker,
-                        company.Name,
-                        UsEquityDirectory.MainLine(company),
-                        line.DelistedOn
-                    )
+            if (line is not { Active: false })
+                return RetiredUsTickerInfo.None;
+            var main = UsEquityDirectory.MainLine(company);
+            return new RetiredUsTickerInfo(
+                true,
+                WhereItWent(
+                    line.Ticker,
+                    line.Ticker,
+                    company.Name,
+                    main,
+                    main?.EquitySecurityId == line.EquitySecurityId
+                        || !UsEquityDirectory.IsFundRegistrant(company),
+                    line.DelistedOn
                 )
-                : RetiredUsTickerInfo.None;
+            );
         }
         var normalized = TickerNormalizer.Normalize(ticker);
         if (normalized == null)
@@ -488,6 +482,13 @@ public static class CommonStockRepositoryExtensions
                 {
                     candidate.Name,
                     Presentation = UsEquityDirectory.MainLine(candidate),
+                    MainLineSucceeds = !UsEquityDirectory.IsFundRegistrant(candidate)
+                        || !candidate.Securities.Any(security =>
+                            security.Id != UsEquityDirectory.MainLine(candidate).EquitySecurityId
+                            && security.Listings.Any(listing =>
+                                listing.MarketCountryCode == "US" && listing.Ticker == spelling
+                            )
+                        ),
                     DelistedOn = candidate
                         .Securities.SelectMany(security => security.Listings)
                         .Where(listing =>
@@ -502,7 +503,14 @@ public static class CommonStockRepositoryExtensions
                 .FirstAsync();
             return new RetiredUsTickerInfo(
                 true,
-                WhereItWent(shown, spelling, former.Name, former.Presentation, former.DelistedOn)
+                WhereItWent(
+                    shown,
+                    spelling,
+                    former.Name,
+                    former.Presentation,
+                    former.MainLineSucceeds,
+                    former.DelistedOn
+                )
             );
         }
         return RetiredUsTickerInfo.None;
@@ -538,15 +546,17 @@ public static class CommonStockRepositoryExtensions
             : $"{reply} {lead}: {string.Join("; ", candidates.Take(MaxNamedCandidates))}"
                 + (candidates.Count > MaxNamedCandidates ? ", among others." : ".");
 
-    // A company that trades under another US ticker now is named by it; otherwise the line was delisted.
+    // A company that trades under another US ticker now is named by it, unless that line is a sibling fund's; otherwise
+    // the line was delisted.
     private static string WhereItWent(
         string symbol,
         string ticker,
         string companyName,
         EquityListing main,
+        bool mainSucceeds,
         DateOnly? delistedOn
     ) =>
-        main is { MarketCountryCode: "US", Active: true } && main.Ticker != ticker
+        mainSucceeds && main is { MarketCountryCode: "US", Active: true } && main.Ticker != ticker
             ? $"US listing '{symbol}' is now listed as '{main.Ticker}' ({companyName})."
         : delistedOn is { } day
             ? $"US listing '{symbol}' ({companyName}) was delisted on {day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)}."

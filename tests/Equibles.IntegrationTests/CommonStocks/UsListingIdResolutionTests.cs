@@ -118,6 +118,110 @@ public class UsListingIdResolutionTests : IDisposable
             );
     }
 
+    // The funds of one registrant are different securities: a closed one never became the registrant's main fund.
+    [Theory]
+    [InlineData("investment", 1)]
+    [InlineData("Investment", 0)]
+    [InlineData("other", 2)]
+    [InlineData(null, 2)]
+    public async Task ClosedFund_IsNeverNamedAsItsRegistrantsMainFund(
+        string entityType,
+        int referenceCount
+    )
+    {
+        string[] references = ["ZQMAIN", "ZQNEXT"];
+        var trust = EquityIssuerSeed.Create(
+            Ticker: "ZQMAIN",
+            Name: "Example Fund Trust",
+            Cik: "4301",
+            EntityType: entityType,
+            SecondaryTickers: ["ZQNEXT"],
+            ReferenceTickers: [.. references[..referenceCount]]
+        );
+        var contested = Retire(trust, "ZQSHUT", new DateOnly(2020, 6, 9));
+        var alone = Retire(trust, "ZQLONE", new DateOnly(2021, 3, 4));
+        var departed = Departed("ZQSHUT", "Departed Corp", "4302", new DateOnly(2004, 5, 6));
+        await Seed(trust, departed);
+        var claimants =
+            $"Departed Corp (ZQSHUT), delisted on 2004-05-06, listing ID {Id(departed)}; "
+            + $"Example Fund Trust (ZQSHUT), delisted on 2020-06-09, listing ID {contested.Id}.";
+
+        (await _repository.ResolveByTickerIncludingDelisted("ZQSHUT"))
+            .Error.Should()
+            .Be($"Listed security 'ZQSHUT' is ambiguous. Name the listing by its ID: {claimants}");
+        (await _repository.DescribeRetiredUsTicker("ZQSHUT")).Note.Should().EndWith(claimants);
+        (await _repository.DescribeRetiredUsTicker($"{contested.Id}"))
+            .Note.Should()
+            .Be("US listing 'ZQSHUT' (Example Fund Trust) was delisted on 2020-06-09.");
+        foreach (var name in new[] { "ZQLONE", $"{alone.Id}" })
+            (await _repository.DescribeRetiredUsTicker(name))
+                .Note.Should()
+                .Be("US listing 'ZQLONE' (Example Fund Trust) was delisted on 2021-03-04.");
+        (await _repository.ResolveByTicker("ZQMAIN")).Stock!.Id.Should().Be(trust.Id);
+    }
+
+    // Two listings of one security are one fund, so its new ticker is proven, unless a sibling fund had the old one too.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RenamedFund_IsNamedByItsNewTickerWhereTheSecurityProvesIt(
+        bool siblingHadTheTicker
+    )
+    {
+        var trust = EquityIssuerSeed.Create(
+            Ticker: "ZQNEW",
+            Name: "Example Fund Trust",
+            Cik: "4311",
+            EntityType: "investment"
+        );
+        var former = AddLine(trust.Presentation.Listing.Security, "ZQOLD");
+        if (siblingHadTheTicker)
+        {
+            var sibling = new EquitySecurity { Issuer = trust, EquityIssuerId = trust.Id };
+            trust.Securities.Add(sibling);
+            AddLine(sibling, "ZQOLD").DelistedOn = new DateOnly(2012, 2, 3);
+        }
+        await Seed(trust);
+        const string Renamed = "US listing 'ZQOLD' is now listed as 'ZQNEW' (Example Fund Trust).";
+
+        (await _repository.DescribeRetiredUsTicker($"{former.Id}")).Note.Should().Be(Renamed);
+        (await _repository.DescribeRetiredUsTicker("ZQOLD"))
+            .Note.Should()
+            .Be(
+                siblingHadTheTicker
+                    ? "US listing 'ZQOLD' (Example Fund Trust) was delisted on 2012-02-03."
+                    : Renamed
+            );
+
+        await Seed(Departed("ZQOLD", "Departed Corp", "4312", new DateOnly(2004, 5, 6)));
+        (await _repository.DescribeRetiredUsTicker("ZQOLD"))
+            .Note.Should()
+            .Contain($"Example Fund Trust (ZQOLD), now listed as ZQNEW, listing ID {former.Id}");
+    }
+
+    // One exchange-traded product does not make a registrant a fund, and a company's new line can be a new security.
+    [Theory]
+    [InlineData(null)]
+    [InlineData("operating")]
+    public async Task RenamedCompany_IsNamedByItsNewTicker(string entityType)
+    {
+        var company = EquityIssuerSeed.Create(
+            Ticker: "ZQNEW",
+            Name: "Renamed Co",
+            Cik: "4321",
+            EntityType: entityType,
+            SecondaryTickers: ["ZQNOTE"],
+            ReferenceTickers: ["ZQNOTE"]
+        );
+        var former = Retire(company, "ZQOLD", new DateOnly(2020, 6, 1));
+        await Seed(company);
+
+        foreach (var name in new[] { "ZQOLD", $"{former.Id}" })
+            (await _repository.DescribeRetiredUsTicker(name))
+                .Note.Should()
+                .Be("US listing 'ZQOLD' is now listed as 'ZQNEW' (Renamed Co).");
+    }
+
     [Fact]
     public async Task MoreThanFiveFormerOwners_NamesTheFirstFiveAndSaysThereAreMore()
     {
@@ -369,6 +473,29 @@ public class UsListingIdResolutionTests : IDisposable
 
     private static EquityIssuer Trading(string ticker, string name, string cik) =>
         EquityIssuerSeed.Create(Ticker: ticker, Name: name, Cik: cik);
+
+    // A line of its own security, as the directory sync stores each symbol.
+    private static EquityListing Retire(EquityIssuer issuer, string ticker, DateOnly on)
+    {
+        var line = UsEquityDirectory.GetOrAddListing(issuer, ticker);
+        line.Active = false;
+        line.DelistedOn = on;
+        return line;
+    }
+
+    private static EquityListing AddLine(EquitySecurity security, string ticker)
+    {
+        var line = new EquityListing
+        {
+            Security = security,
+            EquitySecurityId = security.Id,
+            Ticker = ticker,
+            MarketCountryCode = "US",
+            Active = false,
+        };
+        security.Listings.Add(line);
+        return line;
+    }
 
     private static string Id(EquityIssuer issuer) => issuer.Presentation.Listing.Id.ToString();
 
