@@ -463,18 +463,15 @@ public class DelayedTradeScraperWorker(
         var skippedSessions = services.GetRequiredService<SkippedSessionService>();
         state.GapWorkPending = false;
 
-        var pruned = importer.PruneClosingSessions(market, localDate);
-        var expiredCandidates = pruned
-            .Concat(state.OwedSessions.Where(day => day < fromDate))
-            .Distinct()
-            .OrderBy(day => day)
-            .ToList();
         await ReportExpiredUnsettled(
             skippedSessions,
+            importer,
             market,
             state,
-            expiredCandidates,
-            retentionDays,
+            importer
+                .ExpiredClosingSessions(market, localDate)
+                .Concat(state.OwedSessions.Where(day => day < fromDate)),
+            localDate,
             stoppingToken
         );
 
@@ -654,9 +651,18 @@ public class DelayedTradeScraperWorker(
             fromDate,
             stoppingToken
         );
+        await TrackOwed(skippedSessions, market, state, localDate, stoppingToken);
+        var acknowledged = (
+            await partitions
+                .GetByScope(DelayedTradeDataset.SessionGap, market.Code)
+                .Where(gap => gap.PartitionDate >= fromDate)
+                .Select(gap => gap.PartitionDate)
+                .ToListAsync(stoppingToken)
+        ).ToHashSet();
         // Once the venue's own file of a later session settled whole, the venue has moved past a lost session: it is a
         // gap of the past, never a sign that today's file is stale. A partial or fallback-sourced later session proves
-        // nothing, as the file may still flip to the lost one.
+        // nothing, as the file may still flip to the lost one; a gap acknowledged before stays one whatever becomes of the
+        // marker that proved it.
         foreach (var day in lostDueSessions.ToList())
         {
             var passedBy = markersInWindow.FirstOrDefault(marker =>
@@ -664,7 +670,7 @@ public class DelayedTradeScraperWorker(
                 && marker.UnreadFileCount == 0
                 && !IsFallbackMarker(marker, currentUrls)
             );
-            if (passedBy == null)
+            if (passedBy == null && !acknowledged.Contains(day))
                 continue;
             lostDueSessions.Remove(day);
             var gapError = await AcknowledgeSkipped(
@@ -789,10 +795,11 @@ public class DelayedTradeScraperWorker(
         {
             await ReportExpiredUnsettled(
                 services.GetRequiredService<SkippedSessionService>(),
+                services.GetRequiredService<DelayedTradeImportService>(),
                 market,
                 state,
                 result.ExpiredClosingSessions,
-                Math.Max(1, options.Value.ClosingSessionRetentionDays),
+                localDate,
                 stoppingToken
             );
         }
@@ -835,25 +842,41 @@ public class DelayedTradeScraperWorker(
         }
     }
 
-    // One day's failure leaves only that day to retry.
+    // One day's failure leaves only that day to retry. Kept files past retention are dropped once every expired session is
+    // accounted for, and the owed sessions of an earlier process are read back, so a restart loses none.
     private async Task ReportExpiredUnsettled(
         SkippedSessionService skippedSessions,
+        DelayedTradeImportService importer,
         EquityMarket market,
         DelayedTradeMarketState state,
-        IReadOnlyList<DateOnly> candidates,
-        int retentionDays,
+        IEnumerable<DateOnly> candidates,
+        DateOnly localDate,
         CancellationToken stoppingToken
     )
     {
-        foreach (var day in candidates.Union(state.UnacknowledgedExpiredSessions).ToList())
+        var retentionDays = Math.Max(1, options.Value.ClosingSessionRetentionDays);
+        var pending = state.UnacknowledgedExpiredSessions;
+        pending.UnionWith(candidates);
+        try
+        {
+            var owed = await skippedSessions.TrackOwed(market, pending, stoppingToken);
+            pending.UnionWith(owed.Where(day => day < localDate.AddDays(-retentionDays)));
+        }
+        catch (Exception exception)
+            when (exception is not OperationCanceledException
+                || !stoppingToken.IsCancellationRequested
+            )
+        {
+            await ReportGapFailure(market, state, "tracking", exception);
+        }
+        foreach (var day in pending.Order().ToList())
         {
             state.OwedSessions.Remove(day);
             state.KeptOwedSessions.Remove(day);
-            state.UnacknowledgedExpiredSessions.Add(day);
             try
             {
                 await skippedSessions.AcknowledgeExpired(market, day, retentionDays, stoppingToken);
-                state.UnacknowledgedExpiredSessions.Remove(day);
+                pending.Remove(day);
             }
             catch (Exception exception)
                 when (exception is not OperationCanceledException
@@ -862,6 +885,33 @@ public class DelayedTradeScraperWorker(
             {
                 await ReportGapFailure(market, state, $"{day:yyyy-MM-dd}", exception);
             }
+        }
+        if (pending.Count == 0)
+            importer.PruneClosingSessions(market, localDate);
+    }
+
+    private async Task TrackOwed(
+        SkippedSessionService skippedSessions,
+        EquityMarket market,
+        DelayedTradeMarketState state,
+        DateOnly localDate,
+        CancellationToken stoppingToken
+    )
+    {
+        try
+        {
+            await skippedSessions.TrackOwed(
+                market,
+                state.OwedSessions.Where(day => day < localDate),
+                stoppingToken
+            );
+        }
+        catch (Exception exception)
+            when (exception is not OperationCanceledException
+                || !stoppingToken.IsCancellationRequested
+            )
+        {
+            await ReportGapFailure(market, state, "tracking", exception);
         }
     }
 

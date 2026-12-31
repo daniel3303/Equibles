@@ -676,4 +676,92 @@ public class DelayedTradeStaleFallbackPostgresTests(ParadeDbFixture fixture)
             (await context.Set<Error>().CountAsync()).Should().Be(1);
         }
     }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task WithdrawingAProvisionalBar_WaitsForAFeedWritingTheRow_AndLeavesTheFeedsBar(
+        bool feedTakesTheRow
+    )
+    {
+        var issuer = EquityIssuerSeed.Create(
+            Ticker: "EDP",
+            Name: "EDP",
+            Isin: "PTEDP0AM0009",
+            MarketCountryCode: "PT",
+            MarketIdentifierCode: "XLIS",
+            IdentityState: EquityIdentityState.Verified,
+            TradingCurrency: "EUR",
+            QuoteUnitMultiplier: 1m
+        );
+        issuer.Securities.SelectMany(security => security.Listings).Single().IdentitySourceUrl =
+            "https://live.euronext.com/test-directory";
+        await using (var seed = fixture.CreateDbContext())
+        {
+            seed.Add(issuer);
+            await seed.SaveChangesAsync();
+        }
+        await using var provider = BuildServices(
+            new SwitchableSource(),
+            new DelayedTradeScraperOptions { PartCacheDirectory = _cacheRoot }
+        );
+        var writer = provider.GetRequiredService<DelayedTradeBarWriter>();
+        var session = new DateOnly(2026, 9, 15);
+        DelayedTradeListingReference listing;
+        await using (var scope = provider.CreateAsyncScope())
+            listing = await scope
+                .ServiceProvider.GetRequiredService<LatestDelayedTradeRepository>()
+                .GetVerifiedListings(["XLIS"])
+                .SingleAsync();
+        var inserted = await writer.InsertProvisional(
+            listing,
+            new LatestDelayedTrade
+            {
+                EquityListingId = listing.EquityListingId,
+                Isin = listing.Isin,
+                Mic = "XLIS",
+                Currency = "EUR",
+                SourceKey = "euronext",
+                MarketCode = Lisbon.Code,
+                SessionDate = session,
+                SessionOpen = 4.61m,
+                SessionHigh = 4.65m,
+                SessionLow = 4.6m,
+                LastPrice = 4.62m,
+                Volume = 100,
+                SourceUrl = "https://live.euronext.com/file",
+                TermsUrl = EuronextDelayedTradeTerms.TermsUrl,
+            },
+            session.AddDays(2),
+            CancellationToken.None
+        );
+        inserted.Should().Be(DelayedTradeBarOutcome.Inserted);
+        DelayedTradeImportPartition record;
+        await using (var context = fixture.CreateDbContext())
+            record = await context.Set<DelayedTradeImportPartition>().AsNoTracking().SingleAsync();
+
+        await using var feed = fixture.CreateDbContext();
+        await using var writing = await feed.Database.BeginTransactionAsync();
+        if (feedTakesTheRow)
+            await feed.Set<EquityDailyStockPrice>()
+                .ExecuteUpdateAsync(setters =>
+                    setters.SetProperty(price => price.SourceTicker, "EDP")
+                );
+        var withdrawal = Task.Run(() =>
+            writer.ResolveProvisional(record, _ => true, CancellationToken.None)
+        );
+        if (feedTakesTheRow)
+        {
+            await Task.Delay(500);
+            withdrawal.IsCompleted.Should().BeFalse("the feed holds the row");
+        }
+        await writing.CommitAsync();
+
+        (await withdrawal).Should().Be(!feedTakesTheRow);
+        await using var after = fixture.CreateDbContext();
+        (await after.Set<EquityDailyStockPrice>().Select(price => price.SourceTicker).ToListAsync())
+            .Should()
+            .Equal(feedTakesTheRow ? ["EDP"] : []);
+        (await after.Set<DelayedTradeImportPartition>().AnyAsync()).Should().BeFalse();
+    }
 }

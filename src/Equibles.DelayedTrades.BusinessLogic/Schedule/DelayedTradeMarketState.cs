@@ -36,7 +36,8 @@ public sealed class DelayedTradeMarketState
     // file has moved past, or one that expired, is acknowledged in the database instead (DelayedTradeDataset.SessionGap).
     public HashSet<DateOnly> ReportedLostSessions { get; } = [];
 
-    // Expired sessions whose acknowledgement failed, tried again on every pass until it is stored.
+    // Expired sessions whose acknowledgement failed, tried again on every pass until it is stored; a restart finds them
+    // again in the owed-session records and the kept files (DelayedTradeDataset.OwedSession).
     public HashSet<DateOnly> UnacknowledgedExpiredSessions { get; } = [];
 
     // A gap's acknowledgement, provisional fill or removal failed; it is retried every SettlePollMinutes from the

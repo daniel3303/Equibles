@@ -10,6 +10,7 @@ using Equibles.DelayedTrades.Data.Models;
 using Equibles.DelayedTrades.Repositories;
 using Equibles.EquityMarkets.Data.Catalog;
 using Equibles.Integrations.DelayedTrades;
+using Equibles.Prices.Data.Prices;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -167,7 +168,7 @@ public partial class DelayedTradeImportService(
                 members.IsWhole,
                 members.UncoveredCount
             );
-            expiredClosingSessions = PruneClosingSessions(market, DateOnly.FromDateTime(local));
+            expiredClosingSessions = ExpiredClosingSessions(market, DateOnly.FromDateTime(local));
         }
         logger.LogInformation(
             "{Market} intraday: {Rows} rows, {Matched} listings updated, {Unmatched} unmatched ISIN/venue keys, {Fresh} prints younger than the delay",
@@ -415,13 +416,27 @@ public partial class DelayedTradeImportService(
         return entries;
     }
 
-    public IReadOnlyList<DateOnly> PruneClosingSessions(EquityMarket market, DateOnly localToday)
+    // The kept closing sessions past retention. They are pruned only once each is accounted for, so a report that fails
+    // still finds them after a restart.
+    public IReadOnlyList<DateOnly> ExpiredClosingSessions(
+        EquityMarket market,
+        DateOnly localToday
+    ) => PastRetention(market, localToday, SessionStore.Expired);
+
+    public IReadOnlyList<DateOnly> PruneClosingSessions(EquityMarket market, DateOnly localToday) =>
+        PastRetention(market, localToday, SessionStore.Prune);
+
+    private IReadOnlyList<DateOnly> PastRetention(
+        EquityMarket market,
+        DateOnly localToday,
+        Func<string, DateOnly, IReadOnlyList<DateOnly>> read
+    )
     {
         var retentionDays = Math.Max(1, options.Value.ClosingSessionRetentionDays);
         var oldestKept = localToday.AddDays(-retentionDays);
         try
         {
-            return SessionStore.Prune(market.Code, oldestKept);
+            return read(market.Code, oldestKept);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
@@ -532,6 +547,7 @@ public partial class DelayedTradeImportService(
         };
         var unmatched = new HashSet<(string, string)>();
         var ambiguous = new HashSet<(string, string)>();
+        var mismatched = new HashSet<(string, string)>();
         var isins = new HashSet<string>(StringComparer.Ordinal);
         var firstFileKeys = new HashSet<(string, string)>();
         // Streams into the aggregator like the intraday pass; the sets and counters are complete once it returns.
@@ -561,6 +577,7 @@ public partial class DelayedTradeImportService(
                 )
                 {
                     partition.CurrencyMismatchCount++;
+                    mismatched.Add((print.Isin, print.Venue));
                     continue;
                 }
                 if (ReferenceEquals(member, file))
@@ -705,6 +722,16 @@ public partial class DelayedTradeImportService(
             {
                 var localToday = DelayedTradeClock.LocalDate(utcNow, zone);
                 var currencyToken = market.Currency;
+                var provisional = await ProvisionalBars(
+                    market,
+                    sessionDate.Value,
+                    cancellationToken
+                );
+                var provisionalSettle = new ProvisionalBarSettle(
+                    market.Code,
+                    provisional.Select(ProvisionalBarRecord.PriceId).ToHashSet(),
+                    file.Window == DelayedTradeWindow.PreviousSession
+                );
                 var failures = 0;
                 var unchanged = 0;
                 var kept = 0;
@@ -732,7 +759,8 @@ public partial class DelayedTradeImportService(
                             bar,
                             token,
                             localToday,
-                            cancellationToken
+                            cancellationToken,
+                            provisionalSettle
                         );
                         if (outcome == DelayedTradeBarOutcome.Unchanged)
                             unchanged++;
@@ -821,6 +849,36 @@ public partial class DelayedTradeImportService(
                     };
                 }
 
+                // A line the file prints but could not be matched, or a row that could not be read, is not an absent line.
+                var provesAbsence =
+                    provisionalSettle.IsAuthoritative
+                    && counters.MalformedRows == 0
+                    && members.ProvesAbsence(sessionDate.Value);
+                var printed = aggregation
+                    .Bars.Where(bar => bar.HasBar && bar.SessionDate == sessionDate)
+                    .Select(bar => (bar.Isin, bar.Venue))
+                    .Concat(unmatched)
+                    .Concat(ambiguous)
+                    .Concat(mismatched)
+                    .Select(line => VenuePriceSource.Key(line.Item2, line.Item1))
+                    .ToHashSet(StringComparer.Ordinal);
+                var unresolved = await ResolveProvisionalBars(
+                    market,
+                    sessionDate.Value,
+                    key => provesAbsence && !printed.Contains(key),
+                    cancellationToken
+                );
+                if (unresolved > 0)
+                    return new DelayedTradeSettleResult(
+                        DelayedTradeSettleOutcome.Refused,
+                        sessionDate,
+                        partition,
+                        $"{unresolved} provisional daily bars could not be checked"
+                    )
+                    {
+                        UnreadFiles = unread,
+                    };
+
                 var allowOverwrite = file.Window != DelayedTradeWindow.CurrentSession;
                 var (writtenMarker, existed) = await MarkImported(
                     partition,
@@ -872,6 +930,56 @@ public partial class DelayedTradeImportService(
             SinkFailures = sinkFailures,
             UnreadFiles = offerAlreadyImported ? [] : unread,
         };
+    }
+
+    private async Task<List<DelayedTradeImportPartition>> ProvisionalBars(
+        EquityMarket market,
+        DateOnly sessionDate,
+        CancellationToken cancellationToken
+    )
+    {
+        using var scope = scopeFactory.CreateScope();
+        return await scope
+            .ServiceProvider.GetRequiredService<DelayedTradeImportPartitionRepository>()
+            .GetByMarketItems(DelayedTradeDataset.ProvisionalBar, market.Code)
+            .AsNoTracking()
+            .Where(record => record.PartitionDate == sessionDate)
+            .ToListAsync(cancellationToken);
+    }
+
+    // Settles the session's provisional bars this file did not write, and returns how many failed: the session then stays
+    // unmarked, so the next settle checks them again.
+    private async Task<int> ResolveProvisionalBars(
+        EquityMarket market,
+        DateOnly sessionDate,
+        Func<string, bool> isAbsent,
+        CancellationToken cancellationToken
+    )
+    {
+        var failures = 0;
+        var records = await ProvisionalBars(market, sessionDate, cancellationToken);
+        foreach (var record in records.Where(record => record.MatchedCount == 0))
+        {
+            try
+            {
+                await barWriter.ResolveProvisional(record, isAbsent, cancellationToken);
+            }
+            catch (Exception exception)
+                when (exception is not OperationCanceledException
+                    || !cancellationToken.IsCancellationRequested
+                )
+            {
+                failures++;
+                logger.LogWarning(
+                    exception,
+                    "{Market} settle {Date}: provisional daily bar {Record} could not be checked",
+                    market.Code,
+                    sessionDate,
+                    record.ScopeKey
+                );
+            }
+        }
+        return failures;
     }
 
     private async Task<IAsyncDisposable> AcquireSessionSettleLock(

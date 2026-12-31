@@ -25,9 +25,10 @@ public class SkippedSessionService(
     ILogger<SkippedSessionService> logger
 )
 {
-    // passedBy is the marker of the later session the venue's previous-session file settled whole. The session's daily
-    // bars are filled from its last readings first, so the report says what was recovered; a gap whose fills failed is
-    // reported all the same and only its fills are tried again.
+    // passedBy is the marker of the later session the venue's previous-session file settled whole; it proves a new gap,
+    // and one already acknowledged stands without it. The session's daily bars are filled from its last readings first,
+    // so the report says what was recovered; a gap whose fills failed is reported all the same and only its fills are
+    // tried again.
     public async Task<SessionGapResult> AcknowledgeSkipped(
         EquityMarket market,
         DateOnly sessionDate,
@@ -36,7 +37,6 @@ public class SkippedSessionService(
         CancellationToken cancellationToken
     )
     {
-        ArgumentNullException.ThrowIfNull(passedBy);
         await using var settleLock = await LockSession(market, sessionDate, cancellationToken);
         await using var scope = scopeFactory.CreateAsyncScope();
         var partitions =
@@ -47,8 +47,10 @@ public class SkippedSessionService(
         if (gap is { BarsUnsettled: 0 })
             return new SessionGapResult(SessionGapOutcome.AlreadyAcknowledged, []);
 
-        var fill = NewGap(market, sessionDate, passedBy.SourceUrl, passedBy.TermsUrl);
-        fill.FileSha256 = passedBy.FileSha256;
+        if (gap == null)
+            ArgumentNullException.ThrowIfNull(passedBy);
+        var fill = NewGap(market, sessionDate, passedBy?.SourceUrl ?? "", passedBy?.TermsUrl ?? "");
+        fill.FileSha256 = passedBy?.FileSha256;
         var failures = await FillDailyBars(
             scope.ServiceProvider,
             market,
@@ -58,7 +60,8 @@ public class SkippedSessionService(
         );
         if (gap != null)
         {
-            gap.BarsInserted += fill.BarsInserted;
+            gap.MatchedCount = fill.MatchedCount;
+            gap.BarsInserted = fill.BarsInserted;
             gap.BarsUnsettled = fill.BarsUnsettled;
             gap.BarsSkippedBasis = fill.BarsSkippedBasis;
             gap.BarsSkippedIdentity = fill.BarsSkippedIdentity;
@@ -73,8 +76,8 @@ public class SkippedSessionService(
             fill,
             $"DelayedTradesGap({market.Code})",
             $"{market.Code} session {sessionDate:yyyy-MM-dd} was skipped by the venue: its previous-session file moved on to {passedBy.PartitionDate:yyyy-MM-dd} and no closing file was kept. "
-                + $"Daily bars filled provisionally: {fill.BarsInserted} of {fill.MatchedCount} complete readings ({fill.BarsUnsettled} to retry). "
-                + "Minute bars and every other daily bar stay missing; only the venue's own file of that session can settle it."
+                + $"{fill.BarsInserted} missing daily bar(s) filled provisionally from complete readings, {fill.BarsUnsettled} to retry; daily bars already stored are unchanged. "
+                + "The session's minute bars stay missing, and only the venue's own file of it can settle it."
         );
         return new SessionGapResult(SessionGapOutcome.Acknowledged, failures);
     }
@@ -105,7 +108,55 @@ public class SkippedSessionService(
         return SessionGapOutcome.Acknowledged;
     }
 
-    // Removes the gaps whose session has settled whole since; one settled without a companion file is still a gap.
+    // Records the sessions seen trading that nothing has settled or acknowledged, drops the records of those that since
+    // were, and returns every session still owed. Each date is written under its settle lock, so two workers never race
+    // for one row.
+    public async Task<IReadOnlyList<DateOnly>> TrackOwed(
+        EquityMarket market,
+        IEnumerable<DateOnly> owedSessions,
+        CancellationToken cancellationToken
+    )
+    {
+        List<DateOnly> tracked;
+        await using (var scope = scopeFactory.CreateAsyncScope())
+            tracked = await scope
+                .ServiceProvider.GetRequiredService<DelayedTradeImportPartitionRepository>()
+                .GetByScope(DelayedTradeDataset.OwedSession, market.Code)
+                .Select(row => row.PartitionDate)
+                .ToListAsync(cancellationToken);
+        var owed = new List<DateOnly>();
+        foreach (var day in tracked.Union(owedSessions).Order().ToList())
+        {
+            await using var settleLock = await LockSession(market, day, cancellationToken);
+            await using var scope = scopeFactory.CreateAsyncScope();
+            var partitions =
+                scope.ServiceProvider.GetRequiredService<DelayedTradeImportPartitionRepository>();
+            var isOwed =
+                !await IsSettled(partitions, market, day, cancellationToken)
+                && await Gap(partitions, market, day, cancellationToken) == null;
+            if (isOwed)
+                owed.Add(day);
+            if (isOwed == tracked.Contains(day))
+                continue;
+            var row = await partitions.GetMarker(
+                DelayedTradeDataset.OwedSession,
+                day,
+                market.Code,
+                cancellationToken
+            );
+            if (isOwed == (row != null))
+                continue;
+            if (isOwed)
+                partitions.Add(NewRow(DelayedTradeDataset.OwedSession, market, day, "", ""));
+            else
+                partitions.Delete(row);
+            await partitions.SaveChanges();
+        }
+        return owed;
+    }
+
+    // Removes the gaps whose session has settled whole since. One settled without a companion file is still a gap, and
+    // so is one with a provisional bar that no file of the session wrote, withdrew or found replaced.
     public async Task<IReadOnlyList<DateOnly>> ClearRecovered(
         EquityMarket market,
         CancellationToken cancellationToken
@@ -117,16 +168,30 @@ public class SkippedSessionService(
         var whole = partitions
             .GetByScope(DelayedTradeDataset.SettledBars, market.Code)
             .Where(marker => marker.UnreadFileCount == 0);
+        var unproven = partitions
+            .GetByMarketItems(DelayedTradeDataset.ProvisionalBar, market.Code)
+            .Where(record => record.MatchedCount == 0 && record.BarsRederived == 0);
         var recovered = await partitions
             .GetByScope(DelayedTradeDataset.SessionGap, market.Code)
-            .Where(gap => whole.Any(marker => marker.PartitionDate == gap.PartitionDate))
+            .Where(gap =>
+                whole.Any(marker => marker.PartitionDate == gap.PartitionDate)
+                && !unproven.Any(record => record.PartitionDate == gap.PartitionDate)
+            )
             .OrderBy(gap => gap.PartitionDate)
+            .Select(gap => gap.PartitionDate)
             .ToListAsync(cancellationToken);
-        if (recovered.Count == 0)
+        var dates = new List<DateOnly>();
+        foreach (var day in recovered)
+        {
+            await using var settleLock = await LockSession(market, day, cancellationToken);
+            if (await Gap(partitions, market, day, cancellationToken) is not { } gap)
+                continue;
+            partitions.Delete(gap);
+            await partitions.SaveChanges();
+            dates.Add(day);
+        }
+        if (dates.Count == 0)
             return [];
-        partitions.Delete(recovered);
-        await partitions.SaveChanges();
-        var dates = recovered.Select(gap => gap.PartitionDate).ToList();
         logger.LogInformation(
             "{Market}: skipped session(s) {Sessions} have settled; their gaps are cleared",
             market.Code,
@@ -157,8 +222,7 @@ public class SkippedSessionService(
             )
             .OrderBy(reading => reading.EquityListingId)
             .ToListAsync(cancellationToken);
-        if (readings.Count == 0)
-            return [];
+        var failures = new List<Exception>();
         var files = await services
             .GetRequiredService<DelayedTradeFileCaptureRepository>()
             .GetServedSessionFiles(
@@ -174,7 +238,6 @@ public class SkippedSessionService(
                 .ToListAsync(cancellationToken)
         );
         var localToday = DelayedTradeClock.LocalDate(utcNow, DelayedTradeClock.Zone(market));
-        var failures = new List<Exception>();
         gap.MatchedCount = readings.Count;
         foreach (var reading in readings)
         {
@@ -218,8 +281,13 @@ public class SkippedSessionService(
                 );
             }
         }
+        // Counted from the owners saved with each bar, so a bar an earlier, interrupted attempt inserted is reported too.
+        var partitions = services.GetRequiredService<DelayedTradeImportPartitionRepository>();
+        gap.BarsInserted = await partitions
+            .GetByMarketItems(DelayedTradeDataset.ProvisionalBar, market.Code)
+            .CountAsync(record => record.PartitionDate == gap.PartitionDate, cancellationToken);
         logger.LogInformation(
-            "{Market} {Session}: {Inserted} of {Readings} complete readings filled a missing daily bar ({Identity} identity skips, {Basis} basis skips, {Invalid} invalid, {Failed} failed)",
+            "{Market} {Session}: {Inserted} missing daily bars filled provisionally from {Readings} complete readings ({Identity} identity skips, {Basis} basis skips, {Invalid} invalid, {Failed} failed)",
             market.Code,
             gap.PartitionDate,
             gap.BarsInserted,
@@ -299,10 +367,18 @@ public class SkippedSessionService(
         DateOnly sessionDate,
         string sourceUrl,
         string termsUrl
+    ) => NewRow(DelayedTradeDataset.SessionGap, market, sessionDate, sourceUrl, termsUrl);
+
+    private static DelayedTradeImportPartition NewRow(
+        string dataset,
+        EquityMarket market,
+        DateOnly sessionDate,
+        string sourceUrl,
+        string termsUrl
     ) =>
         new()
         {
-            Dataset = DelayedTradeDataset.SessionGap,
+            Dataset = dataset,
             PartitionDate = sessionDate,
             ScopeKey = market.Code,
             SourceUrl = sourceUrl.TruncateToFit(500),

@@ -18,6 +18,18 @@ public static class DelayedTradeDataset
     // session's last readings (SkippedSessionService) and BarsUnsettled the fills still to retry.
     public const string SessionGap = "delayed-trades-session-gap-v1";
 
+    // One owner per daily bar SkippedSessionService inserted, saved with it (ProvisionalBarRecord); the scope key is
+    // MARKET:PRICE-ID. MatchedCount one says the venue's own file has settled the bar since, BarsRederived one that a kept
+    // closing file wrote it; with neither, the bar rests on the session's last reading alone.
+    public const string ProvisionalBar = "delayed-trades-provisional-bar-v1";
+
+    public static string ProvisionalBarScope(string marketCode, Guid priceId) =>
+        $"{marketCode}:{priceId:N}";
+
+    // One row per market and session seen trading and not settled yet, kept until the session settles or its gap is
+    // acknowledged, so a session that expires between two processes is still reported.
+    public const string OwedSession = "delayed-trades-owed-session-v1";
+
     // One marker per market and ISIN of a line its register records as terminated, written once the line is stored
     // withdrawn with its history (MatchedCount one) or refused for good (MatchedCount zero); the scope key is
     // MARKET:ISIN and the date the line's last session, or the register's termination date for a refused line. Bump the
