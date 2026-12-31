@@ -586,7 +586,8 @@ public static class BankRevenueSeries
                     annual.PeriodType != FactPeriodType.Duration
                     || !CurrencyUnits.IsCurrency(annual.Unit)
                     || annual.PeriodEnd.DayNumber - annual.PeriodStart.DayNumber
-                        is < FiscalPeriodSpanDays.MinAnnual or > FiscalPeriodSpanDays.MaxAnnual
+                        is < FiscalPeriodSpanDays.MinAnnual
+                            or > FiscalPeriodSpanDays.MaxAnnual
                 )
                     return false;
 
@@ -602,15 +603,12 @@ public static class BankRevenueSeries
                         && !StatementQuarterDerivation.IsDerived(row)
                         && row.FiscalPeriod is >= SecFiscalPeriod.Q1 and <= SecFiscalPeriod.Q3
                         && row.PeriodEnd.DayNumber - row.PeriodStart.DayNumber
-                                is >= FiscalPeriodSpanDays.MinQuarter
-                                    and <= FiscalPeriodSpanDays.MaxQuarter
+                            is >= FiscalPeriodSpanDays.MinQuarter
+                                and <= FiscalPeriodSpanDays.MaxQuarter
                     )
-                    .ToLookup(row => (
-                        row.EquityIssuerId,
-                        row.Unit,
-                        row.DimensionsKey,
-                        row.FiscalPeriod
-                    ));
+                    .ToLookup(row =>
+                        (row.EquityIssuerId, row.Unit, row.DimensionsKey, row.FiscalPeriod)
+                    );
                 HashSet<DateOnly> starts = [annual.PeriodStart];
                 foreach (var period in others)
                 {
@@ -630,7 +628,8 @@ public static class BankRevenueSeries
                 }
                 return starts.Any(start =>
                     annual.PeriodEnd.DayNumber - start.DayNumber
-                        is >= FiscalPeriodSpanDays.MinQuarter and <= FiscalPeriodSpanDays.MaxQuarter
+                        is >= FiscalPeriodSpanDays.MinQuarter
+                            and <= FiscalPeriodSpanDays.MaxQuarter
                 );
             }
 

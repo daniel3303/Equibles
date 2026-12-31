@@ -1236,9 +1236,10 @@ public class FinancialFactsToolsBankRevenueTests : ParadeDbMcpTestBase
                 new FinancialConceptRepository(DbContext),
                 issuer.Id
             );
-            bank.Proof.Refused.Should().Contain(row =>
-                row.PeriodEnd == new DateOnly(2021, 9, 30) && row.FiscalYear == 2022
-            );
+            bank.Proof.Refused.Should()
+                .Contain(row =>
+                    row.PeriodEnd == new DateOnly(2021, 9, 30) && row.FiscalYear == 2022
+                );
         }
 
         var statement = await StatementSut().GetFinancialStatement("BANK", "income", 2021, "Q4");

@@ -138,8 +138,7 @@ public sealed class WithheldBankRevenue
         FinancialFact year,
         SecFiscalPeriod period,
         List<FinancialFact> facts
-    ) =>
-        ContradictedQuarters(facts).Any(quarter => IsQuarterOf(quarter, year, period));
+    ) => ContradictedQuarters(facts).Any(quarter => IsQuarterOf(quarter, year, period));
 
     /// <summary>
     /// Whether a figure is this quarter of the year by its dates, unit and length too. A report can stamp the prior
