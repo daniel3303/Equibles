@@ -5,7 +5,7 @@ using Equibles.Sec.FinancialFacts.Data.Enums;
 namespace Equibles.UnitTests.Sec;
 
 // Figures and SEC's fiscal labels as filed.
-public class HeldComparativesTests
+public partial class HeldComparativesTests
 {
     private const string Contracts = "RevenueFromContractWithCustomerExcludingAssessedTax";
 
@@ -790,7 +790,6 @@ public class HeldComparativesTests
     [InlineData(4_454, 4_490_000, false)]
     [InlineData(4_454, 44_540, false)]
     [InlineData(4_454, 445_400, false)]
-    [InlineData(4_454, 0, false)]
     public void Find_TwoFilingsAThousandTimesApart_BothStayWithTheirFilings(
         double first,
         double second,
