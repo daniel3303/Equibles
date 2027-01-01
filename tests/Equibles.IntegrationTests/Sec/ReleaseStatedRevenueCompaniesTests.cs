@@ -28,10 +28,21 @@ public class ReleaseStatedRevenueCompaniesTests : ReleaseStatedRevenueTestBase
     /// as first filed. The $128,000 quarter covers only part of revenue, so neither reading
     /// shows a revenue line. Net interest income keeps its own derived quarter.
     /// </summary>
-    [Fact]
-    public async Task Peoples2020_TheReleaseContradictsTheQuarterFirstFiled_AnswersAsWithoutTheOption()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Peoples2020_TheReleaseContradictsTheQuarterFirstFiled_AnswersAsWithoutTheOption(
+        bool yearsFromReports
+    )
     {
         var stock = AddCompany("PEBO", "Peoples Bancorp Inc.", "0000318300");
+        if (yearsFromReports)
+        {
+            stock.FiscalYearEndMonth = 12;
+            stock.FiscalYearEndDay = 31;
+            stock.FiscalYearEndMonthChangedAt = DateTime.UtcNow;
+        }
+        stock.FiscalYearsFromReports.Should().Be(yearsFromReports);
         AddYear(stock, 2020, _interest, [34_636, 34_860, 35_119, 138_923], new(2021, 3, 1));
         AddYear(stock, 2020, _noninterest, [437, 422, 534, 2_745], new(2021, 3, 1));
         AddYear(stock, 2020, Revenues, [175, 116, 228, 647], new(2021, 3, 1));

@@ -26,6 +26,11 @@ public static partial class CanadianReleaseCalendarSources
     private const string LabourForceSurvey = "Labour Force Survey";
     private const string GdpByIndustry = "Gross domestic product by industry";
     private const string GdpIncomeExpenditure = "Gross domestic product, income and expenditure";
+    private const string RetailTrade = "Retail trade";
+    private const string MerchandiseTrade = "Canadian international merchandise trade";
+    private const string Manufacturing = "Monthly Survey of Manufacturing";
+    private const string WholesaleTrade = "Wholesale trade";
+    private const string BuildingPermits = "Building permits";
 
     // Eight decisions a year; fewer means the table lost rows rather than the Bank lost meetings.
     private const int MinimumDecisionsPerYear = 6;
@@ -40,11 +45,11 @@ public static partial class CanadianReleaseCalendarSources
             [GdpIncomeExpenditure] = FredReleaseImportance.High,
             [InterestRateAnnouncement] = FredReleaseImportance.High,
             [MonetaryPolicyReport] = FredReleaseImportance.Medium,
-            ["Retail trade"] = FredReleaseImportance.Medium,
-            ["Canadian international merchandise trade"] = FredReleaseImportance.Medium,
-            ["Monthly Survey of Manufacturing"] = FredReleaseImportance.Medium,
-            ["Wholesale trade"] = FredReleaseImportance.Medium,
-            ["Building permits"] = FredReleaseImportance.Medium,
+            [RetailTrade] = FredReleaseImportance.Medium,
+            [MerchandiseTrade] = FredReleaseImportance.Medium,
+            [Manufacturing] = FredReleaseImportance.Medium,
+            [WholesaleTrade] = FredReleaseImportance.Medium,
+            [BuildingPermits] = FredReleaseImportance.Medium,
         };
 
     // The curated series each scheduled release updates. CORRA and the bond yields are daily levels,
@@ -62,6 +67,18 @@ public static partial class CanadianReleaseCalendarSources
         ["STATCAN-V2062811"] = LabourForceSurvey,
         ["STATCAN-V65201210"] = GdpByIndustry,
         ["STATCAN-V62305752"] = GdpIncomeExpenditure,
+        ["STATCAN-V1446859483"] = RetailTrade,
+        ["STATCAN-V87008984"] = MerchandiseTrade,
+        ["STATCAN-V1675119645"] = BuildingPermits,
+        ["STATCAN-V800450"] = Manufacturing,
+        ["STATCAN-V1545665354"] = WholesaleTrade,
+        ["STATCAN-V1230995983"] = "Industrial product and raw materials price indexes",
+        ["STATCAN-V79310773"] = "Payroll employment, earnings and hours, and job vacancies",
+        ["STATCAN-V1705315926"] = "Investment in building construction",
+        ["STATCAN-V61915649"] = "Canada's international transactions in securities",
+        ["STATCAN-V1409153"] = "Labour productivity, hourly compensation and unit labour cost",
+        ["STATCAN-V61915304"] = "Canada's balance of international payments",
+        ["STATCAN-V61916596"] = "Canada's international investment position",
         ["BOC-V39079"] = InterestRateAnnouncement,
     };
 

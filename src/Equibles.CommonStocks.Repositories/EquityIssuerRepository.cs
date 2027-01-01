@@ -7,6 +7,7 @@ using Equibles.CommonStocks.Repositories.Models;
 using Equibles.Data;
 using Equibles.EquityMarkets.Data.Catalog;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.ChangeTracking;
 using Microsoft.EntityFrameworkCore.Storage;
 
 namespace Equibles.CommonStocks.Repositories;
@@ -893,6 +894,71 @@ public class EquityIssuerRepository : BaseRepository<EquityIssuer>
             $"SELECT 1 FROM \"EquityIssuer\" WHERE \"Id\" = ANY({ids}) ORDER BY \"Id\" FOR NO KEY UPDATE",
             cancellationToken
         );
+    }
+
+    /// <summary>
+    /// Locks the issuer's row and brings its tracked year end, and the stamp that says where it came from, up to what
+    /// is stored: the facts import can have filled a blank one in since the issuer was read. Every other pending change
+    /// stays. Returns the transaction when this call created it; callers commit only that transaction.
+    /// </summary>
+    public virtual async Task<IDbContextTransaction> BeginFiscalYearEndWrite(
+        EquityIssuer issuer,
+        CancellationToken cancellationToken = default
+    )
+    {
+        if (DbContext == null || !DbContext.Database.IsRelational())
+            return null;
+        var owned =
+            DbContext.Database.CurrentTransaction == null
+                ? await DbContext.Database.BeginTransactionAsync(
+                    IsolationLevel.ReadCommitted,
+                    cancellationToken
+                )
+                : null;
+        try
+        {
+            await LockIssuersForNoKeyUpdate([issuer.Id], cancellationToken);
+            // A statement of its own: one that waited for the lock would still read the row it saw before the wait.
+            var stored = await GetDbSet()
+                .AsNoTracking()
+                .Where(row => row.Id == issuer.Id)
+                .Select(row => new
+                {
+                    row.FiscalYearEndMonth,
+                    row.FiscalYearEndDay,
+                    row.FiscalYearEndMonthChangedAt,
+                    row.FiscalYearEndMonthBeforeChange,
+                })
+                .FirstOrDefaultAsync(cancellationToken);
+            var entry = DbContext.Entry(issuer);
+            if (stored != null && entry.State is EntityState.Unchanged or EntityState.Modified)
+            {
+                Refresh(entry.Property(row => row.FiscalYearEndMonth), stored.FiscalYearEndMonth);
+                Refresh(entry.Property(row => row.FiscalYearEndDay), stored.FiscalYearEndDay);
+                Refresh(
+                    entry.Property(row => row.FiscalYearEndMonthChangedAt),
+                    stored.FiscalYearEndMonthChangedAt
+                );
+                Refresh(
+                    entry.Property(row => row.FiscalYearEndMonthBeforeChange),
+                    stored.FiscalYearEndMonthBeforeChange
+                );
+            }
+            return owned;
+        }
+        catch
+        {
+            if (owned != null)
+                await owned.DisposeAsync();
+            throw;
+        }
+
+        static void Refresh<T>(PropertyEntry<EquityIssuer, T> property, T stored)
+        {
+            property.CurrentValue = stored;
+            property.OriginalValue = stored;
+            property.IsModified = false;
+        }
     }
 
     /// <summary>

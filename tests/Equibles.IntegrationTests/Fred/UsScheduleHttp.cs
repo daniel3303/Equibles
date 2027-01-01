@@ -1,3 +1,4 @@
+using System.IO.Compression;
 using System.Net;
 using NSubstitute;
 
@@ -11,6 +12,17 @@ internal static class UsScheduleHttp
         var factory = Substitute.For<IHttpClientFactory>();
         factory.CreateClient(Arg.Any<string>()).Returns(_ => new HttpClient(new Handler(body)));
         return factory;
+    }
+
+    internal static byte[] BeaCalendar()
+    {
+        using var file = File.OpenRead(
+            Path.Combine(AppContext.BaseDirectory, "Fred", "Fixtures", "us-schedule-bea.ics.gz")
+        );
+        using var calendar = new GZipStream(file, CompressionMode.Decompress);
+        using var buffer = new MemoryStream();
+        calendar.CopyTo(buffer);
+        return buffer.ToArray();
     }
 
     private sealed class Handler(Func<Uri, byte[]> body) : HttpMessageHandler

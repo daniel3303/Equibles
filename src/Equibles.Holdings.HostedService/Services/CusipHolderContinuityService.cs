@@ -60,8 +60,8 @@ public class CusipHolderContinuityService(
         )
         {
             var needed = whole.Contains(compared)
-                ? [(compared, (DateOnly?)null)]
-                : quarters.Select(quarter => (compared, (DateOnly?)quarter));
+                ? [(compared, null)]
+                : quarters.Select<DateOnly, (string, DateOnly?)>(quarter => (compared, quarter));
             DateOnly? through = null;
             foreach (var key in needed.Append((cusip, null)))
             {

@@ -76,7 +76,8 @@ public class CusipReorgExchangeEvidenceManager(CusipReorgExchangeEvidenceReposit
                 );
             if (
                 next.Values.Any(other =>
-                    other.Key.OldClass != key.OldClass || other.Key.LastSettledOn != key.LastSettledOn
+                    other.Key.OldClass != key.OldClass
+                    || other.Key.LastSettledOn != key.LastSettledOn
                 )
             )
                 throw new DomainValidationException(

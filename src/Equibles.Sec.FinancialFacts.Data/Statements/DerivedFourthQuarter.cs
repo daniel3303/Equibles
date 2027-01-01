@@ -39,6 +39,29 @@ public static class DerivedFourthQuarter
         IReadOnlyCollection<FinancialFact> laterReports = null,
         IReadOnlyCollection<FinancialFact> removed = null,
         BankPeriodEvidence bankPeriods = null
+    ) =>
+        Append(
+            picked,
+            rejectNegative,
+            stated,
+            totals,
+            firstFiled,
+            laterReports,
+            removed,
+            bankPeriods,
+            keeping: null
+        );
+
+    internal static List<FinancialFact> Append(
+        IReadOnlyCollection<FinancialFact> picked,
+        bool rejectNegative,
+        IReadOnlyCollection<FinancialFact> stated,
+        ComparableRevenueTotals totals,
+        FirstFiledReleaseChecks firstFiled,
+        IReadOnlyCollection<FinancialFact> laterReports,
+        IReadOnlyCollection<FinancialFact> removed,
+        BankPeriodEvidence bankPeriods,
+        Func<FinancialFact, bool> keeping
     )
     {
         var result = picked.ToList();
@@ -78,9 +101,11 @@ public static class DerivedFourthQuarter
             FinancialFact Read(FirstFiledReleaseChecks checks) =>
                 Fourth(year, rows, versions, rejectNegative, checks, laterReports, removed, totals);
             var quarter = Read(null);
+            // A candidate the series will hold back cannot displace an eligible ordinary quarter.
             if (
                 firstFiled != null
                 && Read(firstFiled) is { AsFirstFiled: true } first
+                && keeping?.Invoke(first) != false
                 && firstFiled.TakesOver(first, quarter)
             )
                 quarter = first;

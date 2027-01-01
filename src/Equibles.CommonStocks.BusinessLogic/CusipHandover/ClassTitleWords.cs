@@ -128,11 +128,15 @@ internal static partial class ClassTitleWords
         @"(?:U\.?S\.?|USD|HKD|HK|EUR|EUROS?|GBP|CHF|CAD|AUD|NZD|SGD|JPY|YEN|RMB|CNY|NIS|ILS|SEK|DKK|NOK"
         + @"|KRW|WON|BRL|INR|RS|TWD|NT|MXN|IDR|RUPIAH|ZAR)";
     private const string Money =
-        @"(?:(?:" + Currency + @"\.? ?)?[$€£¥]|" + Currency + @"\b\.?|(?<![A-Z])" + Currency + @"(?=[.\d]))";
-    private const string Amount =
-        @"(?=[.,]?\d)(?:\d{1,3}(?:,\d{3})+|\d+)?(?:[.,]\d+)?(?![\d/])";
-    private const string Coin =
-        @"(?: ?(?:¢|CENTS?\b|PENCE\b|" + Currency + @"\b)|(?<=\d)P\b)";
+        @"(?:(?:"
+        + Currency
+        + @"\.? ?)?[$€£¥]|"
+        + Currency
+        + @"\b\.?|(?<![A-Z])"
+        + Currency
+        + @"(?=[.\d]))";
+    private const string Amount = @"(?=[.,]?\d)(?:\d{1,3}(?:,\d{3})+|\d+)?(?:[.,]\d+)?(?![\d/])";
+    private const string Coin = @"(?: ?(?:¢|CENTS?\b|PENCE\b|" + Currency + @"\b)|(?<=\d)P\b)";
     private const string PerShare =
         @"(?: (?:PER|EACH) (?:COMMON |ORDINARY |CAPITAL )?(?:SHARES?|SHS?|UNITS?)\b| EACH\b)?";
     private const string Par = @"(?:PAR|STATED|NOMINAL|NOM)\b\.?(?: VAL(?:UE)?\b\.?)?";
@@ -142,11 +146,39 @@ internal static partial class ClassTitleWords
     [GeneratedRegex(
         @"\b(?:NO|WITHOUT|NIL|ZERO) (?:PAR|STATED|NOMINAL)\b(?: OR (?:PAR|STATED|NOMINAL))?(?: VAL(?:UE)?\b\.?)?"
             + PerShare
-            + @"|\b" + Par + @"(?: OF| IS)?[ :=]*(?:" + Money + " ?)?" + Amount + Coin + "?" + PerShare
-            + @"|(?<![\w.])(?:" + Money + " ?" + Amount + Coin + "?|" + Amount + Coin
-            + @"|(?=\d*[.,]\d)" + Amount + ")[ ,]*" + Par + PerShare
-            + @"|\b(?:PAR(?: VAL(?:UE)?\b\.?)?|(?:STATED|NOMINAL|NOM) VAL(?:UE)?)\b" + PerShare
-            + @"|\bOF (?:" + Money + " ?" + Amount + Coin + "?|" + Amount + Coin + @") EACH\b"
+            + @"|\b"
+            + Par
+            + @"(?: OF| IS)?[ :=]*(?:"
+            + Money
+            + " ?)?"
+            + Amount
+            + Coin
+            + "?"
+            + PerShare
+            + @"|(?<![\w.])(?:"
+            + Money
+            + " ?"
+            + Amount
+            + Coin
+            + "?|"
+            + Amount
+            + Coin
+            + @"|(?=\d*[.,]\d)"
+            + Amount
+            + ")[ ,]*"
+            + Par
+            + PerShare
+            + @"|\b(?:PAR(?: VAL(?:UE)?\b\.?)?|(?:STATED|NOMINAL|NOM) VAL(?:UE)?)\b"
+            + PerShare
+            + @"|\bOF (?:"
+            + Money
+            + " ?"
+            + Amount
+            + Coin
+            + "?|"
+            + Amount
+            + Coin
+            + @") EACH\b"
     )]
     private static partial Regex ParValue();
 
@@ -157,7 +189,10 @@ internal static partial class ClassTitleWords
     [GeneratedRegex(
         @"\b(?:REPRESENTING|REPRESENTS|REPRESENT|REP|RP|EACH)(?: AN?)? "
             + @"(?:(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:/\d[\d,]*(?:TH|RD|ND)?)?|"
-            + Count + "(?:[- ]" + Count + @")*)\b(?: ?\([\d,./]+\))?(?: OF(?: ONE| AN?)\b)?"
+            + Count
+            + "(?:[- ]"
+            + Count
+            + @")*)\b(?: ?\([\d,./]+\))?(?: OF(?: ONE| AN?)\b)?"
     )]
     private static partial Regex SharesPerReceipt();
 

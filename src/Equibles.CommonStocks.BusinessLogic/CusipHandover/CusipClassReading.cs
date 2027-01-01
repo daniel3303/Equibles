@@ -235,7 +235,10 @@ public sealed partial record CusipClassReading(
     {
         var stated = titles
             .Where(title => FiledClassTitle.Kind(title.Title) == kind)
-            .ToLookup(title => ClassDesignator.MentionsReceipt(title.Title), title => title.Holders);
+            .ToLookup(
+                title => ClassDesignator.MentionsReceipt(title.Title),
+                title => title.Holders
+            );
         var share = (double)stated[true].Sum() / (stated[true].Sum() + stated[false].Sum());
         return share <= CommonAtMostOther ? false
             : share >= 1 - CommonAtMostOther ? true

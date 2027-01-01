@@ -172,9 +172,8 @@ public class OneForOneContinuityRuleTests
                 .Exchange.Should()
                 .Be(
                     !counts ? OneForOneTestResult.Unread
-                        : status == ReorgExchangeStatus.VerifiedOneForOne
-                            ? OneForOneTestResult.Passed
-                        : OneForOneTestResult.Failed
+                    : status == ReorgExchangeStatus.VerifiedOneForOne ? OneForOneTestResult.Passed
+                    : OneForOneTestResult.Failed
                 );
         }
     }
@@ -450,14 +449,7 @@ public class OneForOneContinuityRuleTests
     ) => UnrecordedVerdictRule.Judge(evidence, [judged]);
 
     private UnrecordedVerdictCase Case() =>
-        new(
-            Issuer,
-            Old,
-            "CO",
-            _class,
-            IsFollowed: true,
-            _holders
-        );
+        new(Issuer, Old, "CO", _class, IsFollowed: true, _holders);
 
     private UnrecordedVerdictEvidence Evidence()
     {

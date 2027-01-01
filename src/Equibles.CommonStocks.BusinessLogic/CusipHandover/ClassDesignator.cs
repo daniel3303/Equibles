@@ -73,7 +73,8 @@ internal static partial class ClassDesignator
             ?.Key;
         // Beside those that name any class, so that holders who write "COM" cannot hide a group's name.
         if (top != null && Holders(named => named == top) >= NamedAtLeast * total)
-            return Holders(named => named != top && named != "")
+            return
+                Holders(named => named != top && named != "")
                 <= OtherwiseAtMost * Holders(named => named != "")
                 ? top
                 : null;
