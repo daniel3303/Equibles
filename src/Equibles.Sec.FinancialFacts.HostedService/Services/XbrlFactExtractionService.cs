@@ -204,7 +204,8 @@ public class XbrlFactExtractionService
     /// Starts one reading and returns true, or returns false and leaves the document as it is when it must not be read
     /// now: it has no attempts left, or nobody knows whether a replay owes it new ones. A changed company calendar makes
     /// the document unread and gives it new attempts whatever the answer, as the calendar alone settles that; a missing
-    /// one is no change. Being due for a reading gives none.
+    /// one is no change. Being due for a reading gives none. After a true answer, <see cref="ExtractionAttempt.TryClaim"/>
+    /// takes the attempt in the store before the file is opened.
     /// </summary>
     /// <param name="entitlement">What <see cref="AttemptEntitlementReader"/> answered for the document as it is now.</param>
     public static bool BeginAttempt(

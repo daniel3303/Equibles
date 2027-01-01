@@ -11,19 +11,27 @@ namespace Equibles.Sec.FinancialFacts.HostedService.Services;
 /// </summary>
 public static class EsefExtractionAttempt
 {
-    // BeginAttempt changes the tracked counters and fingerprint before parsing. Compare the
-    // values loaded from storage, even when only the version was reset during the read.
+    // BeginAttempt changes the tracked counters and fingerprint before parsing. Compare the values the claim left in
+    // storage, or without one those loaded from it, even when only the version was reset during the read.
     internal static IQueryable<Document> Unchanged(
         EquiblesFinancialDbContext db,
         Document document,
         EquiblesFinancialDbContext trackingContext
     )
     {
-        var entry = trackingContext?.Entry(document);
-        var loaded =
-            entry == null || entry.State == EntityState.Detached
-                ? document
-                : (Document)entry.OriginalValues.ToObject();
+        return Unchanged(
+            db,
+            document,
+            ExtractionAttempt.Taken(document) ?? ExtractionAttempt.Loaded(trackingContext, document)
+        );
+    }
+
+    internal static IQueryable<Document> Unchanged(
+        EquiblesFinancialDbContext db,
+        Document document,
+        ExtractionAttempt.State state
+    )
+    {
         var issuer = document.Issuer;
         return db.Set<Document>()
             .Where(row =>
@@ -46,10 +54,10 @@ public static class EsefExtractionAttempt
                 && row.XbrlType == document.XbrlType
                 && row.XbrlStatus == document.XbrlStatus
                 && row.XbrlUncompressedSize == document.XbrlUncompressedSize
-                && row.XbrlFactsVersion == loaded.XbrlFactsVersion
-                && row.XbrlFactsAttempts == loaded.XbrlFactsAttempts
-                && row.XbrlFactsAttemptVersion == loaded.XbrlFactsAttemptVersion
-                && row.XbrlCalendarEvidenceFingerprint == loaded.XbrlCalendarEvidenceFingerprint
+                && row.XbrlFactsVersion == state.Version
+                && row.XbrlFactsAttempts == state.Attempts
+                && row.XbrlFactsAttemptVersion == state.AttemptVersion
+                && row.XbrlCalendarEvidenceFingerprint == state.CalendarFingerprint
             );
     }
 }

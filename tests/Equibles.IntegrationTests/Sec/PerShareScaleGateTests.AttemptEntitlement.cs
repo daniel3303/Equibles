@@ -49,6 +49,71 @@ public partial class PerShareScaleGateTests
         await FailUntilNothingIsDue(filing, reads);
     }
 
+    // The other company's copy counts whatever became of its envelope, for the sweep and for the attempts alike: a filing
+    // the sweep selects for that replay must also get what the replay gives.
+    [Theory]
+    [InlineData(XbrlCaptureStatus.NotChecked, Max - 1)]
+    [InlineData(XbrlCaptureStatus.NotPresent, Max - 1)]
+    [InlineData(XbrlCaptureStatus.NotPresent, Max)]
+    public async Task Replay_OtherCopyNotCaptured_StillGrantsTheSharedFilingBudget(
+        XbrlCaptureStatus copy,
+        int attempts
+    )
+    {
+        var filing = await SeedQuarterly(shared: true, title: false, copy: copy);
+        await SetAttempts(filing, 27, attempts, 27);
+
+        await FailUntilNothingIsDue(filing, Max);
+    }
+
+    // While one process has the file open another one starts its sweep. Every opening is a counted attempt, so the two
+    // together open it as often as there were attempts left.
+    [Theory]
+    [InlineData(DocumentTypeKind.Sec, Max - 1)]
+    [InlineData(DocumentTypeKind.Sec, Max - 2)]
+    [InlineData(DocumentTypeKind.Sec, 0)]
+    [InlineData(DocumentTypeKind.European, Max - 1)]
+    [InlineData(DocumentTypeKind.European, 0)]
+    public async Task Replay_TwoProcessesAtOnce_OpenTheFileNoMoreThanItsAttempts(
+        DocumentTypeKind kind,
+        int attempts
+    )
+    {
+        var version = XbrlFactExtractionService.CurrentVersion;
+        var filing =
+            kind == DocumentTypeKind.Sec
+                ? await SeedQuarterly(shared: false, title: false)
+                : await SeedUnread(2022);
+        await SetAttempts(filing, 0, attempts, version);
+        await using var firstReader = Fixture.CreateDbContext();
+        await using var firstSweep = Fixture.CreateDbContext();
+        await using var secondReader = Fixture.CreateDbContext();
+        await using var secondSweep = Fixture.CreateDbContext();
+        var opened = 0;
+        var second = Worker(secondReader, FailingFor(filing, () => opened++), sweep: secondSweep);
+        var files = Substitute.For<IFileManager>();
+        files
+            .GetContent(Arg.Any<File>())
+            .Returns(async _ =>
+            {
+                if (opened++ == 0)
+                    await second.Run();
+                return [1, 2, 3];
+            });
+
+        await Worker(firstReader, files, sweep: firstSweep).Run();
+        await second.Run();
+
+        opened.Should().Be(Max - attempts);
+        (await Attempts(filing)).Should().Be((0, Max, version));
+    }
+
+    public enum DocumentTypeKind
+    {
+        Sec,
+        European,
+    }
+
     // A notification can arrive late or twice, and its read can fail. Together with the sweep the report gets what the
     // currency replay owes it once, and nothing when the replay leaves it out. An inline report without any attempt
     // left from before version 26 gets its own from the refusal replay.
@@ -285,38 +350,133 @@ public partial class PerShareScaleGateTests
         (await Attempts(json)).Should().Be((24, Max - 1, 25));
     }
 
-    // Two processes read one filing at its last attempt. One of them records it.
-    [Fact]
-    public async Task TrySave_TwoProcessesAtTheLastAttempt_RecordOneFailure()
+    // Two processes loaded one filing in the same state. One of them takes the attempt, and only that one may read.
+    [Theory]
+    [InlineData(0)]
+    [InlineData(Max - 1)]
+    public async Task TryClaim_TwoProcessesFromTheSameState_OneMayRead(int attempts)
     {
         var filing = await SeedQuarterly(shared: false, title: false);
-        await SetAttempts(filing, 0, Max - 2, XbrlFactExtractionService.CurrentVersion);
+        var version = XbrlFactExtractionService.CurrentVersion;
+        await SetAttempts(filing, 0, attempts, version);
         await using var first = Fixture.CreateDbContext();
         await using var second = Fixture.CreateDbContext();
-        var copies = new List<(EquiblesFinancialDbContext Db, Document Document)>();
-        foreach (var db in new[] { first, second })
+        var copies = new List<(EquiblesFinancialDbContext Db, Document Document)>
         {
-            var copy = await db.Set<Document>().SingleAsync(d => d.Id == filing.Id);
-            XbrlFactExtractionService
-                .BeginAttempt(copy, null, AttemptEntitlement.NotDue)
-                .Should()
-                .BeTrue();
-            XbrlFactExtractionService.FailAttempt(copy, new TimeoutException());
-            copies.Add((db, copy));
-        }
+            (first, await Begun(first, filing)),
+            (second, await Begun(second, filing)),
+        };
 
-        var saved = await Task.WhenAll(
+        var claims = await Task.WhenAll(
             copies.Select(copy =>
-                ExtractionAttempt.TrySave(copy.Db, copy.Document, CancellationToken.None)
+                ExtractionAttempt.TryClaim(copy.Db, copy.Document, CancellationToken.None)
             )
         );
 
-        saved.Count(won => won).Should().Be(1);
-        foreach (var (db, _) in copies)
-            await db.SaveChangesAsync();
-        (await Attempts(filing))
+        claims.Count(won => won).Should().Be(1);
+        (await Attempts(filing)).Should().Be((0, attempts + 1, version));
+        var (db, document) = copies[Array.IndexOf(claims, true)];
+        XbrlFactExtractionService.FailAttempt(document, new TimeoutException());
+        (await ExtractionAttempt.TrySave(db, document, CancellationToken.None)).Should().BeTrue();
+        foreach (var copy in copies)
+            await copy.Db.SaveChangesAsync();
+        (await Attempts(filing)).Should().Be((0, attempts + 1, version));
+    }
+
+    // A process that dies while reading has spent the attempt, as a file that takes it down must run out of them.
+    [Fact]
+    public async Task TryClaim_NeverEnded_StaysCounted()
+    {
+        var filing = await SeedQuarterly(shared: true, title: false);
+        await SetAttempts(filing, 0, Max, 25);
+        await using (var lost = Fixture.CreateDbContext())
+        {
+            var document = await Begun(lost, filing, AttemptEntitlement.Due);
+            (await ExtractionAttempt.TryClaim(lost, document, CancellationToken.None))
+                .Should()
+                .BeTrue();
+        }
+
+        (await Attempts(filing)).Should().Be((0, 1, XbrlFactExtractionService.CurrentVersion));
+        // The sweep shares this context here, and would otherwise see the filing as it was before the claim.
+        await DbContext.Entry(filing).ReloadAsync();
+        await FailUntilNothingIsDue(filing, Max - 1);
+    }
+
+    // What a cancelled read took goes back whole: count, version and stamp, and with them what a replay still owes, and
+    // the calendar it began on.
+    [Theory]
+    [InlineData(null)]
+    [InlineData("new")]
+    public async Task Release_AfterAnyBeginning_RestoresTheStoredState(string calendar)
+    {
+        var filing = await SeedQuarterly(shared: true, title: false);
+        filing.XbrlCalendarEvidenceFingerprint = "known";
+        await SetAttempts(filing, 26, Max, 25);
+        await using var context = Fixture.CreateDbContext();
+        var document = await Begun(context, filing, AttemptEntitlement.Due, calendar);
+        (await ExtractionAttempt.TryClaim(context, document, CancellationToken.None))
             .Should()
-            .Be((0, Max - 1, XbrlFactExtractionService.CurrentVersion));
+            .BeTrue();
+        (await Attempts(filing)).Attempts.Should().Be(1);
+
+        await ExtractionAttempt.Release(context, document);
+
+        (await Attempts(filing)).Should().Be((26, Max, 25));
+        await DbContext.Entry(filing).ReloadAsync();
+        filing.XbrlCalendarEvidenceFingerprint.Should().Be("known");
+    }
+
+    // A recapture that loaded the filing before the claim sees no count to reset. The late result of the old capture
+    // must not leave its own on the new one.
+    [Fact]
+    public async Task TrySave_RecaptureLoadedBeforeTheClaim_LeavesItsFullBudget()
+    {
+        var filing = await SeedQuarterly(shared: false, title: false);
+        await SetAttempts(filing, 26, 0, 26);
+        await using var capture = Fixture.CreateDbContext();
+        var recaptured = await capture.Set<Document>().SingleAsync(d => d.Id == filing.Id);
+        await using var context = Fixture.CreateDbContext();
+        var document = await Begun(context, filing);
+        (await ExtractionAttempt.TryClaim(context, document, CancellationToken.None))
+            .Should()
+            .BeTrue();
+        recaptured.XbrlContentId = filing.ContentId;
+        recaptured.XbrlFactsVersion = 0;
+        recaptured.XbrlFactsAttempts = 0;
+        await capture.SaveChangesAsync();
+        (await Attempts(filing)).Attempts.Should().Be(1);
+
+        document.XbrlFactsVersion = XbrlFactExtractionService.CurrentVersion;
+        (await ExtractionAttempt.TrySave(context, document, CancellationToken.None))
+            .Should()
+            .BeFalse();
+
+        (await Attempts(filing)).Should().Be((0, 0, 26));
+    }
+
+    [Fact]
+    public async Task TrySave_WithoutAClaim_IsRefusedOutright()
+    {
+        var filing = await SeedQuarterly(shared: false, title: false);
+        await using var context = Fixture.CreateDbContext();
+        var document = await Begun(context, filing);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            ExtractionAttempt.TrySave(context, document, CancellationToken.None)
+        );
+    }
+
+    private static async Task<Document> Begun(
+        EquiblesFinancialDbContext context,
+        Document filing,
+        AttemptEntitlement entitlement = AttemptEntitlement.NotDue,
+        string calendar = null
+    )
+    {
+        var document = await context.Set<Document>().SingleAsync(d => d.Id == filing.Id);
+        XbrlFactExtractionService.BeginAttempt(document, calendar, entitlement).Should().BeTrue();
+        return document;
     }
 
     [Fact]
@@ -505,7 +665,12 @@ public partial class PerShareScaleGateTests
         reads.Count(id => id == titled.XbrlContentId).Should().Be(1);
     }
 
-    private async Task<Document> SeedQuarterly(bool shared, bool title, int year = 2025)
+    private async Task<Document> SeedQuarterly(
+        bool shared,
+        bool title,
+        int year = 2025,
+        XbrlCaptureStatus copy = XbrlCaptureStatus.Captured
+    )
     {
         var filing = await Seed(year, Right().Build(Lei));
         filing.DocumentType = DocumentType.TenQ;
@@ -522,7 +687,7 @@ public partial class PerShareScaleGateTests
                     ReportingForDate = filing.ReportingForDate,
                     ReportingDate = filing.ReportingDate,
                     AccessionNumber = filing.AccessionNumber,
-                    XbrlStatus = XbrlCaptureStatus.Captured,
+                    XbrlStatus = copy,
                     XbrlFactsVersion = XbrlFactExtractionService.CurrentVersion,
                 }
             );
@@ -557,6 +722,7 @@ public partial class PerShareScaleGateTests
                     .SingleOrDefaultAsync(),
                 await Entitlements(context).Read(document.Id, CancellationToken.None)
             )
+            || !await ExtractionAttempt.TryClaim(context, document, CancellationToken.None)
         )
             return false;
         XbrlFactExtractionService.FailAttempt(document, new TimeoutException());

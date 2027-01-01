@@ -340,6 +340,7 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
                         fingerprint,
                         entitlements.Of(document.Id)
                     )
+                    || !await ExtractionAttempt.TryClaim(db, document, stoppingToken)
                 )
                 {
                     held.Add(document.Id);
@@ -354,7 +355,7 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
                 }
                 catch (DbUpdateConcurrencyException) when (document.DocumentType?.IsEsef() == true)
                 {
-                    db.Entry(document).State = EntityState.Detached;
+                    await ExtractionAttempt.Release(db, document);
                     continue;
                 }
                 catch (FiscalCalendarEvidencePendingException ex)
@@ -374,6 +375,7 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
                 // the document's attempts and landing a phantom row in Errors.
                 catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
                 {
+                    await ReleaseOnStop(db, document);
                     throw;
                 }
                 // Per-document fault isolation: count the attempt and keep the
@@ -416,6 +418,23 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
             // there is more backlog — keep draining within this cycle.
             if (batch.Count < batchSize)
                 onlySentBack = true;
+        }
+    }
+
+    // The stop must surface as one even when the store no longer answers. The attempt then stays counted.
+    private async Task ReleaseOnStop(EquiblesFinancialDbContext db, Document document)
+    {
+        try
+        {
+            await ExtractionAttempt.Release(db, document);
+        }
+        catch (Exception ex)
+        {
+            Logger.LogWarning(
+                ex,
+                "Could not give back the attempt at document {DocumentId} on shutdown.",
+                document.Id
+            );
         }
     }
 

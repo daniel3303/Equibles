@@ -677,6 +677,7 @@ public class XbrlFactExtractionServiceExtractTests : ParadeDbMcpTestBase
         document.XbrlCalendarEvidenceFingerprint = "before";
         await DbContext.SaveChangesAsync();
         XbrlFactExtractionService.BeginAttempt(document, "after", AttemptEntitlement.NotDue);
+        (await ExtractionAttempt.TryClaim(DbContext, document, CancellationToken.None)).Should().BeTrue();
 
         await using var other = Fixture.CreateDbContext();
         await using var correction = await other.Database.BeginTransactionAsync();
@@ -705,7 +706,8 @@ public class XbrlFactExtractionServiceExtractTests : ParadeDbMcpTestBase
         var saved = await other.Set<Document>().SingleAsync(d => d.Id == document.Id);
         saved.XbrlFactsVersion.Should().Be(0);
         saved.XbrlFactsAttempts.Should().Be(0);
-        saved.XbrlCalendarEvidenceFingerprint.Should().Be("before");
+        // The claim recorded the new calendar before the correction; the report is unread either way.
+        saved.XbrlCalendarEvidenceFingerprint.Should().Be("after");
         saved.ReportingForDate.Should().Be(period);
     }
 
@@ -715,7 +717,8 @@ public class XbrlFactExtractionServiceExtractTests : ParadeDbMcpTestBase
         var document = await SeedEuropeanReport(false, true);
         document.XbrlFactsVersion = XbrlFactExtractionService.CurrentVersion - 1;
         await DbContext.SaveChangesAsync();
-        XbrlFactExtractionService.BeginAttempt(document, "new-calendar", AttemptEntitlement.NotDue);
+        XbrlFactExtractionService.BeginAttempt(document, null, AttemptEntitlement.NotDue);
+        (await ExtractionAttempt.TryClaim(DbContext, document, CancellationToken.None)).Should().BeTrue();
         await using var reader = Fixture.CreateDbContext();
         await BuildSut(context: reader).Extract(document, CancellationToken.None);
         document.XbrlFactsVersion = XbrlFactExtractionService.CurrentVersion;
@@ -755,6 +758,7 @@ public class XbrlFactExtractionServiceExtractTests : ParadeDbMcpTestBase
     {
         var document = await SeedEuropeanReport(true, true);
         XbrlFactExtractionService.BeginAttempt(document, "current", AttemptEntitlement.NotDue);
+        (await ExtractionAttempt.TryClaim(DbContext, document, CancellationToken.None)).Should().BeTrue();
         document.XbrlFactsAttempts = attempts;
         (await ExtractionAttempt.TrySave(DbContext, document, CancellationToken.None))
             .Should()
@@ -768,13 +772,14 @@ public class XbrlFactExtractionServiceExtractTests : ParadeDbMcpTestBase
         saved.XbrlFactsVersion.Should().Be(0);
 
         await using var other = Fixture.CreateDbContext();
+        XbrlFactExtractionService.BeginAttempt(saved, "late", AttemptEntitlement.NotDue);
+        (await ExtractionAttempt.TryClaim(DbContext, saved, CancellationToken.None)).Should().BeTrue();
         await other
             .Set<Document>()
             .Where(d => d.Id == saved.Id)
             .ExecuteUpdateAsync(setters =>
                 setters.SetProperty(d => d.XbrlContentId, saved.ContentId)
             );
-        XbrlFactExtractionService.BeginAttempt(saved, "late", AttemptEntitlement.NotDue);
         saved.XbrlFactsAttempts++;
         (await ExtractionAttempt.TrySave(DbContext, saved, CancellationToken.None))
             .Should()

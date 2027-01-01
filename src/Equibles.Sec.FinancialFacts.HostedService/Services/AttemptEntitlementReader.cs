@@ -125,8 +125,9 @@ public class AttemptEntitlementReader(
 
         var spentIds = spent.Select(row => row.Id).ToList();
         var owed = await OwedAttempts(
+                // The sweep's own entry, which also settles which copies count as another company's.
                 XbrlFactsExtractionWorker.SelectDueDocuments(
-                    documents,
+                    new DocumentRepository(db),
                     // A changed calendar renews the attempts by itself, in BeginAttempt.
                     db.Set<FinancialFactsSyncStatus>().Where(_ => false),
                     db.Set<IssuerSecurityRegistration>(),
@@ -136,6 +137,7 @@ public class AttemptEntitlementReader(
                     currency
                 )
             )
+            .TagWith(QueryTag)
             .Where(document => spentIds.Contains(document.Id))
             .Select(document => document.Id)
             .ToListAsync(cancellationToken);
