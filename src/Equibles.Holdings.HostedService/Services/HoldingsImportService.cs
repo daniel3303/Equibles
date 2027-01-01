@@ -3071,9 +3071,28 @@ public partial class HoldingsImportService
             )
             {
                 context.IntentionalExclusion = true;
+                // The filing that replaced this one speaks for its own quarter alone.
+                if (vacatedDates.Count > 0)
+                {
+                    await DeleteRowsOutsideReportPeriod(
+                        dbContext,
+                        holderId,
+                        accession,
+                        reportDate,
+                        vacatedDates,
+                        cancellationToken
+                    );
+                    await RefreshFilingSummaries(
+                        dbContext,
+                        vacatedDates.Select(date => (holderId, date, filingType)).ToHashSet(),
+                        context,
+                        cancellationToken
+                    );
+                    await MarkVacatedQuartersDirty(dbContext, vacatedDates, cancellationToken);
+                }
                 await RecordCommitted(dbContext, accession, context, cancellationToken);
                 await transaction.CommitAsync(cancellationToken);
-                return new HoldingsFlushResult(0, false);
+                return new HoldingsFlushResult(0, SkippedStaleParent: false, vacatedDates);
             }
             decisions = await JudgeLate(
                 dbContext,

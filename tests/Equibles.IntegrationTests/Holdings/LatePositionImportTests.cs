@@ -338,6 +338,26 @@ public partial class LatePositionImportTests(ParadeDbFixture fixture, ITestOutpu
             .Be("c");
     }
 
+    // An older parser stored rows of the filing under another quarter. The filing that replaced it since
+    // speaks for its own quarter only.
+    [Fact]
+    public async Task Import_ReplacedFilingIsStoredUnderAnotherQuarter_StillClearsThoseRows()
+    {
+        var other = Report.AddMonths(-3);
+        await Import([Leg(value: 6000)]);
+        await Import([Leg(value: 4000)], "c", "RESTATEMENT");
+        await Import([Leg(Live)], "other", report: other);
+        await using var db = fixture.CreateDbContext();
+        await db.Set<InstitutionalHolding>()
+            .ExecuteUpdateAsync(set => set.SetProperty(h => h.AccessionNumber, "a"));
+
+        var replayed = await Import([Leg(value: 6000)]);
+
+        replayed.IntentionalExclusion.Should().BeTrue();
+        replayed.VacatedDates.Should().Equal(other);
+        (await db.Set<InstitutionalHolding>().CountAsync()).Should().Be(0);
+    }
+
     [Fact]
     public async Task Import_SeriesReplacedAtEqualVersion_RetriesFreshCapture()
     {
@@ -414,6 +434,102 @@ public partial class LatePositionImportTests(ParadeDbFixture fixture, ITestOutpu
         (await db.Set<HoldingsLateRecoveryFiling>().CountAsync()).Should().Be(1);
         await Import([Leg(), Leg(Live, 12000, 120)]);
         (await db.Set<InstitutionalHolding>().AsNoTracking().SingleAsync()).Shares.Should().Be(220);
+    }
+
+    // The alias had no last day, so the filing counted as late and waited. Evidence then dates the number
+    // past the quarter-end: its shares are the issuer's ordinary ones.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Reconcile_LateFilingBecomesOrdinary_RestoresItsSharesOnce(bool withLiveLeg)
+    {
+        Parsed13FHolding[] parts = withLiveLeg ? [Leg(), Leg(Live, 12000, 120)] : [Leg()];
+        await using var db = fixture.CreateDbContext();
+        await DateOldNumber(db, null, version: 1);
+        await Import(parts);
+        (await db.Set<InstitutionalHolding>().AsNoTracking().SumAsync(h => h.Shares))
+            .Should()
+            .Be(withLiveLeg ? 120 : 0);
+        (await OldLeg(db)).Reason.Should().Be(LatePositionReason.Pending);
+        await DateOldNumber(db, new(2024, 4, 15), version: 2);
+
+        await Worker(db).Reconcile(default);
+
+        var failures = new HoldingsImportFailureRepository(db);
+        (await failures.GetLateRecoveries().SingleAsync()).AccessionNumber.Should().Be("a");
+        var attempt = (await failures.GetAll().AsNoTracking().SingleAsync()).LastAttemptAt;
+        await Worker(db).Reconcile(default);
+        (await failures.GetAll().AsNoTracking().SingleAsync())
+            .LastAttemptAt.Should()
+            .Be(attempt, "the replay is queued already");
+
+        await Import(parts);
+        await failures.Resolve("a", default);
+        var restored = await db.Set<InstitutionalHolding>().AsNoTracking().SingleAsync();
+        (restored.Shares, restored.FiledValue)
+            .Should()
+            .Be(withLiveLeg ? (220L, (long?)22000) : (100L, (long?)10000));
+        var settled = await OldLeg(db);
+        await Worker(db).Reconcile(default);
+        (await OldLeg(db)).CheckedAt.Should().Be(settled.CheckedAt, "nothing is left to check");
+        (await failures.GetLateRecoveries().CountAsync()).Should().Be(0);
+    }
+
+    // Without enforcement the shares were never withheld, so there is nothing to recover.
+    [Fact]
+    public async Task Reconcile_RecordedLateFilingBecomesOrdinary_RetiresTheEvidenceAlone()
+    {
+        await using var db = fixture.CreateDbContext();
+        await DateOldNumber(db, null, version: 1);
+        await Import([Leg()], enforce: false);
+        using (var archive = Filing([Leg()]))
+            await Importer(false).RecordLate(archive, new HashSet<string> { "a" }, Min, default);
+        var published = await db.Set<InstitutionalHolding>().AsNoTracking().SingleAsync();
+        await DateOldNumber(db, new(2024, 4, 15), version: 2);
+
+        await Worker(db, false).Reconcile(default);
+
+        var retired = await OldLeg(db);
+        (retired.SupersededBy, retired.IsApplied).Should().Be(("a", false));
+        await Worker(db, false).Reconcile(default);
+        (await OldLeg(db)).CheckedAt.Should().Be(retired.CheckedAt, "nothing is left to check");
+        var after = await db.Set<InstitutionalHolding>().AsNoTracking().SingleAsync();
+        (after.Id, after.Shares, after.Value, after.FiledValue, after.Cusip)
+            .Should()
+            .Be(
+                (
+                    published.Id,
+                    published.Shares,
+                    published.Value,
+                    published.FiledValue,
+                    published.Cusip
+                )
+            );
+        (await db.Set<HoldingsImportFailure>().CountAsync()).Should().Be(0);
+        (await db.Set<HoldingsLateRecoveryFiling>().CountAsync()).Should().Be(0);
+
+        // Enforcement that starts later has nothing to undo either.
+        await Worker(db).Reconcile(default);
+        (await db.Set<HoldingsLateRecoveryFiling>().CountAsync()).Should().Be(0);
+    }
+
+    private static Task<LateCusipPosition> OldLeg(EquiblesFinancialDbContext db) =>
+        db.Set<LateCusipPosition>().AsNoTracking().SingleAsync(p => p.Cusip == Old);
+
+    // What a conversion and the quarter pass leave behind when they date the number anew.
+    private static async Task DateOldNumber(
+        EquiblesFinancialDbContext db,
+        DateOnly? last,
+        long version
+    )
+    {
+        await db.Set<EquityIssuerCusipAlias>()
+            .ExecuteUpdateAsync(set => set.SetProperty(alias => alias.LastSettledOn, last));
+        await db.Set<LateCusipSeries>()
+            .ExecuteUpdateAsync(set =>
+                set.SetProperty(series => series.LastSettledOn, last)
+                    .SetProperty(series => series.DecisionVersion, version)
+            );
     }
 
     [Fact]
