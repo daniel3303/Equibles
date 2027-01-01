@@ -1,6 +1,8 @@
 using System.Text.RegularExpressions;
 using System.Xml.Linq;
+using Equibles.Core.Extensions;
 using Equibles.InsiderTrading.Data.Models;
+using Equibles.InsiderTrading.Repositories.Holdings;
 using Equibles.Integrations.Sec.Models;
 
 namespace Equibles.InsiderTrading.BusinessLogic;
@@ -13,6 +15,8 @@ namespace Equibles.InsiderTrading.BusinessLogic;
 /// </summary>
 public static class InsiderFilingParser
 {
+    internal const string NoSecuritiesTitle = "No Securities Owned";
+
     private const string XmlEnvelopeStart = "<XML>";
     private const string XmlEnvelopeEnd = "</XML>";
 
@@ -163,14 +167,7 @@ public static class InsiderFilingParser
         if (string.IsNullOrEmpty(raw))
             return null;
 
-        return DateOnly.TryParse(
-            raw,
-            System.Globalization.CultureInfo.InvariantCulture,
-            System.Globalization.DateTimeStyles.None,
-            out var date
-        )
-            ? date
-            : null;
+        return TryParseTransactionDate(raw, out var date) ? date : null;
     }
 
     /// <summary>
@@ -199,6 +196,39 @@ public static class InsiderFilingParser
 
         return TryParseTransactionDate(raw, out var date) ? date : null;
     }
+
+    /// <summary>
+    /// The trades <see cref="ParseTransactions"/> left out of <paramref name="parsed"/> because
+    /// neither their date nor the filing's period is usable: source position and the date as
+    /// written. This parser cannot log, so its callers report them.
+    /// </summary>
+    public static List<(int Position, string Date)> DroppedTrades(
+        XElement root,
+        IEnumerable<InsiderTransaction> parsed
+    )
+    {
+        var kept = parsed.Select(row => row.TransactionOrder).ToHashSet();
+        return SourceTrades(root).Where(trade => !kept.Contains(trade.Position)).ToList();
+    }
+
+    /// <summary>Every trade of the document: its source position and its date as written.</summary>
+    internal static IEnumerable<(int Position, string Date)> SourceTrades(XElement root)
+    {
+        var position = 0;
+        foreach (var (table, row) in SourceTables)
+        {
+            var element = root.Element(table);
+            foreach (var trade in element?.Elements(row + "Transaction") ?? [])
+                yield return (position++, GetWrappedValue(trade, "transactionDate"));
+            position += element?.Elements(row + "Holding").Count() ?? 0;
+        }
+    }
+
+    private static readonly (string Table, string Row)[] SourceTables =
+    [
+        ("nonDerivativeTable", "nonDerivative"),
+        ("derivativeTable", "derivative"),
+    ];
 
     internal static bool DeclaresNoSecuritiesOwned(XElement root) =>
         ParseBool(root.Element("noSecuritiesOwned")?.Value);
@@ -255,7 +285,7 @@ public static class InsiderFilingParser
             TransactionDate = filing.ReportDate,
             TransactionCode = TransactionCode.Holding,
             AccessionNumber = filing.AccessionNumber,
-            SecurityTitle = "No Securities Owned",
+            SecurityTitle = NoSecuritiesTitle,
             IsAmendment = isAmendment,
             FilingForm = ParseOwnershipForm(filing.Form),
             IsPriceValid = true,
@@ -419,10 +449,12 @@ public static class InsiderFilingParser
             TransactionDate = transactionDate,
             TransactionCode = ParseTransactionCode(codeStr),
             Shares = ParseLong(sharesStr),
+            FiledShares = ParseNullableDecimal(sharesStr),
             PricePerShare = ParseDecimal(priceStr),
             AcquiredDisposed =
                 adCode == "D" ? AcquiredDisposed.Disposed : AcquiredDisposed.Acquired,
             SharesOwnedAfter = ParseLong(sharesAfterStr),
+            FiledSharesAfter = ParseNullableDecimal(sharesAfterStr),
             OwnershipNature = ParseOwnershipNature(txElement),
             NatureOfOwnership = ParseNatureOfOwnership(txElement),
             OwnershipNatureFootnoteIds = ParseOwnershipNatureFootnoteIds(txElement),
@@ -435,7 +467,26 @@ public static class InsiderFilingParser
             Notes = ExtractNotes(txElement, footnotes),
             UnderlyingShares = underlyingShares,
             ExercisePrice = exercisePrice,
+            FiledTerms = ParseFiledTerms(txElement),
         };
+    }
+
+    // Two options can agree in every stored column and expire years apart.
+    private static string ParseFiledTerms(XElement trade)
+    {
+        string Value(params string[] path) => GetWrappedValue(trade, path)?.Trim() ?? "";
+        string Amount(params string[] path) =>
+            ParseNullableDecimal(GetWrappedValue(trade, path)) is { } amount
+                ? FormattableString.Invariant($"{amount:0.############################}")
+                : "";
+        return string.Join(
+            '|',
+            Amount("transactionAmounts", "transactionPricePerShare"),
+            XmlCalendarDate.WithoutZone(Value("exerciseDate")),
+            XmlCalendarDate.WithoutZone(Value("expirationDate")),
+            InsiderHolderNames.Words(Value("underlyingSecurity", "underlyingSecurityTitle")),
+            Amount("underlyingSecurity", "underlyingSecurityShares")
+        );
     }
 
     internal static InsiderTransaction ParseHolding(
@@ -468,6 +519,7 @@ public static class InsiderFilingParser
             PricePerShare = 0,
             AcquiredDisposed = AcquiredDisposed.Acquired,
             SharesOwnedAfter = ParseLong(sharesStr),
+            FiledSharesAfter = ParseNullableDecimal(sharesStr),
             OwnershipNature = ParseOwnershipNature(holdingElement),
             NatureOfOwnership = ParseNatureOfOwnership(holdingElement),
             OwnershipNatureFootnoteIds = ParseOwnershipNatureFootnoteIds(holdingElement),
@@ -614,7 +666,8 @@ public static class InsiderFilingParser
         DateOnly filingDate
     ) => transactionDate.Year >= MinPlausibleTransactionYear && transactionDate <= filingDate;
 
-    // Form 4 transactionDate is ISO yyyy-MM-dd (ownership XSD). Parse it
+    // Form 4 transactionDate is an XSD date: ISO yyyy-MM-dd, with an optional zone that some
+    // filing software writes ("2026-09-08-05:00"); refusing it dropped the trade. Parse it
     // culture-independently — under a non-Gregorian host culture (e.g.
     // ar-SA Umm al-Qura) culture-sensitive TryParse fails and every insider
     // transaction would be silently dropped.
@@ -623,7 +676,7 @@ public static class InsiderFilingParser
         out DateOnly transactionDate
     ) =>
         DateOnly.TryParse(
-            transactionDateStr,
+            XmlCalendarDate.WithoutZone(transactionDateStr),
             System.Globalization.CultureInfo.InvariantCulture,
             System.Globalization.DateTimeStyles.None,
             out transactionDate

@@ -4,10 +4,12 @@ using Equibles.Core.Extensions;
 using Equibles.Errors.BusinessLogic;
 using Equibles.Errors.BusinessLogic.Extensions;
 using Equibles.Errors.Data.Models;
+using Equibles.Fred.Data;
 using Equibles.Fred.Data.Models;
 using Equibles.Fred.Mcp.Captures;
 using Equibles.Fred.Mcp.Helpers;
 using Equibles.Fred.Repositories;
+using Equibles.Fred.Repositories.Releases;
 using Equibles.Mcp;
 using Equibles.Mcp.Helpers;
 using Microsoft.EntityFrameworkCore;
@@ -400,10 +402,7 @@ public class FredTools
                         latestObs?.Value != null && previousObs?.Value != null
                             ? latestObs.Value.Value - previousObs.Value.Value
                             : null;
-                    var changeStr =
-                        change > 0
-                            ? "+" + McpFormat.Invariant(change.Value, McpFormat.PlainDecimal)
-                            : McpFormat.OrDash(change, McpFormat.PlainDecimal);
+                    var changeStr = SignedChange(change);
 
                     result.AppendLine(
                         $"| {series.SeriesId} | {series.Title} | {dateStr} | {valueStr} | {previousStr} | {previousDateStr} | {changeStr} | {series.Units} | {FrequencyName(series.Frequency)} |"
@@ -502,7 +501,7 @@ public class FredTools
         ReadOnly = true
     )]
     [Description(
-        "Get the economic release calendar: upcoming and recent publication dates of US and Canadian macro data releases (next 30 days by default), each with its market, the FRED series it updates and an importance tier (High = CPI, PPI, Employment Situation, GDP, PCE, retail sales, FOMC decisions; Medium = other scheduled prints; Low = daily rate/market levels like SOFR or VIX). The FOMC Press Release is dated on the last day of each scheduled meeting, when the rate decision is published; the Federal Reserve confirms each meeting only at the one before, so later ones are tentative. Over maxResults, the lower tiers are left out first, and the answer says how many. A window starting before the stored dates of a High or Medium release names that release and its earliest stored date; one past them names its last stored date. minImportance=high shows only the market movers; GetEconomicIndicator reads a series after it prints."
+        "Get the economic release calendar: publication dates of US and Canadian macro releases (next 30 days by default), each with its market, the series it updates, an importance tier (High = CPI, PPI, jobs, GDP, PCE, retail sales, rate decisions; Medium = other scheduled prints; Low = daily levels) and its headline series' actual and previous values with periods. Where available, it also shows forward figures with their series, kind, measure and publication date. Status: Upcoming, Released, Pending (its print is unavailable) or Past (a later release followed; GetEconomicIndicator reads its history). Actual and previous values include revisions. The FOMC Press Release is dated on the meeting's last day; meetings after the next are tentative. Over maxResults, lower tiers are left out first, and the answer says how many. It names any High or Medium release whose stored dates start or end inside the window."
     )]
     public Task<string> GetEconomicCalendar(
         [Description("First day, YYYY-MM-DD (default today, UTC)")] string startDate = null,
@@ -514,7 +513,11 @@ public class FredTools
             "Release dates to return, in date order (default 100, max 500); over the cap, lower importance is left out first"
         )]
             int maxResults = 100,
-        [Description("US or CA; omit for every market")] string country = null
+        [Description("US or CA; omit for every market")] string country = null,
+        [Description(
+            "Show forward figures for every series. Also list every series with actual, previous and change at the latest and next dates (default false)"
+        )]
+            bool allSeries = false
     )
     {
         return _runner.Execute(
@@ -634,6 +637,7 @@ public class FredTools
                     .Take(maxResults)
                     .Select(d => new
                     {
+                        d.FredReleaseId,
                         d.Date,
                         d.FredRelease.CountryCode,
                         ReleaseName = d.FredRelease.Name,
@@ -645,6 +649,13 @@ public class FredTools
                             .ToList(),
                     })
                     .ToListAsync();
+
+                var values = await ReleaseValuesLoader.Load(
+                    _seriesRepository,
+                    _observationRepository,
+                    _releaseDateRepository,
+                    entries.Select(e => (e.FredReleaseId, e.Date))
+                );
 
                 // Per release: one that is scheduled a year ahead would otherwise hide that
                 // another of its market, such as CPI, has no date stored for the window's end, and one
@@ -727,11 +738,60 @@ public class FredTools
                         ? $"No economic releases are stored between {start:yyyy-MM-dd} and {end:yyyy-MM-dd}."
                         : $"No economic releases between {start:yyyy-MM-dd} and {end:yyyy-MM-dd}.",
                     title,
-                    "| Date | Market | Release | Period | Importance | Series Updated |",
-                    "|------|--------|---------|--------|------------|----------------|",
+                    "| Date | Market | Release | Period | Importance | Series Updated | Status | Headline | Actual | Previous | Forward figures |",
+                    "|------|--------|---------|--------|------------|----------------|--------|----------|--------|----------|-----------------|",
                     e =>
-                        $"| {e.Date:yyyy-MM-dd} | {e.CountryCode} | {e.ReleaseName} | {e.ReferencePeriod} | {e.Importance} | {string.Join(", ", e.Series)} |"
+                    {
+                        var row = values[(e.FredReleaseId, e.Date)];
+                        var headline = row.Headline;
+                        var headlineId = headline?.SeriesId ?? ReleaseHeadlineSeries.Of(e.Series);
+                        var figures = row.ForwardFigures.Where(f =>
+                            allSeries || f.SeriesId == headlineId
+                        );
+                        return $"| {e.Date:yyyy-MM-dd} | {e.CountryCode} | {e.ReleaseName} | {e.ReferencePeriod} | {e.Importance} | {string.Join(", ", e.Series)} "
+                            + $"| {row.Status} | {SeriesWithUnits(headline)} "
+                            + $"| {ValueWithPeriod(headline?.Actual, headline?.ActualDate)} | {ValueWithPeriod(headline?.Previous, headline?.PreviousDate)} "
+                            + $"| {MarkdownTable.EscapeCell(string.Join("; ", figures.Select(FormatForwardFigure)), "-")} |";
+                    }
                 );
+
+                if (allSeries)
+                {
+                    // Every upcoming date of a release states the same values, so only its next one is listed: a
+                    // daily release would otherwise repeat all its series for each day.
+                    var readings = entries
+                        .Select(e =>
+                            (
+                                e.FredReleaseId,
+                                e.Date,
+                                e.ReleaseName,
+                                Row: values[(e.FredReleaseId, e.Date)]
+                            )
+                        )
+                        .Where(e => e.Row.Readings.Count > 0)
+                        .DistinctBy(e =>
+                            (e.FredReleaseId, e.Row.Status == ReleaseValueStatus.Upcoming)
+                        )
+                        .SelectMany(e =>
+                            e.Row.Readings.Select(reading =>
+                                (e.Date, e.ReleaseName, Reading: reading)
+                            )
+                        )
+                        .ToList();
+                    table +=
+                        Environment.NewLine
+                        + MarkdownTable.Render(
+                            readings,
+                            "No release in this window is upcoming or the latest of its kind, so no series values are listed.",
+                            "Values of every series:",
+                            "| Date | Release | Series | Title | Actual | Previous | Change | Units |",
+                            "|------|---------|--------|-------|--------|----------|--------|-------|",
+                            r =>
+                                $"| {r.Date:yyyy-MM-dd} | {r.ReleaseName} | {r.Reading.SeriesId} | {MarkdownTable.EscapeCell(r.Reading.Title, "-")} "
+                                + $"| {ValueWithPeriod(r.Reading.Actual, r.Reading.ActualDate)} | {ValueWithPeriod(r.Reading.Previous, r.Reading.PreviousDate)} "
+                                + $"| {SignedChange(r.Reading.Change)} | {MarkdownTable.EscapeCell(r.Reading.Units, "-")} |"
+                        );
+                }
 
                 if (truncated)
                 {
@@ -756,9 +816,35 @@ public class FredTools
                 return table;
             },
             "GetEconomicCalendar",
-            $"startDate: {startDate}, endDate: {endDate}, minImportance: {minImportance}, country: {country}"
+            $"startDate: {startDate}, endDate: {endDate}, minImportance: {minImportance}, country: {country}, allSeries: {allSeries}"
         );
     }
+
+    private static string FormatForwardFigure(ReleaseForwardFigure figure)
+    {
+        var stage = figure.ReleaseStage == null ? "" : $" · {figure.ReleaseStage}";
+        var difference = figure.MatchesSeriesMeasureAndUnits
+            ? ""
+            : "; different measure or units from the series";
+        return $"{figure.SeriesId} {figure.Kind.NameForHumans()}{stage} {McpFormat.Invariant(figure.Value, McpFormat.PlainDecimal)}"
+            + $" {figure.Units} ({figure.Measure.NameForHumans()}{difference}, published {McpFormat.Invariant(figure.PublishedOn, "yyyy-MM-dd")})";
+    }
+
+    private static string SeriesWithUnits(ReleaseReading reading) =>
+        reading == null ? "-"
+        : string.IsNullOrWhiteSpace(reading.Units) ? reading.SeriesId
+        : $"{reading.SeriesId} ({MarkdownTable.EscapeCell(reading.Units, "-")})";
+
+    // The period beside each value, so a print is never read as another month's.
+    private static string ValueWithPeriod(decimal? value, DateOnly? period) =>
+        value == null
+            ? "-"
+            : $"{McpFormat.Invariant(value.Value, McpFormat.PlainDecimal)} ({period:yyyy-MM-dd})";
+
+    private static string SignedChange(decimal? change) =>
+        change > 0
+            ? "+" + McpFormat.Invariant(change.Value, McpFormat.PlainDecimal)
+            : McpFormat.OrDash(change, McpFormat.PlainDecimal);
 
     // Previous and Change span one observation, so the row states how far apart observations are:
     // a daily rate and a quarterly output figure otherwise read as the same kind of move.

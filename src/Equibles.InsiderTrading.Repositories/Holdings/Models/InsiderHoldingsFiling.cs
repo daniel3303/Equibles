@@ -11,6 +11,12 @@ public sealed class InsiderHoldingsFiling
     public string OwnerName { get; init; }
 
     /// <summary>
+    /// What its original and amendments share (<see cref="InsiderFilingFamilies.KeyOf"/>): together
+    /// they are one report. Null for a filing read alone.
+    /// </summary>
+    public string Family { get; init; }
+
+    /// <summary>
     /// Every reporting person; null when the document was not read for them, which leaves the
     /// filing's holdings linked to no one but the stored owner.
     /// </summary>

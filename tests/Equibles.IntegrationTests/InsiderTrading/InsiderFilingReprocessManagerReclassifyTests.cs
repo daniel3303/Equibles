@@ -143,7 +143,7 @@ public class InsiderFilingReprocessManagerReclassifyTests : ParadeDbMcpTestBase
             NullLogger<InsiderFilingReprocessManager>()
         );
 
-        var result = await manager.Run();
+        var result = await manager.Run(plan: await InsiderReprocessTestSupport.Plan(manager));
 
         result.Total.Should().Be(1);
         result.Processed.Should().Be(1);

@@ -24,11 +24,14 @@ public static class InsiderPositionBalances
 
     public static InsiderPositionClosings Resolve(IEnumerable<InsiderTransaction> rows)
     {
-        var (balances, ambiguous) = Split(rows);
+        var (balances, ambiguous, undecided) = Split(rows);
         return new InsiderPositionClosings(
             balances.Select(balance => balance.Closing).ToList(),
             ambiguous
-        );
+        )
+        {
+            UndecidedOrders = undecided,
+        };
     }
 
     /// <summary>
@@ -39,7 +42,11 @@ public static class InsiderPositionBalances
         IEnumerable<InsiderTransaction> rows
     ) =>
         Split(rows)
-            .Balances.Select(balance => new InsiderPositionBalance(balance.Closing, balance.Rows))
+            .Balances.Select(balance => new InsiderPositionBalance(
+                balance.Closing,
+                balance.Rows,
+                balance.FollowsForm
+            ))
             .ToList();
 
     /// <summary>
@@ -55,12 +62,32 @@ public static class InsiderPositionBalances
             .Balances.SelectMany(balance => balance.Rows.Select(row => (row.Id, balance.Holding)))
             .ToDictionary(entry => entry.Id, entry => entry.Holding);
 
-    private static (List<Balance> Balances, bool Ambiguous) Split(
+    /// <summary>
+    /// The balances of one filing that are read in the order the form lists their trades, which its
+    /// exact amounts prove (<see cref="InsiderFilingOrder"/>), each with its rows in that order.
+    /// </summary>
+    public static List<List<InsiderTransaction>> ReadAsListed(
         IEnumerable<InsiderTransaction> rows
+    ) =>
+        Split(rows)
+            .Balances.Where(balance => balance.FollowsForm)
+            .Select(balance => balance.Rows)
+            .ToList();
+
+    /// <summary>How many holdings close differently by day and as listed, with no proof for one.</summary>
+    internal static int UndecidedOrders(IEnumerable<InsiderTransaction> rows) =>
+        Split(rows).UndecidedOrders;
+
+    private static (List<Balance> Balances, bool Ambiguous, int UndecidedOrders) Split(
+        IEnumerable<InsiderTransaction> filed
     )
     {
+        var rows = filed.ToList();
+        // Footnotes and row numbers mean something only inside one filing.
+        var severalFilings = rows.Select(t => t.AccessionNumber).Distinct().Skip(1).Any();
         var balances = new List<Balance>();
         var ambiguous = false;
+        var undecided = 0;
         foreach (
             // "Common stock" on one row and "Common Stock" on the next are one security.
             var security in rows.GroupBy(t =>
@@ -70,25 +97,46 @@ public static class InsiderPositionBalances
         {
             if (security.Key.OwnershipNature == OwnershipNature.Direct)
             {
+                var direct = severalFilings ? null : ProvenOrder(security, ref undecided);
                 balances.Add(
-                    new Balance([.. security], security.OrderCurrentPositionFirst().First(), null)
+                    direct == null
+                        ? new Balance(
+                            [.. security],
+                            security.OrderCurrentPositionFirst().First(),
+                            null
+                        )
+                        : new Balance(
+                            direct,
+                            direct.Last(row => row.TransactionCode != TransactionCode.Holding),
+                            null,
+                            FollowsForm: true
+                        )
                 );
                 continue;
             }
 
             foreach (
                 var vehicle in security.GroupBy(t =>
-                    (Unnamed: IsUnnamed(t), Nature: (t.NatureOfOwnership ?? "").ToUpperInvariant())
+                    (Unnamed: IsUnnamed(t), Nature: HolderKey(t, severalFilings))
                 )
             )
             {
-                var ordered = vehicle.OrderBy(t => t.TransactionOrder).ThenBy(t => t.Id).ToList();
+                var asListed = new HashSet<InsiderTransaction>();
+                var ordered = severalFilings
+                    ? vehicle.OrderOldestFirst().ToList()
+                    : InOrder(vehicle, asListed, ref undecided);
                 var chains = Chain(ordered, out var guessed);
                 if (vehicle.Key.Unnamed)
                 {
                     // Rows parsed before vehicles were recorded keep one balance, the newest.
                     balances.Add(
-                        new Balance(ordered, vehicle.OrderCurrentPositionFirst().First(), null)
+                        asListed.Count == ordered.Count
+                            ? new Balance(ordered, ordered[^1], null, FollowsForm: true)
+                            : new Balance(
+                                ordered,
+                                vehicle.OrderCurrentPositionFirst().First(),
+                                null
+                            )
                     );
                     ambiguous |= guessed || chains.Count > 1;
                     continue;
@@ -102,7 +150,8 @@ public static class InsiderPositionBalances
                             new Balance(
                                 chain,
                                 chain[^1],
-                                Name(ordered[0].NatureOfOwnership, chains, index, alike)
+                                Name(ordered[0].NatureOfOwnership, chains, index, alike),
+                                asListed.Contains(chain[0])
                             )
                     )
                 );
@@ -110,7 +159,80 @@ public static class InsiderPositionBalances
             }
         }
 
-        return (balances, ambiguous);
+        return (balances, ambiguous, undecided);
+    }
+
+    // One filing's rows of one holder in the order that tells its balance. Rows citing other footnotes
+    // can be another vehicle under the same name, so each such set is ordered alone and keeps the
+    // places it takes by day.
+    private static List<InsiderTransaction> InOrder(
+        IEnumerable<InsiderTransaction> rows,
+        HashSet<InsiderTransaction> asListed,
+        ref int undecided
+    )
+    {
+        var byDay = InsiderFilingOrder.ByDay(rows);
+        var ordered = byDay.ToArray();
+        foreach (var cited in byDay.GroupBy(InsiderFilingOrder.SetOf).ToList())
+        {
+            var own = InsiderFilingOrder.Of(cited);
+            if (own.IsUndecided)
+                undecided++;
+            if (!own.FollowsForm)
+                continue;
+            var places = cited.Select(row => byDay.IndexOf(row)).Order().ToList();
+            for (var index = 0; index < places.Count; index++)
+                ordered[places[index]] = own.Rows[index];
+            asListed.UnionWith(own.Rows);
+        }
+        return WithOpeningLines([.. ordered]);
+    }
+
+    // A holding line states what is left after the trades, so it stands behind them. One whose balance
+    // no trade ends at, and that a trade listed below it starts from, opened that trade's balance.
+    private static List<InsiderTransaction> WithOpeningLines(List<InsiderTransaction> rows)
+    {
+        var trades = rows.Where(row => row.TransactionCode != TransactionCode.Holding).ToList();
+        foreach (var line in rows.Except(trades).ToList())
+        {
+            if (trades.Exists(trade => IsClose(trade.SharesOwnedAfter, line.SharesOwnedAfter)))
+                continue;
+            var opened = trades.Find(trade =>
+                trade.TransactionOrder > line.TransactionOrder
+                && IsClose(BalanceBefore(trade), line.SharesOwnedAfter)
+            );
+            if (opened == null)
+                continue;
+            rows.Remove(line);
+            rows.Insert(rows.IndexOf(opened), line);
+        }
+        return rows;
+    }
+
+    private static bool IsClose(long first, long second) =>
+        Math.Abs(first - second) <= RoundingTolerance;
+
+    // Shares held directly are one balance, so only an order proven for all of its rows closes it.
+    private static List<InsiderTransaction> ProvenOrder(
+        IEnumerable<InsiderTransaction> rows,
+        ref int undecided
+    )
+    {
+        var order = InsiderFilingOrder.Of(rows);
+        if (order.IsUndecided)
+            undecided++;
+        return order.FollowsForm ? order.Rows : null;
+    }
+
+    // "By Trust" and "Trust" are one holder on any rows; "Trust (1)" and "Trust (2)" are two in the
+    // filing that numbers them.
+    private static string HolderKey(InsiderTransaction row, bool severalFilings)
+    {
+        var nature = row.NatureOfOwnership;
+        var holder = InsiderHolderNames.Holder(nature);
+        if (holder.Length == 0)
+            return InsiderHolderNames.Words(nature);
+        return severalFilings ? holder : $"{holder}|{InsiderHolderNames.NoteMarks(nature)}";
     }
 
     // The vehicle as filed, with what sets a balance apart when the vehicle holds several or is
@@ -207,7 +329,7 @@ public static class InsiderPositionBalances
     }
 
     private static bool Continues(List<InsiderTransaction> chain, long balance) =>
-        Math.Abs(chain[^1].SharesOwnedAfter - balance) <= RoundingTolerance;
+        IsClose(chain[^1].SharesOwnedAfter, balance);
 
     // A later trade starts from this balance, so it lived on beside the trade that jumped from it.
     // A new balance note alone is no proof: filers footnote one vehicle's jumps (plan accruals,
@@ -218,7 +340,7 @@ public static class InsiderPositionBalances
     ) =>
         later.Any(trade =>
             trade.TransactionCode != TransactionCode.Holding
-            && Math.Abs(BalanceBefore(trade) - balance.SharesOwnedAfter) <= RoundingTolerance
+            && IsClose(BalanceBefore(trade), balance.SharesOwnedAfter)
         );
 
     // The trade starts from no shares; a balance still holding some cannot be the one it opened.
@@ -241,6 +363,7 @@ public static class InsiderPositionBalances
     private sealed record Balance(
         List<InsiderTransaction> Rows,
         InsiderTransaction Closing,
-        string Holding
+        string Holding,
+        bool FollowsForm = false
     );
 }

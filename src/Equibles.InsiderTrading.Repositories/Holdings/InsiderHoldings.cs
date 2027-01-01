@@ -51,9 +51,24 @@ public static class InsiderHoldings
                 )
             )
             .Where(filing => filing.Rows.Count > 0)
-            .OrderBy(filing => filing.Rows.Max(row => row.TransactionDate))
-            .ThenBy(filing => filing.Rows[0].FilingDate)
-            .ThenBy(filing => filing.Rows[0].AccessionNumber, StringComparer.Ordinal)
+            .ToList();
+        // An original and its amendments are one report, as new as its newest row.
+        var reports = ordered
+            .GroupBy(filing =>
+                filing.Filing.Family == null
+                    ? (object)filing.Filing
+                    : (filing.Filing.OwnerCik, filing.Filing.Family)
+            )
+            .Select(family => family.ToList())
+            .OrderBy(family => family.Max(filing => filing.Rows.Max(row => row.TransactionDate)))
+            .ThenBy(family => family.Max(filing => filing.Rows[0].FilingDate))
+            .ThenBy(
+                family =>
+                    family
+                        .Select(filing => filing.Rows[0].AccessionNumber)
+                        .Max(StringComparer.Ordinal),
+                StringComparer.Ordinal
+            )
             .ToList();
         var persons = InsiderHolderDirectory.OfReportingPersons(
             ordered.SelectMany(filing => Signers(filing.Filing))
@@ -64,10 +79,26 @@ public static class InsiderHoldings
             .Where(stated => stated.Length > 0)
             .Distinct()
             .Count();
-        var balances = ordered
+        var balances = reports
             .SelectMany(
-                (filing, index) =>
-                    Read(filing.Filing, filing.Rows, index, persons, institutions, splits, classes)
+                (family, index) =>
+                    Counted(
+                        family
+                            .Select(filing =>
+                                Read(
+                                        filing.Filing,
+                                        filing.Rows,
+                                        index,
+                                        persons,
+                                        institutions,
+                                        splits,
+                                        classes
+                                    )
+                                    .ToList()
+                            )
+                            .ToList(),
+                        splits
+                    )
             )
             .ToList();
         AssignJointBlocks(balances);
@@ -101,13 +132,63 @@ public static class InsiderHoldings
             persons,
             institutionCiks
         );
-        return new InsiderHoldingsCount(shares, shares - surplus);
+        return new InsiderHoldingsCount(shares, shares - surplus)
+        {
+            UndecidedOrders = ordered.Sum(filing =>
+                InsiderPositionBalances.UndecidedOrders(filing.Rows)
+            ),
+        };
     }
 
     private static IEnumerable<(string Cik, string Name)> Signers(InsiderHoldingsFiling filing) =>
         filing.ReportingOwners is { Count: > 0 } owners
             ? owners.Select(owner => (owner.Cik, owner.Name)).Append((filing.OwnerCik, null))
             : [(filing.OwnerCik, filing.OwnerName)];
+
+    // Where an amendment and the rows it left standing close one holding apart, one closing counts and
+    // the difference stays beside it in doubt (InsiderFamilyBalances).
+    private static IEnumerable<InsiderHoldingBalance> Counted(
+        List<List<InsiderHoldingBalance>> family,
+        List<StockSplit> splits
+    )
+    {
+        if (family.Count < 2)
+            return family.SelectMany(filing => filing);
+        var rows = family.ToDictionary(
+            filing => filing[0].Closing.AccessionNumber ?? "",
+            filing => filing
+        );
+        var closings = InsiderFamilyBalances.Combine(
+            InsiderFamilyBalances
+                .InFilingOrder(
+                    family.Select(filing => filing.SelectMany(balance => balance.Rows).ToList())
+                )
+                .Select(filing =>
+                    (
+                        rows[filing[0].AccessionNumber ?? ""]
+                            .Select(balance => balance.Closing)
+                            .ToList(),
+                        filing
+                    )
+                )
+                .ToList()
+        );
+        var counted = closings.Rows.ToHashSet();
+        var balances = family
+            .SelectMany(filing => filing)
+            .Where(balance => counted.Contains(balance.Closing))
+            .ToList();
+        foreach (var balance in balances)
+            balance.SharesInDoubt = Math.Min(
+                balance.Shares,
+                Adjusted(
+                    closings.InDoubt.GetValueOrDefault(balance.Closing.Id),
+                    balance.Closing,
+                    splits
+                )
+            );
+        return balances;
+    }
 
     private static IEnumerable<InsiderHoldingBalance> Read(
         InsiderHoldingsFiling filing,
@@ -134,10 +215,12 @@ public static class InsiderHoldings
         foreach (var balance in resolved)
         {
             var closing = balance.Closing;
-            var first = balance
-                .Rows.OrderBy(row => row.TransactionDate)
-                .ThenBy(row => row.TransactionOrder)
-                .First();
+            var first = balance.FollowsForm
+                ? balance.Rows[0]
+                : balance
+                    .Rows.OrderBy(row => row.TransactionDate)
+                    .ThenBy(row => row.TransactionOrder)
+                    .First();
             var direct = IsDirect(closing);
             var designation = InsiderShareTitles.Designation(closing.SecurityTitle);
             var vehicle = direct ? "" : InsiderHolderNames.Vehicle(closing.NatureOfOwnership);

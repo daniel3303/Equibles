@@ -25,8 +25,8 @@ using MediaFileContent = Equibles.Media.Data.Models.FileContent;
 
 namespace Equibles.IntegrationTests.Sec;
 
-// Form 3/A, 4/A, and 5/A supersession is section-scoped: transaction rows replace
-// transactions and holding snapshots replace holdings. The pipeline also handles
+// An amendment replaces the trades it restates and the holdings of each table it lists
+// (InsiderFamilyReconciliationTests pins the rules). The pipeline also handles
 // amendments arriving before originals, newer amendment chains, and Form 3/4/5
 // family boundaries without double-counting or deleting a sibling filing.
 public class InsiderTradingFilingProcessorAmendmentTests
@@ -493,18 +493,13 @@ public class InsiderTradingFilingProcessorAmendmentTests
             .BeFalse("both amended sections leave the original with no current rows");
 
         var rows = CurrentRows(txRepo);
-        rows.Should().HaveCount(2);
-        rows.Should()
-            .ContainSingle(t =>
-                t.AccessionNumber == AmendmentAccession
-                && t.TransactionCode == TransactionCode.Holding
-            );
-        rows.Should()
-            .ContainSingle(t =>
-                t.AccessionNumber == transactionAmendment.AccessionNumber
-                && t.TransactionCode != TransactionCode.Holding
-            );
-        rows.Should().OnlyContain(t => t.SupersededAccessionNumber == OriginalAccession);
+        // The later amendment's trade states the direct balance after it, which ends the holding of
+        // the same holder that the earlier amendment had restated.
+        var trade = rows.Should().ContainSingle().Subject;
+        trade.AccessionNumber.Should().Be(transactionAmendment.AccessionNumber);
+        trade.SharesOwnedAfter.Should().Be(5000);
+        trade.SupersededAccessionNumber.Should().Be(OriginalAccession);
+        AssertCurrentMarker(txRepo, AmendmentAccession);
         AssertCurrentMarker(txRepo, OriginalAccession);
     }
 
@@ -809,8 +804,12 @@ public class InsiderTradingFilingProcessorAmendmentTests
 
         (await processor.Process(MakeAmendment(), company)).Should().BeTrue();
 
-        txRepo.GetAll().Should().ContainSingle();
-        txRepo.GetAll().Single().AccessionNumber.Should().Be(AmendmentAccession);
+        CurrentRows(txRepo)
+            .Should()
+            .ContainSingle()
+            .Which.AccessionNumber.Should()
+            .Be(AmendmentAccession);
+        AssertCurrentMarker(txRepo, olderAmendment.AccessionNumber);
     }
 
     [Fact]
@@ -1076,12 +1075,13 @@ public class InsiderTradingFilingProcessorAmendmentTests
             .Returns(BuildOwnershipXml(550, OriginalFilingDate, "5/A"));
         (await processor.Process(MakeFormFiveAmendment(), company)).Should().BeTrue();
 
-        var transactions = txRepo.GetAll().OrderBy(t => t.AccessionNumber).ToList();
+        var transactions = CurrentRows(txRepo).OrderBy(t => t.AccessionNumber).ToList();
         transactions.Should().HaveCount(2);
         transactions
             .Select(t => t.AccessionNumber)
             .Should()
             .Equal(AmendmentAccession, FormFiveAmendmentAccession);
+        AssertCurrentMarker(txRepo, olderFormFiveAmendment.AccessionNumber);
     }
 
     [Fact]
@@ -1142,7 +1142,7 @@ public class InsiderTradingFilingProcessorAmendmentTests
             .Returns(BuildOwnershipXml(550, OriginalFilingDate, "5/A"));
         (await processor.Process(MakeFormFiveAmendment(), company)).Should().BeTrue();
 
-        txRepo.GetByAccessionNumber(olderAmendment.AccessionNumber).Should().BeEmpty();
+        AssertCurrentMarker(txRepo, olderAmendment.AccessionNumber);
         txRepo
             .GetByAccessionNumber(FormFiveAmendmentAccession)
             .Single()
@@ -1354,8 +1354,9 @@ public class InsiderTradingFilingProcessorAmendmentTests
         var result = await processor.Process(olderAmendment, company);
 
         result.Should().BeFalse("a newer amendment of the same original is already ingested");
-        var transactions = txRepo.GetAll().ToList();
+        var transactions = CurrentRows(txRepo);
         transactions.Should().ContainSingle();
         transactions[0].Shares.Should().Be(250);
+        AssertCurrentMarker(txRepo, olderAmendment.AccessionNumber);
     }
 }

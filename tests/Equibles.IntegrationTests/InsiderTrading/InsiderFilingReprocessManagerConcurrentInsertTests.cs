@@ -13,6 +13,7 @@ using Microsoft.EntityFrameworkCore;
 using NSubstitute;
 using Xunit;
 using File = Equibles.Media.Data.Models.File;
+using FileContent = Equibles.Media.Data.Models.FileContent;
 
 namespace Equibles.IntegrationTests.InsiderTrading;
 
@@ -24,7 +25,7 @@ namespace Equibles.IntegrationTests.InsiderTrading;
 /// the unique <c>IX_InsiderFiling_AccessionNumber</c> index — and that conflict must not discard
 /// the batch's transaction work (parser-version advance, security-kind reclassification, price
 /// repair), which is exactly what happened in production (every ~10s) before the fix (#2454).
-/// The cache write is best-effort; the transaction updates are not.
+/// The filing is read again whole, as dropping the refused inserts could drop restored trades.
 /// </summary>
 [Collection(ParadeDbCollection.Name)]
 public class InsiderFilingReprocessManagerConcurrentInsertTests : ParadeDbMcpTestBase
@@ -125,6 +126,7 @@ public class InsiderFilingReprocessManagerConcurrentInsertTests : ParadeDbMcpTes
                 }
                 return ownershipXml;
             });
+        await using var runCtx = Fixture.CreateDbContext();
         var fileManager = InsiderReprocessTestSupport.NewFileManager();
         fileManager
             .SaveInternalFile(
@@ -133,14 +135,20 @@ public class InsiderFilingReprocessManagerConcurrentInsertTests : ParadeDbMcpTes
                 Arg.Any<string>(),
                 Arg.Any<string>()
             )
-            .Returns(_ => new File
+            .Returns(ci =>
             {
-                Name = accession,
-                Extension = "gz",
-                ContentType = "application/gzip",
+                var file = new File
+                {
+                    Name = accession,
+                    Extension = "gz",
+                    ContentType = "application/gzip",
+                    FileContent = new FileContent { Bytes = ci.ArgAt<byte[]>(0) },
+                };
+                // As the real manager does: the second attempt attaches it to a stored filing.
+                runCtx.Add(file);
+                return file;
             });
 
-        await using var runCtx = Fixture.CreateDbContext();
         var manager = new InsiderFilingReprocessManager(
             new InsiderTransactionRepository(runCtx),
             new InsiderFilingRepository(runCtx),
@@ -154,7 +162,8 @@ public class InsiderFilingReprocessManagerConcurrentInsertTests : ParadeDbMcpTes
             NullLogger<InsiderFilingReprocessManager>()
         );
 
-        var result = await manager.Run();
+        (await manager.Run()).Failed.Should().Be(0);
+        var result = await manager.Run(plan: await InsiderReprocessTestSupport.Plan(manager));
 
         result.Failed.Should().Be(0, "the duplicate filing insert is recoverable, not a failure");
 

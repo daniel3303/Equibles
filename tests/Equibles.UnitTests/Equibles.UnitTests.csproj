@@ -22,6 +22,9 @@
     <None Update="Fred/Fixtures/*.html">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
+    <None Update="Fred/Fixtures/*.ics.gz;Fred/Fixtures/*.xlsx">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
     <None Update="Fred/Fixtures/*.pdf">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
@@ -146,6 +149,10 @@
     <ProjectReference Include="..\Equibles.FinancialFactsReplay\Equibles.FinancialFactsReplay.csproj" />
   </ItemGroup>
   <ItemGroup>
+    <Compile
+      Include="../Shared/RecordedOwnershipFilings.cs"
+      Link="Helpers/RecordedOwnershipFilings.cs"
+    />
     <Compile Include="../Shared/ManualTimeProvider.cs" Link="Helpers/ManualTimeProvider.cs" />
     <Compile Include="../Shared/FakeObjectStore.cs" Link="Helpers/FakeObjectStore.cs" />
     <Compile Include="../Shared/NativeListingSeed.cs" Link="Helpers/NativeListingSeed.cs" />
@@ -156,6 +163,7 @@
     />
     <Compile Include="../Shared/CareTrustRelease.cs" Link="Helpers/CareTrustRelease.cs" />
     <Compile Include="../Shared/YearEndReleases.cs" Link="Helpers/YearEndReleases.cs" />
+    <Compile Include="../Shared/YearEndFigureReleases.cs" Link="Helpers/YearEndFigureReleases.cs" />
     <Compile Include="../Shared/RecordedHalfYears.cs" Link="Helpers/RecordedHalfYears.cs" />
     <Compile Include="../Shared/RecordedBankQuarters.cs" Link="Helpers/RecordedBankQuarters.cs" />
     <Compile

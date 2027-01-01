@@ -9,7 +9,7 @@ namespace Equibles.Holdings.Data.Models;
 // market-wide surfaces don't read half the universe as sellers while filings trickle in.
 //
 // A separate table rather than a lane column on StockQuarterlyActivity: the plain
-// snapshot has many consumers (heat map, REST closed-quarter lane, screener, portal)
+// snapshot has many consumers (REST closed-quarter lane, screener, portal)
 // whose queries must never see a combined row, and the combined lane's lifecycle is
 // different — it only ever holds ONE quarter's rows (the currently open one) and is
 // deleted outright when the 45-day window closes (CombinedQuarterHelper). Rebuilt by

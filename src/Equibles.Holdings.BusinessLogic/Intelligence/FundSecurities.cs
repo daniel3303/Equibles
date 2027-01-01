@@ -41,7 +41,8 @@ public sealed class FundSecurities
     /// <summary>
     /// Classifies <paramref name="issuerIds"/>, or every issuer when null. A listing that is its
     /// issuer's presentation listing makes the issuer a fund; another one marks only itself, so an
-    /// operating company's exchange-traded note never makes the company a fund.
+    /// operating company's exchange-traded note never makes the company a fund. Without
+    /// <paramref name="series"/> only the listings decide.
     /// </summary>
     public static async Task<FundSecurities> Load(
         IQueryable<EquityIssuer> issuers,
@@ -77,6 +78,8 @@ public sealed class FundSecurities
                 fundIssuers.Add(listing.Id);
             else
                 exchangeTraded.Add(new HolderSecurityKey(listing.Id, listing.Ticker));
+        if (series == null)
+            return new FundSecurities(exchangeTraded, fundIssuers);
 
         var linked = await series
             .Where(fund =>

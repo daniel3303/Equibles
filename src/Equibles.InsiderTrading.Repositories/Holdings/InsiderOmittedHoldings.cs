@@ -155,8 +155,10 @@ internal static class InsiderOmittedHoldings
         used[shareClass] = used.GetValueOrDefault(shareClass) + doubt;
         foreach (var balance in omitted.OrderBy(balance => balance.Closing.TransactionOrder))
         {
-            balance.SharesInDoubt = Math.Min(balance.Shares, doubt);
-            doubt -= balance.SharesInDoubt;
+            var gainedElsewhere = Math.Min(balance.Shares, doubt);
+            // An amendment's other balance of this holding may already leave shares in doubt.
+            balance.SharesInDoubt = Math.Max(balance.SharesInDoubt, gainedElsewhere);
+            doubt -= gainedElsewhere;
         }
     }
 

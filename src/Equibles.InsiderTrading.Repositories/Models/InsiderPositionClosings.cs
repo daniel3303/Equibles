@@ -12,4 +12,17 @@ namespace Equibles.InsiderTrading.Repositories.Models;
 /// that continues no balance joined one only by its stated vehicle, two balances carry the same
 /// stated vehicle, or rows naming no vehicle hold balances no trade connects.
 /// </param>
-public sealed record InsiderPositionClosings(List<InsiderTransaction> Rows, bool IndirectAmbiguous);
+public sealed record InsiderPositionClosings(List<InsiderTransaction> Rows, bool IndirectAmbiguous)
+{
+    /// <summary>
+    /// By closing row, how far an amendment's filed balance of the same holding lies from it, where
+    /// the two contradict each other.
+    /// </summary>
+    public IReadOnlyDictionary<Guid, long> InDoubt { get; init; } = new Dictionary<Guid, long>();
+
+    /// <summary>
+    /// Holdings that close differently by day and as the form lists them, the filed amounts proving
+    /// neither or both (<see cref="InsiderFilingRows.IsUndecided"/>). For our own count, never shown.
+    /// </summary>
+    public int UndecidedOrders { get; init; }
+}

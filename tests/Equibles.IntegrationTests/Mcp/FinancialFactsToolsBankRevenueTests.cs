@@ -1338,10 +1338,11 @@ public class FinancialFactsToolsBankRevenueTests : ParadeDbMcpTestBase
     }
 
     // Northrim's Revenues from 2022 is above the sum by its interest expense, as its own filings show, which says
-    // nothing against the sum in 2018. A total nothing explains leaves the filer as it tags itself.
+    // nothing against the sum in 2018. With a total nothing explains, no measure is known for 2018: these lines alone do
+    // not prove its sum whole, and the contract fee inside its noninterest income is no total either.
     [Theory]
     [InlineData(42_769, "$93,375,000", "$21,725,000")]
-    [InlineData(0, "$5,911,000", "$1,342,000")]
+    [InlineData(0, null, null)]
     public async Task GetFinancialFact_AnotherYearsTotalOnItsOwnBasis_BlocksTheSumOnlyWithoutItsInterestExpense(
         int interestExpense,
         string year,
@@ -1362,7 +1363,11 @@ public class FinancialFactsToolsBankRevenueTests : ParadeDbMcpTestBase
 
         (await Series("NRIM", 2018))
             .Should()
-            .Equal(new Dictionary<string, string> { ["FY"] = year, ["Q1"] = quarter });
+            .Equal(
+                year == null
+                    ? []
+                    : new Dictionary<string, string> { ["FY"] = year, ["Q1"] = quarter }
+            );
         (await Series("NRIM", 2025))
             .Should()
             .Equal(new Dictionary<string, string> { ["FY"] = "$255,581,000" });

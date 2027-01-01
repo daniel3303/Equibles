@@ -8,8 +8,8 @@ namespace Equibles.Sec.HostedService.Services;
 /// <summary>
 /// Shared write path for filing-ingest tombstones, used by the document
 /// scraper's deferred-failure path and by filing processors whose deliberate
-/// deterministic skips (stale superseded amendments, pre-XML-era ownership
-/// documents, malformed XML) previously persisted nothing — so every
+/// deterministic skips (pre-XML-era ownership documents, malformed XML)
+/// previously persisted nothing — so every
 /// enumeration re-downloaded the submission just to re-skip it. Only verdicts
 /// that hold regardless of which company's feed surfaced the filing may be
 /// recorded here: the tombstone is keyed by accession and consulted globally,
@@ -19,6 +19,30 @@ namespace Equibles.Sec.HostedService.Services;
 /// </summary>
 internal static class FilingIngestTombstones
 {
+    /// <summary>
+    /// The reason recorded until parser version 17 for an older insider amendment whose sections a
+    /// newer one had restated.
+    /// </summary>
+    internal const string SupersededByNewerAmendment =
+        "superseded by a newer ingested amendment covering the same sections";
+
+    /// <summary>Makes every tombstone of one reason due, so the next enumeration ingests it.</summary>
+    internal static Task<int> RetryNow(
+        FailedFilingIngestRepository repository,
+        string reason,
+        CancellationToken cancellationToken
+    )
+    {
+        var now = DateTime.UtcNow;
+        return repository
+            .GetAll()
+            .Where(tombstone => tombstone.LastError == reason && tombstone.NextRetryAt > now)
+            .ExecuteUpdateAsync(
+                setters => setters.SetProperty(tombstone => tombstone.NextRetryAt, now),
+                cancellationToken
+            );
+    }
+
     // Retry backoff: 1d, 2d, 4d, ... capped at 30d. A permanently poisonous
     // filing costs at most one download a month while a later parser fix still
     // eventually ingests it.

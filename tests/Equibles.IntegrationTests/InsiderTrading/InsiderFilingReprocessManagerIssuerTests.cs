@@ -62,6 +62,7 @@ public class InsiderFilingReprocessManagerIssuerTests : ParadeDbMcpTestBase
         var result = await Run();
 
         result.ForeignIssuerRowsRemoved.Should().Be(1);
+        result.RowsRemoved.Should().Be(1);
         (await DbContext.Set<InsiderTransaction>().AsNoTracking().CountAsync()).Should().Be(0);
     }
 
@@ -87,10 +88,10 @@ public class InsiderFilingReprocessManagerIssuerTests : ParadeDbMcpTestBase
         original.ParserVersion.Should().Be(InsiderTransaction.CurrentParserVersion);
     }
 
-    // A batch saves once: the original it has just moved to the issuer is not stored there yet when
-    // its unpaired amendment, held by the same company, is judged.
+    // An original and its amendment, both held by the company and never paired, move as one: the
+    // amendment restates the trade, so the issuer lists it once.
     [Fact]
-    public async Task Run_OriginalMovedEarlierInTheBatch_LeavesItsUnpairedAmendmentWithTheHolder()
+    public async Task Run_OriginalAndItsUnpairedAmendmentAtTheHolder_MoveTogether()
     {
         var holder = Issuer("SHOP", "Shopify Inc.", HolderCik);
         var issuer = Issuer("KVYO", "Klaviyo, Inc.", IssuerCik);
@@ -99,13 +100,46 @@ public class InsiderFilingReprocessManagerIssuerTests : ParadeDbMcpTestBase
 
         var result = await Run();
 
-        result.Reattributed.Should().Be(1);
-        result.HeldForPairing.Should().Be(1);
+        result.Reattributed.Should().Be(2);
+        result.HeldForPairing.Should().Be(0);
         var rows = await DbContext.Set<InsiderTransaction>().AsNoTracking().ToListAsync();
-        rows.Single(row => row.AccessionNumber == Accession).EquityIssuerId.Should().Be(issuer.Id);
-        rows.Single(row => row.AccessionNumber == "0001993562-26-000009")
-            .EquityIssuerId.Should()
-            .Be(holder.Id);
+        rows.Should().HaveCount(2).And.OnlyContain(row => row.EquityIssuerId == issuer.Id);
+        rows.Single(row => row.TransactionCode == TransactionCode.Sale)
+            .SupersededAccessionNumber.Should()
+            .Be(Accession);
+    }
+
+    // Neither the removal nor the move happens unless a dry run showed it.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Run_MisplacedRowsWithoutAPlan_AreLeftAsTheyAre(bool issuerIsInTheDirectory)
+    {
+        var holder = Issuer("SHOP", "Shopify Inc.", HolderCik);
+        await Seed(
+            holder,
+            Document(IssuerCik, "1993562", HolderCik),
+            issuerIsInTheDirectory ? [Issuer("KVYO", "Klaviyo, Inc.", IssuerCik)] : []
+        );
+        var before = await StoredRow();
+
+        var result = await Run(planned: false);
+
+        result.FamiliesHeld.Should().Be(1);
+        (result.ForeignIssuerRowsRemoved + result.Reattributed).Should().Be(0);
+        (await StoredRow())
+            .Should()
+            .BeEquivalentTo(
+                before,
+                options => options.Excluding(row => row.Issuer).Excluding(row => row.InsiderOwner)
+            );
+
+        async Task<InsiderTransaction> StoredRow() =>
+            await DbContext
+                .Set<InsiderTransaction>()
+                .IgnoreQueryFilters()
+                .AsNoTracking()
+                .SingleAsync();
     }
 
     // An amendment of another filing of the same owner pairs with nothing here.
@@ -353,7 +387,9 @@ public class InsiderFilingReprocessManagerIssuerTests : ParadeDbMcpTestBase
         DbContext.ChangeTracker.Clear();
     }
 
-    private async Task<Equibles.InsiderTrading.BusinessLogic.Models.InsiderFilingReprocessResult> Run()
+    private async Task<Equibles.InsiderTrading.BusinessLogic.Models.InsiderFilingReprocessResult> Run(
+        bool planned = true
+    )
     {
         await using var runCtx = Fixture.CreateDbContext();
         var manager = new InsiderFilingReprocessManager(
@@ -368,6 +404,8 @@ public class InsiderFilingReprocessManagerIssuerTests : ParadeDbMcpTestBase
             runCtx,
             NullLogger<InsiderFilingReprocessManager>()
         );
-        return await manager.Run();
+        return await manager.Run(
+            plan: planned ? await InsiderReprocessTestSupport.Plan(manager) : null
+        );
     }
 }

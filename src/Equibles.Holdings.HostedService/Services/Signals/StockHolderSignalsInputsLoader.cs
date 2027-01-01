@@ -94,6 +94,7 @@ internal static class StockHolderSignalsInputsLoader
                 .Where(issuer => !unresolved.Contains(issuer.Key))
                 .ToDictionary(issuer => issuer.Key, issuer => issuer.Value.Shares),
             UnresolvedInsiders = unresolved,
+            UndecidedInsiderOrders = insiders.Values.Sum(count => count.UndecidedOrders),
             BeneficialOwnership = beneficialOwnership,
             MeasuresTopScored = measuresTopScored,
         };

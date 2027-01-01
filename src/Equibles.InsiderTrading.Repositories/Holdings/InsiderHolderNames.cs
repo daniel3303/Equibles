@@ -117,6 +117,37 @@ public static partial class InsiderHolderNames
             : vehicle;
     }
 
+    /// <summary>
+    /// <see cref="Vehicle"/> without references to footnotes: the one spelling of a holder that matching
+    /// an amendment to its original and reading their positions both compare. Empty for a direct row's
+    /// missing nature and for one that only points at the footnotes, which can mean several holders.
+    /// </summary>
+    public static string Holder(string natureOfOwnership)
+    {
+        var words = NoteReference().Replace(Vehicle(natureOfOwnership), " ");
+        var holder = string.Join(' ', words.Split(' ', StringSplitOptions.RemoveEmptyEntries));
+        return PointsAtNotes(holder) ? "" : holder;
+    }
+
+    /// <summary>
+    /// The footnote numbers a nature of ownership carries in its text, as "By Trust (2)" does. They
+    /// tell holders apart inside one filing and mean nothing in another.
+    /// </summary>
+    public static string NoteMarks(string natureOfOwnership) =>
+        string.Join(
+            ',',
+            FootnoteMark()
+                .Matches(natureOfOwnership ?? "")
+                .Select(mark => mark.Value)
+                .Concat(
+                    NoteReference()
+                        .Matches(Words(FootnoteMark().Replace(natureOfOwnership ?? "", " ")))
+                        .Select(mark => mark.Value)
+                )
+                .SelectMany(mark => NoteNumber().Matches(mark))
+                .Select(number => number.Value)
+        );
+
     /// <summary>Whether a nature of ownership only points at the footnotes.</summary>
     public static bool PointsAtNotes(string vehicle) => NotePointer().IsMatch(vehicle);
 
@@ -169,6 +200,12 @@ public static partial class InsiderHolderNames
         @"\b(SPOUSES?|WIFE|WIFES|HUSBAND|CHILD|CHILDREN|CHILDRENS|SONS?|DAUGHTERS?|IRAS?|401K|PARENTS?|MOTHER|FATHER)\b"
     )]
     private static partial Regex Personal();
+
+    [GeneratedRegex(@"\b(SEE )?(FOOT ?NOTES?|NOTES?)( (AND )?F?[0-9]{1,2})*\b")]
+    private static partial Regex NoteReference();
+
+    [GeneratedRegex("[0-9]+")]
+    private static partial Regex NoteNumber();
 
     [GeneratedRegex(@"\b(FOOT ?NOTES?|NOTES?|FN|FNS|EXPLANATION|REMARKS?)\b")]
     private static partial Regex NotePointer();

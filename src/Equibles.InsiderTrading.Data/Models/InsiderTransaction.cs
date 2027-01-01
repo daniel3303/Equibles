@@ -51,9 +51,12 @@ public class InsiderTransaction
     /// filing names; v16 re-reads ADS ratios whose share noun is followed by a comma
     /// ("represents 20 ordinary shares, par value ..."); v17 stores every reporting owner and the
     /// notes on a holding by id on the filing (<see cref="InsiderFiling.ReportingOwners"/>,
-    /// <see cref="InsiderFiling.HoldingNotes"/>), which prove that two owners report one holding.
+    /// <see cref="InsiderFiling.HoldingNotes"/>), which prove that two owners report one holding; v18
+    /// reads dates written with a time zone, whose trades were dropped, and reconciles every original
+    /// with its amendments trade by trade, so the re-read restores what an amendment of one trade had
+    /// deleted.
     /// </summary>
-    public const int CurrentParserVersion = HoldingAttributionParserVersion;
+    public const int CurrentParserVersion = 18;
 
     /// <summary>The first parser version that stores who signed a filing and its notes by id.</summary>
     public const int HoldingAttributionParserVersion = 17;
@@ -147,10 +150,10 @@ public class InsiderTransaction
 
     /// <summary>
     /// For rows from a Form 3/A, 4/A, or 5/A: the filing date of the ORIGINAL report the
-    /// amendment restates (the XML's <c>dateOfOriginalSubmission</c>). Drives
-    /// section-scoped supersession: transaction rows replace transactions and
-    /// holding snapshots replace holdings. A late-arriving original or older
-    /// chained amendment retains any section the amendment did not restate. Null
+    /// amendment restates (the XML's <c>dateOfOriginalSubmission</c>). Drives the
+    /// pairing: a trade replaces the trade it restates, and a holdings table
+    /// replaces the earlier holdings of that table. A late-arriving original or older
+    /// chained amendment retains every trade the amendment did not restate. Null
     /// on non-amendment rows and on amendments whose XML omits the element.
     /// </summary>
     public DateOnly? OriginalFilingDate { get; set; }
@@ -176,7 +179,9 @@ public class InsiderTransaction
     /// same trade can arrive under several accessions. Every filing is real and kept; trade
     /// lists and sums read only rows with no repeat (<c>ExcludeRepeatedReports</c>), while
     /// position readers keep them, since a repeated row's balance is still that filing's balance.
-    /// Set by <c>InsiderRepeatedReports</c>.
+    /// Set by <c>InsiderRepeatedReports</c>. An amended trade that no original trade could be told
+    /// for names another filing of its own family here (<c>InsiderFamilyReconciliation</c>); position
+    /// readers leave that kind out as well (<c>InsiderFamilyBalances</c>).
     /// </summary>
     [MaxLength(32)]
     public string RepeatOfAccessionNumber { get; set; }
@@ -260,6 +265,29 @@ public class InsiderTransaction
     /// </summary>
     [NotMapped]
     public decimal? ExercisePrice { get; set; }
+
+    /// <summary>
+    /// The trade's <c>transactionShares</c> exactly as filed. <see cref="Shares"/> cuts a fraction off
+    /// and is 0 when the amount is missing or malformed, so only this tells a filed zero (an amendment
+    /// cancelling a trade) from those. Null where none is stated, on holdings and markers, and on rows
+    /// no document was read for since it was stored: never fill it from <see cref="Shares"/>.
+    /// </summary>
+    public decimal? FiledShares { get; set; }
+
+    /// <summary>
+    /// The balance after the trade, or of the holding, exactly as filed. Null where none is stated,
+    /// which <see cref="SharesOwnedAfter"/> stores as 0, and wherever <see cref="FiledShares"/> is null
+    /// for want of a document.
+    /// </summary>
+    public decimal? FiledSharesAfter { get; set; }
+
+    /// <summary>
+    /// Every other value that tells one filed trade from another and that no column holds: whether a
+    /// price is stated, and a derivative's exercise and expiration dates and underlying security. Read
+    /// at parse time to compare filings; null on rows loaded without their document, never stored.
+    /// </summary>
+    [NotMapped]
+    public string FiledTerms { get; set; }
 
     public DateTime CreationTime { get; set; } = DateTime.UtcNow;
 }

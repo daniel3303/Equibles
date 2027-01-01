@@ -151,14 +151,14 @@ internal static class EdgarXmlSubmissionParser
     /// <summary>
     /// Parses a date against the supplied exact formats in invariant culture, or <c>null</c> when
     /// blank or unparseable. Callers pass their form's accepted <paramref name="formats"/>, which
-    /// differ per submission type.
+    /// differ per submission type; an XML time zone after an ISO date is passed over.
     /// </summary>
     internal static DateOnly? ParseDate(string value, string[] formats)
     {
         if (string.IsNullOrWhiteSpace(value))
             return null;
         return DateOnly.TryParseExact(
-            value.Trim(),
+            XmlCalendarDate.WithoutZone(value),
             formats,
             CultureInfo.InvariantCulture,
             DateTimeStyles.None,

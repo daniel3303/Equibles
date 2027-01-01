@@ -299,7 +299,7 @@ public class InsiderOwnershipPositionCalculatorTests
     private const string GoldenOutput = """
 Insider ownership summary for NVIDIA Corp. (NVDA):
 Showing 4 insiders with most recent data
-_Each row is as-of that insider's most recent filing: the filing's closing balance per security, held directly or through each indirect vehicle it names (actual shares only), summed into Direct and Indirect and restated onto today's split basis. A vehicle the newest filing does not list is not counted. Last Transaction is the newest trade that filing reports, or Holding when it reports positions only. Former insiders may linger with stale dates or zero shares._
+_Each row is as-of that insider's most recent filing, read with the report it amends: the closing balance per security, held directly or through each indirect vehicle it names (actual shares only), summed into Direct and Indirect and restated onto today's split basis. A vehicle the newest filing does not list is not counted. Last Transaction is the newest trade that filing reports, or Holding when it reports positions only. Former insiders may linger with stale dates or zero shares._
 
 | Insider | Role | Direct Shares | Indirect Shares | Total | Last Transaction | Last Date |
 |---------|------|--------------|-----------------|-------|-----------------|-----------|
@@ -311,7 +311,7 @@ _Each row is as-of that insider's most recent filing: the filing's closing balan
 ====
 Insider ownership summary for NVIDIA Corp. (NVDA):
 Showing 2 insiders with most recent data
-_Each row is as-of that insider's most recent filing: the filing's closing balance per security, held directly or through each indirect vehicle it names (actual shares only), summed into Direct and Indirect and restated onto today's split basis. A vehicle the newest filing does not list is not counted. Last Transaction is the newest trade that filing reports, or Holding when it reports positions only. Former insiders may linger with stale dates or zero shares._
+_Each row is as-of that insider's most recent filing, read with the report it amends: the closing balance per security, held directly or through each indirect vehicle it names (actual shares only), summed into Direct and Indirect and restated onto today's split basis. A vehicle the newest filing does not list is not counted. Last Transaction is the newest trade that filing reports, or Holding when it reports positions only. Former insiders may linger with stale dates or zero shares._
 
 | Insider | Role | Direct Shares | Indirect Shares | Total | Last Transaction | Last Date |
 |---------|------|--------------|-----------------|-------|-----------------|-----------|
