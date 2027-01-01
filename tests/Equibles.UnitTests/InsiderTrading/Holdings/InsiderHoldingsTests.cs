@@ -558,6 +558,29 @@ public class InsiderHoldingsTests
     }
 
     [Fact]
+    public void Count_AnOmittedClassIsConvertedIntoAnother_CountsOnlyTheNewClass()
+    {
+        // Aptera: 5,083,250 Class A shares came back as Class B.
+        var converted = TitledIndirect("Class B Common Stock", 5_084_776).Bought(5_083_250);
+        converted.TransactionCode = TransactionCode.Other;
+        var count = Count(
+            Filing(
+                "1",
+                "Johnson Michael Edious",
+                "2025-09-30",
+                TitledIndirect("Class A Common Stock", 5_083_250),
+                TitledIndirect("Class B Common Stock", 1_526)
+            ),
+            Filing("1", "Johnson Michael Edious", "2026-01-07", converted)
+        );
+
+        count.Should().Be(new InsiderHoldingsCount(5_084_776, 5_084_776));
+
+        static InsiderTransaction TitledIndirect(string title, long owned) =>
+            IndirectOf(title, "By Michael Johnson Properties, Ltd.", owned);
+    }
+
+    [Fact]
     public void Count_PhantomStock_IsNoCommonStock()
     {
         // Methode, accession 0001599394-26-000011.

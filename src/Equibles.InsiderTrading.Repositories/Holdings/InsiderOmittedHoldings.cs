@@ -41,11 +41,7 @@ internal static class InsiderOmittedHoldings
             // A lane closed at nothing still says its block is gone.
             if (stated != newest && closing.Sum(balance => balance.Shares) > 0)
             {
-                var others = reports
-                    .Where(balance =>
-                        balance.ShareClass == lane.Key.ShareClass && balance.Lane != lane.Key
-                    )
-                    .ToList();
+                var others = reports.Where(balance => balance.Lane != lane.Key).ToList();
                 if (IsTradedOn(closing, stated, others, splits))
                     continue;
                 closing = closing
@@ -64,7 +60,8 @@ internal static class InsiderOmittedHoldings
         }
     }
 
-    // A trade of the person's, in the same filing or later, starts from exactly this balance.
+    // A trade of the person's starts from exactly this balance, or a later row receives exactly it
+    // from elsewhere: a transfer, or a conversion into another class.
     private static bool IsTradedOn(
         List<InsiderHoldingBalance> omitted,
         int stated,
@@ -72,20 +69,46 @@ internal static class InsiderOmittedHoldings
         List<StockSplit> splits
     )
     {
+        var shareClass = omitted[0].ShareClass;
         var amounts = omitted
             .Where(balance => balance.Shares > 0)
             .Select(balance => balance.Shares)
             .Append(omitted.Sum(balance => balance.Shares))
             .ToList();
+        bool Matches(long shares, InsiderTransaction row) =>
+            amounts.Any(amount =>
+                InsiderHoldings.Agrees(amount, InsiderHoldings.Adjusted(shares, row, splits))
+            );
+
         return others
             .Where(balance => balance.Filing >= stated)
-            .SelectMany(balance => balance.Rows)
-            .Where(row => row.TransactionCode != TransactionCode.Holding)
-            .Select(row =>
-                InsiderHoldings.Adjusted(InsiderPositionBalances.BalanceBefore(row), row, splits)
-            )
-            .Any(before => amounts.Any(amount => InsiderHoldings.Agrees(amount, before)));
+            .Any(balance =>
+                balance.Rows.Any(row =>
+                    (
+                        balance.ShareClass == shareClass
+                        && row.TransactionCode != TransactionCode.Holding
+                        && Matches(InsiderPositionBalances.BalanceBefore(row), row)
+                    )
+                    || (
+                        balance.Filing > stated
+                        && IsReceived(row, balance.ShareClass != shareClass)
+                        && Matches(row.Shares, row)
+                    )
+                )
+            );
     }
+
+    private static bool IsReceived(InsiderTransaction row, bool fromAnotherClass) =>
+        row.AcquiredDisposed == AcquiredDisposed.Acquired
+        && row.TransactionCode switch
+        {
+            TransactionCode.Gift
+            or TransactionCode.Inheritance
+            or TransactionCode.Discretionary
+            or TransactionCode.Other => true,
+            TransactionCode.Conversion or TransactionCode.Exercise => fromAnotherClass,
+            _ => false,
+        };
 
     // The person still reports as many balances of this size as when the vehicle was last named, so
     // it goes on under another label.
@@ -123,7 +146,7 @@ internal static class InsiderOmittedHoldings
         var shareClass = omitted[0].ShareClass;
         var gained = others
             .GroupBy(balance => balance.Lane)
-            .Sum(lane => UnexplainedGain(lane, stated, splits));
+            .Sum(lane => UnexplainedGain(lane, stated, lane.Key.ShareClass != shareClass, splits));
         var doubt = Math.Clamp(
             gained - used.GetValueOrDefault(shareClass),
             0,
@@ -140,6 +163,7 @@ internal static class InsiderOmittedHoldings
     private static long UnexplainedGain(
         IEnumerable<InsiderHoldingBalance> lane,
         int stated,
+        bool isAnotherClass,
         List<StockSplit> splits
     )
     {
@@ -150,7 +174,7 @@ internal static class InsiderOmittedHoldings
             var closing = filing.Sum(balance => balance.Shares);
             var earned = filing
                 .SelectMany(balance => balance.Rows)
-                .Where(IsEarned)
+                .Where(row => IsEarned(row, isAnotherClass))
                 .Sum(row => InsiderHoldings.Adjusted(row.Shares, row, splits));
             if (filing.Key > stated)
                 gained += Math.Max(0, closing - known - earned);
@@ -159,13 +183,16 @@ internal static class InsiderOmittedHoldings
         return gained;
     }
 
-    private static bool IsEarned(InsiderTransaction row) =>
+    // Shares converted into another class may be the omitted ones.
+    private static bool IsEarned(InsiderTransaction row, bool isAnotherClass) =>
         row.AcquiredDisposed == AcquiredDisposed.Acquired
-        && row.TransactionCode
-            is TransactionCode.Purchase
-                or TransactionCode.Award
-                or TransactionCode.Conversion
-                or TransactionCode.Exercise;
+        && (
+            row.TransactionCode is TransactionCode.Purchase or TransactionCode.Award
+            || (
+                !isAnotherClass
+                && row.TransactionCode is TransactionCode.Conversion or TransactionCode.Exercise
+            )
+        );
 
     // "By Spouse", from a person whose spouse reported both balances the other way round: the
     // spouse's own reports may be what holds these shares now.
