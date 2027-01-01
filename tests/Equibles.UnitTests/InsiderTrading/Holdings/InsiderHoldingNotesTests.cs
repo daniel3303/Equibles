@@ -42,6 +42,11 @@ public class InsiderHoldingNotesTests
     [InlineData("5,000 Class B shares held by Alpha Fund LP.", null)]
     [InlineData("500 Class B shares held by Alpha Fund LP.", null)]
     [InlineData("500 shares held by Alpha Fund LP.", null)]
+    // A par value is no count (Krispy Kreme).
+    [InlineData(
+        "These shares of common stock, par value $0.01 per share, are held and beneficially owned by Alpha Fund LP.",
+        "9"
+    )]
     // Two filers are registered under the name.
     [InlineData("Shares held by Beta Fund LP.", null)]
     // Named in another role.

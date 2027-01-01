@@ -188,9 +188,9 @@ internal static partial class InsiderHoldingNotes
     private static partial Regex Holds();
 
     // Fewer than four digits are a count only where the words name the shares counted, so a date's
-    // day or a rule's number is none.
+    // day or a rule's number is none; nor is a par value.
     [GeneratedRegex(
-        @"(?<![A-Z0-9])[0-9]{1,3}(?= (?:[A-Z][A-Z0-9]* ){0,5}?(?:SHARES|UNITS|STOCK)\b)"
+        @"(?<![A-Z0-9])(?<!VALUE )[1-9][0-9]{0,2}(?= (?:[A-Z][A-Z0-9]* ){0,5}?(?:SHARES|UNITS|STOCK)\b)"
     )]
     private static partial Regex SmallCount();
 
