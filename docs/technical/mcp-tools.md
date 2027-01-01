@@ -110,6 +110,8 @@ One section per module. Each tool name is exactly what the MCP client sees; the 
 
   On a recovered fiscal calendar, an annual report still identifies its own fiscal year when normalization suppresses its net interest amount. Only the normalized figures can supply a quarter or enter its calculation.
 
+  On that calendar, a fourth quarter under another year's label needs a filing that states the line with the quarter's year as its latest. For a worked-out quarter, one with a subtracted figure under another year's label, that has to be an annual report (`LateYearFourthQuarter`). For a quarter a filing states itself, any filing but a quarterly report counts, a current report included (`ReportedQuarterPromotion`).
+
   When a recovered bank calendar puts a quarter under a different year’s label, three consecutive bank quarters can still establish the scope of the annual total. A bank’s filed proof of a one-day difference can establish the same scope, including on the proven dates of an aligned annual filing. The statement uses that evidence to rule out a remainder from a smaller tag. A filed or independently verified fourth quarter can still supply the revenue line.
 - `CompareFinancialFact` — same concept compared across multiple tickers, by fiscal year or (`basis` `calendar`) lined up by calendar year. Annual revenue reads the same later-report rule as `GetFinancialFact`. A bank's printed total (`BankStatedTotals`) is compared as the history shows it. It never reads an `INotedFigureSource`: a company with only a noted figure is skipped as having no data. A bank whose tagged figure cannot cover the total is skipped with that reason.
 

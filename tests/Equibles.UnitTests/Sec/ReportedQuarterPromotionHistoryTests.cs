@@ -134,20 +134,27 @@ public class ReportedQuarterPromotionHistoryTests
             .Equal(laterReportJoins ? [912.4m, 946.2m] : [912.4m]);
     }
 
-    // The year's fourth quarter carries another year's label, as a later report's comparative does. It
-    // stands where a filing reports on that very year, however late it is filed; a report on another
-    // year and a quarterly or current report that states the year are no report of it. The year's own label stands
-    // at any rate, and so does any quarter at a company with a recorded year end.
+    // A filed fourth quarter under another year's label, as a later report's comparative carries. It stands
+    // where any filing but a quarterly report states that very year as its latest, however late it is filed: a
+    // current report counts here, unlike for a worked-out quarter (LateYearFourthQuarterTests). A filing whose
+    // latest year is another one does not count, whatever its form. The year's own label stands at any rate,
+    // and so does any quarter at a company with a recorded year end.
     [Theory]
     [InlineData("TenK", 2018, 600, 2019, true, true)]
-    [InlineData("TenK", 2019, 30, 2019, true, false)]
+    [InlineData("TenKa", 2018, 600, 2019, true, true)]
+    [InlineData("TwentyF", 2018, 30, 2019, true, true)]
+    [InlineData("EightK", 2018, 30, 2019, true, true)]
+    [InlineData("SixK", 2018, 30, 2019, true, true)]
     [InlineData("TenQ", 2018, 30, 2019, true, false)]
     [InlineData("TenQa", 2018, 30, 2019, true, false)]
-    [InlineData("EightK", 2018, 30, 2019, true, false)]
-    [InlineData("SixK", 2018, 30, 2019, true, false)]
+    [InlineData("TenK", 2019, 30, 2019, true, false)]
+    [InlineData("TenKa", 2019, 30, 2019, true, false)]
+    [InlineData("EightK", 2019, 30, 2019, true, false)]
+    [InlineData("SixK", 2019, 30, 2019, true, false)]
     [InlineData("TenK", 2019, 30, 2018, true, true)]
+    [InlineData("TenQ", 2018, 30, 2018, true, true)]
     [InlineData("TenK", 2019, 30, 2019, false, true)]
-    public void WithPromotedFourthQuarters_QuarterUnderAnotherYearsLabel_NeedsTheYearsOwnReport(
+    public void WithPromotedFourthQuarters_FiledQuarterUnderAnotherYearsLabel_NeedsAFilingOnTheYear(
         string form,
         int filingReportsOn,
         int filedAfterDays,

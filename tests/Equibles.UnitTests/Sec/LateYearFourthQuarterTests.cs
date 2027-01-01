@@ -7,23 +7,29 @@ namespace Equibles.UnitTests.Sec;
 
 public class LateYearFourthQuarterTests
 {
-    // Fiscal 2018 less three quarters, one of them under the next year's label. The fourth is held back
-    // where only the report on 2019 states 2018, or a filing beside it that is no annual report. Any annual
-    // report on 2018 releases it, a late one and one the series does not show included, and so do three
-    // quarters under the year's own label.
+    // Fiscal 2018 less three quarters, one of them under the next year's label. The worked-out fourth is held
+    // back where no annual report states 2018 as its latest year: a quarterly or current report that does is no
+    // substitute, though it can release a filed quarter (ReportedQuarterPromotionHistoryTests), and neither is an
+    // annual report on 2019. Any annual report on 2018 releases it, an amended one, a late one and one the series
+    // does not show included, and so do three quarters under the year's own label.
     [Theory]
-    [InlineData(null, 2019, 1)]
-    [InlineData("TenQ", 2019, 1)]
-    [InlineData("EightK", 2019, 1)]
-    [InlineData("SixK", 2019, 1)]
-    [InlineData("Other", 2019, 1)]
-    [InlineData("TenK", 2019, 0)]
-    [InlineData("TenKa", 2019, 0)]
-    [InlineData("TwentyF", 2019, 0)]
-    [InlineData("FortyF", 2019, 0)]
-    [InlineData(null, 2018, 0)]
+    [InlineData(null, 2018, 2019, 1)]
+    [InlineData("TenQ", 2018, 2019, 1)]
+    [InlineData("TenQa", 2018, 2019, 1)]
+    [InlineData("EightK", 2018, 2019, 1)]
+    [InlineData("SixK", 2018, 2019, 1)]
+    [InlineData("Other", 2018, 2019, 1)]
+    [InlineData("TenK", 2018, 2019, 0)]
+    [InlineData("TenKa", 2018, 2019, 0)]
+    [InlineData("TwentyF", 2018, 2019, 0)]
+    [InlineData("FortyF", 2018, 2019, 0)]
+    [InlineData("TenK", 2019, 2019, 1)]
+    [InlineData("TenKa", 2019, 2019, 1)]
+    [InlineData(null, 2018, 2018, 0)]
+    [InlineData("EightK", 2018, 2018, 0)]
     public void Withheld_WorkedOutQuarter_OnlyInAYearNoAnnualReportStatesAsItsOwn(
         string formOfAnotherFiling,
+        int latestYearOfAnotherFiling,
         int thirdQuarterLabel,
         int withheld
     )
@@ -39,11 +45,20 @@ public class LateYearFourthQuarterTests
         ];
         List<FinancialFact> stated = [.. shown];
         if (formOfAnotherFiling != null)
-        {
-            var other = Fact(2018, SecFiscalPeriod.FullYear, 1, 12, 400m, 410);
-            other.Form = DocumentType.FromValue(formOfAnotherFiling);
-            stated.Add(other);
-        }
+            foreach (var year in new HashSet<int> { 2018, latestYearOfAnotherFiling })
+            {
+                var other = Fact(
+                    year,
+                    SecFiscalPeriod.FullYear,
+                    1,
+                    12,
+                    year == 2018 ? 400m : 500m,
+                    410,
+                    accession: "0000000000-20-000002"
+                );
+                other.Form = DocumentType.FromValue(formOfAnotherFiling);
+                stated.Add(other);
+            }
         var line = DerivedFourthQuarter.Append(shown, rejectNegative: false);
 
         var held = LateYearFourthQuarter.Withheld(line, stated);
