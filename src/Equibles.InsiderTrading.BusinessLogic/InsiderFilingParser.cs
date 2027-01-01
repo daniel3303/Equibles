@@ -1,6 +1,7 @@
 using System.Text.RegularExpressions;
 using System.Xml.Linq;
 using Equibles.InsiderTrading.Data.Models;
+using Equibles.InsiderTrading.Repositories.Holdings;
 using Equibles.Integrations.Sec.Models;
 
 namespace Equibles.InsiderTrading.BusinessLogic;
@@ -11,7 +12,7 @@ namespace Equibles.InsiderTrading.BusinessLogic;
 /// (which fetches the XML) and the reprocess pipeline (which replays a cached copy
 /// when the parser version changes). Stateless — no I/O, no logging.
 /// </summary>
-public static partial class InsiderFilingParser
+public static class InsiderFilingParser
 {
     private const string XmlEnvelopeStart = "<XML>";
     private const string XmlEnvelopeEnd = "</XML>";
@@ -339,8 +340,8 @@ public static partial class InsiderFilingParser
 
     // The notes on the ownership nature and the balance: a note on a price or a trade date says
     // nothing about who holds the shares, and would double the stored text. One that defines a short
-    // name those use ('held by the "2021 Trust"') is kept beside them, unless they define it in the
-    // same words: two definitions that disagree leave the name unresolved, so both must be seen.
+    // name those use ('held by the "2021 Trust"') is kept beside them, unless they give it the same
+    // meaning: two definitions that disagree leave the name unresolved, so both must be seen.
     internal static Dictionary<string, string> ParseHoldingNotes(XElement root)
     {
         var footnotes = BuildFootnotes(root);
@@ -352,48 +353,21 @@ public static partial class InsiderFilingParser
             .Distinct()
             .Where(footnotes.ContainsKey)
             .ToDictionary(id => id, id => footnotes[id]);
-        var defined = cited.Values.SelectMany(ShortNames).ToHashSet();
-        var used = string.Join(' ', cited.Values.Select(OneLine));
+        var defined = InsiderVehicleNames.Definitions(cited.Values);
+        var texts = cited.Values.ToList();
         foreach (var (id, text) in footnotes.Where(note => !cited.ContainsKey(note.Key)).ToList())
         {
-            if (ShortNames(text).Any(name => !defined.Contains(name) && IsUsedIn(used, name.Name)))
+            var adds = InsiderVehicleNames
+                .Definitions([text])
+                .Where(other =>
+                    !defined.TryGetValue(other.Key, out var meaning)
+                    || (!string.IsNullOrEmpty(other.Value) && other.Value != meaning)
+                );
+            if (adds.Any(name => texts.Exists(note => InsiderVehicleMoves.Names(note, name.Key))))
                 cited[id] = text;
         }
         return cited;
     }
-
-    // Each short name a note gives in brackets, with the words right before it: what it stands for.
-    private static IEnumerable<(string Name, string Meaning)> ShortNames(string note) =>
-        ShortNameInBrackets()
-            .Matches(note)
-            .Select(match =>
-                (
-                    Name: OneLine(match.Groups[1].Value).Trim(' ', ',', '.'),
-                    Meaning: string.Join(
-                        ' ',
-                        Word()
-                            .Matches(note[..match.Index])
-                            .Select(word => word.Value.ToUpperInvariant())
-                            .TakeLast(4)
-                    )
-                )
-            )
-            .Where(name => name.Name.Length > 0);
-
-    private static bool IsUsedIn(string text, string name) =>
-        Regex.IsMatch(text, $"(?<![A-Za-z0-9]){Regex.Escape(name)}(?![A-Za-z0-9])");
-
-    private static string OneLine(string text) =>
-        string.Join(' ', text.Split((char[])null, StringSplitOptions.RemoveEmptyEntries));
-
-    [GeneratedRegex(
-        """\([^()]*?["“]+\s*(?:the\s+)?([^"“”()]{1,60}?)["”]+[^()]*\)""",
-        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant
-    )]
-    private static partial Regex ShortNameInBrackets();
-
-    [GeneratedRegex(@"\w+")]
-    private static partial Regex Word();
 
     /// <summary>
     /// The trading symbol an ownership filing states for <paramref name="issuerCik"/>, or null
