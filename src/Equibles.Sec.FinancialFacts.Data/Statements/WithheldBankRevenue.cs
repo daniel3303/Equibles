@@ -256,24 +256,24 @@ public sealed class WithheldBankRevenue
             return rows;
         var quarters = QuartersOf(_lines, facts);
         return rows.FindAll(row =>
-            !quarters.Any(q =>
+        {
+            return !quarters.Any(q =>
                 q.EquityIssuerId == row.EquityIssuerId
                 && q.Unit == row.Unit
-                && (
-                    (
-                        q.PeriodEnd == row.PeriodEnd
-                        && StatementQuarterDerivation.IsDerived(row)
-                        // A quarter whose tag or sum cannot stand can have a proof of its own.
-                        && _candidates?.ProvesRemainder(row) != true
-                    )
-                    || (
-                        q.FiscalYear == row.FiscalYear
-                        && q.FiscalPeriod == row.FiscalPeriod
-                        && q.PeriodStart > row.PeriodEnd
-                    )
-                )
-            )
-        );
+                && (RebuildsTheSpan(q) || TakesTheLabel(q))
+            );
+
+            bool RebuildsTheSpan(FinancialFact q) =>
+                q.PeriodEnd == row.PeriodEnd
+                && StatementQuarterDerivation.IsDerived(row)
+                // A quarter whose tag or sum cannot stand can have a proof of its own.
+                && _candidates?.ProvesRemainder(row) != true;
+
+            bool TakesTheLabel(FinancialFact q) =>
+                q.FiscalYear == row.FiscalYear
+                && q.FiscalPeriod == row.FiscalPeriod
+                && q.PeriodStart > row.PeriodEnd;
+        });
     }
 
     /// <summary>
