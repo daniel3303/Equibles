@@ -47,8 +47,37 @@ public class InsiderFilingReprocessResult
     /// <summary>Filings that could not be fetched or parsed this run.</summary>
     public int Failed { get; set; }
 
+    /// <summary>Rows restored from stored XML.</summary>
+    public int RowsAdded { get; set; }
+
+    /// <summary>Rows an amendment restates, removed.</summary>
+    public int RowsRemoved { get; set; }
+
+    /// <summary>
+    /// Originals with their amendments left as they were because the change is not the one the dry
+    /// run showed.
+    /// </summary>
+    public int FamiliesHeld { get; set; }
+
+    /// <summary>Adds one family's outcome; <see cref="Total"/> and <see cref="Processed"/> stay.</summary>
+    internal void Add(InsiderFilingReprocessResult step)
+    {
+        Fetched += step.Fetched;
+        Reclassified += step.Reclassified;
+        Repaired += step.Repaired;
+        DatesCorrected += step.DatesCorrected;
+        Rule10b5Stamped += step.Rule10b5Stamped;
+        Reattributed += step.Reattributed;
+        ForeignIssuerRowsRemoved += step.ForeignIssuerRowsRemoved;
+        HeldForPairing += step.HeldForPairing;
+        RowsAdded += step.RowsAdded;
+        RowsRemoved += step.RowsRemoved;
+        FamiliesHeld += step.FamiliesHeld;
+        Failed += step.Failed;
+    }
+
     public string Summary =>
         FormattableString.Invariant(
-            $"Reprocessed {Processed:N0}/{Total:N0} filings ({Fetched:N0} fetched, {Reclassified:N0} rows reclassified, {Repaired:N0} prices repaired, {DatesCorrected:N0} dates corrected, {Rule10b5Stamped:N0} 10b5-1 flags stamped, {Reattributed:N0} rows moved to their issuer, {ForeignIssuerRowsRemoved:N0} rows of an issuer outside the directory removed, {HeldForPairing:N0} rows held for amendment pairing, {Failed:N0} failed)."
+            $"Reprocessed {Processed:N0}/{Total:N0} filings ({Fetched:N0} fetched, {Reclassified:N0} rows reclassified, {Repaired:N0} prices repaired, {DatesCorrected:N0} dates corrected, {Rule10b5Stamped:N0} 10b5-1 flags stamped, {Reattributed:N0} rows moved to their issuer, {ForeignIssuerRowsRemoved:N0} rows of an issuer outside the directory removed, {HeldForPairing:N0} rows held for amendment pairing, {RowsAdded:N0} rows restored, {RowsRemoved:N0} rows replaced by an amendment, {FamiliesHeld:N0} filing families held for a dry run, {Failed:N0} failed)."
         );
 }

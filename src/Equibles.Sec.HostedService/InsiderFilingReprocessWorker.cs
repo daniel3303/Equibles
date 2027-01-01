@@ -1,8 +1,11 @@
+using System.Text.Json;
 using Equibles.Core.Configuration;
 using Equibles.Errors.BusinessLogic;
 using Equibles.Errors.Data.Models;
 using Equibles.InsiderTrading.BusinessLogic;
+using Equibles.InsiderTrading.BusinessLogic.Models;
 using Equibles.Sec.Data.Models;
+using Equibles.Sec.HostedService.Services;
 using Equibles.Sec.Repositories;
 using Equibles.Worker;
 using Microsoft.Extensions.DependencyInjection;
@@ -65,6 +68,29 @@ public class InsiderFilingReprocessWorker : BaseScraperWorker
     // exactly once and the marker keeps it off every later cycle.
     private const string ShareslessReopenMarker = "InsiderTrading.ShareslessVerdictReopen";
 
+    // Ingest used to set an older amendment aside, without keeping its XML, once a newer one had
+    // restated its sections. Only ingest can read them, and it then reconciles them trade by trade.
+    private const string SetAsideReopenMarker = "InsiderTrading.SetAsideAmendmentReopen";
+
+    // A plan that cannot be read approves nothing: the rest of the pass still runs.
+    private async Task<InsiderRepairPlan> LoadRepairPlan()
+    {
+        try
+        {
+            return await InsiderRepairPlan.Load(_workerOptions.InsiderRepairPlanPath);
+        }
+        catch (Exception ex)
+            when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            Logger.LogError(
+                ex,
+                "Insider repair plan {Path} cannot be read; no stored row will be added or removed",
+                _workerOptions.InsiderRepairPlanPath
+            );
+            return InsiderRepairPlan.None;
+        }
+    }
+
     protected override async Task DoWork(CancellationToken stoppingToken)
     {
         // Restore rows the old basis-blind validator misrepaired BEFORE the version-driven
@@ -86,6 +112,16 @@ public class InsiderFilingReprocessWorker : BaseScraperWorker
                 ShareslessReopenMarker,
                 () => sweep.ReopenShareslessVerdicts(stoppingToken)
             );
+            await RunOneShot(
+                backfillStateRepo,
+                SetAsideReopenMarker,
+                () =>
+                    FilingIngestTombstones.RetryNow(
+                        sweepScope.ServiceProvider.GetRequiredService<FailedFilingIngestRepository>(),
+                        FilingIngestTombstones.SupersededByNewerAmendment,
+                        stoppingToken
+                    )
+            );
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
         {
@@ -99,7 +135,11 @@ public class InsiderFilingReprocessWorker : BaseScraperWorker
         await using var scope = ScopeFactory.CreateAsyncScope();
         var manager = scope.ServiceProvider.GetRequiredService<InsiderFilingReprocessManager>();
 
-        var result = await manager.Run(batchPause: BatchPause, cancellationToken: stoppingToken);
+        var result = await manager.Run(
+            batchPause: BatchPause,
+            cancellationToken: stoppingToken,
+            plan: await LoadRepairPlan()
+        );
 
         if (result.Processed > 0)
             Logger.LogInformation("Insider filing reprocess cycle: {Summary}", result.Summary);

@@ -237,6 +237,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Equibles.EquiblesApi.Hosted
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Equibles.FinancialFactsReplay", "tests\Equibles.FinancialFactsReplay\Equibles.FinancialFactsReplay.csproj", "{92155154-29A4-4CB0-BA7B-E1B145E0283F}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Equibles.InsiderFilingsReplay", "tests\Equibles.InsiderFilingsReplay\Equibles.InsiderFilingsReplay.csproj", "{6C0B7C0E-5F0B-4E52-9B0A-3D5B3C7A2F19}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -1627,6 +1629,18 @@ Global
 		{92155154-29A4-4CB0-BA7B-E1B145E0283F}.Release|x64.Build.0 = Release|Any CPU
 		{92155154-29A4-4CB0-BA7B-E1B145E0283F}.Release|x86.ActiveCfg = Release|Any CPU
 		{92155154-29A4-4CB0-BA7B-E1B145E0283F}.Release|x86.Build.0 = Release|Any CPU
+		{6C0B7C0E-5F0B-4E52-9B0A-3D5B3C7A2F19}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{6C0B7C0E-5F0B-4E52-9B0A-3D5B3C7A2F19}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{6C0B7C0E-5F0B-4E52-9B0A-3D5B3C7A2F19}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{6C0B7C0E-5F0B-4E52-9B0A-3D5B3C7A2F19}.Debug|x64.Build.0 = Debug|Any CPU
+		{6C0B7C0E-5F0B-4E52-9B0A-3D5B3C7A2F19}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{6C0B7C0E-5F0B-4E52-9B0A-3D5B3C7A2F19}.Debug|x86.Build.0 = Debug|Any CPU
+		{6C0B7C0E-5F0B-4E52-9B0A-3D5B3C7A2F19}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{6C0B7C0E-5F0B-4E52-9B0A-3D5B3C7A2F19}.Release|Any CPU.Build.0 = Release|Any CPU
+		{6C0B7C0E-5F0B-4E52-9B0A-3D5B3C7A2F19}.Release|x64.ActiveCfg = Release|Any CPU
+		{6C0B7C0E-5F0B-4E52-9B0A-3D5B3C7A2F19}.Release|x64.Build.0 = Release|Any CPU
+		{6C0B7C0E-5F0B-4E52-9B0A-3D5B3C7A2F19}.Release|x86.ActiveCfg = Release|Any CPU
+		{6C0B7C0E-5F0B-4E52-9B0A-3D5B3C7A2F19}.Release|x86.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
@@ -1747,6 +1761,7 @@ Global
 		{FF8A4A7A-34CD-4C54-B2CF-5885B49370E0} = {827E0CD3-B72D-47B6-A68D-7590B98EB39B}
 		{10512E7C-4653-4383-9375-9DF4D2955A1A} = {827E0CD3-B72D-47B6-A68D-7590B98EB39B}
 		{92155154-29A4-4CB0-BA7B-E1B145E0283F} = {0AB3BF05-4346-4AA6-1389-037BE0695223}
+		{6C0B7C0E-5F0B-4E52-9B0A-3D5B3C7A2F19} = {0AB3BF05-4346-4AA6-1389-037BE0695223}
 	EndGlobalSection
 	GlobalSection(ExtensibilityGlobals) = postSolution
 		SolutionGuid = {7473574D-5C8B-494E-9E90-98F9FC10518C}

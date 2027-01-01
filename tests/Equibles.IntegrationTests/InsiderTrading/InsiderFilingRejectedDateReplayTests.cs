@@ -185,7 +185,7 @@ public class InsiderFilingRejectedDateReplayTests(ParadeDbFixture fixture)
     }
 
     [Fact]
-    public async Task Amendment_SeesRejectedOriginalBeforeConvertingRemainingRowsToMarker()
+    public async Task Amendment_ReplacesTheUsableTradeAndLeavesTheRejectedRowStored()
     {
         EquityIssuer stock = Equibles.TestSupport.EquityIssuerSeed.Create(
             Ticker: "AAPL",
@@ -239,12 +239,14 @@ public class InsiderFilingRejectedDateReplayTests(ParadeDbFixture fixture)
                 stock
             )
         );
-        var marker = await DbContext
+        // The row dated in the year 24 is kept for audit and hidden from every read. It restates
+        // nothing and nothing restates it, and it keeps the original known without a marker.
+        var rejected = await DbContext
             .Set<InsiderTransaction>()
             .IgnoreQueryFilters()
             .SingleAsync(t => t.AccessionNumber == original);
-        Assert.Equal(TransactionCode.IngestMarker, marker.TransactionCode);
-        Assert.Equal(0, marker.TransactionOrder);
+        Assert.Equal(TransactionCode.Purchase, rejected.TransactionCode);
+        Assert.Equal(24, rejected.TransactionDate.Year);
         Assert.Single(await DbContext.Set<InsiderTransaction>().ToListAsync());
     }
 

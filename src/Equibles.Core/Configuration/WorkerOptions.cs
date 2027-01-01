@@ -25,6 +25,12 @@ public class WorkerOptions
     public int InsiderReprocessBatchPauseMilliseconds { get; set; }
 
     /// <summary>
+    /// The plan file of an insider filing dry run (tests/Equibles.InsiderFilingsReplay). The reprocess
+    /// adds, removes or stops counting stored rows only as it says; without one those filings wait.
+    /// </summary>
+    public string InsiderRepairPlanPath { get; set; }
+
+    /// <summary>
     /// Caps how many listed series the corporate-action adjustment pass re-syncs per cycle, so the
     /// one-time universe backfill throttles against the price feed's shared request limiter instead of
     /// re-pulling every series' full history at once. Series beyond the cap stay pending and are
