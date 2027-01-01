@@ -101,6 +101,22 @@ public static class RecordedBankQuarters
         """;
 
     /// <summary>
+    /// First Savings Financial's last three quarters of fiscal 2016, with real estate income inside its noninterest
+    /// income. Its 10-K for 2018 dates the third from May to July, over the fourth. Its year of 2025 keeps the measure of
+    /// its newest years unexplained.
+    /// </summary>
+    public const string FirstSavingsMisdatedQuarter = """
+        0001144204-16-102475 10-Q 2016-05-16 2016-01-01 2016-03-31 2016 Q2 ESTATE=163 NII=6119 NONII=1262 GROSS=7147 IE=1028 AFTER=5994 PROV=125 COST=5232 PRETAX=2024
+        0001144204-18-064613 10-K 2018-12-14 2016-01-01 2016-03-31 2016 Q2 NII=6119 NONII=1262 GROSS=7147 IE=1028 AFTER=5994 PROV=125 COST=5232 PRETAX=2024
+        0001144204-16-119135 10-Q 2016-08-15 2016-04-01 2016-06-30 2016 Q3 ESTATE=170 NII=6307 NONII=-2576 GROSS=7422 IE=1115 AFTER=6004 PROV=303 COST=5590 PRETAX=-2162
+        0001144204-17-063701 10-K 2017-12-14 2016-04-01 2016-06-30 2016 Q3 NII=6307 NONII=-2576 GROSS=7422 IE=1115 AFTER=6004 PROV=303 COST=5590 PRETAX=-2162
+        0001144204-18-064613 10-K 2018-12-14 2016-05-01 2016-07-31 2016 Q3 NII=6307 NONII=-2576 GROSS=7422 IE=1115 AFTER=6004 PROV=303 COST=5590 PRETAX=-2162
+        0001144204-16-141721 10-K 2016-12-29 2016-07-01 2016-09-30 2016 Q4 NII=6705 NONII=3242 GROSS=7761 IE=1056 AFTER=6496 PROV=209 COST=5721 PRETAX=4017
+        0001144204-18-064613 10-K 2018-12-14 2016-07-01 2016-09-30 2016 Q4 NII=6705 NONII=3242 GROSS=7761 IE=1056 AFTER=6496 PROV=209 COST=5721 PRETAX=4017
+        0001104659-25-120690 10-K 2025-12-12 2024-10-01 2025-09-30 2025 FY FEE=5829 NONII=18842 GROSS=127527 IE=62219 AFTER=64983 PROV2=325 PROV3=-118 COST=56962 PRETAX2=26863
+        """;
+
+    /// <summary>
     /// Atlanticus' 2017 to 2019: contract revenue inside its noninterest income, first tagged in March 2019, and from
     /// 2019 a total before interest expense. Its first report of 2017 states two provisions and no line after them.
     /// </summary>

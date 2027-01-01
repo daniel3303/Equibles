@@ -179,6 +179,119 @@ public sealed class BankFeeRevenueTests : IDisposable
             .BeEquivalentTo(["2021 FullYear 1850 2022-03-05", "2025 FullYear 2500 2026-03-05"]);
     }
 
+    // The contract revenue tag of the year holds the whole revenue before interest expense, 1,250 + 200 + 400, as the
+    // year's own lines prove. Another period's fee under the same tag does not make a fee of it, also where the report
+    // proves the net sum too.
+    [Theory]
+    [InlineData("")]
+    [InlineData(" GROSS=1450 AFTER=1170 PROV=80 COST=1000 PRETAX=570")]
+    public async Task AYearsTotalUnderAFeeTag_StandsBesideAQuartersFee(string closing)
+    {
+        await Seed(
+            $"{Bank} FEE=40\n0000000001-22-000002 10-K 2022-03-05 2021-01-01 2021-12-31 2021 FY NII=1250 NONII=400 IE=200 FEE=1850{closing}{Unexplained}"
+        );
+
+        string[] shown = ["2021 FullYear 1850 2022-03-05", "2025 FullYear 2500 2026-03-05"];
+        (await Series()).Should().BeEquivalentTo(shown);
+        (await Series(original: true)).Should().BeEquivalentTo(shown);
+    }
+
+    // First Savings' 10-K for 2018 dates the third quarter of 2016 a month late, over its fourth. The quarter its other
+    // reports state adjoins both of its neighbours, and keeps its place.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task FirstSavings_AQuarterDatedAMonthLate_GivesWayToTheOneItsNeighboursAdjoin(
+        bool original
+    )
+    {
+        await Seed(RecordedBankQuarters.FirstSavingsMisdatedQuarter);
+
+        (await Spans(original))
+            .Should()
+            .BeEquivalentTo([
+                "2016 Q2 2016-01-01 2016-03-31 7381",
+                "2016 Q3 2016-04-01 2016-06-30 3731",
+                "2016 Q4 2016-07-01 2016-09-30 9947",
+            ]);
+    }
+
+    // Two reports date one quarter a month apart and nothing else tells which is right, so neither shows.
+    [Fact]
+    public async Task OverlappingQuartersNothingSettles_StayEmpty()
+    {
+        const string moved =
+            "0000000001-22-000001 10-Q 2022-05-05 2021-02-01 2021-04-30 2021 Q1 "
+            + "NII=300 NONII=100 GROSS=350 IE=50 AFTER=280 PROV=20 COST=250 PRETAX=130";
+        await Seed($"{Bank} FEE=40\n{moved} FEE=40{Unexplained}");
+
+        (await Series()).Should().BeEquivalentTo(["2025 FullYear 2500 2026-03-05"]);
+    }
+
+    // The report stamps the year before into its own. Nothing proves a sum for the year whose fee is left out, and the
+    // year before is no answer for it.
+    [Theory]
+    [InlineData("REV", false)]
+    [InlineData("REV", true)]
+    [InlineData("FEE", false)]
+    public async Task AnOlderComparative_NeverTakesTheLabelOfAFee(string tag, bool original)
+    {
+        await Seed(
+            $"""
+            0000000001-22-000001 10-K 2022-03-05 2021-01-01 2021-12-31 2021 FY NII=1250 NONII=400 FEE=40
+            0000000001-22-000001 10-K 2022-03-05 2020-01-01 2020-12-31 2021 FY {tag}=1500{Unexplained}
+            """
+        );
+
+        (await Series(original)).Should().BeEquivalentTo(["2025 FullYear 2500 2026-03-05"]);
+    }
+
+    // A form filter cuts rows and changes no reason. 2020 is a proven net sum, so the quarter its quarterly report states
+    // is on the year's own basis, and the annual reports say nothing of it. 2021 is before interest expense, so its
+    // quarter is on another basis in every answer that holds the quarter's form.
+    [Fact]
+    public async Task AFormFilter_KeepsTheReasonOfTheWholeAnswer()
+    {
+        const string lines =
+            "NII=300 NONII=100 GROSS=350 IE=50 AFTER=280 PROV=20 COST=250 PRETAX=130 FEE=40";
+        await Seed(
+            $"""
+            0000000001-20-000001 10-Q 2020-05-05 2020-01-01 2020-03-31 2020 Q1 {lines}
+            0000000001-21-000009 10-K 2021-03-05 2020-01-01 2020-12-31 2020 FY NII=1250 NONII=400 GROSS=1450 IE=200 AFTER=1170 PROV=80 COST=1000 PRETAX=570 FEE=160
+            0000000001-21-000001 10-Q 2021-05-05 2021-01-01 2021-03-31 2021 Q1 {lines}
+            0000000001-22-000001 10-K 2022-03-05 2021-01-01 2021-12-31 2021 FY NII=1250 NONII=400 IE=200 REV=1850{Unexplained}
+            """
+        );
+        const string onAnotherBasis =
+            "No revenue is shown for FY2021 Q1: the year and this quarter are reported on different bases.";
+
+        foreach (var original in new[] { false, true })
+        {
+            (await Answer(null))
+                .Should()
+                .Contain("| 2020 | Q1 | $400,000 |")
+                .And.Contain(onAnotherBasis);
+            (await Answer("10-Q"))
+                .Should()
+                .Contain("| 2020 | Q1 | $400,000 |")
+                .And.Contain(onAnotherBasis)
+                .And.NotContain("does not cover");
+            (await Answer("10-K"))
+                .Should()
+                .Contain("| 2020 | FY | $1,650,000 |")
+                .And.NotContain("No revenue is shown");
+
+            Task<string> Answer(string form) =>
+                Facts()
+                    .GetFinancialFact(
+                        "BANK",
+                        "revenue",
+                        form: form,
+                        asOriginallyReported: original
+                    );
+        }
+    }
+
     // The tag's own concept, and the stored fact, stay as filed.
     [Fact]
     public async Task TheStoredFacts_StayAsFiled()
@@ -203,7 +316,19 @@ public sealed class BankFeeRevenueTests : IDisposable
         shown == null ? [] : [$"2021 Q1 {shown} 2021-05-05"];
 
     // Every row of the series: its label, amount in thousands and filing day.
-    private async Task<List<string>> Series(bool original = false, DateOnly? knownOn = null)
+    private async Task<List<string>> Series(bool original = false, DateOnly? knownOn = null) =>
+        (await Rows(original, knownOn)).ConvertAll(row =>
+            $"{row.FiscalYear} {row.FiscalPeriod} {row.Value / 1_000m:0} {row.FiledDate:yyyy-MM-dd}"
+            + (StatementQuarterDerivation.IsDerived(row) ? " derived" : "")
+        );
+
+    // Every row of the series: its label, dates and amount in thousands.
+    private async Task<List<string>> Spans(bool original) =>
+        (await Rows(original, null)).ConvertAll(row =>
+            $"{row.FiscalYear} {row.FiscalPeriod} {row.PeriodStart:yyyy-MM-dd} {row.PeriodEnd:yyyy-MM-dd} {row.Value / 1_000m:0}"
+        );
+
+    private async Task<List<FinancialFact>> Rows(bool original, DateOnly? knownOn)
     {
         FinancialFactRepository facts = new(_db);
         if (knownOn is { } day)
@@ -211,7 +336,7 @@ public sealed class BankFeeRevenueTests : IDisposable
         var concepts = new FinancialConceptRepository(_db);
         var issuer = await _db.Set<EquityIssuer>().SingleAsync();
         FinancialConceptAliases.TryResolve(BankTopLine.RevenueAlias, out var refs);
-        var rows = await BankRevenueSeries.Read(
+        return await BankRevenueSeries.Read(
             facts,
             await BankTopLineFacts.Load(facts, concepts, issuer.Id),
             await concepts.Resolve(
@@ -222,10 +347,6 @@ public sealed class BankFeeRevenueTests : IDisposable
             issuer.Id,
             firstFiled: null,
             asOriginallyReported: original
-        );
-        return rows.ConvertAll(row =>
-            $"{row.FiscalYear} {row.FiscalPeriod} {row.Value / 1_000m:0} {row.FiledDate:yyyy-MM-dd}"
-            + (StatementQuarterDerivation.IsDerived(row) ? " derived" : "")
         );
     }
 
