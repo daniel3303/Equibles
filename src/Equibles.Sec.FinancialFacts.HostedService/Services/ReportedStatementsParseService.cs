@@ -42,7 +42,8 @@ public class ReportedStatementsParseService
     /// <summary>
     /// Parses the document's captured bundle and replaces its reconstructed statements. Returns the
     /// number of statements written (0 when the bundle held nothing parseable — the stale set is
-    /// still cleared).
+    /// still cleared). Throws when a shared filing's XBRL does not bear out the registrant its stored
+    /// cover names, so the caller counts a failed attempt and the filing stays pending.
     /// </summary>
     public async Task<int> Parse(Document document, CancellationToken cancellationToken)
     {
@@ -98,6 +99,11 @@ public class ReportedStatementsParseService
             }
         }
 
+        // All statements share the period the filing reports, so it is read from the pages as filed: what ownership
+        // withholds below says nothing of the year.
+        var (fiscalYear, fiscalPeriod) =
+            parsed.Count == 0 ? default : ResolveFilingFiscalIdentity(document, parsed);
+
         if (
             XbrlFactExtractionService.DomesticPeriodicForms.Contains(document.DocumentType)
             && (ownership.RequiresProof || hasLegalEntityReference)
@@ -134,8 +140,6 @@ public class ReportedStatementsParseService
             return 0;
         }
 
-        var (fiscalYear, fiscalPeriod) = ResolveFilingFiscalIdentity(document, parsed);
-
         var entities = parsed
             .Select(p => Build(document, p.Report, p.Statement, fiscalYear, fiscalPeriod))
             .ToList();
@@ -155,22 +159,25 @@ public class ReportedStatementsParseService
         document.ReportedStatementsParseAttempts = 0;
     }
 
+    // Null when no row of the filing can be read as the issuer's: its cover is still awaited, or it is a co-registrant
+    // the filing states no balance sheet for. A cover the XBRL does not bear out settles nothing, so that one throws.
     private async Task<ReportedStatementProjection> ReadProjection(
         Document document,
         ReportedStatementOwnership ownership,
         CancellationToken cancellationToken
     )
     {
+        if (ownership.Key == null)
+            return null;
         if (
-            ownership.Key == null
-            || document.XbrlContent == null
+            document.XbrlContent == null
             || document.XbrlUncompressedSize > XbrlFactExtractionService.MaxParseableEnvelopeBytes
         )
-            return null;
+            throw UnprovenOwnership(document);
 
         var bytes = GzipCompressor.Decompress(await _fileManager.GetContent(document.XbrlContent));
         if (bytes.LongLength > XbrlFactExtractionService.MaxParseableEnvelopeBytes)
-            return null;
+            throw UnprovenOwnership(document);
         cancellationToken.ThrowIfCancellationRequested();
         var contents = Encoding.UTF8.GetString(bytes);
         var (facts, registrants) = document.XbrlType switch
@@ -180,7 +187,7 @@ public class ReportedStatementsParseService
             _ => (null, null),
         };
         if (facts == null || registrants.FilerCik == null)
-            return null;
+            throw UnprovenOwnership(document);
 
         var claim = new RegistrantClaim(ownership.Role, ownership.Member, true);
         var issuer = document.Issuer;
@@ -191,7 +198,7 @@ public class ReportedStatementsParseService
             true
         );
         if (current.Role != ownership.Role || current.Member != ownership.Member)
-            return null;
+            throw UnprovenOwnership(document);
         if (ownership.Role == FilingRegistrantRole.CoRegistrant)
         {
             var own = RegistrantOwnership.OwnFigures(facts, ownership.Member, issuer.Cik);
@@ -200,6 +207,11 @@ public class ReportedStatementsParseService
         }
         return new ReportedStatementProjection(claim, registrants.FilerCik, facts);
     }
+
+    private static InvalidOperationException UnprovenOwnership(Document document) =>
+        new(
+            $"The captured XBRL of document {document.Id} does not bear out the registrant its stored cover names."
+        );
 
     private static (List<ParsedXbrlFact>, FilingRegistrants) ReadStandalone(string contents)
     {

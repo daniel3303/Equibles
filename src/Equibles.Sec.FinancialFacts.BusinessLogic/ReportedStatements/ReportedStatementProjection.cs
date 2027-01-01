@@ -88,7 +88,13 @@ public sealed class ReportedStatementProjection(
             .Range(0, columns.Count)
             .Where(index => !conflictingStarts[index] && face.Any(row => row.Values[index] != null))
             .ToList();
-        if (provenColumns.Count == 0)
+        // The newest column is the statement's own period. Comparatives left without it would pass for this filing's
+        // statement of the earlier period and, filed later, displace that period's own.
+        if (
+            !provenColumns.Exists(index =>
+                payload.Columns[columns[index]].PeriodEnd == statement.PrimaryPeriodEnd
+            )
+        )
             return false;
 
         foreach (var row in rows)

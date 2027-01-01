@@ -100,6 +100,136 @@ public class ReportedStatementOwnershipTests(ParadeDbFixture fixture) : ParadeDb
         (await Due().CountAsync()).Should().Be(0);
     }
 
+    // The 2025 revenue the page prints is not the one the filing tags, so that column has no owner. What is left of the
+    // income statement says nothing of the filing's own year, and the balance sheet keeps the year the filing reports.
+    [Theory]
+    [InlineData(450)]
+    [InlineData(451)]
+    public async Task Parse_IncomeStatementWithoutItsOwnYear_LeavesTheBalanceSheetTheFilingsYear(
+        int taggedComparativeRevenue
+    )
+    {
+        var files = new Dictionary<string, string>
+        {
+            ["FilingSummary.xml"] = """
+                <FilingSummary><MyReports>
+                  <Report><MenuCategory>Statements</MenuCategory><Position>2</Position>
+                    <HtmlFileName>R2.htm</HtmlFileName><ShortName>Statements of Income</ShortName></Report>
+                  <Report><MenuCategory>Statements</MenuCategory><Position>4</Position>
+                    <HtmlFileName>R4.htm</HtmlFileName><ShortName>Balance Sheets</ShortName></Report>
+                </MyReports></FilingSummary>
+                """,
+            ["R2.htm"] = """
+                <table class="report">
+                  <tr><th class="tl" rowspan="2">Statements of Income - USD ($)</th>
+                    <th class="th" colspan="2">12 Months Ended</th></tr>
+                  <tr><th class="th">Dec. 31, 2025</th><th class="th">Dec. 31, 2024</th></tr>
+                  <tr class="re"><td class="pl">
+                    <a onclick="Show.showAR( this, 'defref_us-gaap_Revenues', window );">Revenue</a>
+                  </td><td class="nump">500</td><td class="nump">450</td></tr>
+                </table>
+                """,
+            ["R4.htm"] = """
+                <table class="report">
+                  <tr><th class="tl">Balance Sheets - USD ($)</th>
+                    <th class="th">Dec. 31, 2025</th><th class="th">Dec. 31, 2024</th></tr>
+                  <tr class="re"><td class="pl">
+                    <a onclick="Show.showAR( this, 'defref_us-gaap_Assets', window );">Assets</a>
+                  </td><td class="nump">900</td><td class="nump">800</td></tr>
+                </table>
+                """,
+        };
+        static string Context(string id, string period) =>
+            $"""
+                <xbrli:context id="{id}"><xbrli:entity>
+                  <xbrli:identifier scheme="http://www.sec.gov/CIK">0000000001</xbrli:identifier>
+                </xbrli:entity><xbrli:period>{period}</xbrli:period></xbrli:context>
+                """;
+        static string Year(int year) =>
+            $"<xbrli:startDate>{year}-01-01</xbrli:startDate><xbrli:endDate>{year}-12-31</xbrli:endDate>";
+        static string Fact(string tag, string context, int value) =>
+            $"""<ix:nonFraction name="us-gaap:{tag}" contextRef="{context}" unitRef="usd" decimals="0">{value}</ix:nonFraction>""";
+        var cover = $"""
+            <html xmlns="http://www.w3.org/1999/xhtml" xmlns:ix="http://www.xbrl.org/2013/inlineXBRL"
+              xmlns:xbrli="http://www.xbrl.org/2003/instance" xmlns:iso4217="http://www.xbrl.org/2003/iso4217"
+              xmlns:dei="http://xbrl.sec.gov/dei/2025" xmlns:us-gaap="http://fasb.org/us-gaap/2025"><body>
+            <ix:header><ix:resources>
+              {Context("y2025", Year(2025))}{Context("y2024", Year(2024))}
+              {Context("e2025", "<xbrli:instant>2025-12-31</xbrli:instant>")}
+              {Context("e2024", "<xbrli:instant>2024-12-31</xbrli:instant>")}
+              <xbrli:unit id="usd"><xbrli:measure>iso4217:USD</xbrli:measure></xbrli:unit>
+            </ix:resources></ix:header>
+            <ix:nonNumeric name="dei:EntityCentralIndexKey" contextRef="y2025">0000000001</ix:nonNumeric>
+            {Fact("Revenues", "y2025", 510)}{Fact("Revenues", "y2024", taggedComparativeRevenue)}
+            {Fact("Assets", "e2025", 900)}{Fact("Assets", "e2024", 800)}
+            </body></html>
+            """;
+        var issuer = Equibles.TestSupport.EquityIssuerSeed.Create(Ticker: "FIRST", Cik: "1");
+        var second = Equibles.TestSupport.EquityIssuerSeed.Create(Ticker: "SECOND", Cik: "2");
+        MediaFile Local(string path) =>
+            new() { StorageProvider = StorageProvider.FileSystem, RelativePath = path };
+        var envelope = Local("xbrl/cover.gz");
+        var bundle = Local("xbrl/statements.gz");
+        Document Copy(Guid issuerId) =>
+            new()
+            {
+                EquityIssuerId = issuerId,
+                Content = envelope,
+                XbrlContent = envelope,
+                ReportedStatementsContent = bundle,
+                AccessionNumber = "0000000001-26-000003",
+                DocumentType = DocumentType.TenK,
+                ReportingDate = new DateOnly(2026, 2, 20),
+                ReportingForDate = new DateOnly(2025, 12, 31),
+                ReportedStatementsStatus = XbrlCaptureStatus.Captured,
+            };
+        var document = Copy(issuer.Id);
+        DbContext.AddRange(
+            issuer,
+            second,
+            document,
+            Copy(second.Id),
+            new IssuerCoverStatement
+            {
+                Document = document,
+                EquityIssuerId = issuer.Id,
+                AccessionNumber = document.AccessionNumber,
+                Form = document.DocumentType,
+                RegistrantRole = FilingRegistrantRole.Filer,
+            }
+        );
+        await DbContext.SaveChangesAsync();
+        var blobs = Substitute.For<IFileManager>();
+        blobs.GetContent(bundle).Returns(ReportedStatementsBundle.Pack(files).Compressed);
+        blobs.GetContent(envelope).Returns(GzipCompressor.Compress(Encoding.UTF8.GetBytes(cover)));
+        var statements = new ReportedFinancialStatementRepository(DbContext);
+
+        await new ReportedStatementsParseService(statements, blobs).Parse(
+            document,
+            CancellationToken.None
+        );
+        ReportedStatementsParseWorker.CompleteCurrentParserAttempt(document);
+        await DbContext.SaveChangesAsync();
+
+        var stored = await statements.GetAll().ToListAsync();
+        stored
+            .Select(row => (row.ReportFileName, row.FiscalYear, row.FiscalPeriod))
+            .Should()
+            .Equal(("R4.htm", 2025, SecFiscalPeriod.FullYear));
+        // Otherwise it would answer for the 2024 report's own statement, being filed later.
+        (
+            await statements
+                .GetPrimaryByPeriodEnd(
+                    issuer.Id,
+                    ReportedStatementKind.Income,
+                    new DateOnly(2024, 12, 31)
+                )
+                .AnyAsync()
+        )
+            .Should()
+            .BeFalse();
+    }
+
     private static byte[] Recorded(string name) =>
         System.IO.File.ReadAllBytes(
             Path.Combine("TestAssets", "ReportedStatements", "combined", name + ".gz")

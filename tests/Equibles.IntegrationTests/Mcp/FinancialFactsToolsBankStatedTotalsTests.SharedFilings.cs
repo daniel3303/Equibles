@@ -1,21 +1,30 @@
 using System.Text.Json;
 using Equibles.CommonStocks.Data.Models;
+using Equibles.Data;
+using Equibles.Errors.BusinessLogic;
 using Equibles.IntegrationTests.Helpers;
 using Equibles.Mcp;
 using Equibles.Media.BusinessLogic;
+using Equibles.Media.Data.Models;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.BusinessLogic.Comparison;
+using Equibles.Sec.FinancialFacts.BusinessLogic.ReportedStatements;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
 using Equibles.Sec.FinancialFacts.Data.Statements;
 using Equibles.Sec.FinancialFacts.HostedService;
+using Equibles.Sec.FinancialFacts.HostedService.Configuration;
 using Equibles.Sec.FinancialFacts.HostedService.Services;
 using Equibles.Sec.FinancialFacts.Mcp.Captures;
 using Equibles.Sec.FinancialFacts.Repositories;
+using Equibles.Sec.Repositories;
 using Equibles.TestSupport;
 using FluentAssertions.Execution;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 using NSubstitute;
+using MediaFile = Equibles.Media.Data.Models.File;
 
 namespace Equibles.IntegrationTests.Mcp;
 
@@ -633,6 +642,96 @@ public partial class FinancialFactsToolsBankStatedTotalsTests
             rows[2024].Value.Should().Be(-59_361_000m);
             rows[2024].FiveYearChangeRefusal.Should().Be(ChangeRefusal.VerifiedNegativeBankRevenue);
         }
+    }
+
+    // The stored cover makes the bank the filer and the envelope names another company. Until one of them changes, what
+    // the filing states is nobody's, so its statements stay pending and the unverified sum stays out of revenue.
+    [Fact]
+    public async Task RevenueReaders_AnEnvelopeContradictingTheStoredCover_LeavesTheFilingPending()
+    {
+        await SeedOrdinaryBank();
+        var (issuer, statement) = await SeedComponentFiling(ComponentColumn(true, false));
+        var document = statement.Document;
+        await AddSharedCopy(document);
+        document.XbrlContent = LocalFile("xbrl/cover.gz");
+        document.ReportedStatementsContent = LocalFile("xbrl/statements.gz");
+        DbContext.AddRange(document.XbrlContent, document.ReportedStatementsContent);
+        await Save();
+        (await ProveCover(document)).Should().NotBeNullOrEmpty();
+        var cover = await System.IO.File.ReadAllBytesAsync(
+            Path.Combine("TestAssets", "ReportedStatements", "combined", "cover.htm.gz")
+        );
+        var bundle = ReportedStatementsBundle.Pack(
+            new Dictionary<string, string> { ["FilingSummary.xml"] = "<FilingSummary />" }
+        );
+        var coverReads = 0;
+        var files = Substitute.For<IFileManager>();
+        files
+            .GetContent(Arg.Any<MediaFile>())
+            .Returns(call =>
+            {
+                if (((MediaFile)call[0]).RelativePath != "xbrl/cover.gz")
+                    return bundle.Compressed;
+                coverReads++;
+                return cover;
+            });
+
+        for (var cycle = 0; cycle <= Document.MaxReportedStatementsParseAttempts; cycle++)
+        {
+            await new ParseWorker(ParserScopes(files)).Run();
+            AssertNoComponent(await ReadComponentRevenue(issuer), "nobody owns the filing yet");
+        }
+
+        coverReads.Should().Be(Document.MaxReportedStatementsParseAttempts);
+        (
+            await new ReportedFinancialStatementRepository(Reads)
+                .GetAll()
+                .AnyAsync(row => row.DocumentId == document.Id)
+        )
+            .Should()
+            .BeFalse();
+    }
+
+    private static MediaFile LocalFile(string path) =>
+        new() { StorageProvider = StorageProvider.FileSystem, RelativePath = path };
+
+    private IServiceScopeFactory ParserScopes(IFileManager files)
+    {
+        var scopes = Substitute.For<IServiceScopeFactory>();
+        scopes
+            .CreateScope()
+            .Returns(_ =>
+            {
+                var db = Fixture.CreateDbContext();
+                var statements = new ReportedFinancialStatementRepository(db);
+                return ServiceScopeSubstitute
+                    .Create(
+                        (typeof(EquiblesFinancialDbContext), db),
+                        (typeof(DocumentRepository), new DocumentRepository(db)),
+                        (typeof(ReportedFinancialStatementRepository), statements),
+                        (
+                            typeof(ReportedStatementKindSweep),
+                            new ReportedStatementKindSweep(statements)
+                        ),
+                        (
+                            typeof(ReportedStatementsParseService),
+                            new ReportedStatementsParseService(statements, files)
+                        )
+                    )
+                    .CreateScope();
+            });
+        return scopes;
+    }
+
+    private sealed class ParseWorker(IServiceScopeFactory scopes)
+        : ReportedStatementsParseWorker(
+            NullLogger<ReportedStatementsParseWorker>(),
+            scopes,
+            Substitute.For<ErrorReporter>(scopes, NullLogger<ErrorReporter>()),
+            Options.Create(new ReportedStatementsParseOptions())
+        )
+    {
+        public Task Run() => DoWork(CancellationToken.None);
     }
 
     private Document SignedDocument(EquityIssuer issuer) =>
