@@ -69,13 +69,40 @@ public class FinancialFactRepository : BaseRepository<FinancialFact>
     public virtual IQueryable<FinancialDimensionSetMember> GetDimensionMembers() =>
         DbContext.Set<FinancialDimensionSetMember>();
 
+    internal IQueryable<Document> GetTrackedReportedStatementFilings(
+        IReadOnlyCollection<Guid> issuerIds,
+        IReadOnlyCollection<string> accessions
+    ) =>
+        GetTrackedReportedStatementOwnership(issuerIds, accessions).Select(state => state.Document);
+
+    internal IQueryable<ReportedStatementOwnership> GetTrackedReportedStatementOwnership(
+        IReadOnlyCollection<Guid> issuerIds,
+        IReadOnlyCollection<string> accessions
+    )
+    {
+        var documents = DbContext
+            .Set<Document>()
+            .Where(document =>
+                issuerIds.Contains(document.EquityIssuerId)
+                && accessions.Contains(document.AccessionNumber)
+            );
+        if (_knownOn is { } day)
+            documents = documents.Where(document => document.ReportingDate <= day);
+        return ReportedStatementOwnership
+            .Read(DbContext, documents)
+            .Where(state => state.RequiresProof);
+    }
+
     /// <summary>
     /// The as-reported statements, for a reader that judges a fact by the line its own filing presents it as
     /// (<see cref="AnchoredStandIn.Presented"/>). A copy read as of a day holds only the statements filed by then.
     /// </summary>
     public virtual IQueryable<ReportedFinancialStatement> GetReportedStatements()
     {
-        var statements = DbContext.Set<ReportedFinancialStatement>().AsQueryable();
+        var statements = ReportedStatementOwnership.Readable(
+            DbContext,
+            DbContext.Set<ReportedFinancialStatement>()
+        );
         return _knownOn is { } day ? statements.Where(s => s.FiledDate <= day) : statements;
     }
 

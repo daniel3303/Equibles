@@ -183,6 +183,43 @@ public class ReportedStatementKindSweepTests
             .Contain("IsLimitedScope");
     }
 
+    [Theory]
+    [InlineData("", false)]
+    [InlineData("{broken", false)]
+    [InlineData("{\"Rows\":[null,{}, {\"PresentationContext\":null}]}", false)]
+    [InlineData("""{"Rows":[{"PresentationContext":"\uD800"}]}""", false)]
+    [InlineData(
+        "{\"Rows\":[{\"PresentationContext\":[\"defref_dei_LegalEntityAxis=member\"]}]}",
+        false
+    )]
+    [InlineData(
+        "{\"Rows\":[{}, {\"PresentationContext\":\"defref_dei_LegalEntityAxis=member\"}]}",
+        true
+    )]
+    public async Task HasTrackedOwnership_RequiresAStructuredLegacyHeading(
+        string payload,
+        bool expected
+    )
+    {
+        await using var db = NewDb();
+        var document = new Document
+        {
+            EquityIssuerId = Issuer,
+            DocumentType = DocumentType.TenQ,
+            AccessionNumber = "0000000000-26-000001",
+        };
+        var statement = Whole("balance", ReportedStatementKind.BalanceSheet);
+        statement.DocumentId = document.Id;
+        statement.Payload = payload;
+        db.AddRange(document, statement);
+        await db.SaveChangesAsync();
+
+        var repository = new ReportedFinancialStatementRepository(db);
+        (await repository.HasTrackedOwnership(Issuer, CancellationToken.None))
+            .Should()
+            .Be(expected);
+    }
+
     private static readonly Guid Issuer = Guid.NewGuid();
 
     private static ReportedFinancialStatement Whole(string title, ReportedStatementKind kind)

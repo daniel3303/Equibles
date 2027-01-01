@@ -497,10 +497,11 @@ public class XbrlFactExtractionService
         public HashSet<FactKey> Contradicted { get; } = [];
 
         // A combined filing states every registrant's figures under the filer's CIK and tells them apart by the legal
-        // entity alone, so a figure of one entity is no registrant's here. A context without an explicit member and
-        // without ConsolidatedCik is qualified in a way the parser does not keep.
+        // entity alone, so a figure of one entity is no registrant's here. Even an explicit member can share its
+        // context with unsupported qualifiers, leaving the figure's scope unproved.
         public bool Owns(ParsedXbrlFact fact) =>
-            !fact.Dimensions.Any(d => IsLegalEntityAxis(d.Axis))
+            !fact.HasUnparsedContext
+            && !fact.Dimensions.Any(d => IsLegalEntityAxis(d.Axis))
             && (fact.Dimensions.Count == 0 ? fact.ConsolidatedCik : fact.FilerCik) is { } stated
             && stated.TrimStart('0') == FilerCik.TrimStart('0');
 
@@ -564,12 +565,19 @@ public class XbrlFactExtractionService
             parsed = _standaloneParser.Parse(envelope);
             if (archived == null && isPeriodic)
             {
+                var filingRegistrants = _standaloneParser.ParseRegistrants(envelope);
                 registrant = await _coRegistrants.Resolve(
                     document,
-                    _standaloneParser.ParseRegistrants(envelope),
+                    filingRegistrants,
                     cancellationToken
                 );
-                await PersistRegistrantCover(document, [], cancellationToken, registrant);
+                await PersistRegistrantCover(
+                    document,
+                    [],
+                    cancellationToken,
+                    registrant,
+                    filingRegistrants
+                );
             }
         }
         else if (document.XbrlType == XbrlType.JsonXbrl)
@@ -998,7 +1006,8 @@ public class XbrlFactExtractionService
             document,
             result.RegistrantCovers,
             cancellationToken,
-            registrant
+            registrant,
+            result.Registrants
         );
         await PersistCoverNameChange(document, result.CoverNameChanges, cancellationToken);
         await PersistCoverEvidence(document, result, cancellationToken);
@@ -2501,7 +2510,8 @@ public class XbrlFactExtractionService
         Document document,
         List<ParsedRegistrantCover> covers,
         CancellationToken cancellationToken,
-        RegistrantClaim registrant = null
+        RegistrantClaim registrant = null,
+        FilingRegistrants filingRegistrants = null
     )
     {
         if (!DomesticPeriodicForms.Contains(document.DocumentType))
@@ -2522,11 +2532,24 @@ public class XbrlFactExtractionService
                 ? fileNumbers[0]
                 : null;
         var isShellCompany = shellFlags.Count == 1 ? shellFlags[0] : null;
-        if (fileNumber == null && isShellCompany == null && registrant == null)
+        var hasOtherRegistrant =
+            filingRegistrants?.FilerCik != null
+            && filingRegistrants.Members.Any(member =>
+                member.FileNumbers.Count > 0
+                || member.Ciks.Any(cik => cik != filingRegistrants.FilerCik)
+            );
+        if (
+            fileNumber == null
+            && isShellCompany == null
+            && registrant == null
+            && !hasOtherRegistrant
+        )
             return;
 
         using var scope = _scopeFactory.CreateScope();
         var repository = scope.ServiceProvider.GetRequiredService<IssuerCoverStatementRepository>();
+        if (hasOtherRegistrant)
+            await repository.RecordCombinedStatementEvidence(document.Id, cancellationToken);
         await repository.Upsert(
             new IssuerCoverStatement
             {

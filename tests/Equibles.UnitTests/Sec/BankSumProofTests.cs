@@ -110,6 +110,67 @@ public class BankSumProofTests
             .BeTrue();
     }
 
+    [Theory]
+    [InlineData(129612, 2655, 54941, 207_000, true)]
+    [InlineData(129612, 2655, 54941, 129_611_999, false)]
+    [InlineData(129612, 2655, 54941, -207_000, false)]
+    [InlineData(-129612, 2655, 54941, 207_000, false)]
+    [InlineData(129612, -2655, 54941, 207_000, false)]
+    [InlineData(129612, 2655, -2000, 207_000, false)]
+    public void HeldComponent_OnlyWithholdsASmallerPositiveHeadlineOfItsOwnFiling(
+        int interest,
+        int component,
+        int pretax,
+        int headline,
+        bool withheld
+    )
+    {
+        var facts = RecordedBankQuarters.Read(
+            "0000000001-20-000001 10-K 2020-03-03 2018-01-01 2018-12-31 2018 FY "
+                + $"NII={interest} NONII={component} AFTER=124164 PROV2=5448 COST=125977 PRETAX={pretax}"
+        );
+        var documentId = Guid.NewGuid();
+        foreach (var (_, fact) in facts)
+            fact.DocumentId = documentId;
+        var candidate = facts[0].Fact.Restamped(2018, SecFiscalPeriod.FullYear);
+        candidate.Value = headline;
+        var filing = new PublishedIncomeStatement.SourceFiling(
+            documentId,
+            candidate.EquityIssuerId,
+            candidate.AccessionNumber,
+            candidate.Form,
+            candidate.FiledDate,
+            candidate.PeriodEnd
+        );
+
+        BankSumProof.Of(facts).WithholdsReportedComponent(candidate).Should().BeFalse();
+        BankSumProof
+            .OfWithOwnership(facts, [], signedFilings: [], heldFilings: [filing])
+            .WithholdsReportedComponent(candidate)
+            .Should()
+            .Be(withheld);
+        BankSumProof
+            .OfWithOwnership(
+                facts,
+                [],
+                signedFilings: [],
+                heldFilings: [filing with { DocumentId = Guid.NewGuid() }]
+            )
+            .WithholdsReportedComponent(candidate)
+            .Should()
+            .BeFalse();
+        BankSumProof
+            .OfWithOwnership(
+                facts,
+                [],
+                signedFilings: [],
+                heldFilings: [filing with { FiledDate = filing.FiledDate.AddDays(1) }]
+            )
+            .WithholdsReportedComponent(candidate)
+            .Should()
+            .BeFalse();
+    }
+
     // The later report proves what the figure is, whichever filing repeats it.
     [Theory]
     [InlineData("FEE=9758", 0, true)]

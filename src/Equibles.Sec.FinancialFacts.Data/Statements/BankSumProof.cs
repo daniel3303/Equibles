@@ -409,11 +409,26 @@ public sealed class BankSumProof
         IEnumerable<(string Tag, FinancialFact Fact)> facts,
         IReadOnlyCollection<PublishedIncomeStatement> statements,
         IReadOnlyCollection<PublishedIncomeStatement.SourceFiling> signedFilings
+    ) => Build(facts, statements, signedFilings: signedFilings, heldFilings: null);
+
+    /// <summary>Prove bank sums using separate signed receipts and pending ownership evidence.</summary>
+    public static BankSumProof OfWithOwnership(
+        IEnumerable<(string Tag, FinancialFact Fact)> facts,
+        IReadOnlyCollection<PublishedIncomeStatement> statements,
+        IReadOnlyCollection<PublishedIncomeStatement.SourceFiling> signedFilings,
+        IReadOnlyCollection<PublishedIncomeStatement.SourceFiling> heldFilings
+    ) => Build(facts, statements, signedFilings: signedFilings, heldFilings: heldFilings);
+
+    private static BankSumProof Build(
+        IEnumerable<(string Tag, FinancialFact Fact)> facts,
+        IReadOnlyCollection<PublishedIncomeStatement> statements,
+        IReadOnlyCollection<PublishedIncomeStatement.SourceFiling> signedFilings,
+        IReadOnlyCollection<PublishedIncomeStatement.SourceFiling> heldFilings
     )
     {
         var source = facts.ToList();
         var original = new BankSumEvidence(source);
-        var components = BankNoninterestEvidence.Read(original, statements);
+        var components = BankNoninterestEvidence.Read(original, statements, heldFilings);
         var evidence = components.IsEmpty
             ? original
             : new BankSumEvidence(
@@ -485,12 +500,17 @@ public sealed class BankSumProof
             .Concat(components.RefusedParts(original))
             .ToList();
         var negative = ReadNegative(original, components, signedFilings);
+        // An earlier reading must still withhold the components whose ownership was pending by then.
         var dated = BankPeriodEvidence.Of(
             evidence,
             day =>
-                Of(
+                Build(
                     source.Where(pair => pair.Fact.FiledDate <= day),
-                    [.. statements.Where(statement => statement.FiledDate <= day)]
+                    [.. statements.Where(statement => statement.FiledDate <= day)],
+                    signedFilings: [],
+                    heldFilings: heldFilings == null
+                        ? null
+                        : [.. heldFilings.Where(filing => filing.FiledDate <= day)]
                 ).Periods
         );
         var zeros = BankFiledZeros.Read(original, components);
@@ -892,7 +912,7 @@ public sealed class BankSumProof
     /// gains are income (S&amp;T's 10-K for 2017 leaves 3.617 million out of the noninterest income it tags); gains
     /// on foreclosed property lower costs and never touch income. A line the total already holds closes it without.
     /// </summary>
-    private static decimal? Closed(BankSumEvidence evidence, Column column)
+    internal static decimal? Closed(BankSumEvidence evidence, Column column)
     {
         var spent =
             PretaxOf(evidence, column)

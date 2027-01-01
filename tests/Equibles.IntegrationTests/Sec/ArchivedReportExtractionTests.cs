@@ -1,5 +1,6 @@
 using System.Reflection;
 using System.Text;
+using System.Xml.Linq;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.Data;
@@ -735,6 +736,132 @@ public partial class ArchivedReportExtractionTests(ParadeDbFixture fixture)
         await Sweep(allowance: 5);
 
         (await Facts()).Should().HaveCount(2);
+    }
+
+    [Theory]
+    [InlineData(XbrlType.InlineIxbrl)]
+    [InlineData(XbrlType.StandaloneXbrl)]
+    public async Task ExtractArchived_QualifiedAndDuplicateContexts_StoresOnlyTheProvenFigures(
+        XbrlType type
+    )
+    {
+        const string filerCik = "0001301236";
+        const string revenueTag = "RevenueFromContractWithCustomerExcludingAssessedTax";
+        var end = new DateOnly(2025, 12, 31);
+        var recorded = await System.IO.File.ReadAllBytesAsync(
+            Path.Combine("TestAssets", "Sec", "CombinedCovers", "sotherly-10k-2025.htm.gz")
+        );
+        var annual = new InlineXbrlParser()
+            .Parse(Encoding.UTF8.GetString(GzipCompressor.Decompress(recorded)))
+            .Single(fact =>
+                fact.Tag == revenueTag
+                && fact.ConsolidatedCik?.TrimStart('0') == filerCik.TrimStart('0')
+                && fact.PeriodStart == new DateOnly(2025, 1, 1)
+                && fact.PeriodEnd == end
+            );
+        var revenue = new ReportedFact(
+            "us-gaap:" + revenueTag,
+            annual.PeriodStart,
+            end,
+            annual.Value
+        );
+        var dimensional = revenue with { Axis = "srt:ProductOrServiceAxis" };
+        var report = await SeedArchived(
+            await SeedIssuer(filerCik),
+            DocumentType.TenK,
+            end,
+            revenue,
+            dimensional,
+            dimensional,
+            dimensional,
+            dimensional,
+            dimensional
+        );
+        var envelope = XDocument.Parse(
+            Encoding.UTF8.GetString(GzipCompressor.Decompress(report.XbrlContent.FileContent.Bytes))
+        );
+        XNamespace xbrli = "http://www.xbrl.org/2003/instance";
+        XNamespace xbrldi = "http://xbrl.org/2006/xbrldi";
+        var contexts = envelope.Descendants(xbrli + "context").ToArray();
+        for (var index = 1; index < contexts.Length; index++)
+            contexts[index].Descendants(xbrldi + "explicitMember").Single().Value =
+                $"co:Member{index}";
+        contexts[2]
+            .Descendants(xbrli + "segment")
+            .Single()
+            .Add(
+                new XElement(
+                    xbrldi + "typedMember",
+                    new XAttribute("dimension", "co:TerritoryAxis")
+                )
+            );
+        contexts[3].Descendants(xbrldi + "explicitMember").Single().Attribute("dimension").Remove();
+        var before = new XElement(contexts[4]);
+        before.Element(xbrli + "period").Remove();
+        contexts[4].AddBeforeSelf(before);
+        var after = new XElement(contexts[5]);
+        after.Element(xbrli + "period").Remove();
+        contexts[5].AddAfterSelf(after);
+
+        var captured =
+            type == XbrlType.StandaloneXbrl ? AsStandalone(envelope) : envelope.ToString();
+        var parsed =
+            type == XbrlType.StandaloneXbrl
+                ? new StandaloneXbrlParser().Parse(captured)
+                : new InlineXbrlParser().Parse(captured);
+        parsed.Should().HaveCount(6);
+        parsed.Count(fact => fact.HasUnparsedContext).Should().Be(4);
+        parsed.Count(fact => fact.FilerCik == null).Should().Be(2);
+
+        report.XbrlType = type;
+        report.XbrlUncompressedSize = Encoding.UTF8.GetByteCount(captured);
+        report.XbrlContent.FileContent.Bytes = GzipCompressor.Compress(
+            Encoding.UTF8.GetBytes(captured)
+        );
+        await DbContext.SaveChangesAsync();
+
+        (await Service(DbContext).ExtractArchived(report, CancellationToken.None)).Should().Be(2);
+
+        var facts = await Facts();
+        facts.Should().HaveCount(2).And.OnlyContain(fact => fact.Value == annual.Value);
+        facts.Should().ContainSingle(fact => fact.DimensionsKey == "");
+        var dimensionKey = facts.Single(fact => fact.DimensionsKey != "").DimensionsKey;
+        (
+            await DbContext
+                .Set<FinancialDimensionSetMember>()
+                .Where(member => member.DimensionSetKey == dimensionKey)
+                .Select(member => member.Member)
+                .ToListAsync()
+        )
+            .Should()
+            .Equal("co:Member1");
+    }
+
+    private static string AsStandalone(XDocument envelope)
+    {
+        XNamespace xbrli = "http://www.xbrl.org/2003/instance";
+        XNamespace ix = "http://www.xbrl.org/2013/inlineXBRL";
+        var root = envelope.Root;
+        var body = root.Element(root.Name.Namespace + "body");
+        return new XElement(
+            xbrli + "xbrl",
+            root.Attributes()
+                .Where(attribute =>
+                    attribute.IsNamespaceDeclaration && attribute.Name.LocalName != "xmlns"
+                ),
+            body.Elements()
+                .Select(element =>
+                {
+                    if (element.Name != ix + "nonFraction")
+                        return element;
+                    var name = ((string)element.Attribute("name")).Split(':');
+                    return new XElement(
+                        root.GetNamespaceOfPrefix(name[0]) + name[1],
+                        element.Attributes().Where(attribute => attribute.Name != "name"),
+                        element.Value
+                    );
+                })
+        ).ToString();
     }
 
     [Fact]

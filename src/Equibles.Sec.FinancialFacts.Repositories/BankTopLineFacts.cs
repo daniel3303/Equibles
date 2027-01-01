@@ -741,34 +741,42 @@ public static class BankTopLineFacts
         var candidates = byIssuer
             .Values.SelectMany(BankSumProof.ComponentStatementAccessions)
             .ToList();
-        var statements =
-            candidates.Count == 0
-                ? []
-                : await BankStatedTotalFacts.LoadStatements(
-                    financialFactRepository,
-                    candidates.Select(f => f.Issuer).Distinct().ToList(),
-                    candidates.Select(f => f.Accession).Distinct().ToList(),
-                    cancellationToken
-                );
-        var byStatementIssuer = statements.ToLookup(s => s.EquityIssuerId);
         var signedDocuments = byIssuer
             .Values.SelectMany(BankSumProof.CandidateNegativeRevenueDocuments)
             .Distinct()
             .ToList();
+
+        // A reconciled loss can need a source receipt without needing a statement read.
+        var (statements, held) =
+            candidates.Count == 0
+                ? (
+                    new List<PublishedIncomeStatement>(),
+                    new List<PublishedIncomeStatement.SourceFiling>()
+                )
+                : await BankStatedTotalFacts.LoadStatements(
+                    financialFactRepository,
+                    candidates.Select(f => f.Issuer).Distinct().ToList(),
+                    candidates.Select(f => f.Accession).Distinct().ToList(),
+                    cancellationToken,
+                    includeHeld: true
+                );
         List<PublishedIncomeStatement.SourceFiling> signedFilings =
             signedDocuments.Count == 0
                 ? []
                 : await financialFactRepository
                     .GetSourceFilings(signedDocuments)
                     .ToListAsync(cancellationToken);
-        var byFilingIssuer = signedFilings.ToLookup(f => f.EquityIssuerId);
+        var byStatementIssuer = statements.ToLookup(statement => statement.EquityIssuerId);
+        var signedByIssuer = signedFilings.ToLookup(filing => filing.EquityIssuerId);
+        var heldByIssuer = held.ToLookup(filing => filing.EquityIssuerId);
         return byIssuer.ToDictionary(
             pair => pair.Key,
             pair => new ProofReading(
-                BankSumProof.Of(
+                BankSumProof.OfWithOwnership(
                     pair.Value,
                     byStatementIssuer[pair.Key].ToList(),
-                    byFilingIssuer[pair.Key].ToList()
+                    signedFilings: signedByIssuer[pair.Key].ToList(),
+                    heldFilings: heldByIssuer[pair.Key].ToList()
                 ),
                 pair.Value,
                 [.. pair.Value.Where(line => BankProvisionLines.Tags.Contains(line.Tag))]

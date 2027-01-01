@@ -108,14 +108,25 @@ public class RevenueTotalProofTests
         totals.ForSelection(selected).Should().BeSameAs(selected);
     }
 
+    private const string AmendedQuarter = "0001493152-23-040518";
+    private const string UnchangedAmendment = "0001493152-24-014651";
+
     [Theory]
     [InlineData(7_988, 7_988, true)]
     [InlineData(7_987, 7_987, false)]
     [InlineData(7_988, 7_841, false)]
+    // Filed for several registrants, neither the repeated amount nor the sums of the prior report count
+    // without the issuer's own statement.
+    [InlineData(7_988, 7_988, false, UnchangedAmendment)]
+    [InlineData(7_988, 7_988, true, UnchangedAmendment, true)]
+    [InlineData(7_988, 7_988, false, AmendedQuarter)]
+    [InlineData(7_988, 7_988, true, AmendedQuarter, true)]
     public void Weigh_AmendmentWithoutCosts_OnlyAnUnchangedCorroboratedQuarterCompares(
         int amount,
         int other,
-        bool comparable
+        bool comparable,
+        string sharedFiling = null,
+        bool ownStatement = false
     )
     {
         var (claim, annual) = Claimed(
@@ -126,7 +137,7 @@ public class RevenueTotalProofTests
             36_025
         );
         var original = Filing(
-            "0001493152-23-040518",
+            AmendedQuarter,
             new(2022, 7, 1),
             new(2022, 9, 30),
             (Revenues, 7_988),
@@ -134,7 +145,7 @@ public class RevenueTotalProofTests
             (CostOfRevenue, 983)
         );
         var amendment = Filing(
-            "0001493152-24-014651",
+            UnchangedAmendment,
             new(2022, 7, 1),
             new(2022, 9, 30),
             (Revenues, amount),
@@ -151,7 +162,22 @@ public class RevenueTotalProofTests
                 revenue,
                 EvidenceOf(original),
                 ConceptsById,
-                StatementsOf(),
+                ownStatement
+                    ? StatementsOf(
+                        (
+                            sharedFiling,
+                            Statement(
+                                new(2022, 9, 30),
+                                "3 Months Ended",
+                                1,
+                                (Revenues, 7_988, false)
+                            )
+                        )
+                    )
+                    : StatementsOf(),
+                sharedFiling == null
+                    ? null
+                    : new HashSet<(Guid, string)> { (Issuer, sharedFiling) },
                 confirmUnchangedAmendments: true
             )
             .AsOriginallyReported();
@@ -1373,6 +1399,63 @@ public class RevenueTotalProofTests
 
         Shown(totals, year).Value.Should().Be(24_518_000);
         totals.Comparable(Shown(totals, year), Shown(totals, before)).Should().BeTrue();
+    }
+
+    // The same two years, the earlier one filed for several registrants: its sums can add up under the wrong
+    // one, so its own statement is asked and nothing is proven while none is owned.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Comparable_OnlyTheSumsProveASharedFiling_IsRefused(bool shared)
+    {
+        var year = Year(
+            "0001185185-26-001520",
+            2025,
+            (Revenues, 809_000),
+            (ContractWithTax, 24_518_000),
+            (GrossProfit, 9_137_000),
+            (CostOfRevenue, 15_381_000),
+            (OperatingExpenses, 27_206_000),
+            (OperatingIncome, -18_069_000)
+        );
+        // The total's own tag, so neither the shown figures nor a part's tag has it asked.
+        var before = Year(
+            "0001213900-25-036244",
+            2024,
+            (ContractWithTax, 41_477_000),
+            (GrossProfit, 25_674_000),
+            (CostOfRevenue, 15_803_000),
+            (OperatingExpenses, 30_225_000),
+            (OperatingIncome, -4_551_000)
+        );
+        List<FinancialFact> facts = [.. year, .. before];
+        var revenue = RevenueOf(facts);
+        var totals = Settle(year);
+        var readings = RevenueTotalProof.Readings(totals, revenue, forComparison: true);
+        var sharedFilings = shared
+            ? new HashSet<(Guid, string)> { (Issuer, "0001213900-25-036244") }
+            : null;
+
+        var asked = RevenueTotalProof.StatementsToAsk(
+            totals,
+            readings,
+            revenue,
+            EvidenceOf(facts),
+            ConceptsById,
+            sharedFilings
+        );
+        var weighed = RevenueTotalProof.Weigh(
+            totals,
+            readings,
+            revenue,
+            EvidenceOf(facts),
+            ConceptsById,
+            NoStatements,
+            sharedFilings
+        );
+
+        asked.Should().HaveCount(shared ? 1 : 0);
+        weighed.Comparable(Shown(weighed, year), Shown(weighed, before)).Should().Be(!shared);
     }
 
     // Tonix, second quarter: 2023's total is proven, 2022's is 2.399M under the part's tag. An older filing
