@@ -522,13 +522,21 @@ public sealed class BankAnnualEvidenceTests : IDisposable
             .Be(ChangeRefusal.BankRevenueBasisUnconfirmed);
         (await Text())
             .Should()
-            .Contain("on one basis, before interest expense, after it, or after the loan-loss provision as well");
+            .Contain(
+                "on one basis, before interest expense, after it, or after the loan-loss provision as well"
+            );
     }
 
     // 700 + 100 + 50 is before interest expense.
     [Theory]
-    [InlineData("REV=760 NII=700 NONII=100 IE=50 AFTER=660 PROV=40", "REV=850 NII=700 NONII=100 IE=50 AFTER=660 PROV=40")]
-    [InlineData("REV=850 NII=700 NONII=100 IE=50 AFTER=660 PROV=40", "REV=760 NII=700 NONII=100 IE=50 AFTER=660 PROV=40")]
+    [InlineData(
+        "REV=760 NII=700 NONII=100 IE=50 AFTER=660 PROV=40",
+        "REV=850 NII=700 NONII=100 IE=50 AFTER=660 PROV=40"
+    )]
+    [InlineData(
+        "REV=850 NII=700 NONII=100 IE=50 AFTER=660 PROV=40",
+        "REV=760 NII=700 NONII=100 IE=50 AFTER=660 PROV=40"
+    )]
     public void Compare_ATotalAfterTheProvisionBesideOneBeforeInterestExpense_IsAChange(
         string first,
         string second
@@ -550,7 +558,11 @@ public sealed class BankAnnualEvidenceTests : IDisposable
     // undisputed zero of the same report makes the net total one after the provision too.
     [Theory]
     [InlineData("NII=700 AFTER=700 PROV=0", "after interest expense, no loan-loss provision", true)]
-    [InlineData("NII=700 AFTER=700 PROV=0 PROV2=0", "after interest expense, no loan-loss provision", true)]
+    [InlineData(
+        "NII=700 AFTER=700 PROV=0 PROV2=0",
+        "after interest expense, no loan-loss provision",
+        true
+    )]
     [InlineData("NII=700 AFTER=700", "after interest expense", false)]
     [InlineData("NII=700 AFTER=700 PROV=1 PROV2=0", "after interest expense", false)]
     [InlineData("NII=700 AFTER=700 PROV=0 PROV=1", "after interest expense", false)]
@@ -568,8 +580,7 @@ public sealed class BankAnnualEvidenceTests : IDisposable
         var row = (await Years())[2022];
 
         row.RevenueMeasure.Should().Be(label);
-        row.YearChangeRefusal.Should()
-            .Be(isBoth ? null : ChangeRefusal.BankRevenueBasisChanged);
+        row.YearChangeRefusal.Should().Be(isBoth ? null : ChangeRefusal.BankRevenueBasisChanged);
     }
 
     // No net interest line anywhere in the history, and a year whose total is every measure at once.
@@ -698,9 +709,7 @@ public sealed class BankAnnualEvidenceTests : IDisposable
             .WithReading(
                 new(
                     BankSumProof.None,
-                    [
-                        .. recorded.Where(f => BankProvisionLines.Tags.Contains(f.Tag)),
-                    ]
+                    [.. recorded.Where(f => BankProvisionLines.Tags.Contains(f.Tag))]
                 )
             )
             .ReadAnnualMeasures(

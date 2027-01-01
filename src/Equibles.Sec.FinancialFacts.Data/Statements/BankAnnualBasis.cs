@@ -179,10 +179,7 @@ internal sealed class BankAnnualBasis(
     /// Whether the report's interest line is one amount before and after the loan-loss provision, so that the net total
     /// equals one after it. That is no proof that there was no provision (<see cref="StatesNoProvision"/>).
     /// </summary>
-    internal bool HasEqualInterestLines(
-        FinancialFact annual,
-        ILookup<Column, FinancialFact> after
-    )
+    internal bool HasEqualInterestLines(FinancialFact annual, ILookup<Column, FinancialFact> after)
     {
         var column = new Column(annual);
         return _interest[column].Any()
