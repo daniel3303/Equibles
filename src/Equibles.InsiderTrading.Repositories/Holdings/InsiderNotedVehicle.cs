@@ -101,7 +101,8 @@ internal sealed partial record InsiderNotedVehicle(string Name, IReadOnlySet<str
                 || InsiderVehicleNames.Read(name.TrimEnd('.'), aliases) is not { } vehicle
                 || !(
                     StartsWithPreposition().IsMatch(text)
-                    || InsiderHolderNames.IsEntity(vehicle.Key)
+                    // "John Smith III" alone says nothing of ownership; "Acme Fund III" is a holder.
+                    || InsiderHolderNames.IsEntity(Generation().Replace(vehicle.Key, ""))
                 )
             )
                 return false;
@@ -328,6 +329,9 @@ internal sealed partial record InsiderNotedVehicle(string Name, IReadOnlySet<str
 
     [GeneratedRegex("^(?:ENTITY|PARTNERSHIP|FUND)$")]
     private static partial Regex AnyEntity();
+
+    [GeneratedRegex(" (?:JR|SR|II|III|IV|V)$")]
+    private static partial Regex Generation();
 
     // "of which the sole beneficiary is Jane Doe" tells two trusts of one name apart.
     [GeneratedRegex(

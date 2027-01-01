@@ -249,6 +249,9 @@ public class InsiderNotedVehicleTests
     )]
     [InlineData("Acme Fund II, L.P. is the record holder of the shares.", "ACME FUND II LP")]
     [InlineData("By MJR-VPF LLC, an entity controlled by the Reporting Person.", "MJR VPF LLC")]
+    [InlineData("Acme Fund III", "ACME FUND III")]
+    [InlineData("By John Smith III", "JOHN SMITH III")]
+    [InlineData("John Smith III", null)]
     // Two holders, a group, a kind of holder, and a count that is not the balance's.
     [InlineData("The shares are held by Acme Fund I, L.P. and Acme Fund II, L.P.", null)]
     [InlineData("The shares are held by the Acme Investment Funds.", null)]
