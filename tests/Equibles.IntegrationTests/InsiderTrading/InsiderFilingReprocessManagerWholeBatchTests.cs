@@ -1,20 +1,20 @@
 using System.Text;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
-using Equibles.Core.Extensions;
 using Equibles.CorporateActions.Repositories;
-using Equibles.Data;
 using Equibles.InsiderTrading.BusinessLogic;
+using Equibles.InsiderTrading.BusinessLogic.Models;
 using Equibles.InsiderTrading.Data.Models;
 using Equibles.InsiderTrading.Repositories;
 using Equibles.Integrations.Sec.Contracts;
 using Equibles.IntegrationTests.Helpers;
-using Equibles.Media.Data.Models;
+using Equibles.Media.BusinessLogic;
 using Equibles.Prices.Repositories;
 using Microsoft.EntityFrameworkCore;
 using NSubstitute;
 using Xunit;
 using File = Equibles.Media.Data.Models.File;
+using FileContent = Equibles.Media.Data.Models.FileContent;
 
 namespace Equibles.IntegrationTests.InsiderTrading;
 
@@ -142,9 +142,9 @@ public class InsiderFilingReprocessManagerWholeBatchTests : ParadeDbMcpTestBase
         (await Task.WhenAll(first, second)).Should().OnlyContain(result => result.Failed == 0);
     }
 
-    private async Task<Equibles.InsiderTrading.BusinessLogic.Models.InsiderFilingReprocessResult> Run(
+    private async Task<InsiderFilingReprocessResult> Run(
         ISecEdgarClient edgar = null,
-        Equibles.Media.BusinessLogic.IFileManager files = null
+        IFileManager files = null
     )
     {
         await using var context = Fixture.CreateDbContext();
