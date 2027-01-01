@@ -130,6 +130,39 @@ public class Document
     public const int MaxChunkAttempts = 5;
 
     /// <summary>
+    /// The chunker version this document's chunks were last held against, stamped as they commit or
+    /// as the comparison ends. 0 for those chunked before versions were kept. Chunked documents
+    /// below <see cref="OtherCutsChunkerVersion"/> have their stored text cut again and compared.
+    /// </summary>
+    public int ChunkerVersion { get; set; }
+
+    /// <summary>
+    /// Current chunker version: tables are cut at their rows. Raise it by two with a change to where
+    /// text is cut or how a chunk's text is cleaned, which leaves the number below it for
+    /// <see cref="OtherCutsChunkerVersion"/>: every chunked document is then compared again.
+    /// </summary>
+    public const int CurrentChunkerVersion = 2;
+
+    /// <summary>
+    /// Compared with the current chunker: every chunk says what its stretch of the text says, but
+    /// the cuts are an earlier chunker's. The document is not read again unless a setting admits
+    /// such chunks to be replaced.
+    /// </summary>
+    public const int OtherCutsChunkerVersion = CurrentChunkerVersion - 1;
+
+    /// <summary>
+    /// When comparing or replacing this document's chunks last failed; it then kept the chunks and
+    /// the <see cref="ChunkerVersion"/> it had. Null once a comparison has ended.
+    /// </summary>
+    public DateTime? ChunkReplayFailedAt { get; set; }
+
+    /// <summary>
+    /// When a replay replaced this document's chunks, while any of the new ones still lacks its
+    /// embedding; null otherwise. The replay counts these documents before it takes more.
+    /// </summary>
+    public DateTime? ChunkReplayAwaitingEmbeddingAt { get; set; }
+
+    /// <summary>
     /// Version of the HTML-normalization and Markdown-conversion pipeline that produced
     /// <see cref="Content"/>. Existing rows default to 0; the backfill re-fetches their EDGAR
     /// submission and replaces the stored text when this is below
@@ -227,6 +260,11 @@ public class Document
 
     /// <summary>Size in bytes of the XBRL envelope before gzip compression. Null when none captured.</summary>
     public long? XbrlUncompressedSize { get; set; }
+
+    /// <summary>
+    /// The uncompressed size above which the extractor passes over an envelope, stamping its version all the same.
+    /// </summary>
+    public const long MaxParseableXbrlBytes = 50 * 1024 * 1024;
 
     /// <summary>
     /// How many times the backfill has tried (and failed to reach a terminal result) to
@@ -410,6 +448,13 @@ public class Document
     /// A version upgrade receives a fresh bounded retry budget.
     /// </summary>
     public int ReportedStatementsParseAttemptVersion { get; set; }
+
+    /// <summary>
+    /// Ownership evidence used by the last statement parse attempt. Null means the filing has
+    /// never entered combined-filing statement processing.
+    /// </summary>
+    [MaxLength(320)]
+    public string ReportedStatementsOwnershipKey { get; set; }
 
     /// <summary>Retry ceiling for <see cref="ReportedStatementsParseAttempts"/>.</summary>
     public const int MaxReportedStatementsParseAttempts = 5;

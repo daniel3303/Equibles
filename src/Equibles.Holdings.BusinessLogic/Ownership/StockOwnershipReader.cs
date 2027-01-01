@@ -13,6 +13,7 @@ using Equibles.Holdings.Data.Models;
 using Equibles.Holdings.Repositories;
 using Equibles.Holdings.Repositories.Models;
 using Equibles.Sec.FinancialFacts.BusinessLogic;
+using Equibles.Sec.FinancialFacts.Data.Registrations;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.DependencyInjection;
@@ -842,11 +843,16 @@ public class StockOwnershipReader
     }
 
     // A second class of common stock, seen in the issuer's 12(b) registrations or its per-class
-    // cover-page counts, means Forms 3 to 5 balances cannot be summed against one class.
+    // cover-page counts, means Forms 3 to 5 balances cannot be summed against one class. A title of just "Common" counts
+    // without proof too: it may be a class, and only its kind is open until a cover of the main line states the whole title
+    // or the line stops trading.
     private async Task<bool> IsMultiClass(EquityIssuer stock, CancellationToken cancellationToken)
     {
         var registeredClasses = stock.Securities.Count(security =>
-            security.RegistrationType == ListedSecurityType.CommonShares
+            (
+                security.RegistrationType == ListedSecurityType.CommonShares
+                || BareCommonTitle.Is(security.RegistrationTitle)
+            )
             && security.Listings.Any(listing => listing.MarketCountryCode == "US" && listing.Active)
         );
         if (registeredClasses > 1)

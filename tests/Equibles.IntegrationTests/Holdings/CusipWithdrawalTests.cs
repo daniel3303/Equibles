@@ -62,6 +62,7 @@ public class CusipWithdrawalTests(ParadeDbFixture fixture) : IAsyncLifetime
         services.AddScoped<CusipHandoverEvidenceLoader>();
         services.AddScoped<CusipWithdrawalProver>();
         services.AddScoped<CusipHandoverFilingLists>();
+        services.AddSingleton(TimeProvider.System);
         services.AddSingleton(_edgar);
         _services = services.BuildServiceProvider();
         await Save(_holder);

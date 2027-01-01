@@ -298,6 +298,70 @@ public class FundPassageSearchTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
             .Be((GrowthHolding + ValueFee).Trim(), "the stored passage stays as it is");
     }
 
+    // The fund's passages are named by id before the index ranks them. Only the scope of its own
+    // passages admits one that also holds a sibling's part, so the later look cannot make up for it.
+    [Theory]
+    [InlineData(SearchMatch.Ranked, 1)]
+    [InlineData(SearchMatch.Phrase, 1)]
+    [InlineData(SearchMatch.Ranked, 100)]
+    public async Task Search_PassagesReplacedAfterTheFundsOwnWereNamed_FindsTheNewOnes(
+        SearchMatch match,
+        int times
+    )
+    {
+        await SeedReport();
+        var swap = new WriteBeforeRead(
+            sql => sql.Contains("@@@", StringComparison.Ordinal),
+            ReplaceWithCopies,
+            times
+        );
+        await using var context = Fixture.CreateDbContext(builder => builder.AddInterceptors(swap));
+        var searcher = HybridChunkSearcherFactory.Bm25Only(
+            context,
+            fundPassages: Passages(new DocumentFundSectionRepository(context))
+        );
+
+        var growth = await searcher.Search(
+            "largest holding",
+            10,
+            Trust,
+            match: match,
+            fundSeriesId: Growth
+        );
+
+        if (times == 1)
+            growth.Should().ContainSingle().Which.Content.Should().Be(GrowthHolding.Trim());
+        else
+        {
+            growth.Should().BeEmpty();
+            swap.Writes.Should().BeLessThan(times);
+        }
+    }
+
+    private async Task ReplaceWithCopies()
+    {
+        await using var writer = Fixture.CreateDbContext();
+        await using var transaction = await writer.Database.BeginTransactionAsync();
+        var old = await writer.Set<Chunk>().AsNoTracking().ToListAsync();
+        await writer.Set<Chunk>().ExecuteDeleteAsync();
+        writer.AddRange(
+            old.Select(chunk => new Chunk
+            {
+                DocumentId = chunk.DocumentId,
+                Index = chunk.Index,
+                StartPosition = chunk.StartPosition,
+                EndPosition = chunk.EndPosition,
+                StartLineNumber = chunk.StartLineNumber,
+                Content = chunk.Content,
+                DocumentType = chunk.DocumentType,
+                Ticker = chunk.Ticker,
+                ReportingDate = chunk.ReportingDate,
+            })
+        );
+        await writer.SaveChangesAsync();
+        await transaction.CommitAsync();
+    }
+
     [Fact]
     public async Task Search_Phrase_LeavesOutAPassageThatHoldsItInTheSiblingsPart()
     {

@@ -153,4 +153,20 @@ public class CanadianReleaseCalendarSourcesTests
     {
         CanadianReleaseCalendarSources.Importance(name).Should().Be(expected);
     }
+
+    // A release is matched by the title the schedule states, so a mistyped one would leave its series linked to nothing.
+    [Fact]
+    public void StatCan_EveryLinkedReleaseIsOnTheSchedule()
+    {
+        var scheduled = CanadianReleaseCalendarSources
+            .ParseStatCan(Fixture("statcan-schedule-2026-11-06.json"), new DateOnly(2026, 1, 1))
+            .Select(date => date.Name)
+            .ToHashSet();
+
+        CanadianReleaseCalendarSources
+            .ReleaseOfSeries.Where(link => link.Key.StartsWith("STATCAN-"))
+            .Select(link => link.Value)
+            .Should()
+            .BeSubsetOf(scheduled);
+    }
 }

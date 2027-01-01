@@ -23,6 +23,20 @@ public class CommonStocksModuleConfiguration : Equibles.Data.IFinancialModule
                 .HasForeignKey(row => row.EquitySecurityId)
                 .OnDelete(DeleteBehavior.SetNull);
         });
+        builder.Entity<LateCusipSeries>(series =>
+        {
+            series
+                .HasOne(row => row.Issuer)
+                .WithMany()
+                .HasForeignKey(row => row.EquityIssuerId)
+                .OnDelete(DeleteBehavior.Restrict);
+            series.Property(row => row.ChainStatus).HasConversion<string>().HasMaxLength(16);
+            // A number can be a candidate of two issuers, and an alias of one.
+            series
+                .HasIndex(row => row.Cusip)
+                .IsUnique()
+                .HasFilter("\"IsConverted\" AND \"IsActive\"");
+        });
         builder
             .Entity<EquityListingRetirementEvidence>()
             .HasOne(row => row.Issuer)

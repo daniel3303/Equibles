@@ -137,19 +137,30 @@ public sealed record FiledRevenueTotals(
 
         var affected = claims.Select(c => c.Filing.IssuerId).ToHashSet();
         history.RemoveAll(f => !affected.Contains(f.EquityIssuerId));
+        // Every filing left is asked, not only those of the sources: one with conflicting stamps gives
+        // no payload, but a shared one must still be known as such before an amendment confirms it.
         var statements = await RevenueTotalFacts.LoadStatements(
             facts,
-            filings.FindAll(f => affected.Contains(f.IssuerId)),
+            history
+                .Select(f => RevenueFiling.TryOf(f, out var filing) ? filing : default)
+                .Where(filing => filing != default)
+                .Distinct()
+                .ToList(),
             cancellationToken,
             sources.Values
         );
         var confirmed = claims
             .Where(c =>
-                statements[(c.Filing.IssuerId, c.Filing.AccessionNumber)]
+                statements
+                    .Payloads[(c.Filing.IssuerId, c.Filing.AccessionNumber)]
                     .Any(s => RevenueTotalProof.ShowsBreakdown(s, c, byId[c.TotalConceptId]))
             )
             .ToList();
-        var totals = RevenueTotalProof.Settle(confirmed, statements);
+        var totals = RevenueTotalProof.Settle(
+            confirmed,
+            statements.Payloads,
+            statements.SharedFilings
+        );
         if (totals.Claims.Count == 0)
             return None;
 
@@ -161,7 +172,8 @@ public sealed record FiledRevenueTotals(
             history,
             evidence,
             byId,
-            statements,
+            statements.Payloads,
+            statements.SharedFilings,
             confirmUnchangedAmendments: true
         );
         return new(verdict.AsOriginallyReported(), history);

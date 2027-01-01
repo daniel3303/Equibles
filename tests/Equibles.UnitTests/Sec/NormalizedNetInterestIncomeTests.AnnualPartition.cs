@@ -509,7 +509,8 @@ public partial class NormalizedNetInterestIncomeTests
                 annualOnly.Facts,
                 new Dictionary<Guid, int> { [NiiId] = 0 },
                 false,
-                DocumentType.TenK
+                DocumentType.TenK,
+                yearsFromReports: false
             )
             .Should()
             .ContainSingle()

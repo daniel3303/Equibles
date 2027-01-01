@@ -70,15 +70,16 @@ public partial class CusipHandoverEvidenceLoader
         _documents = documents;
     }
 
+    /// <summary>The issuers the rules know: those with a main US line that are no investment company.</summary>
+    public static IQueryable<EquityIssuer> InDirectory(IQueryable<EquityIssuer> issuers) =>
+        issuers.Where(issuer =>
+            UsEquityDirectory.MainLine(issuer).MarketCountryCode == UnitedStates
+            && (issuer.EntityType == null || issuer.EntityType.ToLower() != InvestmentCompany)
+        );
+
     public async Task<CusipHandoverDirectory> LoadDirectory(CancellationToken cancellationToken)
     {
-        var presentations = await _issuers
-            .GetIssuerRows()
-            .AsNoTracking()
-            .Where(issuer =>
-                UsEquityDirectory.MainLine(issuer).MarketCountryCode == UnitedStates
-                && (issuer.EntityType == null || issuer.EntityType.ToLower() != InvestmentCompany)
-            )
+        var presentations = await InDirectory(_issuers.GetIssuerRows().AsNoTracking())
             .Select(issuer => new
             {
                 issuer.Id,
@@ -261,6 +262,39 @@ public partial class CusipHandoverEvidenceLoader
         );
     }
 
+    /// <summary>
+    /// The titles 13F filers give the numbers the issuers hold, and the issuers' stored 8-Ks: all
+    /// that the verdicts on unrecorded numbers need beside the directory and the cover pages.
+    /// </summary>
+    public async Task<IReadOnlyDictionary<Guid, CusipHandoverEvidence>> LoadOwnEvidence(
+        CusipHandoverDirectory directory,
+        IReadOnlyCollection<Guid> issuerIds,
+        CancellationToken cancellationToken
+    )
+    {
+        var titles = await LoadFiledTitles(
+            issuerIds.ToDictionary(
+                id => id,
+                id => directory.OwnCusips[id].ToHashSet(StringComparer.Ordinal)
+            ),
+            cancellationToken
+        );
+        var eightKs = await LoadEightKs(issuerIds, cancellationToken);
+        return issuerIds.ToDictionary(
+            id => id,
+            id =>
+                directory.Evidence(id) with
+                {
+                    FiledTitles = titles[id].ToLookup(title => title.Cusip, StringComparer.Ordinal),
+                    StoredEightKs = eightKs[id].Select(filing => filing.On).ToList(),
+                    StoredBankruptcies = eightKs[id]
+                        .Where(filing => filing.Bankruptcy)
+                        .Select(filing => filing.On)
+                        .ToList(),
+                }
+        );
+    }
+
     // The numbers a handover of this issuer can pass through: its own, those that traded under its
     // main symbol, and those of the same issuer number under any symbol either traded under.
     private static HashSet<string> ReachableNumbers(CusipHandoverEvidence evidence)
@@ -328,18 +362,25 @@ public partial class CusipHandoverEvidenceLoader
             .ThenBy(row => row.TradingSymbol)
             .Select(row => new
             {
+                row.Id,
                 row.EquityIssuerId,
                 row.TradingSymbol,
                 row.Title,
                 row.AccessionNumber,
             })
             .ToListAsync(cancellationToken);
+        var readInFull = (
+            await _registrations
+                .GetCommonTitlesReadInFull()
+                .Select(row => row.Id)
+                .ToListAsync(cancellationToken)
+        ).ToHashSet();
         return rows.ToLookup(
             row => row.EquityIssuerId,
             row => new RegisteredSecurity(
                 TickerNormalizer.ArchiveSymbol(row.TradingSymbol),
                 row.Title ?? string.Empty,
-                ListedSecurityClassifier.Classify(row.Title),
+                StoredRegistrationTitle.Classify(row.Title, readInFull.Contains(row.Id)),
                 AmericanDepositary().IsMatch(row.Title ?? string.Empty),
                 row.AccessionNumber
             )
@@ -381,11 +422,16 @@ public partial class CusipHandoverEvidenceLoader
                 row.EquityIssuerId,
                 row.HandoverOn,
                 row.ReleasedCusip,
+                row.SuccessorCik,
             })
             .ToListAsync(cancellationToken);
         return rows.ToLookup(
             row => row.EquityIssuerId,
-            row => new RegistrantSuccession(row.HandoverOn, row.ReleasedCusip?.ToUpperInvariant())
+            row => new RegistrantSuccession(
+                row.HandoverOn,
+                row.ReleasedCusip?.ToUpperInvariant(),
+                row.SuccessorCik?.TrimStart('0')
+            )
         );
     }
 

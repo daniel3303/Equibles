@@ -232,4 +232,26 @@ public class ReportedStatementsParseWorkerVersionTests
         document.ReportedStatementsCaptureAttempts.Should().Be(0);
         document.ReportedStatementsParseAttempts.Should().Be(0);
     }
+
+    [Fact]
+    public void RecordMissingInput_CombinedFiling_KeepsLocalBlobReferenceAndBoundsRetries()
+    {
+        var bundle = new MediaFile { RelativePath = "blob/missing" };
+        var document = new Document
+        {
+            ReportedStatementsContent = bundle,
+            ReportedStatementsContentId = bundle.Id,
+            ReportedStatementsStatus = XbrlCaptureStatus.Captured,
+            ReportedStatementsOwnershipKey = "a prior cover and local instance",
+        };
+        var service = new ReportedStatementsParseService(null, Substitute.For<IFileManager>());
+
+        service.RecordMissingInput(document);
+
+        document.ReportedStatementsStatus.Should().Be(XbrlCaptureStatus.Captured);
+        document.ReportedStatementsContent.Should().BeSameAs(bundle);
+        document
+            .ReportedStatementsParseAttempts.Should()
+            .Be(Document.MaxReportedStatementsParseAttempts);
+    }
 }

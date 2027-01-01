@@ -157,6 +157,46 @@ public class XbrlDocumentSetRecapturePostgresTests(ParadeDbFixture fixture)
         (await _service.Recapture(batchSize: 10)).Processed.Should().Be(0);
     }
 
+    // The recapture loads the filing and then waits for EDGAR. A reader that takes an attempt at the old capture or
+    // finishes it meanwhile must not leave its count or its version on the new one, which nobody has read.
+    [Theory]
+    [InlineData(0, 1)]
+    [InlineData(XbrlFactExtractionService.CurrentVersion, 0)]
+    public async Task Recapture_OldCaptureReadWhileTheNewOneIsFetched_StartsTheNewOneAfresh(
+        int version,
+        int attempts
+    )
+    {
+        var document = await Seed(1, PdfName);
+        var previous = document.XbrlContentId;
+        document.XbrlFactsVersion = 0;
+        document.XbrlFactsAttempts = 0;
+        await DbContext.SaveChangesAsync();
+        Read(document)
+            .Returns(async _ =>
+            {
+                await using var reader = Fixture.CreateDbContext();
+                await reader
+                    .Set<Document>()
+                    .Where(d => d.Id == document.Id)
+                    .ExecuteUpdateAsync(set =>
+                        set.SetProperty(d => d.XbrlFactsVersion, version)
+                            .SetProperty(d => d.XbrlFactsAttempts, attempts)
+                    );
+                return Submission(
+                    Block("form.htm", "<html><ix:nonNumeric>Cover</ix:nonNumeric></html>", "6-K")
+                );
+            });
+
+        await _service.Recapture(batchSize: 10);
+
+        await using var verify = Fixture.CreateDbContext();
+        var stored = await verify.Set<Document>().SingleAsync(d => d.Id == document.Id);
+        stored.XbrlContentId.Should().NotBeNull();
+        (stored.XbrlContentId == previous).Should().BeFalse();
+        (stored.XbrlFactsVersion, stored.XbrlFactsAttempts).Should().Be((0, 0));
+    }
+
     [Fact]
     public async Task Recapture_ParkedPdfNamedWithLegitimateMarkup_KeepsTheUnchangedCapture()
     {

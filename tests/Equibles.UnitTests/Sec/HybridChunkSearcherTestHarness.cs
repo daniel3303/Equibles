@@ -186,18 +186,23 @@ internal sealed class StubEmbeddingRepository : EmbeddingRepository
     private readonly List<Guid> _similarChunkIds;
     private readonly bool _throwOnCorpusSearch;
     private readonly List<Embedding> _storedEmbeddings;
+    private readonly List<List<Guid>> _earlierRankings;
 
     public bool SearchSimilarChunksCalled { get; private set; }
+
+    public int Rankings { get; private set; }
 
     public string SearchSimilarChunksTicker { get; private set; }
 
     public StubEmbeddingRepository(
         List<Guid> similarChunkIds,
         bool throwOnCorpusSearch = false,
-        List<Embedding> storedEmbeddings = null
+        List<Embedding> storedEmbeddings = null,
+        List<List<Guid>> earlierRankings = null
     )
         : base(null)
     {
+        _earlierRankings = earlierRankings ?? [];
         _similarChunkIds = similarChunkIds;
         _throwOnCorpusSearch = throwOnCorpusSearch;
         _storedEmbeddings = storedEmbeddings ?? [];
@@ -219,7 +224,9 @@ internal sealed class StubEmbeddingRepository : EmbeddingRepository
         SearchSimilarChunksTicker = ticker;
         if (_throwOnCorpusSearch)
             throw new InvalidOperationException("corpus vector arm unavailable");
-        return Task.FromResult(_similarChunkIds);
+        return Task.FromResult(
+            Rankings++ < _earlierRankings.Count ? _earlierRankings[Rankings - 1] : _similarChunkIds
+        );
     }
 
     // The pool re-rank's stored-vector lookup, served from the in-memory list so the

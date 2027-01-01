@@ -68,8 +68,20 @@ public class FiscalCalendarEvidenceReader(
     public Task<HistoricalFiscalCalendar> Read(
         Guid issuerId,
         IReadOnlyCollection<(DateOnly Start, DateOnly End)> incomingAnnualPeriods,
-        CancellationToken cancellationToken
-    ) => Read(issuerId, incomingAnnualPeriods, archived: null, filerCik: null, cancellationToken);
+        CancellationToken cancellationToken,
+        AnnualReportEvidence incomingAnnualReports = null,
+        // Whether the company names its years for the calendar year they end in; null reads the stored naming.
+        bool? namesYearsForTheirEnd = null
+    ) =>
+        Read(
+            issuerId,
+            incomingAnnualPeriods,
+            archived: null,
+            filerCik: null,
+            cancellationToken,
+            incomingAnnualReports,
+            namesYearsForTheirEnd
+        );
 
     /// <summary>
     /// The calendar one archived report is placed by: annual spans its issuer's reports state, archived ones included,
@@ -90,7 +102,9 @@ public class FiscalCalendarEvidenceReader(
         IReadOnlyCollection<(DateOnly Start, DateOnly End)> incomingAnnualPeriods,
         Document archived,
         string filerCik,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        AnnualReportEvidence incomingAnnualReports = null,
+        bool? namesYearsForTheirEnd = null
     )
     {
         using var scope = scopeFactory.CreateScope();
@@ -142,10 +156,30 @@ public class FiscalCalendarEvidenceReader(
                 && f.PeriodEnd <= f.PeriodStart.AddDays(380)
                 && annualDates.Contains(f.PeriodEnd)
             )
-            .Select(f => new { f.PeriodStart, f.PeriodEnd })
+            .Select(f => new
+            {
+                f.PeriodStart,
+                f.PeriodEnd,
+                CompanyFactsAccession = f.Source == FinancialFactSource.CompanyFacts
+                && f.Form == DocumentType.TenK
+                    ? f.AccessionNumber
+                    : null,
+            })
             .Distinct()
             .ToListAsync(cancellationToken);
+        // A stored Company Facts span is subject to the same cover verdict as an incoming one, even before cleanup.
+        var ownershipReader = new CompanyFactsOwnership(scopeFactory);
+        var ownership = await ownershipReader.Read(
+            stock,
+            stored
+                .Select(f => f.CompanyFactsAccession)
+                .Where(accession => accession != null)
+                .Distinct(StringComparer.Ordinal)
+                .ToList(),
+            cancellationToken
+        );
         var reportedAnnualPeriods = stored
+            .Where(f => !ownership.Withholds(f.CompanyFactsAccession))
             .Select(f => (Start: f.PeriodStart, End: f.PeriodEnd))
             .Concat(
                 incomingAnnualPeriods.Where(p =>
@@ -168,10 +202,13 @@ public class FiscalCalendarEvidenceReader(
             );
         // A fund's N-CSR span places the calendar only once the spans show a change, when it gives the year a fund's
         // later filings follow; otherwise it agrees with the stored year end, and leaving it out keeps the fingerprint.
+        // Under a year end read from the annual reports it stays out as well, so a quarter keeps the label it had
+        // while the company had none.
         var needsEvidence = archived != null || calendarChanged;
-        var annualPeriods = needsEvidence
-            ? reportedAnnualPeriods
-            : reportedAnnualPeriods.Where(p => companyAnnualDates.Contains(p.End)).ToArray();
+        var annualPeriods =
+            archived != null || (calendarChanged && !stock.FiscalYearEndFromReports)
+                ? reportedAnnualPeriods
+                : reportedAnnualPeriods.Where(p => companyAnnualDates.Contains(p.End)).ToArray();
         if (needsEvidence)
         {
             // Retain metadata for gaps between ordinary annual spans, including transition
@@ -250,8 +287,8 @@ public class FiscalCalendarEvidenceReader(
                 }
             }
         }
-        // HistoricalFiscalCalendar refuses missing or conflicting evidence per fact;
-        // neither condition invalidates independent, source-backed annual spans.
+        // An archive uses its nearby filing evidence alone. The issuer's current year end and live eras
+        // cannot place an archived period, so there is no need to read the live reports that establish those eras.
         if (archived != null)
             return new HistoricalFiscalCalendar(
                 annualPeriods,
@@ -260,12 +297,89 @@ public class FiscalCalendarEvidenceReader(
                 currentDay: null,
                 requiresHistoricalEvidence: true
             );
+
+        // When the caller supplies no filing evidence, placement uses the last strict filing read.
+        var eras =
+            stock.FiscalYearEndMonth == null
+            && (namesYearsForTheirEnd ?? stock.FilingFiscalYearLabelOffset == 0)
+                ? (await StoredAnnualReports(db, stock, ownershipReader, cancellationToken))
+                    .With(incomingAnnualReports ?? AnnualReportEvidence.None)
+                    .Eras()
+                : [];
         return new HistoricalFiscalCalendar(
             annualPeriods,
             observations,
             stock.FiscalYearEndMonth,
             stock.FiscalYearEndDay,
-            calendarChanged
+            calendarChanged,
+            eras,
+            stock.FiscalYearEndFromReports
+        );
+    }
+
+    // What the annual reports already imported state, so a filing read on its own is placed on the
+    // calendar the whole history shows.
+    private static async Task<AnnualReportEvidence> StoredAnnualReports(
+        EquiblesFinancialDbContext db,
+        EquityIssuer issuer,
+        CompanyFactsOwnership ownershipReader,
+        CancellationToken cancellationToken
+    )
+    {
+        var compared = AnnualReportEvidence.ComparedTags;
+        var stored = await db.Set<FinancialFact>()
+            .AsNoTracking()
+            .Where(f =>
+                f.EquityIssuerId == issuer.Id
+                && f.DimensionsKey == ""
+                && f.Source == FinancialFactSource.CompanyFacts
+                && (
+                    f.Form == DocumentType.TenK
+                    || f.Form == DocumentType.TwentyF
+                    || f.Form == DocumentType.FortyF
+                    || f.Form == DocumentType.TenKa
+                    || f.Form == DocumentType.TwentyFa
+                    || f.Form == DocumentType.FortyFa
+                )
+                && (
+                    compared.Contains(f.FinancialConcept.Tag)
+                    || (
+                        f.PeriodEnd >= f.PeriodStart.AddDays(350)
+                        && f.PeriodEnd <= f.PeriodStart.AddDays(380)
+                    )
+                )
+            )
+            .Select(f => new
+            {
+                Domestic = f.Form == DocumentType.TenK || f.Form == DocumentType.TenKa,
+                Figure = new AnnualReportFigure(
+                    f.FinancialConcept.Tag,
+                    f.Unit,
+                    f.PeriodStart,
+                    f.PeriodEnd,
+                    f.Value,
+                    f.AccessionNumber,
+                    f.FiledDate,
+                    f.Form == DocumentType.TenKa
+                        || f.Form == DocumentType.TwentyFa
+                        || f.Form == DocumentType.FortyFa
+                ),
+            })
+            .ToListAsync(cancellationToken);
+        var ownership = await ownershipReader.Read(
+            issuer,
+            stored
+                .Where(row => row.Domestic && row.Figure.Accession != null)
+                .Select(row => row.Figure.Accession)
+                .Distinct(StringComparer.Ordinal)
+                .ToList(),
+            cancellationToken
+        );
+        return new AnnualReportEvidence(
+            stored
+                .Where(row => !row.Domestic || !ownership.Withholds(row.Figure.Accession))
+                .Select(row => row.Figure)
+                .ToList()
         );
     }
 

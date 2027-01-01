@@ -1,5 +1,6 @@
 using System.Reflection;
 using System.Text;
+using System.Xml.Linq;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.Data;
@@ -13,6 +14,7 @@ using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.BusinessLogic.Parsers;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
+using Equibles.Sec.FinancialFacts.Data.Statements;
 using Equibles.Sec.FinancialFacts.HostedService;
 using Equibles.Sec.FinancialFacts.HostedService.Configuration;
 using Equibles.Sec.FinancialFacts.HostedService.Services;
@@ -32,7 +34,8 @@ namespace Equibles.IntegrationTests.Sec;
 /// as a record kept after a merger does.
 /// </summary>
 [Collection(ParadeDbCollection.Name)]
-public class ArchivedReportExtractionTests(ParadeDbFixture fixture) : ParadeDbMcpTestBase(fixture)
+public partial class ArchivedReportExtractionTests(ParadeDbFixture fixture)
+    : ParadeDbMcpTestBase(fixture)
 {
     private const string Cik = "0000001801";
     private static readonly DateOnly YearStart = new(2011, 7, 1);
@@ -153,6 +156,29 @@ public class ArchivedReportExtractionTests(ParadeDbFixture fixture) : ParadeDbMc
     }
 
     [Fact]
+    public async Task DoWork_RecoveredFixedYearEnd_DoesNotPlaceAnArchivedBalance()
+    {
+        var issuer = await SeedIssuer();
+        issuer.FiscalYearEndMonthChangedAt = new DateTime(2026, 12, 30, 0, 0, 0, DateTimeKind.Utc);
+        issuer.FiscalYearEndFromReports.Should().BeTrue();
+        // An interim report can compare its balance with the last year end without declaring a calendar.
+        var balanceEnd = new DateOnly(2011, 12, 31);
+        var quarter = await SeedArchived(
+            issuer,
+            DocumentType.TenQ,
+            QuarterEnd,
+            new ReportedFact("us-gaap:Assets", balanceEnd, balanceEnd, 1_000)
+        );
+
+        await Sweep(allowance: 5);
+
+        (await Facts()).Should().BeEmpty();
+        (await Stored(quarter))
+            .XbrlFactsVersion.Should()
+            .Be(XbrlFactExtractionService.CurrentVersion);
+    }
+
+    [Fact]
     public async Task DoWork_YearLongSpanOffTheFiscalYearEnd_IsNeverStoredAsAFiscalYear()
     {
         var quarter = await SeedArchived(
@@ -186,10 +212,26 @@ public class ArchivedReportExtractionTests(ParadeDbFixture fixture) : ParadeDbMc
             .Be(XbrlFactExtractionService.CurrentVersion);
     }
 
-    [Fact]
-    public async Task DoWork_RowAnotherSourceStored_KeepsItsValueAndLabel()
+    [Theory]
+    [InlineData(false, 399)]
+    [InlineData(true, 400)]
+    public async Task DoWork_RowAnotherSourceStored_KeepsItsValueLabelAndPrecision(
+        bool recoveredYearEnd,
+        int companyFactsRevenue
+    )
     {
         var issuer = await SeedIssuer();
+        if (recoveredYearEnd)
+            issuer.FiscalYearEndMonthChangedAt = new DateTime(
+                2026,
+                12,
+                30,
+                0,
+                0,
+                0,
+                DateTimeKind.Utc
+            );
+        issuer.FiscalYearEndFromReports.Should().Be(recoveredYearEnd);
         var annual = await SeedArchived(
             issuer,
             DocumentType.TwentyF,
@@ -202,12 +244,25 @@ public class ArchivedReportExtractionTests(ParadeDbFixture fixture) : ParadeDbMc
             }
         );
         // Company Facts links no row to an archived document.
-        var companyFact = CompanyFact(issuer, annual, "Revenues", YearStart, YearEnd, 399);
+        var companyFact = CompanyFact(
+            issuer,
+            annual,
+            "Revenues",
+            YearStart,
+            YearEnd,
+            companyFactsRevenue
+        );
         companyFact.DocumentId = null;
         DbContext.Add(companyFact);
         await DbContext.SaveChangesAsync();
 
         await Sweep(allowance: 5);
+        // Even a matching value under this accession cannot take precision from the archive.
+        (await Facts())
+            .Single(fact => fact.Id == companyFact.Id)
+            .Decimals.Should()
+            .BeNull();
+
         // A second read repairs what the first one wrote, and still nothing else.
         await DbContext
             .Set<FinancialFact>()
@@ -227,10 +282,11 @@ public class ArchivedReportExtractionTests(ParadeDbFixture fixture) : ParadeDbMc
             .BeEquivalentTo(
                 new
                 {
-                    Value = 399m,
+                    Value = (decimal)companyFactsRevenue,
                     FiscalYear = 2011,
                     FiscalPeriod = SecFiscalPeriod.Q4,
                     Decimals = (int?)null,
+                    Source = FinancialFactSource.CompanyFacts,
                 }
             );
         facts
@@ -426,6 +482,125 @@ public class ArchivedReportExtractionTests(ParadeDbFixture fixture) : ParadeDbMc
         (await Facts()).Should().BeEmpty();
     }
 
+    [Theory]
+    [InlineData(true, "1301236", "1313536", "sotherly-10k-2025.htm.gz", 2025, 12, 31)]
+    [InlineData(false, "811156", "201533", "cms-10q-2026-09-30.htm.gz", 2026, 9, 30)]
+    public async Task ExtractArchived_SharedStandaloneReport_WritesOnlyItsFact(
+        bool annual,
+        string filerCik,
+        string otherCik,
+        string fixtureName,
+        int year,
+        int month,
+        int day
+    )
+    {
+        var form = annual ? DocumentType.TenK : DocumentType.TenQ;
+        var end = new DateOnly(year, month, day);
+        var captured = await System.IO.File.ReadAllBytesAsync(
+            Path.Combine("TestAssets", "Sec", "CombinedCovers", fixtureName)
+        );
+        var assets = new InlineXbrlParser()
+            .Parse(Encoding.UTF8.GetString(GzipCompressor.Decompress(captured)))
+            .First(fact =>
+                fact.Taxonomy == "us-gaap"
+                && fact.Tag == "Assets"
+                && fact.PeriodEnd == end
+                && fact.ConsolidatedCik?.TrimStart('0') == filerCik
+            );
+        var filer = await SeedIssuer(filerCik.PadLeft(10, '0'));
+        var other = await SeedIssuer(otherCik.PadLeft(10, '0'), active: true);
+        var report = await SeedArchived(filer, form, end);
+        var live = await SeedDocument(other, form, end, null, []);
+        live.AccessionNumber = report.AccessionNumber;
+        // Keep the recorded primary CIK, balance-sheet figure and year end in the standalone instance.
+        var instance = FormattableString.Invariant(
+            $"""
+            <xbrl xmlns="http://www.xbrl.org/2003/instance" xmlns:us-gaap="http://fasb.org/us-gaap/2025"
+                xmlns:dei="http://xbrl.sec.gov/dei/2025" xmlns:iso4217="http://www.xbrl.org/2003/iso4217"
+                xmlns:xbrldi="http://xbrl.org/2006/xbrldi" xmlns:co="http://www.example.com/2025">
+              <context id="filer"><entity><identifier scheme="http://www.sec.gov/CIK">{filerCik}</identifier></entity>
+                <period><instant>{end:yyyy-MM-dd}</instant></period></context>
+              <context id="other"><entity><identifier scheme="http://www.sec.gov/CIK">{filerCik}</identifier>
+                <segment><xbrldi:explicitMember dimension="dei:LegalEntityAxis">co:Other</xbrldi:explicitMember></segment>
+                </entity><period><instant>{end:yyyy-MM-dd}</instant></period></context>
+              <unit id="usd"><measure>iso4217:USD</measure></unit>
+              <dei:EntityCentralIndexKey contextRef="filer">{filerCik}</dei:EntityCentralIndexKey>
+              <dei:EntityCentralIndexKey contextRef="other">{otherCik}</dei:EntityCentralIndexKey>
+              <dei:CurrentFiscalYearEndDate contextRef="filer">--12-31</dei:CurrentFiscalYearEndDate>
+              <us-gaap:Assets contextRef="filer" unitRef="usd">{assets.Value}</us-gaap:Assets>
+            </xbrl>
+            """
+        );
+        report.XbrlType = XbrlType.StandaloneXbrl;
+        report.XbrlUncompressedSize = Encoding.UTF8.GetByteCount(instance);
+        report.XbrlContent.FileContent.Bytes = GzipCompressor.Compress(
+            Encoding.UTF8.GetBytes(instance)
+        );
+        filer.FilesAsCoRegistrant = true;
+        var checkpoint = new FinancialFactsSyncStatus
+        {
+            EquityIssuerId = filer.Id,
+            ImporterVersion = 7,
+            LastFiledDateSeen = report.ReportingDate,
+        };
+        var liveFact = CompanyFact(other, live, "Assets", end, end, 100);
+        var refusal = new FinancialFactRefusal
+        {
+            EquityIssuerId = filer.Id,
+            FinancialConcept = liveFact.FinancialConcept,
+            AccessionNumber = report.AccessionNumber,
+            Form = form,
+            FiledDate = report.ReportingDate,
+            Source = FinancialFactSource.CompanyFacts,
+            PeriodType = FactPeriodType.Instant,
+            // A refusal of the current balance would legitimately keep that balance out.
+            PeriodStart = end.AddYears(-1),
+            PeriodEnd = end.AddYears(-1),
+            Unit = "USD",
+            Value = 50,
+            Rule = nameof(BalanceSheetRule.TotalBelowOwnLine),
+            Evidence = "{}",
+            RefusedAt = DateTime.UtcNow,
+        };
+        DbContext.AddRange(checkpoint, liveFact, refusal);
+        await DbContext.SaveChangesAsync();
+
+        var stored = await Service(DbContext).ExtractArchived(report, CancellationToken.None);
+
+        (await DbContext.Set<IssuerCoverStatement>().CountAsync()).Should().Be(0);
+        (await DbContext.Set<IssuerCoverEvidence>().CountAsync()).Should().Be(0);
+        await DbContext.Entry(filer).ReloadAsync();
+        await DbContext.Entry(checkpoint).ReloadAsync();
+        filer.FilesAsCoRegistrant.Should().BeTrue();
+        checkpoint.ImporterVersion.Should().Be(7);
+        stored.Should().Be(1);
+        var facts = await Facts();
+        facts.Single(fact => fact.DocumentId == report.Id).Value.Should().Be(assets.Value);
+        facts
+            .Single(fact => fact.DocumentId == live.Id)
+            .Should()
+            .BeEquivalentTo(
+                new
+                {
+                    liveFact.Id,
+                    liveFact.Value,
+                    liveFact.Source,
+                }
+            );
+        var ledger = await DbContext.Set<FinancialFactRefusal>().AsNoTracking().SingleAsync();
+        ledger
+            .Should()
+            .BeEquivalentTo(
+                new
+                {
+                    refusal.Id,
+                    refusal.Value,
+                    refusal.Source,
+                }
+            );
+    }
+
     [Fact]
     public async Task Run_LiveDocumentUnread_StopsBeforeTheNextArchivedReport()
     {
@@ -487,9 +662,25 @@ public class ArchivedReportExtractionTests(ParadeDbFixture fixture) : ParadeDbMc
             .Single(fact => fact.DocumentId == quarter.Id)
             .Should()
             .BeEquivalentTo(new { FiscalYear = 2012, FiscalPeriod = SecFiscalPeriod.Q3 });
+        await DbContext
+            .Set<Document>()
+            .Where(document => document.Id == quarter.Id)
+            .ExecuteUpdateAsync(set =>
+                set.SetProperty(
+                    document => document.XbrlFactsVersion,
+                    XbrlFactExtractionService.RegistrantReplayVersion - 1
+                )
+            );
+        (await Due()).Should().BeEmpty("a successful archive does not join the live replay");
+
         checkpoint.CalendarEvidenceFingerprint = new string('B', 64);
         await DbContext.SaveChangesAsync();
         (await Due()).Should().Equal(quarter.Id);
+        await Sweep(allowance: 5);
+        (await Stored(quarter))
+            .XbrlFactsVersion.Should()
+            .Be(XbrlFactExtractionService.CurrentVersion);
+        (await Due()).Should().BeEmpty();
     }
 
     [Fact]
@@ -545,6 +736,132 @@ public class ArchivedReportExtractionTests(ParadeDbFixture fixture) : ParadeDbMc
         await Sweep(allowance: 5);
 
         (await Facts()).Should().HaveCount(2);
+    }
+
+    [Theory]
+    [InlineData(XbrlType.InlineIxbrl)]
+    [InlineData(XbrlType.StandaloneXbrl)]
+    public async Task ExtractArchived_QualifiedAndDuplicateContexts_StoresOnlyTheProvenFigures(
+        XbrlType type
+    )
+    {
+        const string filerCik = "0001301236";
+        const string revenueTag = "RevenueFromContractWithCustomerExcludingAssessedTax";
+        var end = new DateOnly(2025, 12, 31);
+        var recorded = await System.IO.File.ReadAllBytesAsync(
+            Path.Combine("TestAssets", "Sec", "CombinedCovers", "sotherly-10k-2025.htm.gz")
+        );
+        var annual = new InlineXbrlParser()
+            .Parse(Encoding.UTF8.GetString(GzipCompressor.Decompress(recorded)))
+            .Single(fact =>
+                fact.Tag == revenueTag
+                && fact.ConsolidatedCik?.TrimStart('0') == filerCik.TrimStart('0')
+                && fact.PeriodStart == new DateOnly(2025, 1, 1)
+                && fact.PeriodEnd == end
+            );
+        var revenue = new ReportedFact(
+            "us-gaap:" + revenueTag,
+            annual.PeriodStart,
+            end,
+            annual.Value
+        );
+        var dimensional = revenue with { Axis = "srt:ProductOrServiceAxis" };
+        var report = await SeedArchived(
+            await SeedIssuer(filerCik),
+            DocumentType.TenK,
+            end,
+            revenue,
+            dimensional,
+            dimensional,
+            dimensional,
+            dimensional,
+            dimensional
+        );
+        var envelope = XDocument.Parse(
+            Encoding.UTF8.GetString(GzipCompressor.Decompress(report.XbrlContent.FileContent.Bytes))
+        );
+        XNamespace xbrli = "http://www.xbrl.org/2003/instance";
+        XNamespace xbrldi = "http://xbrl.org/2006/xbrldi";
+        var contexts = envelope.Descendants(xbrli + "context").ToArray();
+        for (var index = 1; index < contexts.Length; index++)
+            contexts[index].Descendants(xbrldi + "explicitMember").Single().Value =
+                $"co:Member{index}";
+        contexts[2]
+            .Descendants(xbrli + "segment")
+            .Single()
+            .Add(
+                new XElement(
+                    xbrldi + "typedMember",
+                    new XAttribute("dimension", "co:TerritoryAxis")
+                )
+            );
+        contexts[3].Descendants(xbrldi + "explicitMember").Single().Attribute("dimension").Remove();
+        var before = new XElement(contexts[4]);
+        before.Element(xbrli + "period").Remove();
+        contexts[4].AddBeforeSelf(before);
+        var after = new XElement(contexts[5]);
+        after.Element(xbrli + "period").Remove();
+        contexts[5].AddAfterSelf(after);
+
+        var captured =
+            type == XbrlType.StandaloneXbrl ? AsStandalone(envelope) : envelope.ToString();
+        var parsed =
+            type == XbrlType.StandaloneXbrl
+                ? new StandaloneXbrlParser().Parse(captured)
+                : new InlineXbrlParser().Parse(captured);
+        parsed.Should().HaveCount(6);
+        parsed.Count(fact => fact.HasUnparsedContext).Should().Be(4);
+        parsed.Count(fact => fact.FilerCik == null).Should().Be(2);
+
+        report.XbrlType = type;
+        report.XbrlUncompressedSize = Encoding.UTF8.GetByteCount(captured);
+        report.XbrlContent.FileContent.Bytes = GzipCompressor.Compress(
+            Encoding.UTF8.GetBytes(captured)
+        );
+        await DbContext.SaveChangesAsync();
+
+        (await Service(DbContext).ExtractArchived(report, CancellationToken.None)).Should().Be(2);
+
+        var facts = await Facts();
+        facts.Should().HaveCount(2).And.OnlyContain(fact => fact.Value == annual.Value);
+        facts.Should().ContainSingle(fact => fact.DimensionsKey == "");
+        var dimensionKey = facts.Single(fact => fact.DimensionsKey != "").DimensionsKey;
+        (
+            await DbContext
+                .Set<FinancialDimensionSetMember>()
+                .Where(member => member.DimensionSetKey == dimensionKey)
+                .Select(member => member.Member)
+                .ToListAsync()
+        )
+            .Should()
+            .Equal("co:Member1");
+    }
+
+    private static string AsStandalone(XDocument envelope)
+    {
+        XNamespace xbrli = "http://www.xbrl.org/2003/instance";
+        XNamespace ix = "http://www.xbrl.org/2013/inlineXBRL";
+        var root = envelope.Root;
+        var body = root.Element(root.Name.Namespace + "body");
+        return new XElement(
+            xbrli + "xbrl",
+            root.Attributes()
+                .Where(attribute =>
+                    attribute.IsNamespaceDeclaration && attribute.Name.LocalName != "xmlns"
+                ),
+            body.Elements()
+                .Select(element =>
+                {
+                    if (element.Name != ix + "nonFraction")
+                        return element;
+                    var name = ((string)element.Attribute("name")).Split(':');
+                    return new XElement(
+                        root.GetNamespaceOfPrefix(name[0]) + name[1],
+                        element.Attributes().Where(attribute => attribute.Name != "name"),
+                        element.Value
+                    );
+                })
+        ).ToString();
     }
 
     [Fact]
@@ -806,7 +1123,8 @@ public class ArchivedReportExtractionTests(ParadeDbFixture fixture) : ParadeDbMc
     {
         var scopes = ServiceScopeSubstitute.Create(
             (typeof(EquiblesFinancialDbContext), context),
-            (typeof(FinancialConceptRepository), new FinancialConceptRepository(context))
+            (typeof(FinancialConceptRepository), new FinancialConceptRepository(context)),
+            (typeof(IssuerCoverStatementRepository), new IssuerCoverStatementRepository(context))
         );
         if (files == null)
         {

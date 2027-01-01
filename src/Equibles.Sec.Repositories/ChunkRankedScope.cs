@@ -13,6 +13,10 @@ internal static class ChunkRankedScope
     private const int InitialCandidateCount = 64;
     internal const int MaximumCandidateCount = 65536;
 
+    // How often one search ranks again because passages it had ranked were replaced before it read
+    // them. Each time takes another replacement in those milliseconds.
+    internal const int MaximumRereads = 2;
+
     internal static async Task<List<Chunk>> Read(
         EquiblesFinancialDbContext context,
         IQueryable<Chunk> matching,
@@ -39,6 +43,7 @@ internal static class ChunkRankedScope
         var scoped = ParentScope(context, fund, ticker, startDate, endDate);
         var limit = Math.Max(InitialCandidateCount, maxResults);
         var ceiling = Math.Max(maximumCandidateCount, maxResults);
+        var rereads = 0;
         while (true)
         {
             SetRemainingBudget(context, elapsed, budgetSeconds, progress, token);
@@ -59,7 +64,26 @@ internal static class ChunkRankedScope
             // Every in-scope match ranked inside this prefix is here, so the round is a true top
             // of the answer that a later timeout can still return.
             progress.Validated = result;
-            if (result.Count == maxResults || candidates.Count < limit)
+            var complete = result.Count == maxResults || candidates.Count < limit;
+            if ((complete || limit == ceiling) && rereads < MaximumRereads)
+            {
+                // Ranked above the last passage of the answer, or anywhere when it is short.
+                var unread = candidates
+                    .TakeWhile(id => result.Count < maxResults || id != result[^1].Id)
+                    .Where(id => !byId.ContainsKey(id))
+                    .ToList();
+                if (unread.Count > 0)
+                {
+                    SetRemainingBudget(context, elapsed, budgetSeconds, progress, token);
+                    // Gone, not out of scope: the document's new passages were not ranked yet.
+                    if (await AnyRemoved(context.Set<Chunk>(), unread, token))
+                    {
+                        rereads++;
+                        continue;
+                    }
+                }
+            }
+            if (complete)
                 return result;
             if (limit == ceiling)
                 throw new ChunkSearchTimeoutException(
@@ -71,6 +95,18 @@ internal static class ChunkRankedScope
             // Combining offset pages could skip or duplicate tied candidates.
             limit = (int)Math.Min((long)limit * 2, ceiling);
         }
+    }
+
+    /// <summary>Whether any of these passages is no longer stored.</summary>
+    internal static async Task<bool> AnyRemoved(
+        IQueryable<Chunk> chunks,
+        IReadOnlyCollection<Guid> ids,
+        CancellationToken token
+    )
+    {
+        var distinct = ids.Distinct().ToList();
+        return await chunks.CountAsync(chunk => distinct.Contains(chunk.Id), token)
+            < distinct.Count;
     }
 
     private static IQueryable<Chunk> ParentScope(

@@ -67,59 +67,365 @@ internal sealed class BankAnnualBasis(
     public bool IsBeforeInterest(FinancialFact fact) =>
         IsAnnualReport(fact) && Sum(fact) is { } sum && BeforeInterest(fact, sum);
 
-    internal bool IsReportedBeforeInterest(FinancialFact fact) =>
-        FiledBankRevenue.IsFiled(fact)
-        && new Column(fact).IsPeriodic
-        && CurrencyUnits.IsCurrency(fact.Unit)
-        && Sum(fact) is { } sum
-        && Single(_expense[new Column(fact)], fact) is > 0m and var expense
-        && fact.Value > sum
-        && FiledBankRevenue.SameWithinRounding(sum + expense, fact.Value);
+    internal bool IsReportedBeforeInterest(FinancialFact fact)
+    {
+        if (!IsFiledInCurrency(fact) || !new Column(fact).IsPeriodic || Sum(fact) is not { } sum)
+            return false;
+
+        var expenses = _expense[new Column(fact)];
+        if (Single(expenses, fact) is > 0m and var expense)
+            return fact.Value > sum
+                && FiledBankRevenue.SameWithinRounding(sum + expense, fact.Value);
+
+        return fact.FiscalPeriod == SecFiscalPeriod.FullYear
+            && expenses.Any(part => part.FiscalYear != fact.FiscalYear)
+            && Classify(fact) == BankRevenueBasis.BeforeInterest;
+    }
 
     internal BankRevenueBasis? Classify(FinancialFact fact)
     {
-        if (
-            fact?.FiscalPeriod != SecFiscalPeriod.FullYear
-            || !IsFiledInCurrency(fact)
-            || !new Column(fact).IsYear
-            || fact.FiledDate < fact.PeriodEnd
-            || fact.WorkedOutFrom != null
-        )
+        if (!IsFiledYear(fact))
             return null;
 
         // The selected net sum can come from two lines cofiled on an earnings release.
         if (fact.FinancialConceptId == BankTopLine.ConceptId)
             return BankRevenueBasis.Net;
 
-        if (!FinancialFactSourcePriority.IsAnnualPeriodicForm(fact.Form))
+        if (FiledTotal(fact) is not { } filed)
             return null;
 
-        // A comparative can have been re-homed under the year it actually covers. Check the
-        // selected filing's own stamp and exact column when matching its parts.
-        var column = new Column(fact);
-        if (
-            fact.Unmodified(_ => false) is not { } filed
-            || filed.Value != fact.Value
-            || new Column(filed) != column
-        )
+        var expenses = _expense[new Column(filed)];
+        var expense = AnnualExpense(expenses, filed);
+        if (!IsOneDocument(filed) || expenses.Any() && expense == null)
             return null;
 
-        var expenses = _expense[column];
-        var documents = _interest[column]
-            .Concat(_other[column])
-            .Concat(expenses)
-            .Append(filed)
-            .Select(f => f.DocumentId)
-            .OfType<Guid>()
-            .Distinct()
-            .Take(2)
-            .Count();
-        if (documents > 1 || expenses.Any() && Single(expenses, filed) == null)
-            return null;
-
-        return IsReportedBeforeInterest(filed) ? BankRevenueBasis.BeforeInterest
+        // The comparative fallback calls Classify, so use the proved annual expense directly.
+        return Sum(filed) is { } net
+            && expense is > 0m
+            && filed.Value > net
+            && FiledBankRevenue.SameWithinRounding(net + expense.Value, filed.Value)
+                ? BankRevenueBasis.BeforeInterest
             : Matches(filed) ? BankRevenueBasis.Net
             : null;
+    }
+
+    private static bool IsFiledYear(FinancialFact fact) =>
+        fact?.FiscalPeriod == SecFiscalPeriod.FullYear
+        && IsFiledInCurrency(fact)
+        && new Column(fact).IsYear
+        && fact.FiledDate >= fact.PeriodEnd
+        && fact.WorkedOutFrom == null;
+
+    /// <summary>
+    /// The tagged total as its annual report files it, or null where the row is no such total. A comparative can have
+    /// been re-homed under the year it actually covers, so the parts are matched against the filing's own stamp.
+    /// </summary>
+    internal static FinancialFact FiledTotal(FinancialFact fact) =>
+        IsFiledYear(fact)
+        && fact.FinancialConceptId != BankTopLine.ConceptId
+        && FinancialFactSourcePriority.IsAnnualPeriodicForm(fact.Form)
+        && fact.Unmodified(_ => false) is { } filed
+        && filed.Value == fact.Value
+        && new Column(filed) == new Column(fact)
+            ? filed
+            : null;
+
+    private bool StatesOneSplit(FinancialFact filed)
+    {
+        var expenses = _expense[new Column(filed)];
+        return IsOneDocument(filed) && (!expenses.Any() || Single(expenses, filed) != null);
+    }
+
+    private bool IsOneDocument(FinancialFact filed)
+    {
+        var column = new Column(filed);
+        return IsOneDocument([filed, .. _interest[column], .. _other[column], .. _expense[column]]);
+    }
+
+    private static decimal? AnnualExpense(IEnumerable<FinancialFact> expenses, FinancialFact filed)
+    {
+        if (Single(expenses, filed) is { } stamped)
+            return stamped;
+
+        // A recovery can hold a retagged expense at the filing's year while its other
+        // annual figures move. It still proves the basis of this exact filing column.
+        return
+            filed.FiscalPeriod == SecFiscalPeriod.FullYear
+            && expenses.All(fact =>
+                fact.FiscalYear > 0
+                && fact.FiscalPeriod == SecFiscalPeriod.FullYear
+                && StatementQuarterDerivation.OneBasis(fact, filed)
+            )
+            && expenses.Select(fact => fact.Value).Distinct().ToList() is [var value]
+            ? value
+            : null;
+    }
+
+    private static bool IsOneDocument(IEnumerable<FinancialFact> facts) =>
+        facts.Select(f => f.DocumentId).OfType<Guid>().Distinct().Take(2).Count() <= 1;
+
+    /// <summary>
+    /// Whether the total's own lines add up to it as this measure, to the unit. <see cref="Classify"/> also reads a total
+    /// within a rounding it infers from trailing zeros: 1,590,000 beside 1,200,000 and 400,000 reads as net. That says
+    /// nothing of any other filing.
+    /// </summary>
+    internal bool Proves(FinancialFact filed, BankRevenueBasis basis) =>
+        Sum(filed) is { } sum
+        && StatesOneSplit(filed)
+        && (
+            basis == BankRevenueBasis.Net
+                ? sum == filed.Value
+                : Single(_expense[new Column(filed)], filed) is > 0m and var expense
+                    && sum + expense == filed.Value
+        );
+
+    /// <summary>
+    /// The measures the total is by the precision its report states: it may miss the lines of a measure by half a unit of
+    /// its own and half a unit of each of them. A total and three lines in thousands can be two thousand apart. An amount
+    /// without a stated precision, among those that take part, leaves only exact equality. Both where the filed interest
+    /// expense is zero, and none where the total fits neither or cannot be told from either, or where another line of the
+    /// report says otherwise.
+    /// </summary>
+    /// <param name="named">The totals filed under a tag that names net revenue.</param>
+    /// <param name="interestIncome">The lines of interest income before interest expense.</param>
+    internal IReadOnlyList<BankRevenueBasis> WithinStatedPrecision(
+        FinancialFact filed,
+        ILookup<Column, FinancialFact> named,
+        ILookup<Column, FinancialFact> interestIncome
+    )
+    {
+        var column = new Column(filed);
+        return
+            StatesOneSplit(filed)
+            && IsOneDocument([
+                filed,
+                .. _interest[column],
+                .. _other[column],
+                .. _expense[column],
+                .. named[column],
+                .. interestIncome[column],
+            ])
+            && IsOneAmountOrNone(named)
+            && IsOneAmountOrNone(interestIncome)
+            ? Read(filed, named, interestIncome).Measures()
+            : [];
+
+        bool IsOneAmountOrNone(ILookup<Column, FinancialFact> lines) =>
+            !lines[column].Any() || Single(lines[column], filed) != null;
+    }
+
+    private StatedLines Read(
+        FinancialFact filed,
+        ILookup<Column, FinancialFact> named,
+        ILookup<Column, FinancialFact> interestIncome
+    )
+    {
+        var column = new Column(filed);
+        return new(
+            BankLineReading.Of(filed),
+            Line(_interest),
+            Line(_other),
+            Line(_expense),
+            Line(named),
+            Line(interestIncome)
+        );
+
+        // One precision a line: the finest stated, and none where a copy of it states none or was worked out.
+        BankLineReading Line(ILookup<Column, FinancialFact> lines) =>
+            Single(lines[column], filed) == null
+                ? null
+                : BankLineReading.Finest([.. lines[column]]);
+    }
+
+    /// <summary>A total with the lines its own report states around it, each with its stated precision, or null.</summary>
+    private sealed record StatedLines(
+        BankLineReading Total,
+        BankLineReading Interest,
+        BankLineReading Other,
+        BankLineReading Expense,
+        BankLineReading Named,
+        BankLineReading Income
+    )
+    {
+        private BankLineReading Net => Interest?.Plus(Other);
+
+        private BankLineReading BeforeInterest => Net?.Plus(Expense);
+
+        private bool FitsNet => Total.IsWithinPrecisionOf(Net);
+
+        private bool FitsBeforeInterest => Total.IsWithinPrecisionOf(BeforeInterest);
+
+        private bool HasNoExpense => Expense is { Value: 0m };
+
+        /// <summary>Whether an interest expense too small to see beside the rounding leaves both measures open.</summary>
+        public bool IsAmbiguous => FitsNet && FitsBeforeInterest && !HasNoExpense;
+
+        public bool IsExact => Total.Value == Net?.Value || Total.Value == BeforeInterest?.Value;
+
+        public IReadOnlyList<BankRevenueBasis> Measures()
+        {
+            var isNet = FitsNet && AgreesOnNet();
+            var isBeforeInterest = FitsBeforeInterest && AgreesOnBeforeInterest();
+            if (IsAmbiguous || !isNet && !isBeforeInterest)
+                return [];
+            if (HasNoExpense)
+                return [BankRevenueBasis.Net, BankRevenueBasis.BeforeInterest];
+            return isNet ? [BankRevenueBasis.Net] : [BankRevenueBasis.BeforeInterest];
+        }
+
+        private bool AgreesOnNet() =>
+            LinesAgree() && Allows(Named) && Allows(Income?.Less(Expense)?.Plus(Other));
+
+        private bool AgreesOnBeforeInterest() =>
+            LinesAgree() && Allows(Named?.Plus(Expense)) && Allows(Income?.Plus(Other));
+
+        // Another way to the same measure has to lead to the same total.
+        private bool Allows(BankLineReading route) =>
+            route == null || Total.IsWithinPrecisionOf(route);
+
+        private bool LinesAgree() =>
+            (Named == null || Named.IsWithinPrecisionOf(Net))
+            && (
+                Income == null
+                || Expense == null
+                || Income.IsWithinPrecisionOf(Interest?.Plus(Expense))
+            );
+    }
+
+    /// <summary>
+    /// Whether the total's own report also states revenue net of interest expense under a tag that names it, and the
+    /// interest expense between the two, to the unit. That proves the total to be before the expense without either line
+    /// of the sum: Raymond James' 9,910 million for 2021 stand beside 9,760 million net of 150 million, and its report
+    /// tags no noninterest income.
+    /// </summary>
+    /// <param name="named">The totals filed under a tag that names net revenue.</param>
+    internal bool IsAboveNamedNet(FinancialFact filed, ILookup<Column, FinancialFact> named)
+    {
+        var column = new Column(filed);
+        return named[column].Any()
+            && Single(named[column], filed) is { } net
+            && Single(_expense[column], filed) is > 0m and var expense
+            && net + expense == filed.Value
+            && IsOneDocument([filed, .. named[column], .. _expense[column]]);
+    }
+
+    /// <summary>
+    /// Whether the total is, to the unit, its own report's interest line after the loan-loss provision plus its
+    /// noninterest income, as First Horizon's totals are until 2019.
+    /// </summary>
+    /// <param name="after">The interest lines after the provision.</param>
+    internal bool IsAfterProvision(FinancialFact annual, ILookup<Column, FinancialFact> after)
+    {
+        var column = new Column(annual);
+        // The bank sum can carry the year of another report's stamp, so only its amounts are compared.
+        var filed =
+            annual.FinancialConceptId == BankTopLine.ConceptId
+                ? after[column].FirstOrDefault()
+                : FiledTotal(annual);
+        return filed != null
+            && IsFiledYear(annual)
+            && Single(after[column], filed) + Single(_other[column], filed) == annual.Value
+            && IsOneDocument([filed, .. after[column], .. _other[column]]);
+    }
+
+    /// <summary>
+    /// Whether the report's interest line is one amount before and after the loan-loss provision, so that the net total
+    /// equals one after it. That is no proof that there was no provision (<see cref="StatesNoProvision"/>).
+    /// </summary>
+    internal bool HasEqualInterestLines(FinancialFact annual, ILookup<Column, FinancialFact> after)
+    {
+        var column = new Column(annual);
+        return _interest[column].Any()
+            && after[column].Any()
+            && after[column].Concat(_interest[column]).Select(f => f.Value).Distinct().Count() == 1;
+    }
+
+    /// <summary>
+    /// Whether the report files the year's loan-loss provision, and at zero under every tag it files one. A report without
+    /// a provision line says nothing of it.
+    /// </summary>
+    /// <param name="provisions">The provisions themselves.</param>
+    internal static bool StatesNoProvision(
+        FinancialFact annual,
+        ILookup<Column, FinancialFact> after,
+        ILookup<Column, FinancialFact> provisions
+    )
+    {
+        var column = new Column(annual);
+        return after[column].FirstOrDefault() is { } line
+            && Single(provisions[column], line) == 0m
+            && IsOneDocument([line, .. provisions[column]]);
+    }
+
+    /// <summary>
+    /// Whether the report states the year's interest expense at zero, so that revenue before it and after it are one
+    /// amount. The total has to be that amount: the sum itself, or what the two lines or the named net total make.
+    /// </summary>
+    internal bool HasNoInterestExpense(FinancialFact annual, ILookup<Column, FinancialFact> named)
+    {
+        var column = new Column(annual);
+        if (!_expense[column].Any() || _expense[column].Any(f => f.Value != 0m))
+            return false;
+        if (annual.FinancialConceptId == BankTopLine.ConceptId)
+            return true;
+        return FiledTotal(annual) is { } filed
+            && (Sum(filed) == filed.Value || Single(named[column], filed) == filed.Value);
+    }
+
+    /// <summary>
+    /// Whether the total's own column states both lines and the interest expense, one amount each, and they add up to
+    /// neither measure. Only what <see cref="WithinStatedPrecision"/> accepts explains a difference, so no gap that it
+    /// refuses passes here. A total it cannot tell apart is no contradiction.
+    /// </summary>
+    internal bool Contradicts(
+        FinancialFact filed,
+        ILookup<Column, FinancialFact> named,
+        ILookup<Column, FinancialFact> interestIncome
+    )
+    {
+        if (!StatesOneSplit(filed))
+            return false;
+        var lines = Read(filed, named, interestIncome);
+        if (lines is { Interest: null } or { Other: null } or { Expense: null })
+            return false;
+        return !lines.IsExact
+            && !lines.IsAmbiguous
+            && WithinStatedPrecision(filed, named, interestIncome).Count == 0;
+    }
+
+    /// <summary>
+    /// Whether the total's own column leaves out a line that would say which measure it is. A line stated twice is a
+    /// conflict, not a line left out.
+    /// </summary>
+    internal bool LacksOperands(FinancialFact filed)
+    {
+        var column = new Column(filed);
+        ILookup<Column, FinancialFact>[] lines = [_interest, _other, _expense];
+        return lines.Any(line => !line[column].Any())
+            && lines.All(line => !line[column].Any() || Single(line[column], filed) != null)
+            && StatesOneSplit(filed);
+    }
+
+    /// <summary>
+    /// Whether every periodic report since the witness's, its own day included, states the witness's lines at exactly
+    /// its amounts wherever it states them for the same twelve months.
+    /// </summary>
+    internal bool KeepsLines(FinancialFact witness)
+    {
+        var column = new Column(witness);
+        ILookup<Column, FinancialFact>[] lines = [_interest, _other, _expense];
+        return lines.All(line =>
+            line.Where(c =>
+                    c.Key.IsPeriodic
+                    && c.Key.Filed >= column.Filed
+                    && c.Key.Period.IsSamePeriodAs(column.Period)
+                )
+                .SelectMany(c => c)
+                .Select(f => f.Value)
+                .Distinct()
+                .Take(2)
+                .Count() <= 1
+        );
     }
 
     /// <summary>

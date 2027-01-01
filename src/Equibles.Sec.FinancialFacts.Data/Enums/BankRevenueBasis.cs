@@ -8,4 +8,10 @@ public enum BankRevenueBasis
 
     /// <summary>Revenue including interest expense.</summary>
     BeforeInterest = 2,
+
+    /// <summary>
+    /// Net interest income after the loan-loss provision plus noninterest income. Only
+    /// <see cref="Statements.BankAnnualMeasures"/> tells it.
+    /// </summary>
+    AfterProvision = 3,
 }

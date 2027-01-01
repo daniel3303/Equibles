@@ -406,7 +406,8 @@ public class FinancialStatementTools
                             ? _reportedStatementRepository?.GetAll()
                             : null,
                         annual,
-                        row => statementPeriods.Contains((row.FiscalYear, row.FiscalPeriod))
+                        row => statementPeriods.Contains((row.FiscalYear, row.FiscalPeriod)),
+                        yearsFromReports: stock.FiscalYearsFromReports
                     );
                 }
 
@@ -688,6 +689,45 @@ public class FinancialStatementTools
         // A part gives its place to the proven total before a quarter is derived from it.
         var removedRevenue = RemovedFrom(facts);
         facts = revenueTotals.Read(facts);
+        // A filed zero that states no revenue leaves before a quarter is derived from it, as in the series.
+        bool IsFiledZero(FinancialFact fact) =>
+            bank != null
+            && revenueConceptIds.Contains(fact.FinancialConceptId)
+            && bank.Proof.WithholdsFiledZero(fact);
+        List<FinancialFact> WithoutFiledZeros(List<FinancialFact> flows) =>
+            flows.Exists(IsFiledZero) ? flows.FindAll(f => !IsFiledZero(f)) : flows;
+        var filedZeros = facts.FindAll(IsFiledZero);
+        facts = WithoutFiledZeros(facts);
+        // A revenue tag that cannot be the bank's revenue leaves before a quarter is derived from it, so an earlier
+        // filing's proven total can still fill the line, as in the series. Every figure derived later is judged by the
+        // ones it comes from.
+        var revenueCandidates = bank?.Judge(revenueConcepts);
+        bool IsWithheldRevenue(FinancialFact fact) =>
+            revenueCandidates != null
+            && revenueConceptIds.Contains(fact.FinancialConceptId)
+            && revenueCandidates.Withholds(fact);
+        var unprovenRevenue = facts.FindAll(IsWithheldRevenue);
+        if (unprovenRevenue.Count > 0)
+            facts = facts.FindAll(f => !IsWithheldRevenue(f));
+        static bool IsQuarter(FinancialFact fact) =>
+            fact.PeriodEnd.DayNumber - fact.PeriodStart.DayNumber
+            <= FiscalPeriodSpanDays.MaxQuarter;
+        // A quarter left out is not worked out again from the longer figures around it, unless they prove it.
+        bool IsRebuilt(FinancialFact fact) =>
+            revenueCandidates != null
+            && StatementQuarterDerivation.IsDerived(fact)
+            && revenueConceptIds.Contains(fact.FinancialConceptId)
+            && (
+                IsWithheldRevenue(fact)
+                || unprovenRevenue.Exists(own =>
+                    IsQuarter(own)
+                    // A zero, or a part, says nothing against the longer figures, which are judged on their own.
+                    && bank.Proof.WithholdsRevenue(own, revenueConcepts)
+                    && own.PeriodEnd == fact.PeriodEnd
+                    && own.Unit == fact.Unit
+                    && !revenueCandidates.ProvesRemainder(fact)
+                )
+            );
         // A foreign filer's owners' profit tagged with the opposite sign reads the sign its filing
         // proves, before a quarter is derived from it (OwnersProfitSign).
         var ownersProfitSign = OwnersProfitSign.Unchanged(facts);
@@ -779,24 +819,43 @@ public class FinancialStatementTools
                     rejectNegativeConceptIds
                 )
             );
+            var cashFlowIds = OperatingCashFlowQuarterEvidence.ConceptIds(conceptIdByKey);
             facts = normalizedNetInterest.FilterDerived(
                 StatementQuarterDerivation
-                    .AppendDerived(facts, rejectNegativeConceptIds)
+                    .AppendDerived(
+                        facts,
+                        rejectNegativeConceptIds,
+                        cashFlowIds,
+                        await OperatingCashFlowQuarterFacts.NextYearWitnesses(
+                            knownFacts,
+                            stock.Id,
+                            cashFlowIds,
+                            selectedYear,
+                            selectedPeriod,
+                            facts
+                        )
+                    )
                     .Concat(halfYearFacts)
                     .ToList()
             );
+            // A fourth quarter must not start from a quarter that cannot stand.
+            facts = facts.FindAll(f => !IsRebuilt(f));
             if (deriveFourthQuarter)
             {
                 var withQuarters = facts;
                 var priorYear = await FlowsStamped(knownFacts, stock, selectedYear - 1, conceptIds);
-                var vintages = revenueTotals.Read(priorYear);
+                var vintages = WithoutFiledZeros(revenueTotals.Read(priorYear));
                 List<FinancialFact> removed = [.. removedRevenue, .. RemovedFrom(priorYear)];
                 // An annual report compares with the two years before it.
-                var nextYear = await FlowsStamped(knownFacts, stock, selectedYear + 1, conceptIds);
+                var nextYear = WithoutFiledZeros(
+                    await FlowsStamped(knownFacts, stock, selectedYear + 1, conceptIds)
+                );
                 List<FinancialFact> laterVersions =
                 [
                     .. nextYear,
-                    .. await FlowsStamped(knownFacts, stock, selectedYear + 2, conceptIds),
+                    .. WithoutFiledZeros(
+                        await FlowsStamped(knownFacts, stock, selectedYear + 2, conceptIds)
+                    ),
                 ];
                 if (bank != null && netInterestConceptIds is { Count: > 0 })
                 {
@@ -863,6 +922,8 @@ public class FinancialStatementTools
             facts,
             conceptIdByKey
         );
+        facts = facts.FindAll(f => !IsRebuilt(f));
+        revenueAsFirstFiled = revenueAsFirstFiled.FindAll(f => !IsRebuilt(f));
         if (balanceSheetDate == null)
             facts = facts.Where(f => f.FiscalPeriod == selectedPeriod).ToList();
         // With no fact to date it, the statement ends where the period's noted figures do.
@@ -1122,8 +1183,12 @@ public class FinancialStatementTools
         // though it is printed later. Without figures of its own the statement is read from the first-filed ones, and
         // none of those is a figure it shows without them.
         var addsRevenue = false;
-        // The filing tags a component for the line, so leaving it out is not the filer's silence.
-        var componentWithheld = false;
+        // The filing tags a component, or a zero, for the line, so leaving it out is not the filer's silence.
+        var componentWithheld = filedZeros.Exists(zero =>
+            zero.FiscalPeriod == selectedPeriod
+            && zero.PeriodEnd == statementEnd
+            && StatementLineFacts.MeasuresGranularity(zero, selectedPeriod)
+        );
         (FinancialConceptAliases.ConceptRef Concept, FinancialFact Fact) Revenue(StatementLine line)
         {
             var today = TodaysRevenue(line);
@@ -1186,14 +1251,16 @@ public class FinancialStatementTools
                 bankRevenue.Today
             );
             componentWithheld |= isComponentWithheld;
-            return
-                DropsTodaysRevenue(fact)
-                || fact != null
-                    && !BankStatedTotals.IsStated(fact)
-                    && StatementQuarterDerivation.IsDerived(fact)
-                    && partialRevenue.ContainsKey(fact.FinancialConceptId)
-                ? default
-                : (concept, fact);
+            if (DropsTodaysRevenue(fact))
+                return default;
+            var isPart =
+                fact != null
+                && !BankStatedTotals.IsStated(fact)
+                && StatementQuarterDerivation.IsDerived(fact)
+                && partialRevenue.ContainsKey(fact.FinancialConceptId);
+            // The company filed a figure, only not its whole revenue, so the answer says why the line is empty.
+            componentWithheld |= isPart;
+            return isPart ? default : (concept, fact);
         }
         // A locally worked-out quarter leaves with its replaced year.
         bool DropsTodaysRevenue(FinancialFact fact) =>
@@ -1260,6 +1327,17 @@ public class FinancialStatementTools
                 .ToListAsync()
             : [];
 
+        var unprovenOnLine = unprovenRevenue.FindAll(f =>
+            f.FiscalPeriod == selectedPeriod
+            && f.PeriodEnd == statementEnd
+            && IsQuarter(f) == (selectedPeriod != SecFiscalPeriod.FullYear)
+        );
+        componentWithheld |= unprovenOnLine.Exists(f =>
+            bank.Proof.WithholdsReportedComponent(f) || revenueCandidates.IsFeeInside(f)
+        );
+        var revenueLeftOut = selected.Exists(row =>
+            row.Fact == null && BankTopLine.IsRevenue(row.Line.Concepts)
+        );
         var (table, capture) = RenderStatementTable(
             stock,
             statementType,
@@ -1277,10 +1355,8 @@ public class FinancialStatementTools
             annual,
             new FactCalculations(_factCalculationReader, annual, []),
             noted,
-            componentWithheld
-                && selected.Exists(row =>
-                    row.Fact == null && BankTopLine.IsRevenue(row.Line.Concepts)
-                )
+            revenueLeftOut && componentWithheld,
+            revenueLeftOut && unprovenOnLine.Count > 0
         );
         // Counts how often half-years are asked for: the tool's own log line names no company.
         if (table != null && selectedPeriod is SecFiscalPeriod.H1 or SecFiscalPeriod.H2)
@@ -1502,7 +1578,8 @@ public class FinancialStatementTools
         AnnualFactRows annual = null,
         FactCalculations calculations = null,
         NotedFigureRows noted = null,
-        bool revenueIsPartial = false
+        bool revenueIsPartial = false,
+        bool revenueIsUnproven = false
     )
     {
         noted ??= NotedFigureRows.Empty;
@@ -1718,10 +1795,12 @@ public class FinancialStatementTools
             result.AppendLine(
                 "\n_Line items the filer did not report for this period are omitted._"
             );
-        if (revenueIsPartial)
+        if (revenueIsPartial || revenueIsUnproven)
             Note(
                 "Revenue is left out although the filing tags some: the structured figures on record do not support the total.",
-                "Revenue is left out because the tagged figure does not cover the total."
+                revenueIsPartial
+                    ? "Revenue is left out because the tagged figure does not cover the total."
+                    : "Revenue is left out because the filing does not confirm that the tagged figure is the total."
             );
 
         if (esefLinesShown)

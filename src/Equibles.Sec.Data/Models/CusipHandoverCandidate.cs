@@ -64,6 +64,15 @@ public class CusipHandoverCandidate
     /// </summary>
     public List<string> ComparedCusips { get; set; } = [];
 
+    /// <summary>
+    /// The number after this one and those that replace it in turn, in the order they start; null in a
+    /// row described before rule version 2.
+    /// </summary>
+    public List<string> ChainCusips { get; set; } = [];
+
+    /// <summary>The first settlement day of each of <see cref="ChainCusips"/>.</summary>
+    public List<DateOnly> ChainStartsOn { get; set; } = [];
+
     /// <summary>Kind, class letter and source of the number's reading; null when unread.</summary>
     [MaxLength(48)]
     public string OldClass { get; set; }

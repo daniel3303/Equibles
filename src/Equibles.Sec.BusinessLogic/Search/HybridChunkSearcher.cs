@@ -387,23 +387,48 @@ public partial class HybridChunkSearcher
         {
             using var ownBudget = CancellationTokenSource.CreateLinkedTokenSource(budget.Token);
             ownBudget.CancelAfter(TimeSpan.FromSeconds(_options.FundSearchTimeoutSeconds / 2.0));
-            var own = await _fundPassages.OwnScope(
-                fundSeriesId,
-                documentId,
-                documentTypes,
-                startDate,
-                endDate,
-                ownBudget.Token
-            );
             var texts = new Dictionary<Guid, string>();
+            for (var reread = 0; ; reread++)
+            {
+                var own = await _fundPassages.OwnScope(
+                    fundSeriesId,
+                    documentId,
+                    documentTypes,
+                    startDate,
+                    endDate,
+                    ownBudget.Token
+                );
+                await LookThrough(own, texts, ownBudget.Token);
+                // The scope names its passages by id, so the looks could not find the ones that took
+                // the place of a passage replaced since.
+                if (
+                    own == null
+                    || reread == ChunkRankedScope.MaximumRereads
+                    || !await ChunkRankedScope.AnyRemoved(
+                        _chunkRepository.GetAll(),
+                        own.OwnChunkIds,
+                        ownBudget.Token
+                    )
+                )
+                    return;
+            }
+        }
+
+        async Task LookThrough(
+            FundPassageScope own,
+            Dictionary<Guid, string> texts,
+            CancellationToken token
+        )
+        {
             var anyOnly = new HashSet<Guid>();
+            List<Chunk> kept = [];
             for (var look = 1; own is { OwnChunkIds.Count: > 0 }; look++)
             {
                 var evidence = new FundSearchEvidence(query, match, anyOnly);
                 ChunkSearchOutcome found;
                 try
                 {
-                    found = await SearchIn(own, ownBudget.Token, evidence);
+                    found = await SearchIn(own, token, evidence);
                 }
                 catch (ChunkSearchTimeoutException exception)
                     when (match == SearchMatch.Phrase && exception.PartialResults.Count > 0)
@@ -424,18 +449,18 @@ public partial class HybridChunkSearcher
                     query,
                     evidence,
                     texts,
-                    ownBudget.Token,
+                    token,
                     cancellationToken
                 );
-                chunks = chunks
-                    .Concat(cut.Kept)
+                kept = kept.Concat(cut.Kept)
                     .DistinctBy(chunk => chunk.Id)
                     .Take(maxResults)
                     .ToList();
+                chunks = kept;
                 incomplete |= found.Incomplete;
                 unread |= cut.Unread;
                 if (
-                    chunks.Count == maxResults
+                    kept.Count == maxResults
                     || cut.Dropped.Count == 0
                     || found.Chunks.Count < maxResults
                 )
@@ -499,7 +524,8 @@ public partial class HybridChunkSearcher
         DateOnly? endDate,
         bool disjunctiveFallback,
         SearchMatch match,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        int rereads = 0
     )
     {
         if (match == SearchMatch.Phrase)
@@ -888,6 +914,32 @@ public partial class HybridChunkSearcher
         var fusedIds = RrfFusion.Fuse([bm25Ids, vectorIds], _options.RrfK).ToList();
 
         var fused = await MaterializeInOrder(fusedIds, bm25, cancellationToken);
+        // The vectors named a passage that was replaced before it was read, and the keyword passes ran
+        // before its document had the new ones. After a timeout nothing is searched again: the answer
+        // already says that it is incomplete, and the search keeps its bound under load.
+        if (
+            fused.Count < fusedIds.Count
+            && bm25Timeout == null
+            && rereads < ChunkRankedScope.MaximumRereads
+        )
+            return await SearchScope(
+                fund,
+                evidence,
+                query,
+                queryVector,
+                maxResults,
+                ticker,
+                excludeTickers,
+                documentId,
+                documentTypes,
+                maxResultsPerCompany,
+                startDate,
+                endDate,
+                disjunctiveFallback,
+                match,
+                cancellationToken,
+                rereads + 1
+            );
         return await ThrowIfEmptyAfterTimeout(Select(fused));
     }
 

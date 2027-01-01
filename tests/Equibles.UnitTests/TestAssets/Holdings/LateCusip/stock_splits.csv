@@ -1,0 +1,10 @@
+Key,Ticker,EffectiveDate,Numerator,Denominator,Source,ShareCountEvidence
+501797104:Bath,BBWI,2021-08-03,1237,1000,ChartFeed,
+44919P508:Match,MTCH,2020-07-01,3502,1000,ChartFeed,
+44919P508:People,PPLI,2020-07-01,3054,1000,ChartFeed,
+44919P508:People,PPLI,2021-05-25,1503,1000,ChartFeed,Contradicted
+44919P508:People,PPLI,2025-04-01,1219,1000,ChartFeed,
+00258R109:PROG,PRG,2020-12-01,1179,1000,ChartFeed,Contradicted
+82968B103:Sirius,SIRI,2024-09-10,1,10,ChartFeed,
+92259N104:Velo3D,VELO,2024-06-13,1,35,ChartFeed,
+92259N104:Velo3D,VELO,2025-07-28,1,15,ChartFeed,Confirmed

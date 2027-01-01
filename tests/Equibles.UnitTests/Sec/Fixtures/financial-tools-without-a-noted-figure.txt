@@ -483,8 +483,13 @@ total-assets for ACME (ACME Company) — latest restated:
 
 {"Rows":[{"FiscalYear":2023,"Period":"FullYear","PeriodStart":"2023-12-31","PeriodEnd":"2023-12-31","Value":900000000,"Unit":"USD","AsFiled":false,"Summed":false,"Form":"10-K","Filed":"2024-02-14","Derived":false,"WithImpairment":false,"AsFirstFiled":false},{"FiscalYear":2022,"Period":"FullYear","PeriodStart":"2022-12-31","PeriodEnd":"2022-12-31","Value":900000000,"Unit":"USD","AsFiled":false,"Summed":false,"Form":"10-K","Filed":"2023-02-14","Derived":false,"WithImpairment":false,"AsFirstFiled":false}],"TotalPeriods":2,"Notes":[]}
 =====
-No 'total-assets' data found for ACME with the given filters. Rows on record for 'total-assets' have period ends from 2022-12-31 to 2023-12-31 and fiscal periods FY.
-null
+total-assets for ACME (ACME Company) — latest restated:
+
+| Period Start | Period End | FY | Period | Value | Unit | Form | Filed | Accession |
+|--------------|------------|---:|--------|------:|------|------|-------|-----------|
+| 2023-12-31 | 2023-12-31 | 2023 | Q4 | $900,000,000 | USD | 10-K | 2024-02-14 | ACME-2024-02-14 |
+
+{"Rows":[{"FiscalYear":2023,"Period":"Q4","PeriodStart":"2023-12-31","PeriodEnd":"2023-12-31","Value":900000000,"Unit":"USD","AsFiled":false,"Summed":false,"Form":"10-K","Filed":"2024-02-14","Derived":false,"WithImpairment":false,"AsFirstFiled":false}],"TotalPeriods":1,"Notes":[]}
 =====
 total-assets for ACME (ACME Company) — latest restated:
 
