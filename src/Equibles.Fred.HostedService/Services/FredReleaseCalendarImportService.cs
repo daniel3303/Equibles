@@ -71,8 +71,8 @@ public class FredReleaseCalendarImportService : IImporter
         try
         {
             await LinkSeriesToReleases(cancellationToken);
-            var (carriedForward, gdpEstimates) = await ImportReleaseDates(cancellationToken);
-            await BackfillHistoricalReleaseDates(carriedForward, gdpEstimates, cancellationToken);
+            var (carriedForward, gdpCalendar) = await ImportReleaseDates(cancellationToken);
+            await BackfillHistoricalReleaseDates(carriedForward, gdpCalendar, cancellationToken);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -177,7 +177,7 @@ public class FredReleaseCalendarImportService : IImporter
 
     private async Task<(
         IReadOnlySet<int> CarriedForward,
-        IReadOnlyDictionary<DateOnly, BeaGdpRelease> GdpEstimates
+        BeaGdpReleaseCalendar GdpCalendar
     )> ImportReleaseDates(CancellationToken cancellationToken)
     {
         Dictionary<int, Guid> trackedReleases;
@@ -215,7 +215,7 @@ public class FredReleaseCalendarImportService : IImporter
         if (trackedReleases.Count == 0)
         {
             _logger.LogDebug("No FRED releases tracked yet, skipping release-date import");
-            return (new HashSet<int>(), new Dictionary<DateOnly, BeaGdpRelease>());
+            return (new HashSet<int>(), null);
         }
 
         var today = DateOnly.FromDateTime(_timeProvider.GetUtcNow().UtcDateTime);
@@ -291,15 +291,25 @@ public class FredReleaseCalendarImportService : IImporter
             );
         }
 
-        // These are annotations on the calendar's dates, never an additional source of dates.
-        // Recompute them for old and new dates because a replacement can lose its stated stage.
-        foreach (
-            var date in stored[gdp]
-                .Except(removed)
-                .Concat(added.Where(date => date.FredReleaseId == gdp))
-        )
+        // A missing file or a trimmed archive cannot restate earlier GDP announcements.
+        if (published.GdpCalendar is { } calendar)
         {
-            SetGdpEstimate(date, published.GdpEstimates);
+            foreach (
+                var date in stored[gdp]
+                    .Except(removed)
+                    .Where(date => date.Date >= calendar.EarliestEvent)
+            )
+            {
+                SetGdpEstimate(date, calendar);
+            }
+        }
+
+        // Match replacements to the pre-refresh row by release and date. A moved day must
+        // get its own statement, while a re-created day can keep its last stated evidence.
+        var priorGdpDates = stored[gdp].ToDictionary(date => date.Date);
+        foreach (var date in added.Where(date => date.FredReleaseId == gdp))
+        {
+            SetGdpEstimate(date, published.GdpCalendar, priorGdpDates.GetValueOrDefault(date.Date));
         }
 
         // One save, so a moved date is never missing or shown twice between two writes.
@@ -317,7 +327,7 @@ public class FredReleaseCalendarImportService : IImporter
             fred.Where(listing => listing.Value.IsCarriedForward)
                 .Select(listing => listing.Key)
                 .ToHashSet(),
-            published.GdpEstimates
+            published.GdpCalendar
         );
     }
 
@@ -327,7 +337,7 @@ public class FredReleaseCalendarImportService : IImporter
     // the FOMC's comes from FomcMeetingSchedule.
     private async Task BackfillHistoricalReleaseDates(
         IReadOnlySet<int> carriedForward,
-        IReadOnlyDictionary<DateOnly, BeaGdpRelease> gdpEstimates,
+        BeaGdpReleaseCalendar gdpCalendar,
         CancellationToken cancellationToken
     )
     {
@@ -360,7 +370,7 @@ public class FredReleaseCalendarImportService : IImporter
             cancellationToken.ThrowIfCancellationRequested();
             try
             {
-                await BackfillRelease(release, historyEnd, gdpEstimates, cancellationToken);
+                await BackfillRelease(release, historyEnd, gdpCalendar, cancellationToken);
             }
             catch (HttpRequestException ex) when (ex is not FredUnavailableException)
             {
@@ -379,7 +389,7 @@ public class FredReleaseCalendarImportService : IImporter
     private async Task BackfillRelease(
         FredRelease release,
         DateOnly historyEnd,
-        IReadOnlyDictionary<DateOnly, BeaGdpRelease> gdpEstimates,
+        BeaGdpReleaseCalendar gdpCalendar,
         CancellationToken cancellationToken
     )
     {
@@ -415,7 +425,7 @@ public class FredReleaseCalendarImportService : IImporter
         {
             foreach (var date in dates)
             {
-                SetGdpEstimate(date, gdpEstimates);
+                SetGdpEstimate(date, gdpCalendar);
             }
         }
         dateRepo.AddRange(dates);
@@ -432,12 +442,21 @@ public class FredReleaseCalendarImportService : IImporter
 
     private static void SetGdpEstimate(
         FredReleaseDate date,
-        IReadOnlyDictionary<DateOnly, BeaGdpRelease> estimates
+        BeaGdpReleaseCalendar calendar,
+        FredReleaseDate previous = null
     )
     {
-        var estimate = estimates?.GetValueOrDefault(date.Date);
-        date.ReferencePeriod = estimate?.ReferencePeriod;
-        date.ReleaseStage = estimate?.Stage;
+        if (calendar != null && date.Date >= calendar.EarliestEvent)
+        {
+            var estimate = calendar.Estimates.GetValueOrDefault(date.Date);
+            date.ReferencePeriod = estimate?.ReferencePeriod;
+            date.ReleaseStage = estimate?.Stage;
+        }
+        else if (previous != null)
+        {
+            date.ReferencePeriod = previous.ReferencePeriod;
+            date.ReleaseStage = previous.ReleaseStage;
+        }
     }
 
     // The agency's own schedule, then FRED's calendar, then the budget office's yearly file. The

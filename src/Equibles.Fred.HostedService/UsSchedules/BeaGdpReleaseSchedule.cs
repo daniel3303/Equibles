@@ -18,7 +18,7 @@ internal static partial class BeaGdpReleaseSchedule
     internal static string ReferencePeriod(DateOnly period) =>
         FormattableString.Invariant($"{Quarters[(period.Month - 1) / 3]} quarter {period.Year}");
 
-    internal static IReadOnlyDictionary<DateOnly, BeaGdpRelease> Parse(string body)
+    internal static BeaGdpReleaseCalendar Parse(string body)
     {
         // iCalendar continuation lines begin with a space or tab. DTSTART is a UTC instant;
         // SUMMARY is an escaped text value.
@@ -30,35 +30,33 @@ internal static partial class BeaGdpReleaseSchedule
         )
             throw new InvalidDataException("The BEA GDP schedule is not an iCalendar document.");
 
-        var results = new Dictionary<DateOnly, BeaGdpRelease>();
-        var estimates = CalendarEvent()
+        var events = CalendarEvent()
             .Matches(calendar)
+            .Select(entry => (Date: EventDate(entry.Value), Entry: entry.Value))
+            .ToList();
+        if (events.Count == 0)
+            throw new InvalidDataException("The BEA GDP schedule states no dated events.");
+
+        var results = new Dictionary<DateOnly, BeaGdpRelease>();
+        var estimates = events
             .Select(entry =>
             {
-                var summary = Summary()
-                    .Match(entry.Value)
-                    .Groups["title"]
-                    .Value.Replace(@"\,", ",");
-                return (Event: entry.Value, Title: GdpTitle().Match(summary));
+                var summary = Summary().Match(entry.Entry).Groups["title"].Value;
+                var text = EscapedText()
+                    .Replace(
+                        summary,
+                        escape =>
+                            escape.Groups[1].Value switch
+                            {
+                                "n" or "N" => "\n",
+                                var literal => literal,
+                            }
+                    );
+                return (entry.Date, Title: GdpTitle().Match(text));
             })
             .Where(estimate => estimate.Title.Success);
-        foreach (var (entry, title) in estimates)
+        foreach (var (date, title) in estimates)
         {
-            var start = StartTime().Match(entry).Groups["instant"].Value;
-            if (
-                !DateTimeOffset.TryParseExact(
-                    start,
-                    "yyyyMMdd'T'HHmmss'Z'",
-                    CultureInfo.InvariantCulture,
-                    DateTimeStyles.AssumeUniversal,
-                    out var instant
-                )
-            )
-                throw new InvalidDataException(
-                    "A dated GDP estimate has no UTC start in the BEA schedule."
-                );
-
-            var date = UsMarketCalendar.EasternDate(instant);
             var ordinal = title.Groups["ordinal"].Value[0] - '1';
             var year = int.Parse(title.Groups["year"].Value, CultureInfo.InvariantCulture);
             var stage = title.Groups["stage"].Value.ToLowerInvariant() switch
@@ -76,8 +74,27 @@ internal static partial class BeaGdpReleaseSchedule
                 );
         }
 
-        return results;
+        return new(events.Min(entry => entry.Date), results);
     }
+
+    private static DateOnly EventDate(string entry)
+    {
+        var start = StartTime().Match(entry).Groups["instant"].Value;
+        if (
+            !DateTimeOffset.TryParseExact(
+                start,
+                "yyyyMMdd'T'HHmmss'Z'",
+                CultureInfo.InvariantCulture,
+                DateTimeStyles.AssumeUniversal,
+                out var instant
+            )
+        )
+            throw new InvalidDataException("An event has no UTC start in the BEA schedule.");
+        return UsMarketCalendar.EasternDate(instant);
+    }
+
+    [GeneratedRegex(@"\\([\\;,nN])")]
+    private static partial Regex EscapedText();
 
     [GeneratedRegex(@"\r?\n[ \t]")]
     private static partial Regex FoldedLine();

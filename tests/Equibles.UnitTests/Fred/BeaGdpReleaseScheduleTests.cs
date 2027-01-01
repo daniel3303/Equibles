@@ -17,7 +17,9 @@ public sealed class BeaGdpReleaseScheduleTests
     [InlineData(2025, 9, 25, "second quarter 2025", "third")]
     [InlineData(2025, 12, 23, "third quarter 2025", "advance")]
     [InlineData(2026, 1, 22, "third quarter 2025", "updated")]
+    [InlineData(2026, 9, 30, "second quarter 2026", "third")]
     [InlineData(2027, 1, 28, "fourth quarter 2026", "advance")]
+    [InlineData(2027, 9, 30, "second quarter 2027", "third")]
     public void Parse_PublisherSubscription_StatesQuarterAndEstimate(
         int year,
         int month,
@@ -27,7 +29,10 @@ public sealed class BeaGdpReleaseScheduleTests
     )
     {
         var result = BeaGdpReleaseSchedule.Parse(Fixture());
-        result[new DateOnly(year, month, day)].Should().Be(new BeaGdpRelease(period, stage));
+        result
+            .Estimates[new DateOnly(year, month, day)]
+            .Should()
+            .Be(new BeaGdpRelease(period, stage));
     }
 
     [Fact]
@@ -39,7 +44,9 @@ public sealed class BeaGdpReleaseScheduleTests
                 @"GDP\, 4th Quarter and Year 2026"
             );
 
-        BeaGdpReleaseSchedule.Parse(changed).Should().NotContainKey(new DateOnly(2027, 1, 28));
+        var reading = BeaGdpReleaseSchedule.Parse(changed);
+        reading.EarliestEvent.Should().Be(new DateOnly(2025, 1, 7));
+        reading.Estimates.Should().NotContainKey(new DateOnly(2027, 1, 28));
     }
 
     private static string Fixture()

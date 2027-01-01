@@ -23,9 +23,6 @@ internal sealed class NewYorkFedNowcastImportService(
     internal const string SeriesId = "A191RL1Q225SBEA";
     internal const string SeriesUnits = "Percent Change from Preceding Period";
     private const string SourceKey = "new-york-fed-staff-nowcast";
-    private const string WorkbookMediaType =
-        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
-
     private readonly TimeProvider _clock = clock ?? TimeProvider.System;
 
     public async Task Import(CancellationToken cancellationToken)
@@ -81,16 +78,18 @@ internal sealed class NewYorkFedNowcastImportService(
         );
         if (response.StatusCode != HttpStatusCode.OK)
             throw new HttpRequestException(
-                "The New York Fed refused the staff nowcast workbook request.",
+                $"The New York Fed staff nowcast workbook request returned HTTP {(int)response.StatusCode}.",
                 null,
                 response.StatusCode
             );
-        if (response.Content.Headers.ContentType?.MediaType != WorkbookMediaType)
-            throw new InvalidDataException("The New York Fed did not return an Excel workbook.");
+        var body = await response.Content.ReadAsByteArrayAsync(cancellationToken);
+        // XLSX starts with a ZIP local file header. A publisher can serve it as a generic download.
+        if (!body.AsSpan().StartsWith("PK\u0003\u0004"u8))
+            throw new InvalidDataException("The New York Fed did not return an XLSX archive.");
 
         var readAt = _clock.GetUtcNow();
         var asOf = UsMarketCalendar.EasternDate(readAt);
-        using var workbook = await response.Content.ReadAsStreamAsync(cancellationToken);
+        using var workbook = new MemoryStream(body, writable: false);
         var vintages = NewYorkFedNowcastWorkbook.Read(workbook);
         var newest = vintages.Max(v => v.ForecastDate);
         if (newest > asOf)

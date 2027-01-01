@@ -8,5 +8,5 @@ public sealed record UsReleaseSchedules(
     IReadOnlyDictionary<int, ReleaseScheduleStatement> Agencies,
     IReadOnlySet<int> UnreadReleases,
     IReadOnlyDictionary<int, ReleaseScheduleStatement> BudgetOffice,
-    IReadOnlyDictionary<DateOnly, BeaGdpRelease> GdpEstimates = null
+    BeaGdpReleaseCalendar GdpCalendar = null
 );
