@@ -615,16 +615,62 @@ public class EquityMarketDirectoryGateTests
         SecondLine(null, Apple()).Should().BeFalse();
     }
 
-    // Xetra alone is switched on. Milan's after-hours segment quotes the same kind of line and never passes, even if its
-    // code were put on the list.
+    [Theory]
+    [InlineData("BGEM", "BGEM", "EUR", true)]
+    [InlineData("ETLX", "ETLX", "EUR", false)]
+    [InlineData("MTAA", "MTAA", "EUR", false)]
+    [InlineData("EXGM", "EXGM", "EUR", false)]
+    [InlineData("BGEM", "ETLX", "EUR", false)]
+    [InlineData("BGEM", "BGEM", null, false)]
+    [InlineData("BGEM", "BGEM", "unknown", false)]
+    public void IsHeldSecondLine_ARegisteredSegmentNeedsItsOwnShareAndQuoteUnit(
+        string directoryMic,
+        string registerMic,
+        string currency,
+        bool admitted
+    )
+    {
+        var row = AppleRow(directoryMic);
+        row.ReportedCurrency = currency;
+        var line = AppleLine();
+        line.Mic = registerMic;
+        line.Currency = "USD";
+
+        EquityMarketDirectoryGate
+            .IsHeldSecondLine(EquityMarketCatalog.TryGet("euronext-milan"), row, line, [Apple()])
+            .Should()
+            .Be(admitted);
+    }
+
+    [Theory]
+    [InlineData("ETLX", "ETLX", true)]
+    [InlineData("BGEM", "BGEM", true)]
+    [InlineData("ETLX", "BGEM", false)]
+    [InlineData("BGEM", "ETLX", false)]
+    public void IsHeldSecondLine_WhenSeveralRegisteredSegmentsAreListed_EachNeedsItsOwnRegisterLine(
+        string directoryMic,
+        string registerMic,
+        bool admitted
+    )
+    {
+        var market = EquityMarketCatalog.TryGet("euronext-milan") with
+        {
+            SecondLineCodes = ["BGEM", "ETLX"],
+        };
+        var row = AppleRow(directoryMic);
+        var line = AppleLine();
+        line.Mic = registerMic;
+        line.Currency = "USD";
+
+        EquityMarketDirectoryGate
+            .IsHeldSecondLine(market, row, line, [Apple()])
+            .Should()
+            .Be(admitted);
+    }
+
     [Fact]
     public void IsHeldSecondLine_RefusesAMarketOffTheListAndEveryExtendedSession()
     {
-        EquityMarketCatalog
-            .All.Where(market => market.SecondLineCodes.Count > 0)
-            .Select(market => market.Code)
-            .Should()
-            .Equal("xetra");
         EquityMarketDirectoryGate
             .IsHeldSecondLine(
                 Xetra with

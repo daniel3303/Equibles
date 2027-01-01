@@ -172,6 +172,36 @@ public sealed class StatementPartialRevenueTests : IDisposable
         (await RevenueLine()).Should().BeNull();
     }
 
+    // The answer names the missing line: its absence is not the company's silence. Without the higher total the contract
+    // tag's remainder is the quarter's revenue, and nothing is left out.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Statement_ThePartLeavesTheLine_SaysThatRevenueIsLeftOut(bool higherTotal)
+    {
+        var filed = higherTotal
+            ? RecordedContractBesideRevenues
+            : string.Join(
+                '\n',
+                RecordedContractBesideRevenues.Split('\n').Where(row => row.StartsWith(Contract))
+            );
+        await Seed(filed + "\nNetIncomeLoss 2025-10-01 2025-12-31 5000 2026-02-20");
+
+        var answer = await Tools(null).GetFinancialStatement("PART", "income", 2025, "Q4");
+
+        answer.Should().Contain("| Net Income | $5,000,000 |");
+        if (higherTotal)
+            answer
+                .Should()
+                .Contain("Revenue is left out although the filing tags some")
+                .And.NotContain("| Revenue |");
+        else
+            answer
+                .Should()
+                .Contain("| Revenue | $112,253,000 |")
+                .And.NotContain("Revenue is left out");
+    }
+
     // The total's smaller second version cannot turn a larger fallback into a part of revenue.
     [Fact]
     public async Task RevenueLine_TheOtherTagIsLargerThanEveryTotal_KeepsIt()

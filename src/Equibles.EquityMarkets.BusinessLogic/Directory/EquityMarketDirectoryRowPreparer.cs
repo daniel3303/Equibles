@@ -64,6 +64,22 @@ public class EquityMarketDirectoryRowPreparer(
             return new EquityMarketDirectoryAdmission(firds, lines, Requested: true);
         if (!market.SecondLineCodes.Contains(row.MarketIdentifierCode, StringComparer.Ordinal))
             return null;
+        // GetLiveShare can return a sibling segment. Where FIRDS uses the directory MIC, only that
+        // segment can prove the second line. Xetra instead files XETR under separate segment codes.
+        if (market.IsFirdsVenue(row.MarketIdentifierCode))
+        {
+            var matches = lines
+                .Where(line =>
+                    line.Authority == market.FirdsAuthority
+                    && line.Mic == row.MarketIdentifierCode
+                    && line.Isin == row.Isin
+                )
+                .Take(2)
+                .ToList();
+            if (matches is not [var exact] || exact.Lei != firds.Lei)
+                return null;
+            firds = exact;
+        }
         var anchors = await EquityMarketDirectoryImporter.SecondLineAnchors(
             services,
             market,
