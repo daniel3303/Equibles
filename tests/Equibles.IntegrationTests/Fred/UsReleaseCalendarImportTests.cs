@@ -32,6 +32,7 @@ public class UsReleaseCalendarImportTests : IDisposable
     private readonly Dictionary<string, byte[]> _bodies = new()
     {
         [BeaHost] = Fixture("bea-2026-12-22.json"),
+        ["www.bea.gov"] = UsScheduleHttp.BeaCalendar(),
         [CensusHost] = Fixture("census-2026-12-22.html"),
         [FederalReserveHost] = Fixture("federal-reserve-2026-12-22.json"),
         ["fomc"] = Fixture("fomc-2026-12-22.html"),
@@ -215,6 +216,11 @@ public class UsReleaseCalendarImportTests : IDisposable
     {
         var gdp = await Track(53, "Gross Domestic Product");
         await Import();
+        var original = _dateRepo
+            .GetAll()
+            .Single(row => row.FredReleaseId == gdp.Id && row.Date == new DateOnly(2027, 1, 28));
+        original.ReferencePeriod.Should().Be("fourth quarter 2026");
+        original.ReleaseStage.Should().Be("advance");
         _bodies[BeaHost] = Encoding.UTF8.GetBytes(
             Encoding
                 .UTF8.GetString(_bodies[BeaHost])
@@ -224,6 +230,21 @@ public class UsReleaseCalendarImportTests : IDisposable
         await Import();
 
         Stored(gdp, "2027-01-01").Should().Equal("2027-02-04", "2027-02-25", "2027-03-31");
+        var replacement = _dateRepo
+            .GetAll()
+            .Single(row => row.FredReleaseId == gdp.Id && row.Date == new DateOnly(2027, 2, 4));
+        replacement.ReferencePeriod.Should().BeNull();
+        replacement.ReleaseStage.Should().BeNull();
+
+        _bodies["www.bea.gov"] = Encoding.UTF8.GetBytes(
+            Encoding
+                .UTF8.GetString(_bodies["www.bea.gov"])
+                .Replace("20270128T133000Z", "20270204T133000Z")
+        );
+        await Import();
+
+        replacement.ReferencePeriod.Should().Be("fourth quarter 2026");
+        replacement.ReleaseStage.Should().Be("advance");
     }
 
     // FRED outranks the yearly file, which is never revised.

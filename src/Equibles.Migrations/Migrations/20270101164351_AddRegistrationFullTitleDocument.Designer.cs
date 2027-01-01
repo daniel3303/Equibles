@@ -14,7 +14,7 @@ using Pgvector;
 namespace Equibles.Migrations.Migrations
 {
     [DbContext(typeof(EquiblesFinancialDbContext))]
-    [Migration("20270101125447_AddRegistrationFullTitleDocument")]
+    [Migration("20270101164351_AddRegistrationFullTitleDocument")]
     partial class AddRegistrationFullTitleDocument
     {
         /// <inheritdoc />
@@ -3598,6 +3598,10 @@ namespace Equibles.Migrations.Migrations
                     b.Property<string>("ReferencePeriod")
                         .HasMaxLength(64)
                         .HasColumnType("character varying(64)");
+
+                    b.Property<string>("ReleaseStage")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
 
                     b.HasKey("Id");
 
