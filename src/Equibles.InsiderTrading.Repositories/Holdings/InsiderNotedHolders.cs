@@ -19,7 +19,10 @@ internal static partial class InsiderNotedHolders
     /// </summary>
     public static HashSet<string> Stated(IReadOnlyList<string> notes)
     {
-        var entities = notes.SelectMany(InsiderHoldingNotes.StatedEntities).ToHashSet();
+        var entities = notes
+            .SelectMany(InsiderHoldingNotes.StatedEntities)
+            .Select(entity => AsTrustee().Replace(entity, ""))
+            .ToHashSet();
         if (entities.Count == 1)
             return entities;
         var shortNames = notes
@@ -116,7 +119,10 @@ internal static partial class InsiderNotedHolders
 
     private static string Name(string stated)
     {
-        var words = NextWords().Replace(InsiderNoteSentences.Clause(stated.Trim()), "").Trim();
+        // With its leading space kept, words that open with a preposition are no name.
+        var words = NextWords()
+            .Replace(" " + AsTrustee().Replace(InsiderNoteSentences.Clause(stated), ""), "")
+            .Trim();
         return Article().Replace(TrailingAnd().Replace(words, ""), "");
     }
 
@@ -174,6 +180,9 @@ internal static partial class InsiderNotedHolders
         @" (?:EXCEPT|OTHER|FOR|TO|PRIOR|INCLUDING|BY|OF WHICH|AS|OR|WITH|THAT|IN|ON|AFTER|BEFORE|SINCE|THROUGH|AND THE|AND THIS|AT|FROM|UNDER|WHERE|WHOM)\b.*$"
     )]
     private static partial Regex NextWords();
+
+    [GeneratedRegex("^AS (?:CO ?)?TRUSTEES? (?:OF|FOR) (?:THE )?")]
+    private static partial Regex AsTrustee();
 
     [GeneratedRegex(" AND$")]
     private static partial Regex TrailingAnd();
