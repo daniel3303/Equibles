@@ -1,0 +1,74 @@
+<?xml version="1.0"?>
+<ownershipDocument>
+
+    <schemaVersion>X0609</schemaVersion>
+
+    <documentType>4/A</documentType>
+
+    <periodOfReport>2026-10-13</periodOfReport>
+
+    <dateOfOriginalSubmission>2026-10-16</dateOfOriginalSubmission>
+
+    <notSubjectToSection16>0</notSubjectToSection16>
+
+    <issuer>
+        <issuerCik>0000899751</issuerCik>
+        <issuerName>TITAN INTERNATIONAL INC</issuerName>
+        <issuerTradingSymbol>TWI</issuerTradingSymbol>
+        <issuerForeignTradingSymbol></issuerForeignTradingSymbol>
+    </issuer>
+
+    <reportingOwner>
+        <reportingOwnerId>
+            <rptOwnerCik>0001464274</rptOwnerCik>
+            <rptOwnerName>Reitz Paul G</rptOwnerName>
+        </reportingOwnerId>
+        <reportingOwnerAddress>
+            <rptOwnerNonUSAddressFlag>false</rptOwnerNonUSAddressFlag>
+            <rptOwnerStreet1>C/O TITAN INTERNATIONAL INC.</rptOwnerStreet1>
+            <rptOwnerStreet2>1525 KAUTZ ROAD, SUITE 600</rptOwnerStreet2>
+            <rptOwnerCity>WEST CHICAGO</rptOwnerCity>
+            <rptOwnerState>IL</rptOwnerState>
+            <rptOwnerZipCode>60185</rptOwnerZipCode>
+            <rptOwnerStateDescription></rptOwnerStateDescription>
+        </reportingOwnerAddress>
+        <reportingOwnerRelationship>
+            <isDirector>0</isDirector>
+            <isOfficer>1</isOfficer>
+            <isTenPercentOwner>0</isTenPercentOwner>
+            <isOther>0</isOther>
+            <officerTitle>President &amp; CEO</officerTitle>
+        </reportingOwnerRelationship>
+    </reportingOwner>
+
+    <aff10b5One>0</aff10b5One>
+
+    <nonDerivativeTable>
+        <nonDerivativeHolding>
+            <securityTitle>
+                <value>Common stock</value>
+            </securityTitle>
+            <postTransactionAmounts>
+                <sharesOwnedFollowingTransaction>
+                    <value>537658</value>
+                </sharesOwnedFollowingTransaction>
+            </postTransactionAmounts>
+            <ownershipNature>
+                <directOrIndirectOwnership>
+                    <value>D</value>
+                </directOrIndirectOwnership>
+            </ownershipNature>
+        </nonDerivativeHolding>
+    </nonDerivativeTable>
+
+    <derivativeTable></derivativeTable>
+
+    <footnotes></footnotes>
+
+    <remarks>This amendment corrects the Form 4 filed on October 16, 2026, by removing the previously reported acquisition of 332,370 shares on October 13, 2026. The 332,370 shares were contributed by Titan International, Inc. to a rabbi trust solely as a funding mechanism for the Company's deferred compensation obligations. The contribution did not constitute an acquisition of shares by the Reporting Person, nor did it result in the Reporting Person acquiring any beneficial ownership of, or pecuniary interest in, the shares held by the trust. The 537,658 shares reported in Table I represent the Reporting Person's direct beneficial ownership and exclude shares held by the rabbi trust.</remarks>
+
+    <ownerSignature>
+        <signatureName>Paul G. Reitz</signatureName>
+        <signatureDate>2026-12-15</signatureDate>
+    </ownerSignature>
+</ownershipDocument>

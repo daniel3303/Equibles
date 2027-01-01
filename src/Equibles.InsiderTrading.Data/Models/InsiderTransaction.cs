@@ -49,9 +49,11 @@ public class InsiderTransaction
     /// footnote ids on the row's reported balance, where some filers name the vehicle; v15 moves
     /// rows a company took from a filing where it is the reporting owner to the issuer that
     /// filing names; v16 re-reads ADS ratios whose share noun is followed by a comma
-    /// ("represents 20 ordinary shares, par value ...").
+    /// ("represents 20 ordinary shares, par value ..."); v17 reads dates written with a time zone,
+    /// whose trades were dropped, and reconciles every original with its amendments trade by trade,
+    /// so the re-read restores what an amendment of one trade had deleted.
     /// </summary>
-    public const int CurrentParserVersion = 16;
+    public const int CurrentParserVersion = 17;
 
     public Guid Id { get; set; } = Guid.NewGuid();
 
@@ -142,10 +144,10 @@ public class InsiderTransaction
 
     /// <summary>
     /// For rows from a Form 3/A, 4/A, or 5/A: the filing date of the ORIGINAL report the
-    /// amendment restates (the XML's <c>dateOfOriginalSubmission</c>). Drives
-    /// section-scoped supersession: transaction rows replace transactions and
-    /// holding snapshots replace holdings. A late-arriving original or older
-    /// chained amendment retains any section the amendment did not restate. Null
+    /// amendment restates (the XML's <c>dateOfOriginalSubmission</c>). Drives the
+    /// pairing: a trade replaces the trade it restates, and a holdings table
+    /// replaces the earlier holdings of that table. A late-arriving original or older
+    /// chained amendment retains every trade the amendment did not restate. Null
     /// on non-amendment rows and on amendments whose XML omits the element.
     /// </summary>
     public DateOnly? OriginalFilingDate { get; set; }
@@ -171,7 +173,9 @@ public class InsiderTransaction
     /// same trade can arrive under several accessions. Every filing is real and kept; trade
     /// lists and sums read only rows with no repeat (<c>ExcludeRepeatedReports</c>), while
     /// position readers keep them, since a repeated row's balance is still that filing's balance.
-    /// Set by <c>InsiderRepeatedReports</c>.
+    /// Set by <c>InsiderRepeatedReports</c>. An amended trade that no original trade could be told
+    /// for names another filing of its own family here (<c>InsiderFamilyReconciliation</c>); position
+    /// readers leave that kind out as well (<c>InsiderFamilyBalances</c>).
     /// </summary>
     [MaxLength(32)]
     public string RepeatOfAccessionNumber { get; set; }
@@ -255,6 +259,14 @@ public class InsiderTransaction
     /// </summary>
     [NotMapped]
     public decimal? ExercisePrice { get; set; }
+
+    /// <summary>
+    /// The trade's <c>transactionShares</c> as filed, read at parse time. <see cref="Shares"/> is 0
+    /// when the amount is missing, malformed or below one share, so only this tells a filed zero
+    /// (an amendment cancelling a trade) from those; never stored.
+    /// </summary>
+    [NotMapped]
+    public decimal? FiledShares { get; set; }
 
     public DateTime CreationTime { get; set; } = DateTime.UtcNow;
 }

@@ -182,6 +182,11 @@
       CopyToOutputDirectory="PreserveNewest"
     />
     <Content
+      Include="../Equibles.UnitTests/TestAssets/InsiderTrading/Amendments/*.xml"
+      Link="TestAssets/InsiderTrading/Amendments/%(Filename)%(Extension)"
+      CopyToOutputDirectory="PreserveNewest"
+    />
+    <Content
       Include="../Equibles.UnitTests/TestAssets/EquityMarkets/Firds/*.xml"
       Link="TestAssets/EquityMarkets/Firds/%(Filename)%(Extension)"
       CopyToOutputDirectory="PreserveNewest"
@@ -317,6 +322,10 @@
   </ItemGroup>
   <ItemGroup>
     <Compile Include="../Shared/ManualTimeProvider.cs" Link="Helpers/ManualTimeProvider.cs" />
+    <Compile
+      Include="../Shared/RecordedOwnershipFilings.cs"
+      Link="Helpers/RecordedOwnershipFilings.cs"
+    />
     <Compile Include="../Shared/FakeObjectStore.cs" Link="Helpers/FakeObjectStore.cs" />
     <Compile Include="../Shared/NativeListingSeed.cs" Link="Helpers/NativeListingSeed.cs" />
     <Compile Include="../Shared/EquityIssuerSeed.cs" Link="Helpers/EquityIssuerSeed.cs" />
