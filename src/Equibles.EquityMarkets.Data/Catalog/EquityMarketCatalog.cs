@@ -755,7 +755,15 @@ public static class EquityMarketCatalog
             "Africa/Johannesburg"
         ),
         // No session times are stated: a day settles once its whole Kuala Lumpur day has ended.
-        StagedMarket("bursa", "Bursa Malaysia", "MY", "XKLS", "MYR", "Asia/Kuala_Lumpur") with
+        StagedMarket(
+            "bursa",
+            "Bursa Malaysia",
+            "MY",
+            "XKLS",
+            "MYR",
+            "Asia/Kuala_Lumpur",
+            suffix: ".KL"
+        ) with
         {
             AwaitsPrices = false,
             UseRegularWeekOutsideCalendar = true,
@@ -871,7 +879,8 @@ public static class EquityMarketCatalog
         string mic,
         string currency,
         string timeZone,
-        EquityTradingWeek week = EquityTradingWeek.MondayToFriday
+        EquityTradingWeek week = EquityTradingWeek.MondayToFriday,
+        string suffix = null
     ) =>
         new(
             code,
@@ -879,7 +888,7 @@ public static class EquityMarketCatalog
             country,
             [mic],
             currency,
-            SymbolSuffix: null,
+            suffix,
             timeZone,
             SessionOpen: default,
             SessionClose: default,

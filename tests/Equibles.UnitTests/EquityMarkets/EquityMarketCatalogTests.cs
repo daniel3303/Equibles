@@ -94,6 +94,7 @@ public class EquityMarketCatalogTests
         issuingCountriesHomedOutsideFirds.Should().NotContain(market.CountryCode);
         market.UseRegularWeekOutsideCalendar.Should().BeFalse();
         market.CanSettleDailyPrices.Should().BeFalse();
+        market.SymbolSuffix.Should().BeNull();
         if (tradesSunday is { } sunday)
         {
             market.IsRegularTradingDay(new DateOnly(2026, 8, 2)).Should().Be(sunday);
@@ -109,6 +110,10 @@ public class EquityMarketCatalogTests
         market.AwaitsPrices.Should().BeFalse();
         EquityMarketCatalog.CodesAwaitingPrices.Should().NotContain("XKLS");
         EquityMarketCatalog.IssuingCountriesHomedOutsideFirds.Should().NotContain("MY");
+        EquityMarketCatalog
+            .All.Where(other => other.SymbolSuffix == ".KL")
+            .Should()
+            .Equal([market], "a suffix two markets share would name neither");
         market.HasSessionTimes.Should().BeFalse();
         market.UseRegularWeekOutsideCalendar.Should().BeTrue();
         market.IsRegularTradingDay(new DateOnly(2026, 7, 31)).Should().BeTrue();
