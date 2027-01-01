@@ -1,6 +1,7 @@
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.Data;
 using Equibles.Sec.FinancialFacts.Data.Enums;
+using Equibles.Sec.FinancialFacts.Data.FiscalPeriods;
 using Equibles.Sec.FinancialFacts.Data.Models;
 using Equibles.Sec.FinancialFacts.Data.Statements;
 using Microsoft.EntityFrameworkCore;
@@ -38,12 +39,17 @@ public static class QuarterlyBalanceDates
     {
         private int Days => End.DayNumber - Start.DayNumber;
 
+        public bool IsAtLeastAQuarter => Days >= FiscalPeriodSpanDays.MinQuarter;
+
         public bool IsYear =>
             Period == SecFiscalPeriod.FullYear
             && Days is >= FiscalPeriodSpanDays.MinAnnual and <= FiscalPeriodSpanDays.MaxAnnual;
 
         public bool IsQuarter =>
             Days is >= FiscalPeriodSpanDays.MinQuarter and <= FiscalPeriodSpanDays.MaxQuarter;
+
+        public bool IsCumulative =>
+            Days is >= FiscalPeriodSpanDays.MinHalfYear and <= FiscalPeriodSpanDays.MaxNineMonths;
     }
 
     // One annual report's own close. Start is null where the report measures no full year up to it.
@@ -53,13 +59,21 @@ public static class QuarterlyBalanceDates
         DateOnly End,
         DateOnly? Start,
         bool IsContradicted
-    );
+    )
+    {
+        // A filing can stamp an older year with its own. The year is the one every other reader names the period by,
+        // so a 52/53-week year that closes in the first days of January is the year before.
+        public bool IsOwnYear =>
+            Start is not { } start
+            || ReportedFiscalPeriodResolver.Resolve(start, End, End.Month, End.Day)?.Year == Year;
+    }
 
     /// <summary>
     /// The close of each fiscal year, keyed by the year its figures are stamped with, that the issuer's own annual
-    /// report measures in full and that has a quarter reported on its own in it, or as the first of the next year. A
-    /// year has no entry where its reports disagree on the close, where a transition period is stamped with it too, or
-    /// where no interim report states a quarter: a company that reports by year or half-year has no fourth quarter.
+    /// report measures in full and that has a quarter reported on its own in it. The first quarter of the next year
+    /// serves too, unless a report inside the year states only a half-year or nine months. A year has no entry where
+    /// its reports disagree on the close, where a transition period is stamped with it too, or where no interim report
+    /// states a quarter: a company that reports by year or half-year has no fourth quarter.
     /// The verdict takes one query, however many issuers it covers.
     /// </summary>
     /// <param name="consolidated">
@@ -77,7 +91,8 @@ public static class QuarterlyBalanceDates
                 Taxonomies.Contains(f.FinancialConcept.Taxonomy)
                 && IncomeTags.Contains(f.FinancialConcept.Tag)
                 && f.PeriodType == FactPeriodType.Duration
-                && f.PeriodEnd >= f.PeriodStart.AddDays(FiscalPeriodSpanDays.MinQuarter)
+                // A transition period can be as short as a month.
+                && f.PeriodEnd > f.PeriodStart
                 && f.PeriodEnd <= f.PeriodStart.AddDays(FiscalPeriodSpanDays.MaxAnnual)
                 && f.PeriodEnd <= f.FiledDate
             )
@@ -97,6 +112,7 @@ public static class QuarterlyBalanceDates
 
         var closes = new List<Close>();
         var quarters = new HashSet<(Guid Issuer, DateOnly Start, DateOnly End)>();
+        var withoutQuarter = new HashSet<(Guid Issuer, DateOnly Start, DateOnly End)>();
         foreach (
             var filing in spans
                 .Select(f => new Span(
@@ -112,56 +128,104 @@ public static class QuarterlyBalanceDates
                 .GroupBy(span => (span.Issuer, span.Form, span.Filed))
         )
         {
-            // What a filing reports is the period it ends with; the rest are comparatives.
-            var end = filing.Max(span => span.End);
-            var own = filing.Where(span => span.End == end).ToList();
             var form = filing.Key.Form;
-            if (StatesFiscalClose(form) || (IsNative(form) && own.Exists(span => span.IsYear)))
-                closes.Add(CloseOf([.. filing], own, end));
-            else if (IsInterim(form))
-                quarters.UnionWith(
-                    own.Where(span =>
-                            span.IsQuarter
-                            // Outside 10-Qs, a quarter of sales alone can be a half-year reporter's trading update.
-                            && (
-                                span.IsProfit
-                                || FinancialFactSourcePriority.IsInterimPeriodicForm(form)
-                            )
-                        )
-                        .Select(span => (span.Issuer, span.Start, span.End))
-                );
+            // What a filing reports is the period it ends with; the rest are comparatives.
+            if (StatesFiscalClose(form))
+            {
+                closes.Add(CloseOf([.. filing]));
+                continue;
+            }
+            var periods = filing.Where(span => span.IsAtLeastAQuarter).ToList();
+            if (periods.Count == 0)
+                continue;
+            var end = periods.Max(span => span.End);
+            if (IsNative(form) && periods.Exists(span => span.IsYear && span.End == end))
+            {
+                closes.Add(CloseOf(periods));
+                continue;
+            }
+            if (!IsInterim(form))
+                continue;
+
+            // Outside 10-Qs, a quarter of sales alone can be a half-year reporter's trading update.
+            var stated = periods.FindAll(span =>
+                span.IsQuarter
+                && (span.IsProfit || FinancialFactSourcePriority.IsInterimPeriodicForm(form))
+            );
+            quarters.UnionWith(
+                stated
+                    .Where(span => span.End == end)
+                    .Select(span => (span.Issuer, span.Start, span.End))
+            );
+            withoutQuarter.UnionWith(
+                periods
+                    .Where(span =>
+                        span.IsCumulative && !stated.Exists(quarter => quarter.End == span.End)
+                    )
+                    .Select(span => (span.Issuer, span.Start, span.End))
+            );
         }
 
         var quartersByIssuer = quarters.ToLookup(quarter => quarter.Issuer);
+        var withoutQuarterByIssuer = withoutQuarter.ToLookup(period => period.Issuer);
         var dates = new Dictionary<(Guid Issuer, int Year), DateOnly>();
         foreach (
             var year in closes
-                // A late amendment can restamp an older close, whose smallest stamp is its own year.
-                .GroupBy(close => (close.Issuer, close.End))
-                .Select(versions => new Close(
-                    versions.Key.Issuer,
-                    versions.Min(close => close.Year),
-                    versions.Key.End,
-                    versions.Min(close => close.Start),
-                    versions.Any(close => close.IsContradicted)
-                ))
+                .Where(close => close.IsOwnYear)
                 .GroupBy(close => (close.Issuer, close.Year))
         )
         {
-            if (year.Count() > 1 || year.Single() is not { IsContradicted: false } close)
-                continue;
             if (
-                close.Start is { } start
-                && quartersByIssuer[close.Issuer]
-                    .Any(quarter =>
-                        (quarter.Start >= start && quarter.End <= close.End)
-                        || quarter.Start == close.End.AddDays(1)
-                    )
+                year.Any(close => close.IsContradicted)
+                || year.Select(close => close.End).Distinct().Count() > 1
+                || year.Min(close => close.Start) is not { } start
             )
-                dates[year.Key] = close.End;
+                continue;
+            var end = year.First().End;
+            var reported = quartersByIssuer[year.Key.Issuer].ToList();
+            if (
+                reported.Exists(quarter => quarter.Start >= start && quarter.End <= end)
+                || (
+                    reported.Exists(quarter => quarter.Start == end.AddDays(1))
+                    && !withoutQuarterByIssuer[year.Key.Issuer]
+                        .Any(period => period.Start >= start && period.End <= end)
+                )
+            )
+                dates[year.Key] = end;
         }
         return dates;
     }
+
+    /// <summary>
+    /// The balances that answer for a fourth quarter, stamped as one: of a year with a proven close, those of that
+    /// date alone, the ones filed as the quarter's own before the year's. Of any other year, or one with no balance at
+    /// its close, those filed as the quarter's own. Every other balance is left out.
+    /// </summary>
+    /// <param name="balances">The balances of one line, before or after the pick among its versions.</param>
+    /// <param name="closes">What <see cref="Load"/> gave for their issuers.</param>
+    public static List<FinancialFact> FourthQuarterBalances(
+        IEnumerable<FinancialFact> balances,
+        IReadOnlyDictionary<(Guid Issuer, int Year), DateOnly> closes
+    ) =>
+        balances
+            .Where(f => f.PeriodStart == f.PeriodEnd)
+            .GroupBy(f => (f.EquityIssuerId, f.FiscalYear))
+            .SelectMany(year =>
+            {
+                var filed = year.Where(f => f.FiscalPeriod == SecFiscalPeriod.Q4).ToList();
+                if (!closes.TryGetValue(year.Key, out var close))
+                    return filed;
+                var atClose = filed.FindAll(f => f.PeriodEnd == close);
+                if (atClose.Count > 0)
+                    return atClose;
+                var yearEnd = year.Where(f =>
+                        f.FiscalPeriod == SecFiscalPeriod.FullYear && f.PeriodEnd == close
+                    )
+                    .Select(f => f.Restamped(f.FiscalYear, SecFiscalPeriod.Q4))
+                    .ToList();
+                return yearEnd.Count > 0 ? yearEnd : filed;
+            })
+            .ToList();
 
     private static List<string> TagsOf(HalfYearEvidenceKind kind) =>
         HalfYearReporting
@@ -170,13 +234,12 @@ public static class QuarterlyBalanceDates
             .Distinct()
             .ToList();
 
-    private static Close CloseOf(
-        IReadOnlyCollection<Span> filing,
-        IReadOnlyCollection<Span> own,
-        DateOnly end
-    ) =>
-        new(
-            own.First().Issuer,
+    private static Close CloseOf(IReadOnlyCollection<Span> filing)
+    {
+        var end = filing.Max(span => span.End);
+        var own = filing.Where(span => span.End == end).ToList();
+        return new Close(
+            own[0].Issuer,
             own.Min(span => span.Year),
             end,
             own.Where(span => span.IsYear).Min(span => (DateOnly?)span.Start),
@@ -187,6 +250,7 @@ public static class QuarterlyBalanceDates
                 && end.DayNumber - span.End.DayNumber < FiscalPeriodSpanDays.MinAnnual
             )
         );
+    }
 
     // A transition report states a close too: it proves no year, and it contradicts one stamped alike.
     private static bool StatesFiscalClose(DocumentType form) =>
@@ -202,7 +266,9 @@ public static class QuarterlyBalanceDates
 
     // A form of another regulator, which a host registers, says nothing of the period it reports. Its figures do.
     private static bool IsNative(DocumentType form) =>
-        form != DocumentType.Other
-        && !SecForms.IsEdgar(StatementTableForms.Filed(form))
-        && form != DocumentType.EsefAnnualReport;
+        form != null
+        && DocumentType.FromValue(form.Value) != null
+        && form != DocumentType.Other
+        && form != DocumentType.EsefAnnualReport
+        && !SecForms.IsEdgar(form);
 }

@@ -98,26 +98,95 @@ public class FinancialFactsToolsFourthQuarterBalanceTests : ParadeDbMcpTestBase
         Rows(result).Should().HaveCount(expected);
     }
 
-    // The quarter's own row wins, also where a year-end figure states the same date.
+    // A balance filed as the quarter's own wins at the close, and one of another day never stands for it.
+    [Theory]
+    [InlineData("2025-12-31", "$111,000,000")]
+    [InlineData("2025-12-15", "$549,062,000")]
+    public async Task FourthQuarterBalance_BesideOneStampedAsTheQuarter_IsTheOneAtTheClose(
+        string date,
+        string value
+    )
+    {
+        var issuer = await SeedAlexandria();
+        AddStampedQuarter(issuer, date);
+        await DbContext.SaveChangesAsync();
+
+        var history = Rows(await Sut().GetFinancialFact("ARE", "cash", fiscalPeriod: "Q4"));
+        var comparison = Rows(
+            await Sut().CompareFinancialFact(["ARE"], "cash", 2025, "Q4"),
+            "| ARE"
+        );
+
+        history
+            .Should()
+            .ContainSingle()
+            .Which.Should()
+            .Contain($"| 2025-12-31 | 2025 | Q4 | {value} |");
+        comparison.Should().ContainSingle().Which.Should().Contain(value).And.Contain("2025-12-31");
+    }
+
+    [Fact]
+    public async Task GetFinancialFact_BalanceStampedAsTheQuarterOnAnotherDay_StaysInTheFullHistory()
+    {
+        var issuer = await SeedAlexandria();
+        AddStampedQuarter(issuer, "2025-12-15");
+        await DbContext.SaveChangesAsync();
+
+        var rows = Rows(await Sut().GetFinancialFact("ARE", "cash"));
+
+        rows.Should().HaveCount(3);
+        rows[0].Should().Contain("| 2025-12-31 | 2025 | FY | $549,062,000 |");
+        rows[1].Should().Contain("| 2025-12-15 | 2025 | Q4 | $111,000,000 |");
+    }
+
+    // Without a proven close, what is stamped as the quarter is all there is to show.
     [Theory]
     [InlineData("2025-12-31")]
     [InlineData("2025-12-15")]
-    public async Task FourthQuarterBalance_FiledAsOne_IsNotReplaced(string date)
+    public async Task FourthQuarterBalance_WithoutAProvenClose_IsTheOneStampedAsTheQuarter(
+        string date
+    )
     {
-        var issuer = await SeedAlexandria();
-        Add(issuer, "CashAndCashEquivalentsAtCarryingValue", date, date, 2025, SecFiscalPeriod.Q4)
-            .Value = 111_000_000m;
+        var issuer = AddIssuer("YEAR");
+        AddYear(issuer, "2025-01-01", "2025-12-31", 2025);
+        AddCash(issuer, "2025-12-31", 2025, 77_000_000m);
+        AddStampedQuarter(issuer, date);
         await DbContext.SaveChangesAsync();
 
-        var history = await Sut().GetFinancialFact("ARE", "cash", fiscalPeriod: "Q4");
-        var comparison = await Sut().CompareFinancialFact(["ARE"], "cash", 2025, "Q4");
+        var history = Rows(await Sut().GetFinancialFact("YEAR", "cash", fiscalPeriod: "Q4"));
+        var comparison = Rows(
+            await Sut().CompareFinancialFact(["YEAR"], "cash", 2025, "Q4"),
+            "| YEAR"
+        );
 
-        Rows(history)
+        history
             .Should()
             .ContainSingle()
             .Which.Should()
             .Contain($"| {date} | 2025 | Q4 | $111,000,000 |");
-        comparison.Should().Contain("$111,000,000").And.NotContain("$549,062,000");
+        comparison
+            .Should()
+            .ContainSingle()
+            .Which.Should()
+            .Contain("$111,000,000")
+            .And.Contain(date);
+    }
+
+    // An amendment alone on record can carry the year before under its own year's stamp.
+    [Fact]
+    public async Task FourthQuarterBalance_OfAnotherYearRestamped_IsNotShown()
+    {
+        var issuer = AddIssuer("LATE");
+        AddYear(issuer, "2024-01-01", "2024-12-31", 2025).Form = DocumentType.TenKa;
+        AddCash(issuer, "2024-12-31", 2025, 66_000_000m).Form = DocumentType.TenKa;
+        AddQuarter(issuer, "2024-07-01", "2024-09-30", 2024, SecFiscalPeriod.Q3);
+        await DbContext.SaveChangesAsync();
+
+        var history = await Sut().GetFinancialFact("LATE", "cash", fiscalPeriod: "Q4");
+        var comparison = await Sut().CompareFinancialFact(["LATE"], "cash", 2025, "Q4");
+
+        Rows(history).Should().BeEmpty();
+        comparison.Should().Contain("LATE (no data)");
     }
 
     // A count the cover dates after the year is stamped with the year too, and is no year-end balance. The split
@@ -188,14 +257,21 @@ public class FinancialFactsToolsFourthQuarterBalanceTests : ParadeDbMcpTestBase
             .And.Contain("YEAR (no data)")
             .And.NotContain("$77,000,000");
         quarter.Should().Contain("2025-12-31").And.Contain("2025-09-27");
-        year.Should()
-            .Contain("$549,062,000")
-            .And.Contain("$35,000,000")
-            .And.Contain("$77,000,000");
+        year.Should().Contain("$549,062,000").And.Contain("$35,000,000").And.Contain("$77,000,000");
     }
 
-    private static List<string> Rows(string table) =>
-        table.Split('\n').Where(line => line.StartsWith("| 20", StringComparison.Ordinal)).ToList();
+    private static List<string> Rows(string table, string start = "| 20") =>
+        table.Split('\n').Where(line => line.StartsWith(start, StringComparison.Ordinal)).ToList();
+
+    private void AddStampedQuarter(EquityIssuer issuer, string date) =>
+        Add(
+            issuer,
+            "CashAndCashEquivalentsAtCarryingValue",
+            date,
+            date,
+            2025,
+            SecFiscalPeriod.Q4
+        ).Value = 111_000_000m;
 
     private async Task<EquityIssuer> SeedAlexandria()
     {

@@ -847,7 +847,7 @@ public class FinancialFactsTools
                     periodFilter == SecFiscalPeriod.Q4
                     && FinancialConceptAliases.IsInstant(concept)
                 )
-                    picked = WithYearEndBalances(
+                    picked = WithFourthQuarterBalances(
                         picked,
                         await QuarterlyBalanceDates.Load(issuerFacts),
                         PickInstantRows(
@@ -1404,38 +1404,27 @@ public class FinancialFactsTools
             .Select(f => f.Restamped(f.FiscalYear, halfYear))
             .ToList();
 
-    // The balance at a quarterly reporter's year end answers for its fourth quarter, in a year without a balance filed
-    // as that quarter's own. Such a balance can share its date with a year's, whose stamp the picked row then carries.
-    private static List<FinancialFact> WithYearEndBalances(
+    // The rows with each fourth quarter's balance settled (QuarterlyBalanceDates), for a read of that quarter alone.
+    // A balance filed as the quarter's own can share its date with the year's, whose stamp the picked row then carries.
+    private static List<FinancialFact> WithFourthQuarterBalances(
         IReadOnlyCollection<FinancialFact> picked,
         IReadOnlyDictionary<(Guid Issuer, int Year), DateOnly> closes,
         IReadOnlyCollection<FinancialFact> filedFourthQuarters
     )
     {
-        var stated = picked
-            .Where(f => f.FiscalPeriod == SecFiscalPeriod.Q4)
-            .Select(f => f.FiscalYear)
-            .ToHashSet();
-        var balances = new List<FinancialFact>();
-        foreach (var balance in picked)
-        {
-            var year = balance.FiscalYear;
-            var closesYear =
-                balance.FiscalPeriod == SecFiscalPeriod.FullYear
-                && !stated.Contains(year)
-                && closes.TryGetValue((balance.EquityIssuerId, year), out var close)
-                && close == balance.PeriodEnd;
-            if (!closesYear)
-            {
-                balances.Add(balance);
-                continue;
-            }
-            var filed = filedFourthQuarters.FirstOrDefault(f =>
-                f.FiscalYear == year && f.PeriodEnd == balance.PeriodEnd
-            );
-            balances.Add(filed ?? balance.Restamped(year, SecFiscalPeriod.Q4));
-        }
-        return balances;
+        var filed = filedFourthQuarters.ToDictionary(f => (f.FiscalYear, f.PeriodEnd));
+        var rows = picked
+            .Select(f => filed.GetValueOrDefault((f.FiscalYear, f.PeriodEnd)) ?? f)
+            .ToList();
+        var quarters = QuarterlyBalanceDates.FourthQuarterBalances(rows, closes);
+        var dates = quarters.Select(f => f.PeriodEnd).ToHashSet();
+        return
+        [
+            .. rows.Where(f =>
+                f.FiscalPeriod != SecFiscalPeriod.Q4 && !dates.Contains(f.PeriodEnd)
+            ),
+            .. quarters,
+        ];
     }
 
     // A balance or share count is one row per as-of date, so a cover-page count and the quarter-end

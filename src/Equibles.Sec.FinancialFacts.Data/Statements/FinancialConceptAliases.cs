@@ -696,9 +696,9 @@ public static class FinancialConceptAliases
     }
 
     /// <summary>
-    /// Whether <paramref name="concepts"/> is the list <see cref="TryResolveReported"/> gives for such an alias.
+    /// Whether <paramref name="concepts"/> is the list <see cref="TryResolveReported"/> gives for an alias <see cref="IsInstant"/> accepts.
     /// </summary>
-    public static bool IsInstant(IReadOnlyList<ConceptRef> concepts) =>
+    public static bool AreInstant(IReadOnlyList<ConceptRef> concepts) =>
         InstantAliases.Any(alias =>
             TryResolveReported(alias, out var instant) && ReferenceEquals(instant, concepts)
         );

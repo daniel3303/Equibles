@@ -49,9 +49,23 @@ public class QuarterlyBalanceDatesTests(ParadeDbFixture fixture) : IAsyncLifetim
     )]
     [InlineData(
         "a national regulator's forms",
-        "NativeForm 2026-03-20 2025-01-01 2025-12-31 2025 FY",
-        "NativeForm 2025-11-14 2025-07-01 2025-09-30 2025 Q3",
-        "NativeForm 2025-11-14 2025-01-01 2025-09-30 2025 Q3"
+        "EsefReport 2026-03-20 2025-01-01 2025-12-31 2025 FY",
+        "EsefReport 2025-11-14 2025-07-01 2025-09-30 2025 Q3",
+        "EsefReport 2025-11-14 2025-01-01 2025-09-30 2025 Q3"
+    )]
+    [InlineData(
+        "an older year a lone amendment restamped",
+        "10-K/A 2026-03-02 2024-01-01 2024-12-31 2025 FY",
+        "10-Q 2024-10-27 2024-07-01 2024-09-30 2024 Q3",
+        Year2025,
+        ThirdQuarter
+    )]
+    [InlineData(
+        "a half-year reporter's first quarter beside one in the year",
+        "20-F 2026-03-26 2025-01-01 2025-12-31 2025 FY",
+        "6-K 2025-08-20 2025-01-01 2025-06-30 2025 Q2",
+        "6-K 2025-11-20 2025-07-01 2025-09-30 2025 Q3",
+        "6-K 2026-05-20 2026-01-01 2026-03-31 2026 Q1"
     )]
     public async Task Load_MeasuredYearOfAQuarterlyReporter_IsItsClose(
         string because,
@@ -129,6 +143,38 @@ public class QuarterlyBalanceDatesTests(ParadeDbFixture fixture) : IAsyncLifetim
         "10-K 2025-12-20 2025-01-01 2025-12-31 2025 FY",
         ThirdQuarter
     )]
+    [InlineData(
+        "the amendment restamps the year before",
+        "10-K/A 2026-03-02 2024-01-01 2024-12-31 2025 FY",
+        "10-Q 2024-10-27 2024-07-01 2024-09-30 2024 Q3"
+    )]
+    [InlineData(
+        "the amendment restamps a year before that ended in early January",
+        "10-K/A 2026-03-02 2023-12-31 2025-01-04 2025 FY",
+        "10-Q 2024-10-27 2024-06-30 2024-09-28 2024 Q3"
+    )]
+    [InlineData(
+        "the company reported half-years and only then quarters",
+        "20-F 2026-03-26 2025-01-01 2025-12-31 2025 FY",
+        "6-K 2025-08-20 2025-01-01 2025-06-30 2025 Q2",
+        "6-K 2026-05-20 2026-01-01 2026-03-31 2026 Q1"
+    )]
+    [InlineData(
+        "a transition period of one month carries the same year",
+        "10-K 2025-08-20 2024-07-01 2025-06-30 2025 FY",
+        "10-KT 2025-10-20 2025-07-01 2025-07-31 2025 FY",
+        "10-Q 2025-04-27 2025-01-01 2025-03-31 2025 Q3"
+    )]
+    [InlineData(
+        "no regulator's form is known by that name",
+        "UnknownForm 2026-03-20 2025-01-01 2025-12-31 2025 FY",
+        "UnknownForm 2025-11-14 2025-07-01 2025-09-30 2025 Q3"
+    )]
+    [InlineData(
+        "the quarter is on a form no regulator has",
+        Year2025,
+        "UnknownForm 2025-11-14 2025-07-01 2025-09-30 2025 Q3"
+    )]
     public async Task Load_WithoutThatProof_HasNoDate(string because, params string[] filed)
     {
         var issuer = await Seed(filed);
@@ -136,6 +182,31 @@ public class QuarterlyBalanceDatesTests(ParadeDbFixture fixture) : IAsyncLifetim
         var dates = await Load(issuer);
 
         dates.Should().NotContainKey((issuer, 2025), because);
+    }
+
+    // A 52/53-week year can close in the first days of January and is named for the year before.
+    [Fact]
+    public async Task Load_YearsClosingInEarlyJanuary_KeepTheirOwnYears()
+    {
+        var issuer = await Seed(
+            "10-K 2025-02-20 2023-12-31 2025-01-04 2024 FY",
+            "10-Q 2024-10-27 2024-06-30 2024-09-28 2024 Q3",
+            "10-K 2026-02-20 2025-01-05 2026-01-03 2025 FY",
+            "10-K 2026-02-20 2023-12-31 2025-01-04 2025 FY",
+            "10-Q 2025-10-27 2025-06-29 2025-09-27 2025 Q3"
+        );
+
+        var dates = await Load(issuer);
+
+        dates
+            .Should()
+            .BeEquivalentTo(
+                new Dictionary<(Guid Issuer, int Year), DateOnly>
+                {
+                    [(issuer, 2024)] = new(2025, 1, 4),
+                    [(issuer, 2025)] = new(2026, 1, 3),
+                }
+            );
     }
 
     [Fact]
@@ -216,7 +287,10 @@ public class QuarterlyBalanceDatesTests(ParadeDbFixture fixture) : IAsyncLifetim
                         parts[5] == "FY"
                             ? SecFiscalPeriod.FullYear
                             : Enum.Parse<SecFiscalPeriod>(parts[5]),
-                    Form = DocumentType.FromDisplayName(parts[0]) ?? new DocumentType(parts[0]),
+                    Form =
+                        DocumentType.FromDisplayName(parts[0])
+                        ?? DocumentType.FromValue(parts[0])
+                        ?? new DocumentType(parts[0]),
                     FiledDate = Day(parts[1]),
                     AccessionNumber = $"{parts[0]}-{parts[1]}",
                 }
