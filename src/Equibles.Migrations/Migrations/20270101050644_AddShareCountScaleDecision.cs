@@ -36,7 +36,7 @@ namespace Equibles.Migrations.Migrations
                     Family = table.Column<int>(type: "integer", nullable: false),
                     Outcome = table.Column<int>(type: "integer", nullable: false),
                     Reason = table.Column<int>(type: "integer", nullable: false),
-                    Factor = table.Column<decimal>(type: "numeric", nullable: false),
+                    Factor = table.Column<decimal>(type: "numeric", nullable: true),
                     ProvenValue = table.Column<decimal>(type: "numeric", nullable: true),
                     Evidence = table.Column<string>(type: "jsonb", nullable: false),
                     RuleVersion = table.Column<int>(type: "integer", nullable: false),

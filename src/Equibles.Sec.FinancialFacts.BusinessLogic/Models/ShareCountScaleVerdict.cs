@@ -17,6 +17,15 @@ public sealed record ShareCountScaleVerdict(
     ShareCountScaleGuardReading Guard
 )
 {
+    /// <summary>
+    /// The figures that support the count as filed: earnings with their earnings per share, cover page counts, or the other
+    /// counts of the programme. Any of them stops a correction.
+    /// </summary>
+    public IReadOnlyList<ShareCountFigure> ForFiled { get; init; } = [];
+
+    /// <summary>The splits recorded by the first day, which were looked at for one as large as the scale.</summary>
+    public IReadOnlyList<ShareCountSplit> Splits { get; init; } = [];
+
     /// <summary>The first day on which what had been filed supports the verdict.</summary>
     public DateOnly KnownFrom { get; init; }
 

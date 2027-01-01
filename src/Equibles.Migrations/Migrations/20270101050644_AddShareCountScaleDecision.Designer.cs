@@ -14,7 +14,7 @@ using Pgvector;
 namespace Equibles.Migrations.Migrations
 {
     [DbContext(typeof(EquiblesFinancialDbContext))]
-    [Migration("20270101035026_AddShareCountScaleDecision")]
+    [Migration("20270101050644_AddShareCountScaleDecision")]
     partial class AddShareCountScaleDecision
     {
         /// <inheritdoc />
@@ -11225,7 +11225,7 @@ namespace Equibles.Migrations.Migrations
                         .IsRequired()
                         .HasColumnType("jsonb");
 
-                    b.Property<decimal>("Factor")
+                    b.Property<decimal?>("Factor")
                         .HasColumnType("numeric");
 
                     b.Property<int>("Family")

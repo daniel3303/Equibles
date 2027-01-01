@@ -18,7 +18,7 @@ namespace Equibles.Sec.FinancialFacts.BusinessLogic;
 public static class ShareCountScale
 {
     /// <summary>Recorded with each decision; raise it when a verdict can change on the same filings.</summary>
-    public const int Version = 2;
+    public const int Version = 3;
 
     public const string CoverCount = "EntityCommonStockSharesOutstanding";
 
@@ -56,6 +56,7 @@ public static class ShareCountScale
     private const int MaxCumulativeSpanDays = FiscalPeriodSpanDays.MaxAnnual;
     private const int CentPlaces = 2;
     private const int MaxZeros = 6;
+    private const int MaxPlaces = 6;
 
     // A figure of one or two digits is rounded by more than this, and then it is near too many others to prove one.
     private const decimal MostRounding = 0.05m;
@@ -194,6 +195,9 @@ public static class ShareCountScale
                     ? JudgeWeighted(count, issuer)
                     : JudgeRepurchased(count, issuer);
                 open.TryGetValue(count, out var before);
+                // Figures that stand by a count nobody doubted before are no news. After a doubt they say why it ended.
+                if (before == null && IsCleared(verdict))
+                    verdict = null;
                 if (
                     before?.Outcome == verdict?.Outcome
                     && before?.Reason == verdict?.Reason
@@ -211,12 +215,19 @@ public static class ShareCountScale
         return verdicts;
     }
 
+    private static bool IsCleared(ShareCountScaleVerdict verdict) =>
+        verdict
+            is {
+                Outcome: ShareCountScaleOutcome.AsFiled,
+                Reason: ShareCountScaleReason.FiledValueSupported
+            };
+
     // The issuer's filings as they stood on a day.
     private sealed record Issuer(
         ILookup<(string Tag, DateOnly Start, DateOnly End), ShareCountFigure> ByPeriod,
         ILookup<string, ShareCountFigure> ByTag,
         List<ShareCountSplit> Splits,
-        // With the announced and the later ones, which today's prices are adjusted for.
+        // Later ones too: today's prices can be adjusted for a split the day had not seen.
         List<ShareCountSplit> EverySplit,
         Dictionary<string, ShareCountFiling> Filings,
         Func<DateOnly, DateOnly, decimal?> TypicalClose
@@ -267,20 +278,19 @@ public static class ShareCountScale
     {
         var pairs = EarningsPairs(count, issuer);
         var own = pairs.Where(pair => pair.PerShare.Accession == count.Accession).ToList();
+        // Every filing's earnings have a say for the count as filed, whatever its own filing proves against it. A filing that
+        // tags its whole table of earnings per share in thousands vouches for a wrong count too: that one waits, refused.
+        var supporting = pairs.Where(pair => Gives(pair, count, 1m)).ToList();
         var proofs = EarningsProofs(count, own, ownFiling: true);
-        // A filing that tags its whole table of earnings per share in thousands vouches for the wrong count, and states the
-        // full income elsewhere. One whose figures all vouch for the count settles it: whatever disagrees is wrong.
-        var filedHolds = own.Any(pair => Gives(pair, count, 1m));
         if (proofs.Count == 0)
         {
-            var others = pairs.Except(own).ToList();
-            if (filedHolds || others.Any(pair => Gives(pair, count, 1m)))
-                return null;
-            proofs = EarningsProofs(count, others, ownFiling: false);
+            // Another filing's earnings are heard against the count only where none support it.
+            if (supporting.Count == 0)
+                proofs = EarningsProofs(count, pairs, ownFiling: false);
         }
-        // Only the count's own earnings pair with a cover page: an earlier filing's can share its basis with the cover against
-        // a count that was restated since. A filing whose own figures disagree proves nothing with one.
-        else if (!filedHolds)
+        else
+            // Only the count's own earnings pair with a cover page: an earlier filing's can share its basis with the cover
+            // against a count that was restated since.
             proofs.AddRange(
                 proofs
                     .Select(proof => proof.Factor)
@@ -289,16 +299,35 @@ public static class ShareCountScale
                     .Where(proof => proof != null)
                     .ToList()
             );
-        proofs.AddRange(ComparativeProofs(count, SameBasis[count.Tag], issuer));
+        var comparatives = ComparativeProofs(count, SameBasis[count.Tag], issuer).ToList();
+        var forFiled = supporting
+            .SelectMany(pair => new[] { pair.Income, pair.PerShare })
+            .Distinct()
+            .ToList();
+        // No earnings speak against the count and some speak for it: the other count is the wrong side.
+        if (proofs.Count == 0 && forFiled.Count > 0)
+            return Cleared(ShareCountFamily.WeightedAverage, count, comparatives, forFiled, issuer);
+        proofs.AddRange(comparatives);
+        if (proofs.Count > 0)
+            forFiled.AddRange(
+                Covers(issuer)
+                    .Where(cover => IsNear(cover, count))
+                    .Where(cover =>
+                        proofs.Any(proof =>
+                            Nearer(cover.Value, count.Value, count.Value * proof.Factor)
+                            == ShareCountScaleGuard.SpeaksForFiled
+                        )
+                    )
+            );
         return Settle(
             ShareCountFamily.WeightedAverage,
             count,
             proofs,
-            filedHolds,
+            forFiled,
             issuer,
             (factor, used) =>
                 CoverGuard(count, factor, issuer) is var cover
-                && (cover.Says != ShareCountScaleGuard.Silent || filedHolds)
+                && (cover.Says != ShareCountScaleGuard.Silent || supporting.Count > 0)
                     ? cover
                     : EarningsGuard(count, factor, used, issuer)
         );
@@ -324,18 +353,44 @@ public static class ShareCountScale
             ShareCountFamily.Repurchased,
             count,
             proofs,
-            // A filer that misstates every period alike confirms the wrong count with itself.
-            filedHolds: components.Any(component => component.Agrees(count, 1m)),
+            // A filer that misstates every period alike confirms the wrong count with itself, and then no one scale is
+            // proven.
+            components
+                .Where(component => component.Agrees(count, 1m))
+                .SelectMany(component => component.Figures)
+                .Distinct()
+                .ToList(),
             issuer,
             (factor, _) => PriceGuard(count, factor, issuer)
         );
     }
 
+    private static ShareCountScaleVerdict Cleared(
+        ShareCountFamily family,
+        ShareCountFigure count,
+        List<ShareCountScaleProof> proofs,
+        List<ShareCountFigure> forFiled,
+        Issuer issuer
+    ) =>
+        new(
+            family,
+            count,
+            ShareCountScaleOutcome.AsFiled,
+            ShareCountScaleReason.FiledValueSupported,
+            null,
+            proofs,
+            ShareCountScaleGuardReading.Silent
+        )
+        {
+            ForFiled = forFiled,
+            Splits = issuer.Splits,
+        };
+
     private static ShareCountScaleVerdict Settle(
         ShareCountFamily family,
         ShareCountFigure count,
         List<ShareCountScaleProof> proofs,
-        bool filedHolds,
+        List<ShareCountFigure> forFiled,
         Issuer issuer,
         Func<decimal, List<ShareCountScaleProof>, ShareCountScaleGuardReading> guardOf
     )
@@ -363,7 +418,11 @@ public static class ShareCountScale
                 null,
                 [.. byFactor.OrderBy(group => group.Key).Select(group => group.First())],
                 ShareCountScaleGuardReading.Silent
-            );
+            )
+            {
+                ForFiled = forFiled,
+                Splits = issuer.Splits,
+            };
 
         var factor = byFactor[0].Key;
         var pair = IndependentPair(proofs);
@@ -375,12 +434,18 @@ public static class ShareCountScale
             : guard.Says == ShareCountScaleGuard.SpeaksForFiled
                 ? (ShareCountScaleOutcome.AsFiled, ShareCountScaleReason.GuardSpeaksForFiled)
             // One proof is one figure against others, and any of them can be the wrong side: only a guard tells.
-            : guard.Says == ShareCountScaleGuard.Silent && (filedHolds || pair == null)
+            : guard.Says == ShareCountScaleGuard.Silent && (forFiled.Count > 0 || pair == null)
                 ? (ShareCountScaleOutcome.AsFiled, ShareCountScaleReason.Undecided)
+            : pair != null && forFiled.Count > 0
+                ? (ShareCountScaleOutcome.Refused, ShareCountScaleReason.FiledValueSupported)
             : pair != null
                 ? (ShareCountScaleOutcome.ReadAtProvenScale, ShareCountScaleReason.TwoProofs)
             : (ShareCountScaleOutcome.Refused, ShareCountScaleReason.OneProof);
-        return new ShareCountScaleVerdict(family, count, outcome, reason, factor, used, guard);
+        return new ShareCountScaleVerdict(family, count, outcome, reason, factor, used, guard)
+        {
+            ForFiled = forFiled,
+            Splits = issuer.Splits,
+        };
     }
 
     // Two proofs of different kinds that no filing takes part in twice: one filing that misstates everything alike would
@@ -412,7 +477,7 @@ public static class ShareCountScale
     {
         var proposal = count.Value * factor;
         var window = Covers(issuer)
-            .Where(cover => Math.Abs(Span(count.End, cover.End)) <= MaxCoverDistanceDays)
+            .Where(cover => IsNear(cover, count))
             .OrderBy(cover => cover.End >= count.Start && cover.End <= count.End ? 0 : 1)
             .ThenBy(cover => Math.Abs(Span(count.End, cover.End)))
             .ThenBy(cover => cover.Filed)
@@ -427,6 +492,7 @@ public static class ShareCountScale
             return null;
         var proof = window.Find(cover =>
             cover.Accession != count.Accession
+            && !cover.IsAmendment
             && cover.End <= cover.Filed
             && window.Count(other => other.Accession == cover.Accession) == 1
             && IsOneClass(count, cover, issuer)
@@ -441,22 +507,35 @@ public static class ShareCountScale
             : new ShareCountScaleProof(ShareCountScaleProofKind.CoverCount, factor, false, [proof])
             {
                 Checked = [.. window.Where(cover => cover != proof)],
+                Filings = [.. Between(count, proof, issuer)],
             };
     }
 
-    // Both filings were read with their dimensions, and neither they nor any other read between them states a class.
+    private static bool IsNear(ShareCountFigure cover, ShareCountFigure count) =>
+        Math.Abs(Span(count.End, cover.End)) <= MaxCoverDistanceDays;
+
+    // Both filings were read with their dimensions, and neither they nor any other known between them states a class.
     private static bool IsOneClass(ShareCountFigure count, ShareCountFigure cover, Issuer issuer)
     {
         bool IsRead(string accession) =>
             issuer.Filings.TryGetValue(accession, out var filing) && filing.IsRead;
-        var from = Earlier(count.Filed, cover.Filed);
-        var to = Later(count.Filed, cover.Filed);
         return IsRead(count.Accession)
             && IsRead(cover.Accession)
-            && !issuer.Filings.Values.Any(filing =>
-                filing.StatesClasses && filing.Filed >= from && filing.Filed <= to
-            );
+            && !Between(count, cover, issuer).Any(filing => filing.StatesClasses);
     }
+
+    private static IEnumerable<ShareCountFiling> Between(
+        ShareCountFigure count,
+        ShareCountFigure cover,
+        Issuer issuer
+    ) =>
+        issuer
+            .Filings.Values.Where(filing =>
+                filing.Filed >= Earlier(count.Filed, cover.Filed)
+                && filing.Filed <= Later(count.Filed, cover.Filed)
+            )
+            .OrderBy(filing => filing.Filed)
+            .ThenBy(filing => filing.Accession, StringComparer.Ordinal);
 
     private static DateOnly Earlier(DateOnly left, DateOnly right) => left < right ? left : right;
 
@@ -627,27 +706,47 @@ public static class ShareCountScale
         return components;
     }
 
+    // A cover page count is of one day. One tagged with a span is no such count, whatever day the span ends on.
     private static IEnumerable<ShareCountFigure> Covers(Issuer issuer) =>
         issuer
             .ByTag[CoverCount]
-            .Where(figure => figure.Unit == Shares && figure.Value is > 0 and < Uncountable);
+            .Where(figure =>
+                figure.IsInstant && figure.Unit == Shares && figure.Value is > 0 and < Uncountable
+            );
 
-    // The cover page count of the count's own filing, or of the one filed nearest to it: an interim report abroad has none.
-    private static ShareCountFigure Cover(ShareCountFigure count, Issuer issuer) =>
-        Covers(issuer)
-            .OrderBy(figure => figure.Accession == count.Accession ? 0 : 1)
-            .ThenBy(figure => Math.Abs(Span(count.Filed, figure.Filed)))
-            .ThenByDescending(figure => figure.Value)
-            .ThenBy(figure => figure.Accession, StringComparer.Ordinal)
-            .FirstOrDefault();
+    // The cover page count of the count's own filing, or of the original filed nearest to it: an interim report abroad has
+    // none.
+    private static (ShareCountFigure Cover, List<ShareCountFigure> From) CoverOf(
+        ShareCountFigure count,
+        Issuer issuer
+    )
+    {
+        var own = Covers(issuer)
+            .Where(figure => figure.Accession == count.Accession)
+            .OrderByDescending(figure => figure.Value)
+            .ToList();
+        var from =
+            own.Count > 0
+                ? own
+                : Covers(issuer)
+                    .Where(figure => !figure.IsAmendment)
+                    .OrderBy(figure => Math.Abs(Span(count.Filed, figure.Filed)))
+                    .ThenByDescending(figure => figure.Value)
+                    .ThenBy(figure => figure.Accession, StringComparer.Ordinal)
+                    .ToList();
+        return (from.FirstOrDefault(), from);
+    }
 
     private static ShareCountScaleGuardReading CoverGuard(
         ShareCountFigure count,
         decimal factor,
         Issuer issuer
     ) =>
-        Cover(count, issuer) is { } cover
+        CoverOf(count, issuer) is { Cover: { } cover, From: var from }
             ? new(Nearer(cover.Value, count.Value, count.Value * factor), [cover])
+            {
+                ChosenFrom = from,
+            }
             : ShareCountScaleGuardReading.Silent;
 
     // A filer of several classes states no one cover count. Then the earnings and the earnings per share that contradict
@@ -665,8 +764,12 @@ public static class ShareCountScale
         );
         if (earnings == null)
             return ShareCountScaleGuardReading.Silent;
-        var usual = earnings.Figures.Select(figure => Usual(figure, issuer)).ToList();
-        var cover = Cover(count, issuer);
+        var others = earnings.Figures.Select(figure => Others(figure, issuer)).ToList();
+        // The middle one by size is the usual one.
+        var usual = others
+            .Select(figures => figures.Count == 0 ? null : figures[figures.Count / 2])
+            .ToList();
+        var (cover, covers) = CoverOf(count, issuer);
         List<ShareCountFigure> read =
         [
             .. usual.Where(figure => figure != null),
@@ -686,13 +789,15 @@ public static class ShareCountScale
         return new(
             speaks ? ShareCountScaleGuard.SpeaksForProven : ShareCountScaleGuard.Silent,
             read
-        );
+        )
+        {
+            ChosenFrom = [.. others.SelectMany(figures => figures), .. covers],
+        };
     }
 
-    // The middle one, by size, of what the issuer's other filings state on the same line.
-    private static ShareCountFigure Usual(ShareCountFigure figure, Issuer issuer)
-    {
-        var others = issuer
+    // What the issuer's other filings state on the same line, by size.
+    private static List<ShareCountFigure> Others(ShareCountFigure figure, Issuer issuer) =>
+        issuer
             .ByTag[figure.Tag]
             .Where(other =>
                 other.Accession != figure.Accession && other.Unit == figure.Unit && other.Value != 0
@@ -703,8 +808,6 @@ public static class ShareCountScale
             .ThenBy(other => other.Start)
             .ThenBy(other => other.End)
             .ToList();
-        return others.Count == 0 ? null : others[others.Count / 2];
-    }
 
     // What one share cost in the count's own filing, against a typical close of the period.
     private static ShareCountScaleGuardReading PriceGuard(
@@ -727,19 +830,22 @@ public static class ShareCountScale
             .FirstOrDefault(figure => figure != null);
         if (
             cost == null
-            || issuer.TypicalClose?.Invoke(count.Start, count.End) is not { } today
-            || today <= 0m
+            || issuer.TypicalClose?.Invoke(count.Start, count.End) is not { } stored
+            || stored <= 0m
         )
             return ShareCountScaleGuardReading.Silent;
-        // The filing counts shares as they stood when it was filed; the close is on today's.
-        var close = issuer
-            .EverySplit.Where(split => split.Effective > count.Filed)
-            .Aggregate(today, (price, split) => price * split.Ratio);
-        return new(
-            Nearer(Math.Abs(cost.Value) / close, count.Value, count.Value * factor),
-            [cost],
-            close
-        );
+        // The filing counts shares as they stood when it was filed. Only the splits the stored closes carry come out again:
+        // one that is announced, or that the prices still wait for, never moved a past close.
+        var takenOut = issuer
+            .EverySplit.Where(split => split.InPrices && split.Effective > count.Filed)
+            .ToList();
+        var close = takenOut.Aggregate(stored, (price, split) => price * split.Ratio);
+        return new(Nearer(Math.Abs(cost.Value) / close, count.Value, count.Value * factor), [cost])
+        {
+            StoredClose = stored,
+            Close = close,
+            TakenOut = takenOut,
+        };
     }
 
     private static ShareCountScaleGuard Nearer(decimal expected, decimal filed, decimal proven)
@@ -751,7 +857,9 @@ public static class ShareCountScale
             : ShareCountScaleGuard.Silent;
     }
 
-    // Any run of recorded splits, in either direction, that is about as large as the scale.
+    // Any run of recorded splits about as large as the scale, in either direction. One after every filing here explains
+    // nothing by its size alone: only a filing drawn up shortly before it can state the new shares already, so the side that
+    // would have to be on them has to be that young.
     private static bool IsSplit(
         ShareCountFigure count,
         decimal factor,
@@ -759,21 +867,22 @@ public static class ShareCountScale
         List<ShareCountSplit> splits
     )
     {
-        var last = proofs
-            .Select(proof => proof.KnownOn)
-            .Append(count.Filed)
-            .Max()
-            .AddDays(SplitNoticeDays);
-        var inReach = splits
-            .Where(split => split.Effective >= count.Start && split.Effective <= last)
-            .ToList();
+        var last = proofs.Select(proof => proof.KnownOn).Append(count.Filed).Max();
+        var inReach = splits.Where(split => split.Effective >= count.Start).ToList();
         for (var first = 0; first < inReach.Count; first++)
         {
             var ratio = 1m;
             foreach (var split in inReach.Skip(first))
             {
                 ratio *= split.Ratio;
-                if (Within(ratio, factor, SplitBand) || Within(1m / ratio, factor, SplitBand))
+                bool CanStateIt(ShareCountFigure figure) =>
+                    split.Effective <= last
+                    || split.Effective <= figure.Filed.AddDays(SplitNoticeDays);
+                if (
+                    Within(ratio, factor, SplitBand)
+                        && proofs.Exists(proof => proof.Figures.All(CanStateIt))
+                    || Within(1m / ratio, factor, SplitBand) && CanStateIt(count)
+                )
                     return true;
             }
         }
@@ -789,43 +898,56 @@ public static class ShareCountScale
 
     private static int Span(DateOnly start, DateOnly end) => end.DayNumber - start.DayNumber;
 
-    // Half the last digit a figure is stated to. Its own zeros say how far it is rounded, since Company Facts carries no
-    // precision, and a filed rounding only narrows that: a count tagged in the wrong scale can claim one coarser than
+    // Half the last digit a figure is stated to. A filed precision of zero or more places is exact to that place, and INF to
+    // the last digit written. Where none is filed, which Company Facts never says, the figure's own zeros tell how far it is
+    // rounded. A filed rounding to thousands only narrows that: a count tagged in the wrong scale can claim one coarser than
     // itself.
     private static decimal Rounding(ShareCountFigure figure)
     {
-        var places = Places(figure.Value);
-        if (places > 0)
-            return Math.Min(1m / Power(places) / 2m, Math.Abs(figure.Value) * MostRounding);
-        var most = figure.Decimals is < 0 ? Math.Min(-figure.Decimals.Value, MaxZeros) : MaxZeros;
-        var zeros = 0;
-        for (
-            var value = Math.Abs(figure.Value);
-            zeros < most && value != 0 && value % 10m == 0;
-            value /= 10m
-        )
-            zeros++;
-        return Math.Min(Power(zeros) / 2m, Math.Abs(figure.Value) * MostRounding);
+        var written = Places(figure.Value);
+        var half = figure.Decimals switch
+        {
+            int.MaxValue => 1m / Power(written) / 2m,
+            >= 0 => 1m / Power(Math.Min(figure.Decimals.Value, MaxPlaces)) / 2m,
+            _ when written > 0 => 1m / Power(written) / 2m,
+            var rounded => Power(Zeros(figure.Value, -(rounded ?? -MaxZeros))) / 2m,
+        };
+        return Math.Min(half, Math.Abs(figure.Value) * MostRounding);
     }
 
-    // Earnings per share are printed to the cent, or finer where the filing shows one that is.
-    private static decimal PerShareRounding(ShareCountFigure perShare, Issuer issuer) =>
-        1m
-        / Power(
-            issuer
-                .ByTag[perShare.Tag]
-                .Where(figure => figure.Accession == perShare.Accession)
-                .Select(figure => Places(figure.Value))
-                .Append(CentPlaces)
-                .Max()
-        )
-        / 2m;
+    // Earnings per share filed to some place are exact to it. Otherwise they are printed to the cent, or finer where the
+    // filing shows one that is.
+    private static decimal PerShareRounding(ShareCountFigure perShare, Issuer issuer)
+    {
+        var places =
+            perShare.Decimals is { } filed and >= 0 and <= MaxPlaces
+            && filed >= Places(perShare.Value)
+                ? filed
+                : issuer
+                    .ByTag[perShare.Tag]
+                    .Where(figure => figure.Accession == perShare.Accession)
+                    .Select(figure => Places(figure.Value))
+                    .Append(CentPlaces)
+                    .Max();
+        return 1m / Power(places) / 2m;
+    }
+
+    private static int Zeros(decimal value, int most)
+    {
+        var zeros = 0;
+        while (zeros < Math.Min(most, MaxZeros) && value != 0 && value % 10m == 0)
+        {
+            value /= 10m;
+            zeros++;
+        }
+        return zeros;
+    }
 
     private static int Places(decimal value)
     {
         value = Math.Abs(value);
         var places = 0;
-        while (places < MaxZeros && value != decimal.Truncate(value))
+        while (places < MaxPlaces && value != decimal.Truncate(value))
         {
             value *= 10m;
             places++;

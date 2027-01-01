@@ -12,7 +12,8 @@ using Equibles.FinancialFactsReplay;
 // share-counts is a shadow run by hand: what ShareCountScale would correct and refuse, changing nothing:
 //   share-counts --corpus companyfacts.zip --out dir [--splits splits.csv] [--closes closes.csv] [--filings filings.csv]
 //   filings.csv: cik,accession,filed,read,states_classes (1 or 0); a cover count proves nothing without it
-//   splits.csv: cik,date,ratio      closes.csv: cik,start,end,close (a typical close, today's share basis)
+//   --rows rows.tsv instead of --corpus reads stored figures with their precision (StoredRows), as the gate does
+//   splits.csv: cik,date,ratio,in_prices      closes.csv: cik,start,end,close (a typical close, today's share basis)
 // Optional: --workers N, --only CIK[,CIK...], --skip CIK[,CIK...], --filer-minutes M (default 10),
 // --acknowledged file, --base-label, --head-label.
 // Exit codes: 0 passed, 1 unacknowledged violations or a filer the head cannot finish, 2 the replay
@@ -139,17 +140,29 @@ static int ShareCounts(ReplayOptions options, Stopwatch clock)
         options.Get("filings")
     );
     var unreadable = 0;
-    ForEachFiler(
-        options,
-        clock,
-        (_, filer) =>
-        {
-            if (filer == null)
-                Interlocked.Increment(ref unreadable);
-            else
-                replay.Add(filer);
-        }
-    );
+    if (options.Get("rows") is { } rows)
+        Parallel.ForEach(
+            StoredRows.Read(rows),
+            new ParallelOptions
+            {
+                MaxDegreeOfParallelism = int.Parse(
+                    options.Get("workers") ?? Environment.ProcessorCount.ToString()
+                ),
+            },
+            filer => replay.Add(filer)
+        );
+    else
+        ForEachFiler(
+            options,
+            clock,
+            (_, filer) =>
+            {
+                if (filer == null)
+                    Interlocked.Increment(ref unreadable);
+                else
+                    replay.Add(filer);
+            }
+        );
     var outDir = Directory.CreateDirectory(options.Required("out")).FullName;
     File.WriteAllLines(Path.Combine(outDir, "share-counts.tsv"), replay.Rows());
     Console.WriteLine(replay.Summary());

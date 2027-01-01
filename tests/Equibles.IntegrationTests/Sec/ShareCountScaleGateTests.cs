@@ -55,14 +55,17 @@ public class ShareCountScaleGateTests : ParadeDbMcpTestBase
     }
 
     // The 10-Q that tags the count in thousands, and the one a year later that tags it in full.
-    private Task FileThen() =>
-        File(
+    private async Task FileThen()
+    {
+        await File(
             Then,
             (Basic, "shares", 167_321m, 0),
             ("EarningsPerShareBasic", "USD/shares", 0.27m, 2),
-            ("NetIncomeLoss", "USD", 45_653_000m, -3),
-            (ShareCountScale.CoverCount, "shares", 168_712_220m, 0)
+            ("NetIncomeLoss", "USD", 45_653_000m, -3)
         );
+        var day = new DateOnly(2025, 7, 30);
+        await Add(Then, ShareCountScale.CoverCount, "shares", day, day, 168_712_220m, 0);
+    }
 
     private Task FileLater() => File(Later, (Basic, "shares", 167_321_000m, -3));
 
@@ -193,6 +196,189 @@ public class ShareCountScaleGateTests : ParadeDbMcpTestBase
         (await Ledger()).Should().HaveCount(2).And.OnlyContain(row => row.EndedAt == null);
     }
 
+    // The filing now states what the gate had proven. Its precision, or the import's word, says the value is its own: nothing
+    // contradicts it, and an undo must not put the old mistake back.
+    [Theory]
+    [InlineData(-3, false)]
+    [InlineData(null, true)]
+    public async Task Undo_AfterAnImportThatStatesTheProvenValue_KeepsIt(
+        int? decimals,
+        bool toldByTheImport
+    )
+    {
+        await FileThen();
+        await FileLater();
+        await Settle(Both);
+        await DbContext
+            .Set<FinancialFact>()
+            .Where(fact =>
+                fact.AccessionNumber == Then.Accession && fact.FinancialConcept.Tag == Basic
+            )
+            .ExecuteUpdateAsync(setters =>
+                setters
+                    .SetProperty(fact => fact.Value, 167_321_000m)
+                    .SetProperty(fact => fact.Decimals, decimals)
+            );
+        FinancialFact[] imported = toldByTheImport ? [await Fact(Then)] : [];
+
+        if (toldByTheImport)
+        {
+            await Settle(Both, imported);
+            (await Ledger())
+                .Where(row => row.AccessionNumber == Then.Accession)
+                .Should()
+                .OnlyContain(row => row.EndedAt != null);
+        }
+        await Undo(Both);
+
+        (await Count(Then)).Should().Be(167_321_000m);
+        (await Fact(Then)).Decimals.Should().Be(decimals);
+    }
+
+    // The refused fact's filing text was deleted before a later filing corrected it.
+    [Fact]
+    public async Task Settle_RefusalCorrectedAfterItsDocumentIsGone_StoresTheCountWithoutTheLink()
+    {
+        var document = new Document
+        {
+            EquityIssuerId = _issuer.Id,
+            Content = new Equibles.Media.Data.Models.File(),
+            DocumentType = DocumentType.TenQ,
+            ReportingDate = Then.Filed,
+            ReportingForDate = HalfEnd,
+            AccessionNumber = Then.Accession,
+        };
+        DbContext.Add(document);
+        await FileThen();
+        await DbContext
+            .Set<FinancialFact>()
+            .Where(fact => fact.AccessionNumber == Then.Accession)
+            .ExecuteUpdateAsync(setters =>
+                setters.SetProperty(fact => fact.DocumentId, document.Id)
+            );
+        await Settle(Both);
+        (await Count(Then)).Should().BeNull();
+        await DbContext
+            .Set<FinancialFact>()
+            .Where(fact => fact.DocumentId == document.Id)
+            .ExecuteUpdateAsync(setters =>
+                setters.SetProperty(fact => fact.DocumentId, (Guid?)null)
+            );
+        await DbContext.Set<Document>().Where(row => row.Id == document.Id).ExecuteDeleteAsync();
+
+        await FileLater();
+        await Settle(Both);
+
+        var fact = await Fact(Then);
+        fact.Value.Should().Be(167_321_000m);
+        fact.DocumentId.Should().BeNull();
+    }
+
+    // The refusal of October 2026 rests on a close of 68 dollars, and no consolidation that the stored closes do not carry
+    // may touch it. One they carry comes out again, and is the same evidence.
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task Settle_ConsolidationAfterTheFiling_LeavesThePastDecisionAlone(
+        bool effective,
+        bool inPrices
+    )
+    {
+        await FileRepurchases();
+        await Settle(Both);
+        var before = (await Ledger()).Select(Row).ToList();
+        (await Ledger())
+            .Should()
+            .ContainSingle()
+            .Which.Outcome.Should()
+            .Be(ShareCountScaleOutcome.Refused);
+
+        var day = effective ? new DateOnly(2026, 11, 16) : new DateOnly(2030, 1, 2);
+        DbContext.Add(
+            new StockSplit
+            {
+                EquityIssuerId = _issuer.Id,
+                EquityListingId = _issuer.Presentation.EquityListingId,
+                PriceSeriesTicker = "ACAD",
+                EffectiveDate = day,
+                Numerator = 1m,
+                Denominator = 1_000m,
+                PriceAdjustmentAppliedTime = inPrices
+                    ? day.AddDays(2).ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc)
+                    : null,
+            }
+        );
+        await DbContext.SaveChangesAsync();
+        if (inPrices)
+            await DbContext
+                .Set<EquityDailyStockPrice>()
+                .ExecuteUpdateAsync(setters => setters.SetProperty(bar => bar.Close, 68_000m));
+
+        (await Settle(Both)).Should().Be(0);
+        (await Ledger()).Select(Row).Should().BeEquivalentTo(before);
+    }
+
+    private static object Row(ShareCountScaleDecision row) =>
+        new
+        {
+            row.Id,
+            row.Outcome,
+            row.Evidence,
+            row.KnownFrom,
+            row.KnownUntil,
+            row.DecidedAt,
+            row.EndedAt,
+        };
+
+    // From the row alone: what each figure was stated to, what the guard chose from and the splits that were looked at.
+    [Fact]
+    public async Task Settle_Decision_KeepsEveryDatedInput()
+    {
+        await FileThen();
+        await FileLater();
+        DbContext.Add(
+            new StockSplit
+            {
+                EquityIssuerId = _issuer.Id,
+                EffectiveDate = new DateOnly(2019, 3, 4),
+                Numerator = 2m,
+                Denominator = 1m,
+            }
+        );
+        await DbContext.SaveChangesAsync();
+
+        await Settle(Both);
+
+        var row = (await Ledger()).Single(row => row.KnownUntil == null);
+        using var evidence = System.Text.Json.JsonDocument.Parse(row.Evidence);
+        var root = evidence.RootElement;
+        root.GetProperty("splits")[0]
+            .GetProperty("effective")
+            .GetString()
+            .Should()
+            .Be("2019-03-04");
+        var guard = root.GetProperty("guard");
+        guard.GetProperty("figures")[0].GetProperty("filed").GetString().Should().Be("2025-08-07");
+        guard
+            .GetProperty("chosenFrom")[0]
+            .GetString()
+            .Should()
+            .Contain(Then.Accession)
+            .And.Contain("168712220");
+        root.GetProperty("proofs")
+            .EnumerateArray()
+            .SelectMany(proof => proof.GetProperty("figures").EnumerateArray())
+            .Select(figure =>
+                (
+                    figure.GetProperty("value").GetDecimal(),
+                    figure.GetProperty("decimals").GetInt32()
+                )
+            )
+            .Should()
+            .BeEquivalentTo([(167_321_000m, -3), (45_653_000m, -3), (0.27m, 2)]);
+    }
+
     [Fact]
     public async Task Undo_AfterACorrectionAndARefusal_RestoresEveryRow()
     {
@@ -211,16 +397,29 @@ public class ShareCountScaleGateTests : ParadeDbMcpTestBase
 
     // The cover page of the quarter before proves the scale only where both reports were read and state one class.
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Settle_CoverCountOfAnotherFiling_CorrectsOnlyAFilerOfOneClass(
-        bool statesClasses
+    [InlineData("one class", true)]
+    [InlineData("several classes", false)]
+    // Whatever day it ends on, a span is no cover page count.
+    [InlineData("a span", false)]
+    [InlineData("a span of one day", false)]
+    public async Task Settle_CoverCountOfAnotherFiling_CorrectsOnlyFromADayAndOneClass(
+        string cover,
+        bool corrects
     )
     {
         var before = new Filing("0000950170-25-066231", new(2025, 5, 8));
         var day = new DateOnly(2025, 4, 30);
         await FileThen();
-        await Add(before, ShareCountScale.CoverCount, "shares", day, day, 167_361_851m, 0);
+        await Add(
+            before,
+            ShareCountScale.CoverCount,
+            "shares",
+            cover == "a span" ? YearStart : day,
+            day,
+            167_361_851m,
+            0,
+            periodType: cover.StartsWith("a span") ? FactPeriodType.Duration : null
+        );
         foreach (var filing in new[] { Then, before })
             DbContext.Add(
                 new Document
@@ -235,7 +434,7 @@ public class ShareCountScaleGateTests : ParadeDbMcpTestBase
                     XbrlFactsVersion = 1,
                 }
             );
-        if (statesClasses)
+        if (cover == "several classes")
         {
             DbContext.Add(
                 new FinancialDimensionSet
@@ -267,7 +466,7 @@ public class ShareCountScaleGateTests : ParadeDbMcpTestBase
 
         await Settle(Both);
 
-        (await Count(Then)).Should().Be(statesClasses ? null : 167_321_000m);
+        (await Count(Then)).Should().Be(corrects ? 167_321_000m : null);
     }
 
     [Fact]
@@ -358,7 +557,8 @@ public class ShareCountScaleGateTests : ParadeDbMcpTestBase
         DateOnly end,
         decimal value,
         int? decimals,
-        string dimensionsKey = ""
+        string dimensionsKey = "",
+        FactPeriodType? periodType = null
     )
     {
         var taxonomy = tag == ShareCountScale.CoverCount ? FactTaxonomy.Dei : FactTaxonomy.UsGaap;
@@ -377,7 +577,8 @@ public class ShareCountScaleGateTests : ParadeDbMcpTestBase
                 FinancialConceptId = concept.Id,
                 Unit = unit,
                 DimensionsKey = dimensionsKey,
-                PeriodType = FactPeriodType.Duration,
+                PeriodType =
+                    periodType ?? (start == end ? FactPeriodType.Instant : FactPeriodType.Duration),
                 PeriodStart = start,
                 PeriodEnd = end,
                 Value = value,
@@ -393,10 +594,10 @@ public class ShareCountScaleGateTests : ParadeDbMcpTestBase
         await DbContext.SaveChangesAsync();
     }
 
-    private async Task<int> Settle(ShareCountFamily[] families)
+    private async Task<int> Settle(ShareCountFamily[] families, FinancialFact[] imported = null)
     {
         await using (await BalanceSheets().Hold(_issuer.Id, CancellationToken.None))
-            return await Gate().Settle(_issuer.Id, families, CancellationToken.None);
+            return await Gate().Settle(_issuer.Id, families, CancellationToken.None, imported);
     }
 
     private async Task<int> Undo(ShareCountFamily[] families)

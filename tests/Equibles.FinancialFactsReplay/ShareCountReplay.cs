@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Globalization;
+using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.BusinessLogic;
 using Equibles.Sec.FinancialFacts.BusinessLogic.Models;
 using Equibles.Sec.FinancialFacts.Data.Enums;
@@ -34,7 +35,10 @@ public sealed class ShareCountReplay
         "known_until",
         "guard",
         "proofs",
-        "guard_figures"
+        "guard_figures",
+        "for_filed",
+        "close",
+        "chosen_from"
     );
 
     private static readonly HashSet<string> TagsRead =
@@ -63,7 +67,7 @@ public sealed class ShareCountReplay
         _splits = Lines(splitsPath)
             .ToLookup(
                 cells => long.Parse(cells[0]),
-                cells => new ShareCountSplit(Day(cells[1]), Number(cells[2]))
+                cells => new ShareCountSplit(Day(cells[1]), Number(cells[2]), cells[3] == "1")
             );
         _filings = Lines(filingsPath)
             .ToLookup(
@@ -93,7 +97,19 @@ public sealed class ShareCountReplay
         var forms = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var fact in read)
             forms[fact.AccessionNumber] = fact.Form.DisplayName;
-        var figures = read.Select(fact => Figure(fact, filer)).ToList();
+        Add(
+            new FilerCounts(
+                filer.Cik,
+                filer.Name,
+                read.Select(fact => Figure(fact, filer)).ToList(),
+                forms
+            )
+        );
+    }
+
+    public void Add(FilerCounts filer)
+    {
+        var figures = filer.Figures;
         foreach (var family in Enum.GetValues<ShareCountFamily>())
         {
             var counts = figures.Count(figure =>
@@ -122,7 +138,7 @@ public sealed class ShareCountReplay
                 new Row(
                     filer.Cik,
                     filer.Name,
-                    forms[verdict.Count.Accession],
+                    filer.Forms[verdict.Count.Accession],
                     verdict.Count.End == latest,
                     verdict
                 )
@@ -134,12 +150,14 @@ public sealed class ShareCountReplay
         new(
             filer.ConceptNames[fact.FinancialConceptId].Split(':')[1],
             fact.Unit,
+            fact.PeriodType,
             fact.PeriodStart,
             fact.PeriodEnd,
             fact.Value,
             fact.Decimals,
             fact.AccessionNumber,
-            fact.FiledDate
+            fact.FiledDate,
+            IsAmendment: SecForms.Find(fact.Form)?.AmendmentOf != null
         );
 
     public IEnumerable<string> Rows() =>
@@ -173,7 +191,10 @@ public sealed class ShareCountReplay
                     row.Verdict.KnownUntil is { } until ? Day(until) : "",
                     row.Verdict.Guard.Says,
                     string.Join(" | ", row.Verdict.Proofs.Select(Describe)),
-                    string.Join(", ", row.Verdict.Guard.Figures.Select(Describe))
+                    string.Join(", ", row.Verdict.Guard.Figures.Select(Describe)),
+                    string.Join(", ", row.Verdict.ForFiled.Select(Describe)),
+                    row.Verdict.Guard.Close,
+                    row.Verdict.Guard.ChosenFrom.Count
                 )
             )
             .Prepend(Header);
@@ -182,7 +203,7 @@ public sealed class ShareCountReplay
         $"{proof.Kind} " + string.Join(", ", proof.Figures.Select(Describe));
 
     private static string Describe(ShareCountFigure figure) =>
-        $"{figure.Tag} {Day(figure.Start)}/{Day(figure.End)} = {figure.Value} ({figure.Accession} {Day(figure.Filed)})";
+        $"{figure.Tag} {Day(figure.Start)}/{Day(figure.End)} = {figure.Value} dec {figure.Decimals} ({figure.Accession} {Day(figure.Filed)})";
 
     public string Summary()
     {

@@ -11222,7 +11222,7 @@ namespace Equibles.Migrations.Migrations
                         .IsRequired()
                         .HasColumnType("jsonb");
 
-                    b.Property<decimal>("Factor")
+                    b.Property<decimal?>("Factor")
                         .HasColumnType("numeric");
 
                     b.Property<int>("Family")

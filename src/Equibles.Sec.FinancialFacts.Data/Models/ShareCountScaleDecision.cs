@@ -77,17 +77,21 @@ public class ShareCountScaleDecision
 
     public ShareCountScaleReason Reason { get; set; }
 
-    /// <summary>What the filed count is multiplied by: a thousand, a million, or one over either.</summary>
+    /// <summary>
+    /// What the filed count is multiplied by: a thousand, a million, or one over either. Null where the proofs disagree on
+    /// it or nothing speaks against the count any more.
+    /// </summary>
     [Column(TypeName = "numeric")]
-    public decimal Factor { get; set; }
+    public decimal? Factor { get; set; }
 
-    /// <summary>The count at its proven scale; null for a refused one.</summary>
+    /// <summary>The count at its proven scale; null unless it is read at one.</summary>
     [Column(TypeName = "numeric")]
     public decimal? ProvenValue { get; set; }
 
     /// <summary>
-    /// Each proof and the guard with the figures they rest on, as JSON: accession, date filed, tag, unit, period and value of
-    /// each. None was filed after <see cref="KnownFrom"/>.
+    /// Everything the verdict was worked out from on <see cref="KnownFrom"/>, as JSON: each proof, the guard, the figures it
+    /// was chosen from, what supports the count as filed and the recorded splits. Each figure has its accession, date filed,
+    /// tag, unit, period, value and filed precision, and none was filed later.
     /// </summary>
     [Required]
     [Column(TypeName = "jsonb")]
@@ -111,7 +115,7 @@ public class ShareCountScaleDecision
 
     /// <summary>
     /// The count a view of <paramref name="day"/> shows, given the standing decisions of one fact: null where it was
-    /// refused, and <paramref name="filed"/> where none was known.
+    /// refused, and <paramref name="filed"/> where it was left as filed or none was known.
     /// </summary>
     public static decimal? ValueOn(
         IEnumerable<ShareCountScaleDecision> decisions,
@@ -119,6 +123,7 @@ public class ShareCountScaleDecision
         DateOnly day
     ) =>
         decisions.FirstOrDefault(row => row.EndedAt == null && row.IsKnownOn(day)) is { } known
+        && known.Outcome != ShareCountScaleOutcome.AsFiled
             ? known.ProvenValue
             : filed;
 

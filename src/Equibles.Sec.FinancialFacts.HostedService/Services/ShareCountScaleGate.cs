@@ -33,6 +33,8 @@ public class ShareCountScaleGate
 {
     private const string PriceCurrency = "USD";
 
+    private const decimal MostCloseDrift = 0.01m;
+
     private static readonly JsonSerializerOptions EvidenceJson = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
@@ -61,7 +63,7 @@ public class ShareCountScaleGate
     {
         using var scope = _scopeFactory.CreateScope();
         var dbContext = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
-        var known = await Load(dbContext, issuerId, cancellationToken);
+        var known = await Load(dbContext, issuerId, null, cancellationToken);
         return [.. known.Verdicts.Select(pair => pair.Verdict)];
     }
 
@@ -69,45 +71,50 @@ public class ShareCountScaleGate
     /// Stores the verdicts on the given families and returns how many decisions began or ended. Counts of a family left
     /// out stay as they are.
     /// </summary>
+    /// <param name="imported">
+    /// The facts the calling import has just stored, or found stored as it states them. They are as filed whatever their
+    /// value: one that now states the proven value reads the same in the store as this gate's own correction, and only the
+    /// import knows it came from the filing.
+    /// </param>
     public async Task<int> Settle(
         Guid issuerId,
         IReadOnlyCollection<ShareCountFamily> families,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        IReadOnlyCollection<FinancialFact> imported = null
     )
     {
         using var scope = _scopeFactory.CreateScope();
         var dbContext = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
-        var known = await Load(dbContext, issuerId, cancellationToken);
+        var known = await Load(dbContext, issuerId, imported, cancellationToken);
         var now = _timeProvider.GetUtcNow().UtcDateTime;
-        var decided = known
-            .Verdicts.Where(pair =>
-                families.Contains(pair.Verdict.Family)
-                && pair.Verdict.Outcome != ShareCountScaleOutcome.AsFiled
-            )
-            .Select(pair => Decision(pair.Fact, pair.Verdict, now))
-            .ToList();
         return await Write(
             dbContext,
             known,
             known.Standing.Where(row => families.Contains(row.Family)).ToList(),
-            decided,
+            known
+                .Verdicts.Where(pair => families.Contains(pair.Verdict.Family))
+                .Select(pair => Decision(pair.Fact, pair.Verdict, now))
+                .ToList(),
             now,
             cancellationToken
         );
     }
 
     /// <summary>
-    /// Ends every standing decision of the given families and stores their counts as filed again; returns how many it ended. The ended decisions stay as history.
+    /// Ends every standing decision of the given families and stores their counts as filed again; returns how many it
+    /// ended. The ended decisions stay as history.
     /// </summary>
+    /// <param name="imported">As for <see cref="Settle"/>.</param>
     public async Task<int> Undo(
         Guid issuerId,
         IReadOnlyCollection<ShareCountFamily> families,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        IReadOnlyCollection<FinancialFact> imported = null
     )
     {
         using var scope = _scopeFactory.CreateScope();
         var dbContext = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
-        var known = await Load(dbContext, issuerId, cancellationToken);
+        var known = await Load(dbContext, issuerId, imported, cancellationToken);
         return await Write(
             dbContext,
             known,
@@ -118,8 +125,10 @@ public class ShareCountScaleGate
         );
     }
 
+    // Corrected names the stored facts that hold this gate's own correction.
     private sealed record Known(
         Dictionary<FactKey, FinancialFact> Stored,
+        HashSet<FactKey> Corrected,
         List<ShareCountScaleDecision> Standing,
         List<(FinancialFact Fact, ShareCountScaleVerdict Verdict)> Verdicts
     );
@@ -127,6 +136,7 @@ public class ShareCountScaleGate
     private static async Task<Known> Load(
         EquiblesFinancialDbContext dbContext,
         Guid issuerId,
+        IReadOnlyCollection<FinancialFact> imported,
         CancellationToken cancellationToken
     )
     {
@@ -159,22 +169,32 @@ public class ShareCountScaleGate
             .Where(row => row.EquityIssuerId == issuerId && row.EndedAt == null)
             .ToListAsync(cancellationToken);
 
-        // A corrected or refused count is judged as filed, or its own correction would be its proof. A fact stored at
-        // another value than the decision left was filed anew since, and that value is the filed one. A corrected fact
-        // that is gone was withdrawn by an import; only a refused one is missing because of its decision.
+        // A corrected or refused count is judged as filed, or its own correction would be its proof. This gate leaves its
+        // correction without a precision, so a proven value with one, or one the import answers for, was filed.
+        var fresh = (imported ?? []).Select(FactKey.Of).ToHashSet();
+        var corrected = new HashSet<FactKey>();
         var filed = new Dictionary<FactKey, FinancialFact>(stored);
         foreach (var row in standing.Where(row => row.KnownUntil == null))
         {
             var fact = row.ToFiledFact();
             var key = FactKey.Of(fact);
-            if (
-                stored.TryGetValue(key, out var current)
-                    ? current.Value == row.ProvenValue
-                    : row.ProvenValue == null
+            if (!stored.TryGetValue(key, out var current))
+            {
+                // Only a refusal removes a fact. A corrected one that is gone was withdrawn by an import.
+                if (row.Outcome == ShareCountScaleOutcome.Refused)
+                    filed[key] = fact;
+            }
+            else if (
+                row.Outcome == ShareCountScaleOutcome.ReadAtProvenScale
+                && current.Value == row.ProvenValue
+                && current.Decimals == null
+                && !fresh.Contains(key)
             )
+            {
+                corrected.Add(key);
                 filed[key] = fact;
-            // Company Facts states no precision, so an import that puts the filed value back leaves it out.
-            else if (current?.Value == row.FiledValue && current.Decimals == null)
+            }
+            else if (HasLostPrecision(current, row))
             {
                 filed[key] = current.Restamped(current.FiscalYear, current.FiscalPeriod);
                 filed[key].Decimals = row.FiledDecimals;
@@ -189,23 +209,37 @@ public class ShareCountScaleGate
                 new ShareCountFigure(
                     concepts[fact.FinancialConceptId],
                     fact.Unit,
+                    fact.PeriodType,
                     fact.PeriodStart,
                     fact.PeriodEnd,
                     fact.Value,
                     fact.Decimals,
                     fact.AccessionNumber,
-                    fact.FiledDate
+                    fact.FiledDate,
+                    IsAmendment: SecForms.Find(fact.Form)?.AmendmentOf != null
                 )
             ] = fact;
-        var splits = await StockSplitQueries
-            .ForIssuers(dbContext, [issuerId])
+        var presentedId = await dbContext
+            .Set<EquityIssuerPresentation>()
+            .Where(presented => presented.EquityIssuerId == issuerId)
+            .Select(presented => (Guid?)presented.EquityListingId)
+            .FirstOrDefaultAsync(cancellationToken);
+        var splits = (
+            await StockSplitQueries.ForIssuers(dbContext, [issuerId]).ToListAsync(cancellationToken)
+        )
             .Where(split => split.Numerator > 0 && split.Denominator > 0)
+            // Two listings can record the one split.
+            .GroupBy(split => (split.EffectiveDate, Ratio: split.Numerator / split.Denominator))
             .Select(split => new ShareCountSplit(
-                split.EffectiveDate,
-                split.Numerator / split.Denominator
+                split.Key.EffectiveDate,
+                split.Key.Ratio,
+                InPrices: split.Any(row =>
+                    row.EquityListingId != null
+                    && row.EquityListingId == presentedId
+                    && row.IsPriceAdjustmentApplied()
+                )
             ))
-            .Distinct()
-            .ToListAsync(cancellationToken);
+            .ToList();
         var verdicts = ShareCountScale.Judge(
             new ShareCountEvidence(
                 byCount.Keys,
@@ -216,10 +250,17 @@ public class ShareCountScaleGate
         );
         return new Known(
             stored,
+            corrected,
             standing,
             [.. verdicts.Select(verdict => (byCount[verdict.Count], verdict))]
         );
     }
+
+    // Company Facts states no precision, so an import that puts the filed value back leaves it out.
+    private static bool HasLostPrecision(FinancialFact stored, ShareCountScaleDecision decision) =>
+        stored.Value == decision.FiledValue
+        && stored.Decimals == null
+        && decision.FiledDecimals != null;
 
     // Which filings were read with their dimensions, and which state a count or earnings per share for a class.
     private static async Task<List<ShareCountFiling>> Filings(
@@ -348,21 +389,29 @@ public class ShareCountScaleGate
         }
 
         var left = standing.Where(row => row.KnownUntil == null).ToDictionary(Key);
-        foreach (var decision in decided.Where(row => row.KnownUntil == null))
+        // What stays as filed is restored with the decisions that are gone.
+        foreach (
+            var decision in decided.Where(row =>
+                row.KnownUntil == null && row.Outcome != ShareCountScaleOutcome.AsFiled
+            )
+        )
         {
             left.Remove(Key(decision));
-            Store(dbContext, known, decision);
+            await Store(dbContext, known, decision, cancellationToken);
         }
         foreach (var (key, old) in left)
         {
             if (known.Stored.TryGetValue(key, out var fact))
             {
-                if (fact.Value != old.ProvenValue && fact.Value != old.FiledValue)
-                    continue;
-                fact.Value = old.FiledValue;
-                fact.Decimals ??= old.FiledDecimals;
+                if (known.Corrected.Contains(key))
+                {
+                    fact.Value = old.FiledValue;
+                    fact.Decimals = old.FiledDecimals;
+                }
+                else if (HasLostPrecision(fact, old))
+                    fact.Decimals = old.FiledDecimals;
             }
-            else if (old.ProvenValue == null)
+            else if (old.Outcome == ShareCountScaleOutcome.Refused)
                 dbContext.Add(
                     await WithLiveDocument(dbContext, old.ToFiledFact(), cancellationToken)
                 );
@@ -401,10 +450,11 @@ public class ShareCountScaleGate
         return begun + ended.Count;
     }
 
-    private static void Store(
+    private static async Task Store(
         EquiblesFinancialDbContext dbContext,
         Known known,
-        ShareCountScaleDecision decision
+        ShareCountScaleDecision decision,
+        CancellationToken cancellationToken
     )
     {
         if (!known.Stored.TryGetValue(Key(decision), out var fact))
@@ -412,19 +462,18 @@ public class ShareCountScaleGate
             // An earlier refusal removed it.
             if (decision.ProvenValue is { } proven)
             {
-                fact = decision.ToFiledFact();
+                fact = await WithLiveDocument(dbContext, decision.ToFiledFact(), cancellationToken);
                 fact.Value = proven;
                 fact.Decimals = null;
                 dbContext.Add(fact);
             }
-            return;
         }
-        if (decision.ProvenValue is not { } value)
+        else if (decision.ProvenValue is not { } value)
             dbContext.Remove(fact);
-        else if (fact.Value != value)
+        else
         {
             fact.Value = value;
-            // The filed precision describes the filed figure; the ledger keeps it.
+            // The filed precision describes the filed figure; the ledger keeps it. Without one the value is known as ours.
             fact.Decimals = null;
         }
     }
@@ -449,22 +498,45 @@ public class ShareCountScaleGate
     private static FactKey Key(ShareCountScaleDecision decision) =>
         FactKey.Of(decision.ToFiledFact());
 
-    private static bool Same(ShareCountScaleDecision old, ShareCountScaleDecision decision) =>
-        old.Outcome == decision.Outcome
-        && old.Reason == decision.Reason
-        && old.FiledValue == decision.FiledValue
-        && old.FiledDecimals == decision.FiledDecimals
-        && old.Factor == decision.Factor
-        && old.KnownUntil == decision.KnownUntil
-        && old.RuleVersion == decision.RuleVersion
-        && JsonNode.DeepEquals(Compared(old.Evidence), Compared(decision.Evidence));
-
-    // The close moves by a rounding step whenever the prices are adjusted for another split.
-    private static JsonNode Compared(string evidence)
+    private static bool Same(ShareCountScaleDecision old, ShareCountScaleDecision decision)
     {
-        var node = JsonNode.Parse(evidence);
-        node["guard"].AsObject().Remove("close");
-        return node;
+        if (
+            old.Outcome != decision.Outcome
+            || old.Reason != decision.Reason
+            || old.FiledValue != decision.FiledValue
+            || old.FiledDecimals != decision.FiledDecimals
+            || old.Factor != decision.Factor
+            || old.KnownUntil != decision.KnownUntil
+            || old.RuleVersion != decision.RuleVersion
+        )
+            return false;
+        var (left, right) = (JsonNode.Parse(old.Evidence), JsonNode.Parse(decision.Evidence));
+        return SameClose(left, right, "storedClose")
+            && SameClose(left, right, "close")
+            && JsonNode.DeepEquals(left, right);
+    }
+
+    // Adjusting a close for another split and taking it out again moves it by a rounding step. That is the same close; one
+    // further away is new evidence. Takes the close out of both, so the rest compares exactly. The stored close and what was
+    // taken out of it change together with such a split and are compared through the close of the filing's day.
+    private static bool SameClose(JsonNode left, JsonNode right, string name)
+    {
+        decimal? Take(JsonNode node)
+        {
+            var guard = node["guard"].AsObject();
+            var close = guard[name]?.GetValue<decimal>();
+            guard.Remove(name);
+            guard.Remove("takenOut");
+            return close;
+        }
+        var (before, after) = (Take(left), Take(right));
+        return name == "storedClose"
+            || (before, after) switch
+            {
+                (null, null) => true,
+                ({ } was, { } now) => Math.Abs(was - now) <= MostCloseDrift * now,
+                _ => false,
+            };
     }
 
     private static ShareCountScaleDecision Decision(
@@ -494,7 +566,7 @@ public class ShareCountScaleGate
             Family = verdict.Family,
             Outcome = verdict.Outcome,
             Reason = verdict.Reason,
-            Factor = verdict.Factor.Value,
+            Factor = verdict.Factor,
             ProvenValue = verdict.Proven,
             Evidence = JsonSerializer.Serialize(
                 new
@@ -502,15 +574,32 @@ public class ShareCountScaleGate
                     Guard = new
                     {
                         Says = verdict.Guard.Says.ToString(),
+                        verdict.Guard.StoredClose,
+                        TakenOut = verdict.Guard.TakenOut.Select(Describe),
                         verdict.Guard.Close,
                         Figures = verdict.Guard.Figures.Select(Describe),
+                        ChosenFrom = verdict.Guard.ChosenFrom.Select(Line),
                     },
                     Proofs = verdict.Proofs.Select(proof => new
                     {
                         Kind = proof.Kind.ToString(),
+                        proof.Factor,
                         proof.InOwnFiling,
                         Figures = proof.Figures.Select(Describe),
                         Checked = proof.Checked.Select(Describe),
+                        Filings = proof.Filings.Select(filing => new
+                        {
+                            filing.Accession,
+                            Filed = Day(filing.Filed),
+                            filing.IsRead,
+                            filing.StatesClasses,
+                        }),
+                    }),
+                    ForFiled = verdict.ForFiled.Select(Describe),
+                    Splits = verdict.Splits.Select(split => new
+                    {
+                        Effective = Day(split.Effective),
+                        split.Ratio,
                     }),
                 },
                 EvidenceJson
@@ -531,7 +620,17 @@ public class ShareCountScaleGate
             Start = Day(figure.Start),
             End = Day(figure.End),
             figure.Value,
+            figure.Decimals,
         };
+
+    private static object Describe(ShareCountSplit split) =>
+        new { Effective = Day(split.Effective), split.Ratio };
+
+    // There can be hundreds of these, so each is one line: accession, filed, tag, unit, period, value and precision.
+    private static string Line(ShareCountFigure figure) =>
+        FormattableString.Invariant(
+            $"{figure.Accession} {Day(figure.Filed)} {figure.Tag} {figure.Unit} {Day(figure.Start)}/{Day(figure.End)} {figure.Value} {figure.Decimals}"
+        );
 
     private static string Day(DateOnly day) => day.ToString("yyyy-MM-dd");
 }

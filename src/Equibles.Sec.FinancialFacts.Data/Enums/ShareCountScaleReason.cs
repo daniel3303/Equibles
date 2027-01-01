@@ -17,4 +17,10 @@ public enum ShareCountScaleReason
 
     /// <summary>The proofs give different scales.</summary>
     SeveralScales = 6,
+
+    /// <summary>
+    /// Earnings with earnings per share, a cover page count or the programme's other counts support the count as filed. Two
+    /// proofs against it then refuse it and never correct it: a filing can hold several figures at one wrong scale.
+    /// </summary>
+    FiledValueSupported = 7,
 }
