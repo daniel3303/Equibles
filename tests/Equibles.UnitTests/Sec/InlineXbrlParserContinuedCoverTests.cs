@@ -165,6 +165,7 @@ public class InlineXbrlParserContinuedCoverTests
             { Cell(Title("Common") + " Units"), "Common Units" },
             { Cell(Title("Common", "c1") + Fragment("c1", " ") + " Units"), "Common Units" },
             { Cell("Class A " + Title("Common") + " Stock"), "Class A Common Stock" },
+            { Cell(Title("Common Stock") + ", par value $0.01"), "Common Stock, par value $0.01" },
             { Cell(Title("Common") + "<sup>(1)</sup>"), "Common" },
             { Cell(Title("Common") + "<ix:exclude> Units</ix:exclude>"), "Common" },
         };
@@ -182,20 +183,6 @@ public class InlineXbrlParserContinuedCoverTests
         var row = cover.CoverRegistrations.Should().ContainSingle().Subject;
         row.Title.Should().Be(title);
         row.Conflicts.Should().Be(CoverFieldConflict.None);
-    }
-
-    // The evidence keeps the line as printed; the latest title needs only what names the security.
-    [Fact]
-    public void The_filings_evidence_keeps_the_untagged_rest_of_a_title_that_names_its_security()
-    {
-        var cover = Parse(Cell(Title("Common Stock") + ", par value $0.01") + Symbol);
-
-        cover.CoverListings.Should().ContainSingle().Which.Title.Should().Be("Common Stock");
-        cover
-            .CoverRegistrations.Should()
-            .ContainSingle()
-            .Which.Title.Should()
-            .Be("Common Stock, par value $0.01");
     }
 
     [Fact]
@@ -252,17 +239,6 @@ public class InlineXbrlParserContinuedCoverTests
             .ContainSingle()
             .Which.Title.Should()
             .Be(title);
-    }
-
-    // Any other title is classified by the words it holds, so its cell's further text stays out.
-    [Fact]
-    public void A_title_that_names_its_security_keeps_only_its_tagged_text()
-    {
-        Cover($"<table><tr><td>{Title("Common Stock")}, par value $0.01</td></tr></table>")
-            .Should()
-            .ContainSingle()
-            .Which.Title.Should()
-            .Be("Common Stock");
     }
 
     [Fact]

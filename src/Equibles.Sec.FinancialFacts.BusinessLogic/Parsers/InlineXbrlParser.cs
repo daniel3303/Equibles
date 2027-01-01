@@ -169,7 +169,7 @@ public partial class InlineXbrlParser
             : CoverEvidenceReader.Read(
                 document,
                 html,
-                title => ReadCoverSecurityTitle(title, continuations, out _, keepTrailingText: true)
+                title => ReadCoverSecurityTitle(title, continuations, out _)
             );
         return new InlineXbrlParseResult
         {
@@ -754,13 +754,11 @@ public partial class InlineXbrlParser
     // Leaving the fragment truncated drops the trailing security noun ("Preferred Stock", "Notes")
     // and misclassifies depositary-share and debt listings as Other. A broken continuation chain
     // yields null (with isBroken = true) instead of its first fragment so a cut "Common" never
-    // passes for common shares. With keepTrailingText, a title that already names its security also keeps
-    // the untagged rest of its block, such as the par value.
+    // passes for common shares.
     private static string ReadCoverSecurityTitle(
         IElement titleElement,
         ContinuationReader continuations,
-        out bool isBroken,
-        bool keepTrailingText = false
+        out bool isBroken
     )
     {
         var fragments = continuations.ReadFragments(titleElement);
@@ -776,42 +774,25 @@ public partial class InlineXbrlParser
         if (BareCommonTitle.Is(title))
             title = WithUntaggedWords(titleElement, title);
         else if (!hasContinuation)
-            title = RecoverSameBlockTrailingText(titleElement, title, keepTrailingText);
+            title = RecoverSameBlockTrailingText(titleElement, title);
 
         return hasContinuation ? title : AppendContinuationRows(title, titleElement);
     }
 
-    // Recover trailing untagged text inside the same block only when the tagged title still lacks a
-    // complete security phrasing (needs continuation or closes mid-word), unless the caller keeps it all,
-    // and no other inline XBRL element or superscript footnote shares that block.
-    private static string RecoverSameBlockTrailingText(
-        IElement titleElement,
-        string title,
-        bool keepTrailingText
-    )
+    // A title that already names its security keeps the untagged rest of its block too: "American Depositary
+    // Shares" alone does not tell which share each represents, nor how many. Only when no other inline XBRL
+    // element or superscript footnote shares the block, so unrelated facts are never folded into the title.
+    private static string RecoverSameBlockTrailingText(IElement titleElement, string title)
     {
         var block = FindNearestEnclosingBlock(titleElement);
         if (block == null || HasOtherInlineXbrlOrFootnote(block, titleElement))
             return title;
 
         var blockText = CollapseWhitespace(TextWithoutExcluded(block));
-        if (
-            blockText == null
-            || blockText.Length <= title.Length
-            || !blockText.StartsWith(title, StringComparison.Ordinal)
-        )
-            return title;
-
-        return keepTrailingText || TitleNeedsContinuation(title) || ClosesMidWord(blockText, title)
+        return blockText != null && blockText.StartsWith(title, StringComparison.Ordinal)
             ? blockText
             : title;
     }
-
-    private static bool ClosesMidWord(string blockText, string title) =>
-        title.Length > 0
-        && blockText.Length > title.Length
-        && char.IsLetterOrDigit(title[^1])
-        && char.IsLetterOrDigit(blockText[title.Length]);
 
     private static string AppendContinuationRows(string title, IElement titleElement)
     {
