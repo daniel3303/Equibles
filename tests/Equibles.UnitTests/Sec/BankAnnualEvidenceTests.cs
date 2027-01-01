@@ -397,7 +397,9 @@ public sealed class BankAnnualEvidenceTests : IDisposable
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task AnnualRevenue_UsesTheFiledNetSumInsteadOfTheAfterProvisionRepeat(bool original)
+    public async Task AnnualRevenue_UsesTheFiledNetSumInsteadOfTheAfterProvisionRepeat(
+        bool original
+    )
     {
         await Seed(ExactProvisionRepeat);
 
