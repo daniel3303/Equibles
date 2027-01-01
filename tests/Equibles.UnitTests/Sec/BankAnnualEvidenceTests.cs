@@ -402,6 +402,120 @@ public sealed class BankAnnualEvidenceTests : IDisposable
         measures.Compare(years[2023], years[2021]).Should().Be(BankMeasureComparison.Changed);
     }
 
+    private const string AfterProvision = "after interest expense and loan-loss provision";
+
+    // Totals after the provision are a measure of their own. They compare with each other, and a net one is another
+    // measure.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task FirstHorizon_TotalsAfterTheProvision_CompareWithEachOtherAlone(bool original)
+    {
+        await Seed(RecordedBankQuarters.FirstHorizon);
+
+        var rows = await Years(original);
+
+        rows[2012].YearChangeRefusal.Should().BeNull();
+        rows[2016].FiveYearChangeRefusal.Should().BeNull();
+        rows[2023].YearChangeRefusal.Should().BeNull();
+        rows[2023].FiveYearChangeRefusal.Should().Be(ChangeRefusal.BankRevenueBasisChanged);
+        (await Text())
+            .Should()
+            .Contain("before interest expense, after it, or after the loan-loss provision as well");
+    }
+
+    // The report for 2017 states a provision of zero, so its interest line is one amount before and after it. That year
+    // goes with the totals on either side, and its label says why. It makes no others comparable.
+    [Fact]
+    public async Task FirstHorizon_AYearWithoutAProvision_IsBothMeasuresInItsLabelAndItsGrowth()
+    {
+        await Seed(RecordedBankQuarters.FirstHorizon);
+
+        var rows = await Years();
+
+        rows[2016].RevenueMeasure.Should().Be(AfterProvision);
+        rows[2017].RevenueMeasure.Should().Be("after interest expense, no loan-loss provision");
+        rows[2018].RevenueMeasure.Should().Be(AfterProvision);
+        rows[2022].RevenueMeasure.Should().Be("after interest expense");
+        rows[2017].YearChangeRefusal.Should().BeNull();
+        rows[2017].FiveYearChangeRefusal.Should().BeNull();
+        rows[2018].YearChangeRefusal.Should().BeNull();
+        rows[2022].FiveYearChangeRefusal.Should().BeNull();
+
+        var (measures, _) = Measures(RecordedBankQuarters.FirstHorizon, out var years);
+        measures.Compare([years[2016], years[2017]]).Should().Be(BankMeasureComparison.Same);
+        measures.Compare([years[2017], years[2022]]).Should().Be(BankMeasureComparison.Same);
+        measures
+            .Compare([years[2016], years[2017], years[2022]])
+            .Should()
+            .Be(BankMeasureComparison.Changed);
+    }
+
+    private const string NoInterest =
+        "REV=830 NII=720 NONII=110 IE=0 AFTER=700 PROV=20|";
+    private const string NoExpenseLine =
+        "REV=810 NII=720 NONII=110 AFTER=700 PROV=20|" + AfterProvision;
+    private const string NetYear =
+        "REV=800 NII=700 NONII=100 IE=50 AFTER=660 PROV=40|after interest expense";
+    private const string AfterYear =
+        "REV=760 NII=700 NONII=100 IE=50 AFTER=660 PROV=40|" + AfterProvision;
+
+    // No interest expense says nothing of the provision, and a missing interest expense line leaves a total after the
+    // provision what it is. Either way the two years are two measures.
+    [Theory]
+    [InlineData(AfterYear, NoInterest)]
+    [InlineData(NoInterest, AfterYear)]
+    [InlineData(NetYear, NoExpenseLine)]
+    [InlineData(NoExpenseLine, NetYear)]
+    public async Task ATotalAfterTheProvision_BesideAnotherMeasure_IsAChangeOfMeasure(
+        string first,
+        string second
+    )
+    {
+        await Seed(
+            $"""
+            0000000001-22-000001 10-K 2022-03-05 2021-01-01 2021-12-31 2021 FY {first.Split('|')[0]}
+            0000000001-23-000001 10-K 2023-03-05 2022-01-01 2022-12-31 2022 FY {second.Split('|')[0]}
+            """
+        );
+
+        var rows = await Years();
+
+        rows[2022].YearChangeRefusal.Should().Be(ChangeRefusal.BankRevenueBasisChanged);
+        (rows[2021].RevenueMeasure ?? "").Should().Be(first.Split('|')[1]);
+        (rows[2022].RevenueMeasure ?? "").Should().Be(second.Split('|')[1]);
+    }
+
+    // One thousand off is no proof of any measure.
+    [Fact]
+    public async Task ATotalThatOnlyComesNearTheLineAfterTheProvision_StaysUnconfirmed()
+    {
+        await Seed(RecordedBankQuarters.FirstHorizon.Replace("AFTER=610667", "AFTER=610668"));
+
+        var row = (await Years())[2012];
+
+        row.RevenueMeasure.Should().Be("unconfirmed");
+        row.YearChangeRefusal.Should().Be(ChangeRefusal.BankRevenueBasisUnconfirmed);
+    }
+
+    // A bank that totals some years after the provision and others before it holds two measures, so a year that proves
+    // neither can be either.
+    [Fact]
+    public void Compare_AnUnprovenYearInAHistoryWithTotalsAfterTheProvision_IsUnconfirmed()
+    {
+        var (measures, _) = Measures(
+            """
+            0000000001-22-000001 10-K 2022-03-05 2021-01-01 2021-12-31 2021 FY REV=760 NII=700 NONII=100 IE=50 AFTER=660 PROV=40
+            0000000001-23-000001 10-K 2023-03-05 2022-01-01 2022-12-31 2022 FY REV=800 NII=700 NONII=100 IE=50 AFTER=660 PROV=40
+            0000000001-24-000001 10-K 2024-03-05 2023-01-01 2023-12-31 2023 FY REV=820 NII=700
+            """,
+            out var years
+        );
+
+        measures.BasisOf(years[2023]).Should().BeNull();
+        measures.Compare(years[2023], years[2022]).Should().Be(BankMeasureComparison.Unconfirmed);
+    }
+
     // First BanCorp's 2013 is before interest expense, the years on both sides are not. QCR's 2016 is confirmed as neither.
     public static TheoryData<string, string[]> LabelledYears() =>
         new()
@@ -483,7 +597,14 @@ public sealed class BankAnnualEvidenceTests : IDisposable
             Of("NII"),
             Of("NONII"),
             [.. Of("IE"), .. Of("IEO")]
-        ).ReadAnnualMeasures(
+        )
+            .WithReading(
+                new(
+                    BankSumProof.None,
+                    [.. Of("AFTER").Select(f => (BankProvisionLines.AfterProvisionTag, f))]
+                )
+            )
+            .ReadAnnualMeasures(
             ids.ToDictionary(
                 pair => pair.Value,
                 pair => new FinancialConceptAliases.ConceptRef(FactTaxonomy.UsGaap, pair.Key)
