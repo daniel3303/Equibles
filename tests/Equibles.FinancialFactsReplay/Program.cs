@@ -10,7 +10,8 @@ using Equibles.FinancialFactsReplay;
 //   replay  --corpus companyfacts.zip --out base.tsv              (built at the base commit)
 //   compare --corpus companyfacts.zip --base base.tsv --out dir   (built at the head commit)
 // share-counts is a shadow run by hand: what ShareCountScale would correct and refuse, changing nothing:
-//   share-counts --corpus companyfacts.zip --out dir [--splits splits.csv] [--closes closes.csv]
+//   share-counts --corpus companyfacts.zip --out dir [--splits splits.csv] [--closes closes.csv] [--filings filings.csv]
+//   filings.csv: cik,accession,filed,read,states_classes (1 or 0); a cover count proves nothing without it
 //   splits.csv: cik,date,ratio      closes.csv: cik,start,end,close (a typical close, today's share basis)
 // Optional: --workers N, --only CIK[,CIK...], --skip CIK[,CIK...], --filer-minutes M (default 10),
 // --acknowledged file, --base-label, --head-label.
@@ -132,7 +133,11 @@ static int Compare(ReplayOptions options, Stopwatch clock)
 
 static int ShareCounts(ReplayOptions options, Stopwatch clock)
 {
-    var replay = new ShareCountReplay(options.Get("splits"), options.Get("closes"));
+    var replay = new ShareCountReplay(
+        options.Get("splits"),
+        options.Get("closes"),
+        options.Get("filings")
+    );
     var unreadable = 0;
     ForEachFiler(
         options,

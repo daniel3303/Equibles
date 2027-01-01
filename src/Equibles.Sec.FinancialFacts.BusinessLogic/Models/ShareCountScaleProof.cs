@@ -12,6 +12,9 @@ public sealed record ShareCountScaleProof(
     IReadOnlyList<ShareCountFigure> Figures
 )
 {
+    /// <summary>Figures that had to agree without proving anything: the other cover page counts of the window.</summary>
+    public IReadOnlyList<ShareCountFigure> Checked { get; init; } = [];
+
     /// <summary>The day the last of its figures was filed.</summary>
     public DateOnly KnownOn => Figures.Max(figure => figure.Filed);
 }

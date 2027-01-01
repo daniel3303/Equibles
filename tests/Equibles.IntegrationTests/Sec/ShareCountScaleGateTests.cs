@@ -81,17 +81,26 @@ public class ShareCountScaleGateTests : ParadeDbMcpTestBase
 
         (await Count(Then)).Should().Be(167_321_000m);
         (await Count(Later)).Should().Be(167_321_000m);
-        var standing = (await Ledger()).Should().ContainSingle(row => row.EndedAt == null).Subject;
-        standing.Outcome.Should().Be(ShareCountScaleOutcome.ReadAtProvenScale);
+        var all = (await Ledger()).Where(row => row.EndedAt == null).ToList();
+        all.Select(row => (row.Outcome, row.KnownFrom, row.KnownUntil))
+            .Should()
+            .BeEquivalentTo([
+                (ShareCountScaleOutcome.Refused, Then.Filed, (DateOnly?)Later.Filed),
+                (ShareCountScaleOutcome.ReadAtProvenScale, Later.Filed, null),
+            ]);
+        var standing = all.Single(row => row.KnownUntil == null);
         standing.FiledValue.Should().Be(167_321m);
         standing.FiledDecimals.Should().Be(0);
         standing.Factor.Should().Be(1_000m);
         standing.RuleVersion.Should().Be(ShareCountScale.Version);
         standing.Evidence.Should().Contain(Later.Accession).And.Contain("EarningsPerShare");
-        // A view of the year before the second filing shows what was filed.
-        standing.ProofKnownOn.Should().Be(Later.Filed);
-        standing.ValueOn(Later.Filed.AddDays(-1)).Should().Be(167_321m);
-        standing.ValueOn(Later.Filed).Should().Be(167_321_000m);
+        // A view of the year before the second filing finds the count refused, as the filing itself showed.
+        ShareCountScaleDecision.ValueOn(all, 167_321m, Later.Filed.AddDays(-1)).Should().BeNull();
+        ShareCountScaleDecision.ValueOn(all, 167_321m, Later.Filed).Should().Be(167_321_000m);
+        ShareCountScaleDecision
+            .ValueOn(all, 167_321m, Then.Filed.AddDays(-1))
+            .Should()
+            .Be(167_321m);
     }
 
     [Fact]
@@ -106,11 +115,12 @@ public class ShareCountScaleGateTests : ParadeDbMcpTestBase
 
         (await Count(Then)).Should().Be(167_321_000m);
         (await Ledger())
-            .Select(row => (row.Outcome, Ended: row.EndedAt != null))
+            .Select(row => (row.Outcome, row.KnownUntil, Ended: row.EndedAt != null))
             .Should()
             .BeEquivalentTo([
-                (ShareCountScaleOutcome.Refused, true),
-                (ShareCountScaleOutcome.ReadAtProvenScale, false),
+                (ShareCountScaleOutcome.Refused, null, true),
+                (ShareCountScaleOutcome.Refused, (DateOnly?)Later.Filed, false),
+                (ShareCountScaleOutcome.ReadAtProvenScale, null, false),
             ]);
     }
 
@@ -122,20 +132,19 @@ public class ShareCountScaleGateTests : ParadeDbMcpTestBase
         await FileLater();
         await Settle(Both);
 
-        await File(
-            new Filing("0001193125-26-400000", new(2026, 9, 1)),
-            (Basic, "shares", 167_321_000_000m, -3)
-        );
+        var third = new Filing("0001193125-26-400000", new(2026, 9, 1));
+        await File(third, (Basic, "shares", 167_321_000_000m, -3));
         await Settle(Both);
 
         (await Count(Then)).Should().Be(167_321m);
         (await Fact(Then)).Decimals.Should().Be(0);
-        (await Ledger())
-            .Where(row => row.AccessionNumber == Then.Accession)
+        // The correction stays for the days it was supported.
+        var all = (await Ledger()).Where(row => row.AccessionNumber == Then.Accession).ToList();
+        ShareCountScaleDecision
+            .ValueOn(all, 167_321m, third.Filed.AddDays(-1))
             .Should()
-            .ContainSingle()
-            .Which.EndedAt.Should()
-            .NotBeNull();
+            .Be(167_321_000m);
+        ShareCountScaleDecision.ValueOn(all, 167_321m, third.Filed).Should().Be(167_321m);
     }
 
     [Fact]
@@ -176,8 +185,12 @@ public class ShareCountScaleGateTests : ParadeDbMcpTestBase
 
         (await Settle(Both)).Should().Be(0);
 
-        (await Count(Then)).Should().Be(167_321_000m);
-        (await Ledger()).Should().ContainSingle();
+        // The import states no precision, and the ledger still has it.
+
+        (await Count(Then))
+            .Should()
+            .Be(167_321_000m);
+        (await Ledger()).Should().HaveCount(2).And.OnlyContain(row => row.EndedAt == null);
     }
 
     [Fact]
@@ -190,10 +203,71 @@ public class ShareCountScaleGateTests : ParadeDbMcpTestBase
 
         await Settle(Both);
         (await Rows()).Should().NotBeEquivalentTo(before);
-        (await Undo(Both)).Should().Be(2);
+        (await Undo(Both)).Should().Be(3);
 
         (await Rows()).Should().BeEquivalentTo(before);
-        (await Ledger()).Should().HaveCount(2).And.OnlyContain(row => row.EndedAt != null);
+        (await Ledger()).Should().HaveCount(3).And.OnlyContain(row => row.EndedAt != null);
+    }
+
+    // The cover page of the quarter before proves the scale only where both reports were read and state one class.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Settle_CoverCountOfAnotherFiling_CorrectsOnlyAFilerOfOneClass(
+        bool statesClasses
+    )
+    {
+        var before = new Filing("0000950170-25-066231", new(2025, 5, 8));
+        var day = new DateOnly(2025, 4, 30);
+        await FileThen();
+        await Add(before, ShareCountScale.CoverCount, "shares", day, day, 167_361_851m, 0);
+        foreach (var filing in new[] { Then, before })
+            DbContext.Add(
+                new Document
+                {
+                    EquityIssuerId = _issuer.Id,
+                    Content = new Equibles.Media.Data.Models.File(),
+                    DocumentType = DocumentType.TenQ,
+                    ReportingDate = filing.Filed,
+                    ReportingForDate = HalfEnd,
+                    AccessionNumber = filing.Accession,
+                    XbrlStatus = XbrlCaptureStatus.Captured,
+                    XbrlFactsVersion = 1,
+                }
+            );
+        if (statesClasses)
+        {
+            DbContext.Add(
+                new FinancialDimensionSet
+                {
+                    Key = "class-a",
+                    Members =
+                    [
+                        new FinancialDimensionSetMember
+                        {
+                            DimensionSetKey = "class-a",
+                            Axis = "us-gaap:StatementClassOfStockAxis",
+                            Member = "us-gaap:CommonClassAMember",
+                        },
+                    ],
+                }
+            );
+            await Add(
+                before,
+                ShareCountScale.CoverCount,
+                "shares",
+                day,
+                day,
+                100_000_000m,
+                0,
+                "class-a"
+            );
+        }
+        await DbContext.SaveChangesAsync();
+
+        await Settle(Both);
+
+        (await Count(Then)).Should().Be(statesClasses ? null : 167_321_000m);
     }
 
     [Fact]
@@ -226,7 +300,7 @@ public class ShareCountScaleGateTests : ParadeDbMcpTestBase
 
         var verdicts = await Gate().Judge(_issuer.Id, CancellationToken.None);
 
-        verdicts.Should().ContainSingle().Which.Proven.Should().Be(167_321_000m);
+        verdicts.Single(verdict => verdict.Stands).Proven.Should().Be(167_321_000m);
         (await Rows()).Should().BeEquivalentTo(before);
         (await Ledger()).Should().BeEmpty();
     }
@@ -283,7 +357,8 @@ public class ShareCountScaleGateTests : ParadeDbMcpTestBase
         DateOnly start,
         DateOnly end,
         decimal value,
-        int? decimals
+        int? decimals,
+        string dimensionsKey = ""
     )
     {
         var taxonomy = tag == ShareCountScale.CoverCount ? FactTaxonomy.Dei : FactTaxonomy.UsGaap;
@@ -301,6 +376,7 @@ public class ShareCountScaleGateTests : ParadeDbMcpTestBase
                 EquityIssuerId = _issuer.Id,
                 FinancialConceptId = concept.Id,
                 Unit = unit,
+                DimensionsKey = dimensionsKey,
                 PeriodType = FactPeriodType.Duration,
                 PeriodStart = start,
                 PeriodEnd = end,

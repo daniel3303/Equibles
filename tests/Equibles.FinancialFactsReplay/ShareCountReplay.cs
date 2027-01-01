@@ -8,8 +8,8 @@ using Equibles.Sec.FinancialFacts.Data.Models;
 namespace Equibles.FinancialFactsReplay;
 
 /// <summary>
-/// The shadow run of <see cref="ShareCountScale"/>: every verdict it reaches on the archive's share counts, and whether
-/// the count is the line's latest period, which is the one a page shows first.
+/// The shadow run of <see cref="ShareCountScale"/>: every verdict the filings supported on the archive's share counts, for
+/// the days it held, and whether the count is the line's latest period, which is the one a page shows first.
 /// </summary>
 public sealed class ShareCountReplay
 {
@@ -30,9 +30,11 @@ public sealed class ShareCountReplay
         "value",
         "factor",
         "proven",
-        "known_on",
+        "known_from",
+        "known_until",
         "guard",
-        "proofs"
+        "proofs",
+        "guard_figures"
     );
 
     private static readonly HashSet<string> TagsRead =
@@ -42,6 +44,7 @@ public sealed class ShareCountReplay
     ];
 
     private readonly ILookup<long, ShareCountSplit> _splits;
+    private readonly ILookup<long, ShareCountFiling> _filings;
     private readonly Dictionary<(long Cik, DateOnly Start, DateOnly End), decimal> _closes;
     private readonly ConcurrentBag<Row> _rows = [];
     private readonly ConcurrentBag<(ShareCountFamily Family, long Cik)> _judged = [];
@@ -55,12 +58,22 @@ public sealed class ShareCountReplay
         ShareCountScaleVerdict Verdict
     );
 
-    public ShareCountReplay(string splitsPath, string closesPath)
+    public ShareCountReplay(string splitsPath, string closesPath, string filingsPath)
     {
         _splits = Lines(splitsPath)
             .ToLookup(
                 cells => long.Parse(cells[0]),
                 cells => new ShareCountSplit(Day(cells[1]), Number(cells[2]))
+            );
+        _filings = Lines(filingsPath)
+            .ToLookup(
+                cells => long.Parse(cells[0]),
+                cells => new ShareCountFiling(
+                    cells[1],
+                    Day(cells[2]),
+                    cells[3] == "1",
+                    cells[4] == "1"
+                )
             );
         _closes = Lines(closesPath)
             .ToDictionary(
@@ -92,10 +105,13 @@ public sealed class ShareCountReplay
             _judged.Add((family, filer.Cik));
         }
         var verdicts = ShareCountScale.Judge(
-            figures,
-            _splits[filer.Cik].ToList(),
-            (start, end) =>
-                _closes.TryGetValue((filer.Cik, start, end), out var close) ? close : null
+            new ShareCountEvidence(
+                figures,
+                _splits[filer.Cik].ToList(),
+                _filings[filer.Cik].ToList(),
+                (start, end) =>
+                    _closes.TryGetValue((filer.Cik, start, end), out var close) ? close : null
+            )
         );
         foreach (var verdict in verdicts)
         {
@@ -134,6 +150,7 @@ public sealed class ShareCountReplay
             .ThenBy(row => row.Verdict.Count.End)
             .ThenBy(row => row.Verdict.Count.Start)
             .ThenBy(row => row.Verdict.Count.Accession, StringComparer.Ordinal)
+            .ThenBy(row => row.Verdict.KnownFrom)
             .Select(row =>
                 string.Join(
                     '\t',
@@ -152,31 +169,32 @@ public sealed class ShareCountReplay
                     row.Verdict.Count.Value,
                     row.Verdict.Factor,
                     row.Verdict.Proven,
-                    Day(row.Verdict.KnownOn),
-                    row.Verdict.Guard,
-                    string.Join(" | ", row.Verdict.Proofs.Select(Describe))
+                    Day(row.Verdict.KnownFrom),
+                    row.Verdict.KnownUntil is { } until ? Day(until) : "",
+                    row.Verdict.Guard.Says,
+                    string.Join(" | ", row.Verdict.Proofs.Select(Describe)),
+                    string.Join(", ", row.Verdict.Guard.Figures.Select(Describe))
                 )
             )
             .Prepend(Header);
 
     private static string Describe(ShareCountScaleProof proof) =>
-        $"{proof.Kind} "
-        + string.Join(
-            ", ",
-            proof.Figures.Select(figure =>
-                $"{figure.Tag} {Day(figure.Start)}/{Day(figure.End)} = {figure.Value} ({figure.Accession})"
-            )
-        );
+        $"{proof.Kind} " + string.Join(", ", proof.Figures.Select(Describe));
+
+    private static string Describe(ShareCountFigure figure) =>
+        $"{figure.Tag} {Day(figure.Start)}/{Day(figure.End)} = {figure.Value} ({figure.Accession} {Day(figure.Filed)})";
 
     public string Summary()
     {
         var lines = new List<string>
         {
             $"{_counts} share counts read at {_judged.Select(item => item.Cik).Distinct().Count()} filers.",
+            $"{_rows.Count(row => !row.Verdict.Stands)} more verdicts held once and later filings changed them.",
             "family\toutcome\treason\tcounts\tfilers\tfilings\tlatest counts",
         };
         lines.AddRange(
             _rows
+                .Where(row => row.Verdict.Stands)
                 .GroupBy(row => (row.Verdict.Family, row.Verdict.Outcome, row.Verdict.Reason))
                 .OrderBy(group => group.Key)
                 .Select(group =>

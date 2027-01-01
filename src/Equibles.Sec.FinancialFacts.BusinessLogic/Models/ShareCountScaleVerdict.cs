@@ -2,7 +2,10 @@ using Equibles.Sec.FinancialFacts.Data.Enums;
 
 namespace Equibles.Sec.FinancialFacts.BusinessLogic.Models;
 
-/// <summary>How one contradicted share count is read, and why.</summary>
+/// <summary>
+/// How one contradicted share count is read from one day to another, and why. Its proofs and its guard are those of the
+/// first day, so nothing filed later ever stands behind it.
+/// </summary>
 /// <param name="Factor">What the filed count is multiplied by; null when the proofs disagree on it.</param>
 public sealed record ShareCountScaleVerdict(
     ShareCountFamily Family,
@@ -11,13 +14,18 @@ public sealed record ShareCountScaleVerdict(
     ShareCountScaleReason Reason,
     decimal? Factor,
     IReadOnlyList<ShareCountScaleProof> Proofs,
-    ShareCountScaleGuard Guard
+    ShareCountScaleGuardReading Guard
 )
 {
+    /// <summary>The first day on which what had been filed supports the verdict.</summary>
+    public DateOnly KnownFrom { get; init; }
+
+    /// <summary>The day later evidence changed it; null while it stands.</summary>
+    public DateOnly? KnownUntil { get; init; }
+
+    public bool Stands => KnownUntil == null;
+
     /// <summary>The count at its proven scale, or null when it is not corrected.</summary>
     public decimal? Proven =>
         Outcome == ShareCountScaleOutcome.ReadAtProvenScale ? Count.Value * Factor : null;
-
-    /// <summary>The first day on which every proof and the count itself had been filed.</summary>
-    public DateOnly KnownOn => Proofs.Select(proof => proof.KnownOn).Append(Count.Filed).Max();
 }

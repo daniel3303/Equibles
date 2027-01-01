@@ -195,7 +195,7 @@ public class FinancialFactsModuleConfiguration : Equibles.Data.IFinancialModule
                 .OnDelete(DeleteBehavior.Restrict);
             b.Property(e => e.Form)
                 .HasConversion(v => v.Value, v => StatementTableForms.FromStored(v));
-            // One standing decision per fact; the ended ones are its history.
+            // One standing decision per fact and first day; the ended ones are its history.
             b.HasIndex(row => new
                 {
                     row.EquityIssuerId,
@@ -205,6 +205,7 @@ public class FinancialFactsModuleConfiguration : Equibles.Data.IFinancialModule
                     row.PeriodEnd,
                     row.AccessionNumber,
                     row.DimensionsKey,
+                    row.KnownFrom,
                 })
                 .HasDatabaseName("IX_ShareCountScaleDecision_Standing")
                 .IsUnique()

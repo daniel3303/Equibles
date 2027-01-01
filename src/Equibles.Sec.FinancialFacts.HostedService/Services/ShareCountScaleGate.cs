@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.Core.AutoWiring;
 using Equibles.CorporateActions.Data;
@@ -19,8 +20,8 @@ namespace Equibles.Sec.FinancialFacts.HostedService.Services;
 /// Brings an SEC filer's stored share counts to the verdicts of <see cref="ShareCountScale"/>: a count proven to be at
 /// another scale is stored at it, a refused one is removed, and both are kept as filed in
 /// <see cref="ShareCountScaleDecision"/>, from which <see cref="Undo"/> restores every row. Each judgement reads the
-/// counts as filed, so it comes out the same whichever filing arrived first, and a filing that takes a proof away ends
-/// the decision that rested on it.
+/// counts as filed and goes through the filing days again, so it comes out the same whichever filing arrived first, and
+/// the ledger holds what each day supported. The stored count follows the last day.
 /// </summary>
 /// <remarks>
 /// No import calls it yet: an import stores the count as filed again, so switching a family on means settling it inside
@@ -52,7 +53,7 @@ public class ShareCountScaleGate
         _timeProvider = timeProvider ?? TimeProvider.System;
     }
 
-    /// <summary>The verdicts on the issuer's counts as filed. Reads only.</summary>
+    /// <summary>The verdicts on the issuer's counts as filed, for every day one held. Reads only.</summary>
     public async Task<List<ShareCountScaleVerdict>> Judge(
         Guid issuerId,
         CancellationToken cancellationToken
@@ -96,8 +97,7 @@ public class ShareCountScaleGate
     }
 
     /// <summary>
-    /// Ends every standing decision of the given families and stores their counts as filed again; returns how many it
-    /// ended. The ended decisions stay as history.
+    /// Ends every standing decision of the given families and stores their counts as filed again; returns how many it ended. The ended decisions stay as history.
     /// </summary>
     public async Task<int> Undo(
         Guid issuerId,
@@ -160,14 +160,25 @@ public class ShareCountScaleGate
             .ToListAsync(cancellationToken);
 
         // A corrected or refused count is judged as filed, or its own correction would be its proof. A fact stored at
-        // another value than the decision left was filed anew since, and that value is the filed one.
+        // another value than the decision left was filed anew since, and that value is the filed one. A corrected fact
+        // that is gone was withdrawn by an import; only a refused one is missing because of its decision.
         var filed = new Dictionary<FactKey, FinancialFact>(stored);
-        foreach (var row in standing)
+        foreach (var row in standing.Where(row => row.KnownUntil == null))
         {
             var fact = row.ToFiledFact();
             var key = FactKey.Of(fact);
-            if (!stored.TryGetValue(key, out var current) || current.Value == row.ProvenValue)
+            if (
+                stored.TryGetValue(key, out var current)
+                    ? current.Value == row.ProvenValue
+                    : row.ProvenValue == null
+            )
                 filed[key] = fact;
+            // Company Facts states no precision, so an import that puts the filed value back leaves it out.
+            else if (current?.Value == row.FiledValue && current.Decimals == null)
+            {
+                filed[key] = current.Restamped(current.FiscalYear, current.FiscalPeriod);
+                filed[key].Decimals = row.FiledDecimals;
+            }
         }
 
         var byCount = new Dictionary<ShareCountFigure, FinancialFact>(
@@ -196,15 +207,74 @@ public class ShareCountScaleGate
             .Distinct()
             .ToListAsync(cancellationToken);
         var verdicts = ShareCountScale.Judge(
-            byCount.Keys,
-            splits,
-            await Closes(dbContext, issuerId, byCount.Keys, cancellationToken)
+            new ShareCountEvidence(
+                byCount.Keys,
+                splits,
+                await Filings(dbContext, issuerId, concepts, cancellationToken),
+                await Closes(dbContext, issuerId, byCount.Keys, cancellationToken)
+            )
         );
         return new Known(
             stored,
             standing,
             [.. verdicts.Select(verdict => (byCount[verdict.Count], verdict))]
         );
+    }
+
+    // Which filings were read with their dimensions, and which state a count or earnings per share for a class.
+    private static async Task<List<ShareCountFiling>> Filings(
+        EquiblesFinancialDbContext dbContext,
+        Guid issuerId,
+        Dictionary<Guid, string> concepts,
+        CancellationToken cancellationToken
+    )
+    {
+        var conceptIds = concepts
+            .Where(concept => ShareCountScale.ClassTags.Contains(concept.Value))
+            .Select(concept => concept.Key)
+            .ToList();
+        var axes = SharesOutstandingProvider.ClassOfStockAxes;
+        var byClass = await dbContext
+            .Set<FinancialFact>()
+            .Where(fact =>
+                fact.EquityIssuerId == issuerId
+                && fact.DimensionsKey != ""
+                && conceptIds.Contains(fact.FinancialConceptId)
+                && dbContext
+                    .Set<FinancialDimensionSetMember>()
+                    .Any(member =>
+                        member.DimensionSetKey == fact.DimensionsKey && axes.Contains(member.Axis)
+                    )
+            )
+            .Select(fact => new { fact.AccessionNumber, fact.FiledDate })
+            .Distinct()
+            .ToListAsync(cancellationToken);
+        var read = await dbContext
+            .Set<Document>()
+            .Where(document =>
+                document.EquityIssuerId == issuerId
+                && document.AccessionNumber != null
+                && document.XbrlStatus == XbrlCaptureStatus.Captured
+                && document.XbrlFactsVersion > 0
+            )
+            .Select(document => new { document.AccessionNumber, document.ReportingDate })
+            .Distinct()
+            .ToListAsync(cancellationToken);
+        return
+        [
+            .. read.Select(filing => new ShareCountFiling(
+                filing.AccessionNumber,
+                filing.ReportingDate,
+                IsRead: true,
+                StatesClasses: false
+            )),
+            .. byClass.Select(filing => new ShareCountFiling(
+                filing.AccessionNumber,
+                filing.FiledDate,
+                IsRead: false,
+                StatesClasses: true
+            )),
+        ];
     }
 
     // The closes of the issuer's presented listing, read only for an issuer that states repurchases.
@@ -252,8 +322,8 @@ public class ShareCountScaleGate
         };
     }
 
-    // Brings the store and the ledger to the decisions, in one transaction. A decision that reads the same as the
-    // standing one is no new one.
+    // Brings the store and the ledger to the decisions, in one transaction. A decision that reads the same as a standing
+    // one is no new one.
     private async Task<int> Write(
         EquiblesFinancialDbContext dbContext,
         Known known,
@@ -263,34 +333,42 @@ public class ShareCountScaleGate
         CancellationToken cancellationToken
     )
     {
-        var before = standing.ToDictionary(Key);
-        var ended = new List<Guid>();
+        var before = standing.ToDictionary(row => (Key(row), row.KnownFrom));
         var begun = 0;
         foreach (var decision in decided)
         {
-            Store(dbContext, known, decision);
-            if (before.Remove(Key(decision), out var old))
+            var key = (Key(decision), decision.KnownFrom);
+            if (before.TryGetValue(key, out var old) && Same(old, decision))
             {
-                if (Same(old, decision))
-                    continue;
-                ended.Add(old.Id);
+                before.Remove(key);
+                continue;
             }
             dbContext.Add(decision);
             begun++;
         }
-        foreach (var (key, old) in before)
+
+        var left = standing.Where(row => row.KnownUntil == null).ToDictionary(Key);
+        foreach (var decision in decided.Where(row => row.KnownUntil == null))
         {
-            ended.Add(old.Id);
-            if (!known.Stored.TryGetValue(key, out var fact))
+            left.Remove(Key(decision));
+            Store(dbContext, known, decision);
+        }
+        foreach (var (key, old) in left)
+        {
+            if (known.Stored.TryGetValue(key, out var fact))
+            {
+                if (fact.Value != old.ProvenValue && fact.Value != old.FiledValue)
+                    continue;
+                fact.Value = old.FiledValue;
+                fact.Decimals ??= old.FiledDecimals;
+            }
+            else if (old.ProvenValue == null)
                 dbContext.Add(
                     await WithLiveDocument(dbContext, old.ToFiledFact(), cancellationToken)
                 );
-            else if (fact.Value == old.ProvenValue)
-            {
-                fact.Value = old.FiledValue;
-                fact.Decimals = old.FiledDecimals;
-            }
         }
+
+        var ended = before.Values.Select(row => row.Id).ToList();
         await dbContext
             .Database.CreateExecutionStrategy()
             .ExecuteAsync(async () =>
@@ -298,7 +376,7 @@ public class ShareCountScaleGate
                 await using var transaction = await dbContext.Database.BeginTransactionAsync(
                     cancellationToken
                 );
-                // Ended first: a fact holds one standing decision at a time.
+                // Ended first: a fact holds one standing decision for a first day at a time.
                 await dbContext
                     .Set<ShareCountScaleDecision>()
                     .Where(row => ended.Contains(row.Id))
@@ -313,15 +391,14 @@ public class ShareCountScaleGate
                 await transaction.CommitAsync(cancellationToken);
             });
         dbContext.ChangeTracker.AcceptAllChanges();
-        var changed = before.Count + begun;
-        if (changed > 0)
+        if (begun + ended.Count > 0)
             _logger.LogWarning(
-                "Share count scales of issuer {IssuerId}: {Changed} decisions changed, {Standing} stand",
+                "Share count scales of issuer {IssuerId}: {Begun} decisions begun, {Ended} ended",
                 decided.Concat(standing).First().EquityIssuerId,
-                changed,
-                decided.Count
+                begun,
+                ended.Count
             );
-        return changed;
+        return begun + ended.Count;
     }
 
     private static void Store(
@@ -330,8 +407,7 @@ public class ShareCountScaleGate
         ShareCountScaleDecision decision
     )
     {
-        var key = Key(decision);
-        if (!known.Stored.TryGetValue(key, out var fact))
+        if (!known.Stored.TryGetValue(Key(decision), out var fact))
         {
             // An earlier refusal removed it.
             if (decision.ProvenValue is { } proven)
@@ -377,9 +453,19 @@ public class ShareCountScaleGate
         old.Outcome == decision.Outcome
         && old.Reason == decision.Reason
         && old.FiledValue == decision.FiledValue
+        && old.FiledDecimals == decision.FiledDecimals
         && old.Factor == decision.Factor
-        && old.ProofKnownOn == decision.ProofKnownOn
-        && old.RuleVersion == decision.RuleVersion;
+        && old.KnownUntil == decision.KnownUntil
+        && old.RuleVersion == decision.RuleVersion
+        && JsonNode.DeepEquals(Compared(old.Evidence), Compared(decision.Evidence));
+
+    // The close moves by a rounding step whenever the prices are adjusted for another split.
+    private static JsonNode Compared(string evidence)
+    {
+        var node = JsonNode.Parse(evidence);
+        node["guard"].AsObject().Remove("close");
+        return node;
+    }
 
     private static ShareCountScaleDecision Decision(
         FinancialFact fact,
@@ -413,28 +499,38 @@ public class ShareCountScaleGate
             Evidence = JsonSerializer.Serialize(
                 new
                 {
-                    Guard = verdict.Guard.ToString(),
+                    Guard = new
+                    {
+                        Says = verdict.Guard.Says.ToString(),
+                        verdict.Guard.Close,
+                        Figures = verdict.Guard.Figures.Select(Describe),
+                    },
                     Proofs = verdict.Proofs.Select(proof => new
                     {
                         Kind = proof.Kind.ToString(),
                         proof.InOwnFiling,
-                        Figures = proof.Figures.Select(figure => new
-                        {
-                            figure.Accession,
-                            Filed = Day(figure.Filed),
-                            figure.Tag,
-                            figure.Unit,
-                            Start = Day(figure.Start),
-                            End = Day(figure.End),
-                            figure.Value,
-                        }),
+                        Figures = proof.Figures.Select(Describe),
+                        Checked = proof.Checked.Select(Describe),
                     }),
                 },
                 EvidenceJson
             ),
             RuleVersion = ShareCountScale.Version,
-            ProofKnownOn = verdict.KnownOn,
+            KnownFrom = verdict.KnownFrom,
+            KnownUntil = verdict.KnownUntil,
             DecidedAt = now,
+        };
+
+    private static object Describe(ShareCountFigure figure) =>
+        new
+        {
+            figure.Accession,
+            Filed = Day(figure.Filed),
+            figure.Tag,
+            figure.Unit,
+            Start = Day(figure.Start),
+            End = Day(figure.End),
+            figure.Value,
         };
 
     private static string Day(DateOnly day) => day.ToString("yyyy-MM-dd");

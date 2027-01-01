@@ -11,4 +11,10 @@ public enum ShareCountScaleProofKind
 
     /// <summary>The same programme's counts of the periods that make this one up.</summary>
     CumulativeComponents = 3,
+
+    /// <summary>
+    /// Another filing's cover page count of a day near the period. It is no average, so it proves a scale only beside the
+    /// earnings per share of the count's own filing.
+    /// </summary>
+    CoverCount = 4,
 }

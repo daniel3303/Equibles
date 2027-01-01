@@ -8,10 +8,13 @@ namespace Equibles.Sec.FinancialFacts.Data.Models;
 
 /// <summary>
 /// One decision on the scale of a filed share count: the fact as it was filed, whole, so it can be restored after the
-/// stored one is corrected or removed, and what proved it. A decision is never rewritten: a later one on the same fact,
-/// or an undo, ends it (<see cref="EndedAt"/>) and stands beside it. At most one decision of a fact stands.
+/// stored one is corrected or removed, what proved it, and the days it was supported (<see cref="KnownFrom"/> to
+/// <see cref="KnownUntil"/>). A fact has one for each stretch of days later filings changed it, and is read as filed on
+/// the days between. The stored fact follows the one with no last day.
 /// </summary>
 /// <remarks>
+/// Two clocks: the days above are the filings' own, and <see cref="DecidedAt"/> and <see cref="EndedAt"/> are this
+/// table's. A decision is never rewritten: a judgement that comes out otherwise, or an undo, ends it and stands beside it.
 /// It is a table of its own rather than more rows of <see cref="FinancialFactRefusal"/>: that one keeps a single row per
 /// fact and rule and forgets what it replaces, and a history is what a view of the past reads.
 /// </remarks>
@@ -83,8 +86,8 @@ public class ShareCountScaleDecision
     public decimal? ProvenValue { get; set; }
 
     /// <summary>
-    /// Each proof with the figures it rests on, and what the guard said, as JSON: accession, date filed, tag, unit, period
-    /// and value of each figure.
+    /// Each proof and the guard with the figures they rest on, as JSON: accession, date filed, tag, unit, period and value of
+    /// each. None was filed after <see cref="KnownFrom"/>.
     /// </summary>
     [Required]
     [Column(TypeName = "jsonb")]
@@ -92,16 +95,32 @@ public class ShareCountScaleDecision
 
     public int RuleVersion { get; set; }
 
-    /// <summary>The first day on which the count and every proof had been filed. No view of an earlier day sees it.</summary>
-    public DateOnly ProofKnownOn { get; set; }
+    /// <summary>The first day on which what had been filed supports it. No view of an earlier day sees it.</summary>
+    public DateOnly KnownFrom { get; set; }
+
+    /// <summary>The day a later filing or split changed it, which no longer sees it; null for the current one.</summary>
+    public DateOnly? KnownUntil { get; set; }
 
     public DateTime DecidedAt { get; set; }
 
-    /// <summary>When a later decision or an undo ended it; null while it stands.</summary>
+    /// <summary>When a later judgement or an undo ended it; null while it stands.</summary>
     public DateTime? EndedAt { get; set; }
 
-    /// <summary>The count a view of <paramref name="day"/> shows: as filed until the proof was known, null where refused.</summary>
-    public decimal? ValueOn(DateOnly day) => day < ProofKnownOn ? FiledValue : ProvenValue;
+    public bool IsKnownOn(DateOnly day) =>
+        KnownFrom <= day && (KnownUntil == null || day < KnownUntil);
+
+    /// <summary>
+    /// The count a view of <paramref name="day"/> shows, given the standing decisions of one fact: null where it was
+    /// refused, and <paramref name="filed"/> where none was known.
+    /// </summary>
+    public static decimal? ValueOn(
+        IEnumerable<ShareCountScaleDecision> decisions,
+        decimal filed,
+        DateOnly day
+    ) =>
+        decisions.FirstOrDefault(row => row.EndedAt == null && row.IsKnownOn(day)) is { } known
+            ? known.ProvenValue
+            : filed;
 
     /// <summary>The fact as filed.</summary>
     public FinancialFact ToFiledFact() =>
