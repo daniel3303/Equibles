@@ -28,6 +28,12 @@ public sealed record FinancialFactComparison(
     public IReadOnlySet<Guid> PartialRevenueIssuerIds { get; init; } = new HashSet<Guid>();
 
     /// <summary>
+    /// The issuers without a figure whose bank sum is refused and whose own revenue tag nothing proves whole
+    /// (<see cref="BankSumProof.WithholdsRevenue"/>). It may be a total, so it is not called a part.
+    /// </summary>
+    public IReadOnlySet<Guid> UnprovenRevenueIssuerIds { get; init; } = new HashSet<Guid>();
+
+    /// <summary>
     /// The figure a host stated that a compared fact was made from, which carries its filed date (null where no one
     /// filing states it) and share basis; null for a stored fact. A reader of the comparison other than the tools
     /// takes provenance from it, never from the fact's own placeholder date.

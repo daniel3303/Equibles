@@ -20,6 +20,34 @@ public static class BankTopLine
     public const string NoninterestIncomeAlias = "noninterest-income";
     public const string InterestExpenseAlias = "interest-expense";
 
+    /// <summary>The us-gaap tags of the two lines, and those that tell whether the net interest one is net.</summary>
+    public static IReadOnlyList<string> LineTags { get; } =
+    [.. BankSumEvidence.NetInterestEvidenceTags, BankSumEvidence.Noninterest];
+
+    /// <summary>
+    /// Whether one filing's lines of one period show its net interest tag to be net: interest income less interest
+    /// expense, or the line after the provision with the provision, comes to it.
+    /// </summary>
+    /// <param name="column">The filing's amounts under <see cref="LineTags"/>, each with its tag.</param>
+    public static bool StatesNetInterest(IReadOnlyCollection<(string Tag, decimal Value)> column)
+    {
+        return One(BankSumEvidence.NetInterest) is { } net
+            && (
+                One(BankSumEvidence.GrossInterest) - One(BankSumEvidence.InterestExpense) == net
+                || One(BankSumEvidence.AfterProvision) + One(BankSumEvidence.Provision) == net
+            );
+
+        decimal? One(params string[] tags) =>
+            column
+                .Where(line => tags.Contains(line.Tag))
+                .Select(line => line.Value)
+                .Distinct()
+                .ToList()
+                is [var amount]
+                ? amount
+                : null;
+    }
+
     /// <summary>
     /// The concept id every summed fact carries. No stored concept has it, so a sum never collides
     /// with a component's own facts and its derived quarters subtract like any one concept.
@@ -52,6 +80,10 @@ public static class BankTopLine
                     or "RevenueFromContractWithCustomerIncludingAssessedTax"
                     or "RealEstateRevenueNet"
             };
+
+    /// <summary>A revenue tag that names revenue net of interest expense, and so no broader measure.</summary>
+    public static bool IsNetOfInterest(FinancialConceptAliases.ConceptRef concept) =>
+        concept is { Taxonomy: FactTaxonomy.UsGaap, Tag: RevenueTotalProof.NetOfInterestExpense };
 
     /// <summary>Whether a local remainder uses a contract fee its own filing states as a component.</summary>
     public static bool UsesFeeRemainder(
@@ -142,23 +174,69 @@ public static class BankTopLine
         IReadOnlyDictionary<Guid, FinancialConceptAliases.ConceptRef> concepts,
         BankSumProof proof,
         out List<FinancialFact> withheld
+    ) =>
+        Fold(
+            revenue,
+            netInterestIncome,
+            noninterestIncome,
+            revenuePriority,
+            interestExpense,
+            totals,
+            concepts,
+            proof,
+            asOriginallyReported: true,
+            out withheld
+        );
+
+    /// <summary>
+    /// The same fold for a reader that says which reading it wants. Each leaves out the candidates that cannot stand in
+    /// it beside a refused bank sum (<see cref="BankSumProof.WithholdsRevenue"/>).
+    /// </summary>
+    public static (List<FinancialFact> Facts, Dictionary<Guid, int> Priority) Fold(
+        IReadOnlyCollection<FinancialFact> revenue,
+        IReadOnlyCollection<FinancialFact> netInterestIncome,
+        IReadOnlyCollection<FinancialFact> noninterestIncome,
+        IReadOnlyDictionary<Guid, int> revenuePriority,
+        IReadOnlyCollection<FinancialFact> interestExpense,
+        RevenueTotals totals,
+        IReadOnlyDictionary<Guid, FinancialConceptAliases.ConceptRef> concepts,
+        BankSumProof proof,
+        bool asOriginallyReported,
+        out List<FinancialFact> withheld
     )
     {
         // Every revenue read passes here, so a figure its own filing shows is a slice leaves first,
         // then a part its own filing proves is one gives its place to the total.
-        var candidates = (totals ?? RevenueTotals.None).Read(RevenueSlices.Without(revenue));
+        List<FinancialFact> Candidates(IReadOnlyCollection<FinancialFact> tagged) =>
+            (totals ?? RevenueTotals.None).Read(RevenueSlices.Without(tagged));
+        var candidates = Candidates(revenue);
         // A zero beside a positive sum of its own filing states no revenue, so it settles neither the basis, nor what
         // another tag's figures are, nor which years need a sum.
         List<FinancialFact> zeros =
             proof == null ? [] : candidates.FindAll(proof.WithholdsFiledZero);
         if (zeros.Count > 0)
             candidates = RevenueSlices.Without(candidates.FindAll(f => !zeros.Contains(f)));
-        // A note amount at a later period cannot decide the basis of the preceding years.
-        withheld = proof == null ? [] : candidates.FindAll(proof.WithholdsReportedComponent);
-        if (withheld.Count > 0)
+        withheld = [];
+        if (proof != null)
         {
-            var excluded = withheld.ToHashSet<FinancialFact>(ReferenceEqualityComparer.Instance);
-            candidates.RemoveAll(excluded.Contains);
+            // A note amount at a later period cannot decide the basis of the preceding years. Nor can a tag that cannot
+            // stand make a slice of another tag's figure, so the others are judged again without it.
+            bool CannotStand(FinancialFact f) =>
+                proof.WithholdsReportedComponent(f)
+                || proof.WithholdsRevenue(f, concepts, asOriginallyReported);
+            List<FinancialFact> tagged = [.. revenue.Where(f => !zeros.Contains(f))];
+            while (true)
+            {
+                var leaving = candidates
+                    .Where(CannotStand)
+                    .ToHashSet<FinancialFact>(ReferenceEqualityComparer.Instance);
+                withheld.AddRange(leaving);
+                candidates.RemoveAll(leaving.Contains);
+                // A copy that stands in another figure's place leaves the filed ones as they were.
+                if (tagged.RemoveAll(leaving.Contains) == 0)
+                    break;
+                candidates = Candidates(tagged);
+            }
         }
         withheld.AddRange(zeros);
         revenue = candidates;
@@ -209,6 +287,24 @@ public static class BankTopLine
         }
         return (FillYears([.. revenue], settled, sums), priority);
     }
+
+    /// <summary>
+    /// The bank sums other filings state for the exact dates of tags left out beside a refused one, where nothing else is
+    /// left for them.
+    /// </summary>
+    /// <param name="leftOut">What <see cref="Fold"/> left out.</param>
+    /// <param name="facts">What the reading keeps.</param>
+    public static List<FinancialFact> SumsBeside(
+        IReadOnlyCollection<FinancialFact> leftOut,
+        List<FinancialFact> facts,
+        IReadOnlyCollection<FinancialFact> netInterestIncome,
+        IReadOnlyCollection<FinancialFact> noninterestIncome,
+        BankSumProof proof
+    ) =>
+        !proof.JudgesRevenue || leftOut.Count == 0
+            ? []
+            : Sums(netInterestIncome, noninterestIncome)
+                .FindAll(sum => WithheldBankRevenue.LeavesEmpty(sum, leftOut, facts, proof));
 
     /// <summary>Whether the row is a periodic filing's explicit revenue before interest expense.</summary>
     public static bool IsReportedBeforeInterest(

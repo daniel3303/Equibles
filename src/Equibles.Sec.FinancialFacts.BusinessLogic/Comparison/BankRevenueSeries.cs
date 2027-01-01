@@ -426,13 +426,18 @@ public static class BankRevenueSeries
             annual != null && (hasReplacedQuarter || (firstFiled != null && !annual.IsEmpty));
         if (!asOriginallyReported && (hasNativeYear || readsHostYears))
         {
-            var later = await LaterReportRevenueFacts.Replace(
-                financialFactRepository,
-                replaceNativeYears ? financialFactRepository.GetReportedStatements() : statements,
+            var later = withheld.Standing(
                 rows,
-                lines.ConvertAll(line => line.Id),
-                conceptsById,
-                cancellationToken
+                await LaterReportRevenueFacts.Replace(
+                    financialFactRepository,
+                    replaceNativeYears
+                        ? financialFactRepository.GetReportedStatements()
+                        : statements,
+                    rows,
+                    lines.ConvertAll(line => line.Id),
+                    conceptsById,
+                    cancellationToken
+                )
             );
             var shown = annual?.ReplaceAnnual(issuerId, AnnualFactsMetric.Revenue, later) ?? later;
             restated =
@@ -619,7 +624,13 @@ public static class BankRevenueSeries
         bool asOriginallyReported
     )
     {
-        var (facts, priority, withheld) = bank.Read(revenue, revenuePriority, conceptsById, totals);
+        var (facts, priority, withheld) = bank.Read(
+            revenue,
+            revenuePriority,
+            conceptsById,
+            totals,
+            asOriginallyReported
+        );
         if (!asOriginallyReported)
             (facts, withheld) = bank.WithoutContradicted(facts, withheld);
         return (facts, priority, withheld);

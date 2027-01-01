@@ -7,7 +7,8 @@ namespace Equibles.TestSupport;
 
 /// <summary>
 /// Income-statement columns of bank filings, as SEC company facts hold them. A row is one filing's column of one span:
-/// accession, form, filing date, first day, last day, fiscal year, fiscal period, then its lines in thousands.
+/// accession, form, filing date, first day, last day, fiscal year, fiscal period, then its lines in thousands. A line
+/// can end in the precision its filing states, as in NII=394459@-3.
 /// </summary>
 public static class RecordedBankQuarters
 {
@@ -70,7 +71,10 @@ public static class RecordedBankQuarters
             PeriodType = FactPeriodType.Duration,
             PeriodStart = DateOnly.Parse(cells[3]),
             PeriodEnd = DateOnly.Parse(cells[4]),
-            Value = decimal.Parse(thousands, CultureInfo.InvariantCulture) * 1_000m,
+            Value = decimal.Parse(thousands.Split('@')[0], CultureInfo.InvariantCulture) * 1_000m,
+            Decimals = thousands.Split('@') is [_, var decimals]
+                ? int.Parse(decimals, CultureInfo.InvariantCulture)
+                : null,
             FiscalYear = int.Parse(cells[5]),
             FiscalPeriod =
                 cells[6] == "FY" ? SecFiscalPeriod.FullYear : Enum.Parse<SecFiscalPeriod>(cells[6]),
