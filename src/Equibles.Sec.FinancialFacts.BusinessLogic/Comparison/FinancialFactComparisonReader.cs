@@ -219,6 +219,9 @@ public class FinancialFactComparisonReader
             // Company Facts carry Q4 frames report the discrete fourth quarter
             // under the FullYear stamp (see ReportedQuarterPromotion).
             var includeFullYearForQ4 = period == SecFiscalPeriod.Q4;
+            List<SecFiscalPeriod> periods = includeFullYearForQ4
+                ? [period, SecFiscalPeriod.FullYear]
+                : [period];
             // A filing can stamp a bank's lines of these very dates with another fiscal year. They choose no figure
             // here: they only show that one needs the bank's evidence. No other company tags them, so the same read
             // takes them along. A fiscal year ends within a year of the calendar year it is named for.
@@ -231,36 +234,23 @@ public class FinancialFactComparisonReader
             );
             var read = await _financialFactRepository
                 .GetConsolidatedByIssuerIds(stockIds)
+                .Where(f => loadedConceptIds.Contains(f.FinancialConceptId))
                 .Where(f =>
-                    loadedConceptIds.Contains(f.FinancialConceptId)
-                    && (
-                        f.FiscalYear == year
-                            && (
-                                f.FiscalPeriod == period
-                                || (
-                                    includeFullYearForQ4
-                                    && f.FiscalPeriod == SecFiscalPeriod.FullYear
-                                )
-                            )
-                        || bankLineIds.Contains(f.FinancialConceptId)
-                            && f.PeriodEnd >= firstEnd
-                            && f.PeriodEnd <= lastEnd
-                    )
+                    f.FiscalYear == year && periods.Contains(f.FiscalPeriod)
+                    || bankLineIds.Contains(f.FinancialConceptId)
+                        && f.PeriodEnd >= firstEnd
+                        && f.PeriodEnd <= lastEnd
                 )
                 .ToListAsync();
             var bankLines = read.Where(f => bankLineIds.Contains(f.FinancialConceptId))
                 .ToLookup(f => f.EquityIssuerId);
+            // The bank's other lines only tell whether its net interest is net.
+            bool CanMakeAFigure(FinancialFact f) =>
+                !bankComponentIds.Lines.ContainsKey(f.FinancialConceptId)
+                || bankLineIds.Contains(f.FinancialConceptId)
+                || bankComponentIds.InterestExpense.Contains(f.FinancialConceptId);
             var facts = read.FindAll(f =>
-                (
-                    !bankComponentIds.Lines.ContainsKey(f.FinancialConceptId)
-                    || bankLineIds.Contains(f.FinancialConceptId)
-                    || bankComponentIds.InterestExpense.Contains(f.FinancialConceptId)
-                )
-                && f.FiscalYear == year
-                && (
-                    f.FiscalPeriod == period
-                    || includeFullYearForQ4 && f.FiscalPeriod == SecFiscalPeriod.FullYear
-                )
+                f.FiscalYear == year && periods.Contains(f.FiscalPeriod) && CanMakeAFigure(f)
             );
             // Depreciation and amortization is judged on each issuer's whole history, so the
             // period compared shows the figure GetFinancialFact shows (DepreciationTotal).

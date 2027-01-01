@@ -324,6 +324,32 @@ public sealed class RefusedBankRevenueReadersTests : IDisposable
         (await Facts().GetFinancialFact("BANK", "revenue")).Should().NotContain("$600,000,000");
     }
 
+    // Annual reports stamp a fourth quarter with the year. A comparison of the quarter reads it, and never the year
+    // itself. The lines around the provision are no revenue for either.
+    [Theory]
+    [InlineData("Q4", "$105,000")]
+    [InlineData("FY", "$420,000")]
+    [InlineData("Q3", null)]
+    public async Task Compare_AQuarterStampedWithItsYear_IsReadAsThatQuarterAlone(
+        string period,
+        string shown
+    )
+    {
+        await Seed(
+            """
+            0000000001-13-000001 10-K 2013-02-25 2012-10-01 2012-12-31 2012 FY NII=80 NONII=25 IE=20 AFTER=70 PROV=10 REV=105
+            0000000001-13-000001 10-K 2013-02-25 2012-01-01 2012-12-31 2012 FY NII=320 NONII=100 IE=80 AFTER=280 PROV=40 REV=420
+            """
+        );
+
+        var answer = await Facts().CompareFinancialFact(["BANK"], "revenue", 2012, period);
+
+        if (shown == null)
+            answer.Should().NotContain("| BANK |");
+        else
+            answer.Should().Contain($"| BANK | Bank Bancorp | {shown} |");
+    }
+
     // The same for a contract fee whose bank line another filing states under its own year.
     [Theory]
     [InlineData("NII=127554")]
