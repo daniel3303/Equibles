@@ -130,10 +130,12 @@ public static class EquityMarketDirectoryGate
             && firds.Isin == row.Isin
             && firds.Authority == market.FirdsAuthority
             && market.IsFirdsVenue(firds.Mic)
-            && firds.Cfi is { Length: 6 } cfi
+            && FirdsIssuerDisagreement.IsOrdinaryOrPreferenceShare(firds.Cfi)
+            // FIRDS may give the share's denomination even when the segment quotes another currency.
             && (
-                cfi.StartsWith("ES", StringComparison.Ordinal)
-                || cfi.StartsWith("EP", StringComparison.Ordinal)
+                !market.IsFirdsVenue(row.MarketIdentifierCode)
+                || firds.Mic == row.MarketIdentifierCode
+                    && EquityQuotationUnits.TryResolve(row.ReportedCurrency, out _, out _)
             )
             && anchors is { Count: 1 }
             && anchors.Single() is var anchor

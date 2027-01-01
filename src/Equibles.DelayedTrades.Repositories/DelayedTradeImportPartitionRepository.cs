@@ -32,6 +32,16 @@ public class DelayedTradeImportPartitionRepository(EquiblesFinancialDbContext db
     public IQueryable<DelayedTradeImportPartition> GetByScope(string dataset, string scopeKey) =>
         GetAll().Where(row => row.Dataset == dataset && row.ScopeKey == scopeKey);
 
+    // The rows of a family keyed MARKET:ITEM, of every item of the market.
+    public IQueryable<DelayedTradeImportPartition> GetByMarketItems(
+        string dataset,
+        string marketCode
+    )
+    {
+        var prefix = marketCode + ":";
+        return GetAll().Where(row => row.Dataset == dataset && row.ScopeKey.StartsWith(prefix));
+    }
+
     public Task<DelayedTradeImportPartition> GetLatestMarker(
         string dataset,
         string scopeKey,

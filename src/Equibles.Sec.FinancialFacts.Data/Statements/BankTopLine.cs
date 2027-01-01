@@ -147,6 +147,12 @@ public static class BankTopLine
         // Every revenue read passes here, so a figure its own filing shows is a slice leaves first,
         // then a part its own filing proves is one gives its place to the total.
         var candidates = (totals ?? RevenueTotals.None).Read(RevenueSlices.Without(revenue));
+        // A zero beside a positive sum of its own filing states no revenue, so it settles neither the basis, nor what
+        // another tag's figures are, nor which years need a sum.
+        List<FinancialFact> zeros =
+            proof == null ? [] : candidates.FindAll(proof.WithholdsFiledZero);
+        if (zeros.Count > 0)
+            candidates = RevenueSlices.Without(candidates.FindAll(f => !zeros.Contains(f)));
         // A note amount at a later period cannot decide the basis of the preceding years.
         withheld = proof == null ? [] : candidates.FindAll(proof.WithholdsReportedComponent);
         if (withheld.Count > 0)
@@ -154,6 +160,7 @@ public static class BankTopLine
             var excluded = withheld.ToHashSet<FinancialFact>(ReferenceEqualityComparer.Instance);
             candidates.RemoveAll(excluded.Contains);
         }
+        withheld.AddRange(zeros);
         revenue = candidates;
         if (proof != null)
             netInterestIncome = netInterestIncome.Where(f => !proof.HoldsGrossInterest(f)).ToList();
@@ -173,13 +180,18 @@ public static class BankTopLine
                 : new BankFeeLines(concepts, netInterestIncome, noninterestIncome);
         revenue = KeepComparableRevenue(revenue, sums, basis, fees);
         priority[ConceptId] = int.MaxValue;
-        if (SumIsTopLineAtNewest(revenue, sums, revenuePriority, interestExpense ?? []))
+        // What only stands under a zero's label is no figure of that year.
+        var settled =
+            zeros.Count == 0
+                ? revenue
+                : revenue.Where(f => !BankFiledZeros.IsBehind(f, zeros)).ToList();
+        if (SumIsTopLineAtNewest(settled, sums, revenuePriority, interestExpense ?? []))
         {
             var sumYears = sums.Select(f => f.FiscalYear).ToHashSet();
             // A year its own annual report totals before interest expense must never acquire
             // net-interest quarters. A year whose total is the sum loses nothing to the sums.
             sumYears.ExceptWith(
-                revenue
+                settled
                     .GroupBy(f => f.FiscalYear)
                     .Where(year =>
                         FinancialFactSeriesShaper.SelectAnnual(year, priority).Winner is { } annual
@@ -195,7 +207,7 @@ public static class BankTopLine
                 priority
             );
         }
-        return (FillYears([.. revenue], sums), priority);
+        return (FillYears([.. revenue], settled, sums), priority);
     }
 
     /// <summary>Whether the row is a periodic filing's explicit revenue before interest expense.</summary>
@@ -401,10 +413,11 @@ public static class BankTopLine
 
     private static List<FinancialFact> FillYears(
         List<FinancialFact> facts,
+        IReadOnlyCollection<FinancialFact> settled,
         List<FinancialFact> sums
     )
     {
-        var years = facts.Where(IsConsolidatedDuration).Select(f => f.FiscalYear).ToHashSet();
+        var years = settled.Where(IsConsolidatedDuration).Select(f => f.FiscalYear).ToHashSet();
         return [.. facts, .. sums.Where(f => !years.Contains(f.FiscalYear))];
     }
 

@@ -32,7 +32,15 @@ public sealed class DelayedTradeMarketState
 
     public bool IsSeeded { get; set; }
 
-    // Sessions already alerted in this process as unretained/lost or expired, keeping alerts transition-only.
+    // Sessions already alerted in this process as lost while the venue's previous-session file is stale. A session the
+    // file has moved past, or one that expired, is acknowledged in the database instead (DelayedTradeDataset.SessionGap).
     public HashSet<DateOnly> ReportedLostSessions { get; } = [];
-    public HashSet<DateOnly> ReportedExpiredSessions { get; } = [];
+
+    // Expired sessions whose acknowledgement failed, tried again on every pass until it is stored; a restart finds them
+    // again in the owed-session records and the kept files (DelayedTradeDataset.OwedSession).
+    public HashSet<DateOnly> UnacknowledgedExpiredSessions { get; } = [];
+
+    // A gap's acknowledgement, provisional fill or removal failed; it is retried every SettlePollMinutes from the
+    // database alone.
+    public bool GapWorkPending { get; set; }
 }

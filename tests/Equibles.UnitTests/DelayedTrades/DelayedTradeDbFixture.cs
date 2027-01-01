@@ -1,7 +1,11 @@
 using Equibles.CommonStocks.Data;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
+using Equibles.CorporateActions.Data;
+using Equibles.CorporateActions.Repositories;
 using Equibles.Data;
+using Equibles.DelayedTrades.BusinessLogic.Bars;
+using Equibles.DelayedTrades.BusinessLogic.SkippedSessions;
 using Equibles.DelayedTrades.Data;
 using Equibles.DelayedTrades.Repositories;
 using Equibles.EquityMarkets.Data;
@@ -27,6 +31,7 @@ internal sealed class DelayedTradeDbFixture
     [
         new CommonStocksModuleConfiguration(),
         new PricesModuleConfiguration(),
+        new CorporateActionsModuleConfiguration(),
         new EquityMarketsModuleConfiguration(),
         new DelayedTradesModuleConfiguration(),
         new ErrorsModuleConfiguration(),
@@ -36,12 +41,29 @@ internal sealed class DelayedTradeDbFixture
     public IServiceScopeFactory ScopeFactory { get; }
     public IServiceProvider Services { get; }
 
+    // Runs before every save, so a test can fail the one it names.
+    public Action<DbContext> BeforeSave { get; set; }
+
+    private sealed class SaveProbe(DelayedTradeDbFixture fixture) : SaveChangesInterceptor
+    {
+        public override ValueTask<InterceptionResult<int>> SavingChangesAsync(
+            DbContextEventData eventData,
+            InterceptionResult<int> result,
+            CancellationToken cancellationToken = default
+        )
+        {
+            fixture.BeforeSave?.Invoke(eventData.Context);
+            return base.SavingChangesAsync(eventData, result, cancellationToken);
+        }
+    }
+
     public DelayedTradeDbFixture(Action<IServiceCollection> configure = null)
     {
         var options = new DbContextOptionsBuilder<EquiblesFinancialDbContext>()
             .UseInMemoryDatabase(Guid.NewGuid().ToString(), new InMemoryDatabaseRoot())
             .EnableServiceProviderCaching(false)
             .ConfigureWarnings(w => w.Ignore(InMemoryEventId.TransactionIgnoredWarning))
+            .AddInterceptors(new SaveProbe(this))
             .Options;
         using var prototype = new EquiblesFinancialDbContext(options, Modules);
         Options = new DbContextOptionsBuilder<EquiblesFinancialDbContext>(options)
@@ -60,6 +82,10 @@ internal sealed class DelayedTradeDbFixture
         services.AddScoped<EquityMarketRegistrationRepository>();
         services.AddScoped<ErrorRepository>();
         services.AddScoped<ErrorManager>();
+        services.AddScoped<StockSplitRepository>();
+        services.AddScoped<CashDividendRepository>();
+        services.AddSingleton<DelayedTradeBarWriter>();
+        services.AddScoped<SkippedSessionService>();
         configure?.Invoke(services);
         Services = services.BuildServiceProvider();
         ScopeFactory = Services.GetRequiredService<IServiceScopeFactory>();

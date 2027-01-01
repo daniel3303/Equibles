@@ -1,4 +1,5 @@
 using System.Net;
+using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
 using Equibles.Integrations.Sec;
@@ -175,6 +176,40 @@ public class SecEdgarClientTickerDirectoryCaptureTests
         capture.Abandoned.Should().BeFalse();
         capture.Failure.Should().NotBeNull();
         capture.Sha256.Should().NotBeNull();
+    }
+
+    // The first answer takes a second and fails, the two-second backoff follows, and the second answer
+    // takes three.
+    [Theory]
+    [InlineData(HttpStatusCode.OK)]
+    [InlineData(HttpStatusCode.NotFound)]
+    public async Task Read_StampsEveryTimeFromTheClientsClock(HttpStatusCode lastAnswer)
+    {
+        var start = new DateTimeOffset(2026, 1, 14, 17, 0, 0, TimeSpan.Zero);
+        var clock = new BackoffClock(start);
+        var calls = 0;
+        var client = Client(() =>
+        {
+            clock.Advance(TimeSpan.FromSeconds(++calls == 1 ? 1 : 3));
+            if (calls == 1)
+                return new HttpResponseMessage(HttpStatusCode.BadGateway);
+            return lastAnswer == HttpStatusCode.OK
+                ? Ok(Directory)
+                : new HttpResponseMessage(lastAnswer);
+        });
+        // The constructor that takes a clock takes no sink.
+        typeof(SecEdgarClient)
+            .GetField("_clock", BindingFlags.NonPublic | BindingFlags.Instance)
+            .SetValue(client, clock);
+
+        var thrown = await Record.ExceptionAsync(client.GetActiveCompanies);
+
+        var capture = _sink.Captures.Should().ContainSingle().Subject;
+        capture.Failure.Should().BeSameAs(thrown);
+        (capture.Failure == null).Should().Be(lastAnswer == HttpStatusCode.OK);
+        capture.RequestedAt.Should().Be(start.UtcDateTime);
+        capture.LastRequestSentAt.Should().Be(start.UtcDateTime.AddSeconds(3));
+        capture.CompletedAt.Should().Be(start.UtcDateTime.AddSeconds(6));
     }
 
     private SecEdgarClient Client(
