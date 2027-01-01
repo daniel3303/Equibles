@@ -175,6 +175,35 @@ public class FiledShareFiguresTests
             .Should()
             .BeEmpty();
 
+    // The first quarter of 2023 beside a period another filing proves: what confirms a count is the same period, the one
+    // next to it or the same one a year apart, of the same length. A fourth quarter is none of these.
+    [Theory]
+    [InlineData("2023-10-01", "2023-12-31", false)]
+    [InlineData("2023-01-01", "2023-06-30", false)]
+    [InlineData("2023-01-01", "2023-12-31", false)]
+    [InlineData("2023-07-01", "2023-09-30", false)]
+    [InlineData("2023-01-01", "2023-03-31", true)]
+    [InlineData("2023-04-01", "2023-06-30", true)]
+    [InlineData("2022-10-01", "2022-12-31", true)]
+    [InlineData("2024-01-01", "2024-03-31", true)]
+    // A fiscal calendar of whole weeks.
+    [InlineData("2023-04-03", "2023-07-02", true)]
+    public void Judge_Quarter_IsProvenOnlyByTheSameOrAnAdjacentReportingPeriod(
+        string start,
+        string end,
+        bool proven
+    )
+    {
+        var quarter = Year(First, 2023, 100_000_000m, 2m, 50_000m);
+        foreach (var fact in quarter)
+            fact.PeriodEnd = new DateOnly(2023, 3, 31);
+        var other = Year(Second, 2023, 110_000_000m, 2.2m, 50_000_000m);
+        foreach (var fact in other)
+            (fact.PeriodStart, fact.PeriodEnd) = (DateOnly.Parse(start), DateOnly.Parse(end));
+
+        Judge([.. quarter, .. other]).Should().HaveCount(proven ? 1 : 0);
+    }
+
     // European, Chinese and Hong Kong reports are stored under the same sources.
     [Fact]
     public void Judge_AccessionOfAnotherRegulator_IsNotRead() =>
@@ -302,6 +331,99 @@ public class FiledShareFiguresTests
             facts.Add(Fact(First, 2023, Minority, -130_000_000m));
 
         Judge(facts).Select(v => v.Corrected).Should().Equal(expected is { } e ? [e] : []);
+    }
+
+    // A line tagged at zero is a line the filing has.
+    [Theory]
+    [InlineData(Total, Minority, null)]
+    [InlineData(Parent, Preferred, FiledShareRule.UnprovenLossPerShare)]
+    [InlineData(Parent, Discontinued, FiledShareRule.UnprovenLossPerShare)]
+    public void Judge_LossPerShareBesideALineTaggedAtZero_IsNeverNegated(
+        string profit,
+        string line,
+        FiledShareRule? expected
+    ) =>
+        Judge([
+                Fact(First, 2023, profit, -100_000_000m),
+                Fact(First, 2023, BasicEps, 2m, "USD/shares"),
+                Fact(First, 2023, Basic, 50_000_000m, "shares"),
+                Fact(First, 2023, line, 0m),
+            ])
+            .Select(v => (FiledShareRule?)v.Rule)
+            .Should()
+            .Equal(expected is { } rule ? [rule] : []);
+
+    [Theory]
+    [InlineData(
+        FactTaxonomy.UsGaap,
+        "IncomeLossFromDiscontinuedOperationsNetOfTaxIncludingPortionAttributableToNoncontrollingInterest"
+    )]
+    [InlineData(
+        FactTaxonomy.UsGaap,
+        "IncomeLossFromDiscontinuedOperationsNetOfTaxAttributableToNoncontrollingInterest"
+    )]
+    [InlineData(
+        FactTaxonomy.UsGaap,
+        "DiscontinuedOperationIncomeLossFromDiscontinuedOperationBeforeIncomeTax"
+    )]
+    [InlineData(
+        FactTaxonomy.UsGaap,
+        "DiscontinuedOperationGainLossOnDisposalOfDiscontinuedOperationNetOfTax"
+    )]
+    [InlineData(
+        FactTaxonomy.IfrsFull,
+        "ProfitLossFromDiscontinuedOperationsAttributableToOrdinaryEquityHoldersOfParentEntity"
+    )]
+    [InlineData(FactTaxonomy.IfrsFull, "ProfitLossBeforeTaxDiscontinuedOperations")]
+    public void Judge_LossPerShareBesideAnyLineOfADiscontinuedOperation_IsNeverNegated(
+        FactTaxonomy taxonomy,
+        string tag
+    )
+    {
+        var line = Fact(First, 2023, Parent, -10_000_000m);
+        line.FinancialConceptId = Ids.GetValueOrDefault((taxonomy, tag));
+
+        Judge([.. Year(First, 2023, -100_000_000m, 2m, 50_000_000m), line])
+            .Should()
+            .ContainSingle()
+            .Which.Rule.Should()
+            .Be(FiledShareRule.UnprovenLossPerShare);
+    }
+
+    // The filing's own precision decides where it reports one. An exact value and fewer decimals than the figure shows
+    // say nothing about how it was rounded.
+    [Theory]
+    [InlineData(0.05, 3, 0.054, false)]
+    [InlineData(0.05, 3, 0.0504, true)]
+    [InlineData(0.05, 2, 0.054, true)]
+    [InlineData(0.1, 1, 0.14, true)]
+    [InlineData(0.1, 2, 0.14, false)]
+    [InlineData(0.05, 0, 0.054, true)]
+    [InlineData(0.05, -3, 0.054, true)]
+    [InlineData(0.05, int.MaxValue, 0.054, true)]
+    public void Judge_LossPerShareOfAReportedPrecision_IsProvenAtThatPrecision(
+        double eps,
+        int decimals,
+        double computed,
+        bool proven
+    )
+    {
+        var facts = Year(
+            First,
+            2023,
+            -100_000_000m * (decimal)computed,
+            (decimal)eps,
+            100_000_000m
+        );
+        facts.Single(fact => fact.Unit == "USD/shares").Decimals = decimals;
+
+        Judge(facts)
+            .Should()
+            .ContainSingle()
+            .Which.Rule.Should()
+            .Be(
+                proven ? FiledShareRule.CorrectedLossPerShare : FiledShareRule.UnprovenLossPerShare
+            );
     }
 
     // Avalon's 20-F tags a loss per share beside a profit: there the profit lacks its sign.

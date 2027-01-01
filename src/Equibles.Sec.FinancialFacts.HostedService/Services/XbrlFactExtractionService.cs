@@ -2349,6 +2349,16 @@ public class XbrlFactExtractionService
             row.Decimals = incoming.Fact.Decimals;
         if (matches.Count > 0)
             await dbContext.SaveChangesAsync(cancellationToken);
+        await using (await _refusalGate.Hold(document.EquityIssuerId, cancellationToken))
+            await _filedShareGate.TakePrecision(
+                document.EquityIssuerId,
+                document.AccessionNumber,
+                reported.ToDictionary(
+                    total => total.Key,
+                    total => (total.Value.Fact.Value, total.Value.Fact.Decimals)
+                ),
+                cancellationToken
+            );
     }
 
     private async Task FlushFacts(

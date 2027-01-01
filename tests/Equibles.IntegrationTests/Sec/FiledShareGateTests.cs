@@ -192,6 +192,150 @@ public class FiledShareGateTests(ParadeDbFixture fixture) : IAsyncLifetime
         (await Stored(issuer)).Should().Contain(new Figure(Eps, YearEnd(2023), First, 0.6m));
     }
 
+    // Withheld beside a count nothing proves yet. Once a later filing proves the count, the loss adds up.
+    [Fact]
+    public async Task Fill_ThatProvesAWithheldFigure_StoresItCorrected()
+    {
+        var issuer = await SeedIssuer("PROV", "0000000001");
+        var imported = Filings(Year(First, 2023, -100, 2m, 50_000));
+        await Import(issuer, imported);
+        (await Refusals(issuer)).Should().Equal((First, 2m, Withheld));
+
+        await Fill(issuer, Year(Second, 2024, -110, -2.2m, 50_000_000, "6-K"));
+
+        await Verify();
+        await Import(issuer, imported);
+        await Verify();
+
+        async Task Verify()
+        {
+            (await Stored(issuer))
+                .Should()
+                .Contain([
+                    new Figure(Eps, YearEnd(2023), First, -2m),
+                    new Figure(Shares, YearEnd(2023), First, 50_000_000m),
+                ]);
+            (await Refusals(issuer))
+                .Should()
+                .BeEquivalentTo([(First, 2m, Negated), (First, 50_000m, Count)]);
+        }
+    }
+
+    // A fill never replaces what Company Facts states, and a withheld figure is still what it states.
+    [Fact]
+    public async Task Fill_OfAFigureTheImportWithheld_LeavesTheImportedOneInTheLedger()
+    {
+        var issuer = await SeedIssuer("KEEP", "0000000001");
+        await Import(issuer, Filings(Year(First, 2023, -100, 0.6m, 50_000_000, "20-F")));
+
+        await Fill(issuer, [new Stated(Eps, 2023, First, 2m, "20-F")]);
+
+        (await Refusals(issuer)).Should().Equal((First, 0.6m, Withheld));
+        (await Ledger(issuer))
+            .Should()
+            .OnlyContain(row => row.Source == FinancialFactSource.CompanyFacts);
+        (await Stored(issuer)).Should().NotContain(figure => figure.Tag == Eps);
+    }
+
+    // Printed as 0.050, which is not 0.054. The stored fact is gone, so the ledger alone remembers the third decimal.
+    [Fact]
+    public async Task Import_AfterAFigureWasWithheldAtItsReportedPrecision_KeepsItWithheld()
+    {
+        var issuer = await SeedIssuer("PREC", "0000000001");
+        var loss = Year(First, 2023, -5.4m, 0.05m, 100_000_000, "6-K");
+        await Fill(issuer, [loss[0], loss[1] with { Decimals = 3 }, loss[2]]);
+        (await Refusals(issuer)).Should().Equal((First, 0.05m, Withheld));
+
+        await Import(issuer, Filings(Year(Second, 2024, 100, 1m, 100_000_000)));
+
+        (await Refusals(issuer)).Should().Equal((First, 0.05m, Withheld));
+        (await Stored(issuer))
+            .Should()
+            .NotContain(figure => figure.Tag == Eps && figure.Accession == First);
+    }
+
+    // During a rollout a worker without the rule reads a new filing and writes every figure as filed again, the withheld
+    // one included, then records the visit. The next regular check finds nothing new to import and must undo it.
+    [Fact]
+    public async Task Import_AfterAnOlderWorkerWroteTheFiguresAsFiled_CorrectsThemAgain()
+    {
+        var issuer = await SeedIssuer("ROLL", "0000000001");
+        const string third = "0000000001-26-000001";
+        Stated[] before =
+        [
+            .. Year(First, 2023, 100, 2m, 50_000),
+            .. Year(Second, 2024, -110, 0.6m, 50_000_000),
+        ];
+        // What proves the count of 2023 is in the filing the older worker reads.
+        var witness = Year("0000000001-24-000002", 2023, 100, 2m, 50_000_000);
+        await Import(issuer, Filings(before, witness));
+        var ledger = await Refusals(issuer);
+        ledger.Should().BeEquivalentTo([(First, 50_000m, Count), (Second, 0.6m, Withheld)]);
+
+        var latest = Year(third, 2025, 120, 2.4m, 50_000_000);
+        await ImportWithoutTheRule(issuer, [.. before, .. witness, .. latest]);
+        (await Stored(issuer))
+            .Should()
+            .Contain([
+                new Figure(Shares, YearEnd(2023), First, 50_000m),
+                new Figure(Eps, YearEnd(2024), Second, 0.6m),
+            ]);
+
+        await Import(issuer, Filings(before, witness, latest));
+
+        (await Refusals(issuer)).Should().BeEquivalentTo(ledger);
+        var stored = await Stored(issuer);
+        stored.Should().Contain(new Figure(Shares, YearEnd(2023), First, 50_000_000m));
+        stored.Should().NotContain(figure => figure.Tag == Eps && figure.Accession == Second);
+        stored.Should().Contain(new Figure(Eps, YearEnd(2025), third, 2.4m));
+    }
+
+    // The last release's import, from the upsert on: every stated value over the stored one, without a precision, and the
+    // visit recorded under the importer version both releases share.
+    private async Task ImportWithoutTheRule(EquityIssuer issuer, Stated[] facts)
+    {
+        await using var context = fixture.CreateDbContext();
+        var concepts = await context
+            .Set<FinancialConcept>()
+            .ToDictionaryAsync(concept => concept.Tag, concept => concept.Id);
+        var rows = await context
+            .Set<FinancialFact>()
+            .Where(fact => fact.EquityIssuerId == issuer.Id)
+            .ToListAsync();
+        foreach (var fact in facts)
+        {
+            var row = rows.Find(row =>
+                row.FinancialConceptId == concepts[fact.Tag]
+                && row.AccessionNumber == fact.Accession
+                && row.PeriodEnd == YearEnd(fact.Year)
+            );
+            if (row == null)
+            {
+                row = new FinancialFact
+                {
+                    EquityIssuerId = issuer.Id,
+                    FinancialConceptId = concepts[fact.Tag],
+                    Unit = fact.Unit,
+                    PeriodType = FactPeriodType.Duration,
+                    PeriodStart = new DateOnly(fact.Year, 1, 1),
+                    PeriodEnd = YearEnd(fact.Year),
+                    FiscalYear = fact.Year,
+                    Form = DocumentType.FromDisplayName(fact.Form),
+                    FiledDate = fact.Filed,
+                    AccessionNumber = fact.Accession,
+                };
+                context.Add(row);
+            }
+            row.Value = fact.Value;
+            row.Decimals = null;
+        }
+        var status = await context
+            .Set<FinancialFactsSyncStatus>()
+            .SingleAsync(row => row.EquityIssuerId == issuer.Id);
+        status.LastFiledDateSeen = facts.Max(fact => fact.Filed);
+        await context.SaveChangesAsync();
+    }
+
     [Fact]
     public async Task ImportAndFill_InEitherOrder_StoreTheSame()
     {
@@ -257,7 +401,8 @@ public class FiledShareGateTests(ParadeDbFixture fixture) : IAsyncLifetime
         int Year,
         string Accession,
         decimal Value,
-        string Form = "10-K"
+        string Form = "10-K",
+        int? Decimals = null
     )
     {
         public string Unit =>
@@ -383,6 +528,7 @@ public class FiledShareGateTests(ParadeDbFixture fixture) : IAsyncLifetime
                     PeriodStart = new DateOnly(fact.Year, 1, 1),
                     PeriodEnd = YearEnd(fact.Year),
                     Value = fact.Value,
+                    Decimals = fact.Decimals,
                     FiscalYear = fact.Year,
                     Form = DocumentType.FromDisplayName(fact.Form),
                     FiledDate = fact.Filed,

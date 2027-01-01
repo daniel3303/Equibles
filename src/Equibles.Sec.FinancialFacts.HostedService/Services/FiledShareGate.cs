@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Equibles.Core.AutoWiring;
 using Equibles.CorporateActions.Data;
 using Equibles.Data;
@@ -144,7 +145,7 @@ public class FiledShareGate
                 concepts.ContainsKey(fact.FinancialConceptId) && FiledShareFigures.Reads(fact)
             )
             .ToDictionary(FactKey.Of);
-        var asFiled = AsFiled(stored, ledger, fresh, replaces, isGone);
+        var (asFiled, callers) = AsFiled(stored, ledger, fresh, replaces, isGone);
         if (asFiled.Count == 0 && ledger.Count == 0)
             return [.. incoming];
 
@@ -163,16 +164,14 @@ public class FiledShareGate
                     .Keys.Concat(ledger.Select(rows => rows.Key))
                     .Distinct()
                     .Where(key => !onlyIncoming || fresh.ContainsKey(key))
-                    // What another report stored is not an archived one's to change.
-                    .Where(key =>
-                        !onlyIncoming || !stored.TryGetValue(key, out var fact) || replaces(fact)
-                    )
+                    // What another report stored, or had withheld, is not an archived one's to change.
+                    .Where(key => !onlyIncoming || callers.Contains(key))
                     .Select(key => new Change(
                         asFiled.GetValueOrDefault(key),
                         stored.GetValueOrDefault(key),
                         [.. ledger[key]],
                         verdicts.GetValueOrDefault(key),
-                        IsIncoming: fresh.ContainsKey(key)
+                        IsCallers: callers.Contains(key)
                     )),
             ],
             concepts,
@@ -182,6 +181,13 @@ public class FiledShareGate
         var kept = new List<FinancialFact>(incoming.Count);
         foreach (var fact in incoming)
         {
+            // The precision an earlier read recorded, which Company Facts does not state.
+            if (
+                fact.Decimals == null
+                && asFiled.TryGetValue(FactKey.Of(fact), out var filed)
+                && filed.Value == fact.Value
+            )
+                fact.Decimals = filed.Decimals;
             if (verdicts.TryGetValue(FactKey.Of(fact), out var verdict))
             {
                 if (verdict.Corrected is not { } corrected)
@@ -195,9 +201,10 @@ public class FiledShareGate
         return kept;
     }
 
-    // Each figure once, at the value its filing tags: an import's over the stored one, a stored one over a fill, and for
-    // a figure the store holds corrected or not at all, the ledger's.
-    private static Dictionary<FactKey, FinancialFact> AsFiled(
+    // Each figure once, at the value its filing tags: an import's over the stored or withheld one, either of those over a
+    // fill, and for a figure the store holds corrected, the ledger's. The second set names the ones taken from the
+    // caller, which it stores itself.
+    private static (Dictionary<FactKey, FinancialFact> AsFiled, HashSet<FactKey> Callers) AsFiled(
         Dictionary<FactKey, FinancialFact> stored,
         ILookup<FactKey, FinancialFactRefusal> ledger,
         Dictionary<FactKey, FinancialFact> fresh,
@@ -217,22 +224,87 @@ public class FiledShareGate
                 && isGone(fact)
             )
                 continue;
-            var row = ledger[key].FirstOrDefault(row => Corrected(row) == fact.Value);
-            asFiled.Add(key, row == null ? fact : At(fact, row.Value));
+            asFiled.Add(key, At(fact, FiledValue(key, fact)));
         }
         foreach (var rows in ledger)
         {
-            if (stored.ContainsKey(rows.Key) || fresh.ContainsKey(rows.Key))
+            if (stored.ContainsKey(rows.Key))
                 continue;
             // A corrected figure has a stored fact; without one something else removed it, and it stays removed.
             var withheld = rows.FirstOrDefault(row => Corrected(row) == null)?.ToFact();
-            if (withheld != null && !isGone(withheld))
+            if (
+                withheld != null
+                && !(fresh.ContainsKey(rows.Key) ? replaces(withheld) : isGone(withheld))
+            )
                 asFiled.Add(rows.Key, withheld);
         }
-        foreach (var (key, fact) in fresh)
-            if (!asFiled.ContainsKey(key))
-                asFiled.Add(key, At(fact, fact.Value));
-        return asFiled;
+        var callers = fresh.Keys.Where(key => !asFiled.ContainsKey(key)).ToHashSet();
+        foreach (var key in callers)
+            asFiled.Add(key, At(fresh[key], fresh[key].Value));
+        foreach (var (key, fact) in asFiled)
+            fact.Decimals = ReportedDecimals(key, fact.Value);
+        return (asFiled, callers);
+
+        decimal FiledValue(FactKey key, FinancialFact fact) =>
+            ledger[key].FirstOrDefault(row => Corrected(row) == fact.Value)?.Value ?? fact.Value;
+
+        // The filing's own statement of its precision, from whichever holds it: Company Facts states none, and neither
+        // does a stored fact whose value was replaced.
+        int? ReportedDecimals(FactKey key, decimal value) =>
+            (fresh.TryGetValue(key, out var read) && read.Value == value ? read.Decimals : null)
+            ?? (
+                stored.TryGetValue(key, out var fact) && FiledValue(key, fact) == value
+                    ? fact.Decimals
+                    : null
+            )
+            ?? ledger[key].Where(row => row.Value == value).Select(Decimals).FirstOrDefault();
+    }
+
+    /// <summary>
+    /// Gives a filing's reported precision to its figures the ledger keeps as filed, which
+    /// <paramref name="reported"/> names with their filed values. The stored facts hold a corrected value or none, so the
+    /// extraction that matches them by value never reaches these. The issuer's next judgement reads it.
+    /// </summary>
+    internal async Task TakePrecision(
+        Guid issuerId,
+        string accession,
+        IReadOnlyDictionary<
+            (FactTaxonomy Taxonomy, string Tag, string Unit, DateOnly Start, DateOnly End),
+            (decimal Value, int? Decimals)
+        > reported,
+        CancellationToken cancellationToken
+    )
+    {
+        using var scope = _scopeFactory.CreateScope();
+        var dbContext = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
+        var rows = await dbContext
+            .Set<FinancialFactRefusal>()
+            .Include(row => row.FinancialConcept)
+            .Where(row =>
+                row.EquityIssuerId == issuerId
+                && row.AccessionNumber == accession
+                && row.DimensionsKey == ""
+                && Rules.Contains(row.Rule)
+            )
+            .ToListAsync(cancellationToken);
+        foreach (var row in rows)
+        {
+            var concept = row.FinancialConcept;
+            if (
+                !reported.TryGetValue(
+                    (concept.Taxonomy, concept.Tag, row.Unit, row.PeriodStart, row.PeriodEnd),
+                    out var filed
+                )
+                || filed.Value != row.Value
+                || filed.Decimals is not { } decimals
+                || Decimals(row) == decimals
+            )
+                continue;
+            var evidence = JsonNode.Parse(row.Evidence).AsObject();
+            evidence["decimals"] = decimals;
+            row.Evidence = evidence.ToJsonString();
+        }
+        await dbContext.SaveChangesAsync(cancellationToken);
     }
 
     private async Task Write(
@@ -307,26 +379,31 @@ public class FiledShareGate
             var fact = dbContext.Set<FinancialFact>().Where(row => row.Id == stored.Id);
             if (change.Verdict is { Corrected: null })
                 await fact.ExecuteDeleteAsync(cancellationToken);
-            else if (change.Filed != null && stored.Value != change.Value)
+            else if (
+                change.Filed != null
+                && (stored.Value != change.Value || stored.Decimals != change.Decimals)
+            )
             {
                 var value = change.Value;
-                var keepsDecimals = change.Verdict?.Rule != FiledShareRule.CorrectedShareCount;
+                var decimals = change.Decimals;
                 await fact.ExecuteUpdateAsync(
                     setters =>
                         setters
                             .SetProperty(row => row.Value, value)
-                            .SetProperty(
-                                row => row.Decimals,
-                                row => keepsDecimals ? row.Decimals : null
-                            ),
+                            .SetProperty(row => row.Decimals, decimals),
                     cancellationToken
                 );
             }
             return;
         }
-        // Lifted, and the caller holds no fact of its own to store for it.
-        if (change is { Filed: { } filed, Verdict: null, IsIncoming: false })
+        // Withheld until now, and right as filed or proven at another value, with no fact of the caller's to store.
+        if (
+            change is { Filed: { } withheld, IsCallers: false }
+            && change.Verdict is null or { Corrected: not null }
+        )
         {
+            var filed = At(withheld, change.Value);
+            filed.Decimals = change.Decimals;
             // A document deleted since is no longer a link the fact can keep.
             if (filed.DocumentId is { } id && !documents.Contains(id))
                 filed.DocumentId = null;
@@ -346,8 +423,9 @@ public class FiledShareGate
             return change.Ledger.Count == 0;
         var isStored =
             change.Stored == null
-                ? change.IsIncoming || change.Verdict.Corrected == null
-                : change.Verdict.Corrected == change.Stored.Value;
+                ? change.IsCallers || change.Verdict.Corrected == null
+                : change.Verdict.Corrected == change.Stored.Value
+                    && change.Decimals == change.Stored.Decimals;
         return isStored
             && change.Ledger.Count == 1
             && change.Ledger[0] is var old
@@ -392,6 +470,7 @@ public class FiledShareGate
             Frame = fact.Frame,
             DimensionsKey = fact.DimensionsKey,
             Source = fact.Source,
+            Decimals = fact.Decimals,
         };
 
     private static async Task<Dictionary<Guid, (FactTaxonomy Taxonomy, string Tag)>> ConceptsRead(
@@ -446,6 +525,7 @@ public class FiledShareGate
                 new
                 {
                     verdict.Corrected,
+                    fact.Decimals,
                     verdict.Ratio,
                     verdict.SharesRead,
                     Profit = Describe(verdict.Profit),
@@ -481,11 +561,15 @@ public class FiledShareGate
                 };
     }
 
-    private static decimal? Corrected(FinancialFactRefusal row)
+    private static decimal? Corrected(FinancialFactRefusal row) => Number(row, "corrected");
+
+    private static int? Decimals(FinancialFactRefusal row) => (int?)Number(row, "decimals");
+
+    private static decimal? Number(FinancialFactRefusal row, string name)
     {
         using var evidence = JsonDocument.Parse(row.Evidence);
         return
-            evidence.RootElement.TryGetProperty("corrected", out var value)
+            evidence.RootElement.TryGetProperty(name, out var value)
             && value.ValueKind == JsonValueKind.Number
             ? value.GetDecimal()
             : null;
@@ -506,9 +590,13 @@ public class FiledShareGate
         FinancialFact Stored,
         IReadOnlyList<FinancialFactRefusal> Ledger,
         FiledShareVerdict Verdict,
-        bool IsIncoming
+        bool IsCallers
     )
     {
         public decimal Value => Verdict?.Corrected ?? Filed.Value;
+
+        // The filed precision describes the count at its filed size; a sign leaves it alone.
+        public int? Decimals =>
+            Verdict?.Rule == FiledShareRule.CorrectedShareCount ? null : Filed.Decimals;
     }
 }

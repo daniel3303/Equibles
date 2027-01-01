@@ -35,10 +35,17 @@ public static partial class FiledShareFigures
 
     // Issues and buybacks between two reports of the same or an adjacent period.
     private const decimal CountRange = 1.25m;
-    private const int AdjacentDays = 370;
+
+    // A count that confirms the filed size speaks against a correction from any period this near.
+    private const int NearDays = 370;
+
+    // Fiscal periods of 52 or 53 weeks start and end a few days off the calendar's.
+    private const int PeriodDrift = 10;
+    private const int YearDays = 365;
 
     private const decimal EarningsTolerance = 0.05m;
     private const int FewestDecimals = 2;
+    private const int MostDecimals = 28;
 
     private enum Kind
     {
@@ -60,10 +67,89 @@ public static partial class FiledShareFigures
         Both,
     }
 
+    // Every line of the two taxonomies (US GAAP 2012 to 2025, IFRS 2024) that states what a discontinued operation earned,
+    // lost or sold for, whole or per share, and the older names filers still use. Its cash flows, tax lines, assets and
+    // the revenue and costs inside it are left out: none is tagged without one of these.
+    private static readonly string[] DiscontinuedUsGaap =
+    [
+        "IncomeLossFromDiscontinuedOperationsNetOfTax",
+        "IncomeLossFromDiscontinuedOperationsNetOfTaxAttributableToReportingEntity",
+        "IncomeLossFromDiscontinuedOperationsNetOfTaxAttributableToNoncontrollingInterest",
+        "IncomeLossFromDiscontinuedOperationsNetOfTaxIncludingPortionAttributableToNoncontrollingInterest",
+        "IncomeLossFromDiscontinuedOperationsNetOfTaxPerBasicShare",
+        "IncomeLossFromDiscontinuedOperationsNetOfTaxPerDilutedShare",
+        "IncomeLossFromDiscontinuedOperationsNetOfTaxPerBasicAndDilutedShare",
+        "IncomeLossFromDiscontinuedOperationsNetOfTaxPerOutstandingGeneralPartnershipUnit1",
+        "IncomeLossFromDiscontinuedOperationsNetOfTaxPerOutstandingLimitedPartnershipAndGeneralPartnershipUnitBasic",
+        "IncomeLossFromDiscontinuedOperationsNetOfTaxPerOutstandingLimitedPartnershipAndGeneralPartnershipUnitBasicAndDiluted",
+        "IncomeLossFromDiscontinuedOperationsNetOfTaxPerOutstandingLimitedPartnershipUnitBasic",
+        "IncomeLossFromDiscontinuedOperationsNetOfTaxPerOutstandingLimitedPartnershipUnitDiluted1",
+        "IncomeLossFromDispositionOfDiscontinuedOperationsForOtherStockPerBasicShare",
+        "NetIncomeLossFromDiscontinuedOperationsAvailableToCommonShareholdersBasic",
+        "NetIncomeLossFromDiscontinuedOperationsAvailableToCommonShareholdersDiluted",
+        "UndistributedDiscontinuedOperationEarningsLossBasic",
+        "UndistributedDiscontinuedOperationEarningsLossDiluted",
+        "UndistributedDiscontinuedOperationEarningsLossAllocationToParticipatingSecuritiesBasic",
+        "UndistributedDiscontinuedOperationEarningsLossAllocationToParticipatingSecuritiesDiluted",
+        "UndistributedEarningsLossFromDiscontinuedOperationsAvailableToCommonShareholdersBasic",
+        "UndistributedEarningsLossFromDiscontinuedOperationsAvailableToCommonShareholdersDiluted",
+        "DiscontinuedOperationIncomeLossFromDiscontinuedOperationNetOfTax",
+        "DiscontinuedOperationIncomeLossFromDiscontinuedOperationNetOfTaxPerBasicShare",
+        "DiscontinuedOperationIncomeLossFromDiscontinuedOperationNetOfTaxPerDilutedShare",
+        "DiscontinuedOperationIncomeLossFromDiscontinuedOperationNetOfTaxPerBasicAndDilutedShare",
+        "DiscontinuedOperationIncomeLossFromDiscontinuedOperationBeforeIncomeTax",
+        "DiscontinuedOperationIncomeLossFromDiscontinuedOperationDuringPhaseOutPeriodBeforeIncomeTax",
+        "DiscontinuedOperationIncomeLossFromDiscontinuedOperationDuringPhaseOutPeriodBeforeIncomeTaxAttributableToNoncontrollingInterest",
+        "DiscontinuedOperationIncomeLossFromDiscontinuedOperationDuringPhaseOutPeriodBeforeIncomeTaxAttributableToParent",
+        "DiscontinuedOperationIncomeLossFromDiscontinuedOperationDuringPhaseOutPeriodNetOfTax",
+        "DiscontinuedOperationGainLossFromDisposalOfDiscontinuedOperationBeforeIncomeTax",
+        "DiscontinuedOperationGainLossOnDisposalOfDiscontinuedOperationNetOfTax",
+        "DiscontinuedOperationGainLossOnDisposalOfDiscontinuedOperationNetOfTaxPerBasicShare",
+        "DiscontinuedOperationGainLossOnDisposalOfDiscontinuedOperationNetOfTaxPerDilutedShare",
+        "DiscontinuedOperationGainLossOnDisposalOfDiscontinuedOperationNetOfTaxPerBasicAndDilutedShare",
+        "DiscontinuedOperationProvisionForLossGainOnDisposalBeforeIncomeTax",
+        "DiscontinuedOperationProvisionForLossGainOnDisposalNetOfTax",
+        "DiscontinuedOperationAmountOfAdjustmentToPriorPeriodGainLossOnDisposalBeforeIncomeTax",
+        "DiscontinuedOperationAmountOfAdjustmentToPriorPeriodGainLossOnDisposalNetOfTax",
+        "DiscontinuedOperationAmountOfOtherIncomeLossFromDispositionOfDiscontinuedOperationNetOfTax",
+        "DiscontinuedOperationAmountOfOtherIncomeLossFromDispositionOfDiscontinuedOperationsBeforeIncomeTax",
+        "GainLossOnDispositionOfRealEstateDiscontinuedOperations",
+        "ClosedBlockOperationsIncomeLossFromDiscontinuedOperationsNetOfTax",
+    ];
+
+    private static readonly string[] DiscontinuedIfrs =
+    [
+        "ProfitLossFromDiscontinuedOperations",
+        "ProfitLossBeforeTaxDiscontinuedOperations",
+        "ExpenseIncomeOnDiscontinuedOperations",
+        "IncomeFromDiscontinuedOperationsAttributableToOwnersOfParent",
+        "ProfitLossFromDiscontinuedOperationsAttributableToNoncontrollingInterests",
+        "ProfitLossFromDiscontinuedOperationsAttributableToOrdinaryEquityHoldersOfParentEntity",
+        "ProfitLossFromDiscontinuedOperationsAttributableToOrdinaryEquityHoldersOfParentEntityIncludingDilutiveEffects",
+        "ProfitLossFromDiscontinuedOperationsAttributableToParticipatingEquityInstrumentsOtherThanOrdinarySharesUsedInCalculatingBasicEarningsLossPerInstrument",
+        "ProfitLossFromDiscontinuedOperationsAttributableToParticipatingEquityInstrumentsOtherThanOrdinarySharesUsedInCalculatingDilutedEarningsLossPerInstrument",
+        "GainLossRecognisedOnMeasurementToFairValueLessCostsToSellOrOnDisposalOfAssetsOrDisposalGroupsConstitutingDiscontinuedOperation",
+        "ComprehensiveIncomeFromDiscontinuedOperations",
+        "ComprehensiveIncomeFromDiscontinuedOperationsAttributableToOwnersOfParent",
+        "ComprehensiveIncomeFromDiscontinuedOperationsAttributableToNoncontrollingInterests",
+        "BasicEarningsLossPerShareFromDiscontinuedOperations",
+        "DilutedEarningsLossPerShareFromDiscontinuedOperations",
+        "BasicAndDilutedEarningsLossPerShareFromDiscontinuedOperations",
+        "BasicEarningsLossPerShareFromDiscontinuedOperationsIncludingNetMovementInRegulatoryDeferralAccountBalancesAndNetMovementInRelatedDeferredTax",
+        "DilutedEarningsLossPerShareFromDiscontinuedOperationsIncludingNetMovementInRegulatoryDeferralAccountBalancesAndNetMovementInRelatedDeferredTax",
+        "BasicEarningsLossPerInstrumentFromDiscontinuedOperationsParticipatingEquityInstrumentsOtherThanOrdinaryShares",
+        "DilutedEarningsLossPerInstrumentFromDiscontinuedOperationsParticipatingEquityInstrumentsOtherThanOrdinaryShares",
+    ];
+
     private static readonly Dictionary<
         (FactTaxonomy Taxonomy, string Tag),
         (Kind Kind, Basis Basis)
-    > Lines = new()
+    > Lines = new(
+        DiscontinuedUsGaap
+            .Select(tag => (Taxonomy: FactTaxonomy.UsGaap, Tag: tag))
+            .Concat(DiscontinuedIfrs.Select(tag => (Taxonomy: FactTaxonomy.IfrsFull, Tag: tag)))
+            .Select(line => KeyValuePair.Create(line, (Kind.Discontinued, Basis.Any)))
+    )
     {
         [(FactTaxonomy.UsGaap, "EarningsPerShareBasic")] = (Kind.Earnings, Basis.Basic),
         [(FactTaxonomy.UsGaap, "EarningsPerShareDiluted")] = (Kind.Earnings, Basis.Diluted),
@@ -151,60 +237,6 @@ public static partial class FiledShareFigures
             Kind.Preferred,
             Basis.Any
         ),
-        [(FactTaxonomy.UsGaap, "IncomeLossFromDiscontinuedOperationsNetOfTax")] = (
-            Kind.Discontinued,
-            Basis.Any
-        ),
-        [
-            (
-                FactTaxonomy.UsGaap,
-                "IncomeLossFromDiscontinuedOperationsNetOfTaxAttributableToReportingEntity"
-            )
-        ] = (Kind.Discontinued, Basis.Any),
-        [(FactTaxonomy.UsGaap, "IncomeLossFromDiscontinuedOperationsNetOfTaxPerBasicShare")] = (
-            Kind.Discontinued,
-            Basis.Any
-        ),
-        [(FactTaxonomy.UsGaap, "IncomeLossFromDiscontinuedOperationsNetOfTaxPerDilutedShare")] = (
-            Kind.Discontinued,
-            Basis.Any
-        ),
-        [
-            (
-                FactTaxonomy.UsGaap,
-                "IncomeLossFromDiscontinuedOperationsNetOfTaxPerBasicAndDilutedShare"
-            )
-        ] = (Kind.Discontinued, Basis.Any),
-        [
-            (
-                FactTaxonomy.UsGaap,
-                "DiscontinuedOperationIncomeLossFromDiscontinuedOperationNetOfTax"
-            )
-        ] = (Kind.Discontinued, Basis.Any),
-        [
-            (
-                FactTaxonomy.UsGaap,
-                "DiscontinuedOperationIncomeLossFromDiscontinuedOperationNetOfTaxPerBasicShare"
-            )
-        ] = (Kind.Discontinued, Basis.Any),
-        [
-            (
-                FactTaxonomy.UsGaap,
-                "DiscontinuedOperationIncomeLossFromDiscontinuedOperationNetOfTaxPerDilutedShare"
-            )
-        ] = (Kind.Discontinued, Basis.Any),
-        [(FactTaxonomy.IfrsFull, "ProfitLossFromDiscontinuedOperations")] = (
-            Kind.Discontinued,
-            Basis.Any
-        ),
-        [(FactTaxonomy.IfrsFull, "BasicEarningsLossPerShareFromDiscontinuedOperations")] = (
-            Kind.Discontinued,
-            Basis.Any
-        ),
-        [(FactTaxonomy.IfrsFull, "DilutedEarningsLossPerShareFromDiscontinuedOperations")] = (
-            Kind.Discontinued,
-            Basis.Any
-        ),
     };
 
     /// <summary>Every concept a judgement reads; a caller loads all of an issuer's consolidated facts of them.</summary>
@@ -232,14 +264,22 @@ public static partial class FiledShareFigures
     )
     {
         var periods = asFiled
-            .Where(fact => fact.Value != 0 && Reads(fact))
+            .Where(Reads)
             .Select(fact =>
                 concepts.TryGetValue(fact.FinancialConceptId, out var concept)
                 && Lines.TryGetValue(concept, out var line)
                     ? new Figure(fact, line.Kind, line.Basis)
                     : null
             )
-            .Where(figure => figure != null)
+            // A zero says nothing as a profit, a count or earnings; as a minority, a preferred dividend or a discontinued
+            // operation it says that the filing has the line.
+            .Where(figure =>
+                figure != null
+                && (
+                    figure.Fact.Value != 0
+                    || figure.Kind is Kind.Minority or Kind.Preferred or Kind.Discontinued
+                )
+            )
             .GroupBy(figure =>
                 (figure.Fact.AccessionNumber, figure.Fact.PeriodStart, figure.Fact.PeriodEnd)
             )
@@ -284,7 +324,7 @@ public static partial class FiledShareFigures
             var others = proven
                 .Where(other =>
                     other.Shares.AccessionNumber != fact.AccessionNumber
-                    && DaysApart(other.Shares, fact) <= AdjacentDays
+                    && DaysApart(other.Shares, fact) <= NearDays
                 )
                 .ToList();
             // A statement restates its counts for the splits before its filing, so each is on its filing date's basis.
@@ -299,7 +339,8 @@ public static partial class FiledShareFigures
                 continue;
             var witness = others
                 .Where(other =>
-                    AreOneCount(
+                    AreSameOrAdjacent(other.Shares, fact)
+                    && AreOneCount(
                         OnOneBasis(other.Shares),
                         right * SplitAdjustment.ShareCountFactor(fact.FiledDate, splits)
                     )
@@ -363,7 +404,7 @@ public static partial class FiledShareFigures
                 ratio is { } size
                 && (
                     Math.Abs(size - 1m) <= EarningsTolerance
-                    || RoundsTo(earnings.Value, profit.Fact.Value, count.Value)
+                    || RoundsTo(earnings, profit.Fact.Value, count.Value)
                 )
                 && count > earnings.Value
                 && !period.Of(Kind.Preferred).Any()
@@ -414,7 +455,7 @@ public static partial class FiledShareFigures
     }
 
     // Whether the loss per share, printed as the filing prints it, is the tagged figure: 0.0545 is 0.05 to the cent.
-    private static bool RoundsTo(decimal earnings, decimal profit, decimal shares)
+    private static bool RoundsTo(FinancialFact earnings, decimal profit, decimal shares)
     {
         var perShare = Math.Abs((double)profit / (double)shares);
         return perShare < 1e12
@@ -422,16 +463,22 @@ public static partial class FiledShareFigures
                 (decimal)perShare,
                 PrintedDecimals(earnings),
                 MidpointRounding.AwayFromZero
-            ) == earnings;
+            ) == earnings.Value;
     }
 
-    // Company Facts states 0.10 as 0.1, so a figure with fewer decimals than cents was printed in cents.
-    private static int PrintedDecimals(decimal earnings)
+    // The decimals the filing reports, and never fewer than the value shows: some report 0 or less beside 0.05. Without
+    // a number of them (none stored, or an exact value), at least cents, because Company Facts states 0.10 as 0.1.
+    private static int PrintedDecimals(FinancialFact earnings)
     {
-        var decimals = (int)earnings.Scale;
-        while (decimals > FewestDecimals && earnings == Math.Round(earnings, decimals - 1))
-            decimals--;
-        return Math.Max(decimals, FewestDecimals);
+        var shown = (int)earnings.Value.Scale;
+        while (shown > 0 && earnings.Value == Math.Round(earnings.Value, shown - 1))
+            shown--;
+        return Math.Max(
+            shown,
+            earnings.Decimals is >= 0 and <= MostDecimals and var reported
+                ? reported
+                : FewestDecimals
+        );
     }
 
     // In double: a mistagged figure can leave the quotient outside what a decimal holds.
@@ -452,6 +499,22 @@ public static partial class FiledShareFigures
 
     private static bool AreOneCount(decimal left, decimal right) =>
         left <= right * CountRange && right <= left * CountRange;
+
+    // The same reporting period, the one just before or after it, or the same one a year apart, each of one length: a
+    // first quarter is beside the second and the next year's first, and never beside the fourth of its own year.
+    private static bool AreSameOrAdjacent(FinancialFact left, FinancialFact right)
+    {
+        var (earlier, later) =
+            left.PeriodStart <= right.PeriodStart ? (left, right) : (right, left);
+        var starts = later.PeriodStart.DayNumber - earlier.PeriodStart.DayNumber;
+        var ends = later.PeriodEnd.DayNumber - earlier.PeriodEnd.DayNumber;
+        if (Math.Abs(starts - ends) > PeriodDrift)
+            return false;
+        var gap = later.PeriodStart.DayNumber - earlier.PeriodEnd.DayNumber;
+        return starts <= PeriodDrift
+            || Math.Abs(gap) <= PeriodDrift
+            || Math.Abs(starts - YearDays) <= PeriodDrift;
+    }
 
     private static int DaysApart(FinancialFact left, FinancialFact right) =>
         Math.Abs(left.PeriodEnd.DayNumber - right.PeriodEnd.DayNumber);
