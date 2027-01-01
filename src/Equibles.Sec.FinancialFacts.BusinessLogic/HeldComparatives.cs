@@ -45,9 +45,7 @@ public sealed record FiledFigure(
 /// So is an annual comparative its own filing contradicts, where no own report of the year states its
 /// tag: with nothing in that year beside it, a figure tagged at the wrong scale would be the year's.
 /// There a comparative or balance another filing states a thousand or a million times larger or smaller
-/// is held back too, and so is that other figure: nothing says which of the two has the right scale. A zero beside an
-/// amount another filing states for it is held alone, and so is revenue or a whole column its own filing's figures
-/// contradict (<see cref="FilingContradictions"/>).
+/// is held back too, and so is that other figure: nothing says which of the two has the right scale.
 /// Any other restatement takes its own year, where the latest filing wins. A quarter or another span
 /// shorter than a year is never moved, so there is nothing of it to hold.
 /// </para>
@@ -191,8 +189,6 @@ public static class HeldComparatives
             )
             .ToLookup(figure => (figure.Accession, figure.Start, figure.End));
 
-        var contradictions = new FilingContradictions(figures);
-
         var byConcept = figures
             .Where(figure => IsBalance(figure) || IsYear(figure))
             .ToLookup(figure => (figure.Taxonomy, figure.Tag, figure.Unit));
@@ -214,12 +210,7 @@ public static class HeldComparatives
                 figure.FilingPeriod == SecFiscalPeriod.Q4
                 && IsYear(figure)
                 && RepeatsOwnReport(figure);
-            if (
-                IsContradicted(figure)
-                || IsAtAnotherScaleElsewhere(figure)
-                || IsAnAmountElsewhere(figure)
-                || contradictions.Contains(figure) && IsNewWithoutOwnReport(figure)
-            )
+            if (IsContradicted(figure) || IsAtAnotherScaleElsewhere(figure))
             {
                 // As before the year end was recovered, whatever that label is.
                 held[index] = before[figure].Value;
@@ -321,17 +312,6 @@ public static class HeldComparatives
                     f.Accession != figure.Accession
                     && (f.Start, f.End) == (figure.Start, figure.End)
                     && IsAnotherScale(f.Value, figure.Value)
-                )
-            && IsNewWithoutOwnReport(figure);
-
-        bool IsAnAmountElsewhere(FiledFigure figure) =>
-            figure.Value == 0m
-            && (IsYear(figure) || IsBalance(figure))
-            && byConcept[(figure.Taxonomy, figure.Tag, figure.Unit)]
-                .Any(f =>
-                    f.Value != 0m
-                    && f.Accession != figure.Accession
-                    && (f.Start, f.End) == (figure.Start, figure.End)
                 )
             && IsNewWithoutOwnReport(figure);
 
