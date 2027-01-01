@@ -1,3 +1,4 @@
+using System.Globalization;
 using Equibles.InsiderTrading.Data.Models;
 
 namespace Equibles.InsiderTrading.BusinessLogic;
@@ -64,6 +65,8 @@ internal sealed record InsiderStoredRow(
     decimal Price,
     decimal ReportedPrice,
     long SharesAfter,
+    decimal? FiledShares,
+    decimal? FiledSharesAfter,
     string Claim,
     string RepeatOf,
     bool IsReported,
@@ -84,6 +87,8 @@ internal sealed record InsiderStoredRow(
             row.PricePerShare,
             row.ReportedPricePerShare,
             row.SharesOwnedAfter,
+            row.FiledShares,
+            row.FiledSharesAfter,
             row.SupersededAccessionNumber,
             row.RepeatOfAccessionNumber,
             // A marker and the "No Securities Owned" row, whatever code it was stored under, stand for
@@ -101,9 +106,26 @@ internal sealed record InsiderStoredRow(
     /// <summary>
     /// Everything that decides where the row stands and what it counts for. The effective price is
     /// left out: it is judged against market data that moves between a dry run and the writing pass.
+    /// So are the exact amounts, which every row stored before they were kept gains from its document
+    /// (<see cref="FiledAmounts"/>).
     /// </summary>
     public string Identity =>
         FormattableString.Invariant(
             $"{AccessionNumber}|{Position}|{IssuerId:N}|{(int)Table}|{(int)Code}|{Date:yyyy-MM-dd}|{(int)Direction}|{Shares}|{ReportedPrice:0.##########}|{SharesAfter}|{Claim}|{RepeatOf}|{(IsCountedTrade ? 1 : 0)}"
         );
+
+    /// <summary>The amounts exactly as filed, a missing one left blank.</summary>
+    public string FiledAmounts =>
+        FormattableString.Invariant(
+            $"{AccessionNumber}|{Position}|{Exact(FiledShares)}|{Exact(FiledSharesAfter)}"
+        );
+
+    /// <summary>Whether an exact amount known before is another one, or none, now.</summary>
+    public bool ContradictsAmountsOf(InsiderStoredRow before) =>
+        (before.FiledShares != null && before.FiledShares != FiledShares)
+        || (before.FiledSharesAfter != null && before.FiledSharesAfter != FiledSharesAfter);
+
+    // The database keeps trailing zeros, which are no other amount.
+    private static string Exact(decimal? amount) =>
+        amount?.ToString("0.############################", CultureInfo.InvariantCulture);
 }

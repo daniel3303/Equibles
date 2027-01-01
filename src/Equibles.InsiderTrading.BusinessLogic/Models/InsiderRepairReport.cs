@@ -32,6 +32,10 @@ public sealed class InsiderRepairReport
     public int TradesWithheld { get; private set; }
     public int TradesReleased { get; private set; }
     public int RowsCorrected { get; private set; }
+    public int HoldingsReordered { get; private set; }
+
+    /// <summary>Rows that only gain the exact amounts their document states, in any family.</summary>
+    public int RowsGainingFiledAmounts { get; private set; }
     public int UnresolvedTrades { get; private set; }
     public int HoldingsKept { get; private set; }
     public int Redirects { get; private set; }
@@ -44,6 +48,7 @@ public sealed class InsiderRepairReport
 
     internal void Add(InsiderFamilyRepair repair)
     {
+        RowsGainingFiledAmounts += repair.RowsGainingFiledAmounts;
         UnresolvedTrades += repair.Unresolved.Count;
         HoldingsKept += repair.HoldingsKept.Count;
         Redirects += repair.Redirects.Count;
@@ -62,6 +67,7 @@ public sealed class InsiderRepairReport
             .Select(row => row.AccessionNumber)
             // A correction is stated by the row's identity, which starts with its accession.
             .Concat(repair.Corrected.Select(row => row.Before.Split('|')[0]))
+            .Concat(repair.Reordered.Select(holding => holding.AccessionNumber))
             .Distinct()
             .Count();
         RowsAdded += repair.Added.Count;
@@ -69,6 +75,7 @@ public sealed class InsiderRepairReport
         TradesWithheld += repair.Withheld.Count;
         TradesReleased += repair.Released.Count;
         RowsCorrected += repair.Corrected.Count;
+        HoldingsReordered += repair.Reordered.Count;
         Count(repair.Added, 0);
         Count(repair.Removed, 1);
         Count(repair.Withheld, 2);
@@ -106,8 +113,9 @@ public sealed class InsiderRepairReport
             $"Unreadable documents: {UnreadableDocuments:N0}; filings whose rows do not all match their document: {UnmatchedFilings:N0}; trades without a usable date: {TradesWithoutUsableDate:N0}; failed: {Failed:N0}"
         );
         Line(
-            $"Changed: {FamiliesChanged:N0} families, {FilingsChanged:N0} filings; rows added {RowsAdded:N0}, removed {RowsRemoved:N0}; trades withheld {TradesWithheld:N0}, released {TradesReleased:N0}; rows corrected in place {RowsCorrected:N0}"
+            $"Changed: {FamiliesChanged:N0} families, {FilingsChanged:N0} filings; rows added {RowsAdded:N0}, removed {RowsRemoved:N0}; trades withheld {TradesWithheld:N0}, released {TradesReleased:N0}; rows corrected in place {RowsCorrected:N0}; holdings read in the form's order {HoldingsReordered:N0}"
         );
+        Line($"Stored rows that gain their exact filed amounts: {RowsGainingFiledAmounts:N0}");
         Line(
             $"Unresolved amended trades: {UnresolvedTrades:N0}; amendments moved to the original their trades restate: {Redirects:N0}; holdings kept beside other holders' restated ones: {HoldingsKept:N0}"
         );

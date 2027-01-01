@@ -267,18 +267,18 @@ public class InsiderTransaction
     public decimal? ExercisePrice { get; set; }
 
     /// <summary>
-    /// The trade's <c>transactionShares</c> as filed, read at parse time. <see cref="Shares"/> is 0
-    /// when the amount is missing, malformed or below one share, so only this tells a filed zero
-    /// (an amendment cancelling a trade) from those; never stored.
+    /// The trade's <c>transactionShares</c> exactly as filed. <see cref="Shares"/> cuts a fraction off
+    /// and is 0 when the amount is missing or malformed, so only this tells a filed zero (an amendment
+    /// cancelling a trade) from those. Null where none is stated, on holdings and markers, and on rows
+    /// no document was read for since it was stored: never fill it from <see cref="Shares"/>.
     /// </summary>
-    [NotMapped]
     public decimal? FiledShares { get; set; }
 
     /// <summary>
-    /// The balance after the trade as filed, read at parse time and null where none is stated, which
-    /// <see cref="SharesOwnedAfter"/> stores as 0; never stored.
+    /// The balance after the trade, or of the holding, exactly as filed. Null where none is stated,
+    /// which <see cref="SharesOwnedAfter"/> stores as 0, and wherever <see cref="FiledShares"/> is null
+    /// for want of a document.
     /// </summary>
-    [NotMapped]
     public decimal? FiledSharesAfter { get; set; }
 
     /// <summary>

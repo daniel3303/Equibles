@@ -519,6 +519,7 @@ public static class InsiderFilingParser
             PricePerShare = 0,
             AcquiredDisposed = AcquiredDisposed.Acquired,
             SharesOwnedAfter = ParseLong(sharesStr),
+            FiledSharesAfter = ParseNullableDecimal(sharesStr),
             OwnershipNature = ParseOwnershipNature(holdingElement),
             NatureOfOwnership = ParseNatureOfOwnership(holdingElement),
             OwnershipNatureFootnoteIds = ParseOwnershipNatureFootnoteIds(holdingElement),

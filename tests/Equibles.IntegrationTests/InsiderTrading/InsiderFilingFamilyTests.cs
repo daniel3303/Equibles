@@ -307,6 +307,12 @@ public class InsiderFilingFamilyTests(ParadeDbFixture fixture) : ParadeDbMcpTest
         (await Positions(original)).Should().Be(originalPositions);
         (await Positions(amendment)).Should().Be(amendmentPositions);
         (await Snapshot()).Should().Equal(expected);
+        (await AllRows())
+            .Should()
+            .NotContain(row =>
+                row.TransactionCode == TransactionCode.IngestMarker
+                && (row.FiledShares != null || row.FiledSharesAfter != null)
+            );
 
         // Nothing is due, and reading everything again changes nothing, with no plan to allow it.
         (await Run(null))
@@ -713,67 +719,165 @@ public class InsiderFilingFamilyTests(ParadeDbFixture fixture) : ParadeDbMcpTest
         rows.Should().NotContain(row => row.Id == unresolved.Id).And.HaveCount(16);
     }
 
-    // The three indirect sales of 0001628280-25-055938 (5, 8 and 5 December), as their document states
-    // them and read back from the database; then with the last balance missing, which is stored as 0.
+    // Indirect sales of 5, 8 and 5 December listed in that order, of 500,000, 29,999 and 75,000 shares;
+    // the last moved into the direct balance, which closes at 364,355.
+    private const string ListedOutOfDayOrder = "0001628280-25-055938";
+    private const long DirectClosing = 364_355;
+
+    // The recorded document, then the same one with its three indirect balances changed.
     [Theory]
-    [InlineData(2_048_273, 2_048_273)]
-    [InlineData(null, 2_123_273)]
-    public async Task FilingOrder_ReadsTheSameFromTheDatabaseAsFromTheDocument(
-        int? lastBalance,
+    [InlineData("2153272", "2123273", "2048273", 2_048_273)]
+    [InlineData("2153272", "2123273", "", 2_123_273)]
+    [InlineData("2153272", "2123273.6", "2048273.1", 2_123_273)]
+    [InlineData("104999", "75000", "0", 0)]
+    public async Task FiledAmounts_AreStoredExactlyAndOrderBothPositionReads(
+        string first,
+        string second,
+        string third,
         long closing
     )
     {
-        await Ingest(DirectTrades);
-        Guid issuerId;
-        List<InsiderTransaction> parsed;
-        await using (var context = Fixture.CreateDbContext())
-        {
-            var stored = await context.Set<InsiderTransaction>().FirstAsync();
-            issuerId = stored.EquityIssuerId;
-            parsed = new (int Day, long Shares, long? After)[]
-            {
-                (5, 500_000, 2_153_272),
-                (8, 29_999, 2_123_273),
-                (5, 75_000, lastBalance),
-            }
-                .Select(
-                    (sale, order) =>
-                        new InsiderTransaction
-                        {
-                            InsiderOwnerId = stored.InsiderOwnerId,
-                            EquityIssuerId = issuerId,
-                            AccessionNumber = "0001628280-25-055938",
-                            TransactionOrder = order,
-                            FilingDate = new DateOnly(2025, 12, 8),
-                            TransactionDate = new DateOnly(2025, 12, sale.Day),
-                            TransactionCode = TransactionCode.Sale,
-                            AcquiredDisposed = AcquiredDisposed.Disposed,
-                            Shares = sale.Shares,
-                            FiledShares = sale.Shares,
-                            SharesOwnedAfter = sale.After ?? 0,
-                            FiledSharesAfter = sale.After,
-                            FiledTerms = "",
-                            OwnershipNature = OwnershipNature.Indirect,
-                            NatureOfOwnership = "See footnote",
-                            OwnershipNatureFootnoteIds = ["F1"],
-                            SecurityKind = InsiderSecurityKind.NonDerivative,
-                            SecurityTitle = "Common Stock",
-                            ParserVersion = InsiderTransaction.CurrentParserVersion,
-                        }
-                )
-                .ToList();
-            context.RemoveRange(context.Set<InsiderTransaction>());
-            context.AddRange(parsed);
-            await context.SaveChangesAsync();
-        }
+        await Ingest(
+            ListedOutOfDayOrder,
+            xml =>
+                xml.Replace("<value>2153272</value>", $"<value>{first}</value>")
+                    .Replace("<value>2123273</value>", $"<value>{second}</value>")
+                    .Replace("<value>2048273</value>", $"<value>{third}</value>")
+        );
 
-        var reloaded = await AllRows();
-        reloaded.Should().OnlyContain(row => row.FiledSharesAfter == null);
-        foreach (var rows in new[] { parsed, reloaded })
+        var rows = await AllRows();
+        rows.Should().HaveCount(17).And.OnlyContain(row => row.FiledShares == row.Shares);
+        rows.Take(3)
+            .Select(row => row.FiledSharesAfter)
+            .Should()
+            .Equal(Amount(first), Amount(second), Amount(third));
+        rows.Skip(3).Should().OnlyContain(row => row.FiledSharesAfter == row.SharesOwnedAfter);
+        (await PositionsRead()).Should().Be((DirectClosing + closing, DirectClosing + closing));
+
+        static decimal? Amount(string text) =>
+            text.Length == 0
+                ? null
+                : decimal.Parse(text, System.Globalization.CultureInfo.InvariantCulture);
+    }
+
+    [Fact]
+    public async Task Reread_AmountsThatProveAnotherOrder_NeedThePlan()
+    {
+        await Ingest(ListedOutOfDayOrder);
+        var filed = await AllRows();
+        await ForgetFiledAmounts();
+        var legacy = await AllRows();
+        (await PositionsRead()).Should().Be((2_487_628, 2_487_628), "the days decide unproven");
+
+        var (report, plan) = await DryRun();
+
+        report.RowsGainingFiledAmounts.Should().Be(17);
+        report.HoldingsReordered.Should().Be(1);
+        (report.FamiliesChanged, report.FilingsChanged).Should().Be((1, 1));
+        (report.RowsAdded + report.RowsRemoved + report.RowsCorrected).Should().Be(0);
+        plan.Count.Should().Be(1);
+        (await Run(null)).FamiliesHeld.Should().Be(1);
+        Same(await AllRows(), legacy);
+
+        var result = await Run(plan);
+
+        (result.FamiliesHeld, result.Failed).Should().Be((0, 0));
+        Same(await AllRows(), filed);
+        (await PositionsRead()).Should().Be((2_412_628, 2_412_628));
+        // Once it is done nothing is due, and reading it again needs no plan.
+        (await Run(null))
+            .Total.Should()
+            .Be(0);
+        await SetVersion(InsiderTransaction.CurrentParserVersion - 1);
+        result = await Run(null);
+        (result.Processed, result.FamiliesHeld, result.Failed).Should().Be((1, 0, 0));
+        Same(await AllRows(), filed);
+
+        static void Same(List<InsiderTransaction> rows, List<InsiderTransaction> expected) =>
+            rows.Should()
+                .BeEquivalentTo(
+                    expected,
+                    options =>
+                        options.Excluding(row => row.Issuer).Excluding(row => row.InsiderOwner)
+                );
+    }
+
+    [Fact]
+    public async Task Reread_FillsFiledAmountsWithoutAPlanAndReplacesKnownOnesWithOne()
+    {
+        await Ingest(DirectTrades);
+        var filed = await Snapshot();
+        await ForgetFiledAmounts();
+
+        var (report, plan) = await DryRun();
+        report.RowsGainingFiledAmounts.Should().BePositive();
+        (report.FamiliesChanged, plan.Count).Should().Be((0, 0));
+        (await Run(null)).FamiliesHeld.Should().Be(0);
+        (await Snapshot()).Should().Equal(filed);
+
+        // An amount that was known and is another one now is a correction like any other.
+        await Write(async context =>
         {
-            InsiderFilingOrder.Of(rows).FollowsForm.Should().Be(lastBalance != null);
-            InsiderOwnershipPositionCalculator.Build(rows, []).TotalShares.Should().Be(closing);
-        }
+            foreach (var row in await context.Set<InsiderTransaction>().ToListAsync())
+                row.ParserVersion--;
+            (
+                await context.Set<InsiderTransaction>().FirstAsync(row => row.FiledShares != null)
+            ).FiledShares += 0.4m;
+        });
+        (report, plan) = await DryRun();
+        (report.RowsCorrected, plan.Count).Should().Be((1, 1));
+        (await Run(null)).FamiliesHeld.Should().Be(1);
+        (await Snapshot()).Should().NotEqual(filed);
+        (await Run(plan)).FamiliesHeld.Should().Be(0);
+        (await Snapshot()).Should().Equal(filed);
+    }
+
+    [Fact]
+    public async Task Ingest_LeavesTheAmountsOfAStaleOriginalToItsOwnReread()
+    {
+        await Ingest(Sales);
+        await ForgetFiledAmounts();
+
+        await Ingest(SalesAmended);
+
+        (await Rows(Sales))
+            .Should()
+            .NotBeEmpty()
+            .And.OnlyContain(row =>
+                row.ParserVersion == InsiderTransaction.CurrentParserVersion - 1
+                && row.FiledShares == null
+                && row.FiledSharesAfter == null
+            );
+    }
+
+    // As stored before the exact amounts were kept.
+    private Task ForgetFiledAmounts() =>
+        Write(async context =>
+        {
+            foreach (var row in await context.Set<InsiderTransaction>().ToListAsync())
+            {
+                row.FiledShares = row.FiledSharesAfter = null;
+                row.ParserVersion = InsiderTransaction.CurrentParserVersion - 1;
+            }
+        });
+
+    // The one insider's shares as the current position read and the quarter-end count have them.
+    private async Task<(long Current, long QuarterEnd)> PositionsRead()
+    {
+        await using var context = Fixture.CreateDbContext();
+        var issuer = await context.Set<EquityIssuer>().SingleAsync();
+        var positions = await new InsiderOwnershipPositionCalculator(
+            new InsiderTransactionRepository(context)
+        ).GetCurrentPositions(issuer, []);
+        var shares = await InsiderSharesAsOfLoader.Load(
+            context,
+            new DateOnly(2025, 12, 31),
+            [issuer.Id],
+            new Dictionary<string, string>(),
+            new Dictionary<Guid, List<Equibles.CorporateActions.Data.Models.StockSplit>>(),
+            CancellationToken.None
+        );
+        return (positions.Single().TotalShares, shares[issuer.Id].Shares);
     }
 
     private static bool IsHolding(InsiderTransaction row) =>
@@ -833,6 +937,7 @@ public class InsiderFilingFamilyTests(ParadeDbFixture fixture) : ParadeDbMcpTest
             foreach (var row in rows)
             {
                 row.ParserVersion = InsiderTransaction.CurrentParserVersion - 1;
+                row.FiledShares = row.FiledSharesAfter = null;
                 if (!zoned)
                     continue;
                 row.OriginalFilingDate = null;
@@ -847,6 +952,7 @@ public class InsiderFilingFamilyTests(ParadeDbFixture fixture) : ParadeDbMcpTest
         row.Shares = 0;
         row.PricePerShare = row.ReportedPricePerShare = 0;
         row.SharesOwnedAfter = 0;
+        row.FiledShares = row.FiledSharesAfter = null;
         row.SecurityTitle = null;
         row.SecurityKind = InsiderSecurityKind.Unknown;
         row.ParserVersion = InsiderTransaction.CurrentParserVersion - 1;
@@ -907,12 +1013,17 @@ public class InsiderFilingFamilyTests(ParadeDbFixture fixture) : ParadeDbMcpTest
                     row.Shares,
                     row.ReportedPricePerShare,
                     row.SharesOwnedAfter,
+                    Exact(row.FiledShares),
+                    Exact(row.FiledSharesAfter),
                     row.NatureOfOwnership,
                     row.SupersededAccessionNumber,
                     row.RepeatOfAccessionNumber
                 )
             )
             .ToList();
+
+    private static string Exact(decimal? amount) =>
+        amount?.ToString("0.####", System.Globalization.CultureInfo.InvariantCulture) ?? "none";
 
     private async Task<(InsiderRepairReport Report, InsiderRepairPlan Plan)> DryRun(
         params string[] chosen

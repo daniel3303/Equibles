@@ -111,5 +111,9 @@ public class InsiderFilingReprocessManagerFailureTests : ParadeDbMcpTestBase
         filing.CaptureStatus.Should().Be(InsiderFilingCaptureStatus.NotPresent);
         var row = await verify.Set<InsiderTransaction>().FindAsync(stale.Id);
         row!.ParserVersion.Should().Be(InsiderTransaction.CurrentParserVersion);
+        // No document stated them, and the whole numbers kept are not what was filed.
+        (row.FiledShares, row.FiledSharesAfter)
+            .Should()
+            .Be(((decimal?)null, (decimal?)null));
     }
 }

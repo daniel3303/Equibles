@@ -2,6 +2,7 @@ using Equibles.InsiderTrading.Data.Models;
 using Equibles.InsiderTrading.Repositories;
 using Equibles.InsiderTrading.Repositories.Holdings;
 using Equibles.InsiderTrading.Repositories.Holdings.Models;
+using Equibles.TestSupport;
 
 namespace Equibles.UnitTests.InsiderTrading;
 
@@ -12,17 +13,11 @@ public class InsiderFilingOrderTests
     private const string AltEnergy =
         "The shares are held directly by AltEnergy, LLC or AltEnergy Transmission, LLC.";
 
-    // Indirect sales of 5, 8 and 5 December in 0001628280-25-055938 (Eos Energy, filed 8 December
-    // 2025), with the 75,000 shares that the last of them moved into the direct balance.
+    // The first six rows of 0001628280-25-055938 (Eos Energy, filed 8 December 2025), read from the
+    // recorded document: indirect sales of 5, 8 and 5 December closing at 2,153,272, 2,123,273 and
+    // 2,048,273, and the 75,000 shares that the last of them moved into the direct balance.
     private static List<InsiderTransaction> Recorded() =>
-        [
-            Row(0, 5, 500_000, 2_153_272, TransactionCode.Sale),
-            Row(1, 8, 29_999, 2_123_273, TransactionCode.Sale),
-            Row(2, 5, 75_000, 2_048_273, TransactionCode.Other),
-            Direct(3, 5, 75_000, 439_355, TransactionCode.Other, AcquiredDisposed.Acquired),
-            Direct(4, 5, 60_000, 379_355, TransactionCode.Gift),
-            Direct(5, 5, 15_000, 364_355, TransactionCode.Gift),
-        ];
+        RecordedOwnershipFilings.FamilyFiling("0001628280-25-055938").Rows.Take(6).ToList();
 
     [Fact]
     public void FormOrderProvenInFull_ClosesAtItsLastTrade()
@@ -46,6 +41,7 @@ public class InsiderFilingOrderTests
     {
         var rows = Recorded().Take(3).ToList();
         rows[2].SharesOwnedAfter += miss;
+        rows[2].FiledSharesAfter += miss;
 
         var order = InsiderFilingOrder.Of(rows);
 
@@ -54,13 +50,17 @@ public class InsiderFilingOrderTests
         order.IsUndecided.Should().BeTrue("neither order is proven and they close apart");
     }
 
-    [Fact]
-    public void AmountMissing_ProvesNothing()
+    [Theory]
+    [InlineData(null)]
+    [InlineData(0)] // Stated, yet a trade of nothing tells no order.
+    public void TradeWithoutShares_ProvesNothing(int? stated)
     {
-        // Both balances stand still, which a trade without a stated amount fits by accident.
+        // Both balances stand still, which such a trade fits by accident.
         var rows = Recorded().Take(3).ToList();
         rows[2].Shares = 0;
+        rows[2].FiledShares = stated;
         rows[2].SharesOwnedAfter = rows[1].SharesOwnedAfter;
+        rows[2].FiledSharesAfter = rows[1].FiledSharesAfter;
 
         InsiderFilingOrder.Of(rows).FollowsForm.Should().BeFalse();
     }
@@ -201,40 +201,35 @@ public class InsiderFilingOrderTests
             .Be(2_048_273);
     }
 
-    // A sale of 10 on the 8th closing at 100, listed before one of 100 on the 5th. With its balance
-    // missing the second is stored as closing at 0, where the form's order would seem to run.
+    // A sale of 10 on the 8th closing at 100, listed before one of 100 on the 5th that closes at 0 in
+    // the stored column whether its balance is stated as 0 or missing.
     [Theory]
-    [InlineData(null)]
-    [InlineData(0)] // Stated, yet stored no differently, so it proves no more.
-    public void ClosingStoredAsZero_ProvesNothingFromTheDocumentOrTheDatabase(int? stated)
+    [InlineData(0, true, 0)]
+    [InlineData(null, false, 100)]
+    public void ClosingAtZero_ProvesTheOrderOnlyWhereStated(int? stated, bool proven, long closing)
     {
         var rows = new List<InsiderTransaction>
         {
-            Filed(Row(0, 8, 10, 100, TransactionCode.Sale), 10, 100),
-            Filed(Row(1, 5, 100, 0, TransactionCode.Sale), 100, stated),
+            Row(0, 8, 10, 100, TransactionCode.Sale),
+            Row(1, 5, 100, 0, TransactionCode.Sale),
         };
+        rows[1].FiledSharesAfter = stated;
 
-        foreach (var read in new[] { rows, Stored(rows) })
-        {
-            InsiderFilingOrder.Of(read).FollowsForm.Should().BeFalse();
-            InsiderPositionBalances
-                .Resolve(read)
-                .Rows.Should()
-                .ContainSingle()
-                .Which.SharesOwnedAfter.Should()
-                .Be(100);
-        }
+        InsiderFilingOrder.Of(rows).FollowsForm.Should().Be(proven);
+        Read(rows).Should().Be((closing, closing, proven ? 0 : 1));
     }
 
+    // A whole number would chain in each case once the fraction is cut off.
     [Theory]
-    [InlineData("2123273.6", "2048273.1")] // Half a share apart and equal once cut.
-    [InlineData("2123273.5", "2048273.5")] // Exact, yet no stored row could show it.
-    public void FractionsInTheDocument_ProveNothing(string second, string third)
+    [InlineData("29999", "2123273.6", "2048273.1")]
+    [InlineData("29999", "2123273.5", "2048273.5")] // Exact, yet readers count whole shares.
+    [InlineData("29999.6", "2123273", "2048273")]
+    public void FractionsAsFiled_ProveNothing(string shares, string second, string third)
     {
         var rows = Recorded().Take(3).ToList();
-        Filed(rows[0], rows[0].Shares, rows[0].SharesOwnedAfter);
-        Filed(rows[1], rows[1].Shares, Amount(second));
-        Filed(rows[2], rows[2].Shares, Amount(third));
+        rows[1].FiledShares = Amount(shares);
+        rows[1].FiledSharesAfter = Amount(second);
+        rows[2].FiledSharesAfter = Amount(third);
 
         var order = InsiderFilingOrder.Of(rows);
 
@@ -245,48 +240,19 @@ public class InsiderFilingOrderTests
             decimal.Parse(text, System.Globalization.CultureInfo.InvariantCulture);
     }
 
-    [Fact]
-    public void StatedWholeAmounts_ProveTheOrderFromTheDocumentAsFromTheDatabase()
+    // A row stored before its exact amounts were kept, or without a document to read them from.
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    public void RowWithoutItsFiledAmounts_LeavesTheOrderByDay(int unread)
     {
-        var rows = Recorded()
-            .Take(3)
-            .Select(row => Filed(row, row.Shares, row.SharesOwnedAfter))
-            .ToList();
+        var rows = Recorded().Take(3).ToList();
+        rows[unread].FiledShares = rows[unread].FiledSharesAfter = null;
 
-        foreach (var read in new[] { rows, Stored(rows) })
-        {
-            InsiderFilingOrder.Of(read).FollowsForm.Should().BeTrue();
-            InsiderPositionBalances
-                .Resolve(read)
-                .Rows.Should()
-                .ContainSingle()
-                .Which.SharesOwnedAfter.Should()
-                .Be(2_048_273);
-        }
+        InsiderFilingOrder.Of(rows).FollowsForm.Should().BeFalse();
+        Read(rows).Should().Be((2_123_273, 2_123_273, 1));
     }
-
-    // A row as the parser reads it, with the amounts its document states.
-    private static InsiderTransaction Filed(InsiderTransaction row, decimal? shares, decimal? after)
-    {
-        row.FiledShares = shares;
-        row.FiledSharesAfter = after;
-        row.FiledTerms = "";
-        return row;
-    }
-
-    // The same rows as the database gives them back, which holds whole numbers alone.
-    private static List<InsiderTransaction> Stored(List<InsiderTransaction> rows) =>
-        rows.Select(row =>
-                Row(
-                    row.TransactionOrder,
-                    row.TransactionDate.Day,
-                    row.Shares,
-                    row.SharesOwnedAfter,
-                    row.TransactionCode,
-                    row.AcquiredDisposed
-                )
-            )
-            .ToList();
 
     private static (long Current, long Quarter, int Undecided) Read(List<InsiderTransaction> rows)
     {
@@ -312,22 +278,6 @@ public class InsiderFilingOrderTests
         );
     }
 
-    private static InsiderTransaction Direct(
-        int order,
-        int day,
-        long shares,
-        long after,
-        TransactionCode code,
-        AcquiredDisposed direction = AcquiredDisposed.Disposed
-    )
-    {
-        var row = Row(order, day, shares, after, code, direction);
-        row.OwnershipNature = OwnershipNature.Direct;
-        row.NatureOfOwnership = null;
-        row.OwnershipNatureFootnoteIds = [];
-        return row;
-    }
-
     private static InsiderTransaction Row(
         int order,
         int day,
@@ -345,7 +295,9 @@ public class InsiderFilingOrderTests
             TransactionCode = code,
             AcquiredDisposed = direction,
             Shares = shares,
+            FiledShares = code == TransactionCode.Holding ? null : shares,
             SharesOwnedAfter = after,
+            FiledSharesAfter = after,
             OwnershipNature = OwnershipNature.Indirect,
             NatureOfOwnership = "See footnote",
             OwnershipNatureFootnoteIds = ["F1"],
