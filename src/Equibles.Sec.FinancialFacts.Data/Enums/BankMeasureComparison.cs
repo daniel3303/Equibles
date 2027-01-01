@@ -6,12 +6,12 @@ public enum BankMeasureComparison
     /// <summary>Each is proven to be the same measure.</summary>
     Same = 1,
 
-    /// <summary>One is proven net and another before interest expense.</summary>
+    /// <summary>They are proven to be two measures at least, such as net and before interest expense.</summary>
     Changed = 2,
 
     /// <summary>
-    /// One measure is not proven, and there is a reason to doubt it: a figure's own report contradicts both measures, or
-    /// the bank's history holds both.
+    /// One measure is not proven, and there is a reason to doubt it: a figure's own report contradicts every measure, or
+    /// the bank's history holds two.
     /// </summary>
     Unconfirmed = 3,
 

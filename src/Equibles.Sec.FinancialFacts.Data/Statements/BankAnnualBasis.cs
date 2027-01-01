@@ -197,6 +197,54 @@ internal sealed class BankAnnualBasis(
     }
 
     /// <summary>
+    /// Whether the total is, to the unit, its own report's interest line after the loan-loss provision plus its
+    /// noninterest income, as First Horizon's totals are until 2019.
+    /// </summary>
+    /// <param name="after">The interest lines after the provision.</param>
+    internal bool IsAfterProvision(FinancialFact annual, ILookup<Column, FinancialFact> after)
+    {
+        var column = new Column(annual);
+        // The bank sum can carry the year of another report's stamp, so only its amounts are compared.
+        var filed =
+            annual.FinancialConceptId == BankTopLine.ConceptId
+                ? after[column].FirstOrDefault()
+                : FiledTotal(annual);
+        return filed != null
+            && IsFiledYear(annual)
+            && Single(after[column], filed) + Single(_other[column], filed) == annual.Value
+            && IsOneDocument([filed, .. after[column], .. _other[column]]);
+    }
+
+    /// <summary>
+    /// Whether the report's interest line is one amount before and after the loan-loss provision, so that the net total
+    /// equals one after it. That is no proof that there was no provision (<see cref="StatesNoProvision"/>).
+    /// </summary>
+    internal bool HasEqualInterestLines(FinancialFact annual, ILookup<Column, FinancialFact> after)
+    {
+        var column = new Column(annual);
+        return _interest[column].Any()
+            && after[column].Any()
+            && after[column].Concat(_interest[column]).Select(f => f.Value).Distinct().Count() == 1;
+    }
+
+    /// <summary>
+    /// Whether the report files the year's loan-loss provision, and at zero under every tag it files one. A report without
+    /// a provision line says nothing of it.
+    /// </summary>
+    /// <param name="provisions">The provisions themselves.</param>
+    internal static bool StatesNoProvision(
+        FinancialFact annual,
+        ILookup<Column, FinancialFact> after,
+        ILookup<Column, FinancialFact> provisions
+    )
+    {
+        var column = new Column(annual);
+        return after[column].FirstOrDefault() is { } line
+            && Single(provisions[column], line) == 0m
+            && IsOneDocument([line, .. provisions[column]]);
+    }
+
+    /// <summary>
     /// Whether the report states the year's interest expense at zero, so that revenue before it and after it are one
     /// amount. The total has to be that amount: the sum itself, or what the two lines or the named net total make.
     /// </summary>

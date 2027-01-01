@@ -1099,7 +1099,7 @@ public class FinancialFactsTools
                     facts
                 )
                 {
-                    AnnualMeasures = bank is { StatesBothParts: true }
+                    AnnualMeasures = bank is { StatesAnnualMeasures: true }
                         ? bank.ReadAnnualMeasures(
                             conceptsById,
                             filedFacts,
@@ -1158,13 +1158,20 @@ public class FinancialFactsTools
                     table += $"\n_{note}_\n";
                     notes.Add(note);
                 }
+                var hasAfterProvision = picked.Exists(f =>
+                    changeRefusals.AnnualMeasures?.BasisOf(f) == BankRevenueBasis.AfterProvision
+                );
                 NoteRefusal(
                     ChangeRefusal.BankRevenueBasisChanged,
-                    "Growth comparisons are withheld between annual revenue before and after interest expense."
+                    hasAfterProvision
+                        ? "Growth comparisons are withheld between annual revenue on different bases: before interest expense, after it, or after the loan-loss provision as well."
+                        : "Growth comparisons are withheld between annual revenue before and after interest expense."
                 );
                 NoteRefusal(
                     ChangeRefusal.BankRevenueBasisUnconfirmed,
-                    "Growth comparisons are withheld where the filings do not confirm that both years state revenue on one basis, before or after interest expense."
+                    hasAfterProvision
+                        ? "Growth comparisons are withheld where the filings do not confirm that both years state revenue on one basis, before interest expense, after it, or after the loan-loss provision as well."
+                        : "Growth comparisons are withheld where the filings do not confirm that both years state revenue on one basis, before or after interest expense."
                 );
                 table += DepreciationFootnotes(shown, notes);
                 var shownStandIns = AnchoredStandIns
@@ -2234,12 +2241,18 @@ public class FinancialFactsTools
         );
     }
 
-    // Null where the year has no interest expense, so that its total is both, and for anything but a bank's year.
+    // Null for a year without interest expense, whose total is the same before and after it, and for anything but a bank's
+    // year.
     private static string MeasureLabel(BankAnnualMeasures measures, FinancialFact row) =>
-        measures == null || row.FiscalPeriod != SecFiscalPeriod.FullYear || measures.IsEither(row)
+        measures == null || row.FiscalPeriod != SecFiscalPeriod.FullYear
             ? null
             : measures.BasisOf(row) switch
             {
+                BankRevenueBasis.AfterProvision => "after interest expense and loan-loss provision",
+                // A filed provision of zero is worth saying, also in a year without interest expense.
+                _ when measures.IsAfterProvision(row) =>
+                    "after interest expense, no loan-loss provision",
+                _ when measures.IsEither(row) => null,
                 BankRevenueBasis.Net => "after interest expense",
                 BankRevenueBasis.BeforeInterest => "before interest expense",
                 _ => "unconfirmed",
