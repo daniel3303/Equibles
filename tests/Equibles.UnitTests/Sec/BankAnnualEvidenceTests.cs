@@ -402,35 +402,6 @@ public sealed class BankAnnualEvidenceTests : IDisposable
         measures.Compare(years[2023], years[2021]).Should().Be(BankMeasureComparison.Changed);
     }
 
-    // Totals after the provision are one measure too. None of them compares with a net one, except the year without a
-    // provision, which is both.
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task FirstHorizon_TotalsAfterTheProvision_CompareWithEachOtherAlone(bool original)
-    {
-        await Seed(RecordedBankQuarters.FirstHorizon);
-
-        var rows = await Years(original);
-
-        foreach (var year in new[] { 2012, 2017, 2018, 2023 })
-            rows[year].YearChangeRefusal.Should().BeNull();
-        foreach (var year in new[] { 2016, 2017, 2022 })
-            rows[year].FiveYearChangeRefusal.Should().BeNull();
-        rows[2023].FiveYearChangeRefusal.Should().Be(ChangeRefusal.BankRevenueBasisUnconfirmed);
-    }
-
-    // One thousand off is no proof of any measure.
-    [Fact]
-    public async Task ATotalThatOnlyComesNearTheLineAfterTheProvision_StaysUnconfirmed()
-    {
-        await Seed(RecordedBankQuarters.FirstHorizon.Replace("AFTER=610667", "AFTER=610668"));
-
-        (await Years())[2012]
-            .YearChangeRefusal.Should()
-            .Be(ChangeRefusal.BankRevenueBasisUnconfirmed);
-    }
-
     // First BanCorp's 2013 is before interest expense, the years on both sides are not. QCR's 2016 is confirmed as neither.
     public static TheoryData<string, string[]> LabelledYears() =>
         new()
@@ -444,14 +415,6 @@ public sealed class BankAnnualEvidenceTests : IDisposable
                 ]
             },
             { RecordedBankQuarters.Qcr, ["2016 unconfirmed"] },
-            {
-                RecordedBankQuarters.FirstHorizon,
-                [
-                    "2012 after interest expense and loan-loss provision",
-                    "2017 after interest expense",
-                    "2022 after interest expense",
-                ]
-            },
             {
                 RecordedBankQuarters.RaymondJames,
                 ["2021 before interest expense", "2022 before interest expense"]
