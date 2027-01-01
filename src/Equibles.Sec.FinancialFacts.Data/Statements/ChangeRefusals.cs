@@ -84,10 +84,12 @@ public sealed class ChangeRefusals(
         : (row.AsFirstFiled || earlier.AsFirstFiled) && !OneReportStates(row, earlier)
             ? ChangeRefusal.FourthQuarterAsFirstFiled
         // Last, since every reason above is a proven one.
-        : row.FiscalPeriod == SecFiscalPeriod.FullYear
-        && AnnualMeasures?.Compare(row, earlier) == BankMeasureComparison.Unconfirmed
-            ? ChangeRefusal.BankRevenueBasisUnconfirmed
+        : HasUnconfirmedRevenueBasis(row, earlier) ? ChangeRefusal.BankRevenueBasisUnconfirmed
         : null;
+
+    private bool HasUnconfirmedRevenueBasis(FinancialFact row, FinancialFact earlier) =>
+        row.FiscalPeriod == SecFiscalPeriod.FullYear
+        && AnnualMeasures?.Compare(row, earlier) == BankMeasureComparison.Unconfirmed;
 
     private bool ChangesAnnualRevenueBasis(FinancialFact row, FinancialFact earlier) =>
         row.FiscalPeriod == SecFiscalPeriod.FullYear

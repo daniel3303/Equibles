@@ -163,16 +163,12 @@ internal sealed class BankAnnualBasis(
     internal bool HasNoInterestExpense(FinancialFact annual, ILookup<Column, FinancialFact> named)
     {
         var column = new Column(annual);
-        return _expense[column].Any()
-            && _expense[column].All(f => f.Value == 0m)
-            && (
-                annual.FinancialConceptId == BankTopLine.ConceptId
-                || FiledTotal(annual) is { } filed
-                    && (
-                        Sum(filed) == filed.Value
-                        || named[column].Any() && named[column].All(f => f.Value == filed.Value)
-                    )
-            );
+        if (!_expense[column].Any() || _expense[column].Any(f => f.Value != 0m))
+            return false;
+        if (annual.FinancialConceptId == BankTopLine.ConceptId)
+            return true;
+        return FiledTotal(annual) is { } filed
+            && (Sum(filed) == filed.Value || Single(named[column], filed) == filed.Value);
     }
 
     /// <summary>
