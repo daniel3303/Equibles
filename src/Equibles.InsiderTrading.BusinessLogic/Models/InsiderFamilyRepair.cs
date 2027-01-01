@@ -38,7 +38,9 @@ public sealed record InsiderRepairRow(
     string RepeatOf = null
 );
 
-/// <summary>A stored row whose issuer, table, code, day, position or original changes.</summary>
+/// <summary>
+/// A stored row whose issuer, table, code, day, position, original, known amount or holding changes.
+/// </summary>
 public sealed record InsiderRepairCorrection(string Before, string After);
 
 /// <summary>
@@ -137,16 +139,29 @@ public sealed class InsiderFamilyRepair
             > 0;
 
     /// <summary>
-    /// A fingerprint of every row of these filings before and after, with whether it counts, of the
-    /// same trades in the owner's other filings, and of the totals. The writing pass does what a dry
-    /// run showed only when all of it is the same: an unchanged list of rows to add can still count
-    /// differently once another filing reports one of them.
+    /// A fingerprint of every row of these filings before and after, with whether it counts and whose
+    /// shares of which class it counts, of who signed them, of the same trades in the owner's other
+    /// filings, and of the totals. The writing pass does what a dry run showed only when all of it is
+    /// the same: an unchanged list of rows to add can still count differently once another filing
+    /// reports one of them, and the same numbers can belong to another holder.
     /// </summary>
     public string Digest { get; init; }
 
-    /// <summary>Whether any reported row comes, goes, or changes in identity or in counting.</summary>
-    internal static bool ChangesRowsOf(InsiderFamilyChange change) =>
-        !Identities(change.Before).SequenceEqual(Identities(RowsAfter(change)));
+    /// <summary>
+    /// Whether any reported row comes, goes, or changes in identity, in counting or in its holding.
+    /// </summary>
+    internal static bool ChangesRowsOf(InsiderFamilyChange change)
+    {
+        if (!Identities(change.Before).SequenceEqual(Identities(RowsAfter(change))))
+            return true;
+        var before = change.Before.ToDictionary(row => row.Id);
+        return RowsAfter(change)
+            .Any(row =>
+                row.IsReported
+                && before.TryGetValue(row.Id, out var was)
+                && row.ContradictsHoldingOf(was)
+            );
+    }
 
     private static IEnumerable<InsiderStoredRow> RowsAfter(InsiderFamilyChange change) =>
         change.After.Values.SelectMany(rows => rows).Select(InsiderStoredRow.Of);
@@ -159,14 +174,31 @@ public sealed class InsiderFamilyRepair
             .Select(row => row.FiledAmounts)
             .Order(StringComparer.Ordinal);
 
+    private static IEnumerable<string> Holdings(IEnumerable<InsiderStoredRow> rows) =>
+        rows.Where(row => row.IsReported).Select(row => row.Holding).Order(StringComparer.Ordinal);
+
+    // The quarter-end count tells joint owners by these, and no row names any but the first.
+    private static IEnumerable<string> Signers(InsiderFamilyChange change) =>
+        change
+            .Members.Where(member => member.Root != null)
+            .SelectMany(member =>
+                InsiderFilingParser
+                    .ParseReportingOwners(member.Root)
+                    .Select(owner => $"{member.AccessionNumber}|{owner.Cik}|{owner.Name}")
+            )
+            .Order(StringComparer.Ordinal);
+
     private static string DigestOf(InsiderFamilyChange change, IEnumerable<string> totals)
     {
+        var counterparts = change.Counterparts.Select(InsiderStoredRow.Of).ToList();
         var lines = Identities(change.Before)
             .Select(row => "<" + row)
             .Concat(Identities(RowsAfter(change)).Select(row => ">" + row))
-            .Concat(
-                Identities(change.Counterparts.Select(InsiderStoredRow.Of)).Select(row => "=" + row)
-            )
+            .Concat(Identities(counterparts).Select(row => "=" + row))
+            .Concat(Holdings(change.Before).Select(row => "<holding " + row))
+            .Concat(Holdings(RowsAfter(change)).Select(row => ">holding " + row))
+            .Concat(Holdings(counterparts).Select(row => "=holding " + row))
+            .Concat(Signers(change).Select(signer => "signed " + signer))
             .Concat(FiledAmounts(change.Before).Select(row => "<amounts " + row))
             .Concat(FiledAmounts(RowsAfter(change)).Select(row => ">amounts " + row))
             .Concat(totals);
@@ -226,11 +258,12 @@ public sealed class InsiderFamilyRepair
                 RepeatOf = was.RepeatOf,
                 IsCountedTrade = was.IsCountedTrade,
             };
+            var contradicts = now.ContradictsAmountsOf(was) || now.ContradictsHoldingOf(was);
             if (
                 now.IsReported
                 && (
                     sameCounting.Identity != was.Identity
-                    || now.ContradictsAmountsOf(was)
+                    || contradicts
                     // Another filing is now the one it repeats.
                     || (
                         was.RepeatOf != null && now.RepeatOf != null && was.RepeatOf != now.RepeatOf
@@ -238,10 +271,10 @@ public sealed class InsiderFamilyRepair
                 )
             )
                 corrected.Add(
-                    now.ContradictsAmountsOf(was)
+                    contradicts
                         ? new InsiderRepairCorrection(
-                            $"{was.Identity} as filed {was.FiledAmounts}",
-                            $"{now.Identity} as filed {now.FiledAmounts}"
+                            $"{was.Identity} as filed {was.FiledAmounts} {was.Holding}",
+                            $"{now.Identity} as filed {now.FiledAmounts} {now.Holding}"
                         )
                         : new InsiderRepairCorrection(was.Identity, now.Identity)
                 );
