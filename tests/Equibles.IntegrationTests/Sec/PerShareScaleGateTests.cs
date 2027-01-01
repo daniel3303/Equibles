@@ -1219,7 +1219,14 @@ public partial class PerShareScaleGateTests : ParadeDbMcpTestBase
 
         if (!due)
             return;
-        XbrlFactExtractionService.BeginAttempt(larger, larger.XbrlCalendarEvidenceFingerprint);
+        XbrlFactExtractionService
+            .BeginAttempt(
+                larger,
+                larger.XbrlCalendarEvidenceFingerprint,
+                await Entitlements(DbContext).Read(larger.Id, CancellationToken.None)
+            )
+            .Should()
+            .BeTrue();
         larger.XbrlFactsAttempts.Should().Be(0);
         larger.XbrlFactsAttempts = Document.MaxXbrlFactsAttempts;
         await DbContext.SaveChangesAsync();

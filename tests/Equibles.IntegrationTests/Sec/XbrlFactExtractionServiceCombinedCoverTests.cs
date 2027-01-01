@@ -25,7 +25,7 @@ namespace Equibles.IntegrationTests.Sec;
 /// earlier attribution, and the rows left do not depend on the order the copies are read in.
 /// </summary>
 [Collection(ParadeDbCollection.Name)]
-public class XbrlFactExtractionServiceCombinedCoverTests : ParadeDbMcpTestBase
+public partial class XbrlFactExtractionServiceCombinedCoverTests : ParadeDbMcpTestBase
 {
     private const string PartnershipEightK = "0001193125-26-079386";
     private const string ReitTenK = "0001193125-26-157013";
@@ -989,6 +989,8 @@ public class XbrlFactExtractionServiceCombinedCoverTests : ParadeDbMcpTestBase
 
     private async Task Read(XbrlFactExtractionService sut, Document document)
     {
+        // The worker loads a filing when it is due, after whatever sent it back.
+        await DbContext.Entry(document).ReloadAsync(CancellationToken.None);
         await sut.Extract(document, CancellationToken.None);
         document.XbrlFactsVersion = XbrlFactExtractionService.CurrentVersion;
         await DbContext.SaveChangesAsync(CancellationToken.None);

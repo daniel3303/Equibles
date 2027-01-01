@@ -29,7 +29,9 @@ internal sealed class CoverEvidenceWriter(EquiblesFinancialDbContext dbContext)
     /// <see cref="XbrlFactExtractionService.CurrentVersion"/>, so raising it re-reads covers without extracting facts
     /// again, and a new facts version re-reads no cover.
     /// </summary>
-    public const int ReaderVersion = 1;
+    // Version 2: a title is the one the latest-symbol reader finds, words around the tag included, and one whose
+    // continuations lead nowhere is in conflict. Version 1 could keep its first words as the whole title.
+    public const int ReaderVersion = 2;
 
     private readonly IssuerCoverEvidenceRepository _repository = new(dbContext);
 
@@ -139,7 +141,7 @@ internal sealed class CoverEvidenceWriter(EquiblesFinancialDbContext dbContext)
     /// <summary>
     /// Removes rows the document's current capture cannot be the source of: there is none, it is no inline document
     /// or it is above the parse ceiling. <paramref name="refusedCapture"/> is a capture the caller found unreadable
-    /// by opening it.
+    /// by opening it, and null when it opened none.
     /// </summary>
     public async Task WithdrawUnreadable(
         Guid documentId,

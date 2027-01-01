@@ -490,6 +490,132 @@ public partial class PerShareScaleGateTests
             .Be(currencyRead ? XbrlFactExtractionService.CurrentVersion : 26);
     }
 
+    // Doubt about a stored currency gives a report new attempts once, in the read that settles currencies. Later cover
+    // versions add none, whichever other replay still wants the report.
+    [Theory]
+    [InlineData(
+        XbrlType.JsonXbrl,
+        24,
+        25,
+        Document.MaxXbrlFactsAttempts,
+        Document.MaxXbrlFactsAttempts
+    )]
+    [InlineData(
+        XbrlType.JsonXbrl,
+        24,
+        26,
+        Document.MaxXbrlFactsAttempts - 1,
+        Document.MaxXbrlFactsAttempts
+    )]
+    [InlineData(XbrlType.JsonXbrl, 24, 28, Document.MaxXbrlFactsAttempts - 1, 1)]
+    [InlineData(
+        XbrlType.InlineIxbrl,
+        26,
+        26,
+        Document.MaxXbrlFactsAttempts,
+        Document.MaxXbrlFactsAttempts
+    )]
+    [InlineData(XbrlType.InlineIxbrl, 26, 27, Document.MaxXbrlFactsAttempts - 1, 1)]
+    [InlineData(XbrlType.InlineIxbrl, 26, 28, Document.MaxXbrlFactsAttempts, 0)]
+    public async Task Replay_CurrencyInDoubt_GivesNewAttemptsOnce(
+        XbrlType type,
+        int version,
+        int attemptVersion,
+        int attempts,
+        int reads
+    )
+    {
+        var report = await PreviousJsonRead();
+        report.XbrlType = type;
+        report.XbrlFactsVersion = version;
+        report.XbrlFactsAttemptVersion = attemptVersion;
+        report.XbrlFactsAttempts = attempts;
+        await DbContext.SaveChangesAsync();
+
+        await FailUntilNothingIsDue(report, reads);
+    }
+
+    // A stored "Common" asks for a read but brings no attempts of its own.
+    [Theory]
+    [InlineData(26, Document.MaxXbrlFactsAttempts, 0)]
+    [InlineData(27, Document.MaxXbrlFactsAttempts - 1, 1)]
+    [InlineData(28, Document.MaxXbrlFactsAttempts - 1, 1)]
+    [InlineData(28, Document.MaxXbrlFactsAttempts, 0)]
+    public async Task Replay_CommonTitleAlone_SpendsOnlyTheAttemptsLeft(
+        int attemptVersion,
+        int attempts,
+        int reads
+    )
+    {
+        var filing = await Seed(2025, Right().Build(Lei));
+        filing.DocumentType = DocumentType.TenK;
+        filing.XbrlFactsVersion = 26;
+        filing.XbrlFactsAttemptVersion = attemptVersion;
+        filing.XbrlFactsAttempts = attempts;
+        DbContext.Add(
+            new IssuerSecurityRegistration
+            {
+                EquityIssuerId = filing.EquityIssuerId,
+                TradingSymbol = "PLAIN",
+                Title = "Common",
+                AccessionNumber = filing.AccessionNumber,
+                FiledDate = filing.ReportingDate,
+            }
+        );
+        await DbContext.SaveChangesAsync();
+
+        await FailUntilNothingIsDue(filing, reads);
+    }
+
+    private async Task FailUntilNothingIsDue(Document report, int reads)
+    {
+        var version = report.XbrlFactsVersion;
+        var files = Substitute.For<IFileManager>();
+        files.GetContent(Arg.Any<File>()).Returns(new byte[] { 1, 2, 3 });
+        await using var reader = Fixture.CreateDbContext();
+
+        await Worker(reader, files).Run();
+        await Worker(reader, files).Run();
+
+        await files.Received(reads).GetContent(Arg.Any<File>());
+        await DbContext.Entry(report).ReloadAsync();
+        report.XbrlFactsVersion.Should().Be(version);
+        report.XbrlFactsAttempts.Should().Be(Document.MaxXbrlFactsAttempts);
+    }
+
+    [Fact]
+    public async Task Replay_JsonAndStoredCommonTitle_ReadsOnceWithoutProvingTheTitle()
+    {
+        var json = await PreviousJsonRead();
+        json.XbrlFactsVersion = 24;
+        json.XbrlFactsAttempts = 0;
+        DbContext.Add(
+            new IssuerSecurityRegistration
+            {
+                EquityIssuerId = json.EquityIssuerId,
+                TradingSymbol = "PLAIN",
+                Title = "Common",
+                FullTitleDocumentId = json.Id,
+                FullTitleXbrlContentId = json.XbrlContentId,
+                AccessionNumber = json.AccessionNumber,
+                FiledDate = json.ReportingDate,
+            }
+        );
+        await DbContext.SaveChangesAsync();
+        (await JsonDue()).Should().Equal(json.Id);
+        var files = StoredFiles();
+        await using var reader = Fixture.CreateDbContext();
+
+        await Worker(reader, files).Run();
+        await Worker(reader, files).Run();
+
+        await files.Received(1).GetContent(Arg.Any<File>());
+        (await ReadVersion(json)).Should().Be(29);
+        (await JsonDue()).Should().BeEmpty();
+        var registrations = new IssuerSecurityRegistrationRepository(DbContext);
+        (await registrations.GetCommonTitlesReadInFull().AnyAsync()).Should().BeFalse();
+    }
+
     [Fact]
     public async Task Replay_JsonKeepsFailing_OnlyGetsOneNewAllowance()
     {
@@ -538,6 +664,7 @@ public partial class PerShareScaleGateTests
                     stop.Cancel();
                     stop.Token.ThrowIfCancellationRequested();
                 }
+                // Another process replaces the file and has read the new one by the time this read ends.
                 await using var replacement = Fixture.CreateDbContext();
                 await replacement
                     .Set<Document>()
@@ -547,6 +674,8 @@ public partial class PerShareScaleGateTests
                             .SetProperty(d => d.XbrlContentId, json.ContentId)
                             // Not inline: a parked inline report is due again on its own account.
                             .SetProperty(d => d.XbrlType, XbrlType.StandaloneXbrl)
+                            .SetProperty(d => d.XbrlFactsVersion, 29)
+                            .SetProperty(d => d.XbrlFactsAttempts, 0)
                     );
                 return ((File)call[0]).FileContent.Bytes;
             });
@@ -560,9 +689,20 @@ public partial class PerShareScaleGateTests
 
         await files.Received(1).GetContent(Arg.Any<File>());
         await DbContext.Entry(json).ReloadAsync();
-        json.XbrlFactsVersion.Should().Be(XbrlFactExtractionService.FirstMinorUnitReplayVersion);
-        json.XbrlFactsAttemptVersion.Should().Be(XbrlFactExtractionService.MinorUnitReplayVersion);
-        json.XbrlFactsAttempts.Should().Be(Document.MaxXbrlFactsAttempts);
+        // A cancelled read gives back what it took. A replaced file keeps what its new capture was stored with.
+        (json.XbrlFactsVersion, json.XbrlFactsAttempts)
+            .Should()
+            .Be(
+                cancel
+                    ? (
+                        XbrlFactExtractionService.FirstMinorUnitReplayVersion,
+                        Document.MaxXbrlFactsAttempts
+                    )
+                    : (29, 0)
+            );
+        if (cancel)
+            json.XbrlFactsAttemptVersion.Should()
+                .Be(XbrlFactExtractionService.MinorUnitReplayVersion);
         (await Stored(json)).Should().Equal((2025, 60m));
         (await JsonDue()).Should().Equal(cancel ? [json.Id] : []);
     }
@@ -849,6 +989,9 @@ public partial class PerShareScaleGateTests
         private static ScanStage? StageOf(DbCommand command)
         {
             var sql = command.CommandText;
+            // The lookup for a batch asks the same tables, after the scan.
+            if (sql.Contains(AttemptEntitlementReader.QueryTag))
+                return null;
             if (sql.Contains("\"ReportingDate\" DESC"))
                 return ScanStage.Selection;
             if (sql.Contains("\"FinancialFactRefusal\""))

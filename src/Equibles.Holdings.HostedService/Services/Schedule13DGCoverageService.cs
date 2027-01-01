@@ -524,8 +524,9 @@ public class Schedule13DGCoverageService
         }
 
         // Only a filing with no usable CUSIP falls back to the subject company.
-        var subjectSecurities = await Schedule13DGPositionResolver.SubjectCompanySecurities(
+        var (subjectSecurities, _) = await Schedule13DGPositionResolver.SubjectCompanySecurities(
             issuers,
+            dbContext,
             rows.Where(row =>
                     row.IssuerCik != null
                     && Schedule13DGPositionResolver.NeedsSubjectCompany(row.Cusip)

@@ -3,6 +3,7 @@ using Equibles.Data;
 using Equibles.Media.BusinessLogic;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.BusinessLogic.Parsers;
+using Equibles.Sec.FinancialFacts.Data.Models;
 using Equibles.Sec.FinancialFacts.HostedService.Services;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -22,9 +23,15 @@ namespace Equibles.UnitTests.Sec;
 /// </summary>
 public class XbrlFactExtractionServiceOversizedEnvelopeTests
 {
+    private sealed class RegistrationModule : IModuleConfiguration
+    {
+        public void ConfigureEntities(ModelBuilder builder) =>
+            builder.Entity<IssuerSecurityRegistration>();
+    }
+
     /// <summary>
-    /// Minimal valid gzipped envelope: parses cleanly to zero facts, so Extract
-    /// only asks the store for cover evidence an earlier capture left, which is none.
+    /// Minimal valid gzipped envelope: parses cleanly to zero facts, so Extract only asks the store for
+    /// titles and cover evidence an earlier capture left, which is none.
     /// </summary>
     private sealed class RecordingFileManager : IFileManager
     {
@@ -85,6 +92,7 @@ public class XbrlFactExtractionServiceOversizedEnvelopeTests
             {
                 new CommonStocksModuleConfiguration(),
                 new FinancialFactsTestModuleConfiguration(),
+                new RegistrationModule(),
             }
         );
         return new ServiceCollection()
@@ -120,8 +128,9 @@ public class XbrlFactExtractionServiceOversizedEnvelopeTests
         var (service, files) = BuildService();
         var document = CapturedDocument(XbrlFactExtractionService.MaxParseableEnvelopeBytes);
 
-        await service.Extract(document, CancellationToken.None);
+        var persisted = await service.Extract(document, CancellationToken.None);
 
+        persisted.Should().Be(0);
         files.ContentLoaded.Should().BeTrue();
     }
 
@@ -131,8 +140,9 @@ public class XbrlFactExtractionServiceOversizedEnvelopeTests
         var (service, files) = BuildService();
         var document = CapturedDocument(uncompressedSize: null);
 
-        await service.Extract(document, CancellationToken.None);
+        var persisted = await service.Extract(document, CancellationToken.None);
 
+        persisted.Should().Be(0);
         files.ContentLoaded.Should().BeTrue();
     }
 

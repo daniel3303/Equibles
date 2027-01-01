@@ -4,6 +4,8 @@ using Equibles.IntegrationTests.Helpers;
 using Equibles.Sec.BusinessLogic;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.Data.Models;
+using Equibles.Sec.FinancialFacts.Data.Registrations;
+using Equibles.Sec.HostedService.Services;
 using Equibles.TestSupport;
 
 namespace Equibles.IntegrationTests.Sec;
@@ -201,6 +203,190 @@ public class NCenPerShareReaderTests : IAsyncLifetime
         await _db.SaveChangesAsync();
 
         (await _reader.GetForListing(_owner.Id, "SECOND", ["annual"])).Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task Listing_BareClosedEndFund_LosesEligibilityWhenTheCoverLosesProof()
+    {
+        AddListedFund();
+        var security = _owner.Securities.Single();
+        security.RegistrationType = ListedSecurityType.Other;
+        security.RegistrationTitle = "Common";
+        var (cover, _) = BareRegistration("FUND");
+        cover.XbrlFactsVersion = 28;
+        await _db.SaveChangesAsync();
+
+        (await RegistrationTypeRestamp.Apply(_db)).Should().Be(0);
+        await AssertListing(false);
+        cover.XbrlFactsVersion = 29;
+        await _db.SaveChangesAsync();
+        await AssertListing(false);
+        (await RegistrationTypeRestamp.Apply(_db)).Should().Be(1);
+        await AssertListing(true);
+        var matches = await BareCommonTitle.MatchSecurities(_db, [_owner.Id], default);
+        matches[(_owner.Id, security.Id)].Should().Be(BareCommonTitleMatch.Active);
+
+        cover.XbrlFactsVersion = 28;
+        await _db.SaveChangesAsync();
+        await AssertListing(false);
+        (await _reader.GetForFund(_owner.Id, "first-profile", ["annual"]))
+            .Should()
+            .ContainKey("annual");
+    }
+
+    [Theory]
+    [InlineData("missing marker")]
+    [InlineData("missing document")]
+    [InlineData("issuer")]
+    [InlineData("accession")]
+    [InlineData("older copy")]
+    [InlineData("duplicate")]
+    [InlineData("retired sibling")]
+    [InlineData("other retired symbol", true)]
+    public async Task Listing_BareRegistration_NeedsOneProvenSymbol(
+        string change,
+        bool eligible = false
+    )
+    {
+        AddListedFund();
+        var (cover, row) = BareRegistration("FUND");
+        switch (change)
+        {
+            case "missing marker":
+                row.FullTitleDocumentId = null;
+                break;
+            case "missing document":
+                row.FullTitleDocumentId = Guid.NewGuid();
+                break;
+            case "issuer":
+                var other = EquityIssuerSeed.Create(Ticker: "SIB", Cik: "123");
+                _db.Add(other);
+                cover.EquityIssuerId = other.Id;
+                break;
+            case "accession":
+                row.AccessionNumber = "other";
+                break;
+            case "older copy":
+                _db.Add(CoverFilingSeed.Create(_owner.Id, cover.AccessionNumber, 25));
+                break;
+            case "duplicate":
+                Register("FU.ND", "Common");
+                break;
+            case "retired sibling":
+            case "other retired symbol":
+                AddSibling(change == "retired sibling" ? "FU-ND" : "OLD", false);
+                break;
+        }
+        await _db.SaveChangesAsync();
+
+        await AssertListing(eligible);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("Common Stock")]
+    public async Task Listing_SavedBareTitle_CannotBorrowProofFromAnActiveAlias(string title)
+    {
+        AddListedFund();
+        var security = _owner.Securities.Single();
+        security.RegistrationTitle = "Common";
+        security.RegistrationType = ListedSecurityType.CommonShares;
+        security.Listings.Add(new EquityListing { Ticker = "SECOND", MarketCountryCode = "US" });
+        BareRegistration("SECOND");
+        if (title != null)
+            Register("FUND", title);
+        await _db.SaveChangesAsync();
+
+        var matches = await BareCommonTitle.MatchSecurities(_db, [_owner.Id], default);
+        matches[(_owner.Id, security.Id)].Should().Be(BareCommonTitleMatch.Active);
+        await AssertListing(false);
+    }
+
+    [Theory]
+    [InlineData("bare")]
+    [InlineData("explicit")]
+    [InlineData("fund")]
+    public async Task Listing_SecondCommonClass_BlocksIndependentMatchesOnlyOnceProven(string basis)
+    {
+        AddListedFund();
+        if (basis != "fund")
+        {
+            _owner.Securities.Single().SecurityType = EquitySecurityKind.OrdinaryShare;
+            if (basis == "bare")
+                BareRegistration("FUND");
+            else
+                Register("FUND", "Common Stock");
+        }
+        var sibling = AddSibling("SIB", true);
+        sibling.RegistrationTitle = "Common";
+        sibling.RegistrationType = ListedSecurityType.Other;
+        var (cover, _) = BareRegistration("SIB");
+        cover.XbrlFactsVersion = 28;
+        await _db.SaveChangesAsync();
+
+        await AssertListing(basis != "bare");
+        sibling.RegistrationType = ListedSecurityType.CommonShares;
+        await _db.SaveChangesAsync();
+        await AssertListing(basis != "bare");
+
+        cover.XbrlFactsVersion = 29;
+        await _db.SaveChangesAsync();
+        await AssertListing(false);
+
+        sibling.SecurityType = EquitySecurityKind.PreferredShare;
+        await _db.SaveChangesAsync();
+        await AssertListing(true);
+    }
+
+    private void AddListedFund()
+    {
+        AddReport("annual", seriesId: "S000029069");
+        AddProfile("first-profile", "S000029069", "FUND");
+    }
+
+    private async Task AssertListing(bool eligible)
+    {
+        var listed = await _reader.GetForListing(_owner.Id, "FUND", ["annual"]);
+        var fund = await _reader.GetForFund(_owner.Id, "FUND", ["annual"]);
+        listed.ContainsKey("annual").Should().Be(eligible);
+        fund.Should().BeEquivalentTo(listed);
+    }
+
+    private EquitySecurity AddSibling(string symbol, bool active)
+    {
+        var sibling = new EquitySecurity
+        {
+            EquityIssuerId = _owner.Id,
+            SecurityType = EquitySecurityKind.OrdinaryShare,
+            Listings =
+            [
+                new EquityListing
+                {
+                    Ticker = symbol,
+                    MarketCountryCode = "US",
+                    Active = active,
+                },
+            ],
+        };
+        _db.Add(sibling);
+        return sibling;
+    }
+
+    private (Document Cover, IssuerSecurityRegistration Row) BareRegistration(string symbol)
+    {
+        var cover = CoverFilingSeed.Create(_owner.Id, $"cover-{symbol}", 29);
+        var row = new IssuerSecurityRegistration
+        {
+            EquityIssuerId = _owner.Id,
+            TradingSymbol = symbol,
+            Title = "Common",
+            FiledDate = cover.ReportingDate,
+            AccessionNumber = cover.AccessionNumber,
+            FullTitleDocumentId = cover.Id,
+            FullTitleXbrlContentId = cover.XbrlContentId,
+        };
+        _db.AddRange(cover, row);
+        return (cover, row);
     }
 
     private void Register(string symbol, string title) =>

@@ -16,6 +16,7 @@ using Equibles.Prices.Data.Models;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.BusinessLogic;
 using Equibles.Sec.FinancialFacts.Data.Models;
+using Equibles.Sec.FinancialFacts.Data.Registrations;
 using Equibles.Sec.Repositories;
 using MassTransit;
 using Microsoft.EntityFrameworkCore;
@@ -1103,11 +1104,35 @@ public class CompanySyncService : ICompanySyncService
             .AsNoTracking()
             .Select(row => new
             {
+                row.Id,
+                row.EquityIssuerId,
                 row.Issuer.Cik,
                 row.TradingSymbol,
                 row.Title,
             })
             .ToListAsync();
+        var readInFull = (
+            await BareCommonTitle
+                .ReadInFull(dbContext.Set<IssuerSecurityRegistration>(), dbContext)
+                .Select(row => row.Id)
+                .ToListAsync()
+        ).ToHashSet();
+        var held = await UsSecuritySymbol.Load(
+            dbContext,
+            rows.Where(row => readInFull.Contains(row.Id))
+                .Select(row => row.EquityIssuerId)
+                .Distinct()
+                .ToList(),
+            CancellationToken.None
+        );
+        // A line SEC lists under a symbol its issuer's listing has left is added on a security of its own, which makes the
+        // symbol a shared one. It counts as shared already, or the presentation would move there for one sync only.
+        var shared = UsSecuritySymbol.Shared(held);
+        shared.UnionWith(
+            held.GroupBy(symbol => (symbol.IssuerId, symbol.Symbol))
+                .Where(holders => holders.All(symbol => symbol.Former))
+                .Select(holders => holders.Key)
+        );
         var result = new Dictionary<string, IReadOnlyDictionary<string, ListedSecurityType>>(
             StringComparer.Ordinal
         );
@@ -1120,7 +1145,11 @@ public class CompanySyncService : ICompanySyncService
             {
                 var identity = TickerNormalizer.NormalizeIdentity(row.TradingSymbol);
                 if (identity != null)
-                    types[identity] = ListedSecurityClassifier.Classify(row.Title);
+                    types[identity] = StoredRegistrationTitle.Classify(
+                        row.Title,
+                        readInFull.Contains(row.Id)
+                            && !shared.Contains((row.EquityIssuerId, identity))
+                    );
             }
             result[byCik.Key] = types;
         }
