@@ -244,6 +244,66 @@ public class QuarterlyBalanceDatesTests(ParadeDbFixture fixture) : IAsyncLifetim
         commands.Count.Should().Be(1);
     }
 
+    [Fact]
+    public void FourthQuarterBalances_SeveralIssuersAndYears_SettlesEachByItsOwnClose()
+    {
+        var (first, second) = (Guid.NewGuid(), Guid.NewGuid());
+        var closes = new Dictionary<(Guid Issuer, int Year), DateOnly>
+        {
+            [(first, 2019)] = new(2019, 9, 1),
+            [(first, 2020)] = new(2020, 8, 30),
+            [(second, 2020)] = new(2020, 12, 31),
+        };
+
+        var balances = QuarterlyBalanceDates.FourthQuarterBalances(
+            [
+                // Proven, with no balance at its close.
+                Balance(first, 2019, SecFiscalPeriod.Q4, "2018-09-02"),
+                Balance(first, 2019, SecFiscalPeriod.FullYear, "2019-09-29"),
+                // Proven, with the year's balance at its close.
+                Balance(first, 2020, SecFiscalPeriod.Q4, "2019-09-01"),
+                Balance(first, 2020, SecFiscalPeriod.FullYear, "2020-08-30"),
+                // Proven, with the quarter's own balance and the year's at its close.
+                Balance(second, 2020, SecFiscalPeriod.Q4, "2020-12-31", 7m),
+                Balance(second, 2020, SecFiscalPeriod.FullYear, "2020-12-31"),
+                // Not proven.
+                Balance(first, 2021, SecFiscalPeriod.Q4, "2020-08-30"),
+                Balance(second, 2019, SecFiscalPeriod.Q4, "2018-12-31"),
+                Balance(second, 2019, SecFiscalPeriod.FullYear, "2019-12-31"),
+            ],
+            closes
+        );
+
+        balances.Should().OnlyContain(f => f.FiscalPeriod == SecFiscalPeriod.Q4);
+        balances
+            .Select(f => (f.EquityIssuerId, f.FiscalYear, f.PeriodEnd, f.Value))
+            .Should()
+            .BeEquivalentTo([
+                (first, 2020, new DateOnly(2020, 8, 30), 1m),
+                (second, 2020, new DateOnly(2020, 12, 31), 7m),
+                (first, 2021, new DateOnly(2020, 8, 30), 1m),
+                (second, 2019, new DateOnly(2018, 12, 31), 1m),
+            ]);
+    }
+
+    private static FinancialFact Balance(
+        Guid issuer,
+        int year,
+        SecFiscalPeriod period,
+        string date,
+        decimal value = 1m
+    ) =>
+        new()
+        {
+            EquityIssuerId = issuer,
+            FiscalYear = year,
+            FiscalPeriod = period,
+            PeriodType = FactPeriodType.Instant,
+            PeriodStart = Day(date),
+            PeriodEnd = Day(date),
+            Value = value,
+        };
+
     private async Task<IReadOnlyDictionary<(Guid Issuer, int Year), DateOnly>> Load(Guid issuer)
     {
         await using var db = fixture.CreateDbContext();

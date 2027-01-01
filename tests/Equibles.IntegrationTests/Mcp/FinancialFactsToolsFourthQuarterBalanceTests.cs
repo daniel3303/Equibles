@@ -25,6 +25,9 @@ public class FinancialFactsToolsFourthQuarterBalanceTests : ParadeDbMcpTestBase
     private const string AnnualReport = "0001035443-26-000013";
     private const string LaterQuarterReport = "0001035443-26-000076";
 
+    private const string CostcoThirdQuarterReport = "0000909832-19-000013";
+    private const string CostcoAnnualReport = "0000909832-19-000019";
+
     private readonly Dictionary<string, FinancialConcept> _concepts = [];
 
     public FinancialFactsToolsFourthQuarterBalanceTests(ParadeDbFixture fixture)
@@ -172,6 +175,59 @@ public class FinancialFactsToolsFourthQuarterBalanceTests : ParadeDbMcpTestBase
             .And.Contain(date);
     }
 
+    // Costco's 10-K stamps both of its balance dates as the quarter of its own year. The comparative, or a date after
+    // the close, is no year-end balance even where the year's own one is missing.
+    [Theory]
+    [InlineData("2018-09-02")]
+    [InlineData("2019-09-29")]
+    public async Task FourthQuarterBalance_StampedOnlyOnAnotherDayOfAProvenYear_IsNotShown(
+        string date
+    )
+    {
+        var issuer = SeedCostcoYear();
+        AddCostcoCash(issuer, date, 6_055_000_000m);
+        await DbContext.SaveChangesAsync();
+
+        var quarter = await Sut().GetFinancialFact("COST", "cash", fiscalPeriod: "Q4");
+        var filed = await Sut()
+            .GetFinancialFact("COST", "cash", asOriginallyReported: true, fiscalPeriod: "Q4");
+        var fiscal = await Sut().CompareFinancialFact(["COST"], "cash", 2019, "Q4");
+        var calendar = await Sut()
+            .CompareFinancialFact(["COST"], "cash", 2019, "Q4", basis: "calendar");
+        var history = Rows(await Sut().GetFinancialFact("COST", "cash"));
+
+        Rows(quarter).Should().BeEmpty();
+        Rows(filed).Should().BeEmpty();
+        fiscal.Should().Contain("COST (no data)").And.NotContain("$6,055,000,000");
+        calendar.Should().NotContain("$6,055,000,000");
+        history
+            .Should()
+            .ContainSingle()
+            .Which.Should()
+            .Contain($"| {date} | 2019 | Q4 | $6,055,000,000 |");
+    }
+
+    [Fact]
+    public async Task FourthQuarterBalance_BesideAComparativeStampedAlike_IsTheOneAtTheClose()
+    {
+        var issuer = SeedCostcoYear();
+        AddCostcoCash(issuer, "2018-09-02", 6_055_000_000m);
+        AddCostcoCash(issuer, "2019-09-01", 8_384_000_000m);
+        await DbContext.SaveChangesAsync();
+
+        var quarter = Rows(await Sut().GetFinancialFact("COST", "cash", fiscalPeriod: "Q4"));
+        var comparison = await Sut().CompareFinancialFact(["COST"], "cash", 2019, "Q4");
+        var history = Rows(await Sut().GetFinancialFact("COST", "cash"));
+
+        quarter
+            .Should()
+            .ContainSingle()
+            .Which.Should()
+            .Contain("| 2019-09-01 | 2019 | Q4 | $8,384,000,000 |");
+        comparison.Should().Contain("$8,384,000,000").And.NotContain("$6,055,000,000");
+        history.Should().HaveCount(2);
+    }
+
     // An amendment alone on record can carry the year before under its own year's stamp.
     [Fact]
     public async Task FourthQuarterBalance_OfAnotherYearRestamped_IsNotShown()
@@ -272,6 +328,32 @@ public class FinancialFactsToolsFourthQuarterBalanceTests : ParadeDbMcpTestBase
             2025,
             SecFiscalPeriod.Q4
         ).Value = 111_000_000m;
+
+    private EquityIssuer SeedCostcoYear()
+    {
+        var issuer = AddIssuer("COST");
+        var year = AddYear(issuer, "2018-09-03", "2019-09-01", 2019);
+        year.Value = 3_659_000_000m;
+        Filed(year, DocumentType.TenK, "2019-10-11", CostcoAnnualReport);
+        var third = AddQuarter(issuer, "2019-02-18", "2019-05-12", 2019, SecFiscalPeriod.Q3);
+        third.Value = 906_000_000m;
+        Filed(third, DocumentType.TenQ, "2019-06-06", CostcoThirdQuarterReport);
+        return issuer;
+    }
+
+    private void AddCostcoCash(EquityIssuer issuer, string date, decimal value)
+    {
+        var fact = Add(
+            issuer,
+            "CashAndCashEquivalentsAtCarryingValue",
+            date,
+            date,
+            2019,
+            SecFiscalPeriod.Q4
+        );
+        fact.Value = value;
+        Filed(fact, DocumentType.TenK, "2019-10-11", CostcoAnnualReport);
+    }
 
     private async Task<EquityIssuer> SeedAlexandria()
     {

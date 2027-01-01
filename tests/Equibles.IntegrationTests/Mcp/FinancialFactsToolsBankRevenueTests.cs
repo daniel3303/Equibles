@@ -1291,29 +1291,45 @@ public class FinancialFactsToolsBankRevenueTests : ParadeDbMcpTestBase
     [InlineData("stub")]
     [InlineData("gap")]
     [InlineData("overlap")]
-    [InlineData("refused-gross")]
     public async Task ComparativeBankQuarter_AnUnprovedChainLeavesTheSmallerRevenueRemainder(
         string shape
     )
     {
         await SeedComparativePartialRevenue(shape, yearsFromReports: true);
-        if (shape == "refused-gross")
-        {
-            var issuer = DbContext.Set<EquityIssuer>().Local.Single();
-            var bank = await BankTopLineFacts.Load(
-                new StatementFactRepository(DbContext),
-                new FinancialConceptRepository(DbContext),
-                issuer.Id
-            );
-            bank.Proof.Refused.Should()
-                .Contain(row =>
-                    row.PeriodEnd == new DateOnly(2021, 9, 30) && row.FiscalYear == 2022
-                );
-        }
-
         var statement = await StatementSut().GetFinancialStatement("BANK", "income", 2021, "Q4");
         statement.Should().Contain("| $24,000,000 | USD | Derived quarter |");
         statement.Should().Contain("| Revenue | $1,200,000 |");
+    }
+
+    // The comparative states the third quarter's interest before interest expense, so no bank sum stands for it and
+    // nothing proves its small revenue tag whole. The tag then supports no fourth quarter either, whoever places the
+    // company's years.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ComparativeBankQuarter_ARefusedQuarterLeavesNoRevenueRemainder(
+        bool yearsFromReports
+    )
+    {
+        await SeedComparativePartialRevenue("refused-gross", yearsFromReports);
+        var issuer = DbContext.Set<EquityIssuer>().Local.Single();
+        var bank = await BankTopLineFacts.Load(
+            new StatementFactRepository(DbContext),
+            new FinancialConceptRepository(DbContext),
+            issuer.Id
+        );
+        bank.Proof.Refused.Should()
+            .Contain(row => row.PeriodEnd == new DateOnly(2021, 9, 30) && row.FiscalYear == 2022);
+
+        (await StatementSut().GetFinancialStatement("BANK", "income", 2021, "Q4"))
+            .Should()
+            .Contain("| $24,000,000 | USD | Derived quarter |")
+            .And.NotContain("| Revenue |");
+        (await FactsSut().GetFinancialFact("BANK", "revenue"))
+            .Should()
+            .Contain("| 2021 | FY | $400,000,000 |")
+            .And.NotContain("| 2021 | Q3 |")
+            .And.NotContain("| 2021 | Q4 |");
     }
 
     [Fact]

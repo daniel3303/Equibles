@@ -26,7 +26,7 @@ namespace Equibles.Sec.FinancialFacts.Data.Statements;
 /// </summary>
 public static class RevenueTotalProof
 {
-    private const string NetOfInterestExpense = "RevenuesNetOfInterestExpense";
+    internal const string NetOfInterestExpense = "RevenuesNetOfInterestExpense";
 
     private enum Operand
     {

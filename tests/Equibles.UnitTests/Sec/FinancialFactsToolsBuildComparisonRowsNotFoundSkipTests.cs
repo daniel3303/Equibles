@@ -75,7 +75,7 @@ public class FinancialFactsToolsBuildComparisonRowsNotFoundSkipTests
         );
         var result = method!.Invoke(
             null,
-            [requested, stockByTicker, bestByStock, new HashSet<Guid>()]
+            [requested, stockByTicker, bestByStock, new HashSet<Guid>(), new HashSet<Guid>()]
         );
 
         var skipped = (List<string>)result.GetType().GetField("Item2").GetValue(result);

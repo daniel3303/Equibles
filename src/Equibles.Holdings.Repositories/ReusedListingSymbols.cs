@@ -3,6 +3,7 @@ using Equibles.CommonStocks.Data.Models;
 using Equibles.Core.Identity;
 using Equibles.CorporateActions.Data;
 using Equibles.CorporateActions.Data.Models;
+using Equibles.Holdings.Repositories.Extensions;
 using Microsoft.EntityFrameworkCore;
 
 namespace Equibles.Holdings.Repositories;
@@ -30,6 +31,56 @@ public class ReusedListingSymbols
     }
 
     public IReadOnlyCollection<(Guid EquityIssuerId, string Ticker)> Symbols => _symbols.Keys;
+
+    /// <summary>
+    /// The US symbols more than one security of an issuer has used, one of them a line of the
+    /// issuer's own and no exchange-traded product. Two notes that followed each other under one
+    /// symbol are left out: they say nothing about their bank's shares.
+    /// </summary>
+    internal static async Task<List<(Guid EquityIssuerId, string Ticker)>> LoadCompanySymbols(
+        DbContext dbContext,
+        CancellationToken cancellationToken
+    )
+    {
+        var reused = await dbContext
+            .Set<EquityListing>()
+            .Where(listing => listing.MarketCountryCode == "US")
+            .GroupBy(listing => new { listing.Security.EquityIssuerId, listing.Ticker })
+            .Where(symbol =>
+                symbol.Select(listing => listing.EquitySecurityId).Distinct().Count() > 1
+            )
+            .Select(symbol => symbol.Key)
+            .ToListAsync(cancellationToken);
+        if (reused.Count == 0)
+            return [];
+
+        var issuerIds = reused.Select(symbol => symbol.EquityIssuerId).Distinct().ToList();
+        var products = await UsedSymbols(dbContext.ProductListings());
+        var used = await UsedSymbols(
+            dbContext.Set<EquityListing>().Where(listing => listing.MarketCountryCode == "US")
+        );
+        var companySymbols = used.Except(products)
+            .Select(use => (use.EquityIssuerId, use.Ticker))
+            .ToHashSet();
+        return reused
+            .Select(symbol => (symbol.EquityIssuerId, symbol.Ticker))
+            .Where(companySymbols.Contains)
+            .ToList();
+
+        async Task<
+            HashSet<(Guid EquityIssuerId, string Ticker, Guid EquitySecurityId)>
+        > UsedSymbols(IQueryable<EquityListing> listings) => (
+                await listings
+                    .Where(listing => issuerIds.Contains(listing.Security.EquityIssuerId))
+                    .Select(listing => new
+                    {
+                        listing.Security.EquityIssuerId,
+                        listing.Ticker,
+                        listing.EquitySecurityId,
+                    })
+                    .ToListAsync(cancellationToken)
+            ).Select(use => (use.EquityIssuerId, use.Ticker, use.EquitySecurityId)).ToHashSet();
+    }
 
     public static async Task<ReusedListingSymbols> Load(
         DbContext dbContext,

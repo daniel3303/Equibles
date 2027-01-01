@@ -1,16 +1,21 @@
 @using Equibles.Web.ViewModels.Holdings
 @model HoldingsMostHeldViewModel
 @{
-    ViewData["Title"] = "Most-Held Stocks";
+    ViewData["Title"] = "Most-Held Stocks and ETFs";
     ViewData["Menu"] = "Holdings";
 
     var pageSize = HoldingsMostHeldViewModel.PageSize;
     var firstRowNumber = (Model.Page - 1) * pageSize + 1;
 }
 
-<h1 class="text-2xl font-bold mb-4">Most-Held Stocks</h1>
+<h1 class="text-2xl font-bold mb-1">Most-Held Stocks and ETFs</h1>
+<p class="text-sm text-base-content/60 mb-4">Each ETF ranks on its own, a company's share classes together, and a filer counts once per row.</p>
 
-@if (Model.AvailableDates.Count == 0) {
+<partial name="_PendingQuarter" model='("MostHeld", (Equibles.Web.ViewModels.Holdings.QuarterlySelectionViewModel)Model)' />
+
+@if (Model.IsPendingSelected) {
+    @* The note above is the whole answer. *@
+} else if (Model.AvailableDates.Count == 0) {
     <partial name="_EmptyStateCard" model='(IconName: "building-office", Heading: "No 13F data yet", Message: "Once at least one quarter of 13F filings has been ingested, the most-held ranking appears here.")' />
 } else {
     <!-- ReportDate + sort selector + universe size header. -->
@@ -42,7 +47,7 @@
     <div class="card bg-base-100 shadow-sm" data-testid="most-held-table">
         <div class="card-body p-4">
             @if (Model.Rows.Count == 0) {
-                <div class="text-xs text-base-content/50">No stocks were held in the selected quarter.</div>
+                <div class="text-xs text-base-content/50">No stocks or ETFs were held in the selected quarter.</div>
             } else {
                 <div class="overflow-x-auto">
                     <table class="table table-sm">
@@ -86,7 +91,7 @@
                                     </td>
                                     <td class="text-right font-mono hidden lg:table-cell">@row.PercentOfUniverse.ToString("F1")%</td>
                                     <td class="text-right">
-                                        <partial name="_HoldingsLink" model='(Ticker: row.Ticker, Date: Model.SelectedDate)' />
+                                        <partial name="_HoldingsLink" model='(Ticker: row.Ticker, Date: Model.SelectedDate, IsProduct: row.EquityListingId != null)' />
                                     </td>
                                 </tr>
                                 rowNumber++;
@@ -99,7 +104,7 @@
                     <!-- Pager footer — DaisyUI .join with prev/next links that preserve date+sort. -->
                     <div class="flex items-center justify-between mt-3" data-testid="most-held-pager">
                         <div class="text-xs text-base-content/60">
-                            Page @Model.Page.ToString("N0") of @Model.TotalPages.ToString("N0") · @Model.TotalRows.ToString("N0") stocks
+                            Page @Model.Page.ToString("N0") of @Model.TotalPages.ToString("N0") · @Model.TotalRows.ToString("N0") stocks and ETFs
                         </div>
                         <div class="join">
                             @if (Model.Page > 1) {
