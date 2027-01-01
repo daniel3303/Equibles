@@ -9,6 +9,9 @@ using Equibles.FinancialFactsReplay;
 // .github/workflows/financial-facts-replay.yml:
 //   replay  --corpus companyfacts.zip --out base.tsv              (built at the base commit)
 //   compare --corpus companyfacts.zip --base base.tsv --out dir   (built at the head commit)
+// share-counts is a shadow run by hand: what ShareCountScale would correct and refuse, changing nothing:
+//   share-counts --corpus companyfacts.zip --out dir [--splits splits.csv] [--closes closes.csv]
+//   splits.csv: cik,date,ratio      closes.csv: cik,start,end,close (a typical close, today's share basis)
 // Optional: --workers N, --only CIK[,CIK...], --skip CIK[,CIK...], --filer-minutes M (default 10),
 // --acknowledged file, --base-label, --head-label.
 // Exit codes: 0 passed, 1 unacknowledged violations or a filer the head cannot finish, 2 the replay
@@ -30,9 +33,11 @@ try
 #if !REPLAY_ONLY
         case "compare":
             return Compare(options, clock);
+        case "share-counts":
+            return ShareCounts(options, clock);
 #endif
         default:
-            Console.Error.WriteLine("usage: replay|compare --corpus <zip> ...");
+            Console.Error.WriteLine("usage: replay|compare|share-counts --corpus <zip> ...");
             return 2;
     }
 }
@@ -123,6 +128,30 @@ static int Compare(ReplayOptions options, Stopwatch clock)
     return report.Invalid ? 2
         : report.Failed ? 1
         : 0;
+}
+
+static int ShareCounts(ReplayOptions options, Stopwatch clock)
+{
+    var replay = new ShareCountReplay(options.Get("splits"), options.Get("closes"));
+    var unreadable = 0;
+    ForEachFiler(
+        options,
+        clock,
+        (_, filer) =>
+        {
+            if (filer == null)
+                Interlocked.Increment(ref unreadable);
+            else
+                replay.Add(filer);
+        }
+    );
+    var outDir = Directory.CreateDirectory(options.Required("out")).FullName;
+    File.WriteAllLines(Path.Combine(outDir, "share-counts.tsv"), replay.Rows());
+    Console.WriteLine(replay.Summary());
+    Console.Error.WriteLine(
+        $"share counts done in {clock.Elapsed:hh\\:mm\\:ss}; unreadable entries: {unreadable}"
+    );
+    return 0;
 }
 #endif
 

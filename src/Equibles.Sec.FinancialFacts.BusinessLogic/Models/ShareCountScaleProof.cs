@@ -1,0 +1,17 @@
+using Equibles.Sec.FinancialFacts.Data.Enums;
+
+namespace Equibles.Sec.FinancialFacts.BusinessLogic.Models;
+
+/// <summary>One proof of a scale and the figures it rests on.</summary>
+/// <param name="Factor">What the filed count is multiplied by.</param>
+/// <param name="InOwnFiling">The filing that states the count states the whole proof.</param>
+public sealed record ShareCountScaleProof(
+    ShareCountScaleProofKind Kind,
+    decimal Factor,
+    bool InOwnFiling,
+    IReadOnlyList<ShareCountFigure> Figures
+)
+{
+    /// <summary>The day the last of its figures was filed.</summary>
+    public DateOnly KnownOn => Figures.Max(figure => figure.Filed);
+}

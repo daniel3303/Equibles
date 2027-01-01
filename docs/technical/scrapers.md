@@ -235,6 +235,10 @@ The two SEC Financial Facts workers each keep their own ledger.
   - Live work comes first: the run stops at the next report once a live document waits to be read, and the worker starts its next cycle early.
   - Live data stays as it is. A fact Company Facts or a live document stored under the same accession keeps its value and label. The live fiscal calendar and the live balance-sheet judgement ignore facts read from archived reports; an archived balance the evaluator refuses is left out and recorded nowhere. Nothing of an archived cover but its share count is stored, since its symbols and file number would settle live filings.
   - Set it back to `0` to stop. Stored facts stay; those of archived reports are the `FilingXbrl` rows of `FinancialFact` whose `DocumentId` is in `SecArchiveDocument`.
+- `ShareCountScale` judges the scale of an SEC filer's weighted average and repurchased share counts over all its filings at once. No import applies it yet.
+  - A count is read a thousand or a million times larger or smaller only on two proofs of different kinds that no filing takes part in twice: another filing's count of the same basis and period, and either earnings over earnings per share or, for repurchases, the other counts of the same programme. One proof refuses a count, and only when a guard speaks for it: the cover page count, the usual size of the filer's earnings, or the price paid. A recorded split about as large as the scale leaves the count as filed.
+  - `ShareCountScaleGate.Settle` stores the verdicts of the families it is given and keeps each count as filed in `ShareCountScaleDecision`, with its precision, the factor, the proofs and the day they were all filed. A decision is ended, never rewritten. `Undo` stores every count as filed again. Run both while the issuer is held (`BalanceSheetRefusalGate.Hold`).
+  - To see what it would do, run `tests/Equibles.FinancialFactsReplay` with `share-counts`.
 
 ### FTD / FINRA / FRED / CFTC / CBOE — "latest date" cursor
 

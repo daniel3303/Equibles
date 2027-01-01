@@ -156,6 +156,7 @@ public static class CommonEquityReferenceRules
         new("BalanceSheetJudgementState") { OnCollision = EquityReferenceCollision.KeepSurvivor },
         // A refusal of the same filing's fact is the same refusal; the survivor's stands.
         new("FinancialFactRefusal") { OnCollision = EquityReferenceCollision.KeepSurvivor },
+        new("ShareCountScaleDecision") { OnCollision = EquityReferenceCollision.KeepSurvivor },
         new("EquityIssuerTickerEvidence") { OnCollision = EquityReferenceCollision.KeepSurvivor },
         new("HoldingLabelConvergenceState") { OnCollision = EquityReferenceCollision.KeepSurvivor },
         // A presence mask is derived from holdings; the next rebuild of each quarter restores a dropped bit.

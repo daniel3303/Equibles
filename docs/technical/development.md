@@ -53,7 +53,7 @@ Four test projects and a replay tool, each with a distinct scope. The `dotnet te
 | [`tests/Equibles.IntegrationTests`](../../tests/Equibles.IntegrationTests) | EF Core + Testcontainers (real Postgres in Docker) | none | every PR (`ci.yml`) |
 | [`tests/Equibles.FunctionalTests`](../../tests/Equibles.FunctionalTests) | Playwright e2e against a real running Web host | `Category=Functional` | every PR (`functional.yml`, separate workflow) |
 | [`tests/Equibles.Benchmarks`](../../tests/Equibles.Benchmarks) | BenchmarkDotNet perf harness | not run by `dotnet test` | manual |
-| [`tests/Equibles.FinancialFactsReplay`](../../tests/Equibles.FinancialFactsReplay) | Replays what the Company Facts import refuses, balance-sheet evaluator and quality filter together, at a PR's base and head over SEC's bulk archive | not run by `dotnet test` | PRs that change the filter or what it reads (`financial-facts-replay.yml`) |
+| [`tests/Equibles.FinancialFactsReplay`](../../tests/Equibles.FinancialFactsReplay) | Replays what the Company Facts import refuses, balance-sheet evaluator and quality filter together, at a PR's base and head over SEC's bulk archive. Its `share-counts` command lists what `ShareCountScale` would correct and refuse, and changes nothing | not run by `dotnet test` | PRs that change the filter or what it reads (`financial-facts-replay.yml`); `share-counts` by hand |
 
 ### Common test commands
 
