@@ -70,9 +70,10 @@ public class ConvertedCusipChainTests
         Read(ToMiddle, toThird, toLast).Status.Should().Be(LateCusipChainStatus.Disputed);
     }
 
-    // The conversion knows no more than its own walk found; the quarter pass can confirm the rest.
+    // The conversion knows no more than its own walk found, which can be nothing at all; the quarter pass
+    // can confirm the rest.
     [Theory]
-    [InlineData(0, LateCusipChainStatus.Complete)]
+    [InlineData(0, LateCusipChainStatus.Gap)]
     [InlineData(1, LateCusipChainStatus.Gap)]
     [InlineData(3, LateCusipChainStatus.Complete)]
     public void AtConversion_TheWalkEndsBeforeTheStoredChain_IsAGap(
@@ -105,6 +106,32 @@ public class ConvertedCusipChainTests
 
         chain.Status.Should().Be(status);
         chain.Numbers.Should().Equal(stored);
+    }
+
+    // Nothing lies between the two numbers, and the last one is the issuer's own main number.
+    [Fact]
+    public void AtConversion_OnlyTheMainNumberIsStored_NeedsNoWalk()
+    {
+        var chain = ConvertedCusipChain.AtConversion(
+            new ProvenPredecessor(
+                "CO",
+                Middle,
+                ToMiddle.StartsOn,
+                new(2024, 2, 15),
+                CusipHandoverProof.OwnRecord,
+                ProofSource: null,
+                Main
+            )
+            {
+                NextStartsOn = ToMain.StartsOn,
+            },
+            [ToMain],
+            storedLast: new(2024, 2, 15),
+            aliasLast: null,
+            Main
+        );
+
+        chain.Status.Should().Be(LateCusipChainStatus.Complete);
     }
 
     // Puts one more number between the middle one and the main one.
