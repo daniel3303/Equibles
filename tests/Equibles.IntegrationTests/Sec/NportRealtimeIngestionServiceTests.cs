@@ -405,6 +405,44 @@ public class NportRealtimeIngestionServiceTests
             .BeEquivalentTo(["LINDE MASKED", "LINDE EMPTY"]);
     }
 
+    // Narrowing drops rows, never what a kept row states.
+    [Fact]
+    public async Task IngestRecentFilings_NarrowedSchedule_KeepsTheTrackedRowsDebtTerms()
+    {
+        var (service, dbContext, secClient) = CreateServiceWithDeps();
+        SeedStock(dbContext, "DVST", cik: "0000999111", cusip: "23344YAG7");
+        var entry = Entry("0000940400-26-028365", cik: "1727074");
+        StubDailyIndex(secClient, entry);
+        StubContent(
+            secClient,
+            entry,
+            await File.ReadAllTextAsync(
+                Path.Combine(
+                    AppContext.BaseDirectory,
+                    "TestAssets",
+                    "Sec",
+                    "Nport",
+                    "nport-p-0000940400-26-028365-excerpt.txt"
+                )
+            )
+        );
+
+        var result = await service.IngestRecentFilings(
+            new DateOnly(2026, 3, 1),
+            lookbackDays: 1,
+            maxFetchesPerCycle: 100,
+            NportFullFidelitySeries.None,
+            CancellationToken.None
+        );
+
+        result.Stored.Should().Be(1);
+        var stored = await dbContext.Set<NportFiling>().Include(f => f.Holdings).SingleAsync();
+        stored.ReportedHoldingCount.Should().Be(4);
+        var holding = stored.Holdings.Should().ContainSingle().Subject;
+        holding.DebtSectionStated.Should().BeTrue();
+        holding.DebtAnnualizedRate.Should().Be(10.88m);
+    }
+
     // ── Helpers ──
 
     private const string LinCusip = "G54950103";

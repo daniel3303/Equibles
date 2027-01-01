@@ -2,6 +2,7 @@ using Equibles.Core.AutoWiring;
 using Equibles.Errors.BusinessLogic;
 using Equibles.Errors.Data.Models;
 using Equibles.Fred.Data.Models;
+using Equibles.Fred.HostedService.Configuration;
 using Equibles.Fred.HostedService.UsSchedules;
 using Equibles.Fred.Repositories;
 using Equibles.Integrations.Fred;
@@ -10,6 +11,7 @@ using Equibles.Worker;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 
 namespace Equibles.Fred.HostedService.Services;
 
@@ -27,12 +29,19 @@ public class FredReleaseCalendarImportService : IImporter
     // Any run of this many days holds a Saturday and the Sunday after it.
     private const int DaysHoldingAWeekend = 8;
 
+    private static readonly DateOnly HistoryBackfillStart = new(2020, 1, 1);
+
+    // Every backfilled release prints at least monthly, so a stored date this close to the floor
+    // means its history is already in.
+    private const int HistoryCoveredWithinMonths = 3;
+
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly ILogger<FredReleaseCalendarImportService> _logger;
     private readonly IFredClient _fredClient;
     private readonly UsReleaseScheduleReader _usSchedules;
     private readonly ErrorReporter _errorReporter;
     private readonly TimeProvider _timeProvider;
+    private readonly DateOnly _historyFloor;
 
     public FredReleaseCalendarImportService(
         IServiceScopeFactory scopeFactory,
@@ -40,7 +49,8 @@ public class FredReleaseCalendarImportService : IImporter
         IFredClient fredClient,
         UsReleaseScheduleReader usSchedules,
         ErrorReporter errorReporter,
-        TimeProvider timeProvider = null
+        TimeProvider timeProvider = null,
+        IOptions<FredScraperOptions> scraperOptions = null
     )
     {
         _scopeFactory = scopeFactory;
@@ -49,6 +59,11 @@ public class FredReleaseCalendarImportService : IImporter
         _usSchedules = usSchedules;
         _errorReporter = errorReporter;
         _timeProvider = timeProvider ?? TimeProvider.System;
+        _historyFloor =
+            scraperOptions?.Value.HistoryStart is { } configured
+            && DateOnly.FromDateTime(configured) > HistoryBackfillStart
+                ? DateOnly.FromDateTime(configured)
+                : HistoryBackfillStart;
     }
 
     public async Task Import(CancellationToken cancellationToken)
@@ -56,7 +71,8 @@ public class FredReleaseCalendarImportService : IImporter
         try
         {
             await LinkSeriesToReleases(cancellationToken);
-            await ImportReleaseDates(cancellationToken);
+            var carriedForward = await ImportReleaseDates(cancellationToken);
+            await BackfillHistoricalReleaseDates(carriedForward, cancellationToken);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -159,7 +175,8 @@ public class FredReleaseCalendarImportService : IImporter
         }
     }
 
-    private async Task ImportReleaseDates(CancellationToken cancellationToken)
+    // Returns the FRED ids of the releases FRED carries forward.
+    private async Task<IReadOnlySet<int>> ImportReleaseDates(CancellationToken cancellationToken)
     {
         Dictionary<int, Guid> trackedReleases;
         using (var scope = _scopeFactory.CreateScope())
@@ -196,7 +213,7 @@ public class FredReleaseCalendarImportService : IImporter
         if (trackedReleases.Count == 0)
         {
             _logger.LogDebug("No FRED releases tracked yet, skipping release-date import");
-            return;
+            return new HashSet<int>();
         }
 
         var today = DateOnly.FromDateTime(_timeProvider.GetUtcNow().UtcDateTime);
@@ -273,6 +290,108 @@ public class FredReleaseCalendarImportService : IImporter
             added.Count,
             removed.Count,
             trackedReleases.Count
+        );
+        return fred.Where(listing => listing.Value.IsCarriedForward)
+            .Select(listing => listing.Key)
+            .ToHashSet();
+    }
+
+    // The rolling import starts at the current month, so a release's past before it was first
+    // tracked is filled once, from the realized dates alone. Low releases are daily levels whose
+    // history would only bury the announcements. FRED has no history of a carried-forward release;
+    // the FOMC's comes from FomcMeetingSchedule.
+    private async Task BackfillHistoricalReleaseDates(
+        IReadOnlySet<int> carriedForward,
+        CancellationToken cancellationToken
+    )
+    {
+        var today = DateOnly.FromDateTime(_timeProvider.GetUtcNow().UtcDateTime);
+        var historyEnd = WindowStart(today).AddDays(-1);
+        if (_historyFloor > historyEnd)
+            return;
+
+        var coveredBy = _historyFloor.AddMonths(HistoryCoveredWithinMonths);
+        List<FredRelease> releases;
+        using (var scope = _scopeFactory.CreateScope())
+        {
+            var releaseRepo = scope.ServiceProvider.GetRequiredService<FredReleaseRepository>();
+            releases = await releaseRepo
+                .GetAll()
+                .Where(r =>
+                    r.Source == IndicatorSource.Fred
+                    && r.CountryCode == "US"
+                    && r.ReleaseId != null
+                    && r.ReleaseId != FomcMeetingSchedule.PressRelease
+                    && r.Importance >= FredReleaseImportance.Medium
+                    && !r.ReleaseDates.Any(d => d.Date <= coveredBy)
+                )
+                .OrderBy(r => r.ReleaseId)
+                .ToListAsync(cancellationToken);
+        }
+
+        foreach (var release in releases.Where(r => !carriedForward.Contains(r.ReleaseId!.Value)))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            try
+            {
+                await BackfillRelease(release, historyEnd, cancellationToken);
+            }
+            catch (HttpRequestException ex) when (ex is not FredUnavailableException)
+            {
+                // Nothing of the release was stored, so the next cycle asks for it again.
+                _logger.LogWarning(
+                    ex,
+                    "Failed to fetch the release history of FRED release {ReleaseId}, retrying next cycle",
+                    release.ReleaseId
+                );
+            }
+        }
+    }
+
+    // Only adds. The dates skip FredReleaseListing.Read: realized dates hold no fills, and over
+    // years one real weekend pair would cost the release its whole history.
+    private async Task BackfillRelease(
+        FredRelease release,
+        DateOnly historyEnd,
+        CancellationToken cancellationToken
+    )
+    {
+        var records = await _fredClient.GetReleaseDates(
+            release.ReleaseId!.Value,
+            _historyFloor,
+            historyEnd,
+            includeDatesWithNoData: false
+        );
+        var missing = records
+            .Select(record => FredReleaseListing.Date(record.Date))
+            .OfType<DateOnly>()
+            .Where(date => date >= _historyFloor && date <= historyEnd)
+            .ToHashSet();
+
+        using var scope = _scopeFactory.CreateScope();
+        var dateRepo = scope.ServiceProvider.GetRequiredService<FredReleaseDateRepository>();
+        missing.ExceptWith(
+            await dateRepo
+                .GetInRange(_historyFloor, historyEnd)
+                .Where(d => d.FredReleaseId == release.Id)
+                .Select(d => d.Date)
+                .ToListAsync(cancellationToken)
+        );
+        if (missing.Count == 0)
+            return;
+
+        // One save: a part of the history could hold its first dates and pass for the whole.
+        dateRepo.AddRange(
+            missing.Select(date => new FredReleaseDate { FredReleaseId = release.Id, Date = date })
+        );
+        await dateRepo.SaveChanges();
+        _logger.LogInformation(
+            "Backfilled {Count} dates of FRED release {ReleaseId} ({Name}) from {From} to {To}",
+            missing.Count,
+            release.ReleaseId,
+            release.Name,
+            missing.Min(),
+            missing.Max()
         );
     }
 

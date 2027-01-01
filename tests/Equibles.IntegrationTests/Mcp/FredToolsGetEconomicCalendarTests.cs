@@ -1,3 +1,4 @@
+using Equibles.Core.Contracts;
 using Equibles.Fred.Data.Models;
 using Equibles.Fred.Mcp.Captures;
 using Equibles.Fred.Mcp.Tools;
@@ -13,8 +14,9 @@ namespace Equibles.IntegrationTests.Mcp;
 /// contract: dates inside the requested range render chronologically with the
 /// release name, its importance tier, and the series the release updates; dates
 /// outside the range are excluded; minImportance drops the lower tiers (the
-/// daily rate prints that otherwise drown the tier-1 releases); and an empty
-/// range returns the no-data message instead of an empty table.
+/// daily rate prints that otherwise drown the tier-1 releases); an empty range
+/// returns the no-data message instead of an empty table; and a window reaching
+/// outside the stored dates says so.
 /// </summary>
 [Collection(ParadeDbCollection.Name)]
 public class FredToolsGetEconomicCalendarTests : ParadeDbMcpTestBase
@@ -301,13 +303,157 @@ public class FredToolsGetEconomicCalendarTests : ParadeDbMcpTestBase
         result.Should().NotContain("Showing first");
     }
 
-    [Fact]
-    public async Task GetEconomicCalendar_EmptyRange_ReturnsNoDataMessage()
+    // A quiet weekend is ordinary; a week without a single stored release is a gap the host can repair.
+    [Theory]
+    [InlineData("2026-06-14", null, null)]
+    [InlineData("2026-06-18", null, null)]
+    [InlineData("2026-06-19", AnswerOutcome.NoData, "calendar")]
+    public async Task GetEconomicCalendar_EmptyRangeInsideStoredDates_IsMarkedOnlyFromAFullWeek(
+        string endDate,
+        string expectedOutcome,
+        string expectedSubject
+    )
     {
-        var result = await Sut().GetEconomicCalendar("2026-06-02", "2026-06-04");
+        DbContext
+            .Set<FredReleaseDate>()
+            .Add(
+                new FredReleaseDate
+                {
+                    FredReleaseId = _employmentRelease.Id,
+                    Date = new(2026, 8, 7),
+                }
+            );
+        await DbContext.SaveChangesAsync();
+        var outcome = AnswerOutcome.Begin();
 
-        result.Should().Contain("No economic releases between 2026-06-02 and 2026-06-04.");
+        var result = await Sut().GetEconomicCalendar("2026-06-13", endDate);
+
+        result.Should().Contain($"No economic releases between 2026-06-13 and {endDate}.");
+        result.Should().NotContain("Stored history begins").And.NotContain("Stored schedule runs");
+        outcome.Read().Should().Be((expectedOutcome, expectedSubject));
+    }
+
+    // The decision days reach years further back than CPI and jobs, so the window is not empty and
+    // would otherwise read as a month without either print.
+    [Fact]
+    public async Task GetEconomicCalendar_OnlyFomcStoredInTheWindow_NamesWhereTheOtherHistoriesBegin()
+    {
+        var fomc = new FredRelease
+        {
+            ReleaseId = 101,
+            Name = "FOMC Press Release",
+            Importance = FredReleaseImportance.High,
+        };
+        DbContext.Set<FredRelease>().Add(fomc);
+        DbContext
+            .Set<FredReleaseDate>()
+            .AddRange(
+                new FredReleaseDate { FredReleaseId = fomc.Id, Date = new(2025, 1, 29) },
+                new FredReleaseDate { FredReleaseId = fomc.Id, Date = new(2025, 3, 19) },
+                new FredReleaseDate { FredReleaseId = fomc.Id, Date = new(2026, 12, 9) }
+            );
+        await DbContext.SaveChangesAsync();
+        var outcome = AnswerOutcome.Begin();
+
+        var result = await Sut().GetEconomicCalendar("2025-03-01", "2025-03-31");
+
+        result.Should().Contain("| 2025-03-19 | US | FOMC Press Release |");
+        result
+            .Should()
+            .Contain(
+                "Stored history begins: US Consumer Price Index 2026-06-11; US Employment Situation 2026-06-05. Earlier dates of these releases are not stored, so a missing one does not mean nothing was released."
+            );
         result.Should().NotContain("Stored schedule runs to");
+        outcome.Read().Should().Be(((string)null, (string)null));
+    }
+
+    [Fact]
+    public async Task GetEconomicCalendar_WindowBeforeAllStoredHistory_IsMarkedOutsideCoverage()
+    {
+        var outcome = AnswerOutcome.Begin();
+
+        var result = await Sut().GetEconomicCalendar("2025-03-01", "2025-03-31");
+
+        result
+            .Should()
+            .Contain("No economic releases are stored between 2025-03-01 and 2025-03-31.")
+            .And.Contain("Stored history begins: US Consumer Price Index 2026-06-11");
+        outcome.Read().Should().Be((AnswerOutcome.OutsideCoverage, "calendar"));
+    }
+
+    [Fact]
+    public async Task GetEconomicCalendar_HistoryNote_KeepsToTheCountryAndImportanceAsked()
+    {
+        FredRelease Canadian(string name, FredReleaseImportance importance) =>
+            new()
+            {
+                CountryCode = "CA",
+                Source = IndicatorSource.StatisticsCanada,
+                SourceKey = name,
+                Name = name,
+                Importance = importance,
+            };
+        var labour = Canadian("Labour Force Survey", FredReleaseImportance.High);
+        var trade = Canadian("Merchandise trade", FredReleaseImportance.Medium);
+        DbContext.Set<FredRelease>().AddRange(labour, trade);
+        DbContext
+            .Set<FredReleaseDate>()
+            .AddRange(
+                new FredReleaseDate { FredReleaseId = labour.Id, Date = new(2026, 9, 4) },
+                new FredReleaseDate { FredReleaseId = trade.Id, Date = new(2026, 9, 3) }
+            );
+        await DbContext.SaveChangesAsync();
+
+        var canada = await Sut().GetEconomicCalendar("2025-03-01", "2025-03-31", country: "CA");
+        var high = await Sut()
+            .GetEconomicCalendar("2025-03-01", "2025-03-31", minImportance: "high", country: "CA");
+
+        canada
+            .Should()
+            .Contain(
+                "Stored history begins: CA Labour Force Survey 2026-09-04; CA Merchandise trade 2026-09-03. Earlier"
+            );
+        high.Should().Contain("Stored history begins: CA Labour Force Survey 2026-09-04. Earlier");
+    }
+
+    [Fact]
+    public async Task GetEconomicCalendar_WindowWiderThanTheStoredDates_NamesBothBounds()
+    {
+        var result = await Sut().GetEconomicCalendar("2025-01-01", "2027-12-31");
+
+        result
+            .Should()
+            .Contain(
+                "Stored history begins: US Consumer Price Index 2026-06-11; US Employment Situation 2026-06-05."
+            )
+            .And.Contain(
+                "Stored schedule runs to: US Employment Situation 2026-06-05; US Consumer Price Index 2026-08-12."
+            );
+        result
+            .IndexOf("Stored history begins", StringComparison.Ordinal)
+            .Should()
+            .BeLessThan(result.IndexOf("Stored schedule runs to", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("soon", null, null, null, "soon")]
+    [InlineData("2026-06-01", "later", null, null, "later")]
+    [InlineData("2026-08-01", "2026-07-01", null, null, "2026-08-01 to 2026-07-01")]
+    [InlineData("2026-06-01", "2026-06-30", "critical", null, "critical")]
+    [InlineData("2026-06-01", "2026-06-30", null, "Canada", "Canada")]
+    public async Task GetEconomicCalendar_RefusedArgument_IsMarkedInvalidInput(
+        string startDate,
+        string endDate,
+        string minImportance,
+        string country,
+        string expectedSubject
+    )
+    {
+        var outcome = AnswerOutcome.Begin();
+
+        await Sut().GetEconomicCalendar(startDate, endDate, minImportance, country: country);
+
+        outcome.Read().Should().Be((AnswerOutcome.InvalidInput, expectedSubject));
     }
 
     // One release scheduled further ahead must not hide that another's dates end, and a Low one is

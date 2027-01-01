@@ -1,5 +1,6 @@
 using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
+using Equibles.CommonStocks.Repositories.Models;
 using Equibles.CorporateActions.Repositories;
 using Equibles.Holdings.BusinessLogic.Ownership.Models;
 using Equibles.Holdings.Data.Models;
@@ -32,20 +33,25 @@ public class StockBeneficialOwnershipReader
         _stockSplitRepository = stockSplitRepository;
     }
 
+    /// <summary>The listing's blocks; a <paramref name="line"/> named by its ID keeps to its own filings.</summary>
     public async Task<IReadOnlyList<BeneficialOwnershipBlock>> Read(
         EquityIssuer stock,
         string requestedTicker,
-        CancellationToken cancellationToken = default
+        CancellationToken cancellationToken = default,
+        NamedUsLine line = null
     )
     {
         var today = DateOnly.FromDateTime(_timeProvider.GetUtcNow().UtcDateTime);
         var listedTicker =
             SecondaryTickerPolicy.ResolveListedTicker(stock, requestedTicker)
             ?? UsEquityDirectory.MainLine(stock).Ticker;
+        var exactListing = SecondaryTickerPolicy.RequiresExactListingScope(stock, listedTicker);
+        line = HoldingsLineScope.Bounding(line, listedTicker, exactListing);
         var positions = await _holdingRepository.GetSchedule13DGByListing(
             stock,
             listedTicker,
-            cancellationToken
+            cancellationToken,
+            line?.Days
         );
         if (positions.Count == 0)
             return [];
@@ -53,11 +59,15 @@ public class StockBeneficialOwnershipReader
         {
             Stock = stock,
             ListedTicker = listedTicker,
-            ExactListing = SecondaryTickerPolicy.RequiresExactListingScope(stock, listedTicker),
-            Splits = await _stockSplitRepository
-                .GetEffectiveByStock(stock.Id, today)
-                .AsNoTracking()
-                .ToListAsync(cancellationToken),
+            ExactListing = exactListing,
+            Line = line,
+            Splits = HoldingsLineScope.Splits(
+                line,
+                await _stockSplitRepository
+                    .GetEffectiveByStock(stock.Id, today)
+                    .AsNoTracking()
+                    .ToListAsync(cancellationToken)
+            ),
             Today = today,
         };
 

@@ -629,7 +629,7 @@ public class FinancialFactsToolsTests : ParadeDbMcpTestBase
 
         var result = await Sut().GetFinancialFact("AAPL", "revenue", asOriginallyReported: true);
 
-        result.Should().Contain("as originally reported");
+        result.Should().Contain("earliest available filings");
         result.Should().Contain("$300,000,000,000");
         result.Should().NotContain("$320,000,000,000");
     }

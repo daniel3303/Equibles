@@ -36,4 +36,18 @@ public class HybridSearchOptions
     /// actually bounds the orphaned work.
     /// </summary>
     public int SemanticTimeoutSeconds { get; set; } = 4;
+
+    /// <summary>
+    /// Wall-clock budget for a whole search about one fund. It looks in the fund's own passages, reads the documents it
+    /// must cut, then looks beside them; without a bound of their own, each step could use a full search's budgets. The
+    /// first look may use half, so a slow one leaves time for the second.
+    /// </summary>
+    public int FundSearchTimeoutSeconds { get; set; } = 15;
+
+    /// <summary>
+    /// Shared wall-clock budget across all companies in a sequential multi-company search. Once
+    /// elapsed, any companies not yet searched are reported as timed out rather than holding a
+    /// connection slot indefinitely.
+    /// </summary>
+    public int MultiCompanySearchTimeoutSeconds { get; set; } = 20;
 }

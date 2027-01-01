@@ -53,6 +53,8 @@ internal static class Filing13FSubmissionParser
             entry.Cik,
             entry.DateFiled
         );
+        filing.FormType = entry.FormType;
+        filing.StatedFilingDate = entry.StatedFilingDate;
         if (
             filing.Cik != entry.Cik.TrimStart('0')
             || filing.IsAmendment != (entry.FormType == "13F-HR/A")

@@ -44,7 +44,11 @@ internal sealed class EsefPerShareReport
         return this;
     }
 
-    public string Build(string legalEntityIdentifier, string currency = "EUR")
+    public string Build(
+        string legalEntityIdentifier,
+        string currency = "EUR",
+        string perShareCurrency = null
+    )
     {
         var contexts = string.Concat(
             _years.Select(year =>
@@ -63,8 +67,8 @@ internal sealed class EsefPerShareReport
             + contexts
             + $"<xbrli:unit id=\"{MoneyUnit}\"><xbrli:measure>iso4217:{currency}</xbrli:measure></xbrli:unit>"
             + $"<xbrli:unit id=\"{SharesUnit}\"><xbrli:measure>xbrli:shares</xbrli:measure></xbrli:unit>"
-            + $"<xbrli:unit id=\"{PerShareUnit}\"><xbrli:divide><xbrli:unitNumerator><xbrli:measure>iso4217:{currency}"
-            + "</xbrli:measure></xbrli:unitNumerator><xbrli:unitDenominator><xbrli:measure>xbrli:shares</xbrli:measure>"
+            + $"<xbrli:unit id=\"{PerShareUnit}\"><xbrli:divide><xbrli:unitNumerator><xbrli:measure>iso4217:"
+            + $"{perShareCurrency ?? currency}</xbrli:measure></xbrli:unitNumerator><xbrli:unitDenominator><xbrli:measure>xbrli:shares</xbrli:measure>"
             + "</xbrli:unitDenominator></xbrli:divide></xbrli:unit></ix:resources></ix:header>"
             + _lines
             + "</body></html>";

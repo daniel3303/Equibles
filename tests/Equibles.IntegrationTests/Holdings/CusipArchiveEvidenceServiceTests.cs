@@ -262,6 +262,20 @@ public class CusipArchiveEvidenceServiceTests(ParadeDbFixture fixture) : IAsyncL
     }
 
     [Fact]
+    public async Task Read_ProgressCannotBeSaved_LeavesNoneForALaterSave()
+    {
+        await using var context = fixture.CreateDbContext(options =>
+            options.AddInterceptors(new FailedArchiveProgressSave { At = 1 })
+        );
+
+        await Read(context);
+        await context.SaveChangesAsync();
+
+        (await Filings()).Should().BeEmpty();
+        (await context.Set<CusipArchiveRead>().CountAsync()).Should().Be(0);
+    }
+
+    [Fact]
     public async Task Read_NoOpenCandidate_AsksForNothing()
     {
         await using (var context = fixture.CreateDbContext())
@@ -535,8 +549,11 @@ public class CusipArchiveEvidenceServiceTests(ParadeDbFixture fixture) : IAsyncL
     private async Task<bool?> Read()
     {
         await using var context = fixture.CreateDbContext();
-        return await Service(context).Read(Oldest, CancellationToken.None);
+        return await Read(context);
     }
+
+    private Task<bool?> Read(EquiblesFinancialDbContext context) =>
+        Service(context).Read(Oldest, CancellationToken.None);
 
     private async Task Refresh()
     {

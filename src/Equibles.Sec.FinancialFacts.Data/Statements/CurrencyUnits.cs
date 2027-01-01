@@ -8,7 +8,7 @@ public static class CurrencyUnits
 {
     // ISO 4217 currencies, with the superseded codes filers still state (ANG, BYR, HRK, STD, VEB, VEF,
     // ZMK) and NIS, the common spelling of ILS; fund and metal codes (CLF, XAU, XDR) are excluded.
-    private static readonly HashSet<string> Codes = (
+    internal static readonly HashSet<string> Codes = (
         "AED AFN ALL AMD ANG AOA ARS AUD AWG AZN BAM BBD BDT BGN BHD "
         + "BIF BMD BND BOB BRL BSD BTN BWP BYN BYR BZD CAD CDF CHF CLP "
         + "CNY COP CRC CUC CUP CVE CZK DJF DKK DOP DZD EGP ERN ETB EUR "

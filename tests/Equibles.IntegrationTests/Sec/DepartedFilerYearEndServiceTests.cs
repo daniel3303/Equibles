@@ -2,15 +2,24 @@ using System.Net;
 using Equibles.CommonStocks.BusinessLogic;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
+using Equibles.CorporateActions.Repositories;
+using Equibles.Data;
 using Equibles.Integrations.Sec.Contracts;
 using Equibles.Integrations.Sec.Models;
 using Equibles.IntegrationTests.Helpers;
+using Equibles.Media.BusinessLogic;
 using Equibles.Media.Data.Models;
+using Equibles.Prices.Repositories;
+using Equibles.Sec.BusinessLogic;
 using Equibles.Sec.Data.Models;
+using Equibles.Sec.HostedService;
+using Equibles.Sec.HostedService.Extensions;
 using Equibles.Sec.HostedService.Services;
 using Equibles.Sec.Repositories;
 using MassTransit;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using NSubstitute;
 using NSubstitute.ExceptionExtensions;
 using Xunit;
@@ -35,6 +44,96 @@ public class DepartedFilerYearEndServiceTests : ParadeDbMcpTestBase
 
     public DepartedFilerYearEndServiceTests(ParadeDbFixture fixture)
         : base(fixture) { }
+
+    [Theory]
+    [InlineData(null, false)]
+    [InlineData("true", false)]
+    [InlineData("true", true)]
+    public async Task DoWork_OnlyResolvesReviewInItsOwnScopeAfterOptedInSuccess(
+        string setting,
+        bool outage
+    )
+    {
+        var config = new ConfigurationManager();
+        if (setting != null)
+            config["ClassDistributionReview:Enabled"] = setting;
+        var issuer = await SeedIssuer("0000001102", active: false, month: 6, day: 30);
+        await SeedAnnualReports(issuer, LastDecember, LastDecember.AddYears(-1));
+        if (outage)
+            _edgar.GetCompanyMetadata(issuer.Cik).ThrowsAsync(new HttpRequestException("down"));
+        else
+            _edgar
+                .GetCompanyMetadata(issuer.Cik)
+                .Returns(Index(issuer.Cik, LastDecember, LastDecember.AddYears(-1)));
+
+        var scopes = new List<IServiceProvider>();
+        var reviewScopes = new List<IServiceProvider>();
+        await using var services = new ServiceCollection()
+            .AddSecWorker()
+            .AddLogging()
+            .AddSingleton(_edgar)
+            .AddSingleton(Substitute.For<IBus>())
+            .AddSingleton(Substitute.For<IFileManager>())
+            .AddScoped<ISecDocumentHtmlNormalizer, SecDocumentHtmlNormalizer>()
+            .AddScoped<ISecDocumentHtmlToMarkdownConverter, SecDocumentHtmlToMarkdownConverter>()
+            .AddScoped<EquityIdentityManager>()
+            .AddScoped<EquityIssuerRepository>()
+            .AddScoped<EquityListingRepository>()
+            .AddScoped<DocumentRepository>()
+            .AddScoped<EquityDailyStockPriceRepository>()
+            .AddScoped<StockSplitRepository>()
+            .AddScoped(scope =>
+            {
+                scopes.Add(scope);
+                return Fixture.CreateDbContext();
+            })
+            // Only the review needs dividends. Observe its scope without replacing the worker's
+            // service registrations or seeding any payments.
+            .AddScoped(scope =>
+            {
+                reviewScopes.Add(scope);
+                var context = scope.GetRequiredService<EquiblesFinancialDbContext>();
+                context
+                    .Set<EquityIssuer>()
+                    .AsNoTracking()
+                    .Single(row => row.Id == issuer.Id)
+                    .FiscalYearEndMonth.Should()
+                    .Be(12);
+                return new CashDividendRepository(context);
+            })
+            .BuildServiceProvider(validateScopes: true);
+        using var worker = new ProfileWorker(
+            services.GetRequiredService<IServiceScopeFactory>(),
+            config
+        );
+
+        await worker.RunCycle();
+
+        await _edgar.Received(1).GetCompanyMetadata(issuer.Cik);
+        _edgar.ReceivedCalls().Should().ContainSingle();
+        (await Stored(issuer.Id)).FiscalYearEndMonth.Should().Be(outage ? 6 : 12);
+        if (setting == "true" && !outage)
+        {
+            scopes.Should().HaveCount(2);
+            reviewScopes.Should().ContainSingle().Which.Should().BeSameAs(scopes[1]);
+        }
+        else
+        {
+            scopes.Should().ContainSingle();
+            reviewScopes.Should().BeEmpty();
+        }
+    }
+
+    private sealed class ProfileWorker(IServiceScopeFactory scopes, IConfiguration config)
+        : IssuerRegistrantProfileRefreshWorker(
+            NullLogger<IssuerRegistrantProfileRefreshWorker>(),
+            scopes,
+            null,
+            config
+        )
+    {
+        public Task RunCycle() => DoWork(CancellationToken.None);
+    }
 
     [Fact]
     public async Task DepartedFilerWithCurrentReportsOnAnotherMonth_TakesTheirYearEndAndNothingElse()
@@ -62,6 +161,24 @@ public class DepartedFilerYearEndServiceTests : ParadeDbMcpTestBase
                     SecRegistrantProfileReadOn = (DateOnly?)null,
                 }
             );
+    }
+
+    [Fact]
+    public async Task AnnualReportStatingNoPeriod_LeavesTheNewestStatedPeriodToDecide()
+    {
+        var current = await SeedIssuer("0000001103", active: false, month: 6, day: 30);
+        await SeedAnnualReports(current, LastDecember);
+        await SeedUnstatedAnnualReport(current);
+        var unstatedOnly = await SeedIssuer("0000001104", active: false, month: 6, day: 30);
+        await SeedUnstatedAnnualReport(unstatedOnly);
+        _edgar
+            .GetCompanyMetadata("0000001103")
+            .Returns(Index("0000001103", LastDecember, LastDecember.AddYears(-1)));
+
+        (await Sut().Run(CancellationToken.None)).Should().BeTrue();
+
+        (await Stored(current.Id)).FiscalYearEndMonth.Should().Be(12);
+        await _edgar.DidNotReceive().GetCompanyMetadata("0000001104");
     }
 
     [Fact]
@@ -255,6 +372,9 @@ public class DepartedFilerYearEndServiceTests : ParadeDbMcpTestBase
         await DbContext.SaveChangesAsync();
         return issuer;
     }
+
+    private Task SeedUnstatedAnnualReport(EquityIssuer issuer) =>
+        SeedAnnualReports(issuer, DateOnly.MinValue);
 
     private async Task SeedAnnualReports(EquityIssuer issuer, params DateOnly[] periodEnds)
     {

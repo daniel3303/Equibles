@@ -66,6 +66,14 @@ public class DocumentTypeTests
     [InlineData("N-CSR/A", "NCsrA")]
     [InlineData("N-CSRS", "NCsrs")]
     [InlineData("N-CSRS/A", "NCsrsA")]
+    [InlineData("25", "Form25")]
+    [InlineData("25/A", "Form25A")]
+    [InlineData("15-12B", "Form15Section12B")]
+    [InlineData("15-12B/A", "Form15Section12Ba")]
+    [InlineData("15-12G", "Form15Section12G")]
+    [InlineData("15-12G/A", "Form15Section12Ga")]
+    [InlineData("15-15D", "Form15Section15D")]
+    [InlineData("15-15D/A", "Form15Section15Da")]
     [InlineData("DEF 14A", "Def14A")]
     public void FromDisplayName_ReturnsCorrectType(string displayName, string expectedValue)
     {

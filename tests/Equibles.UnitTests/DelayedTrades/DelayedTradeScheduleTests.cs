@@ -38,6 +38,7 @@ public class DelayedTradeScheduleTests
                 {
                     SettledThroughDate = new DateOnly(2030, 1, 1),
                     LastRecheckDate = DateOnly.FromDateTime(utc).AddDays(1),
+                    ClosingPollResolvedDate = DelayedTradeClock.LocalDate(utc, zone),
                 }
         );
 
@@ -86,15 +87,17 @@ public class DelayedTradeScheduleTests
     }
 
     [Theory]
-    [InlineData(15, 50, 16, 6, true)] // last poll 16:50 local, before the 16:51 completion time: one closing poll
-    [InlineData(15, 52, 16, 7, false)] // last poll 16:52 local already saw the auction's aged prints
-    [InlineData(16, 6, 16, 22, false)] // the closing poll itself was the last one
-    [InlineData(15, 50, 16, 5, true)] // still inside the window, the cadence alone decides
-    public void Intraday_GrantsOneClosingPoll_WhenTheLastOneRanBeforeTheCompletionTime(
+    [InlineData(15, 50, 16, 6, false, true)] // last poll 16:50 local, before 16:51 completion time: closing poll owed
+    [InlineData(15, 52, 16, 7, true, false)] // last poll 16:52 local already resolved the closing poll
+    [InlineData(16, 6, 16, 22, true, false)] // the closing poll itself resolved the day
+    [InlineData(15, 50, 16, 5, false, true)] // still inside the window, the cadence alone decides
+    [InlineData(15, 52, 16, 7, false, true)] // partial closing poll left unresolved retries on cadence
+    public void Intraday_GrantsOneClosingPoll_UntilResolvedPastCompletionTime(
         int lastHour,
         int lastMinute,
         int nowHour,
         int nowMinute,
+        bool resolved,
         bool expected
     )
     {
@@ -113,6 +116,7 @@ public class DelayedTradeScheduleTests
                 0,
                 DateTimeKind.Utc
             ),
+            ClosingPollResolvedDate = resolved ? new DateOnly(2026, 9, 15) : null,
         };
         Plan(
             Lisbon,
@@ -122,6 +126,39 @@ public class DelayedTradeScheduleTests
         )
             .Intraday.Should()
             .Be(expected);
+    }
+
+    [Fact]
+    public void ClosingPoll_AfterARestartPastCompletionTime_RunsOnceUntilResolved()
+    {
+        // Worker restarts at 18:00 Lisbon (17:00 UTC) with no LastIntradayPollUtc and no kept whole snapshot.
+        var restart = new DelayedTradeMarketState
+        {
+            SettledThroughDate = new DateOnly(2030, 1, 1),
+            LastRecheckDate = new DateOnly(2026, 9, 15),
+        };
+        var afterClose = new DateTime(2026, 9, 15, 17, 0, 0, DateTimeKind.Utc);
+        Plan(Lisbon, LisbonZone, afterClose, restart).Intraday.Should().BeTrue();
+
+        // Once resolved (whole kept, NoSession, or holiday serving another session), polling stops until tomorrow.
+        restart.LastIntradayPollUtc = afterClose;
+        restart.ClosingPollResolvedDate = new DateOnly(2026, 9, 15);
+        Plan(Lisbon, LisbonZone, afterClose.AddMinutes(30), restart).Intraday.Should().BeFalse();
+
+        // Weekend never runs a closing poll even if ClosingPollResolvedDate is null.
+        var saturday = new DateTime(2026, 9, 19, 17, 0, 0, DateTimeKind.Utc);
+        Plan(
+            Lisbon,
+            LisbonZone,
+            saturday,
+            new DelayedTradeMarketState
+            {
+                SettledThroughDate = new DateOnly(2030, 1, 1),
+                LastRecheckDate = new DateOnly(2026, 9, 19),
+            }
+        )
+            .Intraday.Should()
+            .BeFalse();
     }
 
     [Fact]
@@ -375,5 +412,227 @@ public class DelayedTradeScheduleTests
             .Plan(xetra, zone, now, Options, state)
             .Intraday.Should()
             .BeFalse("a file venue waits 15");
+    }
+
+    [Fact]
+    public void FallbackDue_FiresAtNextCalendarDaySessionOpen_IncludingSaturdayForFriday()
+    {
+        // Paris SessionOpen is 09:00 local; Lisbon SessionOpen is 08:00 local.
+        var friday = new DateOnly(2026, 9, 18);
+        DelayedTradeSchedule
+            .FallbackDue(
+                friday,
+                new DateOnly(2026, 9, 17),
+                new DateTime(2026, 9, 19, 8, 59, 0),
+                Paris
+            )
+            .Should()
+            .BeFalse();
+        DelayedTradeSchedule
+            .FallbackDue(
+                friday,
+                new DateOnly(2026, 9, 17),
+                new DateTime(2026, 9, 19, 9, 0, 0),
+                Paris
+            )
+            .Should()
+            .BeTrue("Saturday at SessionOpen for Friday's session");
+
+        var monday = new DateOnly(2026, 9, 14);
+        DelayedTradeSchedule
+            .FallbackDue(monday, null, new DateTime(2026, 9, 15, 7, 59, 0), Lisbon)
+            .Should()
+            .BeFalse();
+        DelayedTradeSchedule
+            .FallbackDue(monday, null, new DateTime(2026, 9, 15, 8, 0, 0), Lisbon)
+            .Should()
+            .BeTrue("next local calendar day at Lisbon 08:00 SessionOpen");
+    }
+
+    [Fact]
+    public void FallbackDue_FiresImmediatelyWithZeroGrace_WhenVenueSkipsPastOwedSession()
+    {
+        var owed = new DateOnly(2026, 12, 24);
+        DelayedTradeSchedule
+            .FallbackDue(
+                owed,
+                servedSession: new DateOnly(2026, 12, 28),
+                localNow: new DateTime(2026, 12, 24, 23, 0, 0),
+                Paris
+            )
+            .Should()
+            .BeTrue("servedSession > owedSession skips grace");
+    }
+
+    [Fact]
+    public void Plan_DueFallbackDeadline_TriggersSettleImmediatelyWithoutWaitingSettlePollMinutes()
+    {
+        // Paris in September is UTC+2: 08:30 local = 06:30 UTC, 09:00 local = 07:00 UTC.
+        var state = new DelayedTradeMarketState
+        {
+            SettledThroughDate = new DateOnly(2026, 9, 11),
+            LastSettleAttemptUtc = new DateTime(2026, 9, 15, 6, 30, 0, DateTimeKind.Utc),
+            LastRecheckDate = new DateOnly(2026, 9, 15),
+            ClosingPollResolvedDate = new DateOnly(2026, 9, 15),
+        };
+        state.OwedSessions.Add(new DateOnly(2026, 9, 14));
+
+        // 08:59 local: only 29m since 08:30 and before 09:00 deadline.
+        Plan(Paris, ParisZone, new DateTime(2026, 9, 15, 6, 59, 0, DateTimeKind.Utc), state)
+            .Settle.Should()
+            .BeFalse();
+
+        // 09:00 local: deadline crossed -> triggers Settle immediately (not waiting until 09:30).
+        Plan(Paris, ParisZone, new DateTime(2026, 9, 15, 7, 0, 0, DateTimeKind.Utc), state)
+            .Settle.Should()
+            .BeTrue();
+
+        // Once attempted at 09:00 local, does not re-trigger every minute if the session stays owed (lost file).
+        state.LastSettleAttemptUtc = new DateTime(2026, 9, 15, 7, 0, 0, DateTimeKind.Utc);
+        Plan(Paris, ParisZone, new DateTime(2026, 9, 15, 7, 1, 0, DateTimeKind.Utc), state)
+            .Settle.Should()
+            .BeFalse();
+    }
+
+    [Fact]
+    public void Plan_UnspentRecheckAfterException_RetriesOnSettlePollMinutesNotEveryMinute()
+    {
+        // Paris in September (UTC+2): 12:00 local = 10:00 UTC.
+        var state = new DelayedTradeMarketState
+        {
+            SettledThroughDate = new DateOnly(2030, 1, 1),
+            LastSettleAttemptUtc = new DateTime(2026, 9, 15, 10, 0, 0, DateTimeKind.Utc),
+            LastRecheckDate = null,
+            ClosingPollResolvedDate = new DateOnly(2026, 9, 15),
+        };
+
+        Plan(Paris, ParisZone, new DateTime(2026, 9, 15, 10, 1, 0, DateTimeKind.Utc), state)
+            .Recheck.Should()
+            .BeFalse("waits SettlePollMinutes after a failed recheck");
+        Plan(Paris, ParisZone, new DateTime(2026, 9, 15, 11, 0, 0, DateTimeKind.Utc), state)
+            .Recheck.Should()
+            .BeTrue("retries after SettlePollMinutes");
+    }
+
+    [Fact]
+    public void Plan_FallbackNewestMarker_TriggersOneLateAuthoritativeCheckAfterNextDayClosingPoll()
+    {
+        // Monday 2026-09-14 settled from fallback; Tuesday 2026-09-15 Paris CompletionTime = 17:51 local (15:51 UTC).
+        var state = new DelayedTradeMarketState
+        {
+            SettledThroughDate = new DateOnly(2026, 9, 14),
+            LastRecheckDate = new DateOnly(2026, 9, 15),
+            LastSettleAttemptUtc = new DateTime(2026, 9, 15, 10, 0, 0, DateTimeKind.Utc),
+            ClosingPollResolvedDate = null,
+            NewestMarkerFallbackDate = new DateOnly(2026, 9, 14),
+        };
+
+        // Even past CompletionTime, lateAuthoritativeCheck waits until the day's closing poll has resolved.
+        var beforeClosingPollResolved = Plan(
+            Paris,
+            ParisZone,
+            new DateTime(2026, 9, 15, 15, 52, 0, DateTimeKind.Utc),
+            state
+        );
+        beforeClosingPollResolved.Intraday.Should().BeTrue();
+        beforeClosingPollResolved.LateAuthoritativeCheck.Should().BeFalse();
+        beforeClosingPollResolved.Settle.Should().BeFalse();
+
+        state.ClosingPollResolvedDate = new DateOnly(2026, 9, 15);
+        var beforeCompletion = Plan(
+            Paris,
+            ParisZone,
+            new DateTime(2026, 9, 15, 15, 51, 0, DateTimeKind.Utc),
+            state
+        );
+        beforeCompletion.LateAuthoritativeCheck.Should().BeFalse();
+        beforeCompletion.Settle.Should().BeFalse();
+
+        var afterCompletion = Plan(
+            Paris,
+            ParisZone,
+            new DateTime(2026, 9, 15, 15, 52, 0, DateTimeKind.Utc),
+            state
+        );
+        afterCompletion.LateAuthoritativeCheck.Should().BeTrue();
+        afterCompletion.Settle.Should().BeTrue();
+        afterCompletion.Rederive.Should().BeFalse();
+
+        state.LastLateAuthoritativeCheckDate = new DateOnly(2026, 9, 15);
+        Plan(Paris, ParisZone, new DateTime(2026, 9, 15, 16, 30, 0, DateTimeKind.Utc), state)
+            .LateAuthoritativeCheck.Should()
+            .BeFalse();
+
+        // Never probes on a weekend (Saturday 2026-09-19 after Friday 2026-09-18 fallback).
+        var weekendState = new DelayedTradeMarketState
+        {
+            SettledThroughDate = new DateOnly(2026, 9, 18),
+            NewestMarkerFallbackDate = new DateOnly(2026, 9, 18),
+            ClosingPollResolvedDate = new DateOnly(2026, 9, 19),
+        };
+        Plan(Paris, ParisZone, new DateTime(2026, 9, 19, 16, 0, 0, DateTimeKind.Utc), weekendState)
+            .LateAuthoritativeCheck.Should()
+            .BeFalse("no weekend probe");
+    }
+
+    [Fact]
+    public void Plan_RefusedKeptFallbackRetry_SchedulesRetryKeptFallbackWithoutVenueSettle()
+    {
+        // Older session 2026-09-11 was skipped and its disk fallback was refused at 09:00 local (07:00 UTC);
+        // target 2026-09-14 is already settled through. One hour later (08:00 UTC), RetryKeptFallback is due
+        // without triggering a venue Settle fetch.
+        var state = new DelayedTradeMarketState
+        {
+            SettledThroughDate = new DateOnly(2026, 9, 14),
+            LastRecheckDate = new DateOnly(2026, 9, 15),
+            LastSettleAttemptUtc = new DateTime(2026, 9, 15, 7, 0, 0, DateTimeKind.Utc),
+            ClosingPollResolvedDate = new DateOnly(2026, 9, 15),
+        };
+        state.OwedSessions.Add(new DateOnly(2026, 9, 11));
+        state.KeptOwedSessions.Add(new DateOnly(2026, 9, 11));
+
+        var tooSoon = Plan(
+            Paris,
+            ParisZone,
+            new DateTime(2026, 9, 15, 7, 30, 0, DateTimeKind.Utc),
+            state
+        );
+        tooSoon.RetryKeptFallback.Should().BeFalse();
+        tooSoon.Settle.Should().BeFalse();
+
+        var due = Plan(
+            Paris,
+            ParisZone,
+            new DateTime(2026, 9, 15, 8, 0, 0, DateTimeKind.Utc),
+            state
+        );
+        due.RetryKeptFallback.Should().BeTrue();
+        due.Settle.Should().BeFalse("disk retry must not fetch PreviousSession from the venue");
+        due.Recheck.Should().BeFalse();
+    }
+
+    [Fact]
+    public void Plan_PendingGapWork_IsRetriedHourlyWithoutVenueSettle()
+    {
+        var state = new DelayedTradeMarketState
+        {
+            SettledThroughDate = new DateOnly(2026, 9, 14),
+            LastRecheckDate = new DateOnly(2026, 9, 15),
+            LastSettleAttemptUtc = new DateTime(2026, 9, 15, 7, 0, 0, DateTimeKind.Utc),
+            ClosingPollResolvedDate = new DateOnly(2026, 9, 15),
+            GapWorkPending = true,
+        };
+
+        Plan(Paris, ParisZone, new DateTime(2026, 9, 15, 7, 30, 0, DateTimeKind.Utc), state)
+            .RetryKeptFallback.Should()
+            .BeFalse();
+        var due = Plan(
+            Paris,
+            ParisZone,
+            new DateTime(2026, 9, 15, 8, 0, 0, DateTimeKind.Utc),
+            state
+        );
+        due.RetryKeptFallback.Should().BeTrue();
+        due.Settle.Should().BeFalse();
     }
 }

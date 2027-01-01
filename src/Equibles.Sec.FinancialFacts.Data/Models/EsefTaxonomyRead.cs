@@ -1,4 +1,5 @@
 using System.ComponentModel.DataAnnotations;
+using System.ComponentModel.DataAnnotations.Schema;
 using Equibles.Sec.Data.Models;
 using Microsoft.EntityFrameworkCore;
 
@@ -17,6 +18,10 @@ public class EsefTaxonomyRead
 
     /// <summary>The lane version of the last successful read; 0 before any.</summary>
     public int Version { get; set; }
+
+    /// <summary>Ordered profit or loss concepts and labels from the package, when identified.</summary>
+    [Column(TypeName = "jsonb")]
+    public string IncomePresentation { get; set; }
 
     public int Attempts { get; set; }
 

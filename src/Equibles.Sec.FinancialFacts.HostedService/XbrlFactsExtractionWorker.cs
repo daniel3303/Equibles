@@ -35,6 +35,8 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
     // Scanned once per process: every report in it leaves the due query for good once this version has read it. Null
     // until a scan succeeds.
     private List<Guid> _perShareScaleReplay;
+    private List<Guid> _jsonPerShareReplay;
+    private List<Guid> _perShareCurrencyReplay;
 
     protected override string WorkerName => "XBRL facts extraction";
     protected override TimeSpan SleepInterval { get; }
@@ -64,6 +66,8 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
         await ScanPerShareScaleReplay(stoppingToken);
         await DrainDocuments(stoppingToken);
         await JudgeDueBalanceSheets(stoppingToken);
+        await ReplayCoverEvidence(stoppingToken);
+        await ExtractArchivedReports(stoppingToken);
     }
 
     // A release of a new balance-sheet evaluator leaves issuers judged by the older one; a restart must not wait
@@ -77,7 +81,11 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
         if ((await gate.IssuersDue(1, [], stoppingToken)).Count > 0)
             return null;
         await ScanPerShareScaleReplay(stoppingToken);
-        if (_perShareScaleReplay is { Count: > 0 })
+        if (
+            _perShareScaleReplay is { Count: > 0 }
+            || _jsonPerShareReplay is { Count: > 0 }
+            || _perShareCurrencyReplay is { Count: > 0 }
+        )
             return null;
         return await base.ReadLastCycleCompletion(stoppingToken);
     }
@@ -91,10 +99,23 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
         try
         {
             await using var scope = ScopeFactory.CreateAsyncScope();
-            _perShareScaleReplay = await PerShareScaleReplay.Due(
-                scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>(),
-                scope.ServiceProvider.GetRequiredService<DocumentRepository>().GetLiveDocuments(),
-                stoppingToken
+            var db = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
+            var live = scope
+                .ServiceProvider.GetRequiredService<DocumentRepository>()
+                .GetLiveDocuments();
+            _jsonPerShareReplay = await PerShareScaleReplay
+                .JsonLines(db, live)
+                .Select(d => d.Id)
+                .ToListAsync(stoppingToken);
+            _perShareCurrencyReplay = await PerShareCurrencyReplay.Due(db, live, stoppingToken);
+            _perShareScaleReplay = await PerShareScaleReplay.Due(db, live, stoppingToken);
+            Logger.LogInformation(
+                "Selected {Count} European reports for per-share replay at version {Version}.",
+                _perShareScaleReplay
+                    .Union(_jsonPerShareReplay)
+                    .Union(_perShareCurrencyReplay)
+                    .Count(),
+                XbrlFactExtractionService.CurrentVersion
             );
         }
         catch (Exception ex)
@@ -163,9 +184,68 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
             );
     }
 
+    // Last, so new filings and fact replays never wait for it. It goes by the evidence itself, never by
+    // XbrlFactsVersion, so it neither triggers nor hides another replay.
+    private async Task ReplayCoverEvidence(CancellationToken stoppingToken)
+    {
+        if (_options.CoverEvidenceReplayPerCycle <= 0)
+            return;
+        try
+        {
+            await new CoverEvidenceReplay(ScopeFactory, Logger, ErrorReporter, ErrorSource).Run(
+                _options.CoverEvidenceReplayPerCycle,
+                stoppingToken
+            );
+        }
+        catch (Exception ex)
+            when (ex is not OperationCanceledException || !stoppingToken.IsCancellationRequested)
+        {
+            Logger.LogWarning(ex, "Cover evidence replay stopped; will go on next cycle.");
+            await ErrorReporter.Report(
+                ErrorSource,
+                "XbrlFactsExtraction.CoverEvidenceReplay",
+                ex,
+                string.Empty
+            );
+        }
+    }
+
+    private async Task ExtractArchivedReports(CancellationToken stoppingToken)
+    {
+        if (_options.ArchivedReportsPerCycle <= 0)
+            return;
+        try
+        {
+            var liveDocumentWaits = await new ArchivedReportExtraction(
+                ScopeFactory,
+                Logger,
+                ErrorReporter,
+                ErrorSource
+            ).Run(_options.ArchivedReportsPerCycle, stoppingToken);
+            if (liveDocumentWaits)
+                RequestImmediateContinuation();
+        }
+        catch (Exception ex)
+            when (ex is not OperationCanceledException || !stoppingToken.IsCancellationRequested)
+        {
+            Logger.LogWarning(ex, "Archived report extraction stopped; will go on next cycle.");
+            await ErrorReporter.Report(
+                ErrorSource,
+                "XbrlFactsExtraction.ArchivedReports",
+                ex,
+                string.Empty
+            );
+        }
+    }
+
     private async Task DrainDocuments(CancellationToken stoppingToken)
     {
         var batchSize = Math.Max(1, _options.BatchSize);
+        // Set once the queue is drained: only the European reports another file sent back while it was. A report that
+        // failed keeps its other attempts for later cycles, and one comes round here a single time, so two files that
+        // keep sending each other back never hold the cycle.
+        var onlySentBack = false;
+        var sentBackRead = new List<Guid>();
 
         while (!stoppingToken.IsCancellationRequested)
         {
@@ -179,19 +259,53 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
             var db = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
             var checkpoints = db.Set<FinancialFactsSyncStatus>();
             var registrations = db.Set<IssuerSecurityRegistration>();
-            var batch = await SelectDueDocuments(
+            // A cached id is only a hint. Recheck the live document, refusal and attempt
+            // budget in the batch query, including after a replacement or a zero-fill success.
+            var json = _jsonPerShareReplay is { Count: > 0 }
+                ? PerShareScaleReplay
+                    .JsonLines(
+                        db,
+                        documentRepository
+                            .GetLiveDocuments()
+                            .Where(d => _jsonPerShareReplay.Contains(d.Id))
+                    )
+                    .Select(d => d.Id)
+                : null;
+            var due = onlySentBack
+                ? documentRepository
+                    .GetLiveDocuments()
+                    .Where(d =>
+                        d.XbrlStatus == XbrlCaptureStatus.Captured
+                        && (
+                            d.DocumentType == DocumentType.EsefAnnualReport
+                            || d.DocumentType == DocumentType.EsefReport
+                        )
+                        && d.XbrlFactsVersion == 0
+                        && d.XbrlFactsAttempts == 0
+                        && !sentBackRead.Contains(d.Id)
+                    )
+                : SelectDueDocuments(
                     documentRepository,
                     checkpoints,
                     registrations,
                     db.Set<FinancialFact>(),
-                    _perShareScaleReplay
-                )
-                .OrderByDescending(d => d.ReportingDate)
+                    _perShareScaleReplay,
+                    json,
+                    _perShareCurrencyReplay
+                );
+            var batch = await due.OrderByDescending(d => d.ReportingDate)
                 .Take(batchSize)
                 .ToListAsync(stoppingToken);
 
             if (batch.Count == 0)
-                return;
+            {
+                if (onlySentBack)
+                    return;
+                onlySentBack = true;
+                continue;
+            }
+            if (onlySentBack)
+                sentBackRead.AddRange(batch.Select(d => d.Id));
 
             var stockIds = batch.Select(d => d.EquityIssuerId).Distinct().ToArray();
             var fingerprints = await checkpoints
@@ -214,6 +328,11 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
                     // A clean parse with zero dimensional facts is terminal too —
                     // the envelope simply carries none worth re-reading.
                     document.XbrlFactsVersion = XbrlFactExtractionService.CurrentVersion;
+                }
+                catch (DbUpdateConcurrencyException) when (document.DocumentType?.IsEsef() == true)
+                {
+                    db.Entry(document).State = EntityState.Detached;
+                    continue;
                 }
                 catch (FiscalCalendarEvidencePendingException ex)
                 {
@@ -238,12 +357,14 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
                 // cycle going for the rest of the batch.
                 catch (Exception ex)
                 {
-                    document.XbrlFactsAttempts++;
+                    // A refusal is reported once: the report is not read again until the parser changes.
+                    var refused = XbrlFactExtractionService.FailAttempt(document, ex);
                     Logger.LogWarning(
                         ex,
-                        "Dimensional-fact extraction failed for document {DocumentId} ({Accession}); will retry.",
+                        "Dimensional-fact extraction failed for document {DocumentId} ({Accession}); {Outcome}.",
                         document.Id,
-                        document.AccessionNumber
+                        document.AccessionNumber,
+                        refused ? "refused until the parser changes" : "will retry"
                     );
                     await ErrorReporter.Report(
                         ErrorSource,
@@ -257,7 +378,10 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
                 // extraction service confines all fact/dimension writes to its
                 // own scoped contexts, so this save persists exactly the
                 // version/attempt stamps. Keep it that way.
-                await documentRepository.SaveChanges();
+                if (document.DocumentType?.IsEsef() == true)
+                    await EsefExtractionAttempt.TrySave(db, document, stoppingToken);
+                else
+                    await documentRepository.SaveChanges();
             }
 
             Logger.LogInformation(
@@ -269,7 +393,7 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
             // A partial batch means the queue is drained; a full one means
             // there is more backlog — keep draining within this cycle.
             if (batch.Count < batchSize)
-                return;
+                onlySentBack = true;
         }
     }
 
@@ -283,14 +407,18 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
         IQueryable<FinancialFactsSyncStatus> checkpoints,
         IQueryable<IssuerSecurityRegistration> registrations,
         IQueryable<FinancialFact> facts,
-        IReadOnlyCollection<Guid> perShareScaleReplay = null
+        IReadOnlyCollection<Guid> perShareScaleReplay = null,
+        IQueryable<Guid> jsonPerShareReplay = null,
+        IReadOnlyCollection<Guid> perShareCurrencyReplay = null
     ) =>
         SelectDueDocuments(
             documents.GetLiveDocuments().Where(d => d.XbrlStatus == XbrlCaptureStatus.Captured),
             checkpoints,
             registrations,
             facts,
-            perShareScaleReplay
+            perShareScaleReplay,
+            jsonPerShareReplay,
+            perShareCurrencyReplay
         );
 
     internal static IQueryable<Document> SelectDueDocuments(
@@ -298,10 +426,14 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
         IQueryable<FinancialFactsSyncStatus> checkpoints,
         IQueryable<IssuerSecurityRegistration> registrations,
         IQueryable<FinancialFact> facts,
-        IReadOnlyCollection<Guid> perShareScaleReplay = null
+        IReadOnlyCollection<Guid> perShareScaleReplay = null,
+        IQueryable<Guid> jsonPerShareReplay = null,
+        IReadOnlyCollection<Guid> perShareCurrencyReplay = null
     )
     {
         var perShareScale = perShareScaleReplay?.ToList() ?? [];
+        var perShareCurrency = perShareCurrencyReplay?.ToList() ?? [];
+        var checkJson = jsonPerShareReplay != null;
         var filedSince = XbrlFactExtractionService.TargetedReplayFiledSince;
         var coverNameFiledSince = XbrlFactExtractionService.CoverNameReplayFiledSince;
         var coverCounts = XbrlFactExtractionService.ConsolidatedCoverCounts(facts);
@@ -461,6 +593,25 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
                     || d.DocumentType == DocumentType.EsefReport
                 )
             )
+            // A European inline report an earlier version of the refusal rules left without tries, once: a refusal
+            // spends them all at the first reading. One whose reading only failed since stays due for its other tries.
+            || (
+                d.XbrlFactsVersion < XbrlFactExtractionService.EsefRefusalReplayVersion
+                && (
+                    d.XbrlFactsAttempts >= Document.MaxXbrlFactsAttempts
+                        && d.XbrlFactsAttemptVersion
+                            < XbrlFactExtractionService.EsefRefusalReplayVersion
+                    || d.XbrlFactsAttempts > 0
+                        && d.XbrlFactsAttempts < Document.MaxXbrlFactsAttempts
+                        && d.XbrlFactsAttemptVersion
+                            >= XbrlFactExtractionService.EsefRefusalReplayVersion
+                )
+                && (d.XbrlType == null || d.XbrlType == XbrlType.InlineIxbrl)
+                && (
+                    d.DocumentType == DocumentType.EsefAnnualReport
+                    || d.DocumentType == DocumentType.EsefReport
+                )
+            )
             // The European reports whose per-share figures another report of the company contradicts, once each: the list
             // already leaves out what its own version read.
             || (
@@ -469,7 +620,21 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
                     d.XbrlFactsAttempts < Document.MaxXbrlFactsAttempts
                     || d.XbrlFactsAttemptVersion < XbrlFactExtractionService.MinorUnitReplayVersion
                 )
+                && (
+                    d.XbrlFactsVersion < XbrlFactExtractionService.FirstMinorUnitReplayVersion
+                    || d.XbrlType == XbrlType.InlineIxbrl
+                )
                 && perShareScale.Contains(d.Id)
+            )
+            || (checkJson && jsonPerShareReplay.Contains(d.Id))
+            // The European reports whose stored rows leave the currency of a per-share figure in doubt, once each.
+            || (
+                d.XbrlFactsVersion < XbrlFactExtractionService.PerShareCurrencyVersion
+                && (
+                    d.XbrlFactsAttempts < Document.MaxXbrlFactsAttempts
+                    || d.XbrlFactsAttemptVersion < XbrlFactExtractionService.PerShareCurrencyVersion
+                )
+                && perShareCurrency.Contains(d.Id)
             )
             || checkpoints.Any(s =>
                 s.EquityIssuerId == d.EquityIssuerId

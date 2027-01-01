@@ -8,7 +8,7 @@ namespace Equibles.CommonStocks.BusinessLogic.CusipHandover;
 public sealed record HolderContinuity
 {
     /// <summary>Raise it with any change that can give another figure.</summary>
-    public const int Version = 2;
+    public const int Version = 3;
 
     // A few filers name a number by mistake, or keep an old one for years.
     private const int InUseFilers = 5;

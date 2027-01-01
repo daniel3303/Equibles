@@ -265,4 +265,74 @@ public class EquityDirectoryUnchangedRowsTests(ParadeDbFixture fixture)
             .Keys.Should()
             .BeEquivalentTo([other]);
     }
+
+    [Fact]
+    public async Task ARowWithRestatedAdmissionDateNearSuccession_IsUnchangedOnceImported()
+    {
+        var us = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "BIP",
+            Name: "Brookfield Infrastructure Partners Inc.",
+            Cusip: "11275T101"
+        );
+        us.Cik = "2155396";
+        DbContext.Add(us);
+        await DbContext.SaveChangesAsync();
+        var securityId = us.Presentation.Listing.EquitySecurityId;
+        await using var services = Services();
+
+        EquityDirectoryListingInput Row(DateOnly listedOn, Guid? provenSecurityId) =>
+            new()
+            {
+                Source = "canadian-equity-directory",
+                SourceIssuerIdentifier = "tmx:X-1738",
+                SourceSecurityIdentifier = "figi:share-bip",
+                SourceListingIdentifier = "figi:line-bip",
+                ProvenSecurityId = provenSecurityId,
+                IssuerName = "Brookfield Infrastructure Partners Inc.",
+                ListedOn = listedOn,
+                Ticker = "BIP",
+                MarketIdentifierCode = "XTSE",
+                MarketCountryCode = "CA",
+                TradingCurrency = "CAD",
+                QuoteUnitMultiplier = 1m,
+                SourceUrl = "https://www.tsx.com/listings/BIP",
+                PayloadJson = JsonConvert.SerializeObject(
+                    new { listedOn, capture = Guid.NewGuid() }
+                ),
+            };
+
+        await Import(services, Row(new DateOnly(2009, 9, 10), securityId));
+        DbContext.Add(
+            new EquityIssuerSuccession
+            {
+                EquityIssuerId = us.Id,
+                PredecessorCik = "1406234",
+                SuccessorCik = "2155396",
+                Ticker = "BIP",
+                HandoverOn = new DateOnly(2026, 11, 20),
+            }
+        );
+        await DbContext.SaveChangesAsync();
+        DbContext.ChangeTracker.Clear();
+
+        var restated = Row(new DateOnly(2026, 11, 23), securityId);
+        (await Unchanged(services, restated)).Should().ContainKey(restated);
+
+        var outsideWindow = Row(new DateOnly(2026, 12, 21), securityId);
+        (await Unchanged(services, outsideWindow)).Should().BeEmpty();
+
+        var withoutProvenSecurity = Row(new DateOnly(2026, 11, 23), provenSecurityId: null);
+        (await Unchanged(services, withoutProvenSecurity)).Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task ARowRequestingSourceIssuerReassignment_IsNeverSkippedAsUnchanged()
+    {
+        await using var services = Services();
+        await Import(services, Input());
+        var row = Input();
+        row.ExpectedFormerIssuerId = Guid.NewGuid();
+
+        (await Unchanged(services, row)).Should().BeEmpty();
+    }
 }

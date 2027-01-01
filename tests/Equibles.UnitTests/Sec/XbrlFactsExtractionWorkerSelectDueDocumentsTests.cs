@@ -49,10 +49,18 @@ public class XbrlFactsExtractionWorkerSelectDueDocumentsTests
         Due(report, picked).Should().BeFalse();
     }
 
+    // Above it, a refused report would be read at every sweep and never reach the version that settles it.
+    [Fact]
+    public void EsefRefusalReplayVersion_IsNeverAheadOfTheCurrentVersion() =>
+        XbrlFactExtractionService
+            .EsefRefusalReplayVersion.Should()
+            .BeLessThanOrEqualTo(XbrlFactExtractionService.CurrentVersion);
+
     // A report an earlier version gave up on is tried again, and leaves the queue at this version's own limit.
     [Theory]
     [InlineData(XbrlFactExtractionService.PerShareScaleReplayVersion - 1, true)]
-    [InlineData(XbrlFactExtractionService.PerShareScaleReplayVersion, false)]
+    [InlineData(XbrlFactExtractionService.EsefRefusalReplayVersion - 1, true)]
+    [InlineData(XbrlFactExtractionService.EsefRefusalReplayVersion, false)]
     public void SelectDueDocuments_EuropeanReportThatKeepsFailing_StopsAtItsOwnLimit(
         int attemptVersion,
         bool due
@@ -70,14 +78,89 @@ public class XbrlFactsExtractionWorkerSelectDueDocumentsTests
         Due(report, picked: false).Should().Be(due);
     }
 
-    private static bool Due(Document report, bool picked) =>
+    [Theory]
+    [InlineData(XbrlType.InlineIxbrl, 23, true, true)]
+    [InlineData(
+        XbrlType.InlineIxbrl,
+        XbrlFactExtractionService.EsefRefusalReplayVersion,
+        true,
+        false
+    )]
+    [InlineData(XbrlType.JsonXbrl, 23, true, false)]
+    public void SelectDueDocuments_MinorUnitReplay_OnlyTheListedInlineReportGetsFreshAttempts(
+        XbrlType type,
+        int attemptVersion,
+        bool picked,
+        bool due
+    )
+    {
+        var report = Filing(23, "EsefAnnualReport", "2026-09-30");
+        report.XbrlType = type;
+        report.XbrlFactsAttempts = Document.MaxXbrlFactsAttempts;
+        report.XbrlFactsAttemptVersion = attemptVersion;
+
+        Due(report, picked).Should().Be(due);
+    }
+
+    // Every representation joins the currency replay, one an earlier version gave up on included.
+    [Theory]
+    [InlineData(XbrlType.InlineIxbrl)]
+    [InlineData(XbrlType.JsonXbrl)]
+    public void SelectDueDocuments_PerShareCurrencyReplay_ReadsTheListedReportsOnce(XbrlType type)
+    {
+        var report = Filing(
+            XbrlFactExtractionService.PerShareCurrencyVersion - 1,
+            "EsefAnnualReport",
+            "2022-03-31"
+        );
+        report.XbrlType = type;
+        report.XbrlFactsAttempts = Document.MaxXbrlFactsAttempts;
+        report.XbrlFactsAttemptVersion = report.XbrlFactsVersion;
+
+        Due(report, picked: false).Should().BeFalse();
+        Due(report, picked: false, currency: true).Should().BeTrue();
+        report.XbrlFactsAttemptVersion = XbrlFactExtractionService.PerShareCurrencyVersion;
+        Due(report, picked: false, currency: true).Should().BeFalse();
+        report.XbrlFactsAttempts = 0;
+        report.XbrlFactsVersion = XbrlFactExtractionService.PerShareCurrencyVersion;
+        Due(report, picked: false, currency: true).Should().BeFalse();
+    }
+
+    // Neither replay hides the other: what the refusal rules read or parked is due here by the list alone, and a report
+    // on the list keeps its place in the refusal replay.
+    [Theory]
+    [InlineData(26, 0, 26, true, true)]
+    [InlineData(26, 0, 26, false, false)]
+    [InlineData(23, Document.MaxXbrlFactsAttempts, 26, true, true)]
+    [InlineData(23, Document.MaxXbrlFactsAttempts, 26, false, false)]
+    [InlineData(23, Document.MaxXbrlFactsAttempts, 25, false, true)]
+    [InlineData(23, 1, 27, false, true)]
+    [InlineData(27, 0, 27, true, false)]
+    public void SelectDueDocuments_RefusalAndPerShareCurrencyReplays_EachKeepsItsOwnReports(
+        int version,
+        int attempts,
+        int attemptVersion,
+        bool listed,
+        bool due
+    )
+    {
+        var report = Filing(version, "EsefAnnualReport", "2022-03-31");
+        report.XbrlType = XbrlType.InlineIxbrl;
+        report.XbrlFactsAttempts = attempts;
+        report.XbrlFactsAttemptVersion = attemptVersion;
+
+        Due(report, picked: false, currency: listed).Should().Be(due);
+    }
+
+    private static bool Due(Document report, bool picked, bool currency = false) =>
         XbrlFactsExtractionWorker
             .SelectDueDocuments(
                 new[] { report }.AsQueryable(),
                 Array.Empty<FinancialFactsSyncStatus>().AsQueryable(),
                 Array.Empty<IssuerSecurityRegistration>().AsQueryable(),
                 Array.Empty<FinancialFact>().AsQueryable(),
-                picked ? [report.Id] : []
+                picked ? [report.Id] : [],
+                perShareCurrencyReplay: currency ? [report.Id] : []
             )
             .Any();
 

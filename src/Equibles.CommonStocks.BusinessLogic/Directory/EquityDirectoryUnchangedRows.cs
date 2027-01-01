@@ -72,6 +72,35 @@ internal sealed class EquityDirectoryUnchangedRows(IServiceScopeFactory scopeFac
             .GetByIds(issuerIds.Values.Distinct().ToList())
             .ToDictionaryAsync(issuer => issuer.Id, token);
         var claims = await Claims.Read(issuers, inputs, token);
+        var dateDiffIssuerIds = inputs
+            .Where(input => input.ListedOn.HasValue && input.SourceIssuerIdentifier != null)
+            .Select(input => new
+            {
+                Input = input,
+                Issuer = stored.GetValueOrDefault(
+                    issuerIds.GetValueOrDefault(input.SourceIssuerIdentifier)
+                ),
+            })
+            .Where(row =>
+                row.Issuer != null
+                && row.Issuer.Securities.Any(security =>
+                    security.Listings.Any(listing =>
+                        listing.ListedOn.HasValue && listing.ListedOn != row.Input.ListedOn
+                    )
+                )
+            )
+            .Select(row => row.Issuer.Id)
+            .Distinct()
+            .ToList();
+        var successions =
+            dateDiffIssuerIds.Count == 0
+                ? Enumerable.Empty<EquityIssuerSuccession>().ToLookup(row => row.EquityIssuerId)
+                : (
+                    await issuers
+                        .GetSuccessions()
+                        .Where(row => dateDiffIssuerIds.Contains(row.EquityIssuerId))
+                        .ToListAsync(token)
+                ).ToLookup(row => row.EquityIssuerId);
         foreach (var input in inputs.Where(Holds))
             unchanged.Add(input, issuerIds[input.SourceIssuerIdentifier]);
 
@@ -83,6 +112,7 @@ internal sealed class EquityDirectoryUnchangedRows(IServiceScopeFactory scopeFac
                 is not {
                     DelistedOn: null,
                     ProvisionalIssuer: false,
+                    ExpectedFormerIssuerId: null,
                     SourceIssuerIdentifier: not null,
                     SourceSecurityIdentifier: not null,
                     SourceListingIdentifier: not null
@@ -100,7 +130,7 @@ internal sealed class EquityDirectoryUnchangedRows(IServiceScopeFactory scopeFac
                 && HoldsIssuer(input, issuer)
                 && HoldsPresentation(input, issuer)
                 && HoldsSecurity(input, security)
-                && HoldsListing(input, listing)
+                && HoldsListing(input, issuer, security, listing, successions[issuer.Id])
                 && HoldsQuotation(input, listing)
                 && claims.Agree(input, issuer.Id);
         }
@@ -131,7 +161,13 @@ internal sealed class EquityDirectoryUnchangedRows(IServiceScopeFactory scopeFac
         && (input.SecurityType == null || input.SecurityType == security.SecurityType)
         && (input.Isin == null || input.Isin == security.Isin);
 
-    private static bool HoldsListing(EquityDirectoryListingInput input, EquityListing listing) =>
+    private static bool HoldsListing(
+        EquityDirectoryListingInput input,
+        EquityIssuer issuer,
+        EquitySecurity security,
+        EquityListing listing,
+        IEnumerable<EquityIssuerSuccession> successions
+    ) =>
         listing is { Active: true, IsDirectoryListed: true, DelistedOn: null }
         && listing.IsSecondLine == input.SecondLine
         && (listing.SecondLineIsin == null || listing.SecondLineIsin == input.Isin)
@@ -139,7 +175,17 @@ internal sealed class EquityDirectoryUnchangedRows(IServiceScopeFactory scopeFac
         && listing.MarketCountryCode == input.MarketCountryCode
         && listing.Ticker == input.Ticker
         && listing.IdentitySourceUrl == input.SourceUrl
-        && (input.ListedOn == null || input.ListedOn == listing.ListedOn);
+        && (
+            input.ListedOn == null
+            || input.ListedOn == listing.ListedOn
+            || EquityDirectoryAdmissionDate.AcceptsRestatedDate(
+                input,
+                issuer,
+                security,
+                listing,
+                successions
+            )
+        );
 
     // A line is verified once it states both its currency and its unit, on a market whose prices are proven.
     private static bool HoldsQuotation(EquityDirectoryListingInput input, EquityListing listing) =>

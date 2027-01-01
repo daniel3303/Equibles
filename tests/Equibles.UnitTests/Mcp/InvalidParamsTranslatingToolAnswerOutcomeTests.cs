@@ -196,4 +196,16 @@ public class InvalidParamsTranslatingToolAnswerOutcomeTests
         McpToolExecutor.MarkTickerResolutionError("DUP", "Listed security 'DUP' is ambiguous.");
         ambiguous.Read().Should().Be(((string)null, (string)null));
     }
+
+    [Theory]
+    [InlineData("Listed security 'DUP' is ambiguous. Name the listing by its ID: A; B.")]
+    [InlineData("Listing 'DUP' is ambiguous. Pass the MIC:TICKER spelling of the one you mean: A.")]
+    public void MarkTickerResolutionError_AmbiguityNamingItsCandidates_StaysUnmarked(string error)
+    {
+        var outcome = AnswerOutcome.Begin();
+
+        McpToolExecutor.MarkTickerResolutionError("DUP", error).Should().Be(error);
+
+        outcome.Read().Should().Be(((string)null, (string)null));
+    }
 }
