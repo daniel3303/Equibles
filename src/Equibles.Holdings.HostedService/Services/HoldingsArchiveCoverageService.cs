@@ -50,7 +50,9 @@ public class HoldingsArchiveCoverageService(
             return null;
         if (await rescans.IsReplayBatchUnread(DateTime.UtcNow, cancellationToken))
         {
-            logger.LogInformation("13F source coverage waits for the open CUSIP replay batch");
+            logger.LogInformation(
+                "13F source coverage waits for what a CUSIP replay batch converted"
+            );
             return null;
         }
         if (await CurrentUntil(cancellationToken) is { } due)

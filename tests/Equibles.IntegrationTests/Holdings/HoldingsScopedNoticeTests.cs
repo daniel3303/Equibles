@@ -389,6 +389,7 @@ public class HoldingsScopedNoticeTests(ParadeDbFixture fixture) : IAsyncLifetime
         await using var db = fixture.CreateDbContext();
         await new HoldingsCusipRescanService(
             new HoldingsCusipRescanRepository(db),
+            new HoldingsReplayBatchRepository(db),
             new ProcessedDataSetRepository(db),
             new RealtimeSweepStateRepository(db),
             new HoldingsDataSetClient(edgar, Substitute.For<ILogger<HoldingsDataSetClient>>()),

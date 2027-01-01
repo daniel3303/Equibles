@@ -37,6 +37,7 @@ public class HoldingsCusipRescanTests(ParadeDbFixture fixture) : IAsyncLifetime
     ) =>
         new(
             requests ?? new HoldingsCusipRescanRepository(db),
+            new HoldingsReplayBatchRepository(db),
             new ProcessedDataSetRepository(db),
             new RealtimeSweepStateRepository(db),
             new HoldingsDataSetClient(edgar, Substitute.For<ILogger<HoldingsDataSetClient>>()),

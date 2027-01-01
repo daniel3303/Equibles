@@ -1,3 +1,4 @@
+using System.Data;
 using System.IO.Compression;
 using Equibles.CommonStocks.BusinessLogic;
 using Equibles.CommonStocks.BusinessLogic.CusipHandover;
@@ -21,6 +22,7 @@ using Equibles.Messaging.Contracts.CommonStocks;
 using Equibles.TestSupport;
 using MassTransit;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -346,6 +348,52 @@ public class HoldingsReplayBatchTests(ParadeDbFixture fixture) : IAsyncLifetime
         (await Notice(_unrelated)).Should().BeNull();
     }
 
+    // One scan reads a thousand requests, so an expired batch can leave some for the next round.
+    [Fact]
+    public async Task CoverageAudit_ExpiredBatchWithMoreRequestsThanOneScanReads_WaitsForTheLast()
+    {
+        _filedCusip = FirstOld;
+        await OpenWithFirstConversion();
+        var startedAt = (await GetOpen()).StartedAt;
+        await Save(
+            Enumerable
+                .Range(0, 1000)
+                .Select(_ => Request(_unrelated, startedAt, "02079K909"))
+                .ToArray<object>()
+        );
+        await Consume(_published.Single());
+        await PassTimeLimit();
+        await TakeSignal();
+        await ReadMarker();
+
+        await Scan();
+        await Audit();
+
+        (await Batches()).Single().Phase.Should().Be(HoldingsReplayBatchPhase.Expired);
+        (await Requests())
+            .Should()
+            .ContainSingle(row => row.CompletedAt == null)
+            .Which.EquityIssuerId.Should()
+            .Be(_first.Id);
+        (await Failures()).Should().BeEmpty();
+        (await Markers()).Should().NotContain(ProcessedDataSet.CoverageAuditedFileName);
+        (await Notice(_second)).Should().BeNull();
+        (await IsSignalled()).Should().BeTrue("the next round reads the rest and audits");
+
+        await ReadMarker();
+        await Scan();
+        await Audit();
+
+        (await Requests()).Should().OnlyContain(row => row.CompletedAt != null);
+        (await Failures())
+            .Should()
+            .ContainSingle()
+            .Which.Reason.Should()
+            .Be(HoldingsImportFailureReason.PendingRecovery);
+        (await Markers()).Should().Contain(ProcessedDataSet.CoverageAuditedFileName);
+        (await Notice(_second)).Should().BeNull();
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -481,6 +529,54 @@ public class HoldingsReplayBatchTests(ParadeDbFixture fixture) : IAsyncLifetime
 
         await PassTimeLimit();
         (await Renew(batch.Id, Limit, later)).Should().BeFalse("an expired batch stays expired");
+    }
+
+    // The renewal was asked for in time, but a consumer held the batch until it had expired.
+    [Fact]
+    public async Task Renew_WaitingForAConsumerPastTheTimeLimit_LeavesTheBatchExpired()
+    {
+        var batch = await OpenWithFirstConversion();
+        await Consume(_published.Single());
+        await using var consumer = _services.CreateAsyncScope();
+        await using var consuming = await BeginWithTheBatchLocked(consumer);
+        var renewing = Renew(batch.Id, Limit, Counts);
+        await WaitUntilBlocked(renewing);
+
+        await SetTimeLimit(
+            consumer.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>(),
+            DateTime.UtcNow
+        );
+        await consuming.CommitAsync();
+
+        (await renewing).Should().BeFalse();
+        (await GetOpen()).Should().BeNull();
+        await Scan();
+        (await Requests()).Should().ContainSingle().Which.CompletedAt.Should().NotBeNull();
+    }
+
+    // The renewal read the clock just before the limit and commits just after it.
+    [Fact]
+    public async Task Scan_WhileARenewalIsUncommitted_WaitsAndLeavesTheHeldRequest()
+    {
+        await OpenWithFirstConversion();
+        await Consume(_published.Single());
+        await PassTimeLimit();
+        await using var opener = _services.CreateAsyncScope();
+        await using var renewing = await BeginWithTheBatchLocked(opener);
+        await SetTimeLimit(
+            opener.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>(),
+            DateTime.UtcNow + Limit
+        );
+
+        var scanning = Scan();
+        await WaitUntilBlocked(scanning);
+        await renewing.CommitAsync();
+        await scanning;
+
+        (await GetOpen()).Should().NotBeNull();
+        var held = (await Requests()).Should().ContainSingle().Subject;
+        held.ScannedThrough.Should().BeNull();
+        held.CompletedAt.Should().BeNull();
     }
 
     [Fact]
@@ -704,10 +800,39 @@ public class HoldingsReplayBatchTests(ParadeDbFixture fixture) : IAsyncLifetime
     private async Task PassTimeLimit()
     {
         await using var db = fixture.CreateDbContext();
-        await db.Set<HoldingsReplayBatch>()
-            .ExecuteUpdateAsync(set =>
-                set.SetProperty(row => row.ExpiresAt, DateTime.UtcNow.AddSeconds(-1))
-            );
+        await SetTimeLimit(db, DateTime.UtcNow.AddSeconds(-1));
+    }
+
+    private static Task SetTimeLimit(EquiblesFinancialDbContext db, DateTime expiresAt) =>
+        db.Set<HoldingsReplayBatch>()
+            .ExecuteUpdateAsync(set => set.SetProperty(row => row.ExpiresAt, expiresAt));
+
+    private static async Task<IDbContextTransaction> BeginWithTheBatchLocked(
+        AsyncServiceScope scope
+    )
+    {
+        var batches = scope.ServiceProvider.GetRequiredService<HoldingsReplayBatchRepository>();
+        var transaction = await batches.CreateTransaction(IsolationLevel.ReadCommitted);
+        await batches.LockUnfinished(default);
+        return transaction;
+    }
+
+    // Returns early when the work ends without waiting, which the caller's assertions then report.
+    private async Task WaitUntilBlocked(Task work)
+    {
+        await using var db = fixture.CreateDbContext();
+        while (
+            !work.IsCompleted
+            && await db
+                .Database.SqlQueryRaw<int>(
+                    """
+                    SELECT count(*)::int AS "Value" FROM pg_stat_activity
+                    WHERE datname = current_database() AND wait_event_type = 'Lock'
+                    """
+                )
+                .SingleAsync() == 0
+        )
+            await Task.Delay(20);
     }
 
     private async Task<Guid> SaveRequest(
@@ -716,7 +841,17 @@ public class HoldingsReplayBatchTests(ParadeDbFixture fixture) : IAsyncLifetime
         string cusip = "02079K909"
     )
     {
-        var request = new HoldingsCusipRescan
+        var request = Request(issuer, requestedAt, cusip);
+        await Save(request);
+        return request.Id;
+    }
+
+    private static HoldingsCusipRescan Request(
+        EquityIssuer issuer,
+        DateTime requestedAt,
+        string cusip
+    ) =>
+        new()
         {
             EquityIssuerId = issuer.Id,
             ChangedCusips = [cusip],
@@ -724,9 +859,6 @@ public class HoldingsReplayBatchTests(ParadeDbFixture fixture) : IAsyncLifetime
             RequestedAt = requestedAt,
             ScanRuleVersion = HoldingsCusipRescanService.ScanRuleVersion,
         };
-        await Save(request);
-        return request.Id;
-    }
 
     private async Task<bool> IsSignalled()
     {

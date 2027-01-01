@@ -74,6 +74,13 @@ public class HoldingsReplayBatchService(
     )
     {
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(timeLimit, TimeSpan.Zero);
+        await using var transaction = await batches.CreateTransaction(
+            IsolationLevel.ReadCommitted,
+            cancellationToken
+        );
+        // The clock is read under the lock: the wait for a consumer can outlast the time limit, and
+        // a batch whose requests a scan has already released must stay expired.
+        await batches.LockUnfinished(cancellationToken);
         var now = DateTime.UtcNow;
         var open = batches.GetOpen(now).Where(batch => batch.Id == batchId);
         if (
@@ -83,14 +90,16 @@ public class HoldingsReplayBatchService(
         )
             return false;
         var expiresAt = Limit(startedAt, now, timeLimit);
-        return await open.ExecuteUpdateAsync(
-                set =>
-                    set.SetProperty(batch => batch.ExpiresAt, expiresAt)
-                        .SetProperty(batch => batch.Issuers, counts.Issuers)
-                        .SetProperty(batch => batch.Numbers, counts.Numbers)
-                        .SetProperty(batch => batch.FilingsOwed, counts.FilingsOwed),
-                cancellationToken
-            ) != 0;
+        await open.ExecuteUpdateAsync(
+            set =>
+                set.SetProperty(batch => batch.ExpiresAt, expiresAt)
+                    .SetProperty(batch => batch.Issuers, counts.Issuers)
+                    .SetProperty(batch => batch.Numbers, counts.Numbers)
+                    .SetProperty(batch => batch.FilingsOwed, counts.FilingsOwed),
+            cancellationToken
+        );
+        await transaction.CommitAsync(cancellationToken);
+        return true;
     }
 
     public async Task<bool> Close(Guid batchId, CancellationToken cancellationToken)

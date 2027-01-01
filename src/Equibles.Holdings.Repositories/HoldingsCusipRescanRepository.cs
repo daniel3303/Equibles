@@ -49,17 +49,27 @@ public class HoldingsCusipRescanRepository(EquiblesFinancialDbContext dbContext)
 
     /// <summary>
     /// Whether stored positions may lack what a replay batch converted, with no scan yet to say so.
-    /// The batch itself is asked for, since a conversion precedes its request. An expired one counts
-    /// until a new round of the worker records the expiry, as that round scans what it released.
+    /// The batch itself is asked for, since a conversion precedes its request. An overdue one counts
+    /// until a new round of the worker records the expiry, and an expired one until every request
+    /// made since it began is scanned: one scan may leave some of them for the next.
     /// </summary>
-    public async Task<bool> IsReplayBatchUnread(
-        DateTime now,
-        CancellationToken cancellationToken
-    ) =>
-        await HoldingsReplayBatchRepository.Holding(DbContext, now).AnyAsync(cancellationToken)
-        || await DbContext
+    public Task<bool> IsReplayBatchUnread(DateTime now, CancellationToken cancellationToken)
+    {
+        var holding = HoldingsReplayBatchRepository.Holding(DbContext, now);
+        var unscanned = GetAll().Where(row => row.CompletedAt == null);
+        return DbContext
             .Set<HoldingsReplayBatch>()
-            .AnyAsync(batch => batch.Phase == HoldingsReplayBatchPhase.Open, cancellationToken);
+            .AnyAsync(
+                batch =>
+                    batch.Phase == HoldingsReplayBatchPhase.Open
+                    || holding.Any(row => row.Id == batch.Id)
+                    || (
+                        batch.Phase == HoldingsReplayBatchPhase.Expired
+                        && unscanned.Any(row => row.RequestedAt >= batch.StartedAt)
+                    ),
+                cancellationToken
+            );
+    }
 
     /// <summary>The requests other than those the named batch holds; every request once it is not open.</summary>
     public IQueryable<HoldingsCusipRescan> GetNotHeldBy(Guid batchId, DateTime now)

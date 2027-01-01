@@ -39,8 +39,9 @@ public class HoldingsReplayBatchRepository(EquiblesFinancialDbContext dbContext)
     }
 
     /// <summary>
-    /// Locks the batches that can hold a request to the end of the transaction: none closes and no
-    /// marker is taken meanwhile, and two callers weigh the held requests one after the other.
+    /// Locks the batches that can hold a request to the end of the transaction: none is renewed or
+    /// closed and no marker is taken meanwhile, and two callers weigh the held requests one after
+    /// the other. Read the clock after it, since the wait can outlast a time limit.
     /// </summary>
     public Task LockUnfinished(CancellationToken cancellationToken) =>
         DbContext.Database.ExecuteSqlInterpolatedAsync(

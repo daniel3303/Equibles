@@ -11,6 +11,7 @@ namespace Equibles.Holdings.HostedService.Services;
 [Service]
 public class HoldingsCusipRescanService(
     HoldingsCusipRescanRepository requests,
+    HoldingsReplayBatchRepository batches,
     ProcessedDataSetRepository processed,
     RealtimeSweepStateRepository sweepStates,
     HoldingsDataSetClient dataSets,
@@ -35,12 +36,24 @@ public class HoldingsCusipRescanService(
         // Snapshot this batch: new events never reset an in-flight archive cursor.
         // A request is settled only by a scan under the current rule: one an older release closed
         // or left part-way is scanned again from the first archive.
-        var pending = await requests
-            .GetReleased(DateTime.UtcNow)
-            .Where(row => row.CompletedAt == null || row.ScanRuleVersion != ScanRuleVersion)
-            .OrderBy(row => row.RequestedAt)
-            .Take(1000)
-            .ToListAsync(cancellationToken);
+        List<HoldingsCusipRescan> pending;
+        await using (
+            var transaction = await requests.CreateTransaction(
+                IsolationLevel.ReadCommitted,
+                cancellationToken
+            )
+        )
+        {
+            // A renewal not committed yet would otherwise hold again what this scan found released.
+            await batches.LockUnfinished(cancellationToken);
+            pending = await requests
+                .GetReleased(DateTime.UtcNow)
+                .Where(row => row.CompletedAt == null || row.ScanRuleVersion != ScanRuleVersion)
+                .OrderBy(row => row.RequestedAt)
+                .Take(1000)
+                .ToListAsync(cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+        }
         if (pending.Count == 0)
             return;
         var outdated = pending.Where(row => row.ScanRuleVersion != ScanRuleVersion).ToList();
