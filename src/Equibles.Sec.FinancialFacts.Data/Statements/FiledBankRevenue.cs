@@ -93,6 +93,11 @@ public static class FiledBankRevenue
 
     // Every form counts: a span only an earnings release states so far is still filed. Periodic
     // reports are ranked first above, never made a condition.
+    internal static bool IsFiledBy(FinancialFact fact, FinancialFact cutoff) =>
+        fact.FiledDate < cutoff.FiledDate
+        || fact.FiledDate == cutoff.FiledDate
+            && string.CompareOrdinal(fact.AccessionNumber, cutoff.AccessionNumber) <= 0;
+
     internal static bool IsFiled(FinancialFact fact) =>
         RevenueFiling.TryOf(fact, out _)
         && !string.IsNullOrWhiteSpace(fact.AccessionNumber)

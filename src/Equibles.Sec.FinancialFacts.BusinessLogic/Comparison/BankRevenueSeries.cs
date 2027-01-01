@@ -267,7 +267,9 @@ public static class BankRevenueSeries
         RevenueTotalsOptIn optIn,
         IReadOnlyCollection<Guid> issuerIds,
         int year,
-        SecFiscalPeriod period
+        SecFiscalPeriod period,
+        IReadOnlyDictionary<Guid, BankTopLineFacts.ProofReading> readings,
+        bool excludeDisputedProvision = false
     )
     {
         if (issuerIds.Count == 0)
@@ -299,7 +301,13 @@ public static class BankRevenueSeries
             issuerIds,
             held: revenue
         );
-        var banks = await BankTopLineFacts.LoadMany(repository, conceptRepository, issuerIds);
+        var banks = await BankTopLineFacts.LoadMany(
+            repository,
+            conceptRepository,
+            issuerIds,
+            readings,
+            default
+        );
         var byIssuer = revenue.ToLookup(f => f.EquityIssuerId);
         var rows = banks.ToDictionary(
             pair => pair.Key,
@@ -323,24 +331,35 @@ public static class BankRevenueSeries
                 (figure.FiscalYear, figure.FiscalPeriod) == (year, period)
                 && BankStatedTotals.IsMissing(figure, rows[figure.EquityIssuerId])
         );
-        return rows.Select(pair =>
-                (
-                    pair.Key,
-                    Row: banks[pair.Key]
-                        .Proof.FillVerifiedNegativeRevenue(
-                            stated.For(pair.Key).Fill(pair.Value),
-                            concepts,
-                            inScope: figure =>
-                                (figure.FiscalYear, figure.FiscalPeriod) == (year, period)
-                        )
-                        .Find(f =>
-                            (f.FiscalYear, f.FiscalPeriod) == (year, period)
-                            && !StatementQuarterDerivation.IsDerived(f)
-                        )
-                )
-            )
+        return rows.Select(pair => (pair.Key, Row: ReadPeriod(pair.Key, pair.Value)))
             .Where(pair => pair.Row != null)
             .ToDictionary(pair => pair.Key, pair => pair.Row);
+
+        FinancialFact ReadPeriod(Guid issuerId, List<FinancialFact> history)
+        {
+            var bank = banks[issuerId];
+            var row = bank
+                .Proof.FillVerifiedNegativeRevenue(
+                    stated.For(issuerId).Fill(history),
+                    concepts,
+                    inScope: figure => (figure.FiscalYear, figure.FiscalPeriod) == (year, period)
+                )
+                .Find(f =>
+                    (f.FiscalYear, f.FiscalPeriod) == (year, period)
+                    && !StatementQuarterDerivation.IsDerived(f)
+                );
+            if (
+                !excludeDisputedProvision
+                || row == null
+                || !bank.AfterProvisionRevenue.ProvesAmountOf(row)
+            )
+                return row;
+            // Another tag can state the same amount. Only the history's exact tag can establish an unresolved repeat.
+            return bank.Judge(concepts, byIssuer[issuerId].ToList())
+                .IsDisputedAfterProvisionRepeat(row)
+                ? null
+                : row;
+        }
     }
 
     // The caller's concepts of the revenue alias, each with its rank there.

@@ -666,22 +666,29 @@ public class FinancialFactComparisonReader
                     priority,
                     units: unitsByIssuer.GetValueOrDefault(id)
                 );
+                if (sum == null)
+                    return null;
                 // Only the tag of these very dates leaves a place for the sum.
+                var samePeriod = tags.FindAll(SameSpan);
+                if (!samePeriod.Exists(candidates.IsAfterProvision))
+                    return null;
+                if (
+                    samePeriod.Exists(f =>
+                        !candidates.Withholds(f) && !proofs[id].WithholdsFiledZero(f)
+                    )
+                )
+                    return null;
+                // Confirm can replace the selected operands, so judge the column it actually returns.
                 return
-                    sum != null
-                    && tags.Exists(f =>
-                        candidates.IsAfterProvision(f)
-                        && (f.PeriodStart, f.PeriodEnd, f.Unit)
-                            == (sum.PeriodStart, sum.PeriodEnd, sum.Unit)
-                    )
-                    && !tags.Exists(f =>
-                        !candidates.Withholds(f)
-                        && !proofs[id].WithholdsFiledZero(f)
-                        && (f.PeriodStart, f.PeriodEnd, f.Unit)
-                            == (sum.PeriodStart, sum.PeriodEnd, sum.Unit)
-                    )
-                    ? bank.Confirm(sum)
+                    bank.Confirm(sum) is { } confirmed
+                    && SameSpan(confirmed)
+                    && candidates.IsWholeSum(confirmed)
+                    ? confirmed
                     : null;
+
+                bool SameSpan(FinancialFact candidate) =>
+                    (candidate.PeriodStart, candidate.PeriodEnd, candidate.Unit)
+                    == (sum.PeriodStart, sum.PeriodEnd, sum.Unit);
             }
             if (banks.Count > 0)
             {
@@ -720,7 +727,8 @@ public class FinancialFactComparisonReader
                     _revenueTotalsOptIn,
                     beforeInterest,
                     year,
-                    period
+                    period,
+                    readings
                 );
                 // Where the filings refuse the sum, what each filing proves of its own revenue tag decides, and the
                 // series has judged them all. The fold above cannot: it added the refused tag up.
@@ -740,22 +748,15 @@ public class FinancialFactComparisonReader
                     _revenueTotalsOptIn,
                     refused,
                     year,
-                    period
+                    period,
+                    readings,
+                    excludeDisputedProvision: true
                 );
                 foreach (var stockId in banks)
                 {
                     if (refused.Contains(stockId))
                     {
-                        // The series keeps a tag whose report contradicts that it holds the line after the provision.
-                        // Nothing proves it revenue either, so it is not compared with other companies.
-                        if (
-                            judged.TryGetValue(stockId, out var stated)
-                            && (
-                                !AfterProvisionOf(stockId).ProvesAmountOf(stated)
-                                || AfterProvisionOf(stockId).Read(stated)
-                                    != BankRevenueReading.Unresolved
-                            )
-                        )
+                        if (judged.TryGetValue(stockId, out var stated))
                         {
                             best[stockId] = stated;
                             continue;
@@ -865,7 +866,8 @@ public class FinancialFactComparisonReader
                         _revenueTotalsOptIn,
                         signedIssuers,
                         year,
-                        period
+                        period,
+                        readings
                     )
                 )
                     if (BankSumProof.IsVerifiedNegativeRevenue(row))

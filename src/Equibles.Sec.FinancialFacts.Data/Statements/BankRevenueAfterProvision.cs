@@ -82,7 +82,10 @@ public sealed class BankRevenueAfterProvision
                 || evidence.GrossColumns.Contains(column)
                 || evidence.Amount(column, NetInterest) is not { } net
                 || evidence.Amount(column, Noninterest) is not { } other
-                || !evidence
+            )
+                return null;
+            if (
+                !evidence
                     .Facts(column, NetInterest)
                     .TrueForAll(f => ReferenceEquals(proof.RevenueInterest(f), f))
                 || !evidence

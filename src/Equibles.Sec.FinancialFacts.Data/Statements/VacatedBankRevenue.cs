@@ -26,8 +26,6 @@ internal sealed class VacatedBankRevenue(
 )
 {
     private readonly List<FinancialFact> _lines = [.. interest, .. other];
-    private readonly ILookup<BankSumEvidence.Column, decimal> _interest = ByColumn(interest);
-    private readonly ILookup<BankSumEvidence.Column, decimal> _other = ByColumn(other);
     private readonly ILookup<RevenuePeriod, FinancialFact> _sums = BankTopLine
         .Sums(interest, other)
         .ToLookup(RevenuePeriod.Of);
@@ -111,19 +109,21 @@ internal sealed class VacatedBankRevenue(
         var total = lines.Min(line => candidates.NetTotalBeside(line));
         var columns = lines.Select(f => new BankSumEvidence.Column(f)).ToHashSet();
         var dropped = tags.FindAll(tag =>
-            asOriginallyReported && tag.FiledDate > first.FiledDate
-            || !candidates.IsStandard(tag)
-                && (
-                    IsPart(tag)
-                    || !asOriginallyReported
-                        && lines.Exists(line =>
-                            line.FinancialConceptId == tag.FinancialConceptId
-                            && line.FiledDate >= tag.FiledDate
-                        )
-                )
+            OriginallyFiledAfter(tag)
+            || !candidates.IsStandard(tag) && (IsPart(tag) || IsOlderTag(tag))
         );
         var rest = Without(tags, dropped);
         return (rest.Count == 0 ? null : ByAuthority(rest)[0], dropped);
+
+        // An amendment can have the same filing date as the report it supersedes.
+        bool OriginallyFiledAfter(FinancialFact tag) =>
+            asOriginallyReported && !FiledBankRevenue.IsFiledBy(tag, first);
+
+        bool IsOlderTag(FinancialFact tag) =>
+            !asOriginallyReported
+            && lines.Exists(line =>
+                line.FinancialConceptId == tag.FinancialConceptId && line.FiledDate >= tag.FiledDate
+            );
 
         // A fee, or a figure the very report that proves the total states below it.
         bool IsPart(FinancialFact tag) =>
@@ -138,11 +138,11 @@ internal sealed class VacatedBankRevenue(
         if (asOriginallyReported)
         {
             var first = ByAuthority(versions)[0];
-            return first.FiledDate <= lines.Min(f => f.FiledDate) ? first : null;
+            return lines.All(line => FiledBankRevenue.IsFiledBy(first, line)) ? first : null;
         }
         return
             confirm(versions[0]) is { } sum
-            && IsWhole(sum)
+            && candidates.IsWholeSum(sum)
             && RevenuePeriod.Of(sum) == RevenuePeriod.Of(versions[0])
             ? sum
             : null;
@@ -263,33 +263,8 @@ internal sealed class VacatedBankRevenue(
             );
     }
 
-    private List<FinancialFact> SumsOf(RevenuePeriod period) => [.. _sums[period].Where(IsWhole)];
-
-    // Both lines of one filing, each at one amount there.
-    private bool IsWhole(FinancialFact sum)
-    {
-        if (
-            sum.BankParts is not { IsStated: false, IsVerifiedNegative: false } parts
-            || sum.Value <= 0m
-            || !CurrencyUnits.IsCurrency(sum.Unit)
-            || !FiledBankRevenue.IsFiled(sum)
-            || sum.FiledDate < sum.PeriodEnd
-        )
-            return false;
-        var column = new BankSumEvidence.Column(sum);
-        return new BankSumEvidence.Column(parts.NetInterestIncome) == column
-            && new BankSumEvidence.Column(parts.NoninterestIncome) == column
-            && parts.NetInterestIncome.DocumentId == parts.NoninterestIncome.DocumentId
-            && StatementQuarterDerivation.OneBasis(parts.NetInterestIncome, parts.NoninterestIncome)
-            && _interest[column].Distinct().Count() == 1
-            && _other[column].Distinct().Count() == 1;
-    }
-
-    private static ILookup<BankSumEvidence.Column, decimal> ByColumn(
-        IEnumerable<FinancialFact> line
-    ) =>
-        line.Where(FiledBankRevenue.IsFiled)
-            .ToLookup(f => new BankSumEvidence.Column(f), f => f.Value);
+    private List<FinancialFact> SumsOf(RevenuePeriod period) =>
+        [.. _sums[period].Where(candidates.IsWholeSum)];
 
     private IReadOnlyList<FinancialFact> ByAuthority(IEnumerable<FinancialFact> facts) =>
         FinancialFactSeriesShaper.ByAuthority(facts, priority, asOriginallyReported, null);

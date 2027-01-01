@@ -69,6 +69,62 @@ public sealed class BankRevenueCandidates(
             || AfterProvisionRevenue.Repeats(fact, ProvenLines[KeyOf(fact)])
         );
 
+    /// <summary>
+    /// Whether a comparison must withhold an unresolved repeat of a proven after-provision tag. The original amount is
+    /// evidence against the same tag and span only. Two documents from one accession cannot vouch for each other.
+    /// </summary>
+    public bool IsDisputedAfterProvisionRepeat(FinancialFact fact)
+    {
+        if (
+            AfterProvisionRevenue.IsEmpty
+            || fact.WorkedOutFrom != null
+            || !FiledBankRevenue.IsFiled(fact)
+            || ReadLines(fact) != BankRevenueReading.Unresolved
+        )
+            return false;
+        return ProvenLines[KeyOf(fact)]
+            .Any(line =>
+                FiledBankRevenue.IsFiledBy(line, fact)
+                && line.Source == fact.Source
+                && CompatibleDocument(line)
+            );
+
+        bool CompatibleDocument(FinancialFact line)
+        {
+            if (line.AccessionNumber != fact.AccessionNumber)
+                return true;
+            if (line.Form != fact.Form || line.FiledDate != fact.FiledDate)
+                return false;
+            return line.DocumentId == null
+                || fact.DocumentId == null
+                || line.DocumentId == fact.DocumentId;
+        }
+    }
+
+    /// <summary>Whether a positive sum has one filed amount for each of its components in a single document column.</summary>
+    public bool IsWholeSum(FinancialFact sum)
+    {
+        if (
+            sum.BankParts is not { IsStated: false, IsVerifiedNegative: false } parts
+            || sum.Value <= 0m
+            || !CurrencyUnits.IsCurrency(sum.Unit)
+        )
+            return false;
+        if (!FiledBankRevenue.IsFiled(sum) || sum.FiledDate < sum.PeriodEnd)
+            return false;
+        var column = new Column(sum);
+        var (interestLine, noninterestLine) = (parts.NetInterestIncome, parts.NoninterestIncome);
+        if (new Column(interestLine) != column || new Column(noninterestLine) != column)
+            return false;
+        if (
+            interestLine.DocumentId != noninterestLine.DocumentId
+            || !StatementQuarterDerivation.OneBasis(interestLine, noninterestLine)
+        )
+            return false;
+        return _interest[column].Select(f => f.Value).Distinct().Count() == 1
+            && _other[column].Select(f => f.Value).Distinct().Count() == 1;
+    }
+
     /// <summary>What the figure's own lines prove it to be, as <see cref="BankRevenueAfterProvision.Read"/> takes it.</summary>
     internal BankRevenueReading ReadLines(FinancialFact fact) => AfterProvisionRevenue.Read(fact);
 
@@ -118,7 +174,8 @@ public sealed class BankRevenueCandidates(
         )
             return null;
         var column = new Column(fact);
-        var (net, fees) = (_interest[column].ToList(), _other[column].ToList());
+        var net = _interest[column].Where(f => !NormalizedNetInterestIncome.IsDerived(f)).ToList();
+        var fees = _other[column].Where(f => !NormalizedNetInterestIncome.IsDerived(f)).ToList();
         List<FinancialFact> facts = [fact, .. net, .. fees];
         return
             net.Select(f => f.Value).Distinct().ToList() is [var interestAmount]
@@ -130,7 +187,5 @@ public sealed class BankRevenueCandidates(
     }
 
     private static ILookup<Column, FinancialFact> ByColumn(IEnumerable<FinancialFact> facts) =>
-        facts
-            .Where(f => FiledBankRevenue.IsFiled(f) && !NormalizedNetInterestIncome.IsDerived(f))
-            .ToLookup(f => new Column(f));
+        facts.Where(FiledBankRevenue.IsFiled).ToLookup(f => new Column(f));
 }

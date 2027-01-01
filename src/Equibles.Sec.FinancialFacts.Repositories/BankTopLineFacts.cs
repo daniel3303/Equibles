@@ -672,11 +672,27 @@ public static class BankTopLineFacts
     }
 
     /// <summary>Read the revenue components and their proof for a batch of issuers.</summary>
-    public static async Task<Dictionary<Guid, Components>> LoadMany(
+    public static Task<Dictionary<Guid, Components>> LoadMany(
         FinancialFactRepository financialFactRepository,
         FinancialConceptRepository financialConceptRepository,
         IReadOnlyCollection<Guid> issuerIds,
         CancellationToken cancellationToken = default
+    ) =>
+        LoadMany(
+            financialFactRepository,
+            financialConceptRepository,
+            issuerIds,
+            null,
+            cancellationToken
+        );
+
+    /// <summary>Read the batch with any proof readings already held for the same knowledge date.</summary>
+    public static async Task<Dictionary<Guid, Components>> LoadMany(
+        FinancialFactRepository financialFactRepository,
+        FinancialConceptRepository financialConceptRepository,
+        IReadOnlyCollection<Guid> issuerIds,
+        IReadOnlyDictionary<Guid, ProofReading> readings,
+        CancellationToken cancellationToken
     )
     {
         if (issuerIds.Count == 0)
@@ -690,7 +706,8 @@ public static class BankTopLineFacts
                 cancellationToken
             ),
             issuerIds,
-            cancellationToken
+            cancellationToken,
+            readings
         );
     }
 
@@ -710,7 +727,8 @@ public static class BankTopLineFacts
         FinancialFactRepository financialFactRepository,
         IReadOnlyCollection<ConceptKey> concepts,
         IReadOnlyCollection<Guid> issuerIds,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        IReadOnlyDictionary<Guid, ProofReading> readings = null
     )
     {
         var parts = Parts();
@@ -740,11 +758,15 @@ public static class BankTopLineFacts
             )
             .Select(p => p.Key)
             .ToList();
-        if (supported.Count != 0)
+        foreach (var id in supported)
+            if (readings?.TryGetValue(id, out var reading) == true)
+                components[id] = components[id].With(reading);
+        var unread = supported.FindAll(id => readings?.ContainsKey(id) != true);
+        if (unread.Count != 0)
             foreach (
                 var (id, reading) in await LoadProofReadings(
                     financialFactRepository,
-                    supported,
+                    unread,
                     cancellationToken
                 )
             )

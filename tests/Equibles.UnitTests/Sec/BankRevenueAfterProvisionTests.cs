@@ -320,6 +320,47 @@ public sealed class BankRevenueAfterProvisionTests : IDisposable
         (await Series(original: true)).Should().Contain("2021 Q1 400 2021-05-05");
     }
 
+    [Fact]
+    public async Task Comparison_KeepsTheSameAmountUnderADifferentTag()
+    {
+        await Seed(Bank + Again + "NETREV=380" + Unexplained);
+
+        (await Series()).Should().Contain("2021 Q1 380 2022-05-05");
+        (await Facts().CompareFinancialFact(["BANK"], "revenue", 2021, "Q1"))
+            .Should()
+            .Contain("$380,000");
+    }
+
+    [Fact]
+    public async Task Comparison_WithholdsASumAcrossDifferentDocuments()
+    {
+        await Seed(
+            Bank + Again + "NII=310 NONII=100" + Unexplained,
+            facts =>
+            {
+                foreach (var (_, fact) in facts.Where(f => f.Fact.FiledDate.Year == 2022))
+                    fact.DocumentId = Guid.NewGuid();
+            }
+        );
+
+        (await Series()).Should().Equal("2025 FullYear 2500 2026-03-05");
+        (await Facts().CompareFinancialFact(["BANK"], "revenue", 2021, "Q1"))
+            .Should()
+            .Contain("the filing does not confirm its tagged figure is total revenue");
+    }
+
+    [Fact]
+    public async Task OriginalReading_KeepsTheOriginalBasisBeforeASameDayAmendment()
+    {
+        const string amendment =
+            "\n0000000001-21-000002 10-Q/A 2021-05-05 2021-01-01 2021-03-31 2021 Q1 "
+            + "NII=300 NONII=100 IE=50 REV=450";
+        await Seed(Bank + amendment + Unexplained);
+
+        (await Series()).Should().Contain("2021 Q1 450 2021-05-05");
+        (await Series(original: true)).Should().Contain("2021 Q1 400 2021-05-05");
+    }
+
     // Only the later report proves what the first one tagged, so a reading of the first day keeps the tag.
     [Fact]
     public async Task AProof_IsNotKnownBeforeItsReport()
