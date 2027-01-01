@@ -16,7 +16,9 @@ namespace Equibles.Sec.FinancialFacts.HostedService.Services;
 
 /// <summary>
 /// Applies <see cref="FiledShareFigures"/> to an issuer's SEC facts. A figure it corrects is stored corrected and one it
-/// withholds is not stored; either way <see cref="FinancialFactRefusal"/> keeps it as filed.
+/// withholds is not stored; either way <see cref="FinancialFactRefusal"/> keeps it as filed. Only the lines of
+/// <see cref="FiledShareFigures.MayChange"/> are its to write, in the store and in the ledger alike: a US GAAP share
+/// count is read and left alone.
 /// </summary>
 /// <remarks>
 /// Every call judges the issuer's whole set at the filed values, which the store and the ledger hold between them, and
@@ -118,6 +120,12 @@ public class FiledShareGate
         var dbContext = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
         var concepts = await ConceptsRead(dbContext, cancellationToken);
         var conceptIds = concepts.Keys.ToList();
+        var changeable = concepts
+            .Where(concept =>
+                FiledShareFigures.MayChange(concept.Value.Taxonomy, concept.Value.Tag)
+            )
+            .Select(concept => concept.Key)
+            .ToList();
         var stored = (
             await dbContext
                 .Set<FinancialFact>()
@@ -136,7 +144,11 @@ public class FiledShareGate
             await dbContext
                 .Set<FinancialFactRefusal>()
                 .AsNoTracking()
-                .Where(row => row.EquityIssuerId == issuerId && Rules.Contains(row.Rule))
+                .Where(row =>
+                    row.EquityIssuerId == issuerId
+                    && Rules.Contains(row.Rule)
+                    && changeable.Contains(row.FinancialConceptId)
+                )
                 .ToListAsync(cancellationToken)
         ).ToLookup(row => FactKey.Of(row.ToFact()));
 
@@ -184,6 +196,7 @@ public class FiledShareGate
             // The precision an earlier read recorded, which Company Facts does not state.
             if (
                 fact.Decimals == null
+                && changeable.Contains(fact.FinancialConceptId)
                 && asFiled.TryGetValue(FactKey.Of(fact), out var filed)
                 && filed.Value == fact.Value
             )
@@ -226,10 +239,8 @@ public class FiledShareGate
                 continue;
             asFiled.Add(key, At(fact, FiledValue(key, fact)));
         }
-        foreach (var rows in ledger)
+        foreach (var rows in ledger.Where(rows => !stored.ContainsKey(rows.Key)))
         {
-            if (stored.ContainsKey(rows.Key))
-                continue;
             // A corrected figure has a stored fact; without one something else removed it, and it stays removed.
             var withheld = rows.FirstOrDefault(row => Corrected(row) == null)?.ToFact();
             if (
@@ -291,7 +302,8 @@ public class FiledShareGate
         {
             var concept = row.FinancialConcept;
             if (
-                !reported.TryGetValue(
+                !FiledShareFigures.MayChange(concept.Taxonomy, concept.Tag)
+                || !reported.TryGetValue(
                     (concept.Taxonomy, concept.Tag, row.Unit, row.PeriodStart, row.PeriodEnd),
                     out var filed
                 )

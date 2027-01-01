@@ -1,14 +1,10 @@
-using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.BusinessLogic;
-using Equibles.Sec.FinancialFacts.Data.Enums;
-using Equibles.Sec.FinancialFacts.Data.Models;
-using Equibles.Sec.FinancialFacts.Data.Statements;
 
 namespace Equibles.UnitTests.Sec;
 
 /// <summary>
-/// The readers that judge another figure by a stored weighted share count, and so decide differently now that
-/// <see cref="FiledShareFigures"/> stores the count at its proven size.
+/// The readers that judge another figure by a stored weighted share count, and so decide differently where
+/// <see cref="FiledShareFigures"/> stores an IFRS count at its proven size.
 /// </summary>
 public class FiledShareReadersTests
 {
@@ -97,56 +93,5 @@ public class FiledShareReadersTests
         (verdict.IsCorrected ? verdict.Corrected : verdict.Candidate.Value)
             .Should()
             .Be((decimal)expected);
-    }
-
-    // Income over shares proves a continuing figure to be the whole year's, which a count in thousands never could.
-    [Theory]
-    [InlineData(50_000, false)]
-    [InlineData(50_000_000, true)]
-    public void ContinuingOperationsEps_IsProvenByTheStoredCount(long shares, bool read)
-    {
-        string[] tags =
-        [
-            "IncomeLossFromContinuingOperationsPerDilutedShare",
-            "IncomeLossFromContinuingOperations",
-            "NetIncomeLoss",
-            "WeightedAverageNumberOfDilutedSharesOutstanding",
-            "NetIncomeLossAvailableToCommonStockholdersDiluted",
-        ];
-        var ids = tags.ToDictionary(tag => tag, _ => Guid.NewGuid());
-        var year = Fact(tags[0], 2m, "USD/shares");
-
-        var (facts, _) = ContinuingOperationsEps.Fold(
-            [],
-            [
-                year,
-                Fact(tags[1], 100_000_000m, "USD"),
-                Fact(tags[2], 100_000_000m, "USD"),
-                Fact(tags[3], shares, "shares"),
-                Fact(tags[4], 100_000_000m, "USD"),
-            ],
-            new ContinuingOperationsEps.Concepts(
-                ids.Select(pair => (pair.Value, FactTaxonomy.UsGaap, pair.Key))
-            ),
-            new Dictionary<Guid, int>()
-        );
-
-        facts.Contains(year).Should().Be(read);
-
-        FinancialFact Fact(string tag, decimal value, string unit) =>
-            new()
-            {
-                FinancialConceptId = ids[tag],
-                Unit = unit,
-                PeriodType = FactPeriodType.Duration,
-                PeriodStart = new DateOnly(2025, 1, 1),
-                PeriodEnd = new DateOnly(2025, 12, 31),
-                FiscalYear = 2025,
-                FiscalPeriod = SecFiscalPeriod.FullYear,
-                Value = value,
-                Form = DocumentType.TenK,
-                FiledDate = new DateOnly(2026, 2, 13),
-                AccessionNumber = "0000000001-26-000001",
-            };
     }
 }

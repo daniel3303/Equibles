@@ -14,6 +14,7 @@ using Equibles.Sec.FinancialFacts.Data.Statements;
 using Equibles.Sec.FinancialFacts.HostedService.Services;
 using Equibles.Sec.FinancialFacts.Repositories;
 using Equibles.Sec.Repositories;
+using FlexLabs.EntityFrameworkCore.Upsert;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -35,9 +36,26 @@ public class FiledShareGateTests(ParadeDbFixture fixture) : IAsyncLifetime
     private const string Negated = nameof(FiledShareRule.CorrectedLossPerShare);
     private const string Withheld = nameof(FiledShareRule.UnprovenLossPerShare);
 
-    private const string Shares = "WeightedAverageNumberOfDilutedSharesOutstanding";
-    private const string Eps = "EarningsPerShareDiluted";
-    private const string Profit = "NetIncomeLoss";
+    private const string Shares = "AdjustedWeightedAverageShares";
+    private const string Eps = "DilutedEarningsLossPerShare";
+    private const string Profit = "ProfitLossAttributableToOwnersOfParent";
+
+    private const string UsProfit = "NetIncomeLoss";
+    private const string UsDilutedEps = "EarningsPerShareDiluted";
+
+    private static readonly string[] UsEps =
+    [
+        "EarningsPerShareBasic",
+        UsDilutedEps,
+        "EarningsPerShareBasicAndDiluted",
+    ];
+
+    private static readonly string[] UsCounts =
+    [
+        "WeightedAverageNumberOfSharesOutstandingBasic",
+        "WeightedAverageNumberOfDilutedSharesOutstanding",
+        "WeightedAverageNumberOfShareOutstandingBasicAndDiluted",
+    ];
 
     private const string First = "0000000001-24-000001";
     private const string Second = "0000000001-25-000001";
@@ -90,7 +108,7 @@ public class FiledShareGateTests(ParadeDbFixture fixture) : IAsyncLifetime
 
         await Import(issuer, Recorded("companyfacts-tmc-share-figures.json"));
 
-        var earnings = (await Stored(issuer)).Where(figure => figure.Tag == Eps);
+        var earnings = (await Stored(issuer)).Where(figure => figure.Tag == UsDilutedEps);
         earnings.Should().HaveCount(11).And.OnlyContain(figure => figure.Value < 0);
         (await Ledger(issuer))
             .Should()
@@ -179,7 +197,7 @@ public class FiledShareGateTests(ParadeDbFixture fixture) : IAsyncLifetime
             .. Year(Second, 2024, -110, 2.2m, 50_000_000, "20-F"),
             new("ProfitLoss", 2024, Second, 115_000_000m, "20-F"),
             new(
-                "NetIncomeLossAttributableToNoncontrollingInterest",
+                "ProfitLossAttributableToNoncontrollingInterests",
                 2024,
                 Second,
                 5_000_000m,
@@ -396,18 +414,152 @@ public class FiledShareGateTests(ParadeDbFixture fixture) : IAsyncLifetime
             .Contain(new Figure(Shares, YearEnd(2024), Second, 50_000_000m));
     }
 
+    // The US filing of 2023 counts its shares in thousands and the next one proves it. Neither are the counts corrected
+    // for that, nor is the loss per share negated on what they would be, in any lane and however often it is read.
+    [Theory]
+    [InlineData("import")]
+    [InlineData("fill")]
+    [InlineData("archived")]
+    public async Task UsWeightedCounts_StayAsFiledAndProveNoSign_HoweverOftenTheyAreRead(
+        string lane
+    )
+    {
+        var issuer = await SeedIssuer("USGP", "0000000001");
+        var off = UsYear(First, -100, 2m, 50_000);
+        // Its own count proves the sign of this one, whatever the other filing tags.
+        var proven = UsYear(Second, -110, 2.2m, 50_000_000);
+
+        await Read();
+        var counts = await Counts();
+        var ledger = (await Ledger(issuer)).Select(row => (row.Id, row.RefusedAt)).ToList();
+        counts
+            .Select(fact => (fact.Accession, fact.Value))
+            .Should()
+            .BeEquivalentTo([
+                .. Enumerable.Repeat((First, 50_000m), 3),
+                .. Enumerable.Repeat((Second, 50_000_000m), 3),
+            ]);
+        (await Refusals(issuer))
+            .Should()
+            .BeEquivalentTo([
+                .. Enumerable.Repeat((First, 2m, Withheld), 3),
+                .. Enumerable.Repeat((Second, 2.2m, Negated), 3),
+            ]);
+        (await Stored(issuer))
+            .Where(figure => UsEps.Contains(figure.Tag))
+            .Select(figure => (figure.Accession, figure.Value))
+            .Should()
+            .Equal(Enumerable.Repeat((Second, -2.2m), 3));
+
+        await Read();
+        await ForceReplay(issuer);
+        await Read();
+
+        (await Counts()).Should().Equal(counts);
+        (await Ledger(issuer)).Select(row => (row.Id, row.RefusedAt)).Should().Equal(ledger);
+
+        async Task Read()
+        {
+            if (lane == "import")
+            {
+                await Import(issuer, Filings(off, proven));
+                return;
+            }
+            await Import(issuer, Filings(proven));
+            await Fill(
+                issuer,
+                [.. off.Select(fact => fact with { Form = "6-K" })],
+                lane == "archived" ? Guid.NewGuid() : null
+            );
+        }
+
+        async Task<List<(Guid Id, string Accession, decimal Value, int? Decimals)>> Counts()
+        {
+            await using var verify = fixture.CreateDbContext();
+            return (
+                await verify
+                    .Set<FinancialFact>()
+                    .Where(fact =>
+                        fact.EquityIssuerId == issuer.Id
+                        && UsCounts.Contains(fact.FinancialConcept.Tag)
+                    )
+                    .OrderBy(fact => fact.Id)
+                    .ToListAsync()
+            )
+                .Select(fact => (fact.Id, fact.AccessionNumber, fact.Value, fact.Decimals))
+                .ToList();
+        }
+    }
+
+    // Not even a ledger row of this gate's own rule makes it touch a US count: neither the row nor the fact beside it.
+    [Fact]
+    public async Task ALedgerRowOfAUsWeightedCount_IsNeitherReadNorLiftedNorGivenAPrecision()
+    {
+        var issuer = await SeedIssuer("USLG", "0000000001");
+        var filings = Filings(
+            UsYear(First, 100, 2m, 50_000),
+            UsYear(Second, 110, 2.2m, 50_000_000)
+        );
+        await Import(issuer, filings);
+        Guid rowId;
+        await using (var seed = fixture.CreateDbContext())
+        {
+            var count = await seed.Set<FinancialFact>()
+                .FirstAsync(fact =>
+                    fact.FinancialConcept.Tag == UsCounts[0] && fact.AccessionNumber == First
+                );
+            var row = new FinancialFactRefusal
+            {
+                EquityIssuerId = issuer.Id,
+                FinancialConceptId = count.FinancialConceptId,
+                Unit = count.Unit,
+                PeriodType = count.PeriodType,
+                PeriodStart = count.PeriodStart,
+                PeriodEnd = count.PeriodEnd,
+                Value = 50m,
+                Form = count.Form,
+                FiledDate = count.FiledDate,
+                AccessionNumber = First,
+                Rule = Count,
+                Evidence = """{"corrected":50000}""",
+                RefusedAt = DateTime.UtcNow,
+            };
+            seed.Add(row);
+            await seed.SaveChangesAsync();
+            rowId = row.Id;
+        }
+
+        var gate = new FiledShareGate(ScopeFactory(), NullLogger<FiledShareGate>.Instance);
+        var start = new DateOnly(2023, 1, 1);
+        var slot = (FactTaxonomy.UsGaap, UsCounts[0], "shares", start, YearEnd(2023));
+        var reported = new[] { slot }.ToDictionary(key => key, _ => (50m, (int?)0));
+        await gate.TakePrecision(issuer.Id, First, reported, CancellationToken.None);
+        await Import(issuer, filings);
+        await ForceReplay(issuer);
+        await Import(issuer, filings);
+
+        var left = (await Ledger(issuer)).Should().ContainSingle().Subject;
+        left.Id.Should().Be(rowId);
+        left.Evidence.Should().NotContain("decimals");
+        (await Stored(issuer))
+            .Should()
+            .Contain(new Figure(UsCounts[0], YearEnd(2023), First, 50_000m));
+    }
+
     private sealed record Stated(
         string Tag,
         int Year,
         string Accession,
         decimal Value,
-        string Form = "10-K",
+        string Form = "20-F",
         int? Decimals = null
     )
     {
+        public bool IsUs => Tag is UsProfit || UsEps.Contains(Tag) || UsCounts.Contains(Tag);
+
         public string Unit =>
-            Tag == Eps ? "USD/shares"
-            : Tag == Shares ? "shares"
+            Tag == Eps || UsEps.Contains(Tag) ? "USD/shares"
+            : Tag == Shares || UsCounts.Contains(Tag) ? "shares"
             : "USD";
 
         public DateOnly Filed => new(2000 + int.Parse(Accession[11..13]), 3, 1);
@@ -423,7 +575,7 @@ public class FiledShareGateTests(ParadeDbFixture fixture) : IAsyncLifetime
         decimal millions,
         decimal eps,
         decimal shares,
-        string form = "10-K"
+        string form = "20-F"
     ) =>
         [
             new(Profit, year, accession, millions * 1_000_000m, form),
@@ -431,39 +583,59 @@ public class FiledShareGateTests(ParadeDbFixture fixture) : IAsyncLifetime
             new(Shares, year, accession, shares, form),
         ];
 
+    // The same year in US GAAP, with every weighted count beside the earnings per share of its own line.
+    private static Stated[] UsYear(
+        string accession,
+        decimal millions,
+        decimal eps,
+        decimal shares,
+        string form = "10-K"
+    )
+    {
+        var year = 2000 + int.Parse(accession[11..13]) - 1;
+        return
+        [
+            new(UsProfit, year, accession, millions * 1_000_000m, form),
+            .. UsEps.Select(tag => new Stated(tag, year, accession, eps, form, 2)),
+            .. UsCounts.Select(tag => new Stated(tag, year, accession, shares, form, 0)),
+        ];
+    }
+
     private static CompanyFactsResponse Filings(params Stated[][] filings) =>
         new()
         {
-            Facts = new Dictionary<string, Dictionary<string, CompanyFactConcept>>
-            {
-                ["us-gaap"] = filings
-                    .SelectMany(filing => filing)
-                    .GroupBy(fact => fact.Tag)
-                    .ToDictionary(
-                        concept => concept.Key,
-                        concept => new CompanyFactConcept
-                        {
-                            Units = new Dictionary<string, List<CompanyFactValue>>
-                            {
-                                [concept.First().Unit] =
-                                [
-                                    .. concept.Select(fact => new CompanyFactValue
-                                    {
-                                        Start = new DateOnly(fact.Year, 1, 1),
-                                        End = YearEnd(fact.Year),
-                                        Val = fact.Value,
-                                        Accn = fact.Accession,
-                                        Fy = fact.Year,
-                                        Fp = "FY",
-                                        Form = fact.Form,
-                                        Filed = fact.Filed,
-                                    }),
-                                ],
-                            },
-                        }
-                    ),
-            },
+            Facts = filings
+                .SelectMany(filing => filing)
+                .GroupBy(fact => fact.IsUs ? "us-gaap" : "ifrs-full")
+                .ToDictionary(taxonomy => taxonomy.Key, taxonomy => Concepts(taxonomy)),
         };
+
+    private static Dictionary<string, CompanyFactConcept> Concepts(IEnumerable<Stated> facts) =>
+        facts
+            .GroupBy(fact => fact.Tag)
+            .ToDictionary(
+                concept => concept.Key,
+                concept => new CompanyFactConcept
+                {
+                    Units = new Dictionary<string, List<CompanyFactValue>>
+                    {
+                        [concept.First().Unit] =
+                        [
+                            .. concept.Select(fact => new CompanyFactValue
+                            {
+                                Start = new DateOnly(fact.Year, 1, 1),
+                                End = YearEnd(fact.Year),
+                                Val = fact.Value,
+                                Accn = fact.Accession,
+                                Fy = fact.Year,
+                                Fp = "FY",
+                                Form = fact.Form,
+                                Filed = fact.Filed,
+                            }),
+                        ],
+                    },
+                }
+            );
 
     private static CompanyFactsResponse Recorded(string name) =>
         JsonConvert.DeserializeObject<CompanyFactsResponse>(
@@ -507,14 +679,13 @@ public class FiledShareGateTests(ParadeDbFixture fixture) : IAsyncLifetime
         await using var write = fixture.CreateDbContext();
         foreach (var fact in facts)
         {
+            var taxonomy = fact.IsUs ? FactTaxonomy.UsGaap : FactTaxonomy.IfrsFull;
             var concept = await write
                 .Set<FinancialConcept>()
-                .FirstOrDefaultAsync(row =>
-                    row.Taxonomy == FactTaxonomy.UsGaap && row.Tag == fact.Tag
-                );
+                .FirstOrDefaultAsync(row => row.Taxonomy == taxonomy && row.Tag == fact.Tag);
             if (concept == null)
             {
-                concept = new FinancialConcept { Taxonomy = FactTaxonomy.UsGaap, Tag = fact.Tag };
+                concept = new FinancialConcept { Taxonomy = taxonomy, Tag = fact.Tag };
                 write.Add(concept);
                 await write.SaveChangesAsync();
             }
@@ -544,10 +715,14 @@ public class FiledShareGateTests(ParadeDbFixture fixture) : IAsyncLifetime
         var gate = new FiledShareGate(ScopeFactory(), NullLogger<FiledShareGate>.Instance);
         await using (await hold.Hold(issuer.Id, CancellationToken.None))
         {
-            write.AddRange(
-                await gate.JudgeFills(issuer.Id, fills, archived, CancellationToken.None)
-            );
-            await write.SaveChangesAsync();
+            var kept = await gate.JudgeFills(issuer.Id, fills, archived, CancellationToken.None);
+            if (kept.Count > 0)
+                await write
+                    .Set<FinancialFact>()
+                    .UpsertRange(kept)
+                    .On(FinancialFactStorage.ConflictKey)
+                    .NoUpdate()
+                    .RunAsync();
         }
     }
 

@@ -11,8 +11,9 @@ namespace Equibles.Sec.FinancialFacts.Data.Models;
 /// A fact refused at ingestion: a balance its own filings prove impossible
 /// (<see cref="Statements.BalanceSheetEvaluator"/>) or most other filings outvote the scale of, a European report's
 /// per-share figure stated a thousand or a million times too large (<see cref="Statements.PerShareScaleRule"/>), an SEC
-/// filing's share count off by its scale or loss per share without its sign (<see cref="Statements.FiledShareRule"/>),
-/// or one stored from a text the reader refuses (<see cref="Statements.UnreadableFigureRule"/>). One row per reason.
+/// filing's IFRS share count off by its scale or loss per share without its sign
+/// (<see cref="Statements.FiledShareRule"/>), or one stored from a text the reader refuses
+/// (<see cref="Statements.UnreadableFigureRule"/>). One row per reason.
 /// Holds the whole refused fact, so the refusal can be reproduced and, when later evidence lifts every reason, the fact
 /// restored, after the fact itself is gone.
 /// </summary>

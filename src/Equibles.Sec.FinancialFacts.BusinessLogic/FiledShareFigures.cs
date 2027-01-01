@@ -8,9 +8,10 @@ using Equibles.Sec.FinancialFacts.Data.Statements;
 namespace Equibles.Sec.FinancialFacts.BusinessLogic;
 
 /// <summary>
-/// Two mistakes SEC filers make in their own XBRL. A weighted average share count tagged without the scale its statement
-/// prints it in: Royal Bank of Canada's 40-F for fiscal 2018 tags 1,450,485 diluted shares for the year, in thousands. And a
-/// loss per share tagged positive, because the line is called "loss per share": TMC the metals company, every year.
+/// Two mistakes SEC filers make in their own XBRL. An IFRS weighted average share count tagged without the scale its
+/// statement prints it in: Royal Bank of Canada's 40-F for fiscal 2018 tags 1,450,485 diluted shares for the year, in
+/// thousands. And a loss per share tagged positive, because the line is called "loss per share": TMC the metals
+/// company, every year. US GAAP share counts are evidence as filed and never changed (<see cref="MayChange"/>).
 /// </summary>
 /// <remarks>
 /// Judged on an issuer's figures as filed, all at once, so the verdicts never depend on which filing was read first.
@@ -254,6 +255,17 @@ public static partial class FiledShareFigures
     private static partial Regex SecAccession();
 
     /// <summary>
+    /// True for a line a verdict may change: earnings per share, and an IFRS weighted share count. A US GAAP count is
+    /// evidence at the size its filing tags, and no figure is judged at any other size of it.
+    /// </summary>
+    public static bool MayChange(FactTaxonomy taxonomy, string tag) =>
+        Lines.TryGetValue((taxonomy, tag), out var line)
+        && (
+            line.Kind == Kind.Earnings
+            || (line.Kind == Kind.Shares && taxonomy == FactTaxonomy.IfrsFull)
+        );
+
+    /// <summary>
     /// The verdicts on one issuer's figures. <paramref name="asFiled"/> holds its facts of <see cref="ConceptsRead"/>,
     /// each at the value its filing tags, whatever is stored; a fact without a verdict stays as filed.
     /// </summary>
@@ -286,27 +298,31 @@ public static partial class FiledShareFigures
             .Select(period => new Period([.. period]))
             .ToList();
 
-        var counts = JudgeCounts(periods, splits);
-        var corrected = counts.ToDictionary<FiledShareVerdict, FinancialFact, decimal>(
-            verdict => verdict.Fact,
-            verdict => verdict.Corrected.Value,
-            ReferenceEqualityComparer.Instance
-        );
+        var counts = JudgeCounts(periods, concepts, splits);
+        var corrected = new Dictionary<FinancialFact, decimal>(ReferenceEqualityComparer.Instance);
+        foreach (var (verdict, size) in counts)
+            corrected.Add(verdict.Fact, size);
         var misSigned = MisSignedOwners(asFiled, concepts);
         return
         [
-            .. counts,
+            .. counts.Select(count => count.Verdict),
             .. periods.SelectMany(period => JudgeEarnings(period, corrected, misSigned)),
         ];
     }
 
-    private static List<FiledShareVerdict> JudgeCounts(
+    // Each verdict with the size it proves, which a count always has.
+    private static List<(FiledShareVerdict Verdict, decimal Size)> JudgeCounts(
         List<Period> periods,
+        IReadOnlyDictionary<Guid, (FactTaxonomy Taxonomy, string Tag)> concepts,
         IReadOnlyCollection<StockSplit> splits
     )
     {
         var counts = periods.SelectMany(period => period.Counts()).ToList();
         var suspects = counts
+            .Where(count =>
+                concepts[count.Shares.FinancialConceptId] is var concept
+                && MayChange(concept.Taxonomy, concept.Tag)
+            )
             .Select(count => (Count: count, Factor: FactorOf(count.Ratio)))
             .Where(suspect =>
                 suspect.Factor != null
@@ -316,7 +332,7 @@ public static partial class FiledShareFigures
         if (suspects.Count == 0)
             return [];
         var proven = counts.Where(count => IsNear(count.Ratio, 1m)).ToList();
-        var verdicts = new List<FiledShareVerdict>();
+        var verdicts = new List<(FiledShareVerdict Verdict, decimal Size)>();
         foreach (var (count, factor) in suspects)
         {
             var fact = count.Shares;
@@ -353,16 +369,19 @@ public static partial class FiledShareFigures
                 .FirstOrDefault();
             if (witness != null)
                 verdicts.Add(
-                    new FiledShareVerdict(
-                        fact,
-                        FiledShareRule.CorrectedShareCount,
-                        right,
-                        count.Profit,
-                        count.Earnings,
-                        fact,
-                        fact.Value,
-                        count.Ratio,
-                        new FiledShareWitness(witness.Shares, witness.Profit, witness.Earnings)
+                    (
+                        new FiledShareVerdict(
+                            fact,
+                            FiledShareRule.CorrectedShareCount,
+                            right,
+                            count.Profit,
+                            count.Earnings,
+                            fact,
+                            fact.Value,
+                            count.Ratio,
+                            new FiledShareWitness(witness.Shares, witness.Profit, witness.Earnings)
+                        ),
+                        right
                     )
                 );
         }
@@ -630,7 +649,8 @@ public static partial class FiledShareFigures
 /// <summary>
 /// A figure that is not stored as filed: <paramref name="Corrected"/> is what is stored instead, or null where nothing
 /// is. <paramref name="Ratio"/> is profit over earnings per share over the shares, which a count is judged by as filed
-/// and earnings per share at <paramref name="SharesRead"/>, the count after its own correction.
+/// and earnings per share at <paramref name="SharesRead"/>: a US GAAP count as filed, an IFRS one after its own
+/// correction.
 /// </summary>
 public sealed record FiledShareVerdict(
     FinancialFact Fact,

@@ -10,20 +10,26 @@ using Newtonsoft.Json;
 namespace Equibles.UnitTests.Sec;
 
 /// <summary>
-/// SEC filings that tag a weighted share count without its scale (Royal Bank of Canada's 40-F for fiscal 2018) or a loss
-/// per share without its sign (TMC the metals company), and the figures that only look like either.
+/// SEC filings that tag an IFRS weighted share count without its scale (Royal Bank of Canada's 40-F for fiscal 2018)
+/// or a loss per share without its sign (TMC the metals company), and the figures that only look like either.
 /// </summary>
 public class FiledShareFiguresTests
 {
     private const string Basic = "WeightedAverageNumberOfSharesOutstandingBasic";
     private const string Diluted = "WeightedAverageNumberOfDilutedSharesOutstanding";
+    private const string BasicAndDiluted = "WeightedAverageNumberOfShareOutstandingBasicAndDiluted";
     private const string BasicEps = "EarningsPerShareBasic";
     private const string DilutedEps = "EarningsPerShareDiluted";
+    private const string BasicAndDilutedEps = "EarningsPerShareBasicAndDiluted";
     private const string Parent = "NetIncomeLoss";
     private const string Total = "ProfitLoss";
     private const string Minority = "NetIncomeLossAttributableToNoncontrollingInterest";
     private const string Discontinued = "IncomeLossFromDiscontinuedOperationsNetOfTax";
     private const string Preferred = "PreferredStockDividendsIncomeStatementImpact";
+
+    private const string IfrsParent = "ProfitLossAttributableToOwnersOfParent";
+    private const string IfrsEps = "DilutedEarningsLossPerShare";
+    private const string IfrsDiluted = "AdjustedWeightedAverageShares";
 
     private const string First = "0000000001-24-000001";
     private const string Second = "0000000001-25-000001";
@@ -77,8 +83,8 @@ public class FiledShareFiguresTests
     public void Judge_CountAnotherFilingProvesAtItsSize_IsCorrected(long filed, long expected)
     {
         var verdict = Judge([
-                .. Year(First, 2023, profit: 100_000_000m, eps: 2m, shares: filed),
-                .. Year(Second, 2024, profit: 110_000_000m, eps: 2.2m, shares: 50_000_000m),
+                .. IfrsYear(First, 2023, profit: 100_000_000m, eps: 2m, shares: filed),
+                .. IfrsYear(Second, 2024, profit: 110_000_000m, eps: 2.2m, shares: 50_000_000m),
             ])
             .Should()
             .ContainSingle()
@@ -92,14 +98,14 @@ public class FiledShareFiguresTests
     // The ratio is exact, but it does not say which of the three figures is wrong.
     [Fact]
     public void Judge_CountNoOtherFilingProves_IsLeft() =>
-        Judge(Year(First, 2023, 100_000_000m, 2m, 50_000m)).Should().BeEmpty();
+        Judge(IfrsYear(First, 2023, 100_000_000m, 2m, 50_000m)).Should().BeEmpty();
 
     // Kentucky First Federal tags its profit a thousand times too large beside the right shares.
     [Fact]
     public void Judge_CountAnotherFilingProvesAsFiled_IsLeft() =>
         Judge([
-                .. Year(First, 2023, 100_000_000_000m, 2m, 50_000_000m),
-                .. Year(Second, 2024, 110_000_000m, 2.2m, 50_000_000m),
+                .. IfrsYear(First, 2023, 100_000_000_000m, 2m, 50_000_000m),
+                .. IfrsYear(Second, 2024, 110_000_000m, 2.2m, 50_000_000m),
             ])
             .Should()
             .BeEmpty();
@@ -107,9 +113,9 @@ public class FiledShareFiguresTests
     [Fact]
     public void Judge_CountProvenAtBothSizes_IsLeft() =>
         Judge([
-                .. Year(First, 2023, 100_000_000m, 2m, 50_000m),
-                .. Year(Second, 2024, 110_000_000m, 2.2m, 50_000_000m),
-                .. Year("0000000001-26-000001", 2024, 110_000m, 2.2m, 50_000m),
+                .. IfrsYear(First, 2023, 100_000_000m, 2m, 50_000m),
+                .. IfrsYear(Second, 2024, 110_000_000m, 2.2m, 50_000_000m),
+                .. IfrsYear("0000000001-26-000001", 2024, 110_000m, 2.2m, 50_000m),
             ])
             .Should()
             .BeEmpty();
@@ -120,9 +126,9 @@ public class FiledShareFiguresTests
     {
         FinancialFact[] facts =
         [
-            .. Year(First, 2023, 100_000_000m, 0.10m, 1_000_000_000m),
+            .. IfrsYear(First, 2023, 100_000_000m, 0.10m, 1_000_000_000m),
             // The new count beside earnings per share still on the old basis.
-            .. Year(Second, 2024, 100_000_000m, 0.10m, 1_000_000m),
+            .. IfrsYear(Second, 2024, 100_000_000m, 0.10m, 1_000_000m),
         ];
         var consolidation = new StockSplit
         {
@@ -139,8 +145,8 @@ public class FiledShareFiguresTests
     public void Judge_CountProvenAcrossASplit_IsCorrected() =>
         Judge(
                 [
-                    .. Year(First, 2023, 100_000_000m, 2m, 50_000m),
-                    .. Year(Second, 2024, 110_000_000m, 0.22m, 500_000_000m),
+                    .. IfrsYear(First, 2023, 100_000_000m, 2m, 50_000m),
+                    .. IfrsYear(Second, 2024, 110_000_000m, 0.22m, 500_000_000m),
                 ],
                 new StockSplit
                 {
@@ -160,8 +166,8 @@ public class FiledShareFiguresTests
     [InlineData(0.10, true)]
     public void Judge_SmallEarnings_ProveNoScale(double eps, bool corrected) =>
         Judge([
-                .. Year(First, 2023, 50_000_000m * (decimal)eps, (decimal)eps, 50_000m),
-                .. Year(Second, 2024, 110_000_000m, 2.2m, 50_000_000m),
+                .. IfrsYear(First, 2023, 50_000_000m * (decimal)eps, (decimal)eps, 50_000m),
+                .. IfrsYear(Second, 2024, 110_000_000m, 2.2m, 50_000_000m),
             ])
             .Should()
             .HaveCount(corrected ? 1 : 0);
@@ -169,8 +175,8 @@ public class FiledShareFiguresTests
     [Fact]
     public void Judge_WitnessOfADistantPeriod_ProvesNothing() =>
         Judge([
-                .. Year(First, 2021, 100_000_000m, 2m, 50_000m),
-                .. Year(Second, 2024, 110_000_000m, 2.2m, 50_000_000m),
+                .. IfrsYear(First, 2021, 100_000_000m, 2m, 50_000m),
+                .. IfrsYear(Second, 2024, 110_000_000m, 2.2m, 50_000_000m),
             ])
             .Should()
             .BeEmpty();
@@ -194,10 +200,10 @@ public class FiledShareFiguresTests
         bool proven
     )
     {
-        var quarter = Year(First, 2023, 100_000_000m, 2m, 50_000m);
+        var quarter = IfrsYear(First, 2023, 100_000_000m, 2m, 50_000m);
         foreach (var fact in quarter)
             fact.PeriodEnd = new DateOnly(2023, 3, 31);
-        var other = Year(Second, 2023, 110_000_000m, 2.2m, 50_000_000m);
+        var other = IfrsYear(Second, 2023, 110_000_000m, 2.2m, 50_000_000m);
         foreach (var fact in other)
             (fact.PeriodStart, fact.PeriodEnd) = (DateOnly.Parse(start), DateOnly.Parse(end));
 
@@ -215,8 +221,8 @@ public class FiledShareFiguresTests
     public void Judge_LossPerShareBesideACountOffByItsScale_IsSizedAtTheCorrectedCount()
     {
         var verdicts = Judge([
-            .. Year(First, 2023, -100_000_000m, 2m, 50_000m),
-            .. Year(Second, 2024, -110_000_000m, -2.2m, 50_000_000m),
+            .. IfrsYear(First, 2023, -100_000_000m, 2m, 50_000m),
+            .. IfrsYear(Second, 2024, -110_000_000m, -2.2m, 50_000_000m),
         ]);
 
         verdicts
@@ -226,6 +232,76 @@ public class FiledShareFiguresTests
                 (FiledShareRule.CorrectedShareCount, (decimal?)50_000_000m),
                 (FiledShareRule.CorrectedLossPerShare, -2m),
             ]);
+    }
+
+    // The same filings in US GAAP, whose weighted counts this rule reads and never changes.
+    [Theory]
+    [InlineData(Diluted, DilutedEps)]
+    [InlineData(Basic, BasicEps)]
+    [InlineData(BasicAndDiluted, BasicAndDilutedEps)]
+    public void Judge_UsWeightedCountAnotherFilingProvesAtAnotherSize_IsLeft(
+        string count,
+        string perShare
+    )
+    {
+        foreach (var filed in new[] { 50m, 50_000m, 50_000_000_000m, 50_000_000_000_000m })
+            Judge([
+                    .. UsYear(First, 2023, count, perShare, 100_000_000m, 2m, filed),
+                    .. UsYear(Second, 2024, count, perShare, 110_000_000m, 2.2m, 50_000_000m),
+                ])
+                .Should()
+                .BeEmpty();
+    }
+
+    // The corrected count would prove the sign. At the one the filing tags nothing does, so nothing is negated on it.
+    [Theory]
+    [InlineData(Diluted, DilutedEps)]
+    [InlineData(Basic, BasicEps)]
+    [InlineData(BasicAndDiluted, BasicAndDilutedEps)]
+    public void Judge_LossPerShareBesideAUsCountOffByItsScale_IsWithheldAtTheFiledCount(
+        string count,
+        string perShare
+    )
+    {
+        var verdict = Judge([
+                .. UsYear(First, 2023, count, perShare, -100_000_000m, 2m, 50_000m),
+                .. UsYear(Second, 2024, count, perShare, -110_000_000m, -2.2m, 50_000_000m),
+            ])
+            .Should()
+            .ContainSingle()
+            .Subject;
+
+        verdict.Rule.Should().Be(FiledShareRule.UnprovenLossPerShare);
+        verdict.Corrected.Should().BeNull();
+        verdict.SharesRead.Should().Be(50_000m);
+    }
+
+    // Only a total is tagged, which the earnings per share need not divide: left as filed, as without any count.
+    [Fact]
+    public void Judge_LossPerShareOfATotalBesideAUsCountOffByItsScale_IsLeft()
+    {
+        var loss = UsYear(First, 2023, Diluted, DilutedEps, -100_000_000m, 2m, 50_000m);
+        loss[0].FinancialConceptId = Ids[(FactTaxonomy.UsGaap, Total)];
+
+        Judge([.. loss, .. Year(Second, 2024, -110_000_000m, -2.2m, 50_000_000m)])
+            .Should()
+            .BeEmpty();
+    }
+
+    // A count another filing contradicts says nothing against the one beside this loss.
+    [Fact]
+    public void Judge_LossPerShareProvenByItsOwnUsCount_IsNegatedWhateverOtherFilingsTag()
+    {
+        var verdict = Judge([
+                .. Year(First, 2023, -100_000_000m, 2m, 50_000_000m),
+                .. Year(Second, 2024, -110_000_000m, -2.2m, 50_000m),
+            ])
+            .Should()
+            .ContainSingle()
+            .Subject;
+
+        verdict.Fact.AccessionNumber.Should().Be(First);
+        verdict.Corrected.Should().Be(-2m);
     }
 
     // The sign is wrong or the figure is: the positive one is not shown, and nothing is made up for it.
@@ -485,11 +561,34 @@ public class FiledShareFiguresTests
         decimal profit,
         decimal eps,
         decimal shares
+    ) => UsYear(accession, year, Diluted, DilutedEps, profit, eps, shares);
+
+    private static List<FinancialFact> UsYear(
+        string accession,
+        int year,
+        string count,
+        string perShare,
+        decimal profit,
+        decimal eps,
+        decimal shares
     ) =>
         [
             Fact(accession, year, Parent, profit),
-            Fact(accession, year, DilutedEps, eps, "USD/shares"),
-            Fact(accession, year, Diluted, shares, "shares"),
+            Fact(accession, year, perShare, eps, "USD/shares"),
+            Fact(accession, year, count, shares, "shares"),
+        ];
+
+    private static List<FinancialFact> IfrsYear(
+        string accession,
+        int year,
+        decimal profit,
+        decimal eps,
+        decimal shares
+    ) =>
+        [
+            Fact(accession, year, IfrsParent, profit, "USD", FactTaxonomy.IfrsFull),
+            Fact(accession, year, IfrsEps, eps, "USD/shares", FactTaxonomy.IfrsFull),
+            Fact(accession, year, IfrsDiluted, shares, "shares", FactTaxonomy.IfrsFull),
         ];
 
     private static FinancialFact Fact(
@@ -497,11 +596,12 @@ public class FiledShareFiguresTests
         int year,
         string tag,
         decimal value,
-        string unit = "USD"
+        string unit = "USD",
+        FactTaxonomy taxonomy = FactTaxonomy.UsGaap
     ) =>
         new()
         {
-            FinancialConceptId = Ids[(FactTaxonomy.UsGaap, tag)],
+            FinancialConceptId = Ids[(taxonomy, tag)],
             Unit = unit,
             PeriodType = FactPeriodType.Duration,
             PeriodStart = new DateOnly(year, 1, 1),
