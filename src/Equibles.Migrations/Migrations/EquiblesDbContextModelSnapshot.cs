@@ -7758,8 +7758,17 @@ namespace Equibles.Migrations.Migrations
                     b.Property<int>("ChunkAttempts")
                         .HasColumnType("integer");
 
+                    b.Property<DateTime?>("ChunkReplayAwaitingEmbeddingAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime?>("ChunkReplayFailedAt")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<DateTime?>("ChunkedAt")
                         .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("ChunkerVersion")
+                        .HasColumnType("integer");
 
                     b.Property<Guid>("ContentId")
                         .HasColumnType("uuid");
@@ -7870,6 +7879,11 @@ namespace Equibles.Migrations.Migrations
 
                     b.HasIndex("DocumentType");
 
+                    b.HasIndex("Id")
+                        .HasDatabaseName("IX_Document_ChunkReplayAwaitingEmbedding")
+                        .HasFilter("\"ChunkReplayAwaitingEmbeddingAt\" IS NOT NULL")
+                        .HasAnnotation("Npgsql:CreatedConcurrently", true);
+
                     b.HasIndex("ReportedStatementsContentId");
 
                     b.HasIndex("ReportedStatementsStatus");
@@ -7897,6 +7911,12 @@ namespace Equibles.Migrations.Migrations
 
                     b.HasIndex("DocumentType", "TradingPlansVersion", "ReportingDate")
                         .HasDatabaseName("IX_Document_TradingPlansRead")
+                        .HasAnnotation("Npgsql:CreatedConcurrently", true);
+
+                    b.HasIndex("DocumentType", "ChunkerVersion", "ReportingDate", "Id")
+                        .IsDescending(false, false, true, false)
+                        .HasDatabaseName("IX_Document_ChunkReplay")
+                        .HasFilter("\"ChunkedAt\" IS NOT NULL")
                         .HasAnnotation("Npgsql:CreatedConcurrently", true);
 
                     b.HasIndex(new[] { "DocumentType", "NormalizedContentVersion", "NormalizedContentAttempts", "ReportingDate", "Id" }, "IX_Document_NormalizationBackfill")
