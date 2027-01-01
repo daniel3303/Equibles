@@ -56,5 +56,7 @@ internal sealed record BankLineReading(
             : null;
 
     public BankLineReading Less(BankLineReading other) =>
-        other == null ? null : new(Value - other.Value, HalfUnit + other.HalfUnit, [.. Facts, .. other.Facts]);
+        other == null
+            ? null
+            : new(Value - other.Value, HalfUnit + other.HalfUnit, [.. Facts, .. other.Facts]);
 }

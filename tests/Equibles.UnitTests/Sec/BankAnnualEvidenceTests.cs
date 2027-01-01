@@ -388,10 +388,7 @@ public sealed class BankAnnualEvidenceTests : IDisposable
 
         measures.BasisOf(revenue[0]).Should().Be(BankRevenueBasis.AfterProvision);
         measures.BasisOf(revenue[1]).Should().BeNull();
-        measures
-            .Compare(revenue[2], revenue[1])
-            .Should()
-            .Be(BankMeasureComparison.Unconfirmed);
+        measures.Compare(revenue[2], revenue[1]).Should().Be(BankMeasureComparison.Unconfirmed);
     }
 
     [Fact]
@@ -488,17 +485,16 @@ public sealed class BankAnnualEvidenceTests : IDisposable
             recorded =>
             {
                 foreach (
-                    var (tag, fact) in recorded.Where(f => f.Tag != RecordedBankQuarters.Tags["REV"])
+                    var (tag, fact) in recorded.Where(f =>
+                        f.Tag != RecordedBankQuarters.Tags["REV"]
+                    )
                 )
                     fact.DocumentId =
                         isSplit && tag == RecordedBankQuarters.Tags["GROSS"] ? other : one;
             }
         );
 
-        measures
-            .BasisOf(years[2021])
-            .Should()
-            .Be(isSplit ? null : BankRevenueBasis.BeforeInterest);
+        measures.BasisOf(years[2021]).Should().Be(isSplit ? null : BankRevenueBasis.BeforeInterest);
     }
 
     // Interest expense takes no part in the net sum, so its coarse precision explains nothing there.

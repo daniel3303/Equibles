@@ -155,7 +155,8 @@ internal sealed class BankAnnualBasis(
     )
     {
         var column = new Column(filed);
-        return StatesOneSplit(filed)
+        return
+            StatesOneSplit(filed)
             && IsOneDocument([
                 filed,
                 .. _interest[column],
@@ -219,8 +220,7 @@ internal sealed class BankAnnualBasis(
         /// <summary>Whether an interest expense too small to see beside the rounding leaves both measures open.</summary>
         public bool IsAmbiguous => FitsNet && FitsBeforeInterest && !HasNoExpense;
 
-        public bool IsExact =>
-            Total.Value == Net?.Value || Total.Value == BeforeInterest?.Value;
+        public bool IsExact => Total.Value == Net?.Value || Total.Value == BeforeInterest?.Value;
 
         public IReadOnlyList<BankRevenueBasis> Measures()
         {

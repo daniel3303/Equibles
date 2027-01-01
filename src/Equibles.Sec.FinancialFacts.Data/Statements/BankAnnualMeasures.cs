@@ -182,10 +182,7 @@ public sealed class BankAnnualMeasures
             : BankMeasureComparison.Unquestioned;
     }
 
-    private BankRevenueBasis? Own(
-        FinancialFact annual,
-        IReadOnlyList<BankRevenueBasis> stated
-    )
+    private BankRevenueBasis? Own(FinancialFact annual, IReadOnlyList<BankRevenueBasis> stated)
     {
         var basis = _basis.Classify(annual) ?? _stated(annual);
         if (basis == null && BankAnnualBasis.FiledTotal(annual) is { } filed)
@@ -257,8 +254,7 @@ public sealed class BankAnnualMeasures
 
         bool Agrees(FinancialFact fact) =>
             fact.FinancialConceptId == filed.FinancialConceptId
-                ? fact.Value == filed.Value
-                    && !_basis.Contradicts(fact, _named, _interestIncome)
+                ? fact.Value == filed.Value && !_basis.Contradicts(fact, _named, _interestIncome)
                 // Another tag may state the other measure, never another amount of this one.
                 : fact.Value == filed.Value || !lent.Intersect(Proven(fact)).Any();
     }
