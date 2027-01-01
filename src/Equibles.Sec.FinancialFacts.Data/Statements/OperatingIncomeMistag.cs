@@ -495,7 +495,19 @@ public static class OperatingIncomeMistag
         // no rows, and read every filer's for the date (9 ms a column on prod).
         var otherCosts = CostsOf(all.Where(k => k.DimensionsKey == ""));
         var presented =
-            presentedCharges ?? all.Where(f => false).Select(f => new PresentedCharge());
+            presentedCharges
+            ?? all.Where(f => false)
+                .Select(f => new PresentedCharge
+                {
+                    EquityIssuerId = f.EquityIssuerId,
+                    AccessionNumber = f.AccessionNumber,
+                    PeriodStart = f.PeriodStart,
+                    PeriodEnd = f.PeriodEnd,
+                    Currency = f.Unit,
+                    Revenue = f.Value,
+                    Costs = f.Value,
+                    Charge = f.Value,
+                });
         return Stated(consolidated)
             .Where(c => c.Fact.Value > 0 && incomeIds.Contains(c.Fact.FinancialConceptId))
             .Where(c =>
