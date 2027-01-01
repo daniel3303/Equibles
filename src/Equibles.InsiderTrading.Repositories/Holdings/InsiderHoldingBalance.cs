@@ -49,6 +49,9 @@ internal sealed class InsiderHoldingBalance
     /// </summary>
     public string NotedVehicle { get; init; }
 
+    /// <summary>A footnote-only row it ran through names nobody exactly, whatever the others name.</summary>
+    public bool HasUnnamedRow { get; init; }
+
     /// <summary>Every holder those notes word, exactly or not: they prove none.</summary>
     public IReadOnlySet<string> NotedHolders { get; init; } = new HashSet<string>();
 

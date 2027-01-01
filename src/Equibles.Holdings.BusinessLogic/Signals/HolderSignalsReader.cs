@@ -7,6 +7,7 @@ using Equibles.Holdings.BusinessLogic.Intelligence;
 using Equibles.Holdings.BusinessLogic.Signals.Models;
 using Equibles.Holdings.Data.Models;
 using Equibles.Holdings.Repositories;
+using Equibles.Holdings.Repositories.Models;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Memory;
 
@@ -30,13 +31,15 @@ public class HolderSignalsReader
     private readonly InstitutionalHolderRepository _holderRepository;
     private readonly EquityIssuerRepository _issuerRepository;
     private readonly IMemoryCache _memoryCache;
+    private readonly RankedSecurityDirectory _rankedSecurities;
 
     public HolderSignalsReader(
         HolderSignalsRepository signalsRepository,
         InstitutionalHoldingRepository holdingRepository,
         InstitutionalHolderRepository holderRepository,
         EquityIssuerRepository issuerRepository,
-        IMemoryCache memoryCache
+        IMemoryCache memoryCache,
+        RankedSecurityDirectory rankedSecurities = null
     )
     {
         _signalsRepository = signalsRepository;
@@ -44,6 +47,8 @@ public class HolderSignalsReader
         _holderRepository = holderRepository;
         _issuerRepository = issuerRepository;
         _memoryCache = memoryCache;
+        _rankedSecurities =
+            rankedSecurities ?? new RankedSecurityDirectory(issuerRepository, holdingRepository);
     }
 
     /// <summary>The newest closed quarter computed with signals and when; null before the first.</summary>
@@ -111,6 +116,8 @@ public class HolderSignalsReader
     /// <summary>
     /// The primary listings of one closed quarter ranked by <paramref name="sort"/>: only listings
     /// enough filers hold rank, and crowding only those whose share count divides their holders.
+    /// Conviction counts filers by the issuer among their ten largest, so it leaves out the trusts
+    /// whose count is several funds'. Only what may rank on the market boards today ranks here.
     /// </summary>
     public async Task<List<StockSignalsRankingRow>> RankQuarter(
         DateOnly reportDate,
@@ -118,56 +125,125 @@ public class HolderSignalsReader
         CancellationToken cancellationToken = default
     )
     {
-        var key = string.Create(
-            CultureInfo.InvariantCulture,
-            $"holdings:holder-signals-rank:{reportDate:O}:{sort}"
+        var ranked = await LoadRanking(reportDate, sort, cancellationToken);
+        // Checked apart from the cached order, which a change of the directory does not move.
+        var current = await _rankedSecurities.Current(
+            ranked.Select(row => row.Security),
+            cancellationToken
         );
-        var state = await _signalsRepository
+        return ranked.Where(row => current.Contains(row.Security)).ToList();
+    }
+
+    private async Task<List<StockSignalsRankingRow>> LoadRanking(
+        DateOnly reportDate,
+        StockSignalsSort sort,
+        CancellationToken cancellationToken
+    )
+    {
+        var signalsComputedAt = await _signalsRepository
             .GetSignalQuarters(HolderCostBasisCalculator.FirstVersion)
             .AsNoTracking()
             .Where(state => state.ReportDate == reportDate)
             .Select(state => state.ComputedAt)
             .FirstOrDefaultAsync(cancellationToken);
-        if (state == null)
+        if (signalsComputedAt == null)
             return [];
+        MarketRankingVersion rankingVersion = null;
+        if (sort == StockSignalsSort.Conviction)
+        {
+            // This order also reads the quarter's ranking rows, which are rebuilt on their own.
+            var ranking = await _holdingRepository.GetMarketRankingState(
+                reportDate,
+                previous: null,
+                combined: false,
+                cancellationToken
+            );
+            if (!ranking.CanCache)
+                return await BuildRanking(reportDate, sort, cancellationToken);
+            rankingVersion = ranking.Version;
+        }
         return await _memoryCache.GetOrCreateAsync(
-            $"{key}:{state.Value.Ticks.ToString(CultureInfo.InvariantCulture)}",
-            async entry =>
+            (nameof(RankQuarter), reportDate, sort, signalsComputedAt, rankingVersion),
+            entry =>
             {
                 entry.AbsoluteExpirationRelativeToNow = CacheDuration;
-                var rows = await _signalsRepository
-                    .GetPrimaryListings(reportDate)
-                    .AsNoTracking()
-                    .ToListAsync(cancellationToken);
-                var ranked = sort switch
-                {
-                    StockSignalsSort.Crowding => rows.Where(row =>
-                            StockHolderSignalsMath.RankedCrowding(row) != null
-                        )
-                        .OrderByDescending(row => StockHolderSignalsMath.RankedCrowding(row))
-                        .ThenByDescending(row => row.Value)
-                        .ThenBy(row => row.EquityIssuerId)
-                        .ToList(),
-                    _ => rows.Where(StockHolderSignalsCalculator.Ranks)
-                        .OrderByDescending(row => row.ConvictionHolders)
-                        .ThenByDescending(row => row.Value)
-                        .ThenBy(row => row.EquityIssuerId)
-                        .ToList(),
-                };
-                var names = await IssuerNames(
-                    ranked.Select(row => row.EquityIssuerId).ToList(),
-                    cancellationToken
-                );
-                return ranked
-                    .Where(row => names.ContainsKey(row.EquityIssuerId))
-                    .Select(row => new StockSignalsRankingRow(
-                        row,
-                        names[row.EquityIssuerId].Ticker,
-                        names[row.EquityIssuerId].Name
-                    ))
-                    .ToList();
+                return BuildRanking(reportDate, sort, cancellationToken);
             }
         );
+    }
+
+    private async Task<List<StockSignalsRankingRow>> BuildRanking(
+        DateOnly reportDate,
+        StockSignalsSort sort,
+        CancellationToken cancellationToken
+    )
+    {
+        var rows = await _signalsRepository
+            .GetPrimaryListings(reportDate)
+            .AsNoTracking()
+            .ToListAsync(cancellationToken);
+        var ranked = sort switch
+        {
+            StockSignalsSort.Crowding => rows.Where(row =>
+                    StockHolderSignalsMath.RankedCrowding(row) != null
+                )
+                .OrderByDescending(row => StockHolderSignalsMath.RankedCrowding(row))
+                .ThenByDescending(row => row.Value)
+                .ThenBy(row => row.EquityIssuerId)
+                .ToList(),
+            _ => rows.Where(StockHolderSignalsCalculator.Ranks)
+                .OrderByDescending(row => row.ConvictionHolders)
+                .ThenByDescending(row => row.Value)
+                .ThenBy(row => row.EquityIssuerId)
+                .ToList(),
+        };
+        var names = await IssuerNames(
+            ranked.Select(row => row.EquityIssuerId).ToList(),
+            cancellationToken
+        );
+        var leftOut =
+            sort == StockSignalsSort.Conviction
+                ? await TrustsOfSeveralLines(reportDate, cancellationToken)
+                : new HashSet<Guid>();
+        return ranked
+            .Where(row =>
+                names.ContainsKey(row.EquityIssuerId) && !leftOut.Contains(row.EquityIssuerId)
+            )
+            .Select(row => new StockSignalsRankingRow(
+                row,
+                names[row.EquityIssuerId].Ticker,
+                names[row.EquityIssuerId].Name,
+                names[row.EquityIssuerId].ProductListingId
+            ))
+            .ToList();
+    }
+
+    // The fund issuers with more than one ranked line, whose conviction count belongs to none of
+    // them. A company stays whatever its listed notes are worth: what it is decides, not the value.
+    // The quarter's own rows count, ended funds included, since their holders are in the count; for
+    // a quarter nobody ranked yet, the lines the issuer has ever listed do.
+    private async Task<IReadOnlySet<Guid>> TrustsOfSeveralLines(
+        DateOnly reportDate,
+        CancellationToken cancellationToken
+    )
+    {
+        var ranked = _holdingRepository
+            .Get13FRankingRows(reportDate, combined: false)
+            .Select(row => row.EquityIssuerId);
+        var lines = await ranked.AnyAsync(cancellationToken)
+            ? ranked
+            : _issuerRepository
+                .GetSecurities()
+                .Where(security =>
+                    security.Listings.Any(listing => listing.MarketCountryCode == "US")
+                )
+                .Select(security => security.EquityIssuerId);
+        var severalLines = await lines
+            .GroupBy(issuerId => issuerId)
+            .Where(issuer => issuer.Count() > 1)
+            .Select(issuer => issuer.Key)
+            .ToListAsync(cancellationToken);
+        return await _rankedSecurities.FundIssuers(severalLines, cancellationToken);
     }
 
     /// <summary>The signal row key of a requested ticker: null for the primary listing.</summary>
@@ -359,29 +435,48 @@ public class HolderSignalsReader
             .ToList();
     }
 
-    internal async Task<Dictionary<Guid, (string Ticker, string Name, Guid? SectorId)>> IssuerNames(
-        IReadOnlyCollection<Guid> issuerIds,
-        CancellationToken cancellationToken
-    )
+    // ProductListingId is the main line where that is an exchange-traded product.
+    internal async Task<
+        Dictionary<Guid, (string Ticker, string Name, Guid? SectorId, Guid? ProductListingId)>
+    > IssuerNames(IReadOnlyCollection<Guid> issuerIds, CancellationToken cancellationToken)
     {
-        var names = new Dictionary<Guid, (string, string, Guid?)>();
+        var names = new Dictionary<Guid, (string, string, Guid?, Guid?)>();
         foreach (var chunk in issuerIds.Chunk(5_000))
         {
             var rows = await _issuerRepository
                 .GetAll()
                 .AsNoTracking()
                 .Where(issuer => chunk.Contains(issuer.Id))
-                .Select(issuer => new
+                .Select(issuer => new NamedIssuer
                 {
-                    issuer.Id,
-                    issuer.Name,
-                    UsEquityDirectory.MainLine(issuer).Ticker,
-                    issuer.Industry.SectorId,
+                    Id = issuer.Id,
+                    Name = issuer.Name,
+                    Ticker = UsEquityDirectory.MainLine(issuer).Ticker,
+                    SectorId = issuer.Industry.SectorId,
+                    MainLineId = UsEquityDirectory.MainLine(issuer).Id,
+                    IsProduct =
+                        UsEquityDirectory.MainLine(issuer).IsReferenceListed
+                        || UsEquityDirectory.MainLine(issuer).WasReferenceListed,
                 })
                 .ToListAsync(cancellationToken);
             foreach (var row in rows)
-                names[row.Id] = (row.Ticker, row.Name, row.SectorId);
+                names[row.Id] = (
+                    row.Ticker,
+                    row.Name,
+                    row.SectorId,
+                    row.IsProduct ? row.MainLineId : null
+                );
         }
         return names;
+    }
+
+    private sealed class NamedIssuer
+    {
+        public Guid Id { get; init; }
+        public string Name { get; init; }
+        public string Ticker { get; init; }
+        public Guid? SectorId { get; init; }
+        public Guid? MainLineId { get; init; }
+        public bool IsProduct { get; init; }
     }
 }

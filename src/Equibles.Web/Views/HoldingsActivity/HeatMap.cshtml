@@ -3,21 +3,25 @@
 
 @{
     ViewData["Title"] = "13F Conviction Heat Map";
-    ViewData["Description"] = "Institutional conviction heat map — bubble chart showing 13F filer conviction scores per stock.";
+    ViewData["Description"] = "Institutional conviction heat map — bubble chart showing 13F filer conviction scores per stock and ETF.";
 }
 
 <div class="max-w-6xl mx-auto px-6 py-12">
     <page-header title="13F Conviction Heat Map">
-            Each bubble is a stock. X = number of 13F filers, Y = conviction score, size = total institutional value.
+            Each bubble is a stock or an ETF, each ETF on its own. X = number of 13F filers, Y = conviction score, size = total institutional value.
         </page-header>
 
-    @if (Model.AvailableDates.Count < 2) {
+    <partial name="_PendingQuarter" model='("HeatMap", (Equibles.Web.ViewModels.Holdings.QuarterlySelectionViewModel)Model)' />
+
+    @if (Model.IsPendingSelected) {
+        @* The note above is the whole answer. *@
+    } else if (Model.AvailableDates.Count < 2) {
         <partial name="_EmptyStateCard" model='(IconName: "fire", Heading: "Not enough data", Message: "At least two quarters of 13F filings are required for the heat map.")' />
     } else {
         <div class="mb-4 text-sm">
             <div class="flex flex-wrap items-center gap-x-5 gap-y-2">
                 <partial name="_ReportDateSelector" model='("heatmap-date", "HeatMap", "", (Equibles.Web.ViewModels.Holdings.QuarterlySelectionViewModel)Model)' />
-                <div class="shrink-0 whitespace-nowrap"><span class="text-base-content/60">Stocks:</span> <strong>@Model.Points.Count.ToString("N0")</strong></div>
+                <div class="shrink-0 whitespace-nowrap"><span class="text-base-content/60">Stocks and ETFs:</span> <strong>@Model.Points.Count.ToString("N0")</strong></div>
                 <div class="shrink-0 whitespace-nowrap"><span class="text-base-content/60">13F Universe:</span> <strong>@Model.TotalUniverseFilers.ToString("N0") filers</strong></div>
             </div>
         </div>
@@ -123,7 +127,7 @@
                 type: 'bubble',
                 data: {
                     datasets: [{
-                        label: 'Stocks',
+                        label: 'Stocks and ETFs',
                         data: points,
                         backgroundColor: points.map(p => scoreColor(p.y)),
                         borderColor: points.map(p => scoreColor(p.y).replace('/ 0.6', '/ 1')),

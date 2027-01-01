@@ -3,6 +3,7 @@ using Equibles.CommonStocks.Data.Models;
 using Equibles.CorporateActions.Data.Models;
 using Equibles.Data;
 using Equibles.InsiderTrading.Data.Models;
+using Equibles.InsiderTrading.Repositories;
 using Equibles.InsiderTrading.Repositories.Holdings;
 using Equibles.InsiderTrading.Repositories.Holdings.Models;
 using Microsoft.EntityFrameworkCore;
@@ -46,8 +47,18 @@ internal static class InsiderSharesAsOfLoader
             var issuers = await LoadIssuers(dbContext, chunk, cancellationToken);
             foreach (var issuer in rows.GroupBy(row => row.EquityIssuerId))
             {
+                // An amended trade no original could be told for counts nowhere.
+                var counted = issuer
+                    .GroupBy(row => (row.InsiderOwnerId, InsiderFilingFamilies.KeyOf(row)))
+                    .SelectMany(family =>
+                    {
+                        var accessions = family.Select(row => row.AccessionNumber).ToHashSet();
+                        return family.Where(row =>
+                            !InsiderFilingFamilies.IsUnresolved(row, accessions)
+                        );
+                    });
                 // A row without an accession stands alone.
-                var filings = issuer
+                var filings = counted
                     .GroupBy(row => (row.InsiderOwnerId, row.AccessionNumber ?? row.Id.ToString()))
                     .Select(filing =>
                     {
@@ -59,6 +70,7 @@ internal static class InsiderSharesAsOfLoader
                             OwnerName = owner.Name,
                             ReportingOwners = attribution?.ReportingOwners,
                             Notes = attribution?.HoldingNotes,
+                            Family = InsiderFilingFamilies.KeyOf(filing.First()),
                             Rows = filing.ToList(),
                         };
                     })
@@ -115,6 +127,11 @@ internal static class InsiderSharesAsOfLoader
                 SecurityTitle = row.SecurityTitle,
                 AccessionNumber = row.AccessionNumber,
                 TransactionOrder = row.TransactionOrder,
+                FilingForm = row.FilingForm,
+                IsAmendment = row.IsAmendment,
+                OriginalFilingDate = row.OriginalFilingDate,
+                SupersededAccessionNumber = row.SupersededAccessionNumber,
+                RepeatOfAccessionNumber = row.RepeatOfAccessionNumber,
                 SecurityKind = row.SecurityKind,
             })
             .ToListAsync(cancellationToken);

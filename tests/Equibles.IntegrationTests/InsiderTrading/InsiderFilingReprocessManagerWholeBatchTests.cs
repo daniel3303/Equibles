@@ -19,7 +19,8 @@ using FileContent = Equibles.Media.Data.Models.FileContent;
 namespace Equibles.IntegrationTests.InsiderTrading;
 
 /// <summary>
-/// The re-read reaches every stored filing, with rows or without, and commits a batch whole.
+/// The re-read reaches every stored filing, with rows or without, loses no filing of a batch to
+/// another writer, and never runs twice at once.
 /// </summary>
 [Collection(ParadeDbCollection.Name)]
 public class InsiderFilingReprocessManagerWholeBatchTests : ParadeDbMcpTestBase
@@ -35,7 +36,8 @@ public class InsiderFilingReprocessManagerWholeBatchTests : ParadeDbMcpTestBase
             <securityTitle><value>Common Stock</value></securityTitle>
             <transactionDate><value>2024-06-14</value></transactionDate>
             <transactionCoding><transactionCode>P</transactionCode></transactionCoding>
-            <transactionAmounts><transactionShares><value>1000</value></transactionShares><transactionPricePerShare><value>55</value></transactionPricePerShare></transactionAmounts>
+            <transactionAmounts><transactionShares><value>1000</value></transactionShares><transactionPricePerShare><value>55</value></transactionPricePerShare><transactionAcquiredDisposedCode><value>A</value></transactionAcquiredDisposedCode></transactionAmounts>
+            <postTransactionAmounts><sharesOwnedFollowingTransaction><value>5000</value></sharesOwnedFollowingTransaction></postTransactionAmounts>
             <ownershipNature><directOrIndirectOwnership><value>I</value></directOrIndirectOwnership><natureOfOwnership><value>See footnote</value><footnoteId id="F1"/></natureOfOwnership></ownershipNature>
           </nonDerivativeTransaction></nonDerivativeTable>
           <footnotes><footnote id="F1">Held by the Insider Family Trust.</footnote></footnotes>
@@ -46,9 +48,14 @@ public class InsiderFilingReprocessManagerWholeBatchTests : ParadeDbMcpTestBase
         : base(fixture) { }
 
     [Fact]
-    public async Task Run_AStaleMarkerOfAFilingWithoutRows_ReadsItsNotesAndAdvancesIt()
+    public async Task Run_AStaleMarkerOfAFilingWithoutTrades_ReadsItsSignersAndAdvancesIt()
     {
-        await Store(Row(FirstAccession, TransactionCode.IngestMarker), Cached(FirstAccession));
+        var table = Xml.IndexOf("<nonDerivativeTable>", StringComparison.Ordinal);
+        var empty = Xml[..table] + "<nonDerivativeTable/></ownershipDocument>";
+        await Store(
+            Row(FirstAccession, TransactionCode.IngestMarker),
+            Cached(FirstAccession, empty)
+        );
 
         var result = await Run();
 
@@ -57,8 +64,25 @@ public class InsiderFilingReprocessManagerWholeBatchTests : ParadeDbMcpTestBase
         (await verify.Set<InsiderTransaction>().SingleAsync())
             .ParserVersion.Should()
             .Be(InsiderTransaction.CurrentParserVersion);
-        var filing = await verify.Set<InsiderFiling>().SingleAsync();
-        filing.HoldingNotes.Should().ContainKey("F1");
+        (await verify.Set<InsiderFiling>().SingleAsync())
+            .ReportingOwners.Should()
+            .ContainSingle(owner => owner.Cik == "1");
+    }
+
+    [Fact]
+    public async Task Run_AMarkerStandsForATradeNoPlanRestores_ReadsItsNotesAndStaysDue()
+    {
+        await Store(Row(FirstAccession, TransactionCode.IngestMarker), Cached(FirstAccession));
+
+        var result = await Run();
+
+        result.FamiliesHeld.Should().Be(1);
+        result.RowsAdded.Should().Be(0);
+        await using var verify = Fixture.CreateDbContext();
+        (await verify.Set<InsiderTransaction>().SingleAsync())
+            .ParserVersion.Should()
+            .BeLessThan(InsiderTransaction.CurrentParserVersion);
+        (await verify.Set<InsiderFiling>().SingleAsync()).HoldingNotes.Should().ContainKey("F1");
     }
 
     [Fact]
@@ -215,17 +239,20 @@ public class InsiderFilingReprocessManagerWholeBatchTests : ParadeDbMcpTestBase
             SecurityTitle = code == TransactionCode.IngestMarker ? null : "Common Stock",
             SecurityKind = InsiderSecurityKind.NonDerivative,
             FilingForm = InsiderOwnershipForm.Form4,
-            ParserVersion = InsiderTransaction.CurrentParserVersion - 1,
+            NatureOfOwnership = code == TransactionCode.IngestMarker ? null : "See footnote",
+            PricePerShare = 55m,
+            ReportedPricePerShare = 55m,
+            ParserVersion = InsiderTransaction.HoldingAttributionParserVersion - 1,
         };
 
-    private static InsiderFiling Cached(string accession) =>
+    private static InsiderFiling Cached(string accession, string xml = Xml) =>
         new()
         {
             AccessionNumber = accession,
             FilingForm = InsiderOwnershipForm.Form4,
             CaptureStatus = InsiderFilingCaptureStatus.Captured,
-            UncompressedSize = Xml.Length,
-            Content = Content(accession, GzipCompressor.Compress(Encoding.UTF8.GetBytes(Xml))),
+            UncompressedSize = xml.Length,
+            Content = Content(accession, GzipCompressor.Compress(Encoding.UTF8.GetBytes(xml))),
         };
 
     private static File Content(string name, byte[] bytes) =>

@@ -51,10 +51,12 @@ public class InsiderTransaction
     /// filing names; v16 re-reads ADS ratios whose share noun is followed by a comma
     /// ("represents 20 ordinary shares, par value ..."); v17 stores every reporting owner and the
     /// notes on a holding by id on the filing (<see cref="InsiderFiling.ReportingOwners"/>,
-    /// <see cref="InsiderFiling.HoldingNotes"/>), which prove that two owners report one holding;
-    /// v18 keeps beside those notes the ones that define a short name they use.
+    /// <see cref="InsiderFiling.HoldingNotes"/>), which prove that two owners report one holding; v18
+    /// reads dates written with a time zone, whose trades were dropped, and reconciles every original
+    /// with its amendments trade by trade, so the re-read restores what an amendment of one trade had
+    /// deleted; v19 keeps beside the notes on a holding the ones that define a short name they use.
     /// </summary>
-    public const int CurrentParserVersion = 18;
+    public const int CurrentParserVersion = 19;
 
     /// <summary>The first parser version that stores who signed a filing and its notes by id.</summary>
     public const int HoldingAttributionParserVersion = 17;
@@ -148,10 +150,10 @@ public class InsiderTransaction
 
     /// <summary>
     /// For rows from a Form 3/A, 4/A, or 5/A: the filing date of the ORIGINAL report the
-    /// amendment restates (the XML's <c>dateOfOriginalSubmission</c>). Drives
-    /// section-scoped supersession: transaction rows replace transactions and
-    /// holding snapshots replace holdings. A late-arriving original or older
-    /// chained amendment retains any section the amendment did not restate. Null
+    /// amendment restates (the XML's <c>dateOfOriginalSubmission</c>). Drives the
+    /// pairing: a trade replaces the trade it restates, and a holdings table
+    /// replaces the earlier holdings of that table. A late-arriving original or older
+    /// chained amendment retains every trade the amendment did not restate. Null
     /// on non-amendment rows and on amendments whose XML omits the element.
     /// </summary>
     public DateOnly? OriginalFilingDate { get; set; }
@@ -177,7 +179,9 @@ public class InsiderTransaction
     /// same trade can arrive under several accessions. Every filing is real and kept; trade
     /// lists and sums read only rows with no repeat (<c>ExcludeRepeatedReports</c>), while
     /// position readers keep them, since a repeated row's balance is still that filing's balance.
-    /// Set by <c>InsiderRepeatedReports</c>.
+    /// Set by <c>InsiderRepeatedReports</c>. An amended trade that no original trade could be told
+    /// for names another filing of its own family here (<c>InsiderFamilyReconciliation</c>); position
+    /// readers leave that kind out as well (<c>InsiderFamilyBalances</c>).
     /// </summary>
     [MaxLength(32)]
     public string RepeatOfAccessionNumber { get; set; }
@@ -261,6 +265,25 @@ public class InsiderTransaction
     /// </summary>
     [NotMapped]
     public decimal? ExercisePrice { get; set; }
+
+    /// <summary>
+    /// The trade's <c>transactionShares</c> as filed, read at parse time. <see cref="Shares"/> is 0
+    /// when the amount is missing, malformed or below one share, so only this tells a filed zero
+    /// (an amendment cancelling a trade) from those; never stored.
+    /// </summary>
+    [NotMapped]
+    public decimal? FiledShares { get; set; }
+
+    /// <summary>
+    /// The balance after the trade as filed, read at parse time and null where none is stated, which
+    /// <see cref="SharesOwnedAfter"/> stores as 0; never stored.
+    /// </summary>
+    [NotMapped]
+    public decimal? FiledSharesAfter { get; set; }
+
+    /// <summary>The derivative row's expiration date, read at parse time; never stored.</summary>
+    [NotMapped]
+    public DateOnly? ExpirationDate { get; set; }
 
     public DateTime CreationTime { get; set; } = DateTime.UtcNow;
 }

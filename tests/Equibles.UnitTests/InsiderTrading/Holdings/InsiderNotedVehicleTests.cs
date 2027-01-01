@@ -299,6 +299,90 @@ public class InsiderNotedVehicleTests
     private static InsiderHoldingsCount Count(params InsiderHoldingsFiling[] filings) =>
         RecordedInsiderFilings.Count(filings);
 
+    [Fact]
+    public void Count_ARowWithoutNotesInAnotherClass_TakesNoVehicleFromTheFirst()
+    {
+        var notes = new Dictionary<string, string>
+        {
+            ["F1"] = "The shares are held by the Alder Family Trust.",
+        };
+        var unnoted = OfClass("B", Held(3_000, "F1"));
+        unnoted.OwnershipNatureFootnoteIds = [];
+        var count = Count(
+            Filing("2026-05-01", notes, OfClass("A", Held(12_000, "F1")), unnoted),
+            // Restates the trust's Class B block: were the unnoted row its own, this would replace it.
+            Filing(
+                "2026-06-01",
+                notes,
+                OfClass("A", Held(12_000, "F1")),
+                OfClass("B", Held(700, "F1"))
+            )
+        );
+
+        count.Should().Be(new InsiderHoldingsCount(15_700, 12_700));
+    }
+
+    [Fact]
+    public void Count_OneFilingSpellsItsPointerTwoWays_FollowsOneRunningBalance()
+    {
+        var notes = new Dictionary<string, string>
+        {
+            ["F1"] = "The shares are held by a family trust.",
+        };
+        var first = Held(101_973, "F1").Bought(101_973);
+        first.NatureOfOwnership = "See footnote (1)";
+        var second = Held(102_000, "F1").Bought(27);
+        second.NatureOfOwnership = "See Footnotes";
+
+        Count(Filing("2026-05-01", notes, first, second)).Shares.Should().Be(102_000);
+    }
+
+    [Fact]
+    public void Count_RowsAreListedNewestFirst_ClosesAtTheNewestTradeDay()
+    {
+        var notes = new Dictionary<string, string>
+        {
+            ["F1"] = "The shares are held by the Alder Family Trust.",
+        };
+        var filing = Filing(
+            "2026-05-10",
+            notes,
+            Held(8_000, "F1").Sold(1_000),
+            Held(9_000, "F1").Sold(1_000)
+        );
+        filing.Rows[1].TransactionDate = filing.Rows[0].TransactionDate.AddDays(-1);
+
+        Count(filing).Should().Be(new InsiderHoldingsCount(8_000, 8_000));
+    }
+
+    [Fact]
+    public void Count_AnAmendmentAddsAnotherNamedVehicle_KeepsTheOriginalsVehicle()
+    {
+        var notes = new Dictionary<string, string>
+        {
+            ["F1"] = "The shares are held by the Alder Family Trust.",
+            ["F2"] = "The shares are held by the Birch Family Trust.",
+        };
+        var original = Filing("2026-05-01", notes, Held(10_000, "F1"));
+        var amendment = Filing("2026-05-20", notes, Held(4_000, "F2"));
+        amendment.Rows[0].IsAmendment = true;
+
+        var count = Count(OfFamily(original), OfFamily(amendment));
+
+        count.Should().Be(new InsiderHoldingsCount(14_000, 14_000));
+    }
+
+    private static InsiderHoldingsFiling OfFamily(InsiderHoldingsFiling filing) =>
+        new()
+        {
+            OwnerCik = filing.OwnerCik,
+            OwnerName = filing.OwnerName,
+            ReportingOwners = filing.ReportingOwners,
+            Notes = filing.Notes,
+            Rows = filing.Rows,
+            Family = "one report",
+        };
+
     private static InsiderHoldingsFiling FamilyTrust(long owned) =>
         Filing(
             "2026-05-01",

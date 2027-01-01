@@ -66,21 +66,15 @@ public class InsiderTradingFilingProcessor : IFilingProcessor
         var transactionRepository =
             scope.ServiceProvider.GetRequiredService<InsiderTransactionRepository>();
 
-        // An accession is "known" when its own parsed rows or a current-version
-        // non-section marker exists. A supersession claim never makes the whole
-        // original known: older wholesale deletion may have removed a section the
-        // amendment did not restate, so replay must be allowed to restore it.
+        // An accession is "known" when it has a row of its own, a marker included: the re-read
+        // brings a stale marker up to date from its stored XML. A supersession claim never makes an
+        // original known: older wholesale deletion may have removed rows the amendment did not
+        // restate, so replay must be allowed to restore them.
         var candidates = accessionNumbers.ToList();
         var knownByOwnRows = await transactionRepository
             .GetAll()
             .IgnoreQueryFilters()
-            .Where(t =>
-                candidates.Contains(t.AccessionNumber)
-                && (
-                    t.TransactionCode != TransactionCode.IngestMarker
-                    || t.ParserVersion >= InsiderTransaction.CurrentParserVersion
-                )
-            )
+            .Where(t => candidates.Contains(t.AccessionNumber))
             .Select(t => t.AccessionNumber)
             .Distinct()
             .ToListAsync();
@@ -206,127 +200,59 @@ public class InsiderTradingFilingProcessor : IFilingProcessor
         var ownershipForm = InsiderFilingParser.ParseOwnershipForm(filing.Form);
         await StampFilingForm(filingRepository, filing.AccessionNumber, ownershipForm);
 
-        var transactions = InsiderFilingParser.ParseTransactions(
+        var incoming = InsiderFamilyMember.Incoming(
             root,
             owner,
             companyId,
             filing,
-            isAmendment
+            staleIngestMarkers
         );
+        foreach (var (position, date) in incoming.Dropped)
+            _logger.LogWarning(
+                "{Form} {AccessionNumber} for {Ticker}: trade at position {Position} left out, its date {TransactionDate} cannot be read",
+                filing.Form,
+                filing.AccessionNumber,
+                companyTicker,
+                position,
+                date
+            );
 
-        // EDGAR lists newest-first, so an amendment routinely lands before its
-        // original. Drop only the original sections that the amendment actually
-        // restated; an ownership-only amendment cannot suppress transaction rows.
+        // The family queries compare authoritative form families. Resolve rows stored before the
+        // family was recorded from their captured SEC XML first, or a live filing racing the replay
+        // could leave a same-family legacy row permanently duplicated.
         if (!isAmendment)
         {
-            var removedCount = await RemoveSupersededOriginalSections(
+            await ResolveLegacyClaimForms(
+                transactionRepository,
+                filingRepository,
+                fileManager,
+                filing.AccessionNumber,
+                _logger
+            );
+            await PrepareLegacyOriginalCandidates(
                 transactionRepository,
                 filingRepository,
                 fileManager,
                 owner,
                 companyId,
-                filing,
-                ownershipForm,
-                companyTicker,
-                transactions
+                filing.FilingDate,
+                _logger
             );
-            if (removedCount > 0 && transactions.Count == 0)
-            {
-                await CaptureFilingXml(root, filing, filingRepository, fileManager);
-                await SaveIngestMarker(
-                    transactionRepository,
-                    staleIngestMarkers,
-                    owner,
-                    companyId,
-                    filing,
-                    isAmendment: false,
-                    originalFilingDate: null
-                );
-                await FilingIngestTombstones.Clear(
-                    tombstoneRepository,
-                    filing.AccessionNumber,
-                    _logger
-                );
-                return false;
-            }
+            await ReleaseClaimsOfEarlierAmendments(transactionRepository, filing);
         }
-
-        var originalFilingDate = isAmendment
-            ? InsiderFilingParser.ParseDateOfOriginalSubmission(root)
-            : null;
-        string supersededAccession = null;
-
-        if (isAmendment && originalFilingDate.HasValue)
+        else if (incoming.OriginalFilingDate is { } originalFilingDate)
         {
-            // The v8 migration initializes legacy rows to Unknown. Resolve only the
-            // relevant original/amendment candidates from their captured SEC XML before
-            // the family-scoped queries run, or a live amendment racing the replay could
-            // leave a same-family legacy row permanently duplicated.
             await ResolveLegacyAmendmentCandidates(
                 transactionRepository,
                 filingRepository,
                 fileManager,
                 owner,
                 companyId,
-                originalFilingDate.Value,
+                originalFilingDate,
                 _logger
             );
-
-            // A newer amendment wins only for sections it also carries. An older
-            // transaction correction still matters when the newer amendment
-            // restates holdings alone.
-            var newerAmendmentRows = await transactionRepository
-                .GetAmendmentsOfOriginal(owner, companyId, originalFilingDate.Value, ownershipForm)
-                .IgnoreQueryFilters()
-                .Where(t =>
-                    t.FilingDate > filing.FilingDate
-                    || (
-                        t.FilingDate == filing.FilingDate
-                        && string.Compare(t.AccessionNumber, filing.AccessionNumber) > 0
-                    )
-                )
-                .ToListAsync();
-            var parsedSectionCount = transactions.Count;
-            RemoveSupersededSections(transactions, newerAmendmentRows);
-            if (parsedSectionCount > 0 && newerAmendmentRows.Count > 0 && transactions.Count == 0)
-            {
-                _logger.LogInformation(
-                    "Skipping {Form} {AccessionNumber} for {Ticker}: a newer amendment already restated all of its sections",
-                    filing.Form,
-                    filing.AccessionNumber,
-                    companyTicker
-                );
-                // Nothing is persisted for a stale amendment, so without a
-                // tombstone every enumeration re-downloads it just to re-skip.
-                // The verdict is the issuer's own data (a mismatched issuer
-                // never reaches this branch), and the monthly retry
-                // re-evaluates it if the newer amendment's rows ever go away.
-                await FilingIngestTombstones.Record(
-                    tombstoneRepository,
-                    companyOutContext.Cik,
-                    filing,
-                    "superseded by a newer ingested amendment covering the same sections",
-                    _logger
-                );
-                return false;
-            }
-
-            if (transactions.Any(row => GetSupersessionSection(row) != SupersessionSection.None))
-            {
-                supersededAccession = await SupersedeOriginal(
-                    transactionRepository,
-                    filingRepository,
-                    owner,
-                    companyId,
-                    filing,
-                    originalFilingDate.Value,
-                    ownershipForm,
-                    companyTicker,
-                    transactions
-                );
-            }
         }
-        else if (isAmendment)
+        else
         {
             _logger.LogWarning(
                 "{Form} {AccessionNumber} for {Ticker} carries no parseable dateOfOriginalSubmission; ingesting without superseding the original",
@@ -336,33 +262,49 @@ public class InsiderTradingFilingProcessor : IFilingProcessor
             );
         }
 
-        // Cache the raw ownership XML so the filing can be re-parsed locally
-        // when the parser changes, without re-fetching from EDGAR.
+        // Cache the raw ownership XML so the filing can be re-parsed locally when the parser
+        // changes, without re-fetching from EDGAR.
         await CaptureFilingXml(root, filing, filingRepository, fileManager);
 
-        if (transactions.Count == 0)
-        {
-            await SaveIngestMarker(
-                transactionRepository,
-                staleIngestMarkers,
-                owner,
-                companyId,
-                filing,
-                isAmendment,
-                originalFilingDate
-            );
-            await FilingIngestTombstones.Clear(
-                tombstoneRepository,
+        // EDGAR lists newest-first, so an amendment routinely lands before its original. The whole
+        // family is reconciled on every arrival, which makes the order irrelevant.
+        var family = new InsiderFamilyWriter(
+            transactionRepository,
+            filingRepository,
+            fileManager,
+            _logger
+        );
+        var families = await family.FindFamilies(incoming, arriving: true, renumber: false);
+        var change = family.Apply(families);
+        if (change.Members.Count > 1)
+            _logger.LogInformation(
+                "{Form} {AccessionNumber} for {Ticker} reconciled with {Count} filing(s) of original(s) {Originals}: {Replaced} stored row(s) replaced, {Restored} restored, {Unresolved} amended trade(s) unresolved",
+                filing.Form,
                 filing.AccessionNumber,
-                _logger
+                companyTicker,
+                change.Members.Count - 1,
+                string.Join(", ", families.Select(found => found.Original ?? "unknown")),
+                change.Removed.Count,
+                change.Added.Count(row => row.AccessionNumber != filing.AccessionNumber),
+                change.Reconciliations.Sum(reconciled => reconciled.Unresolved.Count)
             );
-            return true;
-        }
+        foreach (var redirect in change.Redirects)
+            _logger.LogInformation(
+                "Amendment {AccessionNumber} for {Ticker} names original {NamedOriginal}, but its trades are those of {Original}",
+                redirect.Amendment,
+                companyTicker,
+                redirect.NamedOriginal,
+                redirect.Original
+            );
 
-        await ApplyPriceValidity(
-            transactions,
+        await new InsiderRowPricing(
+            dailyStockPriceRepository,
+            stockSplitRepository,
+            priceValidator
+        ).Apply(
+            change.Added,
             companyId,
-            UsEquityDirectory.MainLine(companyOutContext)?.Ticker,
+            companyTicker,
             companyOutContext
                 .Securities.SelectMany(nativeSecurity => nativeSecurity.Listings)
                 .Where(nativeListing =>
@@ -373,42 +315,14 @@ public class InsiderTradingFilingProcessor : IFilingProcessor
                     )
                 )
                 .Select(nativeListing => nativeListing.Ticker)
-                .ToList(),
-            dailyStockPriceRepository,
-            stockSplitRepository,
-            priceValidator
+                .ToList()
         );
-
-        transactionRepository.Delete(staleIngestMarkers);
-
-        // No in-memory dedup needed: every parsed row got a unique TransactionOrder from its
-        // XML position, so the (AccessionNumber, TransactionOrder) unique index can't collide
-        // within a single filing. Duplicate full-filing re-imports are stopped by the
-        // GetByAccessionNumber(...).AnyAsync() check at the top of Process().
-        foreach (var tx in transactions)
-        {
-            tx.SupersededAccessionNumber = supersededAccession;
-            transactionRepository.Add(tx);
-        }
 
         // The owner may have reported these trades in another filing already (a double
         // submission, a joint report split across accessions, a re-listing), or this filing may
         // be the earlier report of trades already stored. Marked in this same save, after the
-        // supersession above, so a superseded original is never the report a trade is kept on.
-        var repeated = InsiderRepeatedReports.Mark(
-            transactions.Concat(
-                await transactionRepository.GetRepeatCounterparts(
-                    owner.Id,
-                    companyId,
-                    transactions
-                        .Where(InsiderRepeatedReports.IsTrade)
-                        .Select(tx => tx.TransactionDate)
-                        .Distinct()
-                        .ToList(),
-                    filing.AccessionNumber
-                )
-            )
-        );
+        // reconciliation above, so a replaced trade is never the report one is kept on.
+        var repeated = await family.MarkRepeats(change);
         if (repeated.Count > 0)
         {
             _logger.LogInformation(
@@ -422,127 +336,42 @@ public class InsiderTradingFilingProcessor : IFilingProcessor
         await transactionRepository.SaveChanges();
         await FilingIngestTombstones.Clear(tombstoneRepository, filing.AccessionNumber, _logger);
 
+        var imported = change
+            .After[incoming]
+            .Count(row => row.TransactionCode != TransactionCode.IngestMarker);
         _logger.LogInformation(
             "Imported {Count} insider transactions for {Ticker} from {Form} - {AccessionNumber}",
-            transactions.Count,
+            imported,
             companyTicker,
             filing.Form,
             filing.AccessionNumber
         );
 
-        return true;
+        // False when other filings of the family had already restated everything this one reports.
+        return imported > 0 || incoming.Source.Count == 0;
     }
 
-    // EDGAR indexes an after-17:30 submission on the next business day, so the feed
-    // FilingDate of an original can trail the amendment's filer-entered
-    // dateOfOriginalSubmission by a weekend (+ a holiday).
     private const int OriginalDateShiftToleranceDays =
         InsiderAmendmentPairing.OriginalDateShiftToleranceDays;
 
-    // Removes the sections of an incoming original that an already-ingested
-    // amendment restated. The amendment either explicitly claimed this accession
-    // or is paired by its filer-entered original date and the indexing-shift window.
-    private async Task<int> RemoveSupersededOriginalSections(
+    // An amendment filed before this original cannot amend it. Older pairing let one claim a later
+    // original and delete its rows, so such a claim is released, not honoured: the amendment returns
+    // to the unresolved pool for its own original.
+    private static async Task ReleaseClaimsOfEarlierAmendments(
         InsiderTransactionRepository transactionRepository,
-        InsiderFilingRepository filingRepository,
-        IFileManager fileManager,
-        InsiderOwner owner,
-        Guid companyId,
-        FilingData filing,
-        InsiderOwnershipForm ownershipForm,
-        string companyTicker,
-        List<InsiderTransaction> originalRows
+        FilingData filing
     )
     {
-        await ResolveLegacyClaimForms(
-            transactionRepository,
-            filingRepository,
-            fileManager,
-            filing.AccessionNumber,
-            _logger
-        );
-        await PrepareLegacyOriginalCandidates(
-            transactionRepository,
-            filingRepository,
-            fileManager,
-            owner,
-            companyId,
-            filing.FilingDate,
-            _logger
-        );
-
-        var claimingRows = await transactionRepository
-            .GetAmendmentsClaiming(filing.AccessionNumber, ownershipForm)
+        var rows = await transactionRepository
+            .GetAll()
             .IgnoreQueryFilters()
-            .ToListAsync();
-        // An amendment filed before this original cannot amend it. Older pairing let one claim a
-        // later original and delete its sections, so such a claim is released, not honoured: the
-        // amendment returns to the unresolved pool for its own original.
-        foreach (var row in claimingRows.Where(row => row.FilingDate < filing.FilingDate))
-            row.SupersededAccessionNumber = null;
-        claimingRows.RemoveAll(row => row.FilingDate < filing.FilingDate);
-        var windowStart = filing.FilingDate.AddDays(-OriginalDateShiftToleranceDays);
-        var unresolvedRows = await transactionRepository
-            .GetUnresolvedAmendments(
-                owner,
-                companyId,
-                windowStart,
-                filing.FilingDate,
-                ownershipForm,
-                filing.FilingDate
+            .Where(t =>
+                t.SupersededAccessionNumber == filing.AccessionNumber
+                && t.FilingDate < filing.FilingDate
             )
-            .IgnoreQueryFilters()
             .ToListAsync();
-        List<InsiderTransaction> newlyClaimedRows;
-        if (claimingRows.Count > 0)
-        {
-            // A legacy wholesale deletion may leave one section claimed while a
-            // disjoint amendment of the same original remains unresolved. Merge
-            // only rows sharing the claimant's authoritative original date; an
-            // arbitrary nearby date could belong to a sibling filing.
-            var claimedOriginalDates = claimingRows
-                .Where(row => row.OriginalFilingDate.HasValue)
-                .Select(row => row.OriginalFilingDate!.Value)
-                .ToHashSet();
-            newlyClaimedRows = unresolvedRows
-                .Where(row =>
-                    row.OriginalFilingDate.HasValue
-                    && claimedOriginalDates.Contains(row.OriginalFilingDate.Value)
-                )
-                .ToList();
-        }
-        else
-        {
-            if (unresolvedRows.Count == 0)
-                return 0;
-
-            // Several unresolved amendments (of DIFFERENT originals) can sit in
-            // the window. Pair this original with exactly one date group so a
-            // sibling amendment stays unresolved for its own original.
-            var targetDate = unresolvedRows.Any(t => t.OriginalFilingDate == filing.FilingDate)
-                ? filing.FilingDate
-                : unresolvedRows.Max(t => t.OriginalFilingDate!.Value);
-            newlyClaimedRows = unresolvedRows
-                .Where(t => t.OriginalFilingDate == targetDate)
-                .ToList();
-        }
-
-        foreach (var row in newlyClaimedRows)
-            row.SupersededAccessionNumber = filing.AccessionNumber;
-        claimingRows.AddRange(newlyClaimedRows);
-
-        var removedCount = RemoveSupersededSections(originalRows, claimingRows);
-        if (removedCount > 0)
-        {
-            _logger.LogInformation(
-                "Removed {Count} row(s) from {Form} {AccessionNumber} for {Ticker} because an amendment restated those sections",
-                removedCount,
-                filing.Form,
-                filing.AccessionNumber,
-                companyTicker
-            );
-        }
-        return removedCount;
+        foreach (var row in rows)
+            row.SupersededAccessionNumber = null;
     }
 
     // v8 introduced FilingForm after claims already existed. Resolve an unknown
@@ -802,230 +631,7 @@ public class InsiderTradingFilingProcessor : IFilingProcessor
         await transactionRepository.SaveChanges();
     }
 
-    // Replaces the transaction and/or holding sections an incoming amendment
-    // restates. The original resolves to a SINGLE accession via the filer-entered
-    // original date plus the indexing-shift window.
-    // Returns the accession this amendment now supersedes (its own resolution, or
-    // one inherited from a replaced older amendment), or null when the original
-    // is not ingested yet. Ambiguity (several candidate accessions) deletes
-    // nothing: a visible duplicate beats silently deleting a legitimate sibling
-    // filing.
-    private async Task<string> SupersedeOriginal(
-        InsiderTransactionRepository transactionRepository,
-        InsiderFilingRepository filingRepository,
-        InsiderOwner owner,
-        Guid companyId,
-        FilingData filing,
-        DateOnly originalFilingDate,
-        InsiderOwnershipForm ownershipForm,
-        string companyTicker,
-        IReadOnlyCollection<InsiderTransaction> amendmentRows
-    )
-    {
-        var windowEnd = originalFilingDate.AddDays(OriginalDateShiftToleranceDays);
-        var candidates = await transactionRepository
-            .GetOriginalCandidates(
-                owner,
-                companyId,
-                originalFilingDate,
-                windowEnd,
-                ownershipForm,
-                filing.FilingDate
-            )
-            .IgnoreQueryFilters()
-            .Select(t => new
-            {
-                t.AccessionNumber,
-                t.FilingDate,
-                t.TransactionCode,
-                t.RepeatOfAccessionNumber,
-            })
-            .Distinct()
-            .ToListAsync();
-
-        // A Form the owner submitted twice is one original. Every trade of the second submission
-        // names the first as its anchor, so the amendment supersedes the anchor, the copy readers
-        // count; the marked copy stays hidden.
-        var candidateAccessions = candidates.Select(c => c.AccessionNumber).ToHashSet();
-        var resubmissions = candidates
-            .Where(c => c.TransactionCode != TransactionCode.Holding)
-            .GroupBy(c => c.AccessionNumber)
-            .Where(trades =>
-                trades.All(c =>
-                    c.RepeatOfAccessionNumber != null
-                    && c.RepeatOfAccessionNumber != trades.Key
-                    && candidateAccessions.Contains(c.RepeatOfAccessionNumber)
-                )
-            )
-            .Select(trades => trades.Key)
-            .ToHashSet();
-        candidates = candidates.Where(c => !resubmissions.Contains(c.AccessionNumber)).ToList();
-
-        var exactAccessions = candidates
-            .Where(c => c.FilingDate == originalFilingDate)
-            .Select(c => c.AccessionNumber)
-            .Distinct()
-            .ToList();
-        var pool =
-            exactAccessions.Count > 0
-                ? exactAccessions
-                : candidates.Select(c => c.AccessionNumber).Distinct().ToList();
-
-        string resolvedAccession = null;
-        if (pool.Count == 1)
-        {
-            resolvedAccession = pool[0];
-            var originalRows = await transactionRepository
-                .GetByAccessionNumber(resolvedAccession)
-                .IgnoreQueryFilters()
-                .ToListAsync();
-            var supersededCount = DeleteSupersededSections(
-                transactionRepository,
-                originalRows,
-                amendmentRows
-            );
-            _logger.LogInformation(
-                "Amendment {AccessionNumber} supersedes {Count} row(s) in matching sections of original {OriginalAccession} for {Ticker}",
-                filing.AccessionNumber,
-                supersededCount,
-                resolvedAccession,
-                companyTicker
-            );
-        }
-        else if (pool.Count > 1)
-        {
-            _logger.LogWarning(
-                "Amendment {AccessionNumber} for {Ticker} matches {Count} candidate originals around {OriginalDate:yyyy-MM-dd}; superseding none to avoid deleting a sibling filing",
-                filing.AccessionNumber,
-                companyTicker,
-                pool.Count,
-                originalFilingDate
-            );
-        }
-
-        // Chained amendments replace only overlapping sections. A holdings-only
-        // amendment must leave an older amendment's transaction rows intact.
-        var olderAmendments = await transactionRepository
-            .GetAmendmentsOfOriginal(owner, companyId, originalFilingDate, ownershipForm)
-            .IgnoreQueryFilters()
-            .Where(t =>
-                t.AccessionNumber != filing.AccessionNumber
-                && (
-                    t.FilingDate < filing.FilingDate
-                    || (
-                        t.FilingDate == filing.FilingDate
-                        && string.Compare(t.AccessionNumber, filing.AccessionNumber) < 0
-                    )
-                )
-            )
-            .ToListAsync();
-        var replacedOlderAmendments = olderAmendments
-            .Where(row => IsSectionSuperseded(row, amendmentRows))
-            .ToList();
-        if (replacedOlderAmendments.Count > 0)
-        {
-            var claimedAccessions = replacedOlderAmendments
-                .Select(t => t.SupersededAccessionNumber)
-                .Where(a => a != null)
-                .Distinct()
-                .ToList();
-            var validatedClaims = await filingRepository
-                .GetAll()
-                .Where(f =>
-                    claimedAccessions.Contains(f.AccessionNumber) && f.FilingForm == ownershipForm
-                )
-                .Select(f => f.AccessionNumber)
-                .ToHashSetAsync();
-            resolvedAccession ??= claimedAccessions.FirstOrDefault(validatedClaims.Contains);
-            transactionRepository.Delete(replacedOlderAmendments);
-            _logger.LogInformation(
-                "Amendment {AccessionNumber} replaces {Count} row(s) in matching sections from older amendment(s) of the same original for {Ticker}",
-                filing.AccessionNumber,
-                replacedOlderAmendments.Count,
-                companyTicker
-            );
-        }
-
-        return resolvedAccession;
-    }
-
-    private static int DeleteSupersededSections(
-        InsiderTransactionRepository transactionRepository,
-        IReadOnlyCollection<InsiderTransaction> storedRows,
-        IReadOnlyCollection<InsiderTransaction> replacementRows
-    )
-    {
-        var supersededRows = storedRows
-            .Where(row => IsSectionSuperseded(row, replacementRows))
-            .ToList();
-        if (supersededRows.Count == storedRows.Count && supersededRows.Count > 0)
-        {
-            // Preserve one own-accession marker when every current section is
-            // superseded. The known-accession filter can then distinguish a
-            // genuinely empty current filing from legacy wholesale deletion.
-            var marker = supersededRows.MinBy(row => row.TransactionOrder)!;
-            ConvertToIngestMarker(marker, isAmendment: false, originalFilingDate: null);
-            transactionRepository.Delete(supersededRows.Where(row => row != marker));
-        }
-        else
-        {
-            transactionRepository.Delete(supersededRows);
-        }
-
-        return supersededRows.Count;
-    }
-
-    private static int RemoveSupersededSections(
-        List<InsiderTransaction> rows,
-        IReadOnlyCollection<InsiderTransaction> replacementRows
-    )
-    {
-        return rows.RemoveAll(row => IsSectionSuperseded(row, replacementRows));
-    }
-
-    private static bool IsSectionSuperseded(
-        InsiderTransaction row,
-        IReadOnlyCollection<InsiderTransaction> replacementRows
-    )
-    {
-        var section = GetSupersessionSection(row);
-        return section != SupersessionSection.None
-            && replacementRows.Any(replacement => GetSupersessionSection(replacement) == section);
-    }
-
-    private static SupersessionSection GetSupersessionSection(InsiderTransaction row)
-    {
-        if (row.TransactionCode == TransactionCode.IngestMarker)
-            return SupersessionSection.None;
-
-        if (row.TransactionCode == TransactionCode.Holding)
-            return SupersessionSection.Holding;
-
-        // Before parser v5, holding snapshots and genuine "Other" transactions
-        // shared TransactionCode.Other. Refuse to classify those rows rather than
-        // delete the wrong section. Reprocessing their captured XML resolves them.
-        if (
-            row.TransactionCode == TransactionCode.Other
-            && (
-                row.ParserVersion < 5
-                || (row.SecurityTitle == "No Securities Owned" && row.Shares == 0)
-            )
-        )
-        {
-            return SupersessionSection.None;
-        }
-
-        return SupersessionSection.Transaction;
-    }
-
-    private enum SupersessionSection
-    {
-        None,
-        Transaction,
-        Holding,
-    }
-
-    // Persist the authoritative form family before any supersession early-return.
+    // Persist the authoritative form family before any reconciliation.
     // The filing row survives deletion of its transaction rows and remains the
     // source of truth for family-scoped amendment resolution and local replay.
     private static async Task StampFilingForm(
@@ -1272,154 +878,5 @@ public class InsiderTradingFilingProcessor : IFilingProcessor
         ownerRepository.Add(owner);
         await ownerRepository.SaveChanges();
         return owner;
-    }
-
-    private static async Task SaveIngestMarker(
-        InsiderTransactionRepository transactionRepository,
-        IReadOnlyList<InsiderTransaction> staleMarkers,
-        InsiderOwner owner,
-        Guid companyId,
-        FilingData filing,
-        bool isAmendment,
-        DateOnly? originalFilingDate
-    )
-    {
-        var marker = staleMarkers.FirstOrDefault();
-        if (marker == null)
-        {
-            marker = new InsiderTransaction
-            {
-                InsiderOwnerId = owner.Id,
-                EquityIssuerId = companyId,
-                AccessionNumber = filing.AccessionNumber,
-                TransactionOrder = 0,
-            };
-            transactionRepository.Add(marker);
-        }
-        else
-        {
-            transactionRepository.Delete(staleMarkers.Skip(1));
-        }
-
-        marker.FilingForm = InsiderFilingParser.ParseOwnershipForm(filing.Form);
-        marker.FilingDate = filing.FilingDate;
-        marker.TransactionDate = filing.ReportDate;
-        ConvertToIngestMarker(marker, isAmendment, originalFilingDate);
-
-        await transactionRepository.SaveChanges();
-    }
-
-    private static void ConvertToIngestMarker(
-        InsiderTransaction marker,
-        bool isAmendment,
-        DateOnly? originalFilingDate
-    )
-    {
-        marker.TransactionOrder = 0;
-        marker.TransactionCode = TransactionCode.IngestMarker;
-        marker.Shares = 0;
-        marker.PricePerShare = 0;
-        marker.ReportedPricePerShare = 0;
-        marker.PriceWasRepaired = false;
-        marker.AcquiredDisposed = default;
-        marker.SharesOwnedAfter = 0;
-        marker.OwnershipNature = default;
-        marker.NatureOfOwnership = null;
-        marker.OwnershipNatureFootnoteIds = [];
-        marker.BalanceFootnoteIds = [];
-        marker.SecurityTitle = null;
-        marker.SecurityKind = InsiderSecurityKind.Unknown;
-        marker.IsAmendment = isAmendment;
-        marker.OriginalFilingDate = originalFilingDate;
-        marker.SupersededAccessionNumber = null;
-        marker.Notes = [];
-        marker.IsRule10b5One = null;
-        marker.IsPriceValid = true;
-        marker.ParserVersion = InsiderTransaction.CurrentParserVersion;
-    }
-
-    // Filer-reported transactionPricePerShare is unvalidated by EDGAR — some
-    // filings dump the total transaction value (or a placeholder like the
-    // share count) into that field, which then explodes the dashboard's
-    // Shares × Price sort. Preserve the as-filed value in ReportedPricePerShare,
-    // then cross-check against the stored close on the TransactionDate (most
-    // recent prior trading day for weekends/holidays). The stored close is on
-    // TODAY'S split-adjusted basis while the filed price is on the transaction
-    // date's basis, so the evaluation carries the split factor and checks both
-    // bases: plausible rows stay as filed, implausible rows are repaired
-    // (total ÷ shares) only inside the session's price band. If the price feed
-    // hasn't caught up yet — or the split basis is unsettled — IsPriceValid is
-    // left null (pending) and re-evaluated later, rather than silently
-    // accepted or guessed at.
-    private static async Task ApplyPriceValidity(
-        List<InsiderTransaction> transactions,
-        Guid companyId,
-        string primaryTicker,
-        IReadOnlyCollection<string> secondaryTickers,
-        EquityDailyStockPriceRepository dailyStockPriceRepository,
-        StockSplitRepository stockSplitRepository,
-        InsiderTransactionPriceValidator priceValidator
-    )
-    {
-        if (transactions.Count == 0)
-            return;
-
-        var minDate = transactions.Min(t => t.TransactionDate).AddDays(-10);
-        var maxDate = transactions.Max(t => t.TransactionDate);
-
-        var prices = await dailyStockPriceRepository
-            .GetPrimarySeries()
-            .Where(p =>
-                p.Listing.Security.EquityIssuerId == companyId
-                && p.Date >= minDate
-                && p.Date <= maxDate
-                && p.Volume > 0
-            )
-            .Select(p => new
-            {
-                p.Date,
-                p.Close,
-                p.Low,
-                p.High,
-            })
-            .OrderByDescending(p => p.Date)
-            .ToListAsync();
-
-        var splits = await stockSplitRepository
-            .GetEffectiveByStock(companyId, DateOnly.FromDateTime(DateTime.UtcNow))
-            .ToListAsync();
-
-        foreach (var transaction in transactions)
-        {
-            var barRow = prices.FirstOrDefault(p => p.Date <= transaction.TransactionDate);
-            var bar = InsiderDailyBars.Build(
-                barRow?.Close,
-                barRow?.Low,
-                barRow?.High,
-                transaction.TransactionDate,
-                splits,
-                primaryTicker,
-                secondaryTickers
-            );
-
-            // Capture the as-filed price first; both this path and the backfill
-            // manager evaluate from ReportedPricePerShare so the "reported is
-            // the source of truth" invariant holds regardless of ordering.
-            transaction.ReportedPricePerShare = transaction.PricePerShare;
-
-            var evaluation = priceValidator.Evaluate(
-                transaction.ReportedPricePerShare,
-                transaction.Shares,
-                transaction.SecurityKind,
-                transaction.SecurityTitle,
-                bar,
-                transaction.Notes,
-                transaction.UnderlyingShares,
-                transaction.ExercisePrice
-            );
-            transaction.PricePerShare = evaluation.EffectivePrice;
-            transaction.IsPriceValid = evaluation.IsPriceValid;
-            transaction.PriceWasRepaired = evaluation.WasRepaired;
-        }
     }
 }

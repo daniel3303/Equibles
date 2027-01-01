@@ -95,4 +95,33 @@ public class InsiderFilingRejectedRowIdentityTests
         rejected.Shares = 20;
         Assert.Empty(InsiderFilingRowMatches.Match([stored], [rejected, valid]));
     }
+
+    [Fact]
+    public void MatchAll_AlikeRows_TakeTheirOwnPositionOrTheNextFreeOne()
+    {
+        // Two trusts holding the same shares beside a lost trade: every stored row finds a source row
+        // and none shares one.
+        var source = Enumerable.Range(0, 3).Select(order => Holding(order)).ToList();
+        var positioned = Holding(2, InsiderFilingRowMatches.SourcePositionVersion);
+        var compacted = Holding(0, InsiderFilingRowMatches.SourcePositionVersion - 1);
+
+        var matches = InsiderFilingRowMatches.MatchAll([compacted, positioned], source);
+
+        Assert.Same(source[2], matches[positioned.Id]);
+        Assert.Same(source[0], matches[compacted.Id]);
+
+        // A fourth alike row has no source row left.
+        var stored = Enumerable.Range(0, 4).Select(order => Holding(order)).ToList();
+        Assert.Equal(3, InsiderFilingRowMatches.MatchAll(stored, source).Count);
+
+        static InsiderTransaction Holding(int order, int version = 0) =>
+            new()
+            {
+                TransactionOrder = order,
+                ParserVersion = version,
+                SecurityTitle = "Common Stock",
+                Shares = 20_326,
+                SharesOwnedAfter = 20_326,
+            };
+    }
 }

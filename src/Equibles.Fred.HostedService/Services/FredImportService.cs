@@ -305,6 +305,9 @@ public class FredImportService : IImporter
                         continue;
                     }
 
+                    // CreationTime is when the period's value was first stored, which a blank period had none of.
+                    if (stored.Value == null)
+                        stored.CreationTime = DateTime.UtcNow;
                     stored.Value = value;
                     revised++;
                     continue;

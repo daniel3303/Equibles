@@ -657,7 +657,9 @@ public class InsiderTradingFilingProcessorTests
         var marker = txRepo.GetAll().Single();
         marker.ParserVersion = InsiderTransaction.CurrentParserVersion - 1;
         await txRepo.SaveChanges();
-        (await processor.FilterKnownAccessions([filing.AccessionNumber])).Should().BeEmpty();
+        (await processor.FilterKnownAccessions([filing.AccessionNumber]))
+            .Should()
+            .Equal([filing.AccessionNumber], "the re-read brings it up to date from stored XML");
 
         secClient.GetDocumentContent(Arg.Any<FilingData>()).Returns(ValidForm4Xml);
         (await processor.Process(filing, MakeCompany())).Should().BeTrue();

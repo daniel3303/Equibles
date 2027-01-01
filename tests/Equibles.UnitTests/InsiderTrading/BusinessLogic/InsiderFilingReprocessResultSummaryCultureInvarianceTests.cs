@@ -45,6 +45,9 @@ public class InsiderFilingReprocessResultSummaryCultureInvarianceTests
             Reattributed = 1357,
             ForeignIssuerRowsRemoved = 2468,
             HeldForPairing = 3579,
+            RowsAdded = 4680,
+            RowsRemoved = 5791,
+            FamiliesHeld = 6802,
             Failed = 2345,
         };
 
@@ -60,7 +63,9 @@ public class InsiderFilingReprocessResultSummaryCultureInvarianceTests
                         + "7,890 prices repaired, 6,789 dates corrected, 4,321 10b5-1 flags stamped, "
                         + "1,357 rows moved to their issuer, "
                         + "2,468 rows of an issuer outside the directory removed, "
-                        + "3,579 rows held for amendment pairing, 2,345 failed).",
+                        + "3,579 rows held for amendment pairing, 4,680 rows restored, "
+                        + "5,791 rows replaced by an amendment, "
+                        + "6,802 filing families held for a dry run, 2,345 failed).",
                     "log helpers in this repo are culture-invariant (cf. BaseScraperWorker.FormatInterval, "
                         + "FactMarkdown.Value); a non-invariant group separator forks operator log output by host locale"
                 );

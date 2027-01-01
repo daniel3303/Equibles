@@ -1,0 +1,767 @@
+using System.Xml.Linq;
+using Equibles.CommonStocks.Data.Models;
+using Equibles.CommonStocks.Repositories;
+using Equibles.CorporateActions.Repositories;
+using Equibles.Data;
+using Equibles.Holdings.HostedService.Services.Signals;
+using Equibles.InsiderTrading.BusinessLogic;
+using Equibles.InsiderTrading.BusinessLogic.Models;
+using Equibles.InsiderTrading.Data.Models;
+using Equibles.InsiderTrading.Repositories;
+using Equibles.Integrations.Sec.Contracts;
+using Equibles.Integrations.Sec.Models;
+using Equibles.IntegrationTests.Helpers;
+using Equibles.Media.BusinessLogic;
+using Equibles.Prices.Repositories;
+using Equibles.Sec.HostedService.Services;
+using Equibles.Sec.Repositories;
+using Equibles.TestSupport;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
+using NSubstitute;
+using Xunit;
+using File = Equibles.Media.Data.Models.File;
+using FileContent = Equibles.Media.Data.Models.FileContent;
+
+namespace Equibles.IntegrationTests.InsiderTrading;
+
+/// <summary>
+/// Recorded ownership filings with their amendments, through ingest in both arrival orders and
+/// through the re-read of what the old rules had left stored: every trade the amendment does not
+/// restate is there, each once.
+/// </summary>
+[Collection(ParadeDbCollection.Name)]
+public class InsiderFilingFamilyTests(ParadeDbFixture fixture) : ParadeDbMcpTestBase(fixture)
+{
+    private const string Sales = "0000899140-26-000825";
+    private const string SalesAmended = "0000899140-26-001169";
+    private const string Exercise = "0001610717-26-000316";
+    private const string ExerciseAmended = "0001610717-26-000402";
+
+    // Seven trusts' 1,152,070, of which two equal lines "By Family Trust" read as one balance.
+    private const long TrustShares = 1_152_070 - 265_769;
+
+    private const string ZonedSale = "0001477932-26-005466";
+    private const string ZonedAmendment = "0001477932-26-005514";
+    private const string ZonedTradesAndHoldings = "0001477932-26-005516";
+
+    // Original, amendment, and the positions each ends with.
+    public static TheoryData<string, string, string, string> Pairs =>
+        new()
+        {
+            { Sales, SalesAmended, "1 2 3 4 5 6 7 8 9 10 11 12 13 14", "0" },
+            { "0001886518-26-000008", "0001886518-26-000009", "0 2 3 4 5 6 7", "0" },
+            { Exercise, ExerciseAmended, "1 2 3 4 5 6 7 8 9 10 11 12 13 14", "0 1" },
+            {
+                "0000914190-26-000122",
+                "0000914190-26-000169",
+                "10 11 12 13 14 15 16 17 18 19",
+                "0 1 2 3 4 5 6 7 8 9"
+            },
+            { "0001403412-26-000012", "0001403412-26-000019", "0 1 6 7", "0" },
+            { "0000899751-26-000077", "0000899751-26-000098", "1", "0" },
+            { "0001859690-26-000166", "0001859690-26-000198", "0 1 2 3 4 6 7 8 9 10", "0" },
+            { "0001734563-26-000024", "0001734563-26-000026", "0 2 3 4 5 6 7", "0" },
+            { ZonedSale, ZonedAmendment, "marker", "0 1 2" },
+        };
+
+    [Theory]
+    [MemberData(nameof(Pairs))]
+    public async Task Ingest_EndsTheSameInEitherArrivalOrder(
+        string original,
+        string amendment,
+        string originalPositions,
+        string amendmentPositions
+    )
+    {
+        foreach (var order in new[] { new[] { original, amendment }, [amendment, original] })
+        {
+            await Fixture.ResetAsync();
+            foreach (var accession in order)
+                await Ingest(accession);
+
+            (await Positions(original)).Should().Be(originalPositions, string.Join(", ", order));
+            (await Positions(amendment)).Should().Be(amendmentPositions);
+            (await Rows(amendment))
+                .Should()
+                .OnlyContain(row => row.SupersededAccessionNumber == original);
+            (await AllRows())
+                .Should()
+                .OnlyContain(row => row.RepeatOfAccessionNumber == null, "no trade repeats");
+        }
+    }
+
+    // The original of the date the amendment names, the one its trades restate, the amendment, and
+    // the positions each ends with.
+    public static TheoryData<string, string, string, string> Misnamed =>
+        new()
+        {
+            {
+                "0001214659-26-014038",
+                "0001214659-26-014168",
+                "0001214659-26-014514",
+                "0|marker|0"
+            },
+            {
+                "0002117905-26-000019",
+                "0002117905-26-000020",
+                "0002117905-26-000023",
+                "0 1|marker|0 1 2 3 4"
+            },
+            {
+                "0000939057-26-000260",
+                "0000939057-26-000254",
+                "0000939057-26-000261",
+                "0 1|marker|0 1"
+            },
+        };
+
+    [Theory]
+    [MemberData(nameof(Misnamed))]
+    public async Task Ingest_AmendmentNamingTheWrongOriginal_ReplacesTheOneItRestates(
+        string named,
+        string right,
+        string amendment,
+        string positions
+    )
+    {
+        foreach (
+            var order in new[]
+            {
+                new[] { named, right, amendment },
+                [right, named, amendment],
+                [named, amendment, right],
+                [right, amendment, named],
+                [amendment, named, right],
+                [amendment, right, named],
+            }
+        )
+        {
+            await Fixture.ResetAsync();
+            foreach (var accession in order)
+                await Ingest(accession);
+
+            string.Join(
+                    '|',
+                    await Positions(named),
+                    await Positions(right),
+                    await Positions(amendment)
+                )
+                .Should()
+                .Be(positions, string.Join(", ", order));
+            (await Rows(amendment))
+                .Should()
+                .OnlyContain(row =>
+                    row.SupersededAccessionNumber == right && row.RepeatOfAccessionNumber == null
+                );
+        }
+    }
+
+    [Theory]
+    [MemberData(nameof(Misnamed))]
+    public async Task Reread_AmendmentNamingTheWrongOriginal_RestoresThatOne(
+        string named,
+        string right,
+        string amendment,
+        string positions
+    )
+    {
+        foreach (var accession in new[] { named, right, amendment })
+            await Ingest(accession);
+        var expected = await Snapshot();
+        // The section rule had emptied the original of the named date and left the other one whole.
+        await Write(async context =>
+        {
+            context.RemoveRange(context.Set<InsiderTransaction>());
+            await context.SaveChangesAsync();
+            var (owner, issuer) = (
+                await context.Set<InsiderOwner>().SingleAsync(),
+                await context.Set<EquityIssuer>().SingleAsync()
+            );
+            foreach (var accession in new[] { named, right, amendment })
+            {
+                var rows = RecordedOwnershipFilings
+                    .FamilyFiling(accession, owner, issuer.Id)
+                    .Rows.ToList();
+                foreach (var row in rows)
+                {
+                    row.ParserVersion = InsiderTransaction.CurrentParserVersion - 1;
+                    if (accession == amendment)
+                        row.SupersededAccessionNumber = named;
+                }
+                if (accession == named)
+                {
+                    rows.RemoveAll(IsHolding);
+                    rows.RemoveRange(1, rows.Count - 1);
+                    ToMarker(rows[0]);
+                }
+                context.AddRange(rows);
+            }
+        });
+
+        var (report, plan) = await DryRun();
+        report.Redirects.Should().Be(1);
+        report.FamiliesChanged.Should().Be(1, "both originals change together");
+        var result = await Run(plan);
+
+        (result.Failed + result.FamiliesHeld).Should().Be(0);
+        string.Join('|', await Positions(named), await Positions(right), await Positions(amendment))
+            .Should()
+            .Be(positions);
+        (await Snapshot()).Select(WithoutDate).Should().Equal(expected.Select(WithoutDate));
+
+        await SetVersion(InsiderTransaction.CurrentParserVersion - 1);
+        var again = await Run(null);
+        (again.RowsAdded + again.RowsRemoved + again.FamiliesHeld + again.Failed).Should().Be(0);
+
+        // A marker made from another row of the filing may carry that row's day.
+        static string WithoutDate(string row) =>
+            row.Contains("|Marker|")
+                ? row[..row.IndexOf("|Marker|", StringComparison.Ordinal)]
+                : row;
+    }
+
+    [Fact]
+    public async Task Ingest_MisnamedAmendmentWithATradeTheOtherOriginalLacks_KeepsTheNamedOne()
+    {
+        const string named = "0002117905-26-000019";
+        const string right = "0002117905-26-000020";
+        const string amendment = "0002117905-26-000023";
+        await Ingest(named);
+        await Ingest(right);
+        await Ingest(
+            amendment,
+            // One of its five trades is of another day and amount than any the other original reports.
+            xml =>
+            {
+                var root = XElement.Parse(xml);
+                var trade = root.Descendants("nonDerivativeTransaction").First();
+                trade.Element("transactionDate").Element("value").Value = "2026-08-21";
+                trade.Descendants("transactionShares").Single().Element("value").Value = "125001";
+                return root.ToString();
+            }
+        );
+
+        (await Rows(amendment)).Should().OnlyContain(row => row.SupersededAccessionNumber == named);
+        (await Positions(named)).Should().Be("0 1");
+        (await Positions(right)).Should().Be("0 1 2 3 4");
+    }
+
+    [Theory]
+    [InlineData(ZonedTradesAndHoldings, "0 1 2 3")]
+    [InlineData("0001477932-26-007309", "0 1 2 3 4 5 6 7")]
+    [InlineData("0001654954-26-010547", "0 1 2")]
+    [InlineData(ZonedSale, "0")]
+    public async Task Ingest_StoresEveryRowOfAFilingWithZonedDates(
+        string accession,
+        string positions
+    )
+    {
+        await Ingest(accession);
+
+        (await Positions(accession)).Should().Be(positions);
+        var source = RecordedOwnershipFilings.FamilyFiling(accession).Rows;
+        (await Rows(accession))
+            .Select(row => row.TransactionDate)
+            .Should()
+            .Equal(source.Select(row => row.TransactionDate));
+    }
+
+    [Theory]
+    [MemberData(nameof(Pairs))]
+    public async Task Reread_RestoresWhatTheOldRulesLeft(
+        string original,
+        string amendment,
+        string originalPositions,
+        string amendmentPositions
+    )
+    {
+        await Ingest(original);
+        await Ingest(amendment);
+        var expected = await Snapshot();
+        await ReturnToOldState(original, amendment);
+        var old = await Snapshot();
+
+        // The dry run shows the change and writes nothing.
+        var (report, plan) = await DryRun();
+        (await Snapshot()).Should().Equal(old);
+        report.Failed.Should().Be(0);
+        report.UnmatchedFilings.Should().Be(0);
+        (report.RowsAdded - report.RowsRemoved)
+            .Should()
+            .Be(expected.Count(IsReported) - old.Count(IsReported));
+
+        // Without its plan the writing pass holds the family.
+        if (report.FamiliesChanged > 0)
+        {
+            var held = await Run(null);
+            held.FamiliesHeld.Should().Be(1);
+            (await Snapshot()).Should().Equal(old);
+        }
+
+        var result = await Run(plan);
+        result.Failed.Should().Be(0);
+        result.FamiliesHeld.Should().Be(0);
+        result.RowsAdded.Should().Be(report.RowsAdded);
+        result.RowsRemoved.Should().Be(report.RowsRemoved);
+        (await Positions(original)).Should().Be(originalPositions);
+        (await Positions(amendment)).Should().Be(amendmentPositions);
+        (await Snapshot()).Should().Equal(expected);
+
+        // Nothing is due, and reading everything again changes nothing, with no plan to allow it.
+        (await Run(null))
+            .Total.Should()
+            .Be(0);
+        await SetVersion(InsiderTransaction.CurrentParserVersion - 1);
+        var again = await Run(null);
+        (again.RowsAdded + again.RowsRemoved + again.FamiliesHeld + again.Failed).Should().Be(0);
+        (await Snapshot()).Should().Equal(expected);
+
+        static bool IsReported(string row) => !row.Contains("|Marker|");
+    }
+
+    [Fact]
+    public async Task Reread_RenumbersRowsStoredBeforeSourcePositions()
+    {
+        // Seven trades with zoned dates were dropped and the one holding stored first; then two
+        // holdings of another filing moved up over its two dropped trades.
+        foreach (var accession in new[] { "0001477932-26-007309", ZonedTradesAndHoldings })
+        {
+            await Ingest(accession);
+            await Write(async context =>
+            {
+                var rows = await context
+                    .Set<InsiderTransaction>()
+                    .Where(row => row.AccessionNumber == accession)
+                    .OrderBy(row => row.TransactionOrder)
+                    .ToListAsync();
+                context.RemoveRange(rows.Where(row => !IsHolding(row)));
+                await context.SaveChangesAsync();
+                var position = 0;
+                foreach (var row in rows.Where(IsHolding))
+                {
+                    row.TransactionOrder = position++;
+                    row.ParserVersion = InsiderFilingRowMatches.SourcePositionVersion - 1;
+                }
+            });
+        }
+
+        var (report, plan) = await DryRun();
+        report.RowsAdded.Should().Be(9);
+        var result = await Run(plan);
+
+        result.Failed.Should().Be(0);
+        (await Positions("0001477932-26-007309")).Should().Be("0 1 2 3 4 5 6 7");
+        (await Positions(ZonedTradesAndHoldings)).Should().Be("0 1 2 3");
+        (await Rows(ZonedTradesAndHoldings))
+            .Select(row => IsHolding(row))
+            .Should()
+            .Equal(false, false, true, true);
+    }
+
+    [Fact]
+    public async Task Reread_MarkerOfARefusedDate_IsReadFromItsStoredXml()
+    {
+        await Ingest("0001477932-26-005466");
+        await Write(async context =>
+        {
+            var row = await context.Set<InsiderTransaction>().SingleAsync();
+            ToMarker(row);
+        });
+
+        var (report, plan) = await DryRun();
+        report.ToString().Should().Contain("2026 | ZonedDate | 1 | 0 | 0 | 0");
+        await Run(plan);
+
+        (await AllRows())
+            .Should()
+            .ContainSingle(row => row.TransactionCode == TransactionCode.Sale);
+        // Ingest leaves a stale marker to the re-read instead of downloading the filing again.
+        await SetVersion(0);
+        (await Processor().FilterKnownAccessions([ZonedSale])).Should().Equal(ZonedSale);
+    }
+
+    [Fact]
+    public async Task Reread_WriteConflict_ReadsTheFamilyAgainAndKeepsTheRestoredTrades()
+    {
+        await Ingest(Sales);
+        await Ingest(SalesAmended);
+        await ReturnToOldState(Sales, SalesAmended);
+        var (_, plan) = await DryRun();
+
+        // Another writer restores one of the rows between the read and the save. Dropping the refused
+        // inserts, as the re-read once did, would have stamped the filing done without its trades.
+        var conflict = new ConflictOnce(async () =>
+        {
+            await Write(context =>
+            {
+                var row = RecordedOwnershipFilings.FamilyFiling(Sales).Rows[3];
+                var stored = context.Set<InsiderTransaction>().First();
+                row.InsiderOwnerId = stored.InsiderOwnerId;
+                row.EquityIssuerId = stored.EquityIssuerId;
+                context.Add(row);
+                return Task.CompletedTask;
+            });
+        });
+        var result = await Run(plan, conflict);
+
+        conflict.Happened.Should().BeTrue();
+        result.Failed.Should().Be(0);
+        // The other writer's row stands, so the change is one row smaller than the plan's.
+        result.FamiliesHeld.Should().Be(1);
+        (await Rows(Sales)).Count(row => !IsHolding(row)).Should().Be(1);
+
+        var (report, second) = await DryRun();
+        report.RowsAdded.Should().Be(10);
+        (await Run(second)).FamiliesHeld.Should().Be(0);
+        (await Positions(Sales)).Should().Be("1 2 3 4 5 6 7 8 9 10 11 12 13 14");
+    }
+
+    [Fact]
+    public async Task DryRun_CountsAFilingWithXmlAndNoRow()
+    {
+        await Ingest(Sales);
+        await Write(context =>
+        {
+            context.RemoveRange(context.Set<InsiderTransaction>());
+            return Task.CompletedTask;
+        });
+
+        var (report, _) = await DryRun();
+
+        report.RowlessFilings.Should().Be(1);
+        report.RowlessSourceRows.Should().Be(15);
+        (await Processor().FilterKnownAccessions([Sales])).Should().BeEmpty("ingest restores it");
+    }
+
+    [Fact]
+    public async Task PositionReaders_ReadTheOriginalWithItsAmendment()
+    {
+        await Ingest(Exercise);
+        await Ingest(ExerciseAmended);
+
+        await using var context = Fixture.CreateDbContext();
+        var issuer = await context.Set<EquityIssuer>().SingleAsync();
+        var calculator = new InsiderOwnershipPositionCalculator(
+            new InsiderTransactionRepository(context)
+        );
+        var position = (await calculator.GetCurrentPositions(issuer, [])).Should().ContainSingle();
+        position.Which.DirectShares.Should().Be(110_496);
+        position.Which.SharesInDoubt.Should().Be(20_836);
+        position.Which.IndirectShares.Should().Be(TrustShares, "the amendment names no trust");
+        (await calculator.GetPreviousPositions(issuer, [position.Which], []))
+            .Should()
+            .BeEmpty("the original is part of the current position, not the one before it");
+
+        var shares = await InsiderSharesAsOfLoader.Load(
+            context,
+            new DateOnly(2026, 9, 30),
+            [issuer.Id],
+            new Dictionary<string, string>(),
+            new Dictionary<Guid, List<Equibles.CorporateActions.Data.Models.StockSplit>>(),
+            CancellationToken.None
+        );
+        shares[issuer.Id].Shares.Should().Be(110_496 + TrustShares);
+    }
+
+    [Fact]
+    public async Task UnresolvedAmendedTrade_CountsInNoTradeListAndNoPosition()
+    {
+        // The amendment's exercise now equals none of two exercises the original would report.
+        await Ingest(Exercise);
+        await Write(async context =>
+        {
+            var exercise = await context
+                .Set<InsiderTransaction>()
+                .SingleAsync(row =>
+                    row.TransactionCode == TransactionCode.Conversion
+                    && row.SecurityKind == InsiderSecurityKind.NonDerivative
+                );
+            var second = RecordedOwnershipFilings.FamilyFiling(Exercise).Rows[0];
+            second.InsiderOwnerId = exercise.InsiderOwnerId;
+            second.EquityIssuerId = exercise.EquityIssuerId;
+            second.TransactionOrder = 20;
+            second.Shares = 1_000;
+            context.Add(second);
+            // Not every row matches the document, so the filing takes part as it is stored.
+        });
+        await Ingest(ExerciseAmended);
+
+        var unresolved = (await Rows(ExerciseAmended)).Single(row =>
+            row.SecurityKind == InsiderSecurityKind.NonDerivative
+        );
+        unresolved.RepeatOfAccessionNumber.Should().Be(Exercise);
+        (await Rows(Exercise))
+            .Count(row => row.SecurityKind == InsiderSecurityKind.NonDerivative)
+            .Should()
+            .Be(16, "both exercises stay as filed");
+
+        await using var context = Fixture.CreateDbContext();
+        var issuer = await context.Set<EquityIssuer>().SingleAsync();
+        var rows = await new InsiderOwnershipPositionCalculator(
+            new InsiderTransactionRepository(context)
+        ).GetCurrentPositionRows(issuer);
+        rows.Should().NotContain(row => row.Id == unresolved.Id).And.HaveCount(16);
+    }
+
+    private static bool IsHolding(InsiderTransaction row) =>
+        row.TransactionCode == TransactionCode.Holding;
+
+    private async Task Ingest(string accession, Func<string, string> edit = null)
+    {
+        var filing = RecordedOwnershipFilings.Filing(accession);
+        await using var context = Fixture.CreateDbContext();
+        var issuer = await context
+            .Set<EquityIssuer>()
+            .FirstOrDefaultAsync(issuer => issuer.Cik == filing.Cik);
+        if (issuer == null)
+        {
+            issuer = EquityIssuerSeed.Create(
+                Ticker: "T" + filing.Cik,
+                Name: "Issuer " + filing.Cik,
+                Cik: filing.Cik
+            );
+            context.Add(issuer);
+            await context.SaveChangesAsync();
+        }
+        await Processor(context, edit).Process(filing, issuer);
+    }
+
+    // What the section rule and the refused zone stored: every trade gone once the amendment holds
+    // one, every holding gone once it holds one, and no trade with a zoned date at all.
+    private Task ReturnToOldState(string original, string amendment) =>
+        Write(async context =>
+        {
+            var root = RecordedOwnershipFilings.Root(amendment);
+            var zoned = root.Element("periodOfReport").Value.Length > 10;
+            var rows = await context.Set<InsiderTransaction>().ToListAsync();
+            var amended = rows.Where(row => row.AccessionNumber == amendment).ToList();
+            bool Gone(InsiderTransaction row) =>
+                zoned
+                    ? !IsHolding(row)
+                    : row.AccessionNumber == original
+                        && amended.Any(other => IsHolding(other) == IsHolding(row));
+            foreach (var filing in rows.GroupBy(row => row.AccessionNumber))
+            {
+                var gone = filing
+                    .Where(row => row.TransactionCode != TransactionCode.IngestMarker && Gone(row))
+                    .ToList();
+                if (gone.Count == filing.Count())
+                {
+                    ToMarker(gone[0]);
+                    gone.RemoveAt(0);
+                }
+                context.RemoveRange(gone);
+            }
+            foreach (var row in rows)
+            {
+                row.ParserVersion = InsiderTransaction.CurrentParserVersion - 1;
+                if (!zoned)
+                    continue;
+                row.OriginalFilingDate = null;
+                row.SupersededAccessionNumber = null;
+            }
+        });
+
+    private static void ToMarker(InsiderTransaction row)
+    {
+        row.TransactionCode = TransactionCode.IngestMarker;
+        row.TransactionOrder = 0;
+        row.Shares = 0;
+        row.PricePerShare = row.ReportedPricePerShare = 0;
+        row.SharesOwnedAfter = 0;
+        row.SecurityTitle = null;
+        row.SecurityKind = InsiderSecurityKind.Unknown;
+        row.ParserVersion = InsiderTransaction.CurrentParserVersion - 1;
+    }
+
+    private Task SetVersion(int version) =>
+        Write(async context =>
+        {
+            foreach (var row in await context.Set<InsiderTransaction>().ToListAsync())
+                row.ParserVersion = version;
+        });
+
+    private async Task Write(Func<EquiblesFinancialDbContext, Task> change)
+    {
+        await using var context = Fixture.CreateDbContext();
+        await change(context);
+        await context.SaveChangesAsync();
+    }
+
+    private async Task<List<InsiderTransaction>> AllRows()
+    {
+        await using var context = Fixture.CreateDbContext();
+        return await context
+            .Set<InsiderTransaction>()
+            .IgnoreQueryFilters()
+            .AsNoTracking()
+            .OrderBy(row => row.AccessionNumber)
+            .ThenBy(row => row.TransactionOrder)
+            .ToListAsync();
+    }
+
+    private async Task<List<InsiderTransaction>> Rows(string accession) =>
+        (await AllRows()).Where(row => row.AccessionNumber == accession).ToList();
+
+    private async Task<string> Positions(string accession) =>
+        string.Join(
+            ' ',
+            (await Rows(accession)).Select(row =>
+                row.TransactionCode == TransactionCode.IngestMarker
+                    ? "marker"
+                    : row.TransactionOrder.ToString()
+            )
+        );
+
+    private async Task<List<string>> Snapshot() =>
+        (await AllRows())
+            .Select(row =>
+                string.Join(
+                    '|',
+                    row.AccessionNumber,
+                    row.TransactionOrder,
+                    row.TransactionCode == TransactionCode.IngestMarker
+                        ? "Marker"
+                        : row.TransactionCode,
+                    row.TransactionDate,
+                    row.SecurityKind,
+                    row.SecurityTitle,
+                    row.Shares,
+                    row.ReportedPricePerShare,
+                    row.SharesOwnedAfter,
+                    row.NatureOfOwnership,
+                    row.SupersededAccessionNumber,
+                    row.RepeatOfAccessionNumber
+                )
+            )
+            .ToList();
+
+    private async Task<(InsiderRepairReport Report, InsiderRepairPlan Plan)> DryRun()
+    {
+        await using var context = Fixture.CreateDbContext();
+        var path = Path.GetTempFileName();
+        try
+        {
+            var report = await Manager(context)
+                .DryRun(repair =>
+                    System.IO.File.AppendAllTextAsync(
+                        path,
+                        InsiderRepairPlan.ToLine(repair) + Environment.NewLine
+                    )
+                );
+            return (report, await InsiderRepairPlan.Load(path));
+        }
+        finally
+        {
+            System.IO.File.Delete(path);
+        }
+    }
+
+    private async Task<InsiderFilingReprocessResult> Run(
+        InsiderRepairPlan plan,
+        IInterceptor interceptor = null
+    )
+    {
+        await using var context = Fixture.CreateDbContext(options =>
+        {
+            if (interceptor != null)
+                options.AddInterceptors(interceptor);
+        });
+        return await Manager(context).Run(plan: plan);
+    }
+
+    private static InsiderFilingReprocessManager Manager(EquiblesFinancialDbContext context) =>
+        new(
+            new InsiderTransactionRepository(context),
+            new InsiderFilingRepository(context),
+            new EquityDailyStockPriceRepository(context),
+            new StockSplitRepository(context),
+            new EquityIssuerRepository(context),
+            new InsiderTransactionPriceValidator(),
+            Substitute.For<ISecEdgarClient>(),
+            InsiderReprocessTestSupport.NewFileManager(),
+            context,
+            NullLogger<InsiderFilingReprocessManager>()
+        );
+
+    private InsiderTradingFilingProcessor Processor() => Processor(DbContext);
+
+    private static InsiderTradingFilingProcessor Processor(
+        EquiblesFinancialDbContext context,
+        Func<string, string> edit = null
+    )
+    {
+        var edgar = Substitute.For<ISecEdgarClient>();
+        edgar
+            .GetDocumentContent(Arg.Any<FilingData>())
+            .Returns(call =>
+            {
+                var xml = RecordedOwnershipFilings.Xml(call.Arg<FilingData>().AccessionNumber);
+                return edit == null ? xml : edit(xml);
+            });
+        var files = InsiderReprocessTestSupport.NewFileManager();
+        files
+            .SaveInternalFile(
+                Arg.Any<byte[]>(),
+                Arg.Any<string>(),
+                Arg.Any<string>(),
+                Arg.Any<string>()
+            )
+            .Returns(call =>
+            {
+                var file = new File
+                {
+                    Name = call.ArgAt<string>(1),
+                    Extension = "gz",
+                    ContentType = "application/gzip",
+                    FileContent = new FileContent { Bytes = call.ArgAt<byte[]>(0) },
+                };
+                context.Add(file);
+                return file;
+            });
+        return new InsiderTradingFilingProcessor(
+            ServiceScopeSubstitute.Create(
+                (typeof(ISecEdgarClient), edgar),
+                (typeof(InsiderTransactionRepository), new InsiderTransactionRepository(context)),
+                (typeof(InsiderOwnerRepository), new InsiderOwnerRepository(context)),
+                (typeof(InsiderFilingRepository), new InsiderFilingRepository(context)),
+                (typeof(FailedFilingIngestRepository), new FailedFilingIngestRepository(context)),
+                (typeof(IFileManager), files),
+                (
+                    typeof(EquityDailyStockPriceRepository),
+                    new EquityDailyStockPriceRepository(context)
+                ),
+                (typeof(StockSplitRepository), new StockSplitRepository(context)),
+                (typeof(InsiderTransactionPriceValidator), new InsiderTransactionPriceValidator())
+            ),
+            NullLogger<InsiderTradingFilingProcessor>(),
+            null
+        );
+    }
+
+    // Runs once, right before the first save that inserts a trade.
+    private sealed class ConflictOnce(Func<Task> conflict) : SaveChangesInterceptor
+    {
+        public bool Happened { get; private set; }
+
+        public override async ValueTask<InterceptionResult<int>> SavingChangesAsync(
+            DbContextEventData eventData,
+            InterceptionResult<int> result,
+            CancellationToken cancellationToken = default
+        )
+        {
+            if (
+                !Happened
+                && eventData
+                    .Context.ChangeTracker.Entries<InsiderTransaction>()
+                    .Any(entry => entry.State == EntityState.Added)
+            )
+            {
+                Happened = true;
+                await conflict();
+            }
+            return result;
+        }
+    }
+}

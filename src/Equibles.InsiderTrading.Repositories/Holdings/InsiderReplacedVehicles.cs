@@ -45,6 +45,10 @@ internal sealed partial class InsiderReplacedVehicles
             )
         )
         {
+            // The rows of a newer filing that name nobody replace all the older ones that did not,
+            // also where the same balance names its vehicle in another row.
+            if (omitted[0].IsUnnamed && later.HasUnnamedRow)
+                return (omitted.ToHashSet(), false);
             var worded = omitted.Where(balance => WordsAgree(balance, later)).ToList();
             if (worded.Count > 0)
             {
@@ -180,9 +184,11 @@ internal sealed partial class InsiderReplacedVehicles
             .Where(later => later.Closing.FilingDate > omitted.Closing.FilingDate)
             .GroupBy(later => later.Filing)
             .Any(filing =>
+                // An original and its amendments are one report, each with notes of its own.
                 filing
-                    .First()
-                    .FilingNotes.Any(note =>
+                    .SelectMany(later => later.FilingNotes)
+                    .Distinct()
+                    .Any(note =>
                         InsiderVehicleMoves.SaysNoneIsHeld(
                             note,
                             vehicle,

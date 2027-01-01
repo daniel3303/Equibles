@@ -1,3 +1,4 @@
+using Equibles.InsiderTrading.Data.Extensions;
 using Equibles.InsiderTrading.Data.Models;
 using Equibles.InsiderTrading.Repositories.Models;
 
@@ -22,47 +23,44 @@ internal static class InsiderPointerBalances
         Func<InsiderTransaction, string> holder
     )
     {
-        var balances = rows.GroupBy(row =>
+        // One wording of one security: "See footnote (1)" and "See Footnotes" are the same pointer.
+        foreach (
+            var alike in rows.GroupBy(row =>
                 (
                     InsiderHolderNames.Words(row.SecurityTitle),
-                    InsiderHolderNames.Vehicle(row.NatureOfOwnership)
+                    InsiderHolderNames.Holder(row.NatureOfOwnership)
                 )
             )
-            .SelectMany(vehicle =>
-                InsiderPositionBalances.Chains(
-                    vehicle.OrderBy(row => row.TransactionOrder).ThenBy(row => row.Id).ToList()
-                )
-            )
-            .SelectMany(SplitAtNothing)
-            .SelectMany(part => SplitByHolder(part, holder))
-            .Select(part =>
-                (
-                    Rows: part,
-                    Holder: part.Select(holder)
-                        .LastOrDefault(name => name?.StartsWith('=') == false)
-                )
-            )
-            .ToList();
-        // A row that cites no note shares the one vehicle the others of its wording name.
-        var named = balances
-            .Where(balance => balance.Holder != null)
-            .ToLookup(
-                balance => InsiderHolderNames.Words(balance.Rows[^1].NatureOfOwnership),
-                balance => balance.Holder
-            );
-        foreach (var (balance, name) in balances)
+        )
         {
-            var alike =
-                name == null && !balance.Any(row => notes(row).Count > 0)
-                    ? named[InsiderHolderNames.Words(balance[^1].NatureOfOwnership)]
-                        .Distinct()
-                        .Take(2)
-                        .ToList()
-                    : [];
-            yield return new InsiderPointerBalance(
-                new InsiderPositionBalance(balance[^1], balance),
-                alike.Count == 1 ? alike[0] : name
-            );
+            var balances = InsiderPositionBalances
+                .Chains(alike.OrderOldestFirst().ToList())
+                .SelectMany(SplitAtNothing)
+                .SelectMany(part => SplitByHolder(part, holder))
+                .Select(part =>
+                    (
+                        Rows: part,
+                        Holder: part.Select(holder)
+                            .LastOrDefault(name => name?.StartsWith('=') == false)
+                    )
+                )
+                .ToList();
+            // A row that cites no note shares the one vehicle the others of its security name.
+            var named = balances
+                .Select(balance => balance.Holder)
+                .Where(name => name != null)
+                .Distinct()
+                .Take(2)
+                .ToList();
+            foreach (var (balance, name) in balances)
+                yield return new InsiderPointerBalance(
+                    new InsiderPositionBalance(balance[^1], balance),
+                    name == null
+                    && named is [var only]
+                    && !balance.Exists(row => notes(row).Count > 0)
+                        ? only
+                        : name
+                );
         }
     }
 

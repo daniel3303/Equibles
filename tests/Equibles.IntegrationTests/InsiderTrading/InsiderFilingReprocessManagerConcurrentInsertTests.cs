@@ -24,7 +24,7 @@ namespace Equibles.IntegrationTests.InsiderTrading;
 /// the unique <c>IX_InsiderFiling_AccessionNumber</c> index — and that conflict must not discard
 /// the batch's transaction work (parser-version advance, security-kind reclassification, price
 /// repair), which is exactly what happened in production (every ~10s) before the fix (#2454).
-/// The batch is read again whole, so neither the updates nor any filing's text is lost.
+/// The filing is read again whole, as dropping the refused inserts could drop restored trades.
 /// </summary>
 [Collection(ParadeDbCollection.Name)]
 public class InsiderFilingReprocessManagerConcurrentInsertTests : ParadeDbMcpTestBase
@@ -136,13 +136,13 @@ public class InsiderFilingReprocessManagerConcurrentInsertTests : ParadeDbMcpTes
             )
             .Returns(_ =>
             {
-                // The real manager adds the file to the context it shares with the run.
                 var file = new File
                 {
                     Name = accession,
                     Extension = "gz",
                     ContentType = "application/gzip",
                 };
+                // As the real manager does: the second attempt attaches it to a stored filing.
                 runCtx.Add(file);
                 return file;
             });

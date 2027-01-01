@@ -51,9 +51,30 @@ public static class InsiderHoldings
                 )
             )
             .Where(filing => filing.Rows.Count > 0)
-            .OrderBy(filing => filing.Rows.Max(row => row.TransactionDate))
-            .ThenBy(filing => filing.Rows[0].FilingDate)
-            .ThenBy(filing => filing.Rows[0].AccessionNumber, StringComparer.Ordinal)
+            .ToList();
+        // An original and its amendments are one report, as new as its newest row.
+        var reports = ordered
+            .GroupBy(filing =>
+                filing.Filing.Family == null
+                    ? (object)filing.Filing
+                    : (filing.Filing.OwnerCik, filing.Filing.Family)
+            )
+            .Select(family =>
+                family
+                    .OrderBy(filing => filing.Rows[0].IsAmendment)
+                    .ThenBy(filing => filing.Rows[0].FilingDate)
+                    .ThenBy(filing => filing.Rows[0].AccessionNumber, StringComparer.Ordinal)
+                    .ToList()
+            )
+            .OrderBy(family => family.Max(filing => filing.Rows.Max(row => row.TransactionDate)))
+            .ThenBy(family => family.Max(filing => filing.Rows[0].FilingDate))
+            .ThenBy(
+                family =>
+                    family
+                        .Select(filing => filing.Rows[0].AccessionNumber)
+                        .Max(StringComparer.Ordinal),
+                StringComparer.Ordinal
+            )
             .ToList();
         var persons = InsiderHolderDirectory.OfReportingPersons(
             ordered.SelectMany(filing => Signers(filing.Filing))
@@ -66,19 +87,25 @@ public static class InsiderHoldings
             .Count();
         var shortNames = new Dictionary<string, HashSet<string>>();
         var balances = new List<InsiderHoldingBalance>();
-        foreach (var (index, (filing, rows)) in ordered.Index())
+        foreach (var (index, family) in reports.Index())
         {
-            // Short names stand for what their own filing says, so those of earlier ones are kept
-            // apart, never read.
-            var before = shortNames.GetValueOrDefault(filing.OwnerCik) ?? [];
-            var aliases = new InsiderVehicleAliases(
-                InsiderVehicleNames.Definitions(filing.Notes?.Values ?? []),
-                before
-            );
-            balances.AddRange(
-                Read(filing, rows, index, aliases, persons, institutions, splits, classes)
-            );
-            shortNames[filing.OwnerCik] = [.. before, .. aliases.Here.Keys];
+            var read = new List<List<InsiderHoldingBalance>>();
+            foreach (var (filing, rows) in family)
+            {
+                // Short names stand for what their own filing says, so those of earlier ones are
+                // kept apart, never read.
+                var before = shortNames.GetValueOrDefault(filing.OwnerCik) ?? [];
+                var aliases = new InsiderVehicleAliases(
+                    InsiderVehicleNames.Definitions(filing.Notes?.Values ?? []),
+                    before
+                );
+                read.Add(
+                    Read(filing, rows, index, aliases, persons, institutions, splits, classes)
+                        .ToList()
+                );
+                shortNames[filing.OwnerCik] = [.. before, .. aliases.Here.Keys];
+            }
+            balances.AddRange(Counted(read, splits));
         }
         AssignJointBlocks(balances);
 
@@ -118,6 +145,59 @@ public static class InsiderHoldings
         filing.ReportingOwners is { Count: > 0 } owners
             ? owners.Select(owner => (owner.Cik, owner.Name)).Append((filing.OwnerCik, null))
             : [(filing.OwnerCik, filing.OwnerName)];
+
+    // Where an amendment and the rows it left standing close one holding apart, one closing counts and
+    // the difference stays beside it in doubt (InsiderFamilyBalances).
+    private static IEnumerable<InsiderHoldingBalance> Counted(
+        List<List<InsiderHoldingBalance>> family,
+        List<StockSplit> splits
+    )
+    {
+        if (family.Count < 2)
+            return family.SelectMany(filing => filing);
+        var rows = family.ToDictionary(
+            filing => filing[0].Closing.AccessionNumber ?? "",
+            filing => filing
+        );
+        var vehicles = family
+            .SelectMany(filing => filing)
+            .Where(balance => balance.IsNotedOnly && balance.NotedVehicle != null)
+            .ToDictionary(balance => balance.Closing, balance => balance.NotedVehicle);
+        var closings = InsiderFamilyBalances.Combine(
+            InsiderFamilyBalances
+                .InFilingOrder(
+                    family.Select(filing => filing.SelectMany(balance => balance.Rows).ToList())
+                )
+                .Select(filing =>
+                    (
+                        rows[filing[0].AccessionNumber ?? ""]
+                            .Select(balance => balance.Closing)
+                            .ToList(),
+                        filing
+                    )
+                )
+                .ToList(),
+            (first, second) =>
+                vehicles.TryGetValue(first, out var one)
+                && vehicles.TryGetValue(second, out var other)
+                && !InsiderVehicleNames.Alike(one, other)
+        );
+        var counted = closings.Rows.ToHashSet();
+        var balances = family
+            .SelectMany(filing => filing)
+            .Where(balance => counted.Contains(balance.Closing))
+            .ToList();
+        foreach (var balance in balances)
+            balance.SharesInDoubt = Math.Min(
+                balance.Shares,
+                Adjusted(
+                    closings.InDoubt.GetValueOrDefault(balance.Closing.Id),
+                    balance.Closing,
+                    splits
+                )
+            );
+        return balances;
+    }
 
     private static IEnumerable<InsiderHoldingBalance> Read(
         InsiderHoldingsFiling filing,
@@ -194,6 +274,7 @@ public static class InsiderHoldings
                 ],
                 FilingNotes = filing.Notes?.Values.ToList() ?? [],
                 PointsAtNotes = pointsAtNotes,
+                HasUnnamedRow = pointsAtNotes && balance.Rows.Any(row => HolderOf(row) == null),
                 NotedVehicle = vehicleName,
                 NotedHolders = noted?.Worded ?? new HashSet<string>(),
                 NotesNameOwner =

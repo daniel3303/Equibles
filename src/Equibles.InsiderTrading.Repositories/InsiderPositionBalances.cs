@@ -56,9 +56,13 @@ public static class InsiderPositionBalances
             .ToDictionary(entry => entry.Id, entry => entry.Holding);
 
     private static (List<Balance> Balances, bool Ambiguous) Split(
-        IEnumerable<InsiderTransaction> rows
+        IEnumerable<InsiderTransaction> filed
     )
     {
+        var rows = filed.ToList();
+        // An original read with its amendments: one holder may be spelled apart, and each filing
+        // numbers its rows from 0.
+        var severalFilings = rows.Select(t => t.AccessionNumber).Distinct().Skip(1).Any();
         var balances = new List<Balance>();
         var ambiguous = false;
         foreach (
@@ -78,11 +82,15 @@ public static class InsiderPositionBalances
 
             foreach (
                 var vehicle in security.GroupBy(t =>
-                    (Unnamed: IsUnnamed(t), Nature: (t.NatureOfOwnership ?? "").ToUpperInvariant())
+                    (Unnamed: IsUnnamed(t), Nature: HolderKey(t, severalFilings))
                 )
             )
             {
-                var ordered = vehicle.OrderBy(t => t.TransactionOrder).ThenBy(t => t.Id).ToList();
+                var ordered = (
+                    severalFilings
+                        ? vehicle.OrderOldestFirst()
+                        : vehicle.OrderBy(t => t.TransactionOrder)
+                ).ToList();
                 var chains = Chain(ordered, out var guessed);
                 if (vehicle.Key.Unnamed)
                 {
@@ -111,6 +119,12 @@ public static class InsiderPositionBalances
         }
 
         return (balances, ambiguous);
+    }
+
+    private static string HolderKey(InsiderTransaction row, bool severalFilings)
+    {
+        var holder = severalFilings ? InsiderHolderNames.Holder(row.NatureOfOwnership) : "";
+        return holder.Length > 0 ? holder : (row.NatureOfOwnership ?? "").ToUpperInvariant();
     }
 
     // The vehicle as filed, with what sets a balance apart when the vehicle holds several or is

@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Text;
 using System.Xml.Linq;
 using Equibles.CommonStocks.Data.Helpers;
@@ -42,7 +43,11 @@ public class InsiderFilingReprocessManager
     // interrupted run still persists what it managed to fetch rather than losing a
     // large in-flight batch.
     private const int BatchSize = 32;
-    private const int CloseLookbackDays = 10;
+
+    // A family whose save meets a concurrent write is read and reconciled again from the start.
+    private const int MaxFamilyAttempts = 3;
+
+    private const int DryRunPageSize = 500;
 
     // After this many failed fetch/parse attempts a filing is marked NotPresent and
     // its rows are advanced to the current version, so a permanently-unfetchable
@@ -51,10 +56,8 @@ public class InsiderFilingReprocessManager
 
     private readonly InsiderTransactionRepository _transactionRepository;
     private readonly InsiderFilingRepository _filingRepository;
-    private readonly EquityDailyStockPriceRepository _dailyStockPriceRepository;
-    private readonly StockSplitRepository _stockSplitRepository;
     private readonly EquityIssuerRepository _issuerRepository;
-    private readonly InsiderTransactionPriceValidator _validator;
+    private readonly InsiderRowPricing _pricing;
     private readonly ISecEdgarClient _secEdgarClient;
     private readonly IFileManager _fileManager;
     private readonly EquiblesFinancialDbContext _dbContext;
@@ -75,16 +78,27 @@ public class InsiderFilingReprocessManager
     {
         _transactionRepository = transactionRepository;
         _filingRepository = filingRepository;
-        _dailyStockPriceRepository = dailyStockPriceRepository;
-        _stockSplitRepository = stockSplitRepository;
         _issuerRepository = issuerRepository;
-        _validator = validator;
+        _pricing = new InsiderRowPricing(
+            dailyStockPriceRepository,
+            stockSplitRepository,
+            validator
+        );
         _secEdgarClient = secEdgarClient;
         _fileManager = fileManager;
         _dbContext = dbContext;
         _logger = logger;
     }
 
+    /// <summary>
+    /// Brings every filing below the current parser version up to date. An original and its
+    /// amendments are one unit: read, reconciled and committed together or not at all.
+    /// </summary>
+    /// <param name="plan">
+    /// What a dry run (<see cref="DryRun"/>) showed. A family is committed only when the rows it adds,
+    /// removes or stops counting are the plan's; any other is left as it is, still due, and counted
+    /// as held. Without a plan no row is added or removed.
+    /// </param>
     /// <param name="batchPause">
     /// Waited after each committed batch, so a drain of every stored filing leaves the database room
     /// for other writers; the backoffice run passes none.
@@ -92,9 +106,11 @@ public class InsiderFilingReprocessManager
     public async Task<InsiderFilingReprocessResult> Run(
         Func<InsiderFilingReprocessResult, Task> onProgress = null,
         CancellationToken cancellationToken = default,
-        TimeSpan batchPause = default
+        TimeSpan batchPause = default,
+        InsiderRepairPlan plan = null
     )
     {
+        plan ??= InsiderRepairPlan.None;
         await ClearProvenCrossFamilyClaims(cancellationToken);
 
         // Snapshot of the work-set for the progress bar. The live ingest worker may
@@ -121,6 +137,10 @@ public class InsiderFilingReprocessManager
         try
         {
             await ReprocessRowlessFilings(result, onProgress, cancellationToken);
+            // A cancelled run ends here as it does between batches: what it committed is its result.
+            if (cancellationToken.IsCancellationRequested)
+                return result;
+            var ownersWithAmendments = await LoadOwnersWithAmendments(CancellationToken.None);
 
             // No DB cursor: a reprocessed filing's rows advance to the current version and
             // drop out of the filter, so each pass takes the next batch of unprocessed
@@ -151,18 +171,58 @@ public class InsiderFilingReprocessManager
                 if (accessions.Count == 0)
                     continue;
 
-                var batch = await ReprocessBatch(accessions, cancellationToken);
-                result.Add(batch.Result);
-                failedThisRun.UnionWith(batch.Failed);
+                await using (var turn = await TakeRepairTurn(cancellationToken))
+                {
+                    if (turn == null)
+                        break;
+                    var done = new HashSet<string>();
+                    foreach (var accession in accessions)
+                    {
+                        if (cancellationToken.IsCancellationRequested)
+                            break;
+                        // Read already, with the family of an earlier filing of this batch.
+                        if (done.Contains(accession))
+                            continue;
+                        try
+                        {
+                            var step = await RereadFamily(accession, plan, ownersWithAmendments);
+                            result.Add(step.Result);
+                            result.Processed += step.Due.Count;
+                            done.UnionWith(step.Due);
+                            if (step.Held)
+                                failedThisRun.UnionWith(step.Due);
+                        }
+                        catch (Exception ex)
+                        {
+                            // One bad filing (e.g. a transient EDGAR 429/timeout) must not abort
+                            // the whole batch. Skip it this run; it's retried on the next.
+                            _logger.LogWarning(
+                                ex,
+                                "Insider filing reprocess failed for {AccessionNumber}; skipping this run",
+                                accession
+                            );
+                            failedThisRun.Add(accession);
+                            result.Failed++;
+                            result.Processed++;
+                        }
+                        finally
+                        {
+                            _dbContext.ChangeTracker.Clear();
+                        }
+                    }
+                }
 
                 _logger.LogInformation(
-                    "Insider filing reprocess: {Processed}/{Total} filings, reclassified={Reclassified}, repaired={Repaired}, dates corrected={DatesCorrected}, 10b5-1 stamped={Rule10b5Stamped}, failed={Failed}",
+                    "Insider filing reprocess: {Processed}/{Total} filings, reclassified={Reclassified}, repaired={Repaired}, dates corrected={DatesCorrected}, 10b5-1 stamped={Rule10b5Stamped}, rows added={RowsAdded}, removed={RowsRemoved}, families held={FamiliesHeld}, failed={Failed}",
                     result.Processed,
                     result.Total,
                     result.Reclassified,
                     result.Repaired,
                     result.DatesCorrected,
                     result.Rule10b5Stamped,
+                    result.RowsAdded,
+                    result.RowsRemoved,
+                    result.FamiliesHeld,
                     result.Failed
                 );
 
@@ -181,90 +241,33 @@ public class InsiderFilingReprocessManager
         return result;
     }
 
-    private const int MaxBatchAttempts = 3;
-
     // Names this repair to pg_advisory_lock.
     private const int RepairLockFamily = 1163282547;
 
-    private sealed record Batch(InsiderFilingReprocessResult Result, IReadOnlySet<string> Failed);
-
-    // Reads and commits one batch whole. A filing another writer stored first refuses the save; the
-    // batch is then read again from what is stored now, since dropping only the refused insert
-    // would lose the other filings' with it while their rows advance as read.
-    private async Task<Batch> ReprocessBatch(
-        List<string> accessions,
-        CancellationToken cancellationToken
-    )
-    {
-        for (var attempt = 1; ; attempt++)
-        {
-            var result = new InsiderFilingReprocessResult();
-            var failed = new HashSet<string>();
-            await using var turn = await TakeRepairTurn(cancellationToken);
-            try
-            {
-                foreach (var accession in accessions)
-                {
-                    if (cancellationToken.IsCancellationRequested)
-                        break;
-                    // Only filings actually attempted count: cancellation leaves the rest untried.
-                    result.Processed++;
-                    try
-                    {
-                        await ReprocessFiling(accession, result);
-                    }
-                    catch (Exception ex)
-                    {
-                        // One bad filing (e.g. a transient EDGAR 429/timeout) must not abort
-                        // the whole batch. Skip it this run; it's retried on the next.
-                        _logger.LogWarning(
-                            ex,
-                            "Insider filing reprocess failed for {AccessionNumber}; skipping this run",
-                            accession
-                        );
-                        failed.Add(accession);
-                        result.Failed++;
-                    }
-                }
-                await _transactionRepository.SaveChanges();
-                return new Batch(result, failed);
-            }
-            catch (DbUpdateException ex) when (attempt < MaxBatchAttempts)
-            {
-                _logger.LogDebug(ex, "Insider filing reprocess batch refused; reading it again");
-            }
-            catch (DbUpdateException ex)
-            {
-                _logger.LogWarning(
-                    ex,
-                    "Insider filing reprocess batch save failed; retrying next run"
-                );
-                return new Batch(new InsiderFilingReprocessResult(), accessions.ToHashSet());
-            }
-            finally
-            {
-                _dbContext.ChangeTracker.Clear();
-            }
-        }
-    }
-
     // The worker and a backoffice run can repair at once. An original and its amendments are judged
-    // against each other's stored rows, so the two take turns, a batch at a time.
+    // against each other's stored rows, so the two take turns, a batch at a time. Null when the run
+    // is cancelled while it waits.
     private async Task<IAsyncDisposable> TakeRepairTurn(CancellationToken cancellationToken)
     {
-        await _dbContext.Database.OpenConnectionAsync(cancellationToken);
+        var isTaken = false;
+        await _dbContext.Database.OpenConnectionAsync(CancellationToken.None);
         try
         {
             await _dbContext.Database.ExecuteSqlAsync(
                 $"SELECT pg_advisory_lock({RepairLockFamily}, 0)",
                 cancellationToken
             );
+            isTaken = true;
             return new RepairTurn(_dbContext);
         }
-        catch
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            await _dbContext.Database.CloseConnectionAsync();
-            throw;
+            return null;
+        }
+        finally
+        {
+            if (!isTaken)
+                await _dbContext.Database.CloseConnectionAsync();
         }
     }
 
@@ -417,8 +420,65 @@ public class InsiderFilingReprocessManager
         }
     }
 
-    private async Task ReprocessFiling(string accession, InsiderFilingReprocessResult result)
+    // Most owners never amend a report, and a family of one needs no pairing query.
+    private async Task<HashSet<(Guid OwnerId, Guid IssuerId)>> LoadOwnersWithAmendments(
+        CancellationToken cancellationToken
+    )
     {
+        var pairs = await _transactionRepository
+            .GetAll()
+            .IgnoreQueryFilters()
+            .Where(t => t.IsAmendment)
+            .Select(t => new { t.InsiderOwnerId, t.EquityIssuerId })
+            .Distinct()
+            .ToListAsync(cancellationToken);
+        return pairs.Select(pair => (pair.InsiderOwnerId, pair.EquityIssuerId)).ToHashSet();
+    }
+
+    // One family's outcome: the filings that were due and are now done or held.
+    private sealed record FamilyStep(
+        InsiderFilingReprocessResult Result,
+        IReadOnlyCollection<string> Due,
+        bool Held = false
+    );
+
+    private InsiderFamilyWriter NewWriter(HashSet<(Guid, Guid)> ownersWithAmendments) =>
+        new(_transactionRepository, _filingRepository, _fileManager, _logger)
+        {
+            OwnersWithAmendments = ownersWithAmendments,
+        };
+
+    private async Task<FamilyStep> RereadFamily(
+        string accession,
+        InsiderRepairPlan plan,
+        HashSet<(Guid, Guid)> ownersWithAmendments
+    )
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            _dbContext.ChangeTracker.Clear();
+            try
+            {
+                return await TryRereadFamily(accession, plan, NewWriter(ownersWithAmendments));
+            }
+            catch (DbUpdateException ex) when (attempt < MaxFamilyAttempts)
+            {
+                // A concurrent ingest or run wrote a row of this family first. Its transaction is
+                // rolled back whole: dropping only the refused inserts would drop restored trades
+                // with them. An amendment that arrived meanwhile is not in the set read at the start.
+                _logger.LogDebug(ex, "Insider family of {AccessionNumber} read again", accession);
+                ownersWithAmendments = null;
+            }
+        }
+    }
+
+    private async Task<FamilyStep> TryRereadFamily(
+        string accession,
+        InsiderRepairPlan plan,
+        InsiderFamilyWriter writer
+    )
+    {
+        var result = new InsiderFilingReprocessResult();
         // Eager-load the issuer so the (possible) EDGAR re-fetch reads CommonStock.Cik
         // without a per-filing lazy-load query.
         var rows = await _transactionRepository
@@ -428,162 +488,207 @@ public class InsiderFilingReprocessManager
             .OrderBy(t => t.TransactionOrder)
             .ToListAsync();
         if (rows.Count == 0)
-            return;
+            return new FamilyStep(result, [accession]);
 
         var root = await GetOwnershipRoot(accession, rows, result);
-        if (root == null)
-            return;
-        if (!await KeepUnderTheIssuerNamed(root, rows, accession, result))
-            return;
-
-        var first = rows[0];
-        var filing = new FilingData
+        if (root == null || !await KeepUnderTheIssuerNamed(root, rows, accession, result))
         {
-            AccessionNumber = accession,
-            FilingDate = first.FilingDate,
-            Form = root.Element("documentType")?.Value?.Trim(),
-            // periodOfReport is the authoritative fallback used by the parser when a
-            // filer keyed an impossible transaction date. Falling back to the stored
-            // date preserves legacy behavior only for malformed documents that omit it.
-            ReportDate = InsiderFilingParser.ParsePeriodOfReport(root) ?? first.TransactionDate,
-        };
-        var filingForm = InsiderFilingParser.ParseOwnershipForm(filing.Form);
-        var isAmendment = filing.Form?.Contains("/A", StringComparison.OrdinalIgnoreCase) == true;
-        var originalFilingDate = isAmendment
-            ? InsiderFilingParser.ParseDateOfOriginalSubmission(root)
-            : null;
-
-        // Family and amendment identity are document-level facts, so stamp every
-        // stored row even when the current parser produces fewer rows than an
-        // older version and some rows cannot be mapped by order.
-        var ownerRelationship = InsiderFilingParser.ParseOwnerRelationship(root);
-        foreach (var row in rows)
-        {
-            row.OwnerRelationship = ownerRelationship;
-            row.FilingForm = filingForm;
-            row.IsAmendment = isAmendment;
-            row.OriginalFilingDate = originalFilingDate;
+            await _transactionRepository.SaveChanges();
+            return new FamilyStep(result, [accession]);
         }
 
-        var storedFiling = await _filingRepository
-            .GetByAccessionNumber(accession)
-            .FirstOrDefaultAsync();
-        if (storedFiling != null)
-        {
-            storedFiling.FilingForm = filingForm;
-            InsiderFilingParser.StampHoldingAttribution(storedFiling, root);
-        }
-
-        // A marker stands for a filing that keeps no rows: there is nothing to match or price.
-        if (rows.TrueForAll(row => row.TransactionCode == TransactionCode.IngestMarker))
-        {
-            foreach (var row in rows)
-                row.ParserVersion = InsiderTransaction.CurrentParserVersion;
-            return;
-        }
-
-        // Retain rejected source rows while reconstructing the filing's original positions.
-        var parsed = InsiderFilingParser.ParseTransactionsForReplay(
-            root,
-            new InsiderOwner { Id = first.InsiderOwnerId },
-            first.EquityIssuerId,
-            filing,
-            isAmendment
-        );
-        // A legacy parse may have compacted rejected rows; require immutable evidence
-        // before copying any row-level field from the source.
-        var matchedRows = InsiderFilingRowMatches.Match(rows, parsed);
-
-        // Older ingest code manufactured an Other/"No Securities Owned" row for
-        // every valid zero-row parse. When the cached XML confirms there are still
-        // no rows, convert that fake holding into the versioned non-section marker
-        // and clear any wholesale-era claim it carried.
-        if (parsed.Count == 0 && rows.All(IsLegacyEmptyParseMarker))
-        {
-            foreach (var row in rows)
-            {
-                row.TransactionCode = TransactionCode.IngestMarker;
-                row.SecurityTitle = null;
-                row.SupersededAccessionNumber = null;
-                row.ParserVersion = InsiderTransaction.CurrentParserVersion;
-                result.Reclassified++;
-            }
-            return;
-        }
-
-        // Unmatched rows keep their row-level data and advance once, avoiding a retry storm.
-        // Document identity above remains grounded even when row identity is ambiguous.
-        if (matchedRows.Count != rows.Count)
+        var seed = InsiderFamilyMember.FromStored(rows, root, renumber: true, _logger);
+        var families = await writer.FindFamilies(seed, arriving: false, renumber: true);
+        var (change, due) = await StageFamilies(families, writer, result);
+        var repair = InsiderFamilyRepair.Of(change);
+        if (!plan.Approves(repair))
         {
             _logger.LogWarning(
-                "Insider reprocess: {AccessionNumber} matched {MatchedCount} of {StoredCount} rows against {ParsedCount} source rows; unmatched rows keep prior data",
-                accession,
-                matchedRows.Count,
-                rows.Count,
-                parsed.Count
+                "Insider reprocess: family of {AccessionNumber} held, its change is not the one a dry run showed: {Added} row(s) to add, {Removed} to remove, {Withheld} to stop counting, {Released} to count again",
+                repair.Family,
+                repair.Added.Count,
+                repair.Removed.Count,
+                repair.Withheld.Count,
+                repair.Released.Count
             );
+            return new FamilyStep(await RefreshHeld(due, writer), due, Held: true);
         }
 
-        foreach (var row in rows)
+        result.RowsAdded += repair.Added.Count;
+        result.RowsRemoved += repair.Removed.Count;
+        var strategy = _dbContext.Database.CreateExecutionStrategy();
+        await strategy.ExecuteAsync(async () =>
         {
-            if (matchedRows.TryGetValue(row.Id, out var reparsed))
-            {
-                if (row.TransactionDate != reparsed.TransactionDate)
-                {
-                    row.TransactionDate = reparsed.TransactionDate;
-                    result.DatesCorrected++;
-                }
-                if (row.SecurityKind != reparsed.SecurityKind)
-                {
-                    row.SecurityKind = reparsed.SecurityKind;
-                    result.Reclassified++;
-                }
-                // Re-tag the transaction code (v5 moved holding-only rows from Other
-                // to Holding). The parser is deterministic, so a real trade's code is
-                // unchanged; only mislabelled holding snapshots flip.
-                if (row.TransactionCode != reparsed.TransactionCode)
-                {
-                    row.TransactionCode = reparsed.TransactionCode;
-                    result.Reclassified++;
-                }
-                // Re-copy the Rule 10b5-1 checkbox (parsed since v4, but never copied
-                // here until v7 — so pre-capture rows stayed null through every
-                // reprocess). The parse is authoritative; count actual changes so a
-                // backlog run reports how many rows the copy actually flagged.
-                if (row.IsRule10b5One != reparsed.IsRule10b5One)
-                {
-                    row.IsRule10b5One = reparsed.IsRule10b5One;
-                    result.Rule10b5Stamped++;
-                }
-                // Re-derive footnotes (added in parser v2); cheap to always copy.
-                row.Notes = reparsed.Notes;
-                // The holding vehicle (parser v13) keys each indirect balance in ownership reads.
-                row.NatureOfOwnership = reparsed.NatureOfOwnership;
-                row.OwnershipNatureFootnoteIds = reparsed.OwnershipNatureFootnoteIds;
-                row.BalanceFootnoteIds = reparsed.BalanceFootnoteIds;
-                // Transient one-for-one evidence for the derivative price check below; not stored.
-                row.UnderlyingShares = reparsed.UnderlyingShares;
-                row.ExercisePrice = reparsed.ExercisePrice;
-            }
-        }
+            await using var transaction = await _dbContext.Database.BeginTransactionAsync();
+            await LeaveOldPositions(change);
+            await _transactionRepository.SaveChanges();
+            if (repair.ChangesRows || change.Renumbered.Count > 0)
+                await VerifyStored(change, seed);
+            await transaction.CommitAsync();
+        });
+        return new FamilyStep(result, due);
+    }
 
-        // Date corrections must land before close lookup so price validation uses the
-        // repaired trading day rather than the impossible source typo.
-        var usableRows = rows.Where(row =>
-                matchedRows.ContainsKey(row.Id)
+    // A held family's rows still get what an earlier version reads into them, as their stored version
+    // says they have: readers wait for that (who signed a filing, which decides the quarter's insider
+    // count). One version short of the current one, they stay due for the plan.
+    private async Task<InsiderFilingReprocessResult> RefreshHeld(
+        List<string> accessions,
+        InsiderFamilyWriter writer
+    )
+    {
+        const int held = InsiderTransaction.CurrentParserVersion - 1;
+        _dbContext.ChangeTracker.Clear();
+        var result = new InsiderFilingReprocessResult();
+        foreach (var accession in accessions)
+        {
+            var member = await writer.LoadMember(accession, renumber: true);
+            if (member?.Root == null || member.Stored.All(row => row.ParserVersion >= held))
+                continue;
+            await Refresh(member, result);
+            foreach (var row in member.Stored)
+                row.ParserVersion = Math.Max(row.ParserVersion, held);
+        }
+        await _transactionRepository.SaveChanges();
+        result.FamiliesHeld = 1;
+        return result;
+    }
+
+    // Reads every filing of the family, brings the due ones up to date and stages the reconciliation.
+    // Nothing is saved here, so the dry run shares it with the writing pass.
+    private async Task<(InsiderFamilyChange Change, List<string> Due)> StageFamilies(
+        List<InsiderFilingFamily> families,
+        InsiderFamilyWriter writer,
+        InsiderFilingReprocessResult result,
+        bool price = true
+    )
+    {
+        var members = families.SelectMany(family => family.Members).ToList();
+
+        // A filing without readable XML waits for its own turn, which may fetch it.
+        var due = members.Where(member => member.IsStale && member.Root != null).ToList();
+        foreach (var member in due)
+        {
+            LogDroppedTrades(member);
+            await Refresh(member, result);
+        }
+        var change = writer.Apply(families);
+        if (change.Added.Count + change.Removed.Count > 0)
+            await writer.MarkRepeats(change);
+
+        // Date corrections must land before close lookup so price validation uses the repaired
+        // trading day rather than the impossible source typo.
+        var reread = due.SelectMany(member =>
+                change.After[member].Except(member.Retained).Where(member.HasSource)
+            )
+            .Concat(change.Added)
+            .Distinct()
+            .Where(row =>
+                row.TransactionCode != TransactionCode.IngestMarker
                 && InsiderFilingParser.IsPlausibleTransactionDate(
                     row.TransactionDate,
                     row.FilingDate
                 )
             )
             .ToList();
-        var bars = await FetchBars(first.EquityIssuerId, usableRows);
-        var splits = await _stockSplitRepository
-            .GetEffectiveByStock(first.EquityIssuerId, DateOnly.FromDateTime(DateTime.UtcNow))
-            .ToListAsync();
+        if (price && reread.Count > 0)
+        {
+            var issuerId = members[0].IssuerId;
+            var (ticker, secondaryTickers) = await LoadTickers(issuerId);
+            result.Repaired += await _pricing.Apply(reread, issuerId, ticker, secondaryTickers);
+        }
+
+        foreach (var row in due.SelectMany(member => change.After[member]))
+            row.ParserVersion = InsiderTransaction.CurrentParserVersion;
+        return (change, due.Select(member => member.AccessionNumber).ToList());
+    }
+
+    private void LogDroppedTrades(InsiderFamilyMember member)
+    {
+        foreach (var (position, date) in member.Dropped)
+            _logger.LogWarning(
+                "Insider reprocess: {AccessionNumber}: trade at position {Position} left out, its date {TransactionDate} cannot be read",
+                member.AccessionNumber,
+                position,
+                date
+            );
+    }
+
+    // Copies what the current parser reads onto the stored rows of one filing.
+    private async Task Refresh(InsiderFamilyMember member, InsiderFilingReprocessResult result)
+    {
+        // Family and amendment identity are document-level facts, so stamp every stored row even
+        // when some rows cannot be told apart.
+        var ownerRelationship = InsiderFilingParser.ParseOwnerRelationship(member.Root);
+        foreach (var row in member.Stored)
+        {
+            if (row.TransactionCode != TransactionCode.IngestMarker)
+                row.OwnerRelationship = ownerRelationship;
+            row.FilingForm = member.Form;
+            row.IsAmendment = member.IsAmendment;
+            row.OriginalFilingDate = member.OriginalFilingDate;
+            // Older ingest code manufactured an Other/"No Securities Owned" row for every valid
+            // zero-row parse; it becomes the filing's marker.
+            if (
+                member.FromDocument
+                && member.Source.Count == 0
+                && InsiderFamilyMember.IsLegacyEmptyParseMarker(row)
+            )
+                result.Reclassified++;
+        }
+
+        var storedFiling = await _filingRepository
+            .GetByAccessionNumber(member.AccessionNumber)
+            .FirstOrDefaultAsync();
+        if (storedFiling != null)
+        {
+            storedFiling.FilingForm = member.Form;
+            InsiderFilingParser.StampHoldingAttribution(storedFiling, member.Root);
+        }
+
+        foreach (var (reparsed, row) in member.StoredBySource)
+        {
+            if (row.TransactionDate != reparsed.TransactionDate)
+            {
+                row.TransactionDate = reparsed.TransactionDate;
+                result.DatesCorrected++;
+            }
+            if (row.SecurityKind != reparsed.SecurityKind)
+            {
+                row.SecurityKind = reparsed.SecurityKind;
+                result.Reclassified++;
+            }
+            // Re-tag the transaction code (v5 moved holding-only rows from Other
+            // to Holding). The parser is deterministic, so a real trade's code is
+            // unchanged; only mislabelled holding snapshots flip.
+            if (row.TransactionCode != reparsed.TransactionCode)
+            {
+                row.TransactionCode = reparsed.TransactionCode;
+                result.Reclassified++;
+            }
+            // Re-copy the Rule 10b5-1 checkbox (parsed since v4, but never copied
+            // here until v7 — so pre-capture rows stayed null through every
+            // reprocess). The parse is authoritative; count actual changes so a
+            // backlog run reports how many rows the copy actually flagged.
+            if (row.IsRule10b5One != reparsed.IsRule10b5One)
+            {
+                row.IsRule10b5One = reparsed.IsRule10b5One;
+                result.Rule10b5Stamped++;
+            }
+            // Re-derive footnotes (added in parser v2); cheap to always copy.
+            row.Notes = reparsed.Notes;
+            // The holding vehicle (parser v13) keys each indirect balance in ownership reads.
+            row.NatureOfOwnership = reparsed.NatureOfOwnership;
+            row.OwnershipNatureFootnoteIds = reparsed.OwnershipNatureFootnoteIds;
+            row.BalanceFootnoteIds = reparsed.BalanceFootnoteIds;
+        }
+    }
+
+    private async Task<(string Ticker, List<string> SecondaryTickers)> LoadTickers(Guid issuerId)
+    {
         var identity = await _dbContext
             .Set<EquityIssuer>()
-            .Where(cs => cs.Id == first.EquityIssuerId)
+            .Where(cs => cs.Id == issuerId)
             .Select(cs => new
             {
                 Ticker = UsEquityDirectory.MainLine(cs).Ticker,
@@ -600,42 +705,204 @@ public class InsiderFilingReprocessManager
                     .ToList(),
             })
             .FirstOrDefaultAsync();
+        return (identity?.Ticker, identity?.SecondaryTickers ?? []);
+    }
 
-        foreach (var row in rows)
+    // Moved rows take positions other rows still hold, and (accession, position) is unique, so they
+    // leave through negative ones first.
+    private async Task LeaveOldPositions(InsiderFamilyChange change)
+    {
+        if (change.Renumbered.Count == 0)
+            return;
+        var ids = change.Renumbered.Select(row => row.Id).ToList();
+        await _transactionRepository
+            .GetAll()
+            .IgnoreQueryFilters()
+            .Where(row => ids.Contains(row.Id))
+            .ExecuteUpdateAsync(setters =>
+                setters.SetProperty(row => row.TransactionOrder, row => -1 - row.TransactionOrder)
+            );
+    }
+
+    // Before the commit, the database must hold what was there, less the planned removals, plus the
+    // planned additions, each position once; and the family must still be the one that was read.
+    private async Task VerifyStored(InsiderFamilyChange change, InsiderFamilyMember seed)
+    {
+        var accessions = change.Members.Select(member => member.AccessionNumber).ToList();
+        var stored = (
+            await _transactionRepository
+                .GetAll()
+                .IgnoreQueryFilters()
+                .AsNoTracking()
+                .Where(row => accessions.Contains(row.AccessionNumber))
+                .ToListAsync()
+        )
+            .Select(InsiderStoredRow.Of)
+            .ToList();
+        var expected = change
+            .After.SelectMany(member => member.Value)
+            .Select(InsiderStoredRow.Of)
+            .ToHashSet();
+        var survivors = change
+            .Before.Select(row => row.Id)
+            .Except(change.Removed.Select(row => row.Id))
+            .Concat(change.Added.Select(row => row.Id))
+            .ToHashSet();
+        var unexplained = stored.Count(row =>
+            row.Code != TransactionCode.IngestMarker && !survivors.Contains(row.Id)
+        );
+        var positions = stored
+            .Select(row => (row.AccessionNumber, row.Position))
+            .Distinct()
+            .Count();
+        if (
+            stored.Count != expected.Count
+            || !expected.SetEquals(stored)
+            || unexplained > 0
+            || positions != stored.Count
+        )
+            throw new InvalidOperationException(
+                $"Insider family of {change.Members[0].AccessionNumber} does not hold the planned rows; rolled back"
+            );
+
+        // Asked of the database, as an amendment may have arrived since the pass began.
+        var families = await NewWriter(null)
+            .FindFamilies(
+                InsiderFamilyMember.FromStored(
+                    change.After[seed],
+                    seed.Root,
+                    renumber: true,
+                    _logger
+                ),
+                arriving: false,
+                renumber: true
+            );
+        if (
+            families
+                .SelectMany(family => family.Members)
+                .Any(member => !accessions.Contains(member.AccessionNumber))
+        )
+            throw new DbUpdateConcurrencyException(
+                $"Insider family of {seed.AccessionNumber} changed while it was read"
+            );
+    }
+
+    /// <summary>
+    /// Shows what <see cref="Run"/> would do to the stored filings, from their stored XML and through
+    /// the same code, and writes nothing. <paramref name="onRepair"/> receives each family that would
+    /// change or needs a look; the changed ones are the writing pass's plan. EDGAR is not asked, so a
+    /// filing without stored XML is only counted.
+    /// </summary>
+    public async Task<InsiderRepairReport> DryRun(
+        Func<InsiderFamilyRepair, Task> onRepair,
+        Func<InsiderRepairReport, Task> onProgress = null,
+        IReadOnlyCollection<string> accessions = null,
+        TimeSpan batchPause = default,
+        CancellationToken cancellationToken = default
+    )
+    {
+        var report = new InsiderRepairReport();
+        var writer = NewWriter(await LoadOwnersWithAmendments(cancellationToken));
+        await foreach (var batch in StoredFilings(accessions, cancellationToken))
         {
-            if (!usableRows.Contains(row))
+            foreach (var accession in batch)
             {
-                row.ParserVersion = InsiderTransaction.CurrentParserVersion;
-                continue;
+                cancellationToken.ThrowIfCancellationRequested();
+                try
+                {
+                    if (await PlanFamily(accession, writer, report) is not { } repair)
+                        continue;
+                    report.Add(repair);
+                    if (repair.NeedsALook)
+                        await onRepair(repair);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    report.Failed++;
+                    _logger.LogWarning(ex, "Dry run failed for {AccessionNumber}", accession);
+                }
+                finally
+                {
+                    // Dropping the staged entities unsaved is what makes this a dry run.
+                    _dbContext.ChangeTracker.Clear();
+                }
             }
-            bars.TryGetValue(row.TransactionDate, out var barRow);
-            var bar = InsiderDailyBars.Build(
-                barRow?.Close,
-                barRow?.Low,
-                barRow?.High,
-                row.TransactionDate,
-                splits,
-                identity?.Ticker,
-                identity?.SecondaryTickers ?? []
-            );
+            if (onProgress != null)
+                await onProgress(report);
+            if (batchPause > TimeSpan.Zero)
+                await Task.Delay(batchPause, cancellationToken);
+        }
+        return report;
+    }
 
-            var evaluation = _validator.Evaluate(
-                row.ReportedPricePerShare,
-                row.Shares,
-                row.SecurityKind,
-                row.SecurityTitle,
-                bar,
-                row.Notes,
-                row.UnderlyingShares,
-                row.ExercisePrice
+    private async Task<InsiderFamilyRepair> PlanFamily(
+        string accession,
+        InsiderFamilyWriter writer,
+        InsiderRepairReport report
+    )
+    {
+        report.FilingsRead++;
+        var seed = await writer.LoadMember(accession, renumber: true);
+        if (seed == null)
+        {
+            // No row tells its filing date, owner or issuer, so only ingestion can bring it back.
+            var root = await writer.ReadDocument(accession);
+            report.RowlessFilings++;
+            report.RowlessSourceRows += new[] { "nonDerivativeTable", "derivativeTable" }.Sum(
+                table => root?.Element(table)?.Elements().Count() ?? 0
             );
-            row.PricePerShare = evaluation.EffectivePrice;
-            row.IsPriceValid = evaluation.IsPriceValid;
-            row.PriceWasRepaired = evaluation.WasRepaired;
-            if (evaluation.WasRepaired)
-                result.Repaired++;
+            return null;
+        }
+        if (seed.Root == null)
+        {
+            report.UnreadableDocuments++;
+            return null;
+        }
+        report.TradesWithoutUsableDate += seed.Dropped.Count;
+        if (!seed.FromDocument)
+            report.UnmatchedFilings++;
 
-            row.ParserVersion = InsiderTransaction.CurrentParserVersion;
+        var families = await writer.FindFamilies(seed, arriving: false, renumber: true);
+        var (change, _) = await StageFamilies(
+            families,
+            writer,
+            new InsiderFilingReprocessResult(),
+            price: false
+        );
+        // Each family once: with its first filing that has a document.
+        if (change.Members.First(member => member.Root != null) != seed)
+            return null;
+        if (change.Members.Any(member => member.IsAmendment))
+            report.FamiliesWithAmendments++;
+        return InsiderFamilyRepair.Of(change);
+    }
+
+    // Paged by id: an accession's text order depends on the database collation.
+    private async IAsyncEnumerable<List<string>> StoredFilings(
+        IReadOnlyCollection<string> accessions,
+        [EnumeratorCancellation] CancellationToken cancellationToken
+    )
+    {
+        if (accessions != null)
+        {
+            foreach (var chunk in accessions.Distinct().Chunk(DryRunPageSize))
+                yield return [.. chunk];
+            yield break;
+        }
+        Guid? last = null;
+        while (true)
+        {
+            var page = await _filingRepository
+                .GetAll()
+                .Where(filing => filing.ContentId != null && (last == null || filing.Id > last))
+                .OrderBy(filing => filing.Id)
+                .Select(filing => new { filing.Id, filing.AccessionNumber })
+                .Take(DryRunPageSize)
+                .ToListAsync(cancellationToken);
+            if (page.Count == 0)
+                yield break;
+            last = page[^1].Id;
+            yield return page.Select(filing => filing.AccessionNumber).ToList();
         }
     }
 
@@ -769,13 +1036,6 @@ public class InsiderFilingReprocessManager
                 && string.Equals(own.TrimStart('0'), cik, StringComparison.Ordinal)
             );
 
-    private static bool IsLegacyEmptyParseMarker(InsiderTransaction row)
-    {
-        return row.TransactionCode == TransactionCode.Other
-            && row.SecurityTitle == "No Securities Owned"
-            && row.Shares == 0;
-    }
-
     // Returns the parsed ownership root for a filing — from the cached XML when
     // present, otherwise fetched from EDGAR (and cached). On failure records an
     // attempt and, past the retry ceiling, gives up: the filing is marked
@@ -874,49 +1134,5 @@ public class InsiderFilingReprocessManager
         filing.CaptureStatus = InsiderFilingCaptureStatus.NotPresent;
         foreach (var row in rows)
             row.ParserVersion = InsiderTransaction.CurrentParserVersion;
-    }
-
-    private sealed record BarRow(decimal Close, decimal Low, decimal High);
-
-    // The stored bars are on TODAY'S split-adjusted basis; the evaluation carries the split
-    // factor so a pre-split filed price is validated on its own basis instead of "repaired".
-    private async Task<Dictionary<DateOnly, BarRow>> FetchBars(
-        Guid stockId,
-        List<InsiderTransaction> rows
-    )
-    {
-        if (rows.Count == 0)
-            return [];
-        var minDate = rows.Min(r => r.TransactionDate).AddDays(-CloseLookbackDays);
-        var maxDate = rows.Max(r => r.TransactionDate);
-
-        var prices = await _dailyStockPriceRepository
-            .GetPrimarySeries()
-            .Where(p =>
-                p.Listing.Security.EquityIssuerId == stockId
-                && p.Date >= minDate
-                && p.Date <= maxDate
-                && p.Volume > 0
-            )
-            .Select(p => new
-            {
-                p.Date,
-                p.Close,
-                p.Low,
-                p.High,
-            })
-            .OrderByDescending(p => p.Date)
-            .ToListAsync();
-
-        var result = new Dictionary<DateOnly, BarRow>();
-        foreach (var row in rows)
-        {
-            if (result.ContainsKey(row.TransactionDate))
-                continue;
-            var match = prices.FirstOrDefault(p => p.Date <= row.TransactionDate);
-            if (match != null)
-                result[row.TransactionDate] = new BarRow(match.Close, match.Low, match.High);
-        }
-        return result;
     }
 }

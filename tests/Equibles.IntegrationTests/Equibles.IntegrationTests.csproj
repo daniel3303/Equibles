@@ -33,7 +33,7 @@
       CopyToOutputDirectory="PreserveNewest"
     />
     <Content
-      Include="../Equibles.UnitTests/TestAssets/Sec/8k-cover-rename-aomc.htm"
+      Include="../Equibles.UnitTests/TestAssets/Sec/8k-cover-rename-aomc.htm;../Equibles.UnitTests/TestAssets/Sec/annual-report-exhibit-index.txt"
       Link="TestAssets/Sec/%(Filename)%(Extension)"
       CopyToOutputDirectory="PreserveNewest"
     />
@@ -53,7 +53,7 @@
       CopyToOutputDirectory="PreserveNewest"
     />
     <Content
-      Include="../Equibles.UnitTests/Fred/Fixtures/us-schedule-*"
+      Include="../Equibles.UnitTests/Fred/Fixtures/us-schedule-*;../Equibles.UnitTests/Fred/Fixtures/ny-fed-staff-nowcast.xlsx"
       Link="Fred/Fixtures/%(Filename)%(Extension)"
       CopyToOutputDirectory="PreserveNewest"
     />
@@ -179,6 +179,11 @@
     <Content
       Include="../Equibles.UnitTests/TestAssets/InsiderTrading/RepeatedReports/*.xml"
       Link="TestAssets/InsiderTrading/RepeatedReports/%(Filename)%(Extension)"
+      CopyToOutputDirectory="PreserveNewest"
+    />
+    <Content
+      Include="../Equibles.UnitTests/TestAssets/InsiderTrading/Amendments/*.xml"
+      Link="TestAssets/InsiderTrading/Amendments/%(Filename)%(Extension)"
       CopyToOutputDirectory="PreserveNewest"
     />
     <Content
@@ -317,6 +322,10 @@
   </ItemGroup>
   <ItemGroup>
     <Compile Include="../Shared/ManualTimeProvider.cs" Link="Helpers/ManualTimeProvider.cs" />
+    <Compile
+      Include="../Shared/RecordedOwnershipFilings.cs"
+      Link="Helpers/RecordedOwnershipFilings.cs"
+    />
     <Compile Include="../Shared/FakeObjectStore.cs" Link="Helpers/FakeObjectStore.cs" />
     <Compile Include="../Shared/NativeListingSeed.cs" Link="Helpers/NativeListingSeed.cs" />
     <Compile Include="../Shared/EquityIssuerSeed.cs" Link="Helpers/EquityIssuerSeed.cs" />

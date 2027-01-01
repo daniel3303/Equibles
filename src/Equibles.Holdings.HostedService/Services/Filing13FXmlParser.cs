@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Xml.Linq;
 using Equibles.Core.AutoWiring;
+using Equibles.Core.Extensions;
 using Equibles.Holdings.Data.Models;
 using Equibles.Holdings.HostedService.Extensions;
 using Equibles.Holdings.HostedService.Models;
@@ -276,9 +277,10 @@ public class Filing13FXmlParser
         if (string.IsNullOrWhiteSpace(raw))
             return DateOnly.MinValue;
 
+        var day = XmlCalendarDate.WithoutZone(raw);
         if (
             DateOnly.TryParseExact(
-                raw.Trim(),
+                day,
                 "MM-dd-yyyy",
                 CultureInfo.InvariantCulture,
                 DateTimeStyles.None,
@@ -288,7 +290,7 @@ public class Filing13FXmlParser
             return exact;
 
         return DateOnly.TryParse(
-            raw.Trim(),
+            day,
             CultureInfo.InvariantCulture,
             DateTimeStyles.None,
             out var general

@@ -117,6 +117,18 @@ public static partial class InsiderHolderNames
             : vehicle;
     }
 
+    /// <summary>
+    /// <see cref="Vehicle"/> without references to footnotes: the one spelling of a holder that matching
+    /// an amendment to its original and reading their positions both compare. Empty for a direct row's
+    /// missing nature and for one that only points at the footnotes, which can mean several holders.
+    /// </summary>
+    public static string Holder(string natureOfOwnership)
+    {
+        var words = NoteReference().Replace(Vehicle(natureOfOwnership), " ");
+        var holder = string.Join(' ', words.Split(' ', StringSplitOptions.RemoveEmptyEntries));
+        return PointsAtNotes(holder) ? "" : holder;
+    }
+
     /// <summary>Whether a nature of ownership only points at the footnotes.</summary>
     public static bool PointsAtNotes(string vehicle) => NotePointer().IsMatch(vehicle);
 
@@ -172,6 +184,9 @@ public static partial class InsiderHolderNames
         @"\b(SPOUSES?|WIFE|WIFES|HUSBAND|CHILD|CHILDREN|CHILDRENS|SONS?|DAUGHTERS?|IRAS?|401K|PARENTS?|MOTHER|FATHER)\b"
     )]
     private static partial Regex Personal();
+
+    [GeneratedRegex(@"\b(SEE )?(FOOT ?NOTES?|NOTES?)( (AND )?F?[0-9]{1,2})*\b")]
+    private static partial Regex NoteReference();
 
     [GeneratedRegex(@"\b(FOOT ?NOTES?|NOTES?|FN|FNS|EXPLANATION|REMARKS?)\b")]
     private static partial Regex NotePointer();

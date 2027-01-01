@@ -24,6 +24,9 @@ namespace Equibles.InsiderTrading.BusinessLogic;
 /// person's own balance after the trade pins the trade, so a later filing that re-lists it is the
 /// same trade. Each earlier row absorbs at most one repeat from a filing.</item>
 /// </list>
+/// Filings of one family, an original and its amendments, are already reconciled row by row
+/// (<see cref="InsiderFamilyReconciliation"/>): equal rows left there are separate trades, such as two
+/// identical lots of which the amendment restated one. They are never compared.
 /// The earliest-filed report stays (filing date, then accession number), whichever arrives first.
 /// Marks are only ever added: a later supersession that removes the earlier report leaves its
 /// repeats hidden, as the amendment now carries the trade.
@@ -62,7 +65,10 @@ public static class InsiderRepeatedReports
         for (var index = 1; index < filings.Count; index++)
         {
             var later = filings[index];
-            var earlier = filings.Take(index).ToList();
+            var earlier = filings
+                .Take(index)
+                .Where(filing => filing.Family != later.Family)
+                .ToList();
 
             // A report whose every row is itself a repeat anchors nothing: its own anchor may be
             // an original that the later filing, an amendment, has just superseded, and the
@@ -143,6 +149,9 @@ public static class InsiderRepeatedReports
             Accession = accession;
             Rows = rows;
             FilingDate = rows.Min(row => row.FilingDate);
+            Family =
+                rows.Select(row => row.SupersededAccessionNumber).FirstOrDefault(a => a != null)
+                ?? accession;
             Section = string.Join(
                 '\u001d',
                 rows.Select(row =>
@@ -157,6 +166,9 @@ public static class InsiderRepeatedReports
         public string Accession { get; }
         public List<InsiderTransaction> Rows { get; }
         public DateOnly FilingDate { get; }
+
+        // The original's accession, which an amendment claims.
+        public string Family { get; }
 
         // Every trade row with its footnote texts, order-free: equal sections are one report.
         public string Section { get; }

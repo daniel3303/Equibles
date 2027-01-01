@@ -254,7 +254,7 @@ public class FinancialFactsTools
         )]
             bool asOriginallyReported = false,
         [Description(
-            "'FY', 'Q1' to 'Q4', or 'H1'/'H2' where the company reported half-years. For additive income and cash-flow lines, a missing fourth quarter or second half is shown as (derived) when one compatible set of figures supports the year and its earlier quarters or first half; form-filtered and originally reported reads show filed figures only"
+            "'FY', 'Q1' to 'Q4', or 'H1'/'H2' where the company reported half-years. A quarterly reporter's year-end balance answers 'Q4' too. For additive income and cash-flow lines, a missing fourth quarter or second half is shown as (derived) when one compatible set of figures supports the year and its earlier quarters or first half; form-filtered and originally reported reads show filed figures only"
         )]
             string fiscalPeriod = null
     )
@@ -453,7 +453,8 @@ public class FinancialFactsTools
                         facts,
                         conceptPriority,
                         conceptsById,
-                        revenueTotals
+                        revenueTotals,
+                        asOriginallyReported
                     );
                     if (!asOriginallyReported && formFilter == null)
                         (facts, withheld) = bank.WithoutContradicted(facts, withheld);
@@ -618,12 +619,15 @@ public class FinancialFactsTools
                 )
                 {
                     var filed = picked;
-                    picked = await LaterReportRevenueFacts.Replace(
-                        _financialFactRepository,
-                        _reportedStatementRepository?.GetAll(),
-                        picked,
-                        conceptPriority.Keys.ToList(),
-                        conceptsById
+                    picked = withheld.Standing(
+                        filed,
+                        await LaterReportRevenueFacts.Replace(
+                            _financialFactRepository,
+                            _reportedStatementRepository?.GetAll(),
+                            filed,
+                            conceptPriority.Keys.ToList(),
+                            conceptsById
+                        )
                     );
                     foreach (var (own, later) in filed.Zip(picked))
                         if (!ReferenceEquals(own, later))
@@ -656,16 +660,18 @@ public class FinancialFactsTools
                     bool original,
                     DocumentType onForm
                 ) =>
-                    normalizedNetInterest.FilterDerived(
-                        HalfYearSelection.ForSeries(
-                            concept,
-                            halfYearReporting,
-                            halfYearFacts,
-                            halfYearPriority,
-                            beside,
-                            revenueTotals,
-                            original,
-                            onForm
+                    withheld.Standing(
+                        normalizedNetInterest.FilterDerived(
+                            HalfYearSelection.ForSeries(
+                                concept,
+                                halfYearReporting,
+                                halfYearFacts,
+                                halfYearPriority,
+                                beside,
+                                revenueTotals,
+                                original,
+                                onForm
+                            )
                         )
                     );
                 List<FinancialFact> ReadWithoutFirstFiled(List<FinancialFact> rows)
@@ -843,6 +849,20 @@ public class FinancialFactsTools
                     picked = BalancesAtEndOf(periodFilter.Value, picked);
                     notedRows = BalancesAtEndOf(periodFilter.Value, notedRows);
                 }
+                else if (
+                    periodFilter == SecFiscalPeriod.Q4
+                    && FinancialConceptAliases.IsInstant(concept)
+                )
+                    picked = WithFourthQuarterBalances(
+                        picked,
+                        await QuarterlyBalanceDates.Load(issuerFacts),
+                        PickInstantRows(
+                            facts.FindAll(f => f.FiscalPeriod == SecFiscalPeriod.Q4),
+                            conceptPriority,
+                            asOriginallyReported,
+                            formFilter
+                        )
+                    );
                 else
                     picked = [.. picked, .. halfYears];
                 var aliasLatestPeriodEnd =
@@ -879,36 +899,62 @@ public class FinancialFactsTools
                 // What the answer goes on to check, sum up and compare is the rows without the noted ones.
                 var shown = printed.Where(f => noted.Of(f) == null).ToList();
                 var shownNoted = printed.Where(f => noted.Of(f) != null).ToList();
-                // A quarter whose zero another form states is missing because of the filter, whatever its year measures.
-                bool IsCutByForm(FinancialFact f) =>
-                    formFilter != null
-                    && StatementTableForms.Filed(f.Form) != formFilter
-                    && bank.Proof.WithholdsFiledZero(f);
+                // A form filter cuts rows and changes no reason, so why a period is empty is read from the answer
+                // without it.
+                var (reasonFacts, reasonWithheld, reasonRows) = (facts, withheld, picked);
+                HashSet<(int, SecFiscalPeriod)> onForm = null;
+                if (bank != null && formFilter != null)
+                {
+                    if (!asOriginallyReported)
+                        (reasonFacts, reasonWithheld) = bank.WithoutContradicted(facts, withheld);
+                    reasonRows =
+                    [
+                        .. picked,
+                        .. PickRows(
+                            concept,
+                            reasonFacts,
+                            conceptPriority,
+                            hostNetIncome,
+                            revenueTotals,
+                            filedFacts,
+                            asOriginallyReported,
+                            null,
+                            new HashSet<FinancialFact>(ReferenceEqualityComparer.Instance),
+                            firstFiled,
+                            reasonWithheld,
+                            bank.Proof.Periods
+                        ),
+                    ];
+                    // A period none of whose figures is on the form is missing because of the filter.
+                    onForm = reasonWithheld
+                        .Quarters(reasonFacts)
+                        .Concat(reasonWithheld.Years)
+                        .Where(f => StatementTableForms.Filed(f.Form) == formFilter)
+                        .Select(f => (f.FiscalYear, f.FiscalPeriod))
+                        .ToHashSet();
+                }
+                bool IsAskedFor(FinancialFact f) =>
+                    onForm?.Contains((f.FiscalYear, f.FiscalPeriod)) != false && InRequestedSpan(f);
+                bool IsLeftEmpty(FinancialFact f) =>
+                    IsAskedFor(f)
+                    && (printed.Count == perPeriod.Count || f.PeriodEnd >= printed[^1].PeriodEnd)
+                    && !shownNoted.Exists(row => noted.Fills(f, row));
                 var emptyQuarters = OtherBasisNote(
                     stock,
-                    (bank?.OnAnotherBasis(withheld, facts, picked) ?? []).Where(f =>
-                        InRequestedSpan(f)
-                        && !IsCutByForm(f)
-                        && (
-                            printed.Count == perPeriod.Count || f.PeriodEnd >= printed[^1].PeriodEnd
-                        )
-                        && !shownNoted.Exists(row => noted.Fills(f, row))
+                    (bank?.OnAnotherBasis(reasonWithheld, reasonFacts, reasonRows) ?? []).Where(
+                        IsLeftEmpty
                     )
                 );
                 // The fee is on record, so an answer without a figure must not say the line is not.
-                var partialRevenue = bank?.PartialOnly(withheld, facts, conceptsById, picked) ?? [];
-                bool IsAskedFor(FinancialFact f) =>
-                    (formFilter == null || StatementTableForms.Filed(f.Form) == formFilter)
-                    && InRequestedSpan(f);
-                var partialNote = PartialRevenueNote(
+                var partialRevenue =
+                    bank?.PartialOnly(reasonWithheld, reasonFacts, conceptsById, reasonRows) ?? [];
+                // Nor is a tag nothing proves whole called a part.
+                var unprovenRevenue =
+                    bank?.UnprovenOnly(reasonWithheld, reasonFacts, conceptsById, reasonRows) ?? [];
+                var partialNote = WithheldRevenueNote(
                     stock,
-                    partialRevenue.Where(f =>
-                        IsAskedFor(f)
-                        && (
-                            printed.Count == perPeriod.Count || f.PeriodEnd >= printed[^1].PeriodEnd
-                        )
-                        && !shownNoted.Exists(row => noted.Fills(f, row))
-                    )
+                    partialRevenue.Where(IsLeftEmpty),
+                    unprovenRevenue.Where(IsLeftEmpty)
                 );
                 // Counts how often half-years are asked for: the tool's own log line names no company.
                 var halfYearsShown = shown.Count(f =>
@@ -961,7 +1007,10 @@ public class FinancialFactsTools
                                 null,
                                 new HashSet<FinancialFact>(ReferenceEqualityComparer.Instance),
                                 firstFiled,
-                                withheld,
+                                // The filters asked for the original reading; what is on record is the current one.
+                                bank == null
+                                    ? withheld
+                                    : withheld.JudgedBy(bank.Judge(conceptsById)),
                                 bank?.Proof.Periods
                             )
                         );
@@ -990,7 +1039,7 @@ public class FinancialFactsTools
                     );
                     onRecord = [.. onRecord, .. onRecordNotes];
                     if (onRecord.Count == 0)
-                        partialNote ??= PartialRevenueNote(stock, partialRevenue);
+                        partialNote ??= WithheldRevenueNote(stock, partialRevenue, unprovenRevenue);
                     return (
                             partialNote == null
                                 ? $"No '{concept}' data found for {EquityListingSymbol.Display(stock)} with the given filters."
@@ -1033,7 +1082,7 @@ public class FinancialFactsTools
                 )
                 {
                     AnnualRevenueBasis = bank is { StatesBothParts: true }
-                        ? bank.ReadAnnualBasis()
+                        ? bank.ReadAnnualBasis(conceptsById)
                         : null,
                     ShareBasisChanges =
                         FinancialConceptAliases.Canonical(concept) == RegulatorBalances.SharesIssued
@@ -1093,6 +1142,15 @@ public class FinancialFactsTools
                     .ToList();
                 table += string.Concat(shownStandIns.Select(StandInFootnote));
                 notes.AddRange(shownStandIns.Select(StandInFootnoteCardText));
+                if (
+                    (asOriginallyReported || formFilter != null)
+                    && FinancialConceptAliases.Canonical(concept) == "operating-cash-flow"
+                    && RepeatedHalfYearNote(facts, conceptPriority.Keys, shown) is { } repeatedNote
+                )
+                {
+                    table += $"\n_{repeatedNote}_\n";
+                    notes.Add(repeatedNote);
+                }
                 // A quarter derived from a negated cumulative figure carries the proven sign too.
                 if (
                     shown.Any(f =>
@@ -1217,6 +1275,25 @@ public class FinancialFactsTools
         );
     }
 
+    // An as-filed reading keeps the figure a filing states for the second quarter, also where it is the half-year's.
+    private static string RepeatedHalfYearNote(
+        List<FinancialFact> facts,
+        IEnumerable<Guid> conceptIds,
+        IEnumerable<FinancialFact> shown
+    )
+    {
+        var cashFlow = OperatingCashFlowQuarterEvidence.Read(facts, conceptIds.ToHashSet());
+        var ends = shown
+            .Where(cashFlow.IsRepeatedHalfYear)
+            .Select(f => f.PeriodEnd.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture))
+            .Distinct()
+            .ToList();
+        return ends.Count == 0
+            ? null
+            : $"The filing reports the half-year amount under the second quarter ended {string.Join(", ", ends)}: "
+                + "that figure covers six months, not three.";
+    }
+
     private const string OwnersProfitSignCardNote =
         "Net income takes the sign the filing's own totals prove.";
 
@@ -1266,8 +1343,10 @@ public class FinancialFactsTools
                 filedFacts,
                 derived,
                 firstFiled,
-                withheld,
-                bankPeriods
+                withheld: withheld,
+                bankPeriods: bankPeriods,
+                operatingCashFlow: FinancialConceptAliases.Canonical(concept)
+                    == "operating-cash-flow"
             );
         return withheld.KeepPlaces(
             withheld.Filter(
@@ -1389,6 +1468,29 @@ public class FinancialFactsTools
             )
             .Select(f => f.Restamped(f.FiscalYear, halfYear))
             .ToList();
+
+    // The rows with each fourth quarter's balance settled (QuarterlyBalanceDates), for a read of that quarter alone.
+    // A balance filed as the quarter's own can share its date with the year's, whose stamp the picked row then carries.
+    private static List<FinancialFact> WithFourthQuarterBalances(
+        IReadOnlyCollection<FinancialFact> picked,
+        IReadOnlyDictionary<(Guid Issuer, int Year), DateOnly> closes,
+        IReadOnlyCollection<FinancialFact> filedFourthQuarters
+    )
+    {
+        var filed = filedFourthQuarters.ToDictionary(f => (f.FiscalYear, f.PeriodEnd));
+        var rows = picked
+            .Select(f => filed.GetValueOrDefault((f.FiscalYear, f.PeriodEnd)) ?? f)
+            .ToList();
+        var quarters = QuarterlyBalanceDates.FourthQuarterBalances(rows, closes);
+        var dates = quarters.Select(f => f.PeriodEnd).ToHashSet();
+        return
+        [
+            .. rows.Where(f =>
+                f.FiscalPeriod != SecFiscalPeriod.Q4 && !dates.Contains(f.PeriodEnd)
+            ),
+            .. quarters,
+        ];
+    }
 
     // A balance or share count is one row per as-of date, so a cover-page count and the quarter-end
     // balance-sheet count both publish. The date and fiscal-period filters then apply to the rows.
@@ -1526,7 +1628,8 @@ public class FinancialFactsTools
                     requested,
                     stockByTicker,
                     bestByStock,
-                    comparison.PartialRevenueIssuerIds
+                    comparison.PartialRevenueIssuerIds,
+                    comparison.UnprovenRevenueIssuerIds
                 );
                 var splitAdjustedStockIds = rows.Where(row =>
                         comparison.SplitKindOf(row.Fact) != FactSplitKind.None
@@ -1771,25 +1874,47 @@ public class FinancialFactsTools
     }
 
     // Null when every period without revenue has another reason.
-    private static string PartialRevenueNote(EquityIssuer stock, IEnumerable<FinancialFact> periods)
+    // A figure is called a part only where its filing proves it one.
+    private static string WithheldRevenueNote(
+        EquityIssuer stock,
+        IEnumerable<FinancialFact> partial,
+        IEnumerable<FinancialFact> unproven
+    )
     {
-        var labels = periods
-            .OrderByDescending(f => f.PeriodEnd)
-            .Select(f =>
-                f.FiscalPeriod == SecFiscalPeriod.FullYear
-                    ? $"FY{FiscalYearLabel.For(f.FiscalYear, stock)}"
-                    : $"FY{FiscalYearLabel.For(f.FiscalYear, stock)} {f.FiscalPeriod.NameForHumans()}"
-            )
-            .ToList();
-        return labels.Count == 0
-            ? null
-            : $"No revenue is shown for {string.Join(", ", labels)}: "
-                + (
-                    labels.Count == 1
-                        ? "the filing's tagged figure does not cover total bank revenue"
-                        : "the filings' tagged figures do not cover total bank revenue"
+        string[] notes =
+        [
+            .. new[]
+            {
+                Note(
+                    partial,
+                    "the filing's tagged figure does not cover total bank revenue",
+                    "the filings' tagged figures do not cover total bank revenue"
+                ),
+                Note(
+                    unproven,
+                    "the filing does not confirm that its tagged figure is total bank revenue",
+                    "the filings do not confirm that their tagged figures are total bank revenue"
+                ),
+            }.OfType<string>(),
+        ];
+        return notes.Length == 0 ? null : string.Join(" ", notes);
+
+        string Note(IEnumerable<FinancialFact> periods, string one, string several)
+        {
+            var labels = periods
+                .OrderByDescending(f => f.PeriodEnd)
+                .Select(f =>
+                    f.FiscalPeriod == SecFiscalPeriod.FullYear
+                        ? $"FY{FiscalYearLabel.For(f.FiscalYear, stock)}"
+                        : $"FY{FiscalYearLabel.For(f.FiscalYear, stock)} {f.FiscalPeriod.NameForHumans()}"
                 )
-                + ", and the structured figures on record do not support the total.";
+                .ToList();
+            return labels.Count == 0
+                ? null
+                : $"No revenue is shown for {string.Join(", ", labels)}: "
+                    + (labels.Count == 1 ? one : several)
+                    + ", and the structured figures on record do not support the total.";
+        }
     }
 
     private const string DerivedMarker = "(derived)";
@@ -2099,7 +2224,8 @@ public class FinancialFactsTools
         IReadOnlyList<string> requested,
         IReadOnlyDictionary<string, EquityIssuer> stockByTicker,
         IReadOnlyDictionary<Guid, FinancialFact> bestByStock,
-        IReadOnlySet<Guid> partialRevenueStockIds
+        IReadOnlySet<Guid> partialRevenueStockIds,
+        IReadOnlySet<Guid> unprovenRevenueStockIds
     )
     {
         var rows = new List<(string Ticker, string Name, FinancialFact Fact)>();
@@ -2130,7 +2256,9 @@ public class FinancialFactsTools
                         + (
                             partialRevenueStockIds.Contains(stock.Id)
                                 ? "(the tagged figure does not cover total revenue)"
-                                : "(no data)"
+                            : unprovenRevenueStockIds.Contains(stock.Id)
+                                ? "(the filing does not confirm its tagged figure is total revenue)"
+                            : "(no data)"
                         )
                 );
                 continue;

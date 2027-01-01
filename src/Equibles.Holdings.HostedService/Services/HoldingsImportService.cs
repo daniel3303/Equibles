@@ -840,7 +840,6 @@ public class HoldingsImportService
                         )
                     )
                     .Select(nativeListing => nativeListing.Ticker)
-                    .ToList()
                     .Any(ticker => _workerOptions.TickersToSync.Contains(ticker))
             );
         }
