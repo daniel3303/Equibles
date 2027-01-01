@@ -1,10 +1,15 @@
 using Equibles.Core.Contracts;
 using Equibles.Fred.Data.Models;
+using Equibles.Fred.HostedService.Extensions;
+using Equibles.Fred.HostedService.Models;
+using Equibles.Fred.HostedService.Services;
 using Equibles.Fred.Mcp.Captures;
 using Equibles.Fred.Mcp.Tools;
 using Equibles.Fred.Repositories;
 using Equibles.IntegrationTests.Helpers;
 using Equibles.Mcp;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using Xunit;
 
 namespace Equibles.IntegrationTests.Mcp;
@@ -568,6 +573,73 @@ public class FredToolsGetEconomicCalendarTests : ParadeDbMcpTestBase
                 $"| {today.AddDays(-3):yyyy-MM-dd} | Canadian prices | STATCAN-V41690914 | Adjusted | - | 167 ({before:yyyy-MM-dd}) | — | Index 2002=100 |"
             )
             .And.Contain("| +1.5 |");
+    }
+
+    [Fact]
+    public async Task GetEconomicCalendar_ForwardFiguresShowTheirMeasureAndPublicationDate()
+    {
+        var series = await DbContext
+            .Set<FredSeries>()
+            .Where(s => s.FredReleaseId == _cpiRelease.Id)
+            .ToDictionaryAsync(s => s.SeriesId);
+        series["CPIAUCSL"].Units = "Index";
+        series["CPIAUCSL"].Discontinued = true;
+        await DbContext.SaveChangesAsync();
+        await using var services = new ServiceCollection()
+            .AddScoped(_ => Fixture.CreateDbContext())
+            .AddFredForwardFigures()
+            .BuildServiceProvider(validateScopes: true);
+        await using var scope = services.CreateAsyncScope();
+        var writer = scope.ServiceProvider.GetRequiredService<IFredForwardFigureWriter>();
+        var headline = new ForwardFigureInput(
+            _cpiRelease.Id,
+            series["CPIAUCSL"].Id,
+            new DateOnly(2026, 5, 1),
+            null,
+            ForwardFigureKind.AdvanceEstimate,
+            "private-source",
+            ForwardFigureMeasure.Level,
+            326.125m,
+            "Index",
+            true,
+            new DateOnly(2026, 6, 9),
+            new DateTimeOffset(2026, 6, 9, 15, 0, 0, TimeSpan.Zero),
+            new DateOnly(2026, 6, 11),
+            "private-document"
+        );
+        await writer.Write(headline);
+        var differentMeasure = headline with
+        {
+            Kind = ForwardFigureKind.Nowcast,
+            Measure = ForwardFigureMeasure.MonthOverMonthPercent,
+            Value = 0.3m,
+            Units = "%",
+            MatchesSeriesMeasureAndUnits = false,
+        };
+        await writer.Write(differentMeasure);
+        await writer.Write(
+            differentMeasure with
+            {
+                FredSeriesId = series["CPILFESL"].Id,
+                Kind = ForwardFigureKind.SurveyMedian,
+                Value = 0.2m,
+            }
+        );
+
+        var compact = await Sut().GetEconomicCalendar("2026-06-11", "2026-06-11");
+        var detailed = await Sut().GetEconomicCalendar("2026-06-11", "2026-06-11", allSeries: true);
+
+        compact
+            .Should()
+            .Contain(
+                "| Past | - | - | - | CPIAUCSL Advance estimate 326.125 Index (level, published 2026-06-09); "
+                    + "CPIAUCSL Nowcast 0.3 % (month-over-month percent; different measure or units from the series, published 2026-06-09) |"
+            );
+        detailed
+            .Should()
+            .Contain(
+                "CPILFESL Survey median 0.2 % (month-over-month percent; different measure or units from the series, published 2026-06-09)"
+            );
     }
 
     // A rate takes effect the day after its decision, and a report that updates no series still states where it stands.

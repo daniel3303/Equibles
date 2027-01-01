@@ -204,7 +204,11 @@ public class InstitutionalHoldingsToolsGetMarketWide13FActivityTests : ParadeDbM
             .GetMarketWide13FActivity(bucket, reportDate: "2026-09-30", maxResults: 25);
 
         output.Should().Contain("| SKHY | Example Issuer | 4 |");
-        output.Should().Contain("across all listings of the issuer");
+        output
+            .Should()
+            .Contain(
+                "a company's share classes together, and entries and exits count a filer once per row"
+            );
         output.Should().Contain("options, principal amounts and zero-quantity rows");
         output
             .Should()
@@ -229,6 +233,9 @@ public class InstitutionalHoldingsToolsGetMarketWide13FActivityTests : ParadeDbM
         DbContext.Add(MakeHolding(stock, carriedFiler, prior, shares: 50, value: 5_000));
         await DbContext.SaveChangesAsync();
         DbContext.ChangeTracker.Clear();
+        // The open window answers once the worker has ranked it.
+        await RecordedMostHeldQuarter.Rank(Fixture.CreateDbContext, prior);
+        await RecordedMostHeldQuarter.Rank(Fixture.CreateDbContext, current);
 
         await using var verify = Fixture.CreateDbContext();
         var output = await NewSut(verify)

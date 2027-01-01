@@ -5,8 +5,8 @@ using Microsoft.EntityFrameworkCore;
 namespace Equibles.Fred.Repositories.Releases;
 
 /// <summary>
-/// The actual and previous values of calendar rows. A revision overwrites the stored value and no vintages are kept, so a
-/// value is stated only on a row it is still true of: upcoming rows and each release's most recent one.
+/// Actual, previous and forward figures for calendar rows. Revisions overwrite observations, so their values are
+/// stated on upcoming rows and each release's most recent one. Figures on record before a release stay with it.
 /// </summary>
 public static class ReleaseValuesLoader
 {
@@ -25,15 +25,32 @@ public static class ReleaseValuesLoader
     )
     {
         var today = DateOnly.FromDateTime(DateTime.UtcNow);
-        var requested = rows.Distinct().ToList();
+        var requested = rows.ToHashSet();
         var releaseIds = requested.Select(row => row.ReleaseId).Distinct().ToList();
         if (releaseIds.Count == 0)
             return new Dictionary<(Guid, DateOnly), ReleaseRowValues>();
 
-        var mostRecent = await releaseDateRepository
+        var requestedDates = requested.Select(row => row.Date).Distinct().ToList();
+        var dates = await releaseDateRepository
             .GetMostRecent(releaseIds, today)
+            .Union(
+                releaseDateRepository
+                    .GetAll()
+                    .Where(d =>
+                        releaseIds.Contains(d.FredReleaseId) && requestedDates.Contains(d.Date)
+                    )
+            )
             .Select(d => new ReleasedDate(d.FredReleaseId, d.Date, d.ReferencePeriod))
-            .ToDictionaryAsync(d => d.ReleaseId, cancellationToken);
+            .ToListAsync(cancellationToken);
+        var mostRecent = dates
+            .Where(d => d.Date <= today)
+            .GroupBy(d => d.ReleaseId)
+            .ToDictionary(group => group.Key, group => group.MaxBy(d => d.Date));
+        var forward = await LoadForwardFigures(
+            releaseDateRepository.ForwardFigures,
+            dates.Where(d => requested.Contains((d.ReleaseId, d.Date))),
+            cancellationToken
+        );
         bool StatesValues((Guid ReleaseId, DateOnly Date) row) =>
             row.Date > today || mostRecent.GetValueOrDefault(row.ReleaseId)?.Date == row.Date;
 
@@ -76,8 +93,12 @@ public static class ReleaseValuesLoader
             row => row,
             row =>
             {
+                var figures = forward.GetValueOrDefault(row, []);
                 if (!StatesValues(row))
-                    return new ReleaseRowValues(ReleaseValueStatus.Past, []);
+                    return new ReleaseRowValues(ReleaseValueStatus.Past, [])
+                    {
+                        ForwardFigures = figures,
+                    };
 
                 var updated = seriesByRelease[row.ReleaseId].ToList();
                 var headline = ReleaseHeadlineSeries.Of(updated.Select(s => s.SeriesId).ToList());
@@ -97,10 +118,116 @@ public static class ReleaseValuesLoader
                     : readings.Count == 0 || readings.Exists(r => r.Actual != null)
                         ? ReleaseValueStatus.Released
                     : ReleaseValueStatus.Pending;
-                return new ReleaseRowValues(status, readings);
+                return new ReleaseRowValues(status, readings) { ForwardFigures = figures };
             }
         );
     }
+
+    private static async Task<
+        Dictionary<(Guid ReleaseId, DateOnly Date), IReadOnlyList<ReleaseForwardFigure>>
+    > LoadForwardFigures(
+        FredForwardFigureRepository repository,
+        IEnumerable<ReleasedDate> dates,
+        CancellationToken cancellationToken
+    )
+    {
+        // Unrecognized period wording is still a stated period; only a blank period can match by announcement date.
+        var targets = dates
+            .Select(d => new FigureTarget(
+                d.ReleaseId,
+                d.Date,
+                StatedPeriod.FirstDay(d.ReferencePeriod),
+                string.IsNullOrWhiteSpace(d.ReferencePeriod)
+            ))
+            .Where(t => t.Period.HasValue || t.MatchByDate)
+            .ToList();
+        if (targets.Count == 0)
+            return [];
+
+        var releaseIds = targets.Select(t => t.ReleaseId).Distinct().ToList();
+        var periods = targets.Select(t => t.Period).OfType<DateOnly>().Distinct().ToList();
+        var announcementDates = targets
+            .Where(t => t.MatchByDate)
+            .Select(t => t.Date)
+            .Distinct()
+            .ToList();
+        var candidates = await repository
+            .GetBefore(releaseIds, periods, announcementDates, targets.Max(t => t.Date))
+            .Select(f => new FigureCandidate(
+                f.FredReleaseId,
+                f.FredRelease.CountryCode,
+                f.SourceKey,
+                f.EvidenceFingerprint,
+                f.ReadAt,
+                f.AnnouncementDate,
+                new ReleaseForwardFigure(
+                    f.FredSeries.SeriesId,
+                    f.Kind,
+                    f.Measure,
+                    f.Value,
+                    f.Units,
+                    f.TargetPeriod,
+                    f.ReleaseStage,
+                    f.PublishedOn,
+                    f.MatchesSeriesMeasureAndUnits
+                )
+            ))
+            .ToListAsync(cancellationToken);
+        var byRelease = candidates.ToLookup(f => f.ReleaseId);
+        return targets.ToDictionary(
+            t => (t.ReleaseId, t.Date),
+            IReadOnlyList<ReleaseForwardFigure> (t) =>
+                byRelease[t.ReleaseId]
+                    .Where(f =>
+                        (
+                            t.MatchByDate
+                                ? f.AnnouncementDate == t.Date
+                                : f.Figure.TargetPeriod == t.Period
+                        )
+                        && ForwardFigureCutoff.IsBefore(
+                            f.Figure.PublishedOn,
+                            f.ReadAt,
+                            t.Date,
+                            f.Country
+                        )
+                    )
+                    .OrderByDescending(f => f.Figure.PublishedOn)
+                    .ThenByDescending(f => f.ReadAt)
+                    .ThenBy(f => f.EvidenceFingerprint, StringComparer.Ordinal)
+                    .ThenBy(f => f.Figure.TargetPeriod)
+                    .ThenBy(f => f.Figure.ReleaseStage, StringComparer.Ordinal)
+                    .ThenBy(f => f.AnnouncementDate)
+                    .ThenBy(f => f.Figure.Value)
+                    .ThenBy(f => f.Figure.Units, StringComparer.Ordinal)
+                    .ThenBy(f => f.Figure.MatchesSeriesMeasureAndUnits)
+                    .DistinctBy(f =>
+                        (f.Figure.SeriesId, f.Figure.Kind, f.SourceKey, f.Figure.Measure)
+                    )
+                    .OrderBy(f => f.Figure.SeriesId, StringComparer.Ordinal)
+                    .ThenBy(f => f.Figure.Kind)
+                    .ThenBy(f => f.Figure.Measure)
+                    .ThenBy(f => f.SourceKey, StringComparer.Ordinal)
+                    .Select(f => f.Figure)
+                    .ToList()
+        );
+    }
+
+    private sealed record FigureTarget(
+        Guid ReleaseId,
+        DateOnly Date,
+        DateOnly? Period,
+        bool MatchByDate
+    );
+
+    private sealed record FigureCandidate(
+        Guid ReleaseId,
+        string Country,
+        string SourceKey,
+        string EvidenceFingerprint,
+        DateTimeOffset ReadAt,
+        DateOnly AnnouncementDate,
+        ReleaseForwardFigure Figure
+    );
 
     private static ReleaseReading Read(
         ReleaseSeries series,
