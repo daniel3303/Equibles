@@ -18,13 +18,16 @@ internal sealed class InsiderFamilyMember
     public DateOnly ReportDate { get; private init; }
 
     public Guid OwnerId { get; private init; }
-    public Guid IssuerId { get; private init; }
+    public Guid IssuerId { get; private set; }
     public InsiderOwnershipForm Form { get; private init; }
     public bool IsAmendment { get; private init; }
     public DateOnly? OriginalFilingDate { get; private init; }
 
     /// <summary>Every stored row of the filing, ingest markers included.</summary>
     public List<InsiderTransaction> Stored { get; private init; }
+
+    /// <summary>The stored rows as they were read, before anything changed them.</summary>
+    public List<InsiderStoredRow> Before { get; private init; }
 
     /// <summary>The ownership document, null when none is stored or it cannot be read.</summary>
     public XElement Root { get; private init; }
@@ -105,6 +108,7 @@ internal sealed class InsiderFamilyMember
                 ? InsiderFilingParser.ParseDateOfOriginalSubmission(root)
                 : null,
             Stored = staleMarkers,
+            Before = staleMarkers.Select(InsiderStoredRow.Of).ToList(),
             Root = root,
             Source = rows,
             FromDocument = true,
@@ -123,6 +127,7 @@ internal sealed class InsiderFamilyMember
         ILogger logger
     )
     {
+        var before = stored.Select(InsiderStoredRow.Of).ToList();
         var first = stored[0];
         var form = root?.Element("documentType")?.Value?.Trim();
         var isAmendment = root != null ? IsAmendmentForm(form) : first.IsAmendment;
@@ -186,7 +191,7 @@ internal sealed class InsiderFamilyMember
             {
                 row.FiledShares = source.FiledShares;
                 row.FiledSharesAfter = source.FiledSharesAfter;
-                row.ExpirationDate = source.ExpirationDate;
+                row.FiledTerms = source.FiledTerms;
                 row.UnderlyingShares = source.UnderlyingShares;
                 row.ExercisePrice = source.ExercisePrice;
             }
@@ -204,6 +209,7 @@ internal sealed class InsiderFamilyMember
                 : root != null ? InsiderFilingParser.ParseDateOfOriginalSubmission(root)
                 : first.OriginalFilingDate,
             Stored = stored,
+            Before = before,
             Root = root,
             Source = fromDocument ? usable : rows.Except(retained).ToList(),
             FromDocument = fromDocument,
@@ -212,6 +218,14 @@ internal sealed class InsiderFamilyMember
             Retained = retained,
             Dropped = root == null || legacy ? [] : InsiderFilingParser.DroppedTrades(root, usable),
         };
+    }
+
+    /// <summary>Puts every row, those still to be added too, under another issuer.</summary>
+    public void MoveTo(Guid issuerId)
+    {
+        IssuerId = issuerId;
+        foreach (var row in Stored.Concat(Source))
+            row.EquityIssuerId = issuerId;
     }
 
     public static bool IsLegacyEmptyParseMarker(InsiderTransaction row) =>

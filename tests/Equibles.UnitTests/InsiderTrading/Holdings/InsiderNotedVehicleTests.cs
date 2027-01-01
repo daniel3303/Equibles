@@ -1,4 +1,5 @@
 using Equibles.InsiderTrading.Data.Models;
+using Equibles.InsiderTrading.Repositories;
 using Equibles.InsiderTrading.Repositories.Holdings;
 using Equibles.InsiderTrading.Repositories.Holdings.Models;
 
@@ -353,6 +354,133 @@ public class InsiderNotedVehicleTests
         filing.Rows[1].TransactionDate = filing.Rows[0].TransactionDate.AddDays(-1);
 
         Count(filing).Should().Be(new InsiderHoldingsCount(8_000, 8_000));
+    }
+
+    public static TheoryData<string> Notes =>
+        [
+            // Named exactly, and naming nobody: accession 0001628280-25-055938, sales of 5, 8 and 5
+            // December with the balances stated down the page.
+            "The shares are held by the Alder Family Trust.",
+            "The shares are held by a family trust.",
+        ];
+
+    [Theory]
+    [MemberData(nameof(Notes))]
+    public void Count_TheFormsOwnOrderIsProven_BothReadersCloseWhereItEnds(string note)
+    {
+        var filing = SoldDownThePage(note);
+
+        var count = Count(filing);
+
+        count.Should().Be(new InsiderHoldingsCount(2_048_273, 2_048_273));
+        InsiderPositionBalances
+            .Resolve(filing.Rows)
+            .Rows.Should()
+            .ContainSingle()
+            .Which.SharesOwnedAfter.Should()
+            .Be(2_048_273);
+    }
+
+    [Fact]
+    public void Count_TheFormsOwnOrderIsProven_OpensWhereItsFirstTradeStarted()
+    {
+        // Listed 8 before 5 December. Only the listed first trade starts from the trust's 1,000.
+        var later = Filing(
+            "2025-12-08",
+            new() { ["F1"] = "The shares are held by a family trust." },
+            Held(900, "F1").Sold(100),
+            Held(700, "F1").Sold(200)
+        );
+        later.Rows[1].TransactionDate = new DateOnly(2025, 12, 5);
+        var count = Count(
+            Filing(
+                "2025-11-01",
+                new() { ["F1"] = "The shares are held by the Alder Family Trust." },
+                Held(1_000, "F1")
+            ),
+            later
+        );
+
+        count.Should().Be(new InsiderHoldingsCount(700, 700));
+    }
+
+    [Theory]
+    // Another class, or another note, is another balance: no order runs through both.
+    [InlineData("Class B Common Stock", "F1")]
+    [InlineData("Class A Common Stock", "F2")]
+    public void Count_RowsOfTwoBalancesInterleave_ProveNoOrderTogether(string title, string note)
+    {
+        var notes = new Dictionary<string, string>
+        {
+            ["F1"] = "The shares are held by a family trust.",
+            ["F2"] = "The shares are held by another family trust.",
+        };
+        var filing = Filing(
+            "2025-12-08",
+            notes,
+            OfClass("A", Held(900, "F1").Sold(100)),
+            Held(5_000, note).Sold(1_000),
+            OfClass("A", Held(800, "F1").Sold(100))
+        );
+        filing.Rows[1].SecurityTitle = title;
+        filing.Rows[0].TransactionDate = filing.Rows[0].TransactionDate.AddDays(-3);
+
+        var count = Count(filing);
+
+        count.Shares.Should().Be(5_800);
+        InsiderPositionBalances
+            .Resolve(filing.Rows)
+            .Rows.Sum(row => row.SharesOwnedAfter)
+            .Should()
+            .Be(5_800);
+    }
+
+    [Fact]
+    public void Count_TwoNumberedPointersCiteNoIds_BothReadersKeepBothBalances()
+    {
+        var first = Held(10_000, "F1").Sold(500);
+        first.NatureOfOwnership = "See footnote (1)";
+        first.OwnershipNatureFootnoteIds = [];
+        var second = Held(4_000, "F2").Sold(700);
+        second.NatureOfOwnership = "See footnote (2)";
+        second.OwnershipNatureFootnoteIds = [];
+        var filing = Filing("2026-05-01", [], first, second);
+
+        Count(filing).Shares.Should().Be(14_000);
+        InsiderPositionBalances
+            .Resolve(filing.Rows)
+            .Rows.Sum(row => row.SharesOwnedAfter)
+            .Should()
+            .Be(14_000);
+    }
+
+    [Fact]
+    public void Count_NeitherOrderIsProven_BothReadersCountItOnceAndCloseByDay()
+    {
+        var filing = SoldDownThePage("The shares are held by a family trust.");
+        filing.Rows[1].Shares -= 1;
+
+        var count = Count(filing);
+        var closings = InsiderPositionBalances.Resolve(filing.Rows);
+
+        count.UndecidedOrders.Should().Be(1);
+        closings.UndecidedOrders.Should().Be(1);
+        count.Shares.Should().Be(closings.Rows.Sum(row => row.SharesOwnedAfter));
+        count.Shares.Should().Be(2_123_273);
+    }
+
+    private static InsiderHoldingsFiling SoldDownThePage(string note)
+    {
+        var filing = Filing(
+            "2025-12-08",
+            new() { ["F1"] = note },
+            Held(2_153_272, "F1").Sold(500_000),
+            Held(2_123_273, "F1").Sold(29_999),
+            Held(2_048_273, "F1").Sold(75_000)
+        );
+        filing.Rows[0].TransactionDate = new DateOnly(2025, 12, 5);
+        filing.Rows[2].TransactionDate = new DateOnly(2025, 12, 5);
+        return filing;
     }
 
     [Fact]

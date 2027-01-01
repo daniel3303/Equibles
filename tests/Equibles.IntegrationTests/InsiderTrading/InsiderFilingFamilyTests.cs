@@ -321,6 +321,215 @@ public class InsiderFilingFamilyTests(ParadeDbFixture fixture) : ParadeDbMcpTest
     }
 
     [Fact]
+    public async Task Reread_FamilyWithoutAPlan_KeepsEveryStoredValue()
+    {
+        // Rows of an older version, a day read wrongly among them, beside a family that needs no plan.
+        await Ingest(Sales);
+        await Ingest(SalesAmended);
+        await Ingest(ZonedTradesAndHoldings);
+        await ReturnToOldState(Sales, SalesAmended);
+        await Write(async context =>
+        {
+            foreach (var row in await context.Set<InsiderTransaction>().ToListAsync())
+            {
+                row.ParserVersion = 12;
+                if (row.AccessionNumber == SalesAmended)
+                    row.TransactionDate = row.TransactionDate.AddDays(-1);
+            }
+            foreach (var filing in await context.Set<InsiderFiling>().ToListAsync())
+                filing.ReportingOwners = null;
+        });
+        var rows = (await AllRows()).Where(IsHeld).ToList();
+
+        var result = await Run(null);
+
+        result.FamiliesHeld.Should().Be(1);
+        result.DatesCorrected.Should().Be(0);
+        (await AllRows())
+            .Where(IsHeld)
+            .Should()
+            .BeEquivalentTo(
+                rows,
+                options => options.Excluding(row => row.Issuer).Excluding(row => row.InsiderOwner)
+            );
+        await using var context = Fixture.CreateDbContext();
+        (await context.Set<InsiderFiling>().AsNoTracking().ToListAsync())
+            .Should()
+            .OnlyContain(filing =>
+                (filing.ReportingOwners == null)
+                == (filing.AccessionNumber == Sales || filing.AccessionNumber == SalesAmended)
+            );
+        (await Rows(ZonedTradesAndHoldings))
+            .Should()
+            .OnlyContain(row => row.ParserVersion == InsiderTransaction.CurrentParserVersion);
+
+        static bool IsHeld(InsiderTransaction row) =>
+            row.AccessionNumber == Sales || row.AccessionNumber == SalesAmended;
+    }
+
+    private const string DirectTrades = "0001886518-26-000008";
+    private const string DirectTradesAmended = "0001886518-26-000009";
+
+    // The plan restores a sale of 1,000 shares. Another filing that reported it first makes the
+    // restored row a repeat, which counts for nothing though the rows to add are the same.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Reread_RepeatedReportComesOrGoesAfterThePlan_HoldsTheFamily(bool comes)
+    {
+        await Ingest(DirectTrades);
+        await Ingest(DirectTradesAmended);
+        await ReturnToOldState(DirectTrades, DirectTradesAmended);
+        if (!comes)
+            await Write(AddEarlierReport);
+        var (_, plan) = await DryRun();
+        await Write(context =>
+        {
+            if (comes)
+                return AddEarlierReport(context);
+            context.RemoveRange(
+                context.Set<InsiderTransaction>().Where(row => row.AccessionNumber == EarlierReport)
+            );
+            return Task.CompletedTask;
+        });
+        var before = await Snapshot();
+
+        (await Run(plan)).FamiliesHeld.Should().Be(1);
+
+        (await Snapshot()).Should().Equal(before);
+        // Shown again as it is now, it goes through, and a second run changes nothing.
+        var (report, second) = await DryRun();
+        report.RowsAdded.Should().Be(6);
+        (await Run(second)).FamiliesHeld.Should().Be(0);
+        (await Rows(DirectTrades))
+            .Count(row => row.RepeatOfAccessionNumber == EarlierReport)
+            .Should()
+            .Be(comes ? 1 : 0);
+        (await Run(null)).Total.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task Reread_RepeatedReportArrivesWhileTheFamilyIsSaved_RollsItBack()
+    {
+        await Ingest(DirectTrades);
+        await Ingest(DirectTradesAmended);
+        await ReturnToOldState(DirectTrades, DirectTradesAmended);
+        var (_, plan) = await DryRun();
+        var conflict = new ConflictOnce(() => Write(AddEarlierReport));
+
+        var result = await Run(plan, conflict);
+
+        conflict.Happened.Should().BeTrue();
+        result.Failed.Should().Be(0);
+        result.FamiliesHeld.Should().Be(1, "read again, the change is no longer the plan's");
+        (await Rows(DirectTrades)).Should().ContainSingle();
+    }
+
+    private const string EarlierReport = "0001886518-26-000007";
+
+    private static async Task AddEarlierReport(EquiblesFinancialDbContext context)
+    {
+        var stored = await context.Set<InsiderTransaction>().FirstAsync();
+        var sale = RecordedOwnershipFilings
+            .FamilyFiling(DirectTrades)
+            .Rows.Single(row => row.TransactionCode == TransactionCode.Sale);
+        sale.AccessionNumber = EarlierReport;
+        sale.TransactionOrder = 0;
+        sale.FilingDate = new DateOnly(2026, 12, 1);
+        sale.InsiderOwnerId = stored.InsiderOwnerId;
+        sale.EquityIssuerId = stored.EquityIssuerId;
+        context.Add(sale);
+    }
+
+    private const string Named = "0001214659-26-014038";
+    private const string Right = "0001214659-26-014168";
+    private const string Misnaming = "0001214659-26-014514";
+    private const string EquallyRight = "0001214659-26-014169";
+
+    // The amendment restates the one trade of a filing of another date. A second filing with that
+    // trade leaves two to choose from, so the date the amendment names decides, whichever came first.
+    [Theory]
+    [InlineData(Named, Right, Misnaming, EquallyRight)]
+    [InlineData(Misnaming, Right, Named, EquallyRight)]
+    [InlineData(EquallyRight, Named, Right, Misnaming)]
+    [InlineData(Right, Misnaming, EquallyRight, Named)]
+    public async Task Ingest_SecondOriginalWithTheSameTrade_EndsTheRedirect(params string[] order)
+    {
+        foreach (var accession in order)
+            await IngestWithCopy(accession);
+
+        (await Positions(Misnaming)).Should().Be("0");
+        (await Rows(Misnaming)).Single().SupersededAccessionNumber.Should().Be(Named);
+        foreach (var original in new[] { Named, Right, EquallyRight })
+            (await Positions(original)).Should().Be("0", original);
+        (await AllRows()).Should().HaveCount(4);
+    }
+
+    [Fact]
+    public async Task Reread_StaleRedirect_IsDroppedWithAPlan()
+    {
+        foreach (var accession in new[] { Named, Right, Misnaming })
+            await Ingest(accession);
+        (await Rows(Misnaming)).Single().SupersededAccessionNumber.Should().Be(Right);
+        // The second original was stored by a version that did not look at the redirect.
+        await Write(async context =>
+        {
+            var stored = await context.Set<InsiderTransaction>().FirstAsync();
+            var copy = RecordedOwnershipFilings.FamilyFiling(Right).Rows.Single();
+            copy.AccessionNumber = EquallyRight;
+            copy.SharesOwnedAfter = 2_032_974;
+            copy.InsiderOwnerId = stored.InsiderOwnerId;
+            copy.EquityIssuerId = stored.EquityIssuerId;
+            context.Add(copy);
+        });
+        await SetVersion(InsiderTransaction.CurrentParserVersion - 1);
+
+        (await Run(null)).FamiliesHeld.Should().Be(1);
+        var (report, plan) = await DryRun();
+        report.RowsAdded.Should().Be(1);
+        (await Run(plan)).FamiliesHeld.Should().Be(0);
+
+        (await Rows(Misnaming)).Single().SupersededAccessionNumber.Should().Be(Named);
+        (await Positions(Right)).Should().Be("0");
+        (await Positions(Named)).Should().Be("0");
+    }
+
+    private Task IngestWithCopy(string accession)
+    {
+        if (accession != EquallyRight)
+            return Ingest(accession);
+        // The same trade, its balance stated right, in a filing of the next number.
+        var filing = RecordedOwnershipFilings.Filing(Right);
+        filing.AccessionNumber = EquallyRight;
+        return Ingest(
+            filing,
+            RecordedOwnershipFilings
+                .Xml(Right)
+                .Replace("20322974", "2032974", StringComparison.Ordinal)
+        );
+    }
+
+    [Theory]
+    [InlineData(SalesAmended)]
+    [InlineData(Sales)]
+    [InlineData(SalesAmended, Sales)]
+    [InlineData(Sales, SalesAmended)]
+    public async Task DryRun_OfChosenFilings_ShowsEachFamilyWholeAndOnce(params string[] chosen)
+    {
+        await Ingest(Sales);
+        await Ingest(SalesAmended);
+        await ReturnToOldState(Sales, SalesAmended);
+
+        var (report, plan) = await DryRun(chosen);
+
+        report.RowsAdded.Should().Be(11);
+        report.FamiliesChanged.Should().Be(1);
+        plan.Count.Should().Be(1);
+        (await Run(plan)).FamiliesHeld.Should().Be(0);
+        (await Positions(Sales)).Should().Be("1 2 3 4 5 6 7 8 9 10 11 12 13 14");
+    }
+
+    [Fact]
     public async Task Reread_RenumbersRowsStoredBeforeSourcePositions()
     {
         // Seven trades with zoned dates were dropped and the one holding stored first; then two
@@ -507,9 +716,14 @@ public class InsiderFilingFamilyTests(ParadeDbFixture fixture) : ParadeDbMcpTest
     private static bool IsHolding(InsiderTransaction row) =>
         row.TransactionCode == TransactionCode.Holding;
 
-    private async Task Ingest(string accession, Func<string, string> edit = null)
+    private Task Ingest(string accession, Func<string, string> edit = null)
     {
-        var filing = RecordedOwnershipFilings.Filing(accession);
+        var xml = RecordedOwnershipFilings.Xml(accession);
+        return Ingest(RecordedOwnershipFilings.Filing(accession), edit == null ? xml : edit(xml));
+    }
+
+    private async Task Ingest(FilingData filing, string xml)
+    {
         await using var context = Fixture.CreateDbContext();
         var issuer = await context
             .Set<EquityIssuer>()
@@ -524,7 +738,7 @@ public class InsiderFilingFamilyTests(ParadeDbFixture fixture) : ParadeDbMcpTest
             context.Add(issuer);
             await context.SaveChangesAsync();
         }
-        await Processor(context, edit).Process(filing, issuer);
+        await Processor(context, xml).Process(filing, issuer);
     }
 
     // What the section rule and the refused zone stored: every trade gone once the amendment holds
@@ -637,18 +851,22 @@ public class InsiderFilingFamilyTests(ParadeDbFixture fixture) : ParadeDbMcpTest
             )
             .ToList();
 
-    private async Task<(InsiderRepairReport Report, InsiderRepairPlan Plan)> DryRun()
+    private async Task<(InsiderRepairReport Report, InsiderRepairPlan Plan)> DryRun(
+        params string[] chosen
+    )
     {
         await using var context = Fixture.CreateDbContext();
         var path = Path.GetTempFileName();
         try
         {
             var report = await Manager(context)
-                .DryRun(repair =>
-                    System.IO.File.AppendAllTextAsync(
-                        path,
-                        InsiderRepairPlan.ToLine(repair) + Environment.NewLine
-                    )
+                .DryRun(
+                    repair =>
+                        System.IO.File.AppendAllTextAsync(
+                            path,
+                            InsiderRepairPlan.ToLine(repair) + Environment.NewLine
+                        ),
+                    accessions: chosen.Length > 0 ? chosen : null
                 );
             return (report, await InsiderRepairPlan.Load(path));
         }
@@ -689,17 +907,11 @@ public class InsiderFilingFamilyTests(ParadeDbFixture fixture) : ParadeDbMcpTest
 
     private static InsiderTradingFilingProcessor Processor(
         EquiblesFinancialDbContext context,
-        Func<string, string> edit = null
+        string xml = null
     )
     {
         var edgar = Substitute.For<ISecEdgarClient>();
-        edgar
-            .GetDocumentContent(Arg.Any<FilingData>())
-            .Returns(call =>
-            {
-                var xml = RecordedOwnershipFilings.Xml(call.Arg<FilingData>().AccessionNumber);
-                return edit == null ? xml : edit(xml);
-            });
+        edgar.GetDocumentContent(Arg.Any<FilingData>()).Returns(xml);
         var files = InsiderReprocessTestSupport.NewFileManager();
         files
             .SaveInternalFile(

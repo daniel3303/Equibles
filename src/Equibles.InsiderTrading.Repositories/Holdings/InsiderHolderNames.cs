@@ -129,6 +129,25 @@ public static partial class InsiderHolderNames
         return PointsAtNotes(holder) ? "" : holder;
     }
 
+    /// <summary>
+    /// The footnote numbers a nature of ownership carries in its text, as "By Trust (2)" does. They
+    /// tell holders apart inside one filing and mean nothing in another.
+    /// </summary>
+    public static string NoteMarks(string natureOfOwnership) =>
+        string.Join(
+            ',',
+            FootnoteMark()
+                .Matches(natureOfOwnership ?? "")
+                .Select(mark => mark.Value)
+                .Concat(
+                    NoteReference()
+                        .Matches(Words(FootnoteMark().Replace(natureOfOwnership ?? "", " ")))
+                        .Select(mark => mark.Value)
+                )
+                .SelectMany(mark => NoteNumber().Matches(mark))
+                .Select(number => number.Value)
+        );
+
     /// <summary>Whether a nature of ownership only points at the footnotes.</summary>
     public static bool PointsAtNotes(string vehicle) => NotePointer().IsMatch(vehicle);
 
@@ -187,6 +206,9 @@ public static partial class InsiderHolderNames
 
     [GeneratedRegex(@"\b(SEE )?(FOOT ?NOTES?|NOTES?)( (AND )?F?[0-9]{1,2})*\b")]
     private static partial Regex NoteReference();
+
+    [GeneratedRegex("[0-9]+")]
+    private static partial Regex NoteNumber();
 
     [GeneratedRegex(@"\b(FOOT ?NOTES?|NOTES?|FN|FNS|EXPLANATION|REMARKS?)\b")]
     private static partial Regex NotePointer();

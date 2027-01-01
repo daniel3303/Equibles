@@ -281,9 +281,13 @@ public class InsiderTransaction
     [NotMapped]
     public decimal? FiledSharesAfter { get; set; }
 
-    /// <summary>The derivative row's expiration date, read at parse time; never stored.</summary>
+    /// <summary>
+    /// Every other value that tells one filed trade from another and that no column holds: whether a
+    /// price is stated, and a derivative's exercise and expiration dates and underlying security. Read
+    /// at parse time to compare filings; null on rows loaded without their document, never stored.
+    /// </summary>
     [NotMapped]
-    public DateOnly? ExpirationDate { get; set; }
+    public string FiledTerms { get; set; }
 
     public DateTime CreationTime { get; set; } = DateTime.UtcNow;
 }

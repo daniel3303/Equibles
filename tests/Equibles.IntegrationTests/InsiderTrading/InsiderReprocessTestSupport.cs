@@ -1,3 +1,5 @@
+using Equibles.InsiderTrading.BusinessLogic;
+using Equibles.InsiderTrading.BusinessLogic.Models;
 using Equibles.Media.BusinessLogic;
 using NSubstitute;
 using File = Equibles.Media.Data.Models.File;
@@ -20,5 +22,20 @@ internal static class InsiderReprocessTestSupport
             .GetContent(Arg.Any<File>())
             .Returns(callInfo => ((File)callInfo[0]).FileContent?.Bytes);
         return fileManager;
+    }
+
+    /// <summary>
+    /// What a dry run of <paramref name="manager"/> shows now. A re-read changes rows only as a plan
+    /// says, so a test of such a change makes one first.
+    /// </summary>
+    public static async Task<InsiderRepairPlan> Plan(InsiderFilingReprocessManager manager)
+    {
+        var plan = new InsiderRepairPlan();
+        await manager.DryRun(repair =>
+        {
+            plan.Approve(repair);
+            return Task.CompletedTask;
+        });
+        return plan;
     }
 }

@@ -13,6 +13,7 @@ using Microsoft.EntityFrameworkCore;
 using NSubstitute;
 using Xunit;
 using File = Equibles.Media.Data.Models.File;
+using FileContent = Equibles.Media.Data.Models.FileContent;
 
 namespace Equibles.IntegrationTests.InsiderTrading;
 
@@ -134,13 +135,14 @@ public class InsiderFilingReprocessManagerConcurrentInsertTests : ParadeDbMcpTes
                 Arg.Any<string>(),
                 Arg.Any<string>()
             )
-            .Returns(_ =>
+            .Returns(ci =>
             {
                 var file = new File
                 {
                     Name = accession,
                     Extension = "gz",
                     ContentType = "application/gzip",
+                    FileContent = new FileContent { Bytes = ci.ArgAt<byte[]>(0) },
                 };
                 // As the real manager does: the second attempt attaches it to a stored filing.
                 runCtx.Add(file);
@@ -160,7 +162,8 @@ public class InsiderFilingReprocessManagerConcurrentInsertTests : ParadeDbMcpTes
             NullLogger<InsiderFilingReprocessManager>()
         );
 
-        var result = await manager.Run();
+        (await manager.Run()).Failed.Should().Be(0);
+        var result = await manager.Run(plan: await InsiderReprocessTestSupport.Plan(manager));
 
         result.Failed.Should().Be(0, "the duplicate filing insert is recoverable, not a failure");
 

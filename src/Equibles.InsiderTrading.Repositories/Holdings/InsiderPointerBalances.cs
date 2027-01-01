@@ -1,4 +1,3 @@
-using Equibles.InsiderTrading.Data.Extensions;
 using Equibles.InsiderTrading.Data.Models;
 using Equibles.InsiderTrading.Repositories.Models;
 
@@ -23,18 +22,21 @@ internal static class InsiderPointerBalances
         Func<InsiderTransaction, string> holder
     )
     {
-        // One wording of one security: "See footnote (1)" and "See Footnotes" are the same pointer.
+        // Grouped and ordered as InsiderPositionBalances does, so both readers close alike.
         foreach (
             var alike in rows.GroupBy(row =>
                 (
                     InsiderHolderNames.Words(row.SecurityTitle),
-                    InsiderHolderNames.Holder(row.NatureOfOwnership)
+                    InsiderPositionBalances.HolderKey(row, severalFilings: false)
                 )
             )
         )
         {
+            var asListed = new HashSet<InsiderTransaction>();
+            // Counted with the filing's other rows (InsiderPositionBalances.UndecidedOrders).
+            var undecided = 0;
             var balances = InsiderPositionBalances
-                .Chains(alike.OrderOldestFirst().ToList())
+                .Chains(InsiderPositionBalances.InOrder(alike, asListed, ref undecided))
                 .SelectMany(SplitAtNothing)
                 .SelectMany(part => SplitByHolder(part, holder))
                 .Select(part =>
@@ -54,7 +56,7 @@ internal static class InsiderPointerBalances
                 .ToList();
             foreach (var (balance, name) in balances)
                 yield return new InsiderPointerBalance(
-                    new InsiderPositionBalance(balance[^1], balance),
+                    new InsiderPositionBalance(balance[^1], balance, asListed.Contains(balance[0])),
                     name == null
                     && named is [var only]
                     && !balance.Exists(row => notes(row).Count > 0)

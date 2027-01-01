@@ -138,7 +138,12 @@ public static class InsiderHoldings
             persons,
             institutionCiks
         );
-        return new InsiderHoldingsCount(shares, shares - surplus);
+        return new InsiderHoldingsCount(shares, shares - surplus)
+        {
+            UndecidedOrders = ordered.Sum(filing =>
+                InsiderPositionBalances.UndecidedOrders(filing.Rows)
+            ),
+        };
     }
 
     private static IEnumerable<(string Cik, string Name)> Signers(InsiderHoldingsFiling filing) =>
@@ -237,10 +242,12 @@ public static class InsiderHoldings
         foreach (var (balance, named) in resolved)
         {
             var closing = balance.Closing;
-            var first = balance
-                .Rows.OrderBy(row => row.TransactionDate)
-                .ThenBy(row => row.TransactionOrder)
-                .First();
+            var first = balance.FollowsForm
+                ? balance.Rows[0]
+                : balance
+                    .Rows.OrderBy(row => row.TransactionDate)
+                    .ThenBy(row => row.TransactionOrder)
+                    .First();
             var direct = IsDirect(closing);
             var designation = InsiderShareTitles.Designation(closing.SecurityTitle);
             var vehicle = direct ? "" : InsiderHolderNames.Vehicle(closing.NatureOfOwnership);

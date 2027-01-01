@@ -317,6 +317,12 @@ public class HolderIntelligenceRefreshService
             !insidersPending,
             cancellationToken
         );
+        if (inputs.UndecidedInsiderOrders > 0)
+            _logger.LogInformation(
+                "Insider count for {ReportDate}: {Count} balances read by trade day though their filing lists the trades otherwise and closes elsewhere, with no proof for either order",
+                reportDate,
+                inputs.UndecidedInsiderOrders
+            );
         var signalRows = signals.Build(reportDate, inputs);
         if (reportDate == latest && !measuresTopScored)
             await KeepTopScoreFigures(signalRows, reportDate, cancellationToken);

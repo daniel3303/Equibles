@@ -54,13 +54,18 @@ internal sealed class InsiderFamilyWriter
         bool renumber
     )
     {
+        // Nothing was judged, so a claim already stored stays.
         var alone = new List<InsiderFilingFamily>
         {
-            new(seed.IsAmendment ? null : seed.AccessionNumber, [seed], []),
+            new(seed.IsAmendment ? null : seed.AccessionNumber, [seed], [], IsJudged: false),
         };
         if (seed.Form == InsiderOwnershipForm.Unknown)
             return alone;
-        if (seed.IsAmendment && seed.OriginalFilingDate == null)
+        if (
+            seed.IsAmendment
+            && seed.OriginalFilingDate == null
+            && seed.Stored.All(row => row.SupersededAccessionNumber == null)
+        )
             return alone;
         if (
             !seed.IsAmendment
@@ -69,330 +74,342 @@ internal sealed class InsiderFamilyWriter
         )
             return alone;
         var amendments = await LoadAmendments(seed);
-        if (!seed.IsAmendment && amendments.Count == 0)
+        if (seed.IsAmendment)
+        {
+            var known = amendments.Find(header => header.AccessionNumber == seed.AccessionNumber);
+            amendments.Remove(known);
+            amendments.Add(Header.Of(seed) with { Claim = known?.Claim });
+        }
+        else if (amendments.Count == 0)
+        {
             return alone;
-
-        var read = new Dictionary<string, InsiderFamilyMember> { [seed.AccessionNumber] = seed };
-        async Task<InsiderFamilyMember> Read(string accession)
-        {
-            if (!read.TryGetValue(accession, out var member))
-                read[accession] = member = await LoadMember(accession, renumber);
-            return member;
         }
-
-        var (original, named) = await FamilyByDate(seed, amendments, arriving);
-        var families = new Dictionary<string, HashSet<string>>
-        {
-            [original?.AccessionNumber ?? string.Empty] = named,
-        };
-        var redirects = new List<InsiderFamilyRedirect>();
-        foreach (var (amendment, namedOriginal) in MisnamingCandidates())
-        {
-            if (
-                await Read(amendment) is not { } amended
-                || await Read(namedOriginal) is not { } wrong
-                || await FindRightOriginal(amended, wrong, seed, Read) is not { } right
-            )
-                continue;
-            redirects.Add(
-                new InsiderFamilyRedirect(amendment, namedOriginal, right.AccessionNumber)
-            );
-            foreach (var member in new[] { wrong, right })
-                if (!families.ContainsKey(member.AccessionNumber))
-                    families[member.AccessionNumber] =
-                    [
-                        member.AccessionNumber,
-                        .. await AmendmentsOf(Header.Of(member), amendments, seed),
-                    ];
-        }
-        foreach (var redirect in redirects)
-        {
-            foreach (var family in families.Values)
-                family.Remove(redirect.Amendment);
-            families[redirect.Original].Add(redirect.Amendment);
-        }
-
-        var result = new List<InsiderFilingFamily>();
-        foreach (var (accession, family) in families)
-        {
-            var members = new List<InsiderFamilyMember>();
-            foreach (var filing in family)
-                if (await Read(filing) is { } member)
-                    members.Add(member);
-            if (members.Count > 0)
-                result.Add(
-                    new InsiderFilingFamily(
-                        accession.Length == 0 ? null : accession,
-                        members,
-                        redirects.Where(redirect => redirect.Original == accession).ToList()
-                    )
-                );
-        }
-        return result;
-
-        // Every amendment of this family, and those another original holds that this one could be the
-        // right original of.
-        List<(string Amendment, string NamedOriginal)> MisnamingCandidates()
-        {
-            var candidates =
-                original == null
-                    ? []
-                    : named
-                        .Where(accession => accession != original.AccessionNumber)
-                        .Select(accession => (accession, original.AccessionNumber))
-                        .ToList();
-            if (!seed.IsAmendment)
-                candidates.AddRange(
-                    amendments
-                        .Where(header =>
-                            header.Claim != null
-                            && header.Claim != seed.AccessionNumber
-                            && header.FilingDate >= seed.FilingDate
-                            && header.OriginalFilingDate?.AddDays(-MisnamedOriginalDays)
-                                <= seed.FilingDate
-                        )
-                        .Select(header => (header.AccessionNumber, header.Claim))
-                );
-            return candidates;
-        }
+        return await new FamilySearch(this, seed, arriving, renumber, amendments).Run();
     }
 
     // How long before the date an amendment names the original it really amends may have been filed.
     private const int MisnamedOriginalDays = 60;
 
-    // The trades outrank the date: an amendment that restates none of the named original's trades
-    // belongs to the one other original of the owner that accounts for every one of them, filed up to
-    // sixty days before the named date. With none or several, the date decides.
-    private async Task<InsiderFamilyMember> FindRightOriginal(
-        InsiderFamilyMember amendment,
-        InsiderFamilyMember named,
+    /// <summary>
+    /// Pairs one owner's amendments with their originals, each from the date it states on every
+    /// reading, never from where an earlier reading put it: a pairing that was the only one possible
+    /// can stop being so when another filing arrives. Together come back the filings that share an
+    /// original now or did when they were stored, as all of those change, whichever one was asked for.
+    /// </summary>
+    private sealed class FamilySearch(
+        InsiderFamilyWriter writer,
         InsiderFamilyMember seed,
-        Func<string, Task<InsiderFamilyMember>> read
+        bool arriving,
+        bool renumber,
+        List<Header> amendments
     )
     {
-        if (
-            amendment.OriginalFilingDate is not { } originalDate
-            || InsiderFamilyReconciliation.CoverageOf(amendment.ToFiling(), named.ToFiling())
-                != InsiderTradeCoverage.None
-        )
-            return null;
-        var originals = await LoadOriginals(
-            seed,
-            originalDate.AddDays(-MisnamedOriginalDays),
-            amendment.FilingDate
-        );
-        if (!seed.IsAmendment && originals.All(o => o.AccessionNumber != seed.AccessionNumber))
-            originals.Add(Header.Of(seed));
-        InsiderFamilyMember right = null;
-        foreach (var header in originals.Where(o => o.AccessionNumber != named.AccessionNumber))
+        private readonly Dictionary<string, InsiderFamilyMember> _read = new()
         {
-            if (
-                header.FilingDate > amendment.FilingDate
-                || await read(header.AccessionNumber) is not { } candidate
-                || InsiderFamilyReconciliation.CoverageOf(
-                    amendment.ToFiling(),
-                    candidate.ToFiling()
-                ) != InsiderTradeCoverage.Every
-            )
-                continue;
-            if (right != null)
-                return null;
-            right = candidate;
-        }
-        return right;
-    }
+            [seed.AccessionNumber] = seed,
+        };
+        private readonly Dictionary<string, List<Header>> _originals = [];
+        private readonly Dictionary<string, Assignment> _assigned = [];
+        private readonly Dictionary<string, List<string>> _families = [];
+        private readonly Queue<Header> _amendmentsToVisit = new();
+        private readonly Queue<string> _originalsToVisit = new();
+        private readonly HashSet<string> _visited = [];
 
-    // The family the filings state by their dates and by the claims already made.
-    private async Task<(Header Original, HashSet<string> Members)> FamilyByDate(
-        InsiderFamilyMember seed,
-        List<Header> amendments,
-        bool arriving
-    )
-    {
-        if (!seed.IsAmendment)
+        // The original an amendment belongs to, null while none can be told, and the one whose date it
+        // names when that is another.
+        private sealed record Assignment(string Original, string NamedOriginal = null);
+
+        public async Task<List<InsiderFilingFamily>> Run()
         {
-            var own = Header.Of(seed);
-            return (own, [own.AccessionNumber, .. await AmendmentsOf(own, amendments, seed)]);
+            if (seed.IsAmendment)
+                Visit(amendments.Single(header => header.AccessionNumber == seed.AccessionNumber));
+            else
+                Visit(seed.AccessionNumber);
+            while (_amendmentsToVisit.Count + _originalsToVisit.Count > 0)
+            {
+                while (_originalsToVisit.TryDequeue(out var original))
+                    await FollowOriginal(original);
+                while (_amendmentsToVisit.TryDequeue(out var amendment))
+                    await FollowAmendment(amendment);
+            }
+
+            var families = new List<InsiderFilingFamily>();
+            foreach (var (family, accessions) in _families)
+            {
+                var members = new List<InsiderFamilyMember>();
+                foreach (var accession in accessions)
+                    if (await Read(accession) is { } member)
+                        members.Add(member);
+                if (members.Count > 0)
+                    families.Add(
+                        new InsiderFilingFamily(
+                            family.StartsWith(UnknownOriginal) ? null : family,
+                            members,
+                            accessions
+                                .Where(accession =>
+                                    _assigned.GetValueOrDefault(accession)?.NamedOriginal != null
+                                )
+                                .Select(accession => new InsiderFamilyRedirect(
+                                    accession,
+                                    _assigned[accession].NamedOriginal,
+                                    family
+                                ))
+                                .ToList()
+                        )
+                    );
+            }
+            return families;
         }
 
-        var originalDate = seed.OriginalFilingDate.Value;
-        amendments.RemoveAll(header => header.AccessionNumber == seed.AccessionNumber);
-        var incoming = Header.Of(seed);
-        amendments.Add(incoming);
-        var group = amendments.Where(header => header.OriginalFilingDate == originalDate).ToList();
-        var original =
-            await ClaimedOriginal(incoming, group, seed.Form)
-            ?? await ResolveOriginal(seed, originalDate, seed.FilingDate, extra: null);
-        // One that claims another original was told apart by its trades.
-        var siblings = group
-            .Where(header =>
-                header == incoming
-                || header.Claim == null
-                || header.Claim == original?.AccessionNumber
-            )
-            .Select(header => header.AccessionNumber)
-            .ToHashSet();
-        if (original == null)
-            return (null, siblings);
-        HashSet<string> members = [.. await AmendmentsOf(original, amendments, seed)];
-        // The original never saw an arriving amendment, so it cannot have paired with another date.
-        if (arriving)
-            members.UnionWith(siblings);
-        else if (!members.Contains(seed.AccessionNumber))
-            return (null, siblings);
-        if (original.IsStored)
-            members.Add(original.AccessionNumber);
-        return (original, members);
-    }
+        private const char UnknownOriginal = '?';
 
-    // The amendments that name an original: those that claimed it, with the unclaimed ones that state
-    // the same original date; or, when none claimed it, the one date group that fits it best. An
-    // amendment of a neighbouring filing can fall in the same window and keeps waiting for its own.
-    private async Task<List<string>> AmendmentsOf(
-        Header original,
-        List<Header> amendments,
-        InsiderFamilyMember seed
-    )
-    {
-        // No filing amends one filed after it.
-        var later = amendments.Where(header => header.FilingDate >= original.FilingDate).ToList();
-        var claiming = later.Where(header => header.Claim == original.AccessionNumber).ToList();
-        var windowStart = original.FilingDate.AddDays(
-            -InsiderAmendmentPairing.OriginalDateShiftToleranceDays
-        );
-        var unclaimed = later
-            .Where(header =>
-                header.Claim == null
-                && header.OriginalFilingDate >= windowStart
-                && header.OriginalFilingDate <= original.FilingDate
-            )
-            .ToList();
-        HashSet<DateOnly> dates;
-        if (claiming.Count > 0)
+        private void Visit(Header amendment)
         {
-            dates = claiming
-                .Where(header =>
-                    header.OriginalFilingDate >= windowStart
-                    && header.OriginalFilingDate <= original.FilingDate
-                )
-                .Select(header => header.OriginalFilingDate.Value)
-                .ToHashSet();
+            if (_visited.Add(amendment.AccessionNumber))
+                _amendmentsToVisit.Enqueue(amendment);
         }
-        else
-        {
-            // An amendment that reports no row pairs only where no other one does.
-            var pool = unclaimed.Any(header => header.HasRows)
-                ? unclaimed.Where(header => header.HasRows).ToList()
-                : unclaimed;
-            if (pool.Count == 0)
-                return [];
-            var date = pool.Any(header => header.OriginalFilingDate == original.FilingDate)
-                ? original.FilingDate
-                : pool.Max(header => header.OriginalFilingDate.Value);
-            var resolved = await ResolveOriginal(
-                seed,
-                date,
-                pool.Where(header => header.OriginalFilingDate == date).Max(h => h.FilingDate),
-                original
-            );
-            if (resolved?.AccessionNumber != original.AccessionNumber)
-                return [];
-            dates = [date];
-        }
-        return claiming
-            .Concat(unclaimed.Where(header => dates.Contains(header.OriginalFilingDate.Value)))
-            .Select(header => header.AccessionNumber)
-            .Distinct()
-            .ToList();
-    }
 
-    // A claim made when the pair was stored is settled, unless the original turned out to be of
-    // another form family or to have been filed after the amendment. Another amendment's claim speaks
-    // for this one only where it follows the date both state.
-    private async Task<Header> ClaimedOriginal(
-        Header amendment,
-        List<Header> group,
-        InsiderOwnershipForm form
-    )
-    {
-        var claims = group
-            .Where(header => header.Claim != null)
-            .OrderByDescending(header => header == amendment)
-            .ThenBy(header => header.Claim, StringComparer.Ordinal)
-            .ToList();
-        foreach (var claim in claims)
+        private void Visit(string original)
         {
-            var family = await _filingRepository
-                .GetByAccessionNumber(claim.Claim)
-                .Select(filing => (InsiderOwnershipForm?)filing.FilingForm)
-                .FirstOrDefaultAsync();
-            if (family != form)
-                continue;
-            var filed = await _transactionRepository
-                .GetByAccessionNumber(claim.Claim)
-                .IgnoreQueryFilters()
-                .Select(row => (DateOnly?)row.FilingDate)
-                .FirstOrDefaultAsync();
-            var stated = claim.OriginalFilingDate.Value;
-            if (
-                filed > claim.FilingDate
-                || (
-                    claim != amendment
-                    && filed != null
-                    && (
-                        filed < stated
-                        || filed
-                            > stated.AddDays(InsiderAmendmentPairing.OriginalDateShiftToleranceDays)
+            if (_visited.Add(original))
+                _originalsToVisit.Enqueue(original);
+        }
+
+        private List<string> Family(string key)
+        {
+            if (!_families.TryGetValue(key, out var accessions))
+                _families[key] = accessions = [];
+            return accessions;
+        }
+
+        private async Task FollowOriginal(string accession)
+        {
+            Family(accession).Add(accession);
+            // One stored without rows gives no filing date, so every amendment may be its own.
+            var filed = (await Read(accession))?.FilingDate;
+            foreach (var amendment in amendments)
+            {
+                if (amendment.Claim == accession)
+                {
+                    Visit(amendment);
+                    continue;
+                }
+                if (filed != null && !CanAmend(amendment, filed.Value))
+                    continue;
+                var original = (await Assign(amendment)).Original;
+                // An original that arrives can end the only pairing of an amendment it never joins.
+                if (
+                    original == accession
+                    || (
+                        arriving
+                        && accession == seed.AccessionNumber
+                        && amendment.Claim != null
+                        && original != amendment.Claim
                     )
                 )
-            )
-                continue;
-            return new Header(claim.Claim, filed ?? stated, null, null, true, filed != null);
-        }
-        return null;
-    }
-
-    // The one original filed on the date an amendment states, or within the days EDGAR may index it
-    // late. Several candidates resolve to none: a visible duplicate beats deleting a sibling's rows.
-    private async Task<Header> ResolveOriginal(
-        InsiderFamilyMember seed,
-        DateOnly originalDate,
-        DateOnly amendmentFiled,
-        Header extra
-    )
-    {
-        var windowEnd = originalDate.AddDays(
-            InsiderAmendmentPairing.OriginalDateShiftToleranceDays
-        );
-        var candidates = await LoadOriginals(
-            seed,
-            originalDate,
-            windowEnd < amendmentFiled ? windowEnd : amendmentFiled
-        );
-        if (extra != null && candidates.All(c => c.AccessionNumber != extra.AccessionNumber))
-            candidates.Add(extra);
-
-        // A filing stored without rows is the original only where no filing with rows is.
-        foreach (var withRows in new[] { true, false })
-        {
-            var pool = candidates.Where(candidate => candidate.HasRows == withRows).ToList();
-            var exact = pool.Where(candidate => candidate.FilingDate == originalDate).ToList();
-            if (exact.Count > 0)
-                pool = exact;
-            if (pool.Count == 1)
-                return pool[0];
-            if (pool.Count > 1)
-            {
-                _logger.LogWarning(
-                    "Amendment of an original dated {OriginalDate:yyyy-MM-dd} matches {Count} candidate originals ({Accessions}); pairing none to avoid deleting a sibling filing",
-                    originalDate,
-                    pool.Count,
-                    string.Join(", ", pool.Select(candidate => candidate.AccessionNumber))
-                );
-                return null;
+                    Visit(amendment);
             }
         }
-        return null;
+
+        private async Task FollowAmendment(Header amendment)
+        {
+            var original = (await Assign(amendment)).Original;
+            if (amendment.Claim != null && amendment.Claim != original)
+                Visit(amendment.Claim);
+            if (original != null)
+            {
+                Family(original).Add(amendment.AccessionNumber);
+                Visit(original);
+                return;
+            }
+            // The amendments of one unknown original are reconciled among themselves.
+            Family(
+                    FormattableString.Invariant(
+                        $"{UnknownOriginal}{amendment.OriginalFilingDate:yyyy-MM-dd}"
+                    )
+                )
+                .Add(amendment.AccessionNumber);
+            foreach (
+                var other in amendments.Where(header =>
+                    header.OriginalFilingDate == amendment.OriginalFilingDate
+                )
+            )
+                if ((await Assign(other)).Original == null)
+                    Visit(other);
+        }
+
+        // No filing amends one filed after it, nor one filed long before the date it names.
+        private static bool CanAmend(Header amendment, DateOnly originalFiled) =>
+            amendment.OriginalFilingDate is { } date
+            && originalFiled <= amendment.FilingDate
+            && originalFiled >= date.AddDays(-MisnamedOriginalDays);
+
+        private async Task<InsiderFamilyMember> Read(string accession)
+        {
+            if (!_read.TryGetValue(accession, out var member))
+                _read[accession] = member = await writer.LoadMember(accession, renumber);
+            return member;
+        }
+
+        private async Task<Assignment> Assign(Header amendment)
+        {
+            if (!_assigned.TryGetValue(amendment.AccessionNumber, out var assignment))
+                _assigned[amendment.AccessionNumber] = assignment = await Judge(amendment);
+            return assignment;
+        }
+
+        private async Task<Assignment> Judge(Header amendment)
+        {
+            if (amendment.OriginalFilingDate is not { } date)
+                return new Assignment(amendment.Claim);
+            var named = await OriginalByDate(amendment);
+            if (named == null || await IsTakenByALaterDate(amendment, named, date))
+                return new Assignment(null);
+            return await OriginalByTrades(amendment, named) is { } right
+                ? new Assignment(right, named.AccessionNumber)
+                : new Assignment(named.AccessionNumber);
+        }
+
+        // The trades outrank the date: an amendment that restates none of the named original's trades
+        // belongs to the one other original of the owner that accounts for every one of them. With
+        // none or several, the date decides.
+        private async Task<string> OriginalByTrades(Header amendment, Header named)
+        {
+            if (
+                await Read(amendment.AccessionNumber) is not { } amended
+                || await Read(named.AccessionNumber) is not { } wrong
+            )
+                return null;
+            var filing = amended.ToFiling();
+            if (
+                InsiderFamilyReconciliation.CoverageOf(filing, wrong.ToFiling())
+                != InsiderTradeCoverage.None
+            )
+                return null;
+            string right = null;
+            foreach (
+                var header in (await OriginalsFor(amendment)).Where(header =>
+                    header.AccessionNumber != named.AccessionNumber
+                )
+            )
+            {
+                if (
+                    await Read(header.AccessionNumber) is not { } candidate
+                    || InsiderFamilyReconciliation.CoverageOf(filing, candidate.ToFiling())
+                        != InsiderTradeCoverage.Every
+                )
+                    continue;
+                if (right != null)
+                    return null;
+                right = header.AccessionNumber;
+            }
+            return right;
+        }
+
+        // An original indexed some days after the date its amendment states pairs with one such date:
+        // an amendment of a neighbouring filing can fall in the same window and keeps waiting for its
+        // own. One already stored as its amendment stays.
+        private async Task<bool> IsTakenByALaterDate(Header amendment, Header named, DateOnly date)
+        {
+            if (named.FilingDate == date || amendment.Claim == named.AccessionNumber)
+                return false;
+            foreach (
+                var rival in amendments.Where(rival =>
+                    rival.OriginalFilingDate > date
+                    && rival.OriginalFilingDate <= named.FilingDate
+                    && rival.FilingDate >= named.FilingDate
+                    // An amendment that reports no row takes an original from none that does.
+                    && (rival.HasRows || !amendment.HasRows)
+                )
+            )
+                if ((await OriginalByDate(rival))?.AccessionNumber == named.AccessionNumber)
+                    return true;
+            return false;
+        }
+
+        // The one original filed on the stated date, or within the days EDGAR may index it late. Where
+        // several fit, the one it was stored as amending stays; else none does: a visible duplicate
+        // beats deleting a sibling's rows.
+        private async Task<Header> OriginalByDate(Header amendment)
+        {
+            var date = amendment.OriginalFilingDate.Value;
+            var windowEnd = date.AddDays(InsiderAmendmentPairing.OriginalDateShiftToleranceDays);
+            var inWindow = new List<Header>();
+            foreach (var header in await OriginalsFor(amendment))
+                if (header.FilingDate >= date && header.FilingDate <= windowEnd)
+                    inWindow.Add(
+                        header with
+                        {
+                            HasRows = header.HasRows || await ReportsRows(header),
+                        }
+                    );
+
+            // The amendments of one original state one date, so the claim of one speaks for all.
+            var claims = amendments
+                .Where(header => header.Claim != null && header.OriginalFilingDate == date)
+                .OrderByDescending(header => header.AccessionNumber == amendment.AccessionNumber)
+                .ThenBy(header => header.Claim, StringComparer.Ordinal)
+                .Select(header => header.Claim)
+                .ToList();
+            // A filing that reports no row is the original only where none that does fits.
+            foreach (var withRows in new[] { true, false })
+            {
+                var pool = inWindow.Where(header => header.HasRows == withRows).ToList();
+                var exact = pool.Where(header => header.FilingDate == date).ToList();
+                if (exact.Count > 0)
+                    pool = exact;
+                if (pool.Count == 1)
+                    return pool[0];
+                if (pool.Count == 0)
+                    continue;
+                var claimed = claims
+                    .Select(claim => pool.Find(header => header.AccessionNumber == claim))
+                    .FirstOrDefault(header => header != null);
+                if (claimed == null)
+                    writer._logger.LogWarning(
+                        "Amendment {AccessionNumber} of an original dated {OriginalDate:yyyy-MM-dd} matches {Count} candidate originals ({Accessions}); pairing none to avoid deleting a sibling filing",
+                        amendment.AccessionNumber,
+                        date,
+                        pool.Count,
+                        string.Join(", ", pool.Select(header => header.AccessionNumber))
+                    );
+                return claimed;
+            }
+
+            // No stored original has that date. One stored without rows keeps the amendments that
+            // claimed it, since nothing else tells its date; any other claim is this one's own.
+            foreach (var claim in claims)
+            {
+                var member = await Read(claim);
+                if (member == null)
+                    return new Header(claim, date, null, null, false);
+                if (claim == amendment.Claim && member.FilingDate <= amendment.FilingDate)
+                    return Header.Of(member);
+            }
+            return null;
+        }
+
+        // An original whose every row was replaced is stored as a marker, yet its document reports rows.
+        private async Task<bool> ReportsRows(Header header) =>
+            (await Read(header.AccessionNumber))?.Source.Count > 0;
+
+        private async Task<List<Header>> OriginalsFor(Header amendment)
+        {
+            if (_originals.TryGetValue(amendment.AccessionNumber, out var originals))
+                return originals;
+            originals = await writer.LoadOriginals(
+                seed,
+                amendment.OriginalFilingDate.Value.AddDays(-MisnamedOriginalDays),
+                amendment.FilingDate
+            );
+            if (
+                !seed.IsAmendment
+                && CanAmend(amendment, seed.FilingDate)
+                && originals.All(header => header.AccessionNumber != seed.AccessionNumber)
+            )
+                originals.Add(Header.Of(seed));
+            return _originals[amendment.AccessionNumber] = originals;
+        }
     }
 
     private async Task<List<Header>> LoadOriginals(
@@ -478,6 +495,23 @@ internal sealed class InsiderFamilyWriter
             })
             .Distinct()
             .ToListAsync();
+        // Before form families were stored a claim could cross them; a proven one counts as none.
+        var claimed = rows.Select(row => row.SupersededAccessionNumber)
+            .Where(claim => claim != null)
+            .Distinct()
+            .ToList();
+        var ofAnotherForm =
+            claimed.Count == 0
+                ? []
+                : await _filingRepository
+                    .GetAll()
+                    .Where(filing =>
+                        claimed.Contains(filing.AccessionNumber)
+                        && filing.FilingForm != InsiderOwnershipForm.Unknown
+                        && filing.FilingForm != form
+                    )
+                    .Select(filing => filing.AccessionNumber)
+                    .ToHashSetAsync();
         var headers = new List<Header>();
         foreach (var filing in rows.GroupBy(row => row.AccessionNumber))
         {
@@ -499,7 +533,7 @@ internal sealed class InsiderFamilyWriter
                     originalDate,
                     filing
                         .Select(row => row.SupersededAccessionNumber)
-                        .FirstOrDefault(claim => claim != null),
+                        .FirstOrDefault(claim => claim != null && !ofAnotherForm.Contains(claim)),
                     filing.Any(row => !row.IsMarker)
                 )
             );
@@ -558,10 +592,19 @@ internal sealed class InsiderFamilyWriter
     /// their source position, replaced ones deleted, and a filing left without rows keeps one ingest
     /// marker, so it stays known. Amendments claim their original.
     /// </summary>
-    public InsiderFamilyChange Apply(IReadOnlyCollection<InsiderFilingFamily> families)
+    /// <param name="families">What <see cref="FindFamilies"/> returned.</param>
+    /// <param name="foreign">
+    /// Filings whose rows go, because the issuer they report on is not in the directory.
+    /// </param>
+    public InsiderFamilyChange Apply(
+        IReadOnlyCollection<InsiderFilingFamily> families,
+        IReadOnlyCollection<InsiderFamilyMember> foreign = null
+    )
     {
+        foreign ??= [];
         var members = families
             .SelectMany(family => family.Members)
+            .Concat(foreign)
             .OrderBy(member => member.IsAmendment)
             .ThenBy(member => member.FilingDate)
             .ThenBy(member => member.AccessionNumber, StringComparer.Ordinal)
@@ -570,24 +613,22 @@ internal sealed class InsiderFamilyWriter
         {
             Members = members,
             Redirects = families.SelectMany(family => family.Redirects).ToList(),
-            Before = members
-                .SelectMany(member => member.Stored)
-                .Select(InsiderStoredRow.Of)
-                .ToList(),
+            Before = members.SelectMany(member => member.Before).ToList(),
         };
         var stored = change.Before.ToDictionary(row => row.Id);
         foreach (var family in families)
-            ApplyFamily(
-                family.Original,
-                members.Where(family.Members.Contains).ToList(),
-                stored,
-                change
-            );
+            ApplyFamily(family, members.Where(family.Members.Contains).ToList(), stored, change);
+        foreach (var member in foreign)
+        {
+            change.Removed.AddRange(member.Before.Where(row => row.IsReported));
+            _transactionRepository.Delete(member.Stored);
+            change.After[member] = [];
+        }
         return change;
     }
 
     private void ApplyFamily(
-        string original,
+        InsiderFilingFamily family,
         List<InsiderFamilyMember> ordered,
         Dictionary<Guid, InsiderStoredRow> stored,
         InsiderFamilyChange change
@@ -597,6 +638,7 @@ internal sealed class InsiderFamilyWriter
             ordered.Select(member => member.ToFiling())
         );
         change.Reconciliations.Add(reconciliation);
+        var original = family.Original;
         var kept = reconciliation.Kept.ToHashSet();
         var accessions = ordered.Select(member => member.AccessionNumber).ToHashSet();
         foreach (var member in ordered)
@@ -619,18 +661,14 @@ internal sealed class InsiderFamilyWriter
                     change.Renumbered.Add(row);
                 }
                 MarkUnresolved(row, reconciliation.Unresolved.Contains(source));
-                if (member.IsAmendment && original != null)
+                if (member.IsAmendment && family.IsJudged)
                     row.SupersededAccessionNumber = original;
                 rows.Add(row);
             }
 
             var gone = member.Stored.Except(rows).ToList();
             change.Removed.AddRange(
-                gone.Where(row =>
-                        row.TransactionCode != TransactionCode.IngestMarker
-                        && !InsiderFamilyMember.IsLegacyEmptyParseMarker(row)
-                    )
-                    .Select(row => stored[row.Id])
+                gone.Select(row => stored[row.Id]).Where(row => row.IsReported)
             );
             if (
                 rows.Count == 0
@@ -726,21 +764,54 @@ internal sealed class InsiderFamilyWriter
             .After.Values.SelectMany(rows => rows)
             .Where(InsiderRepeatedReports.IsTrade)
             .ToList();
-        var family = change.Members[0];
-        var counterparts = await _transactionRepository.GetRepeatCounterparts(
-            family.OwnerId,
-            family.IssuerId,
-            trades.Select(row => row.TransactionDate).Distinct().ToList(),
-            family.AccessionNumber
-        );
+        var counterparts = await LoadCounterparts(change, asStored: false);
+        var marked = InsiderRepeatedReports.Mark(trades.Concat(counterparts));
         var accessions = change.Members.Select(member => member.AccessionNumber).ToHashSet();
-        var marked = InsiderRepeatedReports.Mark(
-            trades.Concat(counterparts.Where(row => !accessions.Contains(row.AccessionNumber)))
-        );
         change.MarkedElsewhere.AddRange(
             marked.Where(row => !accessions.Contains(row.AccessionNumber))
         );
+        change.Counterparts.AddRange(SameTrades(change, counterparts));
         return marked;
+    }
+
+    /// <summary>
+    /// The owner's other filings that report a trade of one of the changed family's days.
+    /// </summary>
+    /// <param name="asStored">Reads past the staged changes, what the database holds now.</param>
+    public async Task<List<InsiderTransaction>> LoadCounterparts(
+        InsiderFamilyChange change,
+        bool asStored
+    )
+    {
+        var family = change.Members[0];
+        var accessions = change.Members.Select(member => member.AccessionNumber).ToHashSet();
+        var rows = await _transactionRepository.GetRepeatCounterparts(
+            family.OwnerId,
+            family.IssuerId,
+            change
+                .After.Values.SelectMany(rows => rows)
+                .Where(InsiderRepeatedReports.IsTrade)
+                .Select(row => row.TransactionDate)
+                .Distinct()
+                .ToList(),
+            family.AccessionNumber,
+            asStored
+        );
+        return rows.Where(row => !accessions.Contains(row.AccessionNumber)).ToList();
+    }
+
+    /// <summary>The counterpart rows that report the same trade as a row of the family.</summary>
+    public static IEnumerable<InsiderTransaction> SameTrades(
+        InsiderFamilyChange change,
+        IEnumerable<InsiderTransaction> counterparts
+    )
+    {
+        var trades = change
+            .After.Values.SelectMany(rows => rows)
+            .Where(InsiderRepeatedReports.IsTrade)
+            .Select(InsiderRepeatedReports.TradeKey)
+            .ToHashSet();
+        return counterparts.Where(row => trades.Contains(InsiderRepeatedReports.TradeKey(row)));
     }
 
     // What pairing needs to know of a filing.
@@ -749,8 +820,7 @@ internal sealed class InsiderFamilyWriter
         DateOnly FilingDate,
         DateOnly? OriginalFilingDate,
         string Claim,
-        bool HasRows,
-        bool IsStored = true
+        bool HasRows
     )
     {
         public static Header Of(InsiderFamilyMember member) =>

@@ -26,7 +26,7 @@ public class WorkerOptions
 
     /// <summary>
     /// The plan file of an insider filing dry run (tests/Equibles.InsiderFilingsReplay). The reprocess
-    /// adds, removes or stops counting stored rows only as it says; without one those filings wait.
+    /// changes stored rows only as it says; without one the filings that would change wait untouched.
     /// </summary>
     public string InsiderRepairPlanPath { get; set; }
 

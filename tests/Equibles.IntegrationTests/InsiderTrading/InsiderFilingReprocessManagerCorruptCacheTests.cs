@@ -160,10 +160,13 @@ public class InsiderFilingReprocessManagerCorruptCacheTests : ParadeDbMcpTestBas
             NullLogger<InsiderFilingReprocessManager>()
         );
 
-        var result = await manager.Run();
+        // Corrupt cache must not strand the filing: it re-fetches from EDGAR, and the document it keeps
+        // lets a dry run show the correction.
+        (await manager.Run())
+            .Fetched.Should()
+            .Be(1);
+        var result = await manager.Run(plan: await InsiderReprocessTestSupport.Plan(manager));
 
-        // Corrupt cache must not strand the filing: it re-fetches from EDGAR and reprocesses.
-        result.Fetched.Should().Be(1);
         result.Failed.Should().Be(0);
         result.Processed.Should().Be(1);
         result.Reclassified.Should().Be(1);

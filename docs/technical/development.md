@@ -54,7 +54,7 @@ Four test projects and a replay tool, each with a distinct scope. The `dotnet te
 | [`tests/Equibles.FunctionalTests`](../../tests/Equibles.FunctionalTests) | Playwright e2e against a real running Web host | `Category=Functional` | every PR (`functional.yml`, separate workflow) |
 | [`tests/Equibles.Benchmarks`](../../tests/Equibles.Benchmarks) | BenchmarkDotNet perf harness | not run by `dotnet test` | manual |
 | [`tests/Equibles.FinancialFactsReplay`](../../tests/Equibles.FinancialFactsReplay) | Replays what the Company Facts import refuses, balance-sheet evaluator and quality filter together, at a PR's base and head over SEC's bulk archive | not run by `dotnet test` | PRs that change the filter or what it reads (`financial-facts-replay.yml`) |
-| [`tests/Equibles.InsiderFilingsReplay`](../../tests/Equibles.InsiderFilingsReplay) | Dry run of the insider filing re-read over a database: what it would add, remove or stop counting, by cause and year, and the plan the worker needs to do it (`Worker:InsiderRepairPlanPath`) | not run by `dotnet test` | manual, before a parser version that changes stored rows |
+| [`tests/Equibles.InsiderFilingsReplay`](../../tests/Equibles.InsiderFilingsReplay) | Dry run of the insider filing re-read over a database: every stored row it would add, remove, correct or stop counting, by cause and year, and the plan the worker needs to do it (`Worker:InsiderRepairPlanPath`) | not run by `dotnet test` | manual, before a parser version that changes stored rows |
 
 ### Common test commands
 

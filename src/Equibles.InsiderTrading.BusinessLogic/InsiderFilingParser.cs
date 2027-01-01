@@ -483,11 +483,26 @@ public static class InsiderFilingParser
             Notes = ExtractNotes(txElement, footnotes),
             UnderlyingShares = underlyingShares,
             ExercisePrice = exercisePrice,
-            ExpirationDate =
-                isDerivative && TryParseTransactionDate(Wrapped("expirationDate"), out var expires)
-                    ? expires
-                    : null,
+            FiledTerms = ParseFiledTerms(txElement),
         };
+    }
+
+    // Two options can agree in every stored column and expire years apart.
+    private static string ParseFiledTerms(XElement trade)
+    {
+        string Value(params string[] path) => GetWrappedValue(trade, path)?.Trim() ?? "";
+        string Amount(params string[] path) =>
+            ParseNullableDecimal(GetWrappedValue(trade, path)) is { } amount
+                ? FormattableString.Invariant($"{amount:0.############################}")
+                : "";
+        return string.Join(
+            '|',
+            Amount("transactionAmounts", "transactionPricePerShare"),
+            XmlCalendarDate.WithoutZone(Value("exerciseDate")),
+            XmlCalendarDate.WithoutZone(Value("expirationDate")),
+            InsiderHolderNames.Words(Value("underlyingSecurity", "underlyingSecurityTitle")),
+            Amount("underlyingSecurity", "underlyingSecurityShares")
+        );
     }
 
     internal static InsiderTransaction ParseHolding(

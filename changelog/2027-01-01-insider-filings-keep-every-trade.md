@@ -20,7 +20,8 @@
 
 ### Changed
 
-- Restore lost insider trades in the re-read of stored filings (parser version 18), marker-only filings included. It adds
-  or removes stored rows only as a dry run showed: run `tests/Equibles.InsiderFilingsReplay`, read its report, and give
-  the worker the plan it writes (`Worker:InsiderRepairPlanPath`). Without a plan those filings wait, and everything else
-  is brought up to date as before.
+- Restore lost insider trades in the re-read of stored filings (parser version 18), marker-only filings included. It
+  changes the rows of an original and its amendments only when they end exactly as a dry run showed: run
+  `tests/Equibles.InsiderFilingsReplay`, read its report, and give the worker the plan it writes
+  (`Worker:InsiderRepairPlanPath`). Filings whose change is not in the plan stay untouched and wait, and the insider
+  counts of the quarters they belong to wait with them.
