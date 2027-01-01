@@ -838,7 +838,7 @@ public class EquityMarketCatalogTests
     }
 
     [Theory]
-    [InlineData("vienna", "WBDM", ".VI", "EUR", "09:00", "17:30", "17:35")]
+    [InlineData("vienna", "WBDM", ".VI", "EUR", "09:00", "17:30", "17:35", false)]
     [InlineData("athens", "ENAX", ".AT", "EUR", "10:30", "17:00", "17:09")]
     [InlineData("bucharest", "XBSE", ".RO", "RON", "10:00", "17:45", "17:50")]
     [InlineData("prague", "XPRM", ".PR", "CZK", "09:00", "16:45", "16:55")]
@@ -847,14 +847,15 @@ public class EquityMarketCatalogTests
     [InlineData("riga", "FNLV", ".RG", "EUR", "10:00", "15:55", "16:00")]
     [InlineData("reykjavik", "FNIS", ".IC", "ISK", "09:30", "15:25", "15:30")]
     [InlineData("budapest", "XBUD", ".BD", "HUF", "09:00", "17:00", "17:15")]
-    public void RegisterMarkets_StateTheirHoursAndStayClosed(
+    public void RegisterMarkets_StateTheirHoursAndStayClosedUntilTheirEntryOpensThem(
         string code,
         string segment,
         string suffix,
         string currency,
         string open,
         string close,
-        string auctionEnd
+        string auctionEnd,
+        bool awaitsPrices = true
     )
     {
         var market = EquityMarketCatalog.ByMarketIdentifierCode(segment);
@@ -868,8 +869,12 @@ public class EquityMarketCatalogTests
         market
             .ClosingAuctionEnd.Should()
             .Be(TimeOnly.Parse(auctionEnd, CultureInfo.InvariantCulture));
-        market.AwaitsPrices.Should().BeTrue("stated hours never open a market");
-        EquityMarketCatalog.CodesAwaitingPrices.Should().Contain(market.MarketIdentifierCodes);
+        market.AwaitsPrices.Should().Be(awaitsPrices, "stated hours never open a market");
+        market
+            .MarketIdentifierCodes.Should()
+            .OnlyContain(mic =>
+                EquityMarketCatalog.CodesAwaitingPrices.Contains(mic) == awaitsPrices
+            );
     }
 
     [Fact]
