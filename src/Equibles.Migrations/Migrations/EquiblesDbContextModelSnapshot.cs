@@ -5402,6 +5402,51 @@ namespace Equibles.Migrations.Migrations
                     b.ToTable("HoldingsReconciliationLog");
                 });
 
+            modelBuilder.Entity("Equibles.Holdings.Data.Models.HoldingsReplayBatch", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Cause")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
+
+                    b.Property<DateTime?>("ClosedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime>("ExpiresAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("FilingsOwed")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("Issuers")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("Numbers")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("Phase")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTime?>("ReplayEndedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime?>("ReplayStartedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("RequestsHeld")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTime>("StartedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("HoldingsReplayBatch");
+                });
+
             modelBuilder.Entity("Equibles.Holdings.Data.Models.HoldingsRescanFiling", b =>
                 {
                     b.Property<Guid>("RescanId")
