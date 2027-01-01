@@ -179,17 +179,13 @@ public class NCenPerShareReader(
             var rows = bySymbol[symbol];
             var bare = savedBare || rows.Any(row => BareCommonTitle.Is(row.Title));
             var title = selected.GetValueOrDefault(line.Id);
+            var currentBare = title?.RegistrationId != null && BareCommonTitle.Is(title.Title);
             var staleType =
-                line.RegistrationType == ListedSecurityType.Other
-                && (
-                    savedBare
-                    || BareCommonTitle.Is(title?.Title)
-                        && ListedSecurityClassifier.Classify(line.RegistrationTitle)
-                            == ListedSecurityType.CommonShares
-                );
+                line.RegistrationType == ListedSecurityType.Other && (savedBare || currentBare);
+            // The current row supersedes the older title, while independent kind evidence still applies.
             if (
                 !staleType && ContradictsCommon(line.RegistrationType)
-                || ContradictsCommon(line.RegistrationTitle)
+                || !currentBare && ContradictsCommon(line.RegistrationTitle)
             )
                 continue;
 

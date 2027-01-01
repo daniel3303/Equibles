@@ -31,4 +31,16 @@ public static class StoredRegistrationTitle
         || BareCommonTitle.Is(title)
         || kind == ListedSecurityType.Other
             && ListedSecurityClassifier.Classify(title) == ListedSecurityType.CommonShares;
+
+    /// <summary>A pending title leaves a possible ownership class when independent identity permits one.</summary>
+    public static bool CanHaveAnUnresolvedCommonClass(
+        ListedSecurityType registrationType,
+        EquitySecurityKind securityType
+    ) =>
+        registrationType == ListedSecurityType.Other
+        && securityType
+            is EquitySecurityKind.Unknown
+                or EquitySecurityKind.OrdinaryShare
+                or EquitySecurityKind.DepositaryReceipt
+                or EquitySecurityKind.ClosedEndFund;
 }

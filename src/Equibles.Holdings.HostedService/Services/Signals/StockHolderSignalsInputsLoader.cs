@@ -8,6 +8,7 @@ using Equibles.Holdings.BusinessLogic.Intelligence.Models;
 using Equibles.Holdings.Data.Models;
 using Equibles.Holdings.Repositories;
 using Equibles.Sec.FinancialFacts.BusinessLogic;
+using Equibles.Sec.FinancialFacts.Data.Registrations;
 using Microsoft.EntityFrameworkCore;
 
 namespace Equibles.Holdings.HostedService.Services.Signals;
@@ -35,9 +36,9 @@ internal static class StockHolderSignalsInputsLoader
     )
     {
         var counts = await sharesReader.Read(reportDate, cancellationToken);
-        var multiClass = await MultiClassIssuers(dbContext, cancellationToken);
-        var earliestSplit = reportDate.AddMonths(-InsiderSharesAsOfLoader.MaximumAgeMonths);
         var issuerIds = counts.Keys.ToList();
+        var multiClass = await MultiClassIssuers(dbContext, issuerIds, cancellationToken);
+        var earliestSplit = reportDate.AddMonths(-InsiderSharesAsOfLoader.MaximumAgeMonths);
         var splits = await PrimarySplits(
             dbContext,
             issuerIds,
@@ -127,9 +128,10 @@ internal static class StockHolderSignalsInputsLoader
 
     // A second class of common stock with an active US listing makes a cover-page count the
     // entity total across classes, as the unified holder list reads it. A title that names common shares while
-    // the security's kind is open counts as it does there.
+    // the security's kind is open counts as it does there, including a newer current-symbol row.
     private static async Task<HashSet<Guid>> MultiClassIssuers(
         EquiblesFinancialDbContext dbContext,
+        IReadOnlyCollection<Guid> issuerIds,
         CancellationToken cancellationToken
     )
     {
@@ -137,13 +139,11 @@ internal static class StockHolderSignalsInputsLoader
             .Set<EquitySecurity>()
             .AsNoTracking()
             .Where(security =>
-                (
+                issuerIds.Contains(security.EquityIssuerId)
+                && (
                     security.RegistrationType == ListedSecurityType.CommonShares
-                    || security.RegistrationTitle != null
-                        && (
-                            security.RegistrationType == ListedSecurityType.Other
-                            || security.RegistrationTitle.Trim().ToLower() == "common"
-                        )
+                    || security.RegistrationType == ListedSecurityType.Other
+                    || security.RegistrationTitle.Trim().ToLower() == "common"
                 )
                 && security.Listings.Any(listing =>
                     listing.MarketCountryCode == "US" && listing.Active
@@ -154,8 +154,32 @@ internal static class StockHolderSignalsInputsLoader
                 security.EquityIssuerId,
                 security.RegistrationType,
                 security.RegistrationTitle,
+                security.SecurityType,
+                ActiveUsListings = security
+                    .Listings.Where(listing => listing.MarketCountryCode == "US" && listing.Active)
+                    .Select(listing => listing.Id)
+                    .ToList(),
             })
             .ToListAsync(cancellationToken);
+
+        var unresolved = await UsLineTitle.LoadUnprovenCurrentCommonListings(
+            dbContext,
+            candidates
+                .Where(security =>
+                    StoredRegistrationTitle.CanHaveAnUnresolvedCommonClass(
+                        security.RegistrationType,
+                        security.SecurityType
+                    )
+                    && !StoredRegistrationTitle.MayNameCommonClass(
+                        security.RegistrationType,
+                        security.RegistrationTitle
+                    )
+                )
+                .Select(security => security.EquityIssuerId)
+                .Distinct()
+                .ToList(),
+            cancellationToken
+        );
 
         return candidates
             .Where(security =>
@@ -163,6 +187,11 @@ internal static class StockHolderSignalsInputsLoader
                     security.RegistrationType,
                     security.RegistrationTitle
                 )
+                || StoredRegistrationTitle.CanHaveAnUnresolvedCommonClass(
+                        security.RegistrationType,
+                        security.SecurityType
+                    )
+                    && security.ActiveUsListings.Any(unresolved.Contains)
             )
             .GroupBy(security => security.EquityIssuerId)
             .Where(group => group.Count() > 1)

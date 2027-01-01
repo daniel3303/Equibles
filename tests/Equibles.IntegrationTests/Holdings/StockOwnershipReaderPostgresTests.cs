@@ -395,6 +395,83 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
         await AssertInsidersSummed(summed);
     }
 
+    [Theory]
+    [InlineData("Common Units", ListedSecurityType.Units)]
+    [InlineData("Preferred Stock", ListedSecurityType.PreferredShares)]
+    public async Task CurrentBareTitleOverAWholeNonCommonTitle_LeavesAnActiveClassOpen(
+        string title,
+        ListedSecurityType kind
+    )
+    {
+        AddCoverCount(DbContext);
+        Equibles.TestSupport.EquityIssuerSeed.SetSecondaryTickers(_nvda, ["NVDAB"]);
+        var main = _nvda.Presentation.Listing.Security;
+        main.RegistrationType = ListedSecurityType.CommonShares;
+        main.RegistrationTitle = "Class A Common Stock";
+        main.Listings.Add(
+            new EquityListing
+            {
+                Ticker = "NVDAA",
+                MarketCountryCode = "US",
+                Active = true,
+            }
+        );
+        var sibling = _nvda.Securities.Single(security => security.Id != main.Id);
+        sibling.RegistrationTitle = title;
+        sibling.RegistrationType = kind;
+        var line = sibling.Listings.Single();
+        line.Active = true;
+        DbContext.Add(sibling);
+        await DbContext.SaveChangesAsync();
+        await AssertInsidersSummed(true);
+
+        var cover = CoverFilingSeed.Create(_nvda.Id, "sibling-cover", 28);
+        var row = new IssuerSecurityRegistration
+        {
+            EquityIssuerId = _nvda.Id,
+            TradingSymbol = line.Ticker,
+            Title = "Common",
+            AccessionNumber = cover.AccessionNumber,
+            FiledDate = cover.ReportingDate,
+            FullTitleDocumentId = cover.Id,
+            FullTitleXbrlContentId = cover.XbrlContentId,
+        };
+        DbContext.AddRange(cover, row);
+        await DbContext.SaveChangesAsync();
+        await RegistrationTypeRestamp.Apply(DbContext);
+        await DbContext.Entry(sibling).ReloadAsync();
+        sibling.RegistrationType.Should().Be(ListedSecurityType.Other);
+        sibling.RegistrationTitle.Should().Be(title);
+
+        using var assertions = new AssertionScope();
+        await AssertInsidersSummed(false);
+
+        var priorKind = sibling.SecurityType;
+        sibling.SecurityType = EquitySecurityKind.PreferredShare;
+        await DbContext.SaveChangesAsync();
+        await AssertInsidersSummed(true);
+
+        sibling.SecurityType = priorKind;
+        line.Active = false;
+        await DbContext.SaveChangesAsync();
+        await AssertInsidersSummed(true);
+
+        line.Active = true;
+        cover.XbrlFactsVersion = 29;
+        await DbContext.SaveChangesAsync();
+        await RegistrationTypeRestamp.Apply(DbContext);
+        await DbContext.Entry(sibling).ReloadAsync();
+        sibling.RegistrationType.Should().Be(ListedSecurityType.CommonShares);
+        await AssertInsidersSummed(false);
+
+        DbContext.Remove(row);
+        await DbContext.SaveChangesAsync();
+        await RegistrationTypeRestamp.Apply(DbContext);
+        await DbContext.Entry(sibling).ReloadAsync();
+        sibling.RegistrationType.Should().Be(kind);
+        await AssertInsidersSummed(true);
+    }
+
     private async Task AssertInsidersSummed(bool summed)
     {
         var read = await Reader().Read(_nvda, "NVDA", complete: true);
