@@ -1961,6 +1961,10 @@ public class FinancialFactsTools
         annual ??= AnnualFactRows.Empty;
         changeRefusals ??= ChangeRefusals.None;
         reports ??= SourceReports.None;
+        // A bank's yearly revenue says on each row whether it is before or after interest expense.
+        var measures = perPeriod.Exists(f => f.FiscalPeriod == SecFiscalPeriod.FullYear)
+            ? changeRefusals.AnnualMeasures
+            : null;
         var rows = new List<FinancialFactCaptureRow>();
         var notedRows = new List<FinancialFactCaptureRow>();
         var notes = new List<string>();
@@ -1987,10 +1991,12 @@ public class FinancialFactsTools
             $"{concept} for {EquityListingSymbol.Display(stock)} ({FactMarkdown.Cell(stock.Name)}) — {basis}:",
             "| Period Start | Period End | FY | Period | Value | Unit | Form | Filed | Accession |"
                 + sources.Header
-                + (asOriginallyReported ? SourceReports.Header : ""),
+                + (asOriginallyReported ? SourceReports.Header : "")
+                + (measures == null ? "" : " Revenue Measure |"),
             "|--------------|------------|---:|--------|------:|------|------|-------|-----------|"
                 + sources.Separator
                 + (asOriginallyReported ? SourceReports.Separator : "")
+                + (measures == null ? "" : "-----------------|")
         );
         var splitAdjusted = false;
         var unresolvedBasis = false;
@@ -2017,6 +2023,7 @@ public class FinancialFactsTools
                 // No filing states a calculated figure, so it has no source report.
                 var report = asOriginallyReported && calculation == null ? reports.Of(f) : null;
                 firstReportUnproven |= report is { Kind: not SourceReportKind.OwnPeriod };
+                var measure = figure == null ? MeasureLabel(measures, f) : null;
                 var row = CaptureRow(
                     f,
                     FiscalYearLabel.For(f.FiscalYear, stock),
@@ -2028,6 +2035,7 @@ public class FinancialFactsTools
                 ) with
                 {
                     SourceReport = report,
+                    RevenueMeasure = measure,
                 };
                 if (figure != null)
                     notedRows.Add(row with { Noted = figure });
@@ -2053,7 +2061,8 @@ public class FinancialFactsTools
                         asOriginallyReported
                             ? $" {(report == null ? "" : SourceReports.Cell(report))} |"
                             : ""
-                    );
+                    )
+                    + (measures == null ? "" : $" {measure} |");
             }
         );
 
@@ -2120,6 +2129,19 @@ public class FinancialFactsTools
             }
         );
     }
+
+    // Null where the year has no interest expense, so that its total is both, and for anything but a bank's year.
+    private static string MeasureLabel(BankAnnualMeasures measures, FinancialFact row) =>
+        measures == null
+        || row.FiscalPeriod != SecFiscalPeriod.FullYear
+        || measures.IsEither(row)
+            ? null
+            : measures.BasisOf(row) switch
+            {
+                BankRevenueBasis.Net => "after interest expense",
+                BankRevenueBasis.BeforeInterest => "before interest expense",
+                _ => "unconfirmed",
+            };
 
     private static FinancialFactCaptureRow CaptureRow(
         FinancialFact fact,

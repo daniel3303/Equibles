@@ -19,6 +19,7 @@ public sealed class BankAnnualMeasures
     private readonly BankAnnualBasis _basis;
     private readonly Func<FinancialFact, BankRevenueBasis?> _stated;
     private readonly Func<FinancialFact, bool> _namesNet;
+    private readonly ILookup<Column, FinancialFact> _named;
     private readonly List<FinancialFact> _filed;
     private readonly bool _asOriginallyReported;
     private readonly Dictionary<FinancialFact, BankRevenueBasis?> _read = new(
@@ -28,12 +29,14 @@ public sealed class BankAnnualMeasures
 
     /// <param name="stated">The measure of a total whose filing tags gross interest as net.</param>
     /// <param name="namesNet">Whether a total's tag names revenue net of interest expense.</param>
+    /// <param name="tagged">Every filed total of the revenue alias. Only its own report's are read beside a figure.</param>
     /// <param name="revenue">The filed totals that can stand as revenue; empty for the original reading.</param>
     /// <param name="shown">The rows the reading shows.</param>
     internal BankAnnualMeasures(
         BankAnnualBasis basis,
         Func<FinancialFact, BankRevenueBasis?> stated,
         Func<FinancialFact, bool> namesNet,
+        IReadOnlyCollection<FinancialFact> tagged,
         IReadOnlyCollection<FinancialFact> revenue,
         IReadOnlyCollection<FinancialFact> shown,
         bool asOriginallyReported
@@ -42,6 +45,9 @@ public sealed class BankAnnualMeasures
         _basis = basis;
         _stated = stated;
         _namesNet = namesNet;
+        _named = tagged
+            .Where(f => FiledBankRevenue.IsFiled(f) && namesNet(f))
+            .ToLookup(f => new Column(f));
         _filed = [.. revenue.Select(BankAnnualBasis.FiledTotal).OfType<FinancialFact>()];
         _asOriginallyReported = asOriginallyReported;
         _mixed = new(() =>
@@ -57,15 +63,24 @@ public sealed class BankAnnualMeasures
         );
     }
 
-    /// <summary>The proven measure of an annual total; null where nothing on record proves one.</summary>
+    /// <summary>
+    /// The proven measure of an annual total; null where nothing on record proves one, or where the total is either
+    /// (<see cref="IsEither"/>).
+    /// </summary>
     public BankRevenueBasis? BasisOf(FinancialFact annual)
     {
         if (annual == null)
             return null;
         if (!_read.TryGetValue(annual, out var basis))
-            _read[annual] = basis = Own(annual) ?? Carried(annual);
+            _read[annual] = basis = IsEither(annual) ? null : Own(annual) ?? Carried(annual);
         return basis;
     }
+
+    /// <summary>
+    /// Whether the year's report states no interest expense, so that its total is the one before it and the one after it
+    /// alike. Such a year goes with any other.
+    /// </summary>
+    public bool IsEither(FinancialFact annual) => _basis.HasNoInterestExpense(annual, _named);
 
     /// <summary>
     /// Whether the total's own report states every line and they add up to neither measure. QCR's 137,502,624 for 2016
@@ -96,6 +111,7 @@ public sealed class BankAnnualMeasures
     /// </summary>
     public BankMeasureComparison Compare(IReadOnlyCollection<FinancialFact> annuals)
     {
+        annuals = [.. annuals.Where(f => !IsEither(f))];
         var bases = annuals.Select(BasisOf).ToList();
         var proven = bases.OfType<BankRevenueBasis>().Distinct().Count();
         if (proven > 1)
@@ -107,8 +123,20 @@ public sealed class BankAnnualMeasures
             : BankMeasureComparison.Unquestioned;
     }
 
-    private BankRevenueBasis? Own(FinancialFact annual) =>
-        _basis.Classify(annual) ?? _stated(annual);
+    private BankRevenueBasis? Own(FinancialFact annual)
+    {
+        var basis =
+            _basis.Classify(annual)
+            ?? _stated(annual)
+            ?? (
+                BankAnnualBasis.FiledTotal(annual) is { } filed
+                && _basis.IsAboveNamedNet(filed, _named)
+                    ? BankRevenueBasis.BeforeInterest
+                    : null
+            );
+        // A tag that names net revenue cannot hold the amount before interest expense, whatever adds up.
+        return basis == BankRevenueBasis.BeforeInterest && _namesNet(annual) ? null : basis;
+    }
 
     // The measure an earlier annual report proves of the very amount, to the unit and under a tag that allows it, where no
     // report since states the year, or a line of it, otherwise. A report that only comes near a measure lends none, but
@@ -145,7 +173,7 @@ public sealed class BankAnnualMeasures
             return null;
         var basis = witnesses[0].Basis.Value;
         var witness = witnesses.Find(w => _basis.Proves(w.Fact, basis)).Fact;
-        if (witness == null || basis == BankRevenueBasis.BeforeInterest && _namesNet(filed))
+        if (witness == null)
             return null;
         return
             _basis.KeepsLines(witness)

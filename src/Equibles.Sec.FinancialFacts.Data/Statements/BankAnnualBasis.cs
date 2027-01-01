@@ -117,17 +117,12 @@ internal sealed class BankAnnualBasis(
     {
         var column = new Column(filed);
         var expenses = _expense[column];
-        var documents = _interest[column]
-            .Concat(_other[column])
-            .Concat(expenses)
-            .Append(filed)
-            .Select(f => f.DocumentId)
-            .OfType<Guid>()
-            .Distinct()
-            .Take(2)
-            .Count();
-        return documents <= 1 && (!expenses.Any() || Single(expenses, filed) != null);
+        return IsOneDocument([filed, .. _interest[column], .. _other[column], .. expenses])
+            && (!expenses.Any() || Single(expenses, filed) != null);
     }
+
+    private static bool IsOneDocument(IEnumerable<FinancialFact> facts) =>
+        facts.Select(f => f.DocumentId).OfType<Guid>().Distinct().Take(2).Count() <= 1;
 
     /// <summary>
     /// Whether the total's own lines add up to it as this measure, to the unit. <see cref="Classify"/> also reads a total
@@ -143,6 +138,42 @@ internal sealed class BankAnnualBasis(
                 : Single(_expense[new Column(filed)], filed) is > 0m and var expense
                     && sum + expense == filed.Value
         );
+
+    /// <summary>
+    /// Whether the total's own report also states revenue net of interest expense under a tag that names it, and the
+    /// interest expense between the two, to the unit. That proves the total to be before the expense without either line
+    /// of the sum: Raymond James' 9,910 million for 2021 stand beside 9,760 million net of 150 million, and its report
+    /// tags no noninterest income.
+    /// </summary>
+    /// <param name="named">The totals filed under a tag that names net revenue.</param>
+    internal bool IsAboveNamedNet(FinancialFact filed, ILookup<Column, FinancialFact> named)
+    {
+        var column = new Column(filed);
+        return named[column].Any()
+            && Single(named[column], filed) is { } net
+            && Single(_expense[column], filed) is > 0m and var expense
+            && net + expense == filed.Value
+            && IsOneDocument([filed, .. named[column], .. _expense[column]]);
+    }
+
+    /// <summary>
+    /// Whether the report states the year's interest expense at zero, so that revenue before it and after it are one
+    /// amount. The total has to be that amount: the sum itself, or what the two lines or the named net total make.
+    /// </summary>
+    internal bool HasNoInterestExpense(FinancialFact annual, ILookup<Column, FinancialFact> named)
+    {
+        var column = new Column(annual);
+        return _expense[column].Any()
+            && _expense[column].All(f => f.Value == 0m)
+            && (
+                annual.FinancialConceptId == BankTopLine.ConceptId
+                || FiledTotal(annual) is { } filed
+                    && (
+                        Sum(filed) == filed.Value
+                        || named[column].Any() && named[column].All(f => f.Value == filed.Value)
+                    )
+            );
+    }
 
     /// <summary>
     /// Whether the total's own column states both lines and the interest expense, one amount each, and they add up to

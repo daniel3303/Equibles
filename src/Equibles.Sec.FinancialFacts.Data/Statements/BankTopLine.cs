@@ -366,6 +366,7 @@ public static class BankTopLine
             new BankAnnualBasis(interest, noninterest, expense),
             annual => proof.StatedAnnualBasis(annual, concepts),
             annual => IsNetOfInterest(concepts?.GetValueOrDefault(annual.FinancialConceptId)),
+            revenue,
             asOriginallyReported ? [] : [.. revenue.Where(f => !candidates.Withholds(f))],
             shown,
             asOriginallyReported
