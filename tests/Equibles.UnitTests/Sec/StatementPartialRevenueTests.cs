@@ -164,10 +164,15 @@ public sealed class StatementPartialRevenueTests : IDisposable
 
     // Recorded tag-only case: 418.891M contract revenue less 306.638M nine months leaves 112.253M on main,
     // while the same 10-K states Revenues of 482.414M.
-    [Fact]
-    public async Task RevenueLine_RecordedContractTagBesideHigherRevenues_IsEmpty()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RevenueLine_RecordedContractTagBesideHigherRevenues_IsEmpty(
+        bool yearsFromReports
+    )
     {
         await Seed(RecordedContractBesideRevenues);
+        await PlaceYears(yearsFromReports);
 
         (await RevenueLine()).Should().BeNull();
     }
@@ -475,10 +480,10 @@ public sealed class StatementPartialRevenueTests : IDisposable
         (line?.Value).Should().Be(hidden ? null : 7_125_000m);
     }
 
-    // Keep-side control for HasContradictedQuarter's BankParts check on a non-fee tag:
-    // a refused gross-interest quarter has no parts and does not count as a contradicted sum.
+    // The second quarter's bank lines refuse its sum and prove nothing of the 7.485 million the other tag states for it.
+    // No fourth quarter comes from a figure that cannot stand itself.
     [Fact]
-    public async Task RevenueLine_AQuartersNetInterestIsRefusedAsGross_KeepsNonFeeTagsQuarter()
+    public async Task RevenueLine_AQuartersNetInterestIsRefusedAsGross_GivesNoFourthQuarter()
     {
         await Seed(
             Without(BankAndItsOtherTag, "NoninterestIncome 2022-04-01")
@@ -490,7 +495,7 @@ public sealed class StatementPartialRevenueTests : IDisposable
                 """
         );
 
-        (await RevenueLine()).Value.Should().Be(7_125_000m);
+        (await RevenueLine()).Should().BeNull();
     }
 
     // The report that moves income between the two parts proves each quarter's sum, and the fourth with them.
@@ -912,11 +917,14 @@ public sealed class StatementPartialRevenueTests : IDisposable
 
     // Later redefinition filings can carry the filing's own fiscal year stamp and arrive via laterVersions.
     [Theory]
-    [InlineData(null, 573_565)]
-    [InlineData("2026-02-16", null)]
+    [InlineData(null, 573_565, false)]
+    [InlineData("2026-02-16", null, false)]
+    [InlineData(null, 573_565, true)]
+    [InlineData("2026-02-16", null, true)]
     public async Task RevenueLine_RedefinedFilingsStampedUnderLaterYear_KeepsQuarter(
         string asOf,
-        int? thousands
+        int? thousands,
+        bool yearsFromReports
     )
     {
         await SeedRecorded(
@@ -931,6 +939,7 @@ public sealed class StatementPartialRevenueTests : IDisposable
                 )
         );
 
+        await PlaceYears(yearsFromReports);
         var line = await CapturedLine("revenue", asOf: asOf);
         (line?.Fact.Value).Should().Be(thousands * 1_000m);
     }
@@ -1017,6 +1026,17 @@ public sealed class StatementPartialRevenueTests : IDisposable
     private static string SalesOf(string filed) =>
         string.Join('\n', filed.Split('\n').Where(row => row.StartsWith(Contract)))
             .Replace(Contract, "SalesRevenueNet");
+
+    private async Task PlaceYears(bool yearsFromReports)
+    {
+        if (!yearsFromReports)
+            return;
+        _issuer.FiscalYearEndMonth = _yearEnd.Month;
+        _issuer.FiscalYearEndDay = _yearEnd.Day;
+        _issuer.FiscalYearEndMonthChangedAt = DateTime.UtcNow;
+        _issuer.FiscalYearsFromReports.Should().BeTrue();
+        await _db.SaveChangesAsync();
+    }
 
     private async Task Seed(string filed)
     {

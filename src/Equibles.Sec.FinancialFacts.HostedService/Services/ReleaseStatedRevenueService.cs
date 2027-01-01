@@ -164,10 +164,15 @@ public class ReleaseStatedRevenueService
     /// <summary>Looks up the issuer's years that need it and returns how many it looked up.</summary>
     public async Task<int> LookUp(Guid issuerId, CancellationToken cancellationToken)
     {
+        var issuer = await _issuerRepository
+            .GetAll()
+            .AsNoTracking()
+            .FirstAsync(stock => stock.Id == issuerId, cancellationToken);
         var years = await FirstFiledRevenueYears.Load(
             _statementFactRepository,
             _conceptRepository,
             issuerId,
+            issuer.FiscalYearsFromReports,
             cancellationToken
         );
         if (years.Count == 0)

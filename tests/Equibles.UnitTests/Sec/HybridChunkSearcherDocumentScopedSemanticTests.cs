@@ -45,6 +45,53 @@ public class HybridChunkSearcherDocumentScopedSemanticTests
         Assert.True(embeddingRepository.SearchSimilarChunksCalled);
     }
 
+    // The vectors name a passage that is gone by the time it is read: its document has new ones.
+    [Fact]
+    public async Task DocumentScoped_PassagesReplacedAfterTheVectorsWereRanked_SearchesAgain()
+    {
+        var documentId = Guid.NewGuid();
+        var chunk = new Chunk
+        {
+            Id = Guid.NewGuid(),
+            DocumentId = documentId,
+            Content = "management discussed operational headwinds",
+        };
+        var embeddingRepository = new StubEmbeddingRepository(
+            similarChunkIds: [chunk.Id],
+            earlierRankings:
+            [
+                [Guid.NewGuid()],
+            ]
+        );
+        var searcher = NewSearcher(
+            new StubChunkRepository(bm25Results: [], allChunks: [chunk]),
+            embeddingRepository
+        );
+
+        var results = await searcher.Search(
+            "what challenges did leadership acknowledge",
+            5,
+            documentId: documentId
+        );
+
+        Assert.Equal(chunk.Id, Assert.Single(results).Id);
+    }
+
+    [Fact]
+    public async Task DocumentScoped_RankedPassagesAlwaysGone_StopsSearchingAgain()
+    {
+        var embeddingRepository = new StubEmbeddingRepository(similarChunkIds: [Guid.NewGuid()]);
+        var searcher = NewSearcher(
+            new StubChunkRepository(bm25Results: [], allChunks: []),
+            embeddingRepository
+        );
+
+        var results = await searcher.Search("headwinds", 5, documentId: Guid.NewGuid());
+
+        Assert.Empty(results);
+        Assert.Equal(3, embeddingRepository.Rankings);
+    }
+
     [Fact]
     public async Task CorpusWide_PoolMode_EmptyBm25_ReturnsEmptyWithoutTheVectorArm()
     {

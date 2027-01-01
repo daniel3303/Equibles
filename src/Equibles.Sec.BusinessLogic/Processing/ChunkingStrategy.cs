@@ -13,6 +13,9 @@ public class ChunkingStrategy
     private const int ChunkTokenSize = 1024;
     private const int OverlapTokenSize = 128;
 
+    // A passage cut inside a token counts a few more than the window it was cut from.
+    private const int CutTokenSlack = 16;
+
     private readonly TiktokenTokenizer _tokenizer;
 
     public ChunkingStrategy(TokenCounter tokenCounter)
@@ -66,10 +69,7 @@ public class ChunkingStrategy
                     startPosition,
                     endPosition,
                     startLineNumber,
-                    CleanText(
-                        ReopenTables(tables.DepthAt(startPosition))
-                            + text[startPosition..endPosition]
-                    )
+                    CleanSpan(text, tables, startPosition, endPosition)
                 )
             );
 
@@ -78,6 +78,74 @@ public class ChunkingStrategy
 
         return chunks;
     }
+
+    /// <summary>
+    /// Whether these stored passages say what the text says: together they cover it, and each is
+    /// the cleaned text of its own stretch and names the line it starts on. Where they were cut
+    /// does not matter.
+    /// </summary>
+    public bool HoldTheirText(string text, IReadOnlyList<ChunkInfo> passages)
+    {
+        if (FindGap(text, passages) != null)
+            return false;
+
+        var tables = new TableCutPoints(text);
+        var line = 1;
+        var linesCountedTo = 0;
+        foreach (var (start, end, startLine, content) in passages)
+        {
+            line += text.AsSpan(linesCountedTo, start - linesCountedTo).Count('\n');
+            linesCountedTo = start;
+            if (startLine != line)
+                return false;
+            // The rest of a tag reads as text: "td>001-36421".
+            if (tables.DepthAt(start) > 0 && OpenTagAt(text, 0, start) >= 0)
+                return false;
+            if (content != CleanSpan(text, tables, start, end))
+                return false;
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// Why these new passages may not take the place of stored ones, or null when they may: they
+    /// cover the text without a gap, each starts later than the one before it, and none is longer
+    /// than a window.
+    /// </summary>
+    public string FindFault(string text, IReadOnlyList<ChunkInfo> passages)
+    {
+        if (FindGap(text, passages) is { } gap)
+            return gap;
+        foreach (var (start, end, _, _) in passages)
+        {
+            var length = _tokenizer.CountTokens(text.AsSpan(start, end - start));
+            if (length > ChunkTokenSize + CutTokenSlack)
+                return $"The passage at {start} is {length} tokens long.";
+        }
+        return null;
+    }
+
+    private static string FindGap(string text, IReadOnlyList<ChunkInfo> passages)
+    {
+        if (passages.Count == 0)
+            return "The text gives no passage.";
+
+        var coveredTo = 0;
+        var previousStart = -1;
+        foreach (var (start, end, _, _) in passages)
+        {
+            if (start <= previousStart || end <= start || end > text.Length)
+                return $"The passage from {start} to {end} follows one that starts at {previousStart}.";
+            if (start > coveredTo)
+                return $"No passage holds the text from {coveredTo} to {start}.";
+            previousStart = start;
+            coveredTo = end;
+        }
+        return coveredTo == text.Length ? null : $"No passage holds the text from {coveredTo} on.";
+    }
+
+    private string CleanSpan(string text, TableCutPoints tables, int start, int end) =>
+        CleanText(ReopenTables(tables.DepthAt(start)) + text[start..end]);
 
     // A piece that starts inside an HTML table lacks the tags that make its cells cells: parsed
     // without them, "<td>a</td><td>b</td>" reads as "ab".

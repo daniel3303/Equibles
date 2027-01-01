@@ -14,7 +14,7 @@ Use the **Report Date** dropdown at the top to pick which quarter to view. The p
 
 ## Read the four boards
 
-The page shows four ranked boards, each highlighting a different dimension of institutional activity:
+The page shows four ranked boards of stocks and ETFs, each highlighting a different dimension of institutional activity. Each ETF ranks on its own, a company's share classes together, and an institution counts once per row:
 
 | Board | What it shows |
 |-------|--------------|

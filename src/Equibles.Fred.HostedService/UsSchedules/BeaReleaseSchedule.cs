@@ -12,7 +12,7 @@ public class BeaReleaseSchedule : IUsReleaseSchedule
 
     private static readonly IReadOnlyDictionary<string, int> Titles = new Dictionary<string, int>
     {
-        ["Gross Domestic Product"] = 53,
+        ["Gross Domestic Product"] = BeaGdpReleaseSchedule.ReleaseId,
         ["Personal Income and Outlays"] = 54,
     };
 
