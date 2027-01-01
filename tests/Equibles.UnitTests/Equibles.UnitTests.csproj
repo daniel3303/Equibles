@@ -156,6 +156,7 @@
     />
     <Compile Include="../Shared/CareTrustRelease.cs" Link="Helpers/CareTrustRelease.cs" />
     <Compile Include="../Shared/YearEndReleases.cs" Link="Helpers/YearEndReleases.cs" />
+    <Compile Include="../Shared/YearEndFigureReleases.cs" Link="Helpers/YearEndFigureReleases.cs" />
     <Compile Include="../Shared/RecordedHalfYears.cs" Link="Helpers/RecordedHalfYears.cs" />
     <Compile Include="../Shared/RecordedBankQuarters.cs" Link="Helpers/RecordedBankQuarters.cs" />
     <Compile
