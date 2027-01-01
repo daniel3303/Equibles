@@ -7,7 +7,7 @@ namespace Equibles.UnitTests.Sec;
 
 /// <summary>
 /// Share counts SEC filers tagged a thousand or a million times off, from the rows their filings left in the store on
-/// 1 January 2027. Two proofs of different kinds correct one, a single proof refuses it, and a right count beside a
+/// 1 January 2027, some with a made-up filing beside them. Two proofs of different kinds correct one, a single proof refuses it, and a right count beside a
 /// wrong filing stays as filed.
 /// </summary>
 public class ShareCountScaleTests
@@ -138,8 +138,9 @@ public class ShareCountScaleTests
         verdict.Reason.Should().Be(ShareCountScaleReason.GuardSpeaksForFiled);
     }
 
-    // A filer of several classes has no one cover count. Endeavor's count is right and its income in thousands; Repay's
-    // income is right and its count a thousand times too large. Their other filings tell which.
+    // A filer of several classes has no one cover count, and its other filings tell which figure is wrong. The first case is
+    // Endeavor's second quarter of 2021, whose count is right and whose income is in thousands; the second turns it round.
+    // The quarter before is made up.
     [Theory]
     [InlineData(-319_597, 258_266_323, ShareCountScaleOutcome.AsFiled)]
     [InlineData(-319_597_000, 258_266_323_000, ShareCountScaleOutcome.Refused)]
