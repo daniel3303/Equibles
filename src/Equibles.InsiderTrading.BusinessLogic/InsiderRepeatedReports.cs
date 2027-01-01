@@ -24,6 +24,10 @@ namespace Equibles.InsiderTrading.BusinessLogic;
 /// person's own balance after the trade pins the trade, so a later filing that re-lists it is the
 /// same trade. Each earlier row absorbs at most one repeat from a filing.</item>
 /// </list>
+/// Filings of one family, an original and its amendments, are already reconciled row by row
+/// (<see cref="InsiderFamilyReconciliation"/>): equal rows left there are separate trades, such as two
+/// identical lots of which the amendment restated one. Only a direct row that differs from the
+/// other in the direction alone is still a repeat inside a family.
 /// The earliest-filed report stays (filing date, then accession number), whichever arrives first.
 /// Marks are only ever added: a later supersession that removes the earlier report leaves its
 /// repeats hidden, as the amendment now carries the trade.
@@ -68,7 +72,8 @@ public static class InsiderRepeatedReports
             // an original that the later filing, an amendment, has just superseded, and the
             // amendment must stay counted.
             var sameFiling = earlier.FirstOrDefault(filing =>
-                filing.Section == later.Section
+                filing.Family != later.Family
+                && filing.Section == later.Section
                 && filing.Rows.Any(row => row.RepeatOfAccessionNumber == null)
             );
             if (sameFiling != null)
@@ -89,13 +94,21 @@ public static class InsiderRepeatedReports
                             row.RepeatOfAccessionNumber == null
                             && row.OwnershipNature == OwnershipNature.Direct
                         )
-                        .Select(row => (Key: TradeKey(row), filing.Accession))
+                        .Select(row => (Key: TradeKey(row), Filing: filing, row.AcquiredDisposed))
                 )
-                .GroupBy(entry => entry.Key)
-                .ToDictionary(
-                    entry => entry.Key,
-                    entry => new Queue<string>(entry.Select(item => item.Accession))
+                .ToList();
+            int Match(InsiderTransaction row)
+            {
+                var key = TradeKey(row);
+                return available.FindIndex(entry =>
+                    entry.Key == key
+                    && (
+                        entry.Filing.Family != later.Family
+                        || entry.AcquiredDisposed != row.AcquiredDisposed
+                    )
                 );
+            }
+
             foreach (
                 var row in later
                     .Rows.Where(row =>
@@ -103,14 +116,13 @@ public static class InsiderRepeatedReports
                         && row.OwnershipNature == OwnershipNature.Direct
                     )
                     .OrderBy(row => row.TransactionOrder)
-                    // Checked as each row is reached, after the rows before it took their matches.
-                    .Where(row =>
-                        available.TryGetValue(TradeKey(row), out var accessions)
-                        && accessions.Count > 0
-                    )
             )
             {
-                row.RepeatOfAccessionNumber = available[TradeKey(row)].Dequeue();
+                var match = Match(row);
+                if (match < 0)
+                    continue;
+                row.RepeatOfAccessionNumber = available[match].Filing.Accession;
+                available.RemoveAt(match);
                 marked.Add(row);
             }
         }
@@ -143,6 +155,9 @@ public static class InsiderRepeatedReports
             Accession = accession;
             Rows = rows;
             FilingDate = rows.Min(row => row.FilingDate);
+            Family =
+                rows.Select(row => row.SupersededAccessionNumber).FirstOrDefault(a => a != null)
+                ?? accession;
             Section = string.Join(
                 '\u001d',
                 rows.Select(row =>
@@ -157,6 +172,9 @@ public static class InsiderRepeatedReports
         public string Accession { get; }
         public List<InsiderTransaction> Rows { get; }
         public DateOnly FilingDate { get; }
+
+        // The original's accession, which an amendment claims.
+        public string Family { get; }
 
         // Every trade row with its footnote texts, order-free: equal sections are one report.
         public string Section { get; }

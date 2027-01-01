@@ -23,8 +23,8 @@ namespace Equibles.UnitTests.Sec;
 
 /// <summary>
 /// Pins which insider-processor skip outcomes tombstone the filing and which
-/// never may. Deterministic content verdicts (legacy non-XML, malformed XML,
-/// stale superseded amendment) previously persisted nothing, so every
+/// never may. Deterministic content verdicts (legacy non-XML, malformed XML)
+/// previously persisted nothing, so every
 /// enumeration re-downloaded the multi-MB submission just to re-skip it — the
 /// processor-path poison shape. Company-relative or transient outcomes
 /// (issuer mismatch, empty content) must NEVER tombstone: the tombstone is
@@ -195,7 +195,7 @@ public class InsiderTradingFilingProcessorSkipTombstoneTests
     }
 
     [Fact]
-    public async Task StaleAmendment_NewerAmendmentAlreadyIngested_IsTombstoned()
+    public async Task StaleAmendment_NewerAmendmentAlreadyIngested_KeepsItsXmlAndAMarker()
     {
         await using var ctx = CreateContext();
         EquityIssuer issuer = Issuer();
@@ -211,7 +211,11 @@ public class InsiderTradingFilingProcessorSkipTombstoneTests
                     EquityIssuerId = issuer.Id,
                     FilingDate = new DateOnly(2023, 7, 1),
                     TransactionDate = new DateOnly(2023, 5, 30),
-                    TransactionCode = TransactionCode.Other,
+                    TransactionCode = TransactionCode.Purchase,
+                    Shares = 120,
+                    AcquiredDisposed = AcquiredDisposed.Acquired,
+                    OwnershipNature = OwnershipNature.Direct,
+                    SecurityKind = InsiderSecurityKind.NonDerivative,
                     AccessionNumber = "0001185185-23-009999",
                     SecurityTitle = "Common Stock",
                     TransactionOrder = 1,
@@ -236,9 +240,12 @@ public class InsiderTradingFilingProcessorSkipTombstoneTests
 
         var processed = await processor.Process(Filing(form: "4/A"), issuer);
 
-        processed.Should().BeFalse();
-        var tombstone = await ctx.Set<FailedFilingIngest>().SingleAsync();
-        tombstone.LastError.Should().Contain("newer ingested amendment");
+        processed.Should().BeFalse("the newer amendment restates its one trade");
+        (await ctx.Set<FailedFilingIngest>().CountAsync()).Should().Be(0);
+        (await ctx.Set<InsiderFiling>().SingleAsync()).AccessionNumber.Should().Be(Accession);
+        (await ctx.Set<InsiderTransaction>().SingleAsync(row => row.AccessionNumber == Accession))
+            .TransactionCode.Should()
+            .Be(TransactionCode.IngestMarker, "the filing stays known without a download");
     }
 
     [Fact]

@@ -25,8 +25,8 @@ using MediaFileContent = Equibles.Media.Data.Models.FileContent;
 
 namespace Equibles.IntegrationTests.Sec;
 
-// Form 3/A, 4/A, and 5/A supersession is section-scoped: transaction rows replace
-// transactions and holding snapshots replace holdings. The pipeline also handles
+// An amendment replaces the trades it restates and the holdings of each table it lists
+// (InsiderFamilyReconciliationTests pins the rules). The pipeline also handles
 // amendments arriving before originals, newer amendment chains, and Form 3/4/5
 // family boundaries without double-counting or deleting a sibling filing.
 public class InsiderTradingFilingProcessorAmendmentTests
@@ -809,8 +809,12 @@ public class InsiderTradingFilingProcessorAmendmentTests
 
         (await processor.Process(MakeAmendment(), company)).Should().BeTrue();
 
-        txRepo.GetAll().Should().ContainSingle();
-        txRepo.GetAll().Single().AccessionNumber.Should().Be(AmendmentAccession);
+        CurrentRows(txRepo)
+            .Should()
+            .ContainSingle()
+            .Which.AccessionNumber.Should()
+            .Be(AmendmentAccession);
+        AssertCurrentMarker(txRepo, olderAmendment.AccessionNumber);
     }
 
     [Fact]
@@ -1354,8 +1358,9 @@ public class InsiderTradingFilingProcessorAmendmentTests
         var result = await processor.Process(olderAmendment, company);
 
         result.Should().BeFalse("a newer amendment of the same original is already ingested");
-        var transactions = txRepo.GetAll().ToList();
+        var transactions = CurrentRows(txRepo);
         transactions.Should().ContainSingle();
         transactions[0].Shares.Should().Be(250);
+        AssertCurrentMarker(txRepo, olderAmendment.AccessionNumber);
     }
 }

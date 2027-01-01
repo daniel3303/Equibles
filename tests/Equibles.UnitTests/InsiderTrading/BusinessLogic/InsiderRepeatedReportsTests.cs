@@ -293,4 +293,38 @@ public class InsiderRepeatedReportsTests
             OwnershipNature = row.OwnershipNature,
             NatureOfOwnership = row.NatureOfOwnership,
         };
+
+    [Theory]
+    [InlineData(AcquiredDisposed.Disposed, 0)]
+    [InlineData(AcquiredDisposed.Acquired, 1)]
+    public void Mark_InsideOneFamily_OnlyADirectionCorrectionRepeats(
+        AcquiredDisposed amended,
+        int marked
+    )
+    {
+        // Two identical lots, one restated by the amendment: reconciled, each filing holds one.
+        var original = Lot("0000000001-26-000001", AcquiredDisposed.Disposed, 2);
+        var amendment = Lot("0000000001-26-000002", amended, 9);
+        amendment.SupersededAccessionNumber = original.AccessionNumber;
+
+        InsiderRepeatedReports.Mark([original, amendment]).Should().HaveCount(marked);
+
+        // Between separate filings the same two rows are one trade reported twice.
+        amendment.SupersededAccessionNumber = null;
+        amendment.RepeatOfAccessionNumber = null;
+        InsiderRepeatedReports.Mark([original, amendment]).Should().Equal(amendment);
+
+        static InsiderTransaction Lot(string accession, AcquiredDisposed direction, int day) =>
+            new()
+            {
+                AccessionNumber = accession,
+                FilingDate = new DateOnly(2026, 3, day),
+                TransactionDate = new DateOnly(2026, 3, 1),
+                TransactionCode = TransactionCode.Sale,
+                AcquiredDisposed = direction,
+                SecurityTitle = "Common Stock",
+                Shares = 100,
+                SharesOwnedAfter = 900,
+            };
+    }
 }
