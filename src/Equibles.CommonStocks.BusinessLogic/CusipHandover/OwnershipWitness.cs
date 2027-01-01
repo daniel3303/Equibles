@@ -5,6 +5,10 @@ namespace Equibles.CommonStocks.BusinessLogic.CusipHandover;
 /// </summary>
 /// <param name="Company">Null when they name more than one, which makes them a witness for none.</param>
 /// <param name="FiledOn">The dates of all their filings.</param>
+/// <param name="HasStoredFiling">
+/// A filing that names <paramref name="Company"/> was read itself. One that names another company
+/// vouches for nothing here.
+/// </param>
 public sealed record OwnershipWitness(
     string Company,
     IReadOnlySet<string> Companies,
@@ -62,11 +66,12 @@ public sealed record OwnershipWitness(
                 var companies = (telling.Count > 0 ? telling : group.Filings)
                     .Select(filing => filing.SubjectCik)
                     .ToHashSet(StringComparer.Ordinal);
+                var company = companies.Count == 1 ? companies.Single() : null;
                 return new OwnershipWitness(
-                    companies.Count == 1 ? companies.Single() : null,
+                    company,
                     companies,
                     group.Filings.Select(filing => filing.FiledOn).ToList(),
-                    group.Filings.Any(filing => filing.IsStored)
+                    group.Filings.Any(filing => filing.IsStored && filing.SubjectCik == company)
                 );
             })
             .ToList();
