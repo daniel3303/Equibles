@@ -61,6 +61,9 @@ public class RegistrantOwnershipTests
 
         // The filing's untagged total is the parent's: $41,683 million.
         Undimensioned(own, "Assets").Should().Equal(39_204_000_000m);
+        own.Where(fact => fact.Tag == "Assets" && fact.Dimensions.Count == 0)
+            .Should()
+            .OnlyContain(fact => fact.FilerCik != null && fact.FilerCik.TrimStart('0') == "811156");
         Undimensioned(own, "LiabilitiesAndStockholdersEquity").Should().Equal(39_204_000_000m);
         own.SelectMany(fact => fact.Dimensions)
             .Should()
@@ -192,6 +195,68 @@ public class RegistrantOwnershipTests
             .Resolve(new FilingRegistrants(), ["10"], "001-00001", true)
             .Role.Should()
             .Be(FilingRegistrantRole.Unresolved);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ParseRegistrants_ConflictingContextId_CannotClaimCoverOrNumericFacts(bool inline)
+    {
+        const string ci = "http://www.sec.gov/CIK";
+        const string dei = "http://xbrl.sec.gov/dei/2026";
+        const string dates = "<period><instant>2026-06-30</instant></period>";
+        string Context(string id, string member = null) =>
+            $"<context id=\"{id}\"><entity><identifier scheme=\"{ci}\">10</identifier>"
+            + (
+                member == null
+                    ? ""
+                    : $"<segment><xbrldi:explicitMember dimension=\"dei:LegalEntityAxis\">x:{member}</xbrldi:explicitMember></segment>"
+            )
+            + $"</entity>{dates}</context>";
+        var contexts =
+            Context("parent")
+            + Context("duplicate", "First")
+            + Context("duplicate", "Last")
+            + Context("clean", "Last");
+        var cover =
+            "<dei:EntityCentralIndexKey contextRef=\"parent\">10</dei:EntityCentralIndexKey>"
+            + "<dei:EntityCentralIndexKey contextRef=\"duplicate\">20</dei:EntityCentralIndexKey>"
+            + "<dei:EntityFileNumber contextRef=\"duplicate\">001-00020</dei:EntityFileNumber>";
+        var standalone =
+            $"<xbrl xmlns=\"http://www.xbrl.org/2003/instance\" xmlns:xbrldi=\"http://xbrl.org/2006/xbrldi\" xmlns:dei=\"{dei}\" xmlns:gaap=\"urn:gaap\">"
+            + contexts
+            + "<unit id=\"u\"><measure>iso4217:USD</measure></unit>"
+            + cover
+            + "<gaap:Assets contextRef=\"duplicate\" unitRef=\"u\">500</gaap:Assets>"
+            + "<gaap:Assets contextRef=\"clean\" unitRef=\"u\">100</gaap:Assets></xbrl>";
+        var html =
+            $"<html xmlns:xbrli=\"http://www.xbrl.org/2003/instance\" xmlns:xbrldi=\"http://xbrl.org/2006/xbrldi\" xmlns:dei=\"{dei}\"><body>"
+            + contexts
+                .Replace("<", "<xbrli:")
+                .Replace("<xbrli:/", "</xbrli:")
+                .Replace("xbrli:xbrldi:", "xbrldi:")
+            + "<xbrli:unit id=\"u\"><xbrli:measure>iso4217:USD</xbrli:measure></xbrli:unit>"
+            + "<ix:nonNumeric name=\"dei:EntityCentralIndexKey\" contextRef=\"parent\">10</ix:nonNumeric>"
+            + "<ix:nonNumeric name=\"dei:EntityCentralIndexKey\" contextRef=\"duplicate\">20</ix:nonNumeric>"
+            + "<ix:nonNumeric name=\"dei:EntityFileNumber\" contextRef=\"duplicate\">001-00020</ix:nonNumeric>"
+            + "<ix:nonFraction name=\"gaap:Assets\" contextRef=\"duplicate\" unitRef=\"u\">500</ix:nonFraction>"
+            + "<ix:nonFraction name=\"gaap:Assets\" contextRef=\"clean\" unitRef=\"u\">100</ix:nonFraction></body></html>";
+        var standaloneParser = new StandaloneXbrlParser();
+        var inlineResult = inline ? new InlineXbrlParser().ParseEnvelope(html) : null;
+        var registrants =
+            inlineResult?.Registrants ?? standaloneParser.ParseRegistrants(standalone);
+        var facts = inlineResult?.Facts ?? standaloneParser.Parse(standalone);
+
+        registrants.FilerCik.Should().Be("10");
+        RegistrantOwnership
+            .Resolve(registrants, ["20"], "001-00020", true)
+            .Member.Should()
+            .BeNull();
+        RegistrantOwnership
+            .OwnFigures(facts, "x:Last", "20")
+            .Select(fact => fact.Value)
+            .Should()
+            .Equal(100m);
     }
 
     [Theory]

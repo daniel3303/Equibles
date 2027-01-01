@@ -8609,6 +8609,10 @@ namespace Equibles.Migrations.Migrations
                     b.Property<Guid?>("ReportedStatementsContentId")
                         .HasColumnType("uuid");
 
+                    b.Property<string>("ReportedStatementsOwnershipKey")
+                        .HasMaxLength(320)
+                        .HasColumnType("character varying(320)");
+
                     b.Property<int>("ReportedStatementsParseAttemptVersion")
                         .HasColumnType("integer");
 
@@ -11780,6 +11784,12 @@ namespace Equibles.Migrations.Migrations
                     b.Property<DateOnly>("FiledDate")
                         .HasColumnType("date");
 
+                    b.Property<Guid?>("FullTitleDocumentId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("FullTitleXbrlContentId")
+                        .HasColumnType("uuid");
+
                     b.Property<string>("Title")
                         .IsRequired()
                         .HasMaxLength(500)
@@ -12122,6 +12132,10 @@ namespace Equibles.Migrations.Migrations
                     b.Property<int>("KindVersion")
                         .HasColumnType("integer");
 
+                    b.Property<string>("OwnershipKey")
+                        .HasMaxLength(320)
+                        .HasColumnType("character varying(320)");
+
                     b.Property<string>("Payload")
                         .IsRequired()
                         .HasColumnType("jsonb");
@@ -12159,6 +12173,10 @@ namespace Equibles.Migrations.Migrations
                         .IsUnique();
 
                     b.HasIndex("EquityIssuerId", "Kind", "FiscalYear", "FiscalPeriod");
+
+                    b.HasIndex(new[] { "DocumentId" }, "IX_ReportedFinancialStatement_LegacyEntityHeading")
+                        .HasFilter("\"OwnershipKey\" IS NULL AND \"Payload\" @? 'strict $ ? (@.type() == \"object\" && exists(@.Rows) && @.Rows.type() == \"array\").Rows[*] ? (@.type() == \"object\" && exists(@.PresentationContext)).PresentationContext ? (@.type() == \"string\" && @ starts with \"defref_dei_LegalEntityAxis=\")'::jsonpath")
+                        .HasAnnotation("Npgsql:CreatedConcurrently", true);
 
                     b.ToTable("ReportedFinancialStatement");
                 });

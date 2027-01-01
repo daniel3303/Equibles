@@ -65,6 +65,9 @@ public class ParsedXbrlFact
     /// </summary>
     public List<ParsedXbrlDimension> Dimensions { get; init; } = [];
 
+    /// <summary>Duplicate context ID or segment/scenario content beyond the parsed explicit dimensions.</summary>
+    public bool HasUnparsedContext { get; init; }
+
     /// <summary>
     /// XBRL <c>decimals</c> attribute, when present — the reported
     /// precision (positive for fractional digits, negative for rounding
@@ -144,6 +147,7 @@ public class ParsedXbrlFact
             PeriodStart = PeriodStart,
             PeriodEnd = PeriodEnd,
             Dimensions = dimensions,
+            HasUnparsedContext = HasUnparsedContext,
             Decimals = Decimals,
             ChosenAmongRoundings = ChosenAmongRoundings,
             HasRestatedUnit = HasRestatedUnit,

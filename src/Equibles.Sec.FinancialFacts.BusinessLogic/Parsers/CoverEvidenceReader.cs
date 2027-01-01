@@ -50,7 +50,8 @@ internal sealed partial class CoverEvidenceReader
     private readonly CoverRegistrantStatements _registrants = new();
 
     /// <param name="readFullTitle">
-    /// The title with the untagged text a filer leaves after the tag, as the latest-title reader recovers it.
+    /// The title read to its end by the latest-title reader, with the untagged words a filer leaves around the tag; null
+    /// when its continuations do not lead to one.
     /// </param>
     private CoverEvidenceReader(
         IDocument document,
@@ -550,13 +551,12 @@ internal sealed partial class CoverEvidenceReader
         tagged = full = ReadText(element, out var isWhole);
         if (tagged == null || !isWhole)
             return isWhole;
-        if (
-            tag == TitleTag
-            && string.IsNullOrEmpty(element.GetAttribute("continuedat"))
-            && _readFullTitle(element) is { } recovered
-            && StartsWith(recovered, tagged)
-        )
-            full = recovered;
+        if (tag != TitleTag)
+            return true;
+        // That reader also refuses a blank reference and a fragment inside the tag. The first words are no title then.
+        if (_readFullTitle(element) is not { } recovered)
+            return false;
+        full = recovered;
         return true;
     }
 

@@ -41,8 +41,12 @@ public class DelayedTradeScraperWorker(
     private DateOnly? _prunedOn;
     private DateOnly? _seededOn;
 
-    private DelayedTradeSessionFileStore SessionStore =>
-        new(options.Value.PartCacheDirectory ?? DelayedTradeSessionFileStore.DefaultRoot);
+    // Final refreshes that bring nothing newer than the whole closing file already kept before the day is left at it.
+    private const int MaxFruitlessRefreshes = 3;
+
+    private string CacheRoot =>
+        options.Value.PartCacheDirectory ?? DelayedTradeSessionFileStore.DefaultRoot;
+    private DelayedTradeSessionFileStore SessionStore => new(CacheRoot);
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -214,15 +218,48 @@ public class DelayedTradeScraperWorker(
             if (markedSet.Contains(day))
                 continue;
             state.OwedSessions.Add(day);
-            if (HasSnapshotSafe(store, market.Code, day))
+            if (ReadSafe(store, market.Code, day) != null)
                 state.KeptOwedSessions.Add(day);
         }
-        if (HasWholeSafe(store, market.Code, localToday))
+        AddSessionsOnDisk(store, market, state, fromDate, localToday, markedSet);
+        if (
+            ReadSafe(store, market.Code, localToday) is { IsWhole: true } today
+            && DelayedTradeClock.Local(today.File.FetchedAtUtc, zone)
+                >= localToday.ToDateTime(
+                    DelayedTradeSchedule.FinalRefreshTime(market, options.Value)
+                )
+        )
             state.ClosingPollResolvedDate = localToday;
+        state.DeliveriesPending = HasDeliveriesSafe(market.Code);
         state.NewestMarkerFallbackDate = IsFallbackMarker(latest, currentUrls)
             ? latest.PartitionDate
             : null;
         state.IsSeeded = true;
+    }
+
+    // Adds the unmarked sessions known from their kept closing file alone: the poll that kept one may have failed to save
+    // its readings and its ledger row, and nothing else would say the session traded.
+    private void AddSessionsOnDisk(
+        DelayedTradeSessionFileStore store,
+        EquityMarket market,
+        DelayedTradeMarketState state,
+        DateOnly fromDate,
+        DateOnly throughDate,
+        IReadOnlySet<DateOnly> marked
+    )
+    {
+        bool IsNewKeptSession(DateOnly day) =>
+            day >= fromDate
+            && day <= throughDate
+            && !marked.Contains(day)
+            && !state.OwedSessions.Contains(day)
+            && ReadSafe(store, market.Code, day) != null;
+
+        foreach (var day in DaysSafe(store, market.Code).Where(IsNewKeptSession))
+        {
+            state.OwedSessions.Add(day);
+            state.KeptOwedSessions.Add(day);
+        }
     }
 
     internal async Task RunMarket(
@@ -254,6 +291,8 @@ public class DelayedTradeScraperWorker(
         string error = null;
         DateTime? capturedAt = null;
         DateOnly? settledDate = null;
+        // The sessions a sink failed to take in this pass: their kept files wait for the next one.
+        var undelivered = new HashSet<DateOnly>();
 
         if (plan.Settle || plan.Recheck)
         {
@@ -274,16 +313,13 @@ public class DelayedTradeScraperWorker(
                     state.LastLateAuthoritativeCheckDate = localDate;
                 if (settleResult.Outcome != DelayedTradeSettleOutcome.NoSession)
                     capturedAt = utcNow;
-                // The settle stands, so the market shows no error; what a sink derives from the session is
-                // lost once the venue rotates the file, and nothing else would say so. Reported as text:
-                // a sink's own timeout is a cancellation by type, which the exception overload drops.
-                foreach (var failure in settleResult.SinkFailures)
-                    await errorReporter.Report(
-                        ErrorSource.DelayedTradeScraper,
-                        $"SettleSession({market.Code}) sink {failure.Sink}",
-                        failure.Exception.ToSummaryMessage(),
-                        failure.Exception.ToString()
-                    );
+                // The settle stands, so the market shows no error, and nothing else would say a sink lacks the session.
+                await ReportSinkFailures(
+                    $"SettleSession({market.Code})",
+                    settleResult.SessionDate,
+                    settleResult.SinkFailures,
+                    undelivered
+                );
                 error = await ReportUnread(
                     $"SettleSession({market.Code})",
                     settleResult.UnreadFiles
@@ -359,6 +395,7 @@ public class DelayedTradeScraperWorker(
                     settleResult,
                     localNow,
                     localDate,
+                    undelivered,
                     utcNow,
                     stoppingToken
                 );
@@ -380,6 +417,7 @@ public class DelayedTradeScraperWorker(
                 settleResult: null,
                 localNow,
                 localDate,
+                undelivered,
                 utcNow,
                 stoppingToken
             );
@@ -389,12 +427,27 @@ public class DelayedTradeScraperWorker(
             error ??= fallback.Error;
         }
 
+        if (
+            !isParts
+            && (plan.Settle || plan.Recheck || plan.RetryKeptFallback || plan.RetryDeliveries)
+        )
+            await RedeliverSessions(
+                importer,
+                market,
+                source,
+                state,
+                undelivered,
+                utcNow,
+                stoppingToken
+            );
+
         if (plan.Intraday)
         {
             state.LastIntradayPollUtc = utcNow;
+            DelayedTradeIntradayResult result = null;
             try
             {
-                var result = await importer.PollIntraday(market, source, utcNow, stoppingToken);
+                result = await importer.PollIntraday(market, source, utcNow, stoppingToken);
                 if (result.Outcome != DelayedTradeIntradayOutcome.NoSession)
                     capturedAt = utcNow;
                 var unread = await ReportUnread($"PollIntraday({market.Code})", result.UnreadFiles);
@@ -405,7 +458,6 @@ public class DelayedTradeScraperWorker(
                         market,
                         state,
                         result,
-                        localNow,
                         localDate,
                         stoppingToken
                     );
@@ -424,6 +476,15 @@ public class DelayedTradeScraperWorker(
                     exception
                 );
             }
+            if (!isParts)
+                await ResolveClosingPoll(
+                    scope.ServiceProvider,
+                    market,
+                    state,
+                    result,
+                    localNow,
+                    stoppingToken
+                );
         }
 
         var registrations =
@@ -452,6 +513,7 @@ public class DelayedTradeScraperWorker(
         DelayedTradeSettleResult settleResult,
         DateTime localNow,
         DateOnly localDate,
+        HashSet<DateOnly> undelivered,
         DateTime utcNow,
         CancellationToken stoppingToken
     )
@@ -500,6 +562,7 @@ public class DelayedTradeScraperWorker(
             if (!markedSet.Contains(day))
                 state.OwedSessions.Add(day);
         }
+        AddSessionsOnDisk(SessionStore, market, state, fromDate, localDate.AddDays(-1), markedSet);
 
         DateOnly? servedSession = settleResult
             is { Outcome: not DelayedTradeSettleOutcome.NoSession }
@@ -574,13 +637,12 @@ public class DelayedTradeScraperWorker(
                     continue;
                 }
                 var result = entry.Result;
-                foreach (var failure in result.SinkFailures)
-                    await errorReporter.Report(
-                        ErrorSource.DelayedTradeScraper,
-                        $"SettleKeptSessions({market.Code}) sink {failure.Sink}",
-                        failure.Exception.ToSummaryMessage(),
-                        failure.Exception.ToString()
-                    );
+                await ReportSinkFailures(
+                    $"SettleKeptSessions({market.Code})",
+                    entry.SessionDate,
+                    result.SinkFailures,
+                    undelivered
+                );
                 switch (result.Outcome)
                 {
                     case DelayedTradeSettleOutcome.Imported:
@@ -642,7 +704,7 @@ public class DelayedTradeScraperWorker(
             )
         )
         {
-            if (HasSnapshotSafe(store, market.Code, day))
+            if (ReadSafe(store, market.Code, day) != null)
                 state.KeptOwedSessions.Add(day);
         }
 
@@ -785,7 +847,6 @@ public class DelayedTradeScraperWorker(
         EquityMarket market,
         DelayedTradeMarketState state,
         DelayedTradeIntradayResult result,
-        DateTime localNow,
         DateOnly localDate,
         CancellationToken stoppingToken
     )
@@ -822,24 +883,223 @@ public class DelayedTradeScraperWorker(
                     state.KeptOwedSessions.Add(sessionDay);
             }
         }
+    }
 
+    // Ends the day's closing polls once they have nothing left to bring; result is null for a poll that failed. A poll that
+    // finds nothing of the day (no file, an empty one, or another session's) ends them only on a day nothing traded:
+    // after trading it is a file the venue serves wrongly for a while, and is asked for again.
+    private async Task ResolveClosingPoll(
+        IServiceProvider services,
+        EquityMarket market,
+        DelayedTradeMarketState state,
+        DelayedTradeIntradayResult result,
+        DateTime localNow,
+        CancellationToken stoppingToken
+    )
+    {
+        var localDate = DateOnly.FromDateTime(localNow);
+        var time = TimeOnly.FromDateTime(localNow);
         if (
-            TimeOnly.FromDateTime(localNow)
-            > DelayedTradeSchedule.CompletionTime(market, options.Value)
+            time <= DelayedTradeSchedule.CompletionTime(market, options.Value)
+            || state.ClosingPollResolvedDate == localDate
         )
+            return;
+        try
         {
-            var resolved =
-                result.Outcome == DelayedTradeIntradayOutcome.NoSession
-                || (result.SessionDate != null && result.SessionDate != localDate)
-                || (
-                    result.SessionDate == localDate
-                    && result.IsSessionComplete
-                    && result.IsWhole
-                    && result.KeptClosingSnapshot
-                );
-            if (resolved)
+            var traded = await HasTraded(services, market, state, localDate, stoppingToken);
+            var nothingOfTheDay = result switch
+            {
+                null => false,
+                { Outcome: DelayedTradeIntradayOutcome.NoSession } => true,
+                { SessionDate: null } => result.PrintCount == 0,
+                _ => result.SessionDate != localDate,
+            };
+            if (nothingOfTheDay && !traded)
+            {
                 state.ClosingPollResolvedDate = localDate;
+                return;
+            }
+            if (time < DelayedTradeSchedule.FinalRefreshTime(market, options.Value))
+                return;
+            if (
+                result is { KeptClosingSnapshot: true, IsWhole: true }
+                && result.SessionDate == localDate
+            )
+            {
+                state.ClosingPollResolvedDate = localDate;
+                return;
+            }
+            // A whole file kept earlier stands; what the refresh would add is worth a few polls, not the whole evening.
+            if (ReadSafe(SessionStore, market.Code, localDate) is { IsWhole: true })
+            {
+                var earlier = state.FruitlessRefreshes;
+                state.FruitlessRefreshes = (
+                    localDate,
+                    earlier.Day == localDate ? earlier.Count + 1 : 1
+                );
+                if (state.FruitlessRefreshes.Count < MaxFruitlessRefreshes)
+                    return;
+                logger.LogWarning(
+                    "{Market} {Session}: no newer closing file after {Refreshes} refreshes; the one kept earlier stands",
+                    market.Code,
+                    localDate,
+                    state.FruitlessRefreshes.Count
+                );
+                state.ClosingPollResolvedDate = localDate;
+                return;
+            }
+            if (!DelayedTradeSchedule.IsLastClosingPoll(localNow))
+                return;
+            state.ClosingPollResolvedDate = localDate;
+            if (!traded)
+                return;
+            var missing =
+                ReadSafe(SessionStore, market.Code, localDate) == null
+                    ? "without a closing file; the session"
+                    : "with only a partial closing file; what its unread file printed";
+            var message =
+                $"{market.Code} session {localDate:yyyy-MM-dd} ended {missing} settles only if the venue's previous-session file brings it.";
+            logger.LogWarning("{Report}", message);
+            await errorReporter.Report(
+                ErrorSource.DelayedTradeScraper,
+                $"DelayedTradesClose({market.Code})",
+                message,
+                null
+            );
         }
+        catch (Exception exception)
+            when (exception is not OperationCanceledException
+                || !stoppingToken.IsCancellationRequested
+            )
+        {
+            // Unresolved, so the next poll decides again.
+            logger.LogError(
+                exception,
+                "{Market} {Session}: the closing poll could not be judged",
+                market.Code,
+                localDate
+            );
+            await errorReporter.Report(
+                ErrorSource.DelayedTradeScraper,
+                $"DelayedTradesClose({market.Code})",
+                exception.ToSummaryMessage(),
+                exception.ToString()
+            );
+        }
+    }
+
+    // Whether anything says the market traded that day: this process's own polls, the kept file, a fetch in the ledger or a
+    // reading of any listing. A failed save can lose one of them, and a restart the first.
+    private async Task<bool> HasTraded(
+        IServiceProvider services,
+        EquityMarket market,
+        DelayedTradeMarketState state,
+        DateOnly day,
+        CancellationToken stoppingToken
+    ) =>
+        state.OwedSessions.Contains(day)
+        || ReadSafe(SessionStore, market.Code, day) != null
+        || await services
+            .GetRequiredService<DelayedTradeFileCaptureRepository>()
+            .HasSessionCapture(market.Code, day, stoppingToken)
+        || await services
+            .GetRequiredService<LatestDelayedTradeRepository>()
+            .GetByMarket(market.Code)
+            .AnyAsync(reading => reading.SessionDate == day, stoppingToken);
+
+    // Offers the sinks, from disk, the settled sessions they still lack, and reports one that is lost to them before its
+    // file goes.
+    private async Task RedeliverSessions(
+        DelayedTradeImportService importer,
+        EquityMarket market,
+        IDelayedTradeSource source,
+        DelayedTradeMarketState state,
+        HashSet<DateOnly> undelivered,
+        DateTime utcNow,
+        CancellationToken stoppingToken
+    )
+    {
+        state.LastDeliveryAttemptUtc = utcNow;
+        try
+        {
+            var entries = await importer.RedeliverSessions(
+                market,
+                source,
+                undelivered.ToHashSet(),
+                utcNow,
+                stoppingToken
+            );
+            foreach (var entry in entries)
+            {
+                await ReportSinkFailures(
+                    $"RedeliverSessions({market.Code})",
+                    entry.SessionDate,
+                    entry.Failures,
+                    entry.Loss == DelayedTradeDeliveryLoss.None ? undelivered : []
+                );
+                if (entry.Loss == DelayedTradeDeliveryLoss.None)
+                    continue;
+                var loss =
+                    entry.Loss == DelayedTradeDeliveryLoss.Damaged
+                        ? "was not delivered and its kept file could not be read back"
+                        : $"was never delivered within {Math.Max(1, options.Value.ClosingSessionRetentionDays)} days";
+                var message =
+                    $"{market.Code} session {entry.SessionDate:yyyy-MM-dd} {loss}; what the session sinks derive from it stays missing.";
+                logger.LogError("{Report}", message);
+                await errorReporter.Report(
+                    ErrorSource.DelayedTradeScraper,
+                    $"DelayedTradesDelivery({market.Code})",
+                    message,
+                    null
+                );
+                if (await importer.DropLostDelivery(market, entry, stoppingToken))
+                    continue;
+                undelivered.Add(entry.SessionDate);
+                logger.LogInformation(
+                    "{Market} {Session}: another worker replaced the lost file meanwhile; it is still delivered",
+                    market.Code,
+                    entry.SessionDate
+                );
+            }
+            state.DeliveriesPending = undelivered.Count > 0;
+        }
+        catch (Exception exception)
+            when (exception is not OperationCanceledException
+                || !stoppingToken.IsCancellationRequested
+            )
+        {
+            state.DeliveriesPending = true;
+            logger.LogError(
+                exception,
+                "{Market}: kept sessions could not be delivered to the session sinks",
+                market.Code
+            );
+            await errorReporter.Report(
+                ErrorSource.DelayedTradeScraper,
+                $"RedeliverSessions({market.Code})",
+                exception.ToSummaryMessage(),
+                exception.ToString()
+            );
+        }
+    }
+
+    // Reported as text: a sink's own timeout is a cancellation by type, which the exception overload drops.
+    private async Task ReportSinkFailures(
+        string operation,
+        DateOnly? sessionDate,
+        IReadOnlyList<DelayedTradeSinkFailure> failures,
+        HashSet<DateOnly> undelivered
+    )
+    {
+        if (failures.Count > 0 && sessionDate != null)
+            undelivered.Add(sessionDate.Value);
+        foreach (var failure in failures)
+            await errorReporter.Report(
+                ErrorSource.DelayedTradeScraper,
+                $"{operation} sink {failure.Sink}",
+                failure.Exception.ToSummaryMessage(),
+                failure.Exception.ToString()
+            );
     }
 
     // One day's failure leaves only that day to retry. Kept files past retention are dropped once every expired session is
@@ -988,47 +1248,39 @@ public class DelayedTradeScraperWorker(
         );
     }
 
-    private bool HasWholeSafe(
+    // The kept closing file of a session, or null when none verifies or the disk cannot be read.
+    private KeptDelayedTradeSession ReadSafe(
         DelayedTradeSessionFileStore store,
         string marketCode,
         DateOnly sessionDate
-    )
-    {
-        try
-        {
-            return store.HasWhole(marketCode, sessionDate);
-        }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-        {
-            logger.LogWarning(
-                exception,
-                "{Market} {Session}: could not inspect kept closing session on disk",
-                marketCode,
-                sessionDate
-            );
-            return false;
-        }
-    }
+    ) => OnDisk(marketCode, () => store.Read(marketCode, sessionDate), null);
 
-    private bool HasSnapshotSafe(
+    private IReadOnlyList<DateOnly> DaysSafe(
         DelayedTradeSessionFileStore store,
-        string marketCode,
-        DateOnly sessionDate
-    )
+        string marketCode
+    ) => OnDisk(marketCode, () => store.Days(marketCode), []);
+
+    private bool HasDeliveriesSafe(string marketCode) =>
+        OnDisk(
+            marketCode,
+            () => new DelayedTradeDeliveryStore(CacheRoot).Days(marketCode).Count > 0,
+            true
+        );
+
+    private TValue OnDisk<TValue>(string marketCode, Func<TValue> read, TValue unreadable)
     {
         try
         {
-            return store.HasSnapshot(marketCode, sessionDate);
+            return read();
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
             logger.LogWarning(
                 exception,
-                "{Market} {Session}: could not inspect kept closing session on disk",
-                marketCode,
-                sessionDate
+                "{Market}: kept delayed-trade sessions could not be inspected on disk",
+                marketCode
             );
-            return false;
+            return unreadable;
         }
     }
 

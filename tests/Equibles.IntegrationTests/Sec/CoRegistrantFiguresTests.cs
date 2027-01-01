@@ -38,7 +38,7 @@ namespace Equibles.IntegrationTests.Sec;
 /// whatever Company Facts lists them under and whichever copy or lane runs first.
 /// </summary>
 [Collection(ParadeDbCollection.Name)]
-public class CoRegistrantFiguresTests(ParadeDbFixture fixture) : IAsyncLifetime
+public partial class CoRegistrantFiguresTests(ParadeDbFixture fixture) : IAsyncLifetime
 {
     private const string Accession = "0000811156-26-000032";
     private const decimal ParentAssets = 41_683_000_000m;
@@ -141,7 +141,9 @@ public class CoRegistrantFiguresTests(ParadeDbFixture fixture) : IAsyncLifetime
         Guid[] due = [parentCopy, subsidiaryCopy, currency, both];
         reads.Should().BeEquivalentTo(due.Select(id => documents[id].XbrlContentId.Value));
         foreach (var id in due)
-            (documents[id].XbrlFactsVersion, documents[id].XbrlFactsAttempts).Should().Be((28, 0));
+            (documents[id].XbrlFactsVersion, documents[id].XbrlFactsAttempts)
+                .Should()
+                .Be((XbrlFactExtractionService.CurrentVersion, 0));
         foreach (var id in new[] { unrelated, unshared })
             (
                 documents[id].XbrlFactsVersion,
@@ -1065,14 +1067,16 @@ public class CoRegistrantFiguresTests(ParadeDbFixture fixture) : IAsyncLifetime
     }
 
     // The worker as it runs: a scope of its own a batch, and the extraction in scopes of its own.
-    private async Task Sweep(List<Guid> reads)
+    private async Task Sweep(List<Guid> reads, Func<Task> onOpen = null)
     {
         var files = Substitute.For<IFileManager>();
         files
             .GetContent(Arg.Any<File>())
-            .Returns(call =>
+            .Returns(async call =>
             {
                 reads.Add(((File)call[0]).Id);
+                if (onOpen != null)
+                    await onOpen();
                 return ((File)call[0]).FileContent.Bytes;
             });
         var scopes = Substitute.For<IServiceScopeFactory>();

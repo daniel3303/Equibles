@@ -20,7 +20,7 @@ namespace Equibles.UnitTests.DelayedTrades;
 /// withdrawn, the marker counts the unread file and the session's sinks are told it is partial, and the next
 /// settle that reads the file derives the session again. Only the equities file dates the session.
 /// </summary>
-public class DelayedTradeImportCompanionTests
+public class DelayedTradeImportCompanionTests : IDisposable
 {
     private static readonly EquityMarket Amsterdam = EquityMarketCatalog.TryGet(
         "euronext-amsterdam"
@@ -28,6 +28,18 @@ public class DelayedTradeImportCompanionTests
     private static readonly EquityMarket Milan = EquityMarketCatalog.TryGet("euronext-milan");
     private static readonly DateOnly Session = new(2026, 12, 8);
     private static readonly DateTime AfterClose = new(2026, 12, 8, 17, 30, 0, DateTimeKind.Utc);
+
+    // Each test's own: what a settle keeps for its sinks is found again by the next settle of the same session.
+    private readonly string _cacheRoot = Path.Combine(
+        Path.GetTempPath(),
+        $"import-companion-test-{Guid.NewGuid():N}"
+    );
+
+    public void Dispose()
+    {
+        if (Directory.Exists(_cacheRoot))
+            Directory.Delete(_cacheRoot, recursive: true);
+    }
 
     // Answers each fetch with the file the test sets, so one service reads a session several times.
     private sealed class SettableSource : IDelayedTradeSource
@@ -93,11 +105,13 @@ public class DelayedTradeImportCompanionTests
             db.SeedListing("NASQ", "IE0001ZFMLN7", mic: "XAMC", country: "NL", currency: "USD")
         );
 
-    private static DelayedTradeImportService Service(DelayedTradeDbFixture db) =>
+    private DelayedTradeImportService Service(DelayedTradeDbFixture db) =>
         new(
             db.ScopeFactory,
             new DelayedTradeBarWriter(db.ScopeFactory, NullLogger<DelayedTradeBarWriter>.Instance),
-            Microsoft.Extensions.Options.Options.Create(new DelayedTradeScraperOptions()),
+            Microsoft.Extensions.Options.Options.Create(
+                new DelayedTradeScraperOptions { PartCacheDirectory = _cacheRoot }
+            ),
             NullLogger<DelayedTradeImportService>.Instance
         );
 

@@ -12,15 +12,11 @@ public partial class InlineXbrlParser
     // Every detail tag of the disclosure carries this stem, the individual's name included, so an
     // envelope without it names nobody and is answered without building the DOM.
     private const string TradingArrangementStem = "TrdArr";
-    private const string ContinuationLocalName = "ix:continuation";
     private const string IndividualAxisName = "IndividualAxis";
 
     // A longer value is a mis-tagged passage, not a name, a title or one arrangement's terms.
     public const int MaxTradingArrangementNameLength = 256;
     public const int MaxTradingArrangementTermsLength = 4000;
-
-    // A text block may run on through this many continuation fragments before it is given up on.
-    private const int MaxContinuationHops = 64;
 
     private static readonly Regex OrdinalSuffix = new(
         "(?<=[0-9])(st|nd|rd|th)\\b",
@@ -81,7 +77,7 @@ public partial class InlineXbrlParser
 
         var contexts = BuildContextMap(document);
         var namespaces = BuildNamespaceMap(document);
-        Dictionary<string, IElement> continuations = null;
+        var continuations = new ContinuationReader(document);
 
         // The same tagged individual is named in full where first mentioned and by a short form
         // afterwards ("Mr. Sankar"), so every arrangement of theirs takes the first name stated.
@@ -185,8 +181,7 @@ public partial class InlineXbrlParser
                         group.Amounts.Add(amount);
                     break;
                 case "MtrlTermsOfTrdArrTextBlock" when !numeric:
-                    continuations ??= BuildContinuationMap(document);
-                    group.Terms.Add(ReadContinuedText(element, continuations));
+                    group.Terms.Add(ReadPassage(element, continuations));
                     break;
             }
         }
@@ -388,30 +383,12 @@ public partial class InlineXbrlParser
             && days > 0;
     }
 
-    private static Dictionary<string, IElement> BuildContinuationMap(IDocument document) =>
-        FindByLocalName(document, ContinuationLocalName)
-            .Where(c => !string.IsNullOrEmpty(c.GetAttribute("id")))
-            .GroupBy(c => c.GetAttribute("id"), StringComparer.Ordinal)
-            .ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
-
-    // A text block split across the page continues in ix:continuation fragments; a break in the
-    // chain leaves half a passage, which is not returned as the arrangement's terms.
-    private static string ReadContinuedText(
-        IElement element,
-        Dictionary<string, IElement> continuations
-    )
-    {
-        var text = new StringBuilder(element.TextContent);
-        var next = element.GetAttribute("continuedAt") ?? element.GetAttribute("continuedat");
-        for (var hop = 0; !string.IsNullOrEmpty(next); hop++)
-        {
-            if (hop == MaxContinuationHops || !continuations.TryGetValue(next, out var fragment))
-                return null;
-            text.Append(' ').Append(fragment.TextContent);
-            next = fragment.GetAttribute("continuedAt") ?? fragment.GetAttribute("continuedat");
-        }
-        return CollapseWhitespace(text.ToString());
-    }
+    // A break in the chain leaves half a passage, which is not returned as the arrangement's terms. The
+    // fragments are paragraphs or pages of prose, so a space keeps their words apart.
+    private static string ReadPassage(IElement element, ContinuationReader continuations) =>
+        continuations.ReadFragments(element) is { } fragments
+            ? CollapseWhitespace(string.Join(' ', fragments.Select(part => part.TextContent)))
+            : null;
 
     // The facts one set of context members states, whichever of its contexts each sits on: the
     // flags and dates use a duration context and the share count an instant one.
