@@ -1,4 +1,5 @@
 using Equibles.CommonStocks.Data;
+using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.CorporateActions.Data;
 using Equibles.CorporateActions.Repositories;
@@ -158,6 +159,65 @@ public sealed class OperatingCashFlowQuarterReadersTests : IDisposable
             fourth.Should().NotContain("| Operating Cash Flow |");
         ownHistory.Should().Contain("$9,300,000").And.Contain("$14,800,000 (derived)");
         ownFourth.Should().Contain("| Operating Cash Flow |").And.Contain("14,800,000");
+    }
+
+    // A company whose own annual reports place its years, its third quarter of 2018 known only under the label of the
+    // next year's filing. Its fourth quarter needs the year's own report, and a second quarter that repeats the half-year
+    // stays out beside it either way.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task History_YearsPlacedByTheReports_KeepsBothTheHeldQuarterAndTheLateYearOut(
+        bool ownReport
+    )
+    {
+        var issuer = Report(
+            "BOTH",
+            2018,
+            66_100_000m,
+            75_400_000m,
+            9_300_000m,
+            "2018-04-26",
+            "2018-07-26"
+        );
+        _db
+            .ChangeTracker.Entries<EquityIssuer>()
+            .Single(entry => entry.Entity.Id == issuer)
+            .Entity.FilingFiscalYearLabelOffset = 0;
+        void Later(int year, string start, string end, decimal value, string filed, int stamped) =>
+            _db.Add(
+                Filed(
+                    issuer,
+                    "BOTH",
+                    year,
+                    start,
+                    end,
+                    end == "12-31" ? SecFiscalPeriod.FullYear : SecFiscalPeriod.Q3,
+                    value,
+                    filed,
+                    stamped
+                )
+            );
+        Later(2018, "07-01", "09-30", 72_600_000m, "2019-10-25", 2019);
+        Later(2018, "01-01", "12-31", 162_800_000m, "2020-02-14", 2018);
+        Later(2019, "01-01", "12-31", 171_300_000m, "2020-02-14", 2019);
+        if (ownReport)
+            Later(2018, "01-01", "12-31", 162_800_000m, "2019-02-15", 2018);
+        const decimal half = 29_036_000m;
+        Add(issuer, 2020, "01-01", "03-31", SecFiscalPeriod.Q1, -35_506_000m, "2020-04-30");
+        Add(issuer, 2020, "01-01", "06-30", SecFiscalPeriod.Q2, half, "2020-08-01");
+        Add(issuer, 2020, "04-01", "06-30", SecFiscalPeriod.Q2, half, "2020-08-01");
+        await _db.SaveChangesAsync();
+
+        var history = await Sut().GetFinancialFact("BOTH", "operating-cash-flow");
+
+        history
+            .Should()
+            .Contain("$9,300,000")
+            .And.Contain("$162,800,000")
+            .And.Contain("$35,506,000")
+            .And.NotContain("$29,036,000");
+        history.Contains("$14,800,000 (derived)").Should().Be(ownReport);
     }
 
     private Task<string> Statement(

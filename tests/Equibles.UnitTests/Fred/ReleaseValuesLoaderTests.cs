@@ -200,6 +200,22 @@ public sealed class ReleaseValuesLoaderTests : IDisposable
         (await Load(release, LastRelease))[LastRelease].Status.Should().Be(expected);
     }
 
+    [Fact]
+    public async Task SameQuarter_AdvanceObservationDoesNotConfirmARevision()
+    {
+        var release = Release("third quarter 2026", "second");
+        var quarter = new DateOnly(2026, 7, 1);
+        Observe(
+            Series(release, "A191RL1Q225SBEA", "Q"),
+            (quarter.AddMonths(-3), 1m, OlderRelease.AddDays(-1)),
+            (quarter, 2m, OlderRelease)
+        );
+
+        var row = (await Load(release, LastRelease))[LastRelease];
+        row.Status.Should().Be(ReleaseValueStatus.Pending);
+        row.Readings.Should().ContainSingle().Which.Previous.Should().Be(2m);
+    }
+
     // Periods stored together say nothing about which of them the release published, and neither does one alone.
     [Theory]
     [InlineData(true)]
@@ -285,7 +301,7 @@ public sealed class ReleaseValuesLoaderTests : IDisposable
         rows[NextRelease].Readings.Should().ContainSingle().Which.Previous.Should().Be(3m);
     }
 
-    private FredRelease Release(string lastPeriod = null)
+    private FredRelease Release(string lastPeriod = null, string lastStage = null)
     {
         var release = new FredRelease { Name = "Release", Importance = FredReleaseImportance.High };
         _context.Add(release);
@@ -296,6 +312,7 @@ public sealed class ReleaseValuesLoaderTests : IDisposable
                     FredRelease = release,
                     Date = date,
                     ReferencePeriod = date == LastRelease ? lastPeriod : null,
+                    ReleaseStage = date == LastRelease ? lastStage : null,
                 }
             );
         return release;

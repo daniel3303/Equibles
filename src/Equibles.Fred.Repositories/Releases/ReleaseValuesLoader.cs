@@ -40,7 +40,12 @@ public static class ReleaseValuesLoader
                         releaseIds.Contains(d.FredReleaseId) && requestedDates.Contains(d.Date)
                     )
             )
-            .Select(d => new ReleasedDate(d.FredReleaseId, d.Date, d.ReferencePeriod))
+            .Select(d => new ReleasedDate(
+                d.FredReleaseId,
+                d.Date,
+                d.ReferencePeriod,
+                d.ReleaseStage
+            ))
             .ToListAsync(cancellationToken);
         var mostRecent = dates
             .Where(d => d.Date <= today)
@@ -137,7 +142,8 @@ public static class ReleaseValuesLoader
                 d.ReleaseId,
                 d.Date,
                 StatedPeriod.FirstDay(d.ReferencePeriod),
-                string.IsNullOrWhiteSpace(d.ReferencePeriod)
+                string.IsNullOrWhiteSpace(d.ReferencePeriod),
+                d.ReleaseStage
             ))
             .Where(t => t.Period.HasValue || t.MatchByDate)
             .ToList();
@@ -184,6 +190,12 @@ public static class ReleaseValuesLoader
                                 ? f.AnnouncementDate == t.Date
                                 : f.Figure.TargetPeriod == t.Period
                         )
+                        // A quarter's successive estimates share a period. Staged evidence
+                        // needs the publisher to state the matching stage on the calendar row.
+                        && (
+                            f.Figure.ReleaseStage == null
+                            || (!t.MatchByDate && f.Figure.ReleaseStage == t.Stage)
+                        )
                         && ForwardFigureCutoff.IsBefore(
                             f.Figure.PublishedOn,
                             f.ReadAt,
@@ -216,7 +228,8 @@ public static class ReleaseValuesLoader
         Guid ReleaseId,
         DateOnly Date,
         DateOnly? Period,
-        bool MatchByDate
+        bool MatchByDate,
+        string Stage
     );
 
     private sealed record FigureCandidate(
@@ -273,19 +286,26 @@ public static class ReleaseValuesLoader
 
     // The period the schedule states decides where there is one. Otherwise the newest period must have been first stored on
     // or after the release date and on its own: a first or bulk import stores it together with the period before it, which
-    // says nothing about when either was published.
+    // says nothing about when either was published. A revision shares the advance's period, so the
+    // period alone cannot confirm the revised value arrived.
     private static bool IsPrintOf(
         FredObservation newest,
         FredObservation before,
         ReleasedDate released
     ) =>
         string.IsNullOrWhiteSpace(released.ReferencePeriod)
+        || released.ReleaseStage is not (null or FredReleaseDate.AdvanceStage)
             ? DateOnly.FromDateTime(newest.CreationTime) >= released.Date
                 && before != null
                 && newest.CreationTime - before.CreationTime > ImportBatch
             : newest.Date == StatedPeriod.FirstDay(released.ReferencePeriod);
 
-    private sealed record ReleasedDate(Guid ReleaseId, DateOnly Date, string ReferencePeriod);
+    private sealed record ReleasedDate(
+        Guid ReleaseId,
+        DateOnly Date,
+        string ReferencePeriod,
+        string ReleaseStage
+    );
 
     private sealed record ReleaseSeries(
         Guid Id,

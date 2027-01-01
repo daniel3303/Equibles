@@ -7,11 +7,13 @@ using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.BusinessLogic.Comparison;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
+using Equibles.Sec.FinancialFacts.Data.Statements;
 using Equibles.Sec.FinancialFacts.Mcp.Captures;
 using Equibles.Sec.FinancialFacts.Mcp.Tools;
 using Equibles.Sec.FinancialFacts.Repositories;
 using Equibles.Sec.Repositories;
 using Equibles.TestSupport;
+using FluentAssertions.Execution;
 using Microsoft.EntityFrameworkCore;
 
 namespace Equibles.IntegrationTests.Mcp;
@@ -27,17 +29,24 @@ public class FinancialFactsToolsBankRevenueTests : ParadeDbMcpTestBase
     public FinancialFactsToolsBankRevenueTests(ParadeDbFixture fixture)
         : base(fixture) { }
 
-    private FinancialFactsTools FactsSut() =>
+    private FinancialFactsTools FactsSut(
+        AsFirstFiledRevenueQuarterOptIn option = null,
+        StatementFactRepository facts = null
+    ) =>
         new(
-            new StatementFactRepository(DbContext),
+            facts ?? new StatementFactRepository(DbContext),
             new FinancialConceptRepository(DbContext),
             new EquityIssuerRepository(DbContext),
             new StockSplitRepository(DbContext),
             ErrorManager,
-            NullLogger<FinancialFactsTools>()
+            NullLogger<FinancialFactsTools>(),
+            asFirstFiledRevenueOptIn: option,
+            statedRevenueRepository: option == null
+                ? null
+                : new ReleaseStatedRevenueRepository(DbContext)
         );
 
-    private FinancialStatementTools StatementSut() =>
+    private FinancialStatementTools StatementSut(AsFirstFiledRevenueQuarterOptIn option = null) =>
         new(
             new StatementFactRepository(DbContext),
             new FinancialConceptRepository(DbContext),
@@ -45,7 +54,11 @@ public class FinancialFactsToolsBankRevenueTests : ParadeDbMcpTestBase
             new StockSplitRepository(DbContext),
             ErrorManager,
             NullLogger<FinancialStatementTools>(),
-            new DocumentRepository(DbContext)
+            new DocumentRepository(DbContext),
+            asFirstFiledRevenueOptIn: option,
+            statedRevenueRepository: option == null
+                ? null
+                : new ReleaseStatedRevenueRepository(DbContext)
         );
 
     private FinancialConcept Concept(string tag)
@@ -942,6 +955,18 @@ public class FinancialFactsToolsBankRevenueTests : ParadeDbMcpTestBase
         await DbContext.Database.ExecuteSqlRawAsync("ANALYZE");
     }
 
+    // The one seeded bank's year end: recorded by a source, or filled in from its own annual reports.
+    private async Task PlaceYears(bool fromReports)
+    {
+        var bank = DbContext.Set<EquityIssuer>().Local.Single();
+        bank.FiscalYearEndMonth = 12;
+        bank.FiscalYearEndDay = 31;
+        bank.FiscalYearLabelOffset = 0;
+        if (fromReports)
+            bank.FiscalYearEndMonthChangedAt = DateTime.UtcNow;
+        await DbContext.SaveChangesAsync();
+    }
+
     // The rows of one fiscal year, by the period and the figure each shows.
     private async Task<Dictionary<string, string>> Series(string ticker, int year) =>
         (await FactsSut().GetFinancialFact(ticker, "revenue", maxResults: 200))
@@ -1046,6 +1071,597 @@ public class FinancialFactsToolsBankRevenueTests : ParadeDbMcpTestBase
         );
 
         (await Series("WAFD", 2010)).Keys.Should().BeEquivalentTo("Q1", "Q2");
+    }
+
+    // The later filing contradicts Q3. Both the older column under that label and the nine months less
+    // the half-year could fill its place. The only report on 2022 also gives 2021's Q4 under 2022.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task GetFinancialFact_BankWithAContradictedQuarter_OnlyPromotesSupportedFourthQuarters(
+        bool yearsFromReports
+    )
+    {
+        await SeedRecorded(
+            "BANK",
+            """
+            0000000009-20-000001 10-Q 2020-08-06 2020-01-01 2020-06-30 2020 Q2 NII=170000 NONII=30000
+            0000000009-20-000002 10-Q 2020-11-06 2019-07-01 2019-09-30 2020 Q3 NII=70000 NONII=15000
+            0000000009-20-000002 10-Q 2020-11-06 2020-07-01 2020-09-30 2020 Q3 NII=80000 NONII=20000
+            0000000009-20-000002 10-Q 2020-11-06 2020-01-01 2020-09-30 2020 Q3 NII=250000 NONII=50000
+            0000000009-21-000001 10-K 2021-03-15 2020-07-01 2020-09-30 2020 Q3 NII=74000
+            0000000009-23-000001 10-K 2023-03-06 2021-01-01 2021-12-31 2021 FY NII=320000 NONII=80000
+            0000000009-23-000001 10-K 2023-03-06 2021-10-01 2021-12-31 2022 FY NII=85000 NONII=25000
+            0000000009-23-000001 10-K 2023-03-06 2022-01-01 2022-12-31 2022 FY NII=380000 NONII=90000
+            0000000009-23-000001 10-K 2023-03-06 2022-10-01 2022-12-31 2022 FY NII=95000 NONII=30000
+            """
+        );
+        await PlaceYears(yearsFromReports);
+
+        var tools = FactsSut();
+        var history = await tools.GetFinancialFact("BANK", "revenue");
+        var annual = await tools.GetFinancialFact("BANK", "revenue", form: "10-K");
+        var original = await tools.GetFinancialFact("BANK", "revenue", asOriginallyReported: true);
+
+        history.Should().NotContain("| 2020 | Q3 |");
+        original.Should().Contain("| 2020 | Q3 | $100,000,000");
+        foreach (var reading in new[] { history, annual, original })
+        {
+            reading.Should().Contain("| 2022 | Q4 | $125,000,000");
+            if (yearsFromReports)
+                reading.Should().NotContain("| 2021 | Q4 |");
+            else
+                reading.Should().Contain("| 2021 | Q4 | $110,000,000");
+        }
+    }
+
+    // Only the report on 2022 states 2021, beside a third quarter the next year's filing labels as its own. At a company
+    // whose years come from its reports, the year less its three quarters then shows in no reader. The profit, under
+    // 2021 throughout, dates the statement.
+    [Theory]
+    [InlineData(true, "2022 Q3", false)]
+    [InlineData(false, "2022 Q3", true)]
+    [InlineData(true, "2021 Q3", true)]
+    public async Task BankYearKnownOnlyAsAComparative_FourthQuarterNeedsTheYearsOwnLabels(
+        bool yearsFromReports,
+        string thirdQuarter,
+        bool shown
+    )
+    {
+        await SeedRecorded(
+            "BANK",
+            $"""
+            0000000009-21-000001 10-Q 2021-05-07 2021-01-01 2021-03-31 2021 Q1 NII=70000 NONII=15000 NI=20000
+            0000000009-21-000002 10-Q 2021-08-06 2021-04-01 2021-06-30 2021 Q2 NII=75000 NONII=20000 NI=21000
+            0000000009-21-000003 10-Q 2021-11-05 2021-07-01 2021-09-30 2021 Q3 NI=22000
+            0000000009-22-000003 10-Q 2022-11-04 2021-07-01 2021-09-30 {thirdQuarter} NII=80000 NONII=25000
+            0000000009-23-000001 10-K 2023-03-06 2021-01-01 2021-12-31 2021 FY NII=310000 NONII=90000 NI=87000
+            0000000009-23-000001 10-K 2023-03-06 2022-01-01 2022-12-31 2022 FY NII=380000 NONII=100000
+            """
+        );
+        await PlaceYears(yearsFromReports);
+        const string fourth = "$115,000,000";
+
+        var history = await FactsSut().GetFinancialFact("BANK", "revenue");
+        var statement = await StatementSut().GetFinancialStatement("BANK", "income", 2021, "Q4");
+
+        history.Should().Contain("| 2021 | FY | $400,000,000 |");
+        statement.Should().Contain("| $24,000,000 | USD | Derived quarter |");
+        if (shown)
+        {
+            history.Should().Contain($"| 2021 | Q4 | {fourth} (derived) |");
+            statement.Should().Contain($"| Revenue | {fourth} | USD | Derived quarter |");
+        }
+        else
+        {
+            history.Should().NotContain("| 2021 | Q4 |");
+            statement.Should().NotContain("| Revenue |");
+        }
+        // A comparison takes filed quarters alone, whatever the history works out.
+        (await FactsSut().CompareFinancialFact(["BANK"], "revenue", 2021, "Q4"))
+            .Should()
+            .NotContain(fourth);
+    }
+
+    [Theory]
+    [InlineData("shown", false)]
+    [InlineData("shown", true)]
+    [InlineData("contradicted", false)]
+    [InlineData("contradicted", true)]
+    [InlineData("displaced", false)]
+    [InlineData("displaced", true)]
+    public async Task ComparativeBankQuarter_CannotReturnAsASmallerRevenueRemainder(
+        string shape,
+        bool yearsFromReports
+    )
+    {
+        await SeedComparativePartialRevenue(shape, yearsFromReports);
+        var issuer = DbContext.Set<EquityIssuer>().Local.Single();
+        issuer.FiscalYearsFromReports.Should().Be(yearsFromReports);
+        var revenue = DbContext
+            .Set<FinancialFact>()
+            .Local.Where(fact => fact.FinancialConceptId == ConceptId("Revenues"))
+            .ToList();
+        var priority = new Dictionary<Guid, int> { [ConceptId("Revenues")] = 0 };
+        var aliases = new Dictionary<Guid, FinancialConceptAliases.ConceptRef>
+        {
+            [ConceptId("Revenues")] = new(FactTaxonomy.UsGaap, "Revenues"),
+        };
+        // Prove the fallback independently of the statement reader's qualifying bank evidence.
+        var fallback = DerivedFourthQuarter
+            .Append(revenue, rejectNegative: true)
+            .Should()
+            .ContainSingle(row => row.FiscalYear == 2021 && row.FiscalPeriod == SecFiscalPeriod.Q4)
+            .Which;
+        fallback.Value.Should().Be(1_200_000m);
+        fallback.WorkedOutFrom.Should().HaveCount(4);
+
+        var bank = await BankTopLineFacts.Load(
+            new StatementFactRepository(DbContext),
+            new FinancialConceptRepository(DbContext),
+            issuer.Id
+        );
+        var (facts, ranks, withheld) = bank.Read(revenue, priority, aliases, RevenueTotals.None);
+        (facts, withheld) = bank.WithoutContradicted(facts, withheld);
+        bool ComparativeQ3(FinancialFact row) =>
+            row.FinancialConceptId == BankTopLine.ConceptId
+            && row.PeriodStart == new DateOnly(2021, 7, 1)
+            && row.PeriodEnd == new DateOnly(2021, 9, 30)
+            && row.FiscalYear == 2022
+            && row.FiscalPeriod == SecFiscalPeriod.Q3;
+        var picked = FlowFactRows.Pick(facts, ranks, false, null, yearsFromReports);
+        if (shape == "contradicted")
+        {
+            picked.Where(ComparativeQ3).Should().BeEmpty();
+            withheld.Quarters(facts).Where(ComparativeQ3).Should().ContainSingle();
+            var year = facts.Single(row =>
+                row.FinancialConceptId == BankTopLine.ConceptId
+                && row.FiscalYear == 2021
+                && row.FiscalPeriod == SecFiscalPeriod.FullYear
+            );
+            withheld
+                .HasContradictedQuarter(
+                    year.Restamped(2022, SecFiscalPeriod.FullYear),
+                    SecFiscalPeriod.Q3,
+                    facts
+                )
+                .Should()
+                .BeTrue("the withheld row is a real sum with both bank parts");
+        }
+        else
+        {
+            facts.Where(ComparativeQ3).Should().ContainSingle();
+            withheld.Quarters(facts).Where(ComparativeQ3).Should().BeEmpty();
+            picked.Any(ComparativeQ3).Should().Be(shape == "shown");
+        }
+
+        using var assertions = new AssertionScope();
+        foreach (var option in new[] { null, new AsFirstFiledRevenueQuarterOptIn(true) })
+        {
+            var history = await FactsSut(option).GetFinancialFact("BANK", "revenue");
+            history.Should().Contain("| 2021 | FY | $400,000,000 |");
+            if (!yearsFromReports && shape == "shown")
+                history.Should().Contain("| 2021 | Q4 | $115,000,000 (derived) |");
+            else
+                history.Should().NotContain("| 2021 | Q4 |");
+
+            var statements = StatementSut(option);
+            var before = await statements.GetFinancialStatement(
+                "BANK",
+                "income",
+                2021,
+                "Q4",
+                asOf: "2023-03-05"
+            );
+            before.Should().NotContain("$1,200,000").And.NotContain("$115,000,000");
+            var on = await statements.GetFinancialStatement(
+                "BANK",
+                "income",
+                2021,
+                "Q4",
+                asOf: "2023-03-06"
+            );
+            var current = await statements.GetFinancialStatement("BANK", "income", 2021, "Q4");
+            foreach (var statement in new[] { on, current })
+            {
+                statement.Should().Contain("| $24,000,000 | USD | Derived quarter |");
+                if (yearsFromReports)
+                    statement.Should().NotContain("| Revenue |");
+                else if (shape == "shown")
+                    statement.Should().Contain("| Revenue | $115,000,000 |");
+                else
+                    statement.Should().Contain("| Revenue | $1,200,000 |");
+            }
+        }
+
+        (await FactsSut().GetFinancialFact("BANK", "revenue", asOriginallyReported: true))
+            .Should()
+            .NotContain("| 2021 | Q4 |");
+        (await FactsSut().CompareFinancialFact(["BANK"], "revenue", 2021, "Q4"))
+            .Should()
+            .NotContain("$115,000,000")
+            .And.NotContain("$1,200,000");
+    }
+
+    [Theory]
+    [InlineData("missing")]
+    [InlineData("one-part")]
+    [InlineData("wrong-year")]
+    [InlineData("currency")]
+    [InlineData("stub")]
+    [InlineData("gap")]
+    [InlineData("overlap")]
+    public async Task ComparativeBankQuarter_AnUnprovedChainLeavesTheSmallerRevenueRemainder(
+        string shape
+    )
+    {
+        await SeedComparativePartialRevenue(shape, yearsFromReports: true);
+        var statement = await StatementSut().GetFinancialStatement("BANK", "income", 2021, "Q4");
+        statement.Should().Contain("| $24,000,000 | USD | Derived quarter |");
+        statement.Should().Contain("| Revenue | $1,200,000 |");
+    }
+
+    // The comparative states the third quarter's interest before interest expense, so no bank sum stands for it and
+    // nothing proves its small revenue tag whole. The tag then supports no fourth quarter either, whoever places the
+    // company's years.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ComparativeBankQuarter_ARefusedQuarterLeavesNoRevenueRemainder(
+        bool yearsFromReports
+    )
+    {
+        await SeedComparativePartialRevenue("refused-gross", yearsFromReports);
+        var issuer = DbContext.Set<EquityIssuer>().Local.Single();
+        var bank = await BankTopLineFacts.Load(
+            new StatementFactRepository(DbContext),
+            new FinancialConceptRepository(DbContext),
+            issuer.Id
+        );
+        bank.Proof.Refused.Should()
+            .Contain(row => row.PeriodEnd == new DateOnly(2021, 9, 30) && row.FiscalYear == 2022);
+
+        (await StatementSut().GetFinancialStatement("BANK", "income", 2021, "Q4"))
+            .Should()
+            .Contain("| $24,000,000 | USD | Derived quarter |")
+            .And.NotContain("| Revenue |");
+        (await FactsSut().GetFinancialFact("BANK", "revenue"))
+            .Should()
+            .Contain("| 2021 | FY | $400,000,000 |")
+            .And.NotContain("| 2021 | Q3 |")
+            .And.NotContain("| 2021 | Q4 |");
+    }
+
+    [Fact]
+    public async Task ComparativeBankQuarter_AFiledCrossLabelWitnessKeepsTheSmallerQuarter()
+    {
+        await SeedComparativePartialRevenue("corroborated", yearsFromReports: true);
+        var tools = StatementSut();
+
+        var before = await tools.GetFinancialStatement(
+            "BANK",
+            "income",
+            2021,
+            "Q4",
+            asOf: "2023-03-06"
+        );
+        before
+            .Should()
+            .Contain("| $24,000,000 | USD | Derived quarter |")
+            .And.NotContain("| Revenue |");
+        var after = await tools.GetFinancialStatement(
+            "BANK",
+            "income",
+            2021,
+            "Q4",
+            asOf: "2023-08-03"
+        );
+        after.Should().Contain("| Revenue | $1,200,000 | USD | Derived quarter |");
+    }
+
+    [Theory]
+    [InlineData("aligned-year", false, false)]
+    [InlineData("aligned-year", false, true)]
+    [InlineData("aligned-year", true, false)]
+    [InlineData("aligned-year", true, true)]
+    [InlineData("nine-months", false, false)]
+    [InlineData("nine-months", false, true)]
+    [InlineData("nine-months", true, false)]
+    [InlineData("nine-months", true, true)]
+    public async Task ComparativeBankQuarter_WithBankPeriodProofCannotReturnAsASmallerRemainder(
+        string shape,
+        bool yearsFromReports,
+        bool zeroFourth
+    )
+    {
+        await SeedComparativePartialRevenue(shape, yearsFromReports, zeroFourth);
+        var annualValue = zeroFourth ? 285_000_000m : 400_000_000m;
+        var fourthValue = zeroFourth ? 0m : 115_000_000m;
+        var annualCell = zeroFourth ? "$285,000,000" : "$400,000,000";
+        var fourthCell = zeroFourth ? "$0" : "$115,000,000";
+        var issuer = DbContext.Set<EquityIssuer>().Local.Single();
+        var repository = new StatementFactRepository(DbContext);
+        var concepts = new FinancialConceptRepository(DbContext);
+        var bank = await BankTopLineFacts.Load(repository, concepts, issuer.Id);
+        var revenueId = ConceptId("Revenues");
+        var revenue = DbContext
+            .Set<FinancialFact>()
+            .Local.Where(fact => fact.FinancialConceptId == revenueId)
+            .ToList();
+        var remainder = DerivedFourthQuarter
+            .Append(revenue, rejectNegative: true)
+            .Should()
+            .ContainSingle(row => row.FiscalYear == 2021 && row.FiscalPeriod == SecFiscalPeriod.Q4)
+            .Which;
+        remainder.WorkedOutFrom[0].Value.Should().Be(4_200_000m);
+        remainder.WorkedOutFrom.Skip(1).Sum(row => row.Value).Should().Be(3_000_000m);
+        remainder.Value.Should().Be(1_200_000m);
+        var (facts, ranks, withheld) = bank.Read(
+            revenue,
+            new Dictionary<Guid, int> { [revenueId] = 0 },
+            new Dictionary<Guid, FinancialConceptAliases.ConceptRef>
+            {
+                [revenueId] = new(FactTaxonomy.UsGaap, "Revenues"),
+            },
+            RevenueTotals.None
+        );
+        (facts, withheld) = bank.WithoutContradicted(facts, withheld);
+        List<FinancialFact> Pick(bool useReportedYears) =>
+            FlowFactRows.PickWithDerivedQuarters(
+                facts,
+                ranks,
+                true,
+                ComparableRevenueTotals.None,
+                revenue,
+                [],
+                null,
+                yearsFromReports: useReportedYears,
+                withheld: withheld,
+                bankPeriods: bank.Proof.Periods
+            );
+        var baseline = Pick(false);
+        bool IsAnnual(FinancialFact row) =>
+            row.FiscalYear == 2021 && row.FiscalPeriod == SecFiscalPeriod.FullYear;
+        var annual = baseline.Single(IsAnnual);
+        annual.FinancialConceptId.Should().Be(BankTopLine.ConceptId);
+        annual.Value.Should().Be(annualValue);
+        var fourth = baseline
+            .Should()
+            .ContainSingle(row => row.FiscalYear == 2021 && row.FiscalPeriod == SecFiscalPeriod.Q4)
+            .Which;
+        fourth.Value.Should().Be(fourthValue);
+        fourth.WorkedOutFrom[0].Should().BeSameAs(annual);
+        fourth.WorkedOutFrom.Skip(1).Should().Contain(row => row.FiscalYear == 2022);
+        fourth.BankPeriods.Should().NotBeNull();
+        fourth
+            .BankPeriods.Kind.Should()
+            .Be(
+                shape == "aligned-year"
+                    ? BankPeriodMatchKind.AlignedYear
+                    : BankPeriodMatchKind.NineMonths
+            );
+        LateYearFourthQuarter.Withheld(baseline, facts).Should().Contain(fourth);
+        var recovered = Pick(true);
+        recovered.Single(IsAnnual).Should().BeSameAs(annual);
+        recovered
+            .Should()
+            .NotContain(row => row.FiscalYear == 2021 && row.FiscalPeriod == SecFiscalPeriod.Q4);
+
+        void CheckStatement(string statement)
+        {
+            statement.Should().Contain("| Net Income | $24,000,000 | USD | Derived quarter |");
+            var revenueRows = statement.Split('\n').Where(row => row.StartsWith("| Revenue |"));
+            if (yearsFromReports)
+                revenueRows
+                    .Should()
+                    .BeEmpty("the bank's private {0} proof owns the annual measure", fourthValue);
+            else
+                revenueRows
+                    .Should()
+                    .ContainSingle()
+                    .Which.Should()
+                    .StartWith($"| Revenue | {fourthCell} | USD | Derived quarter |");
+        }
+
+        void CheckHistory(string history)
+        {
+            history.Should().Contain($"| 2021 | FY | {annualCell} |");
+            if (yearsFromReports)
+                history.Should().NotContain("| 2021 | Q4 |");
+            else
+                history.Should().Contain($"| 2021 | Q4 | {fourthCell} (derived) |");
+        }
+
+        var cutoff = shape == "aligned-year" ? "2024-03-06" : "2023-03-06";
+        var knownFacts = (StatementFactRepository)repository.KnownOn(DateOnly.Parse(cutoff));
+        using var assertions = new AssertionScope();
+        foreach (var option in new[] { null, new AsFirstFiledRevenueQuarterOptIn(true) })
+        {
+            CheckHistory(await FactsSut(option).GetFinancialFact("BANK", "revenue"));
+            CheckHistory(await FactsSut(option, knownFacts).GetFinancialFact("BANK", "revenue"));
+
+            var statements = StatementSut(option);
+            var before = await statements.GetFinancialStatement(
+                "BANK",
+                "income",
+                2021,
+                "Q4",
+                asOf: "2023-03-05"
+            );
+            before
+                .Should()
+                .NotContain("| Revenue | $1,200,000 |")
+                .And.NotContain($"| Revenue | {fourthCell} |");
+            if (shape == "aligned-year")
+            {
+                const string beforeShiftDate = "2023-03-06";
+                var preShiftFacts = (StatementFactRepository)
+                    repository.KnownOn(DateOnly.Parse(beforeShiftDate));
+                CheckHistory(
+                    await FactsSut(option, preShiftFacts).GetFinancialFact("BANK", "revenue")
+                );
+                var beforeShift = await statements.GetFinancialStatement(
+                    "BANK",
+                    "income",
+                    2021,
+                    "Q4",
+                    asOf: beforeShiftDate
+                );
+                CheckStatement(beforeShift);
+            }
+            var on = await statements.GetFinancialStatement(
+                "BANK",
+                "income",
+                2021,
+                "Q4",
+                asOf: cutoff
+            );
+            var current = await statements.GetFinancialStatement("BANK", "income", 2021, "Q4");
+            CheckStatement(on);
+            CheckStatement(current);
+        }
+    }
+
+    private Guid ConceptId(string tag) =>
+        DbContext.Set<FinancialConcept>().Local.Single(concept => concept.Tag == tag).Id;
+
+    private async Task SeedComparativePartialRevenue(
+        string shape,
+        bool yearsFromReports,
+        bool zeroFourth = false
+    )
+    {
+        const string comparative = "0000000009-22-000003";
+        var (start, end, pair) = shape switch
+        {
+            "missing" => ("", "", ""),
+            "one-part" => ("2021-07-01", "2021-09-30", "NII=80000"),
+            "wrong-year" => ("2022-07-01", "2022-09-30", "NII=80000 NONII=25000"),
+            "stub" => ("2021-08-20", "2021-09-30", "NII=80000 NONII=25000"),
+            "gap" => ("2021-07-02", "2021-09-30", "NII=80000 NONII=25000"),
+            "nine-months" => ("2021-07-02", "2021-09-30", "NII=80000 NONII=25000"),
+            "overlap" => ("2021-06-30", "2021-09-30", "NII=80000 NONII=25000"),
+            "refused-gross" => (
+                "2021-07-01",
+                "2021-09-30",
+                "NII=26519 IE=2519 AFTER=23000 PROV=1000"
+            ),
+            _ => ("2021-07-01", "2021-09-30", "NII=80000 NONII=25000"),
+        };
+        var rows = """
+            0000000009-21-000001 10-Q 2021-05-07 2021-01-01 2021-03-31 2021 Q1 NII=70000 NONII=15000 NI=20000 REV=1000
+            0000000009-21-000002 10-Q 2021-08-06 2021-04-01 2021-06-30 2021 Q2 NII=75000 NONII=20000 NI=21000 REV=1000
+            0000000009-21-000003 10-Q 2021-11-05 2021-07-01 2021-09-30 2021 Q3 NI=22000 REV=1000
+            0000000009-23-000001 10-K 2023-03-06 2021-01-01 2021-12-31 2021 FY NII=310000 NONII=90000 NI=87000 REV=4200
+            0000000009-23-000001 10-K 2023-03-06 2022-01-01 2022-12-31 2022 FY NII=380000 NONII=100000
+            """;
+        if (pair.Length > 0)
+            rows += $"\n{comparative} 10-Q 2022-11-04 {start} {end} 2022 Q3 {pair}";
+        if (shape is "aligned-year" or "nine-months")
+            rows = rows.Replace(
+                "NII=310000 NONII=90000 NI",
+                "NII=310000 NONII=90000 GROSS=330000 IE=20000 NI"
+            );
+        if (shape == "aligned-year")
+            rows += """
+
+                0000000009-24-000001 10-K 2024-03-06 2020-12-31 2021-12-31 2021 FY NII=310000 NONII=90000 GROSS=330000 IE=20000
+                0000000009-24-000001 10-K 2024-03-06 2023-01-01 2023-12-31 2023 FY NII=400000 NONII=110000
+                """;
+        if (shape == "nine-months")
+            rows +=
+                "\n0000000009-22-000006 10-Q 2022-12-01 2021-01-01 2021-09-30 2022 Q3 NII=225000 NONII=60000 GROSS=240000 IE=15000";
+        if (shape == "contradicted")
+            rows +=
+                "\n0000000009-22-000004 10-Q 2022-12-01 2021-07-01 2021-09-30 2022 Q3 NII=85000";
+        if (shape == "displaced")
+            rows +=
+                $"\n{comparative} 10-Q 2022-11-04 2022-07-01 2022-09-30 2022 Q3 NII=90000 NONII=28000";
+        if (shape == "corroborated")
+            rows += "\n0000000009-23-000005 10-K 2023-08-03 2021-10-01 2021-12-31 2022 Q4 REV=1200";
+        if (zeroFourth)
+            rows = rows.Replace(
+                "2021 FY NII=310000 NONII=90000 GROSS=330000 IE=20000",
+                "2021 FY NII=255000 NONII=30000 GROSS=275000 IE=20000"
+            );
+        await SeedRecorded("BANK", rows);
+        if (shape == "currency")
+            foreach (
+                var fact in DbContext
+                    .Set<FinancialFact>()
+                    .Local.Where(row => row.AccessionNumber == comparative)
+            )
+                fact.Unit = "CAD";
+        await PlaceYears(yearsFromReports);
+    }
+
+    // Two reports prove the fourth quarter of 2011 under its own label, and the later one also tags a total for it
+    // under 2012. The comparison reads the quarter off the bank's series, so it has to read the company's years as the
+    // history does: only where they come from its reports does the figure under 2011 keep the place.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SplitFourthQuarter_BesideATotalUnderTheNextYear_TheComparisonFollowsTheSeries(
+        bool yearsFromReports
+    )
+    {
+        await SeedRecorded("BANK", RecordedBankQuarters.SplitFourthQuarterBesideNextYearsTotal);
+        await PlaceYears(yearsFromReports);
+        const string proven = "$17,284,000";
+
+        var history = await Series("BANK", 2011);
+        var compared = await FactsSut().CompareFinancialFact(["BANK"], "revenue", 2011, "Q4");
+
+        history["Q4"].Should().Be(yearsFromReports ? proven : "$20,000,000");
+        if (yearsFromReports)
+            compared.Should().Contain($"| {proven} |");
+        else
+            compared.Should().NotContain(proven);
+    }
+
+    [Fact]
+    public async Task Compare_MixedFiscalYearSources_KeepEachIssuersPeriod()
+    {
+        const string rows = RecordedBankQuarters.SplitFourthQuarterBesideNextYearsTotal;
+        await SeedRecorded("REPORT", rows);
+        await PlaceYears(fromReports: true);
+        await SeedRecorded("RECORDED", rows, hasRevenueTag: false);
+
+        var facts = FactsSut();
+        var quarter = await facts.CompareFinancialFact(
+            ["REPORT", "RECORDED"],
+            "revenue",
+            2011,
+            "Q4"
+        );
+        quarter
+            .Split('\n')
+            .Should()
+            .ContainSingle(line => line.StartsWith("| REPORT |"))
+            .Which.Should()
+            .Contain("$17,284,000");
+        quarter
+            .Split('\n')
+            .Where(line => line.StartsWith("| RECORDED |"))
+            .Should()
+            .NotContain(line => line.Contains("$17,284,000"));
+
+        foreach (var basis in new[] { "fiscal", "calendar" })
+        {
+            var annual = await facts.CompareFinancialFact(
+                ["REPORT", "RECORDED"],
+                "revenue",
+                2011,
+                basis: basis
+            );
+            foreach (var ticker in new[] { "REPORT", "RECORDED" })
+                annual
+                    .Split('\n')
+                    .Should()
+                    .ContainSingle(line => line.StartsWith($"| {ticker} |"))
+                    .Which.Should()
+                    .Contain("$69,000,000");
+        }
     }
 
     // Each quarter's later report moves one part of the sum. Where its filings prove the sum all the same, every tool
@@ -1331,7 +1947,8 @@ public class FinancialFactsToolsBankRevenueTests : ParadeDbMcpTestBase
         var years = await FirstFiledRevenueYears.Load(
             new StatementFactRepository(DbContext),
             new FinancialConceptRepository(DbContext),
-            bank.Id
+            bank.Id,
+            yearsFromReports: bank.FiscalYearsFromReports
         );
 
         years.Should().Equal((new DateOnly(2021, 12, 31), "USD"));
