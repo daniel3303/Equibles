@@ -86,6 +86,7 @@ internal static class InsiderHoldingSuspicions
         if (!anyIndirect)
             return false;
         return left.Trades.Overlaps(right.Trades)
+            || left.StatedHolders.Overlaps(right.StatedHolders)
             || left.Mentions.Overlaps(right.Persons)
             || right.Mentions.Overlaps(left.Persons)
             || left.Mentions.Overlaps(right.Mentions)
@@ -132,6 +133,10 @@ internal static class InsiderHoldingSuspicions
                         .Where(cik => report.IsJoint || cik != report.Owner)
                 )
                 .ToHashSet();
+            StatedHolders = reports
+                .SelectMany(report => report.Notes)
+                .SelectMany(InsiderHoldingNotes.StatedHolders)
+                .ToHashSet();
             Trades = reports
                 .SelectMany(report => report.Rows)
                 .Where(row => !PayCodes.Contains(row.TransactionCode))
@@ -153,6 +158,9 @@ internal static class InsiderHoldingSuspicions
 
         /// <summary>The issuer's reporting persons its notes name in any role.</summary>
         public HashSet<string> Mentions { get; }
+
+        /// <summary>How its notes begin the name of the holder, in the closed set or not.</summary>
+        public HashSet<string> StatedHolders { get; }
 
         public HashSet<(
             DateOnly Date,

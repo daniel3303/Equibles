@@ -50,6 +50,16 @@ internal static partial class InsiderHoldingNotes
         InsiderHolderDirectory holders
     ) => Mentions(Split(note), [holders]).SelectMany(mention => mention.Ciks);
 
+    /// <summary>
+    /// The first words of each holder the note states, whoever it is: enough to see two notes name
+    /// one vehicle, never enough to prove which.
+    /// </summary>
+    public static IEnumerable<string> StatedHolders(string note) =>
+        HeldByVehicle()
+            .Matches(InsiderHolderNames.Normalize(note))
+            .Select(match => match.Groups[1].Value)
+            .Where(InsiderHolderNames.IsSpecific);
+
     private static string[] Split(string note) =>
         InsiderHolderNames
             .Normalize(note)
@@ -123,10 +133,14 @@ internal static partial class InsiderHoldingNotes
 
     // Kinship and titles may stand between the verb and the name: "owned by the reporting person's
     // spouse, Jane Doe". Another holder may not.
-    [GeneratedRegex(
-        @"\b(?:HELD|OWNED)(?: (?:DIRECTLY|INDIRECTLY|BENEFICIALLY|OF|RECORD|AND|SOLELY|IN|THE|NAME|FOR|ACCOUNT))*(?: BY| OF)(?: AND THROUGH)?(?: (?:THE|REPORTING|PERSONS?|S|HIS|HER|SPOUSE|WIFE|HUSBAND|MR|MRS|MS|DR|FATHER|MOTHER|SON|DAUGHTER|BROTHER|SISTER))* $"
-    )]
+    private const string HeldByPhrase =
+        @"\b(?:HELD|OWNED)(?: (?:DIRECTLY|INDIRECTLY|BENEFICIALLY|OF|RECORD|AND|SOLELY|IN|THE|NAME|FOR|ACCOUNT))*(?: BY| OF)(?: AND THROUGH)?(?: (?:THE|REPORTING|PERSONS?|S|HIS|HER|SPOUSE|WIFE|HUSBAND|MR|MRS|MS|DR|FATHER|MOTHER|SON|DAUGHTER|BROTHER|SISTER))* ";
+
+    [GeneratedRegex(HeldByPhrase + "$")]
     private static partial Regex HeldBy();
+
+    [GeneratedRegex(HeldByPhrase + "((?:[A-Z0-9]+ ){2}[A-Z0-9]+)")]
+    private static partial Regex HeldByVehicle();
 
     [GeneratedRegex(
         @"^ (?:DIRECTLY |BENEFICIALLY |CURRENTLY )*(?:HOLDS|OWNS|HELD|OWNED|IS THE (?:DIRECT |RECORD |REGISTERED )?(?:HOLDER|OWNER)|IS THE HOLDER OF RECORD)\b"

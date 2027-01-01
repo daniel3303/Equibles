@@ -336,6 +336,41 @@ public class InsiderHoldingsTests
         count.Should().Be(new InsiderHoldingsCount(19_420_994, 0));
     }
 
+    [Theory]
+    // Yum China: two directors report the block of a fund that files nothing itself.
+    [InlineData("The common stock is held directly by Pollos Investment L.P.", 12_035_635)]
+    // Host Digital: two equal blocks, each of its own vehicle.
+    [InlineData("These shares are held directly by 10X Master LLC.", 24_071_270)]
+    public void Count_TwoNotesNameAHolderThatReportsNothing_AreSuspectedOnlyWhenItIsTheSame(
+        string otherNote,
+        long lowest
+    )
+    {
+        var count = Count(
+            Filing(
+                "1",
+                "Hu Fred",
+                "2026-06-01",
+                Indirect("See Footnotes", 12_035_635, "F1")
+            )
+                .With(
+                    notes: new()
+                    {
+                        ["F1"] = "The common stock is held directly by Pollos Investment L.P.",
+                    }
+                ),
+            Filing(
+                "2",
+                "Yang William Wang",
+                "2026-06-01",
+                Indirect("See Footnotes", 12_035_635, "F1")
+            )
+                .With(notes: new() { ["F1"] = otherNote })
+        );
+
+        count.Should().Be(new InsiderHoldingsCount(24_071_270, lowest));
+    }
+
     [Fact]
     public void Count_OneSecuritySpelledTwoWaysInAFiling_IsOneBalance()
     {
