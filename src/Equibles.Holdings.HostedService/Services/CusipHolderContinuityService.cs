@@ -26,7 +26,7 @@ public class CusipHolderContinuityService(
 {
     public async Task Refresh(DateTime oldestArchive, CancellationToken cancellationToken)
     {
-        if (await archives.NewestArchive(oldestArchive, cancellationToken) is not { } newest)
+        if (await archives.NewestArchive(oldestArchive, cancellationToken) is not { } imported)
             return;
         var open = await candidates
             .GetAll()
@@ -43,12 +43,16 @@ public class CusipHolderContinuityService(
                 row => row.ReadThrough,
                 cancellationToken
             );
+        // A queued replay empties the import's ledger and fills it again oldest first, so the newest
+        // archive read here can be later than any it names.
+        var newest = readThrough.Values.Append(imported).Max();
 
         var known = (
             await continuities.GetAll().AsNoTracking().ToListAsync(cancellationToken)
         ).ToLookup(row => row.CandidateId);
 
-        // The day both numbers of a pair were read through; null while either misses a quarter.
+        // The day both numbers of a pair were read through; null while either misses a quarter. An
+        // unread quarter-end looks like one at which nobody held the number, so none is left out.
         DateOnly? BothReadThrough(
             string cusip,
             string compared,
@@ -57,9 +61,7 @@ public class CusipHolderContinuityService(
         {
             var needed = whole.Contains(compared)
                 ? [(compared, (DateOnly?)null)]
-                : quarters
-                    .Where(quarter => quarter <= newest)
-                    .Select(quarter => (compared, (DateOnly?)quarter));
+                : quarters.Select(quarter => (compared, (DateOnly?)quarter));
             DateOnly? through = null;
             foreach (var key in needed.Append((cusip, null)))
             {

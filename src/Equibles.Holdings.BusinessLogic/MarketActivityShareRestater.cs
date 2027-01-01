@@ -1,6 +1,7 @@
 using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
+using Equibles.CommonStocks.Repositories.Models;
 using Equibles.Core.AutoWiring;
 using Equibles.CorporateActions.Data;
 using Equibles.CorporateActions.Data.Models;
@@ -115,13 +116,14 @@ public class MarketActivityShareRestater
     public async Task RestateStockActivity(
         EquityIssuer stock,
         IReadOnlyList<StockQuarterlyActivity> activity,
-        CancellationToken cancellationToken = default
+        CancellationToken cancellationToken = default,
+        NamedUsLine line = null
     )
     {
         if (activity.Count == 0)
             return;
 
-        var splits = await EffectiveSplits(stock, cancellationToken);
+        var splits = await EffectiveSplits(stock, cancellationToken, line);
         if (splits.Count == 0)
             return;
 
@@ -152,15 +154,19 @@ public class MarketActivityShareRestater
     }
 
     // The splits RestateStockActivity applies, for callers that restate holder-level shares
-    // beside those totals.
-    public Task<List<StockSplit>> EffectiveSplits(
+    // beside those totals. A line named by its ID takes only its own.
+    public async Task<List<StockSplit>> EffectiveSplits(
         EquityIssuer stock,
-        CancellationToken cancellationToken = default
+        CancellationToken cancellationToken = default,
+        NamedUsLine line = null
     ) =>
-        _stockSplitRepository
-            .GetEffectiveByStock(stock.Id, DateOnly.FromDateTime(DateTime.UtcNow))
-            .AsNoTracking()
-            .ToListAsync(cancellationToken);
+        HoldingsLineScope.Splits(
+            line,
+            await _stockSplitRepository
+                .GetEffectiveByStock(stock.Id, DateOnly.FromDateTime(DateTime.UtcNow))
+                .AsNoTracking()
+                .ToListAsync(cancellationToken)
+        );
 
     internal static long RestateListingTotal(
         IReadOnlyList<StockQuarterlyListingActivity> listingShares,

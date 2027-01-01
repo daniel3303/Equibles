@@ -76,6 +76,22 @@ public class TechnicalIndicatorCatalogTests
         changed.Select(line => line[^1]).Should().Equal(values.Select(line => line[^1]));
     }
 
+    // A day whose open, high and low nobody published still has its close, so an entry says whether it reads them.
+    [Theory]
+    [MemberData(nameof(Ids))]
+    public void AnEntry_SaysWhetherItReadsTheOpenHighOrLow(string id)
+    {
+        var request = Request(id);
+        var bars = Bars(request.WarmupBars + 40);
+        var closes = bars with { Opens = bars.Closes, Highs = bars.Closes, Lows = bars.Closes };
+
+        var values = request.Definition.Compute(bars, request.Arguments);
+        var onCloses = request.Definition.Compute(closes, request.Arguments);
+
+        var same = values.Zip(onCloses).All(line => line.First.SequenceEqual(line.Second));
+        same.Should().Be(!request.Definition.UsesRange);
+    }
+
     // Every entry at its defaults, plus settings that slow a recursive one down.
     public static TheoryData<string, bool> RecursiveSpecs()
     {

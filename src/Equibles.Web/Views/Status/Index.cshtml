@@ -1,4 +1,5 @@
 @using Equibles.Errors.Data.Models
+@using Equibles.Web.Services
 @model Equibles.Web.Models.SystemStatusViewModel
 
 @{
@@ -7,6 +8,9 @@
     var sourceFilter = ViewData["SourceFilter"] as string;
     var activeWorkers = Model.Workers.Count(w => w.Active);
     var totalWorkers = Model.Workers.Count;
+    var unseenErrorCap = StatusCountService.UnseenErrorLimit - 1;
+    var unseenErrors = Model.UnseenErrorCount > unseenErrorCap ? unseenErrorCap + "+" : Model.UnseenErrorCount?.ToString();
+    string Estimate(long? rows) => rows is { } known ? "≈ " + known.ToString("N0") : "Unknown";
 }
 
 <div class="max-w-6xl mx-auto px-6 py-8 space-y-8">
@@ -99,9 +103,10 @@
     <!-- Data Statistics -->
     <div class="card bg-base-100 shadow-sm @(!Model.DatabaseConnected ? "hidden" : "")" data-status-data-card>
         <div class="card-body">
-            <h2 class="card-title text-lg mb-2">Data</h2>
+            <h2 class="card-title text-lg">Data (estimated rows)</h2>
+            <p class="text-xs text-base-content/50 mb-2">Estimates come from PostgreSQL's own table statistics and cover every stored row, so they can differ from the totals on other pages. Unknown means PostgreSQL has no statistics for that table yet, or did not answer in time.</p>
             @{
-                var dataTiles = new (string Key, string Label, int Value)[]
+                var dataTiles = new (string Key, string Label, long? Value)[]
                 {
                     ("StockCount", "Stocks", Model.StockCount),
                     ("DocumentCount", "SEC Filings", Model.DocumentCount),
@@ -119,7 +124,7 @@
             <div class="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-6 gap-4">
                 @foreach (var tile in dataTiles) {
                     <div class="text-center">
-                        <div class="text-2xl font-bold" data-status-count="@tile.Key">@tile.Value.ToString("N0")</div>
+                        <div class="text-2xl font-bold" data-status-count="@tile.Key">@Estimate(tile.Value)</div>
                         <div class="text-xs text-base-content/50">@tile.Label</div>
                     </div>
                 }
@@ -168,13 +173,13 @@
                 <div class="flex items-center gap-3">
                     <h2 class="card-title text-lg">Errors</h2>
                     @if (Model.UnseenErrorCount > 0) {
-                        <span class="badge badge-warning" data-status-unseen-errors>@Model.UnseenErrorCount new</span>
+                        <span class="badge badge-warning" data-status-unseen-errors>@unseenErrors new</span>
                     } else {
                         <span class="badge badge-warning hidden" data-status-unseen-errors>0 new</span>
                     }
-                    <span class="text-sm text-base-content/50" data-status-total-errors>@Model.TotalErrorCount total</span>
+                    <span class="text-sm text-base-content/50" data-status-total-errors>@Estimate(Model.TotalErrorCount) total</span>
                 </div>
-                @if (Model.TotalErrorCount > 0) {
+                @if (Model.RecentErrors.Count > 0 || Model.TotalErrorCount > 0) {
                     <form asp-action="DeleteAll" class="form-confirm" data-message="Delete ALL errors? This cannot be undone.">
                         @Html.AntiForgeryToken()
                         <button type="submit" class="btn btn-error btn-sm">
@@ -202,7 +207,12 @@
                        aria-label="Search errors" />
             </form>
 
-            @if (Model.RecentErrors.Count == 0) {
+            @if (Model.RecentErrorsUnavailable) {
+                <div class="alert alert-warning" data-status-errors-unavailable>
+                    <icon name="exclamation-triangle" size="5" />
+                    <p class="text-sm">The database did not return the error list in time. Reload the page to try again.</p>
+                </div>
+            } else if (Model.RecentErrors.Count == 0) {
                 <div class="text-center py-8 text-base-content/50">
                     <icon name="check-circle" size="10" class="mx-auto mb-2 opacity-50" />
                     <p class="text-sm">No errors found</p>
@@ -262,6 +272,7 @@
         // Live refresh — polls /Status/Data at a configurable interval and updates dynamic elements in-place
         (function () {
             const DATA_URL = '@Url.Action("Data", "Status")';
+            const UNSEEN_CAP = @unseenErrorCap;
             const spinner = document.querySelector('[data-status-spinner]');
             const countdown = document.querySelector('[data-status-countdown]');
             const toggle = document.querySelector('[data-status-toggle]');
@@ -276,6 +287,11 @@
             // Format a number with locale-aware thousand separators
             function formatNumber(n) {
                 return n.toLocaleString();
+            }
+
+            // Row counts are estimates; null means the database has none for the table
+            function formatEstimate(n) {
+                return n === null ? 'Unknown' : '≈ ' + formatNumber(n);
             }
 
             // Update the database connection badge and data card visibility
@@ -301,7 +317,7 @@
             function updateDataCounts(counts) {
                 for (const key in counts) {
                     const el = document.querySelector('[data-status-count="' + key + '"]');
-                    if (el) el.textContent = formatNumber(counts[key]);
+                    if (el) el.textContent = formatEstimate(counts[key]);
                 }
             }
 
@@ -326,12 +342,12 @@
             function updateErrors(totalCount, unseenCount) {
                 const unseenBadge = document.querySelector('[data-status-unseen-errors]');
                 if (unseenBadge) {
-                    unseenBadge.textContent = unseenCount + ' new';
-                    unseenBadge.classList.toggle('hidden', unseenCount === 0);
+                    unseenBadge.textContent = (unseenCount > UNSEEN_CAP ? UNSEEN_CAP + '+' : unseenCount) + ' new';
+                    unseenBadge.classList.toggle('hidden', !unseenCount);
                 }
 
                 const totalEl = document.querySelector('[data-status-total-errors]');
-                if (totalEl) totalEl.textContent = totalCount + ' total';
+                if (totalEl) totalEl.textContent = formatEstimate(totalCount) + ' total';
             }
 
             // Fetch fresh status data and update the page

@@ -24,6 +24,19 @@ public class FinraImportPartitionRepository : BaseRepository<FinraImportPartitio
             );
     }
 
+    /// <summary>Every scope's completed partitions of a dataset in the range.</summary>
+    public IQueryable<FinraImportPartition> GetRangeByDataset(
+        string dataset,
+        DateOnly startDate,
+        DateOnly endDate
+    )
+    {
+        return GetAll()
+            .Where(p =>
+                p.Dataset == dataset && p.PartitionDate >= startDate && p.PartitionDate <= endDate
+            );
+    }
+
     public IQueryable<FinraImportPartition> GetPartition(
         string dataset,
         string scopeKey,

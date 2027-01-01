@@ -47,16 +47,22 @@ public static class ReleaseFigureReader
             .ToList();
     }
 
+    // A matching QName in an 8-K cannot establish the regulator, single class or statement
+    // date. Keep the same boundary when matching releases and when reading stored matches.
+    internal static IEnumerable<FinancialConceptAliases.ConceptRef> ReleaseConcepts(string alias) =>
+        FinancialConceptAliases.TryResolve(alias, out var concepts)
+            ? concepts.Where(c => !RegulatorBalances.IsReserved(c.Taxonomy, c.Tag))
+            : [];
+
     /// <summary>The alias's figure for each period, newest first; its first tag wins a period.</summary>
     public static List<ReleaseStatementFigure> ForAlias(
         IEnumerable<ReleaseStatementFigure> figures,
         string alias
     )
     {
-        if (!FinancialConceptAliases.TryResolve(alias, out var concepts))
+        var rank = Rank(ReleaseConcepts(alias).ToList());
+        if (rank.Count == 0)
             return [];
-
-        var rank = Rank(concepts);
         return figures
             .Where(figure => rank.ContainsKey(Key(figure)))
             .GroupBy(figure => (figure.PeriodStart, figure.PeriodEnd))
@@ -105,13 +111,14 @@ public static class ReleaseFigureReader
         if (figure.PeriodType == FactPeriodType.Instant)
             return new ReleaseFigurePeriod(stamp, YearToDate: false, Balance: true);
 
-        var days = figure.PeriodEnd.DayNumber - figure.PeriodStart.DayNumber + 1;
-        if (days >= FiscalPeriodSpanDays.MinAnnual)
+        var elapsedDays = figure.PeriodEnd.DayNumber - figure.PeriodStart.DayNumber;
+        if (elapsedDays + 1 >= FiscalPeriodSpanDays.MinAnnual)
             return new ReleaseFigurePeriod(SecFiscalPeriod.FullYear, false, false);
-        if (days > FiscalPeriodSpanDays.MaxQuarter)
+        // The discrete quarter limit is elapsed days, as it is in StatementLineFacts.
+        if (elapsedDays > FiscalPeriodSpanDays.MaxQuarter)
             return new ReleaseFigurePeriod(stamp, stamp != SecFiscalPeriod.FullYear, false);
         var fourthQuarter =
-            stamp == SecFiscalPeriod.FullYear && days >= FiscalPeriodSpanDays.MinQuarter;
+            stamp == SecFiscalPeriod.FullYear && elapsedDays + 1 >= FiscalPeriodSpanDays.MinQuarter;
         return new ReleaseFigurePeriod(fourthQuarter ? SecFiscalPeriod.Q4 : stamp, false, false);
     }
 

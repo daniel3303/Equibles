@@ -1,10 +1,37 @@
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.Data;
+using Equibles.Sec.FinancialFacts.Data.Enums;
 
 namespace Equibles.UnitTests.Sec;
 
 public class FinancialFactSourcePriorityTests
 {
+    [Theory]
+    [InlineData("10-KT")]
+    [InlineData("10-KT/A")]
+    [InlineData("10-QT")]
+    [InlineData("10-QT/A")]
+    public void Rank_TransitionReport_KeepsItsPreviousPriority(string form)
+    {
+        var type = SecForms.ForEdgarForm(form).Type;
+        FinancialFactSourcePriority.IsAnnualPeriodicForm(type).Should().BeFalse();
+        FinancialFactSourcePriority.IsInterimPeriodicForm(type).Should().BeFalse();
+        FinancialFactSourcePriority.IsOriginalAnnualReport(type).Should().BeFalse();
+        FinancialFactSourcePriority
+            .Rank(type)
+            .Should()
+            .Be(FinancialFactSourcePriority.Rank(DocumentType.Other));
+        FinancialFactSourcePriority
+            .StatementRank(type, SecFiscalPeriod.FullYear)
+            .Should()
+            .Be(
+                FinancialFactSourcePriority.StatementRank(
+                    DocumentType.Other,
+                    SecFiscalPeriod.FullYear
+                )
+            );
+    }
+
     [Theory]
     [InlineData("TwentyFa", 0)]
     [InlineData("FortyFa", 0)]

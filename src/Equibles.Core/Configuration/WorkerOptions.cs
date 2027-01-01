@@ -34,4 +34,12 @@ public class WorkerOptions
     /// picked up on later cycles.
     /// </summary>
     public int MaxCorporateActionPriceReconciliationsPerCycle { get; set; } = 50;
+
+    /// <summary>
+    /// Whether the rows a fund listing carries from the company that used its ticker before it are moved
+    /// to that company's listing or withdrawn, and the FINRA and fails-to-deliver imports stop filing
+    /// them. Off, the fund starts are still recorded and the pass logs what it would do, but no row, import
+    /// or other start changes.
+    /// </summary>
+    public bool ReconcileReusedFundSymbols { get; set; }
 }

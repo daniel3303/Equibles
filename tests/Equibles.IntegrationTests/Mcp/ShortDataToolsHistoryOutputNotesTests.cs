@@ -154,17 +154,46 @@ public class ShortDataToolsHistoryOutputNotesTests : ParadeDbMcpTestBase
     }
 
     [Fact]
-    public async Task GetShortVolume_EmptyRangeInsideCoverage_KeepsGenericMessage()
+    public async Task GetShortVolume_EmptyRangeInsideCoverage_NamesTheStoredSpan()
     {
         EquityIssuer stock = AddGme();
         AddVolume(stock, new DateOnly(2026, 4, 6));
+        AddVolume(stock, new DateOnly(2026, 4, 20));
         await DbContext.SaveChangesAsync();
 
         var result = await Sut()
             .GetShortVolume("GME", startDate: "2026-04-11", endDate: "2026-04-12");
 
-        result.Should().Contain("No short volume data found for GME");
-        result.Should().NotContain("coverage starts");
+        result
+            .Should()
+            .Be(
+                "No short volume data found for GME in the specified date range (stored history spans 2026-04-06 to 2026-04-20). Adjust the date range."
+            );
+    }
+
+    // Delisted long before the default window, so only the stored span tells the caller which range has rows.
+    [Fact]
+    public async Task GetShortVolume_EndedListingInTheDefaultRange_NamesTheStoredSpan()
+    {
+        EquityIssuer ended = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "GONE",
+            Active: false,
+            DelistedOn: new DateOnly(2021, 3, 31),
+            Name: "Gone Corp",
+            Cik: "0000009001"
+        );
+        DbContext.Add(ended);
+        AddVolume(ended, new DateOnly(2021, 1, 4));
+        AddVolume(ended, new DateOnly(2021, 3, 30));
+        await DbContext.SaveChangesAsync();
+
+        var result = await Sut().GetShortVolume(ended.Presentation.Listing.Id.ToString());
+
+        result
+            .Should()
+            .EndWith(
+                "No short volume data found for GONE in the specified date range (stored history spans 2021-01-04 to 2021-03-30). Adjust the date range."
+            );
     }
 
     [Fact]

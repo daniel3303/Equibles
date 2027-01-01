@@ -90,7 +90,9 @@ public class ShortVolumeImportServiceCollisionRowHealTests : ParadeDbMcpTestBase
         var scopeFactory = ServiceScopeSubstitute.Create(
             (typeof(EquityIssuerRepository), new EquityIssuerRepository(DbContext)),
             (typeof(EquityListingRepository), new EquityListingRepository(DbContext)),
-            (typeof(DailyShortVolumeRepository), new DailyShortVolumeRepository(DbContext))
+            (typeof(DailyShortVolumeRepository), new DailyShortVolumeRepository(DbContext)),
+            (typeof(FinraImportPartitionRepository), new FinraImportPartitionRepository(DbContext)),
+            (typeof(FinraListingCoverageRepository), new FinraListingCoverageRepository(DbContext))
         );
         return new ShortVolumeImportService(
             scopeFactory,

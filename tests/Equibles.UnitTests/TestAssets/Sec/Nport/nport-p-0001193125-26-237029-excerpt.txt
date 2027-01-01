@@ -1,0 +1,89 @@
+<?xml version="1.0" encoding="UTF-8"?><edgarSubmission xmlns="http://www.sec.gov/edgar/nport" xmlns:com="http://www.sec.gov/edgar/common" xmlns:ncom="http://www.sec.gov/edgar/nportcommon" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <headerData>
+    <submissionType>NPORT-P</submissionType>
+  </headerData>
+  <formData>
+    <genInfo>
+      <regName>Pursuit Asset-Based Income Fund</regName>
+      <regFileNumber>811-24051</regFileNumber>
+      <regCik>0002055004</regCik>
+      <regLei>5299008Q43OFQXP7EG53</regLei>
+      <regStreet1>235 West Galena Street</regStreet1>
+      <regCity>Milwaukee</regCity>
+      <regStateConditional regCountry="US" regState="US-WI"/>
+      <regZipOrPostalCode>53212</regZipOrPostalCode>
+      <regPhone>4142992000</regPhone>
+      <seriesName>Pursuit Asset-Based Income Fund</seriesName>
+      <seriesLei>5299008Q43OFQXP7EG53</seriesLei>
+      <repPdEnd>2026-03-31</repPdEnd>
+      <repPdDate>2026-03-31</repPdDate>
+      <isFinalFiling>N</isFinalFiling>
+    </genInfo>
+    <fundInfo>
+      <totAssets>76147259.360000000000</totAssets>
+      <totLiabs>17493507.880000000000</totLiabs>
+      <netAssets>58653751.480000000000</netAssets>
+    </fundInfo>
+    <invstOrSecs>
+      <invstOrSec>
+        <name>FAT Whole Business Securitization Jr. 2024-1</name>
+        <lei>N/A</lei>
+        <title>FAT Whole Business Securitization Jr. 2024-1</title>
+        <cusip>999999999</cusip>
+        <identifiers>
+          <ticker value="FAT224-1"/>
+        </identifiers>
+        <balance>1128889.40</balance>
+        <units>PA</units>
+        <curCd>USD</curCd>
+        <valUSD>1128889.40</valUSD>
+        <pctVal>1.9246670017</pctVal>
+        <payoffProfile>Long</payoffProfile>
+        <assetCat>LON</assetCat>
+        <issuerCat>CORP</issuerCat>
+        <invCountry>US</invCountry>
+        <isRestrictedSec>Y</isRestrictedSec>
+        <fairValLevel>3</fairValLevel>
+        <debtSec>
+          <maturityDt>2026-07-25</maturityDt>
+          <couponKind>None</couponKind>
+          <annualizedRt>16.90</annualizedRt>
+          <isDefault>Y</isDefault>
+          <areIntrstPmntsInArrs>Y</areIntrstPmntsInArrs>
+          <isPaidKind>N</isPaidKind>
+        </debtSec>
+        <securityLending>
+          <isCashCollateral>N</isCashCollateral>
+          <isNonCashCollateral>N</isNonCashCollateral>
+          <isLoanByFund>N</isLoanByFund>
+        </securityLending>
+      </invstOrSec>
+      <invstOrSec>
+        <name>Fidelity Government Portfolio</name>
+        <lei>549300FQDFZGLUOCWN51</lei>
+        <title>Fidelity Government Portfolio, Class III</title>
+        <cusip>316175603</cusip>
+        <identifiers>
+          <isin value="US3161756032"/>
+          <ticker value="FCGXX"/>
+        </identifiers>
+        <balance>2875079.34</balance>
+        <units>PA</units>
+        <curCd>USD</curCd>
+        <valUSD>2875079.34</valUSD>
+        <pctVal>4.9017825245</pctVal>
+        <payoffProfile>Long</payoffProfile>
+        <assetCat>STIV</assetCat>
+        <issuerCat>RF</issuerCat>
+        <invCountry>US</invCountry>
+        <isRestrictedSec>N</isRestrictedSec>
+        <fairValLevel>1</fairValLevel>
+        <securityLending>
+          <isCashCollateral>N</isCashCollateral>
+          <isNonCashCollateral>N</isNonCashCollateral>
+          <isLoanByFund>N</isLoanByFund>
+        </securityLending>
+      </invstOrSec>
+    </invstOrSecs>
+  </formData>
+</edgarSubmission>

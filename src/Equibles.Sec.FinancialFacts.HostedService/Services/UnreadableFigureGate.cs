@@ -19,7 +19,7 @@ namespace Equibles.Sec.FinancialFacts.HostedService.Services;
 /// </summary>
 /// <remarks>
 /// Run it while the issuer is held (<see cref="BalanceSheetRefusalGate.Hold"/>). Rows are found by accession and
-/// European form, never by <see cref="FinancialFact.Source"/>, as in <see cref="PerShareScaleGate"/>.
+/// <see cref="EsefXbrlOwnership"/>.
 /// </remarks>
 [Service]
 public class UnreadableFigureGate
@@ -86,7 +86,6 @@ public class UnreadableFigureGate
                 var count = 0;
                 foreach (var figure in figures)
                     count += await Withdraw(dbContext, document, figure, cancellationToken);
-                await dbContext.SaveChangesAsync(cancellationToken);
                 await transaction.CommitAsync(cancellationToken);
                 return count;
             });
@@ -117,6 +116,7 @@ public class UnreadableFigureGate
         var perShare = filed.Unit?.EndsWith(PerShareSuffix, StringComparison.Ordinal) == true;
         var stored = dbContext
             .Set<FinancialFact>()
+            .Where(EsefXbrlOwnership.Fact)
             .Where(fact =>
                 fact.EquityIssuerId == document.EquityIssuerId
                 && fact.FinancialConcept.Taxonomy == taxonomy
@@ -128,15 +128,16 @@ public class UnreadableFigureGate
                 && fact.PeriodStart == filed.PeriodStart
                 && fact.PeriodEnd == filed.PeriodEnd
                 && fact.AccessionNumber == document.AccessionNumber
+                && (fact.DocumentId == null || fact.DocumentId == document.Id)
                 && fact.DimensionsKey == ""
                 && fact.Value == earlier
-                && DocumentType.Esef.Contains(fact.Form)
             );
         var rows = await stored.AsNoTracking().ToListAsync(cancellationToken);
         // Another gate may hold the same wrong value back and would store it again.
         var refused = await dbContext
             .Set<FinancialFactRefusal>()
             .AsNoTracking()
+            .Where(EsefXbrlOwnership.Refusal)
             .Where(row =>
                 row.EquityIssuerId == document.EquityIssuerId
                 && row.FinancialConcept.Taxonomy == taxonomy
@@ -145,27 +146,38 @@ public class UnreadableFigureGate
                 && row.PeriodStart == filed.PeriodStart
                 && row.PeriodEnd == filed.PeriodEnd
                 && row.AccessionNumber == document.AccessionNumber
+                && (row.DocumentId == null || row.DocumentId == document.Id)
                 && row.DimensionsKey == ""
                 && row.Value == earlier
                 && row.Rule != nameof(UnreadableFigureRule.UnreadableFigure)
             )
             .ToListAsync(cancellationToken);
-        var refusedIds = refused.Select(row => row.Id).ToList();
-        await stored.ExecuteDeleteAsync(cancellationToken);
-        await dbContext
-            .Set<FinancialFactRefusal>()
-            .Where(row => refusedIds.Contains(row.Id))
-            .ExecuteDeleteAsync(cancellationToken);
         var withdrawn = rows.Concat(refused.Select(row => row.ToFact()))
             .DistinctBy(fact => (fact.FinancialConceptId, fact.Unit))
             .ToList();
+        var count = 0;
         foreach (var fact in withdrawn)
-            await Record(dbContext, fact, figure, cancellationToken);
-        return withdrawn.Count;
+        {
+            if (await Record(dbContext, document, fact, figure, cancellationToken) == 0)
+                continue;
+            await stored.Where(row => row.Unit == fact.Unit).ExecuteDeleteAsync(cancellationToken);
+            var refusedIds = refused
+                .Where(row => row.Unit == fact.Unit)
+                .Select(row => row.Id)
+                .ToList();
+            await dbContext
+                .Set<FinancialFactRefusal>()
+                .Where(EsefXbrlOwnership.Refusal)
+                .Where(row => refusedIds.Contains(row.Id))
+                .ExecuteDeleteAsync(cancellationToken);
+            count++;
+        }
+        return count;
     }
 
-    private async Task Record(
+    private async Task<int> Record(
         EquiblesFinancialDbContext dbContext,
+        Document document,
         FinancialFact fact,
         UnreadableXbrlFigure figure,
         CancellationToken cancellationToken
@@ -174,6 +186,7 @@ public class UnreadableFigureGate
         // A row an older release stored again after an earlier withdrawal.
         await dbContext
             .Set<FinancialFactRefusal>()
+            .Where(EsefXbrlOwnership.Refusal)
             .Where(row =>
                 row.EquityIssuerId == fact.EquityIssuerId
                 && row.FinancialConceptId == fact.FinancialConceptId
@@ -181,43 +194,49 @@ public class UnreadableFigureGate
                 && row.PeriodStart == fact.PeriodStart
                 && row.PeriodEnd == fact.PeriodEnd
                 && row.AccessionNumber == fact.AccessionNumber
+                && (row.DocumentId == null || row.DocumentId == document.Id)
                 && row.DimensionsKey == ""
                 && row.Rule == nameof(UnreadableFigureRule.UnreadableFigure)
             )
             .ExecuteDeleteAsync(cancellationToken);
-        dbContext.Add(
-            new FinancialFactRefusal
-            {
-                EquityIssuerId = fact.EquityIssuerId,
-                FinancialConceptId = fact.FinancialConceptId,
-                DocumentId = fact.DocumentId,
-                Unit = fact.Unit,
-                PeriodType = fact.PeriodType,
-                PeriodStart = fact.PeriodStart,
-                PeriodEnd = fact.PeriodEnd,
-                Value = fact.Value,
-                FiscalYear = fact.FiscalYear,
-                FiscalPeriod = fact.FiscalPeriod,
-                Form = fact.Form,
-                FiledDate = fact.FiledDate,
-                AccessionNumber = fact.AccessionNumber,
-                Frame = fact.Frame,
-                DimensionsKey = fact.DimensionsKey,
-                Source = fact.Source,
-                Rule = nameof(UnreadableFigureRule.UnreadableFigure),
-                Evidence = JsonSerializer.Serialize(
-                    new
+        return await FinancialFactStorage
+            .InsertRefusals(
+                dbContext,
+                [
+                    new FinancialFactRefusal
                     {
-                        tag = figure.Fact.Tag,
-                        format = figure.Fact.FiledFormat,
-                        text = Sample(figure.Text),
-                        scale = figure.Fact.FiledScale,
-                    }
-                ),
-                EvaluatorVersion = Version,
-                RefusedAt = _timeProvider.GetUtcNow().UtcDateTime,
-            }
-        );
+                        EquityIssuerId = fact.EquityIssuerId,
+                        FinancialConceptId = fact.FinancialConceptId,
+                        DocumentId = fact.DocumentId,
+                        Unit = fact.Unit,
+                        PeriodType = fact.PeriodType,
+                        PeriodStart = fact.PeriodStart,
+                        PeriodEnd = fact.PeriodEnd,
+                        Value = fact.Value,
+                        FiscalYear = fact.FiscalYear,
+                        FiscalPeriod = fact.FiscalPeriod,
+                        Form = fact.Form,
+                        FiledDate = fact.FiledDate,
+                        AccessionNumber = fact.AccessionNumber,
+                        Frame = fact.Frame,
+                        DimensionsKey = fact.DimensionsKey,
+                        Source = fact.Source,
+                        Rule = nameof(UnreadableFigureRule.UnreadableFigure),
+                        Evidence = JsonSerializer.Serialize(
+                            new
+                            {
+                                tag = figure.Fact.Tag,
+                                format = figure.Fact.FiledFormat,
+                                text = Sample(figure.Text),
+                                scale = figure.Fact.FiledScale,
+                            }
+                        ),
+                        EvaluatorVersion = Version,
+                        RefusedAt = _timeProvider.GetUtcNow().UtcDateTime,
+                    },
+                ]
+            )
+            .RunAsync(cancellationToken);
     }
 
     /// <summary>The start of a printed text, short enough for a log line or a ledger row.</summary>

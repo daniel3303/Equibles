@@ -1,6 +1,6 @@
 namespace Equibles.Sec.FinancialFacts.BusinessLogic.Models;
 
-/// <summary>A filer concept's standard label, English when the package has one.</summary>
+/// <summary>A package concept and label, English when available. A presentation can request a specific label role.</summary>
 public class EsefConceptLabel
 {
     public string Namespace { get; init; }

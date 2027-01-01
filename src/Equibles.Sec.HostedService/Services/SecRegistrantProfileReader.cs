@@ -23,7 +23,11 @@ public class SecRegistrantProfileReader(
     ILogger<SecRegistrantProfileReader> logger
 )
 {
-    public async Task Store(EquityIssuer company, CompanyMetadata metadata)
+    public async Task Store(
+        EquityIssuer company,
+        CompanyMetadata metadata,
+        CancellationToken cancellationToken = default
+    )
     {
         var election = metadata.BdcElectionFiledOn;
         var withdrawal = metadata.BdcWithdrawalFiledOn;
@@ -41,10 +45,17 @@ public class SecRegistrantProfileReader(
         {
             try
             {
-                var history = await secEdgarClient.GetCompanyFilings(company.Cik);
+                var history = await secEdgarClient.GetCompanyFilings(
+                    company.Cik,
+                    cancellationToken: cancellationToken
+                );
                 election = SecRegistrantFilings.LatestBdcElection(history);
                 withdrawal = SecRegistrantFilings.LatestBdcWithdrawal(history);
                 historyReadOn = today;
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
             }
             catch (Exception ex)
             {

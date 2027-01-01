@@ -41,6 +41,11 @@ public sealed record ConvertedCusipChain(
         // A single verdict does not say whether another number traded between it and the main one.
         if (numbers.Count == 0)
             return new(First(hop) is { } first ? [first] : [], LateCusipChainStatus.Gap, last);
+        // The caller's walk passes only through numbers the issuer holds, and can find none. What was stored
+        // beyond it may be another issuer's by now, except a main number that follows at once. The next
+        // archive walk can tell.
+        if (numbers.Count > 1 && predecessor.Chain.Count < numbers.Count)
+            return new(numbers, LateCusipChainStatus.Gap, last);
         return Reaching(numbers, last, mainCusip);
     }
 
@@ -94,6 +99,10 @@ public sealed record ConvertedCusipChain(
             return disputed;
         if (numbers.Count == 0)
             return new([], LateCusipChainStatus.Gap, last);
+        // The walk ends before a number that went to another issuer, and a stored chain does not. That
+        // issuer's number is never the live one here.
+        if (mainCusip != null && numbers.Any(number => !walk.Knows(number.Cusip)))
+            return disputed;
         return Reaching(walk.Extend(numbers), last, mainCusip);
     }
 

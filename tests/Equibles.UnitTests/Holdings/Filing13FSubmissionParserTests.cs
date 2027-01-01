@@ -84,6 +84,26 @@ public class Filing13FSubmissionParserTests
         filing.Holdings[1].PutCall.Should().Be("PUT");
     }
 
+    [Fact]
+    public void CompleteSubmission_ReDisseminatedEntry_PreservesFormTypeAndStatedFilingDate()
+    {
+        var reListed = new EdgarDailyIndexEntry
+        {
+            Cik = Entry.Cik,
+            AccessionNumber = Entry.AccessionNumber,
+            DateFiled = new DateOnly(2026, 8, 25),
+            StatedFilingDate = new DateOnly(2026, 8, 3),
+            FormType = "13F-HR",
+        };
+
+        var filing = Filing13FSubmissionParser.Parse(Submission, reListed, new())?.Filing;
+
+        filing.Should().NotBeNull();
+        filing.FormType.Should().Be("13F-HR");
+        filing.FilingDate.Should().Be(new DateOnly(2026, 8, 25));
+        filing.StatedFilingDate.Should().Be(new DateOnly(2026, 8, 3));
+    }
+
     [Theory]
     [InlineData("</SEC-DOCUMENT>", "")]
     [InlineData("<tableEntryTotal>2", "<tableEntryTotal>3")]

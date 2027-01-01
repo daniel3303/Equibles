@@ -90,7 +90,7 @@ public class RevenueBreakdownTools
     )]
     public Task<string> GetRevenueBreakdown(
         [Description(
-            "Stock ticker symbol (e.g., AAPL, MSFT); a listing on another exchange is MIC:TICKER (XPAR:AIR)."
+            "Stock ticker symbol (e.g., AAPL, MSFT); a listing on another exchange is MIC:TICKER (XPAR:AIR). A US listing's ID also works."
         )]
             string ticker,
         [Description("Most recent fiscal years to include (default 8, max 12)")]
@@ -285,7 +285,8 @@ public class RevenueBreakdownTools
                 return result.ToString();
             },
             "GetRevenueBreakdown",
-            $"ticker: {FactMarkdown.Clean(ticker)}"
+            $"ticker: {FactMarkdown.Clean(ticker)}",
+            lead: ListingIdLead.For(_commonStockRepository, ticker)
         );
     }
 

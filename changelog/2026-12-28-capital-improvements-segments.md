@@ -1,0 +1,3 @@
+### Added
+
+- Read a company's segment capital expenditures where its filing tags them as payments for capital improvements (`StoredRevenueEvidenceLoader` with `RevenueBreakdownMeasure.CapitalExpenditures`). Snap-on's FY2025 segments add up to their reported subtotal of 73.5M, 2.5M below the 76.0M on its cash-flow statement, where the loader returned nothing. The figures keep their own tag, sign and precision, and are read only for the exact period and currency the statement shows them in, where it presents the tag as its one line of capital expenditures, the company states no total under the usual tags for the period, and the filing states no operating segments under them for the same dates.

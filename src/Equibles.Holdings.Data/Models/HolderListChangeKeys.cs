@@ -29,6 +29,35 @@ public static class HolderListChangeKeys
     /// </summary>
     public const string Filings = "institutional_filings";
 
+    /// <summary>
+    /// InstitutionalFiling emptied by TRUNCATE, which names no rows; every other write to it moves
+    /// the <see cref="QuarterFilings"/> keys of the report dates it touched alongside
+    /// <see cref="Filings"/>.
+    /// </summary>
+    public const string FilingsTruncated = "institutional_filings:truncated";
+
+    /// <summary>
+    /// Prefix of the catalog revision emitted by the digest read for the per-quarter filing
+    /// triggers.
+    /// </summary>
+    public const string QuarterFilersTriggerGeneration =
+        "institutional_filings:trigger-generation:";
+
+    /// <summary>
+    /// Distinct prefix for the per-quarter InstitutionalFiling triggers so legacy binaries checking
+    /// <see cref="TriggerPrefix"/> (<see cref="TriggerCount"/>) keep their exact trigger count.
+    /// </summary>
+    public const string QuarterFilersTriggerPrefix = "QuarterFilersChange_";
+
+    /// <summary>
+    /// One quarter's InstitutionalFiling rows: a statement on InstitutionalFiling moves the key of
+    /// every report date whose rows it inserted, deleted or changed. The trigger uses the same date
+    /// format and maps PostgreSQL infinities back to the corresponding <see cref="DateOnly"/>
+    /// bounds.
+    /// </summary>
+    public static string QuarterFilings(DateOnly reportDate) =>
+        "institutional_filings:" + reportDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+
     /// <summary>InstitutionalHolder, gating its content hash like <see cref="Filings"/>.</summary>
     public const string Holders = "institutional_holders";
 

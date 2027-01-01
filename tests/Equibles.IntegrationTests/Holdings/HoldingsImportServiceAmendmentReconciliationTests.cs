@@ -330,4 +330,74 @@ public class HoldingsImportServiceAmendmentReconciliationTests : IAsyncLifetime
         orig.TotalValue.Should().Be(50_000);
         orig.IsAmendment.Should().BeFalse();
     }
+
+    [Fact]
+    public async Task ImportDataSet_RestatedBook_RecordsWhenEveryFilingWasMade()
+    {
+        // Filer 1582681's three filings for 2026-06-30 as SEC's data set lists them. The import
+        // keeps the restatement alone; the original's date survives only as a submission.
+        EquityIssuer stock = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Id: Guid.NewGuid(),
+            Ticker: "AAPL",
+            Name: "Apple Inc",
+            Cik: "0000320193",
+            Cusip: "037833100"
+        );
+        using (var seed = FreshContext())
+        {
+            seed.Set<EquityIssuer>().Add(stock);
+            await seed.SaveChangesAsync();
+        }
+        const string infoHeader =
+            "ACCESSION_NUMBER\tCUSIP\tSSHPRNAMT\tSSHPRNAMTTYPE\tPUTCALL\tINVESTMENTDISCRETION\tVOTING_AUTH_SOLE\tVOTING_AUTH_SHARED\tVOTING_AUTH_NONE\tTITLEOFCLASS\tOTHERMANAGER\n";
+        using var archive = BuildArchive(
+            (
+                "SUBMISSION.tsv",
+                "SUBMISSIONTYPE\tACCESSION_NUMBER\tFILING_DATE\tPERIODOFREPORT\tCIK\n"
+                    + "13F-HR/A\t0001582681-26-000010\t24-AUG-2026\t30-JUN-2026\t0001582681\n"
+                    + "13F-HR/A\t0001582681-26-000009\t17-AUG-2026\t30-JUN-2026\t0001582681\n"
+                    + "13F-HR\t0001582681-26-000008\t03-AUG-2026\t30-JUN-2026\t0001582681\n"
+            ),
+            (
+                "COVERPAGE.tsv",
+                "ACCESSION_NUMBER\tISAMENDMENT\tAMENDMENTTYPE\tFILINGMANAGER_NAME\n"
+                    + "0001582681-26-000010\tY\tRESTATEMENT\tFund\n"
+                    + "0001582681-26-000009\tY\tNEW HOLDINGS\tFund\n"
+                    + "0001582681-26-000008\t\t\tFund\n"
+            ),
+            (
+                "INFOTABLE.tsv",
+                infoHeader
+                    + "0001582681-26-000008\t037833100\t1000\tSH\t\tSOLE\t1000\t0\t0\tCOM\t\n"
+                    + "0001582681-26-000010\t037833100\t250\tSH\t\tSOLE\t250\t0\t0\tCOM\t\n"
+            )
+        );
+        var sut = CreateImporter(
+            PriceProviderReturning(new() { [(stock.Id, null, new DateOnly(2026, 6, 30))] = 100m })
+        );
+
+        await sut.ImportDataSet(archive, new DateOnly(2024, 1, 1), CancellationToken.None);
+        // A replay of the same archive records nothing twice.
+        await sut.ImportDataSet(archive, new DateOnly(2024, 1, 1), CancellationToken.None);
+
+        using var verify = FreshContext();
+        (await verify.Set<InstitutionalFiling>().SingleAsync())
+            .AccessionNumber.Should()
+            .Be("0001582681-26-000010");
+        var submissions = await verify
+            .Set<Form13FSubmission>()
+            .OrderBy(row => row.FilingDate)
+            .ToListAsync();
+        submissions
+            .Select(row => (row.FilingDate, row.IsAmendment))
+            .Should()
+            .Equal(
+                (new DateOnly(2026, 8, 3), false),
+                (new DateOnly(2026, 8, 17), true),
+                (new DateOnly(2026, 8, 24), true)
+            );
+        submissions
+            .Should()
+            .OnlyContain(row => row.FilerCik == "1582681" && row.DataSetFileName == null);
+    }
 }

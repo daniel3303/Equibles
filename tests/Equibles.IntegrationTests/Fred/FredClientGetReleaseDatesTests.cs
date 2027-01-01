@@ -69,6 +69,47 @@ public class FredClientGetReleaseDatesTests
         handler.Requests.Should().HaveCount(1);
         handler.Requests[0].RequestUri!.Query.Should().Contain("release_id=10");
         handler.Requests[0].RequestUri!.Query.Should().Contain("realtime_start=2026-01-01");
+        handler
+            .Requests[0]
+            .RequestUri!.Query.Should()
+            .Contain("include_release_dates_with_no_data=true")
+            .And.NotContain("realtime_end");
+    }
+
+    // The history backfill asks for a closed past window and realized dates alone.
+    [Fact]
+    public async Task GetReleaseDates_RealizedOnlyWithRealtimeEnd_SendsBothOnEveryPage()
+    {
+        var page1 = """
+            {"count":2,"offset":0,"limit":1000,"release_dates":[{"release_id":10,"date":"2020-01-14"}]}
+            """;
+        var page2 = """
+            {"count":2,"offset":1,"limit":1000,"release_dates":[{"release_id":10,"date":"2020-02-13"}]}
+            """;
+        var handler = new ScriptedHandler(page1, page2);
+        var options = Options.Create(new FredOptions { ApiKey = "test-key" });
+        var sut = new FredClient(
+            new HttpClient(handler),
+            Substitute.For<ILogger<FredClient>>(),
+            options
+        );
+
+        var result = await sut.GetReleaseDates(
+            10,
+            new DateOnly(2020, 1, 1),
+            new DateOnly(2026, 11, 30),
+            includeDatesWithNoData: false
+        );
+
+        result.Select(d => d.Date).Should().Equal("2020-01-14", "2020-02-13");
+        handler.Requests.Should().HaveCount(2);
+        handler
+            .Requests.Should()
+            .OnlyContain(request =>
+                request.RequestUri!.Query.Contains("include_release_dates_with_no_data=false")
+                && request.RequestUri.Query.Contains("realtime_start=2020-01-01")
+                && request.RequestUri.Query.Contains("realtime_end=2026-11-30")
+            );
     }
 
     private sealed class ScriptedHandler : HttpMessageHandler
