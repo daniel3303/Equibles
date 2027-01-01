@@ -421,7 +421,7 @@ public class XbrlFactsExtractionWorkerSelectDueDocumentsTests
         );
 
         due.Should().Equal(copy);
-        XbrlFactExtractionService.BeginAttempt(copy, copy.XbrlCalendarEvidenceFingerprint);
+        XbrlFactExtractionService.BeginAttempt(copy, null, Entitlement(due, copy)).Should().BeTrue();
         copy.XbrlFactsAttempts.Should().Be(0);
         copy.XbrlFactsVersion = XbrlFactExtractionService.CurrentVersion;
         due.Should().BeEmpty();
@@ -459,7 +459,7 @@ public class XbrlFactsExtractionWorkerSelectDueDocumentsTests
         );
 
         due.Should().Equal(copy, json);
-        XbrlFactExtractionService.BeginAttempt(copy, copy.XbrlCalendarEvidenceFingerprint);
+        XbrlFactExtractionService.BeginAttempt(copy, null, Entitlement(due, copy)).Should().BeTrue();
         copy.XbrlFactsAttempts.Should().Be(0);
         copy.XbrlFactsVersion = XbrlFactExtractionService.CurrentVersion;
         due.Should().Equal(json);
@@ -505,7 +505,10 @@ public class XbrlFactsExtractionWorkerSelectDueDocumentsTests
         due.Should().Equal(shared, currency, both);
         foreach (var document in due.ToList())
         {
-            XbrlFactExtractionService.BeginAttempt(document, null, listed.Contains(document.Id));
+            XbrlFactExtractionService
+                .BeginAttempt(document, null, Entitlement(due, document))
+                .Should()
+                .BeTrue();
             document.XbrlFactsAttempts.Should().Be(0);
             document.XbrlFactsVersion = XbrlFactExtractionService.CurrentVersion;
         }
@@ -661,7 +664,11 @@ public class XbrlFactsExtractionWorkerSelectDueDocumentsTests
         report.XbrlFactsAttempts = Document.MaxXbrlFactsAttempts;
         report.XbrlCalendarEvidenceFingerprint = "before";
 
-        XbrlFactExtractionService.BeginAttempt(report, "after");
+        // The calendar settles it, whatever a replay owes the report.
+        XbrlFactExtractionService
+            .BeginAttempt(report, "after", AttemptEntitlement.Unknown)
+            .Should()
+            .BeTrue();
 
         report.XbrlFactsVersion.Should().Be(0);
         report.XbrlFactsAttempts.Should().Be(0);
@@ -702,21 +709,38 @@ public class XbrlFactsExtractionWorkerSelectDueDocumentsTests
         report.XbrlFactsAttempts = attempts;
         report.XbrlFactsAttemptVersion = attemptVersion;
 
-        XbrlFactExtractionService.BeginAttempt(report, null, currencyDue);
+        var due = XbrlFactsExtractionWorker.SelectDueDocuments(
+            new[] { report }.AsQueryable(),
+            Checkpoints(),
+            Array.Empty<IssuerSecurityRegistration>().AsQueryable(),
+            NoCoverCounts,
+            perShareCurrencyReplay: currencyDue ? [report.Id] : []
+        );
 
+        var begins = XbrlFactExtractionService.BeginAttempt(
+            report,
+            null,
+            Entitlement(due, report)
+        );
+
+        // Without any left the report is not read, and keeps the stamp a later replay goes by.
+        begins.Should().Be(expected < Document.MaxXbrlFactsAttempts);
         report.XbrlFactsAttempts.Should().Be(expected);
-        report.XbrlFactsAttemptVersion.Should().Be(XbrlFactExtractionService.CurrentVersion);
+        report
+            .XbrlFactsAttemptVersion.Should()
+            .Be(begins ? XbrlFactExtractionService.CurrentVersion : attemptVersion);
         report.XbrlFactsVersion.Should().Be(version);
     }
 
-    // Without the currency list only a European report with some tries spent before that replay waits. Each other row is
-    // a report whose tries are renewed, untouched or gone whatever the list says, or that the list never names.
+    // Without the currency list only a European report with some tries spent before that replay waits, unless another
+    // replay owes it new ones. Each other row is a report whose tries are renewed, untouched or gone whatever the list
+    // says, or that the list never names. No checkpoint is no new calendar.
     [Theory]
     [InlineData("EsefAnnualReport", XbrlType.JsonXbrl, 24, 4, 25, "known", true)]
     [InlineData("EsefReport", XbrlType.JsonXbrl, 24, 1, 26, "known", true)]
     [InlineData("EsefAnnualReport", XbrlType.InlineIxbrl, 23, 4, 24, "known", true)]
     [InlineData("EsefAnnualReport", null, 23, 4, 26, "known", true)]
-    [InlineData("EsefAnnualReport", XbrlType.JsonXbrl, 24, 4, 25, null, false)]
+    [InlineData("EsefAnnualReport", XbrlType.JsonXbrl, 24, 4, 25, null, true)]
     [InlineData("EsefAnnualReport", XbrlType.JsonXbrl, 24, 4, 25, "changed", false)]
     [InlineData("EsefAnnualReport", XbrlType.JsonXbrl, 23, 4, 24, "known", false)]
     [InlineData("EsefAnnualReport", XbrlType.InlineIxbrl, 22, 4, 23, "known", false)]
@@ -726,7 +750,7 @@ public class XbrlFactsExtractionWorkerSelectDueDocumentsTests
     [InlineData("EsefAnnualReport", XbrlType.JsonXbrl, 27, 4, 26, "known", false)]
     [InlineData("TenK", XbrlType.InlineIxbrl, 24, 4, 25, "known", false)]
     [InlineData("TwentyF", XbrlType.InlineIxbrl, 18, 4, 25, "known", false)]
-    public void WithoutUnknownAllowance_OnlyAPartlySpentEuropeanReport_Waits(
+    public void WithUnknownAllowance_OnlyAPartlySpentEuropeanReport_Waits(
         string form,
         XbrlType? type,
         int version,
@@ -737,6 +761,7 @@ public class XbrlFactsExtractionWorkerSelectDueDocumentsTests
     )
     {
         var document = Filing(version, form, "2026-03-31");
+        document.XbrlStatus = XbrlCaptureStatus.Captured;
         document.XbrlType = type;
         document.XbrlFactsAttempts = attempts;
         document.XbrlFactsAttemptVersion = attemptVersion;
@@ -746,20 +771,42 @@ public class XbrlFactsExtractionWorkerSelectDueDocumentsTests
             EquityIssuerId = IssuerId,
             CalendarEvidenceFingerprint = calendar,
         };
+        // The stored rows name it for the replays of versions 24 and 25, which reach no report tried since.
+        var others = XbrlFactsExtractionWorker.SelectDueDocuments(
+            new[] { document }.AsQueryable(),
+            Checkpoints(),
+            Array.Empty<IssuerSecurityRegistration>().AsQueryable(),
+            NoCoverCounts,
+            perShareScaleReplay: [document.Id],
+            jsonPerShareReplay: new[] { document }
+                .Where(d =>
+                    d.XbrlType == XbrlType.JsonXbrl
+                    && d.XbrlFactsAttemptVersion
+                        < XbrlFactExtractionService.JsonPerShareReplayVersion
+                )
+                .Select(d => d.Id)
+                .AsQueryable()
+        );
+        var owed = Entitlement(others, document);
 
-        XbrlFactsExtractionWorker
-            .WithoutUnknownAllowance(
+        var unknown = XbrlFactsExtractionWorker
+            .WithUnknownAllowance(
                 new[] { document }.AsQueryable(),
                 new[] { checkpoint }.AsQueryable()
             )
-            .Any()
-            .Should()
-            .Be(!waits);
+            .Any();
 
-        // What waits is exactly what a reading would not give new tries for unless the list says so.
-        XbrlFactExtractionService.BeginAttempt(document, calendar);
-        if (waits)
-            document.XbrlFactsAttempts.Should().Be(attempts);
+        (unknown && owed != AttemptEntitlement.Due).Should().Be(waits);
+        // What waits is exactly what an unknown answer leaves as it is.
+        if (!waits)
+            return;
+        XbrlFactExtractionService
+            .BeginAttempt(document, calendar, AttemptEntitlement.Unknown)
+            .Should()
+            .BeFalse();
+        document.XbrlFactsAttempts.Should().Be(attempts);
+        document.XbrlFactsAttemptVersion.Should().Be(attemptVersion);
+        document.XbrlCalendarEvidenceFingerprint.Should().Be("known");
     }
 
     [Fact]
@@ -768,35 +815,44 @@ public class XbrlFactsExtractionWorkerSelectDueDocumentsTests
         var document = Filing(0, "TenQ", "2019-03-01");
         document.XbrlFactsAttempts = Document.MaxXbrlFactsAttempts;
 
-        XbrlFactExtractionService.BeginAttempt(document, null);
+        var due = XbrlFactsExtractionWorker.SelectDueDocuments(
+            new[] { document }.AsQueryable(),
+            Array.Empty<FinancialFactsSyncStatus>().AsQueryable(),
+            Array.Empty<IssuerSecurityRegistration>().AsQueryable(),
+            NoCoverCounts
+        );
+
+        XbrlFactExtractionService
+            .BeginAttempt(document, null, Entitlement(due, document))
+            .Should()
+            .BeTrue();
         document.XbrlFactsAttempts.Should().Be(0);
 
         // The evidence is still missing, so this version stops at the limit too, for good.
         document.XbrlFactsAttempts = Document.MaxXbrlFactsAttempts;
-        XbrlFactsExtractionWorker
-            .SelectDueDocuments(
-                new[] { document }.AsQueryable(),
-                Array.Empty<FinancialFactsSyncStatus>().AsQueryable(),
-                Array.Empty<IssuerSecurityRegistration>().AsQueryable(),
-                NoCoverCounts
-            )
+        due.Should().BeEmpty();
+        XbrlFactExtractionService
+            .BeginAttempt(document, null, Entitlement(due, document))
             .Should()
-            .BeEmpty();
-        XbrlFactExtractionService.BeginAttempt(document, null);
+            .BeFalse();
         document.XbrlFactsAttempts.Should().Be(Document.MaxXbrlFactsAttempts);
     }
 
-    // An event has no scan to go by. It leaves the currency replay's new attempts in place, and once they are partly
-    // spent another event adds none.
+    // The three answers for a report with four tries spent. Only "due" renews them, once: after the stamp neither an old
+    // answer nor an unknown one matters, as no replay gives tries past version 28. An unknown one before it stops the read.
     [Theory]
-    [InlineData(25, false, 0)]
-    [InlineData(25, true, 4)]
-    [InlineData(27, false, 4)]
-    [InlineData(28, false, 4)]
-    [InlineData(29, false, 4)]
-    public void BeginAttempt_PartlySpentJsonReplay_LosesItsCountOnlyWhileTheCurrencyMayBeInDoubt(
+    [InlineData(25, AttemptEntitlement.Due, true, 0)]
+    [InlineData(25, AttemptEntitlement.NotDue, true, 4)]
+    [InlineData(25, AttemptEntitlement.Unknown, false, 4)]
+    [InlineData(27, AttemptEntitlement.Unknown, false, 4)]
+    [InlineData(28, AttemptEntitlement.Due, true, 4)]
+    [InlineData(28, AttemptEntitlement.Unknown, true, 4)]
+    [InlineData(29, AttemptEntitlement.Due, true, 4)]
+    [InlineData(30, AttemptEntitlement.NotDue, true, 4)]
+    public void BeginAttempt_PartlySpentReport_FollowsTheAnswerOnce(
         int attemptVersion,
-        bool currencySettled,
+        AttemptEntitlement entitlement,
+        bool begins,
         int attempts
     )
     {
@@ -804,13 +860,28 @@ public class XbrlFactsExtractionWorkerSelectDueDocumentsTests
         report.XbrlType = XbrlType.JsonXbrl;
         report.XbrlFactsAttempts = 4;
         report.XbrlFactsAttemptVersion = attemptVersion;
+        report.XbrlCalendarEvidenceFingerprint = "known";
 
-        XbrlFactExtractionService.BeginAttempt(report, null, currencySettled);
-        XbrlFactExtractionService.BeginAttempt(report, null, currencySettled);
+        XbrlFactExtractionService.BeginAttempt(report, null, entitlement).Should().Be(begins);
 
         report.XbrlFactsAttempts.Should().Be(attempts);
-        report.XbrlFactsAttemptVersion.Should().Be(XbrlFactExtractionService.CurrentVersion);
+        report
+            .XbrlFactsAttemptVersion.Should()
+            .Be(
+                begins
+                    ? Math.Max(attemptVersion, XbrlFactExtractionService.CurrentVersion)
+                    : attemptVersion
+            );
         report.XbrlFactsVersion.Should().Be(24);
+        report.XbrlCalendarEvidenceFingerprint.Should().Be("known");
+
+        // A second delivery brings the answer of before the first one's stamp.
+        report.XbrlFactsAttempts = Document.MaxXbrlFactsAttempts;
+        XbrlFactExtractionService
+            .BeginAttempt(report, null, entitlement)
+            .Should()
+            .BeFalse();
+        report.XbrlFactsAttempts.Should().Be(Document.MaxXbrlFactsAttempts);
     }
 
     [Fact]
@@ -1076,6 +1147,12 @@ public class XbrlFactsExtractionWorkerSelectDueDocumentsTests
             .Should()
             .Equal(gaveUp);
     }
+
+    // What AttemptEntitlementReader answers for a document when its lists are the ones this selection was given.
+    private static AttemptEntitlement Entitlement(IQueryable<Document> due, Document document) =>
+        AttemptEntitlementReader.OwedAttempts(due).Contains(document)
+            ? AttemptEntitlement.Due
+            : AttemptEntitlement.NotDue;
 
     private static readonly IQueryable<FinancialFact> NoCoverCounts = Array
         .Empty<FinancialFact>()

@@ -5,7 +5,10 @@ using Microsoft.EntityFrameworkCore;
 
 namespace Equibles.Sec.FinancialFacts.HostedService.Services;
 
-/// <summary>Guards publication and the later attempt stamp against a replaced or reopened report.</summary>
+/// <summary>
+/// Guards publication of a European report's facts against a replaced or reopened report.
+/// <see cref="ExtractionAttempt.TrySave"/> holds the later attempt stamp to the same conditions.
+/// </summary>
 public static class EsefExtractionAttempt
 {
     // BeginAttempt changes the tracked counters and fingerprint before parsing. Compare the
@@ -48,47 +51,5 @@ public static class EsefExtractionAttempt
                 && row.XbrlFactsAttemptVersion == loaded.XbrlFactsAttemptVersion
                 && row.XbrlCalendarEvidenceFingerprint == loaded.XbrlCalendarEvidenceFingerprint
             );
-    }
-
-    /// <summary>
-    /// Save only the attempt fields of a tracked ESEF document, on success, failure or deferral.
-    /// Detaches the document so a subsequent batch save cannot overwrite a concurrent correction.
-    /// Returns false if the document changed.
-    /// </summary>
-    public static async Task<bool> TrySave(
-        EquiblesFinancialDbContext db,
-        Document document,
-        CancellationToken cancellationToken
-    )
-    {
-        var entry = db.Entry(document);
-        if (document.DocumentType?.IsEsef() != true || entry.State == EntityState.Detached)
-            throw new InvalidOperationException("Expected a tracked European report.");
-        try
-        {
-            return await Unchanged(db, document, db)
-                    .ExecuteUpdateAsync(
-                        setters =>
-                            setters
-                                .SetProperty(row => row.XbrlFactsVersion, document.XbrlFactsVersion)
-                                .SetProperty(
-                                    row => row.XbrlFactsAttempts,
-                                    document.XbrlFactsAttempts
-                                )
-                                .SetProperty(
-                                    row => row.XbrlFactsAttemptVersion,
-                                    document.XbrlFactsAttemptVersion
-                                )
-                                .SetProperty(
-                                    row => row.XbrlCalendarEvidenceFingerprint,
-                                    document.XbrlCalendarEvidenceFingerprint
-                                ),
-                        cancellationToken
-                    ) == 1;
-        }
-        finally
-        {
-            entry.State = EntityState.Detached;
-        }
     }
 }

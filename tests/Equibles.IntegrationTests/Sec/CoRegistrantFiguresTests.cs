@@ -140,7 +140,9 @@ public class CoRegistrantFiguresTests(ParadeDbFixture fixture) : IAsyncLifetime
         Guid[] due = [parentCopy, subsidiaryCopy, currency, both];
         reads.Should().BeEquivalentTo(due.Select(id => documents[id].XbrlContentId.Value));
         foreach (var id in due)
-            (documents[id].XbrlFactsVersion, documents[id].XbrlFactsAttempts).Should().Be((28, 0));
+            (documents[id].XbrlFactsVersion, documents[id].XbrlFactsAttempts)
+                .Should()
+                .Be((XbrlFactExtractionService.CurrentVersion, 0));
         foreach (var id in new[] { unrelated, unshared })
             (
                 documents[id].XbrlFactsVersion,

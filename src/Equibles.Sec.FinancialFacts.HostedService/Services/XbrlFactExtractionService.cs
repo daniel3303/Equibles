@@ -186,49 +186,56 @@ public class XbrlFactExtractionService
     public const int PrecisionReplayVersion = 19;
 
     /// <summary>
-    /// A changed company calendar makes the document unread. A new replay for this kind of
-    /// document gives it fresh attempts, including after a stop for missing evidence.
+    /// The newest version whose replay gives a document new attempts. A cover title is read with the attempts a filing
+    /// has left, so a version that only reads titles leaves this one alone.
     /// </summary>
-    /// <param name="perShareCurrencyDue">
-    /// Whether <see cref="PerShareCurrencyReplay"/> lists the document. Its stored rows decide that, so only a caller
-    /// that scanned them knows.
-    /// </param>
-    public static void BeginAttempt(
+    internal const int NewAttemptsVersion = RegistrantReplayVersion;
+
+    /// <summary>
+    /// Whether some replay may still owe the document attempts beyond those it has spent. Its stored rows decide which
+    /// (<see cref="AttemptEntitlementReader"/>); for any other document there is nothing to look up.
+    /// </summary>
+    internal static bool MayBeOwedAttempts(Document document) =>
+        document.XbrlFactsAttempts > 0
+        && document.XbrlFactsVersion < NewAttemptsVersion
+        && document.XbrlFactsAttemptVersion < NewAttemptsVersion;
+
+    /// <summary>
+    /// Starts one reading and returns true, or returns false and leaves the document as it is when it must not be read
+    /// now: it has no attempts left, or nobody knows whether a replay owes it new ones. A changed company calendar makes
+    /// the document unread and gives it new attempts whatever the answer, as the calendar alone settles that; a missing
+    /// one is no change. Being due for a reading gives none.
+    /// </summary>
+    /// <param name="entitlement">What <see cref="AttemptEntitlementReader"/> answered for the document as it is now.</param>
+    public static bool BeginAttempt(
         Document document,
         string calendarFingerprint,
-        bool perShareCurrencyDue = false
+        AttemptEntitlement entitlement
     )
     {
-        if (document.XbrlCalendarEvidenceFingerprint != calendarFingerprint)
+        var calendarChanged =
+            calendarFingerprint != null
+            && document.XbrlCalendarEvidenceFingerprint != calendarFingerprint;
+        // An answer given before the last attempt was stamped must not give the same attempts twice.
+        var mayBeOwed = MayBeOwedAttempts(document);
+        if (calendarChanged)
         {
             document.XbrlFactsAttempts = 0;
             document.XbrlFactsVersion = 0;
+            document.XbrlCalendarEvidenceFingerprint = calendarFingerprint;
         }
-        document.XbrlCalendarEvidenceFingerprint = calendarFingerprint;
-        if (document.XbrlFactsAttemptVersion < AllowanceVersion(document, perShareCurrencyDue))
+        else if (mayBeOwed && entitlement == AttemptEntitlement.Unknown)
+            return false;
+        else if (mayBeOwed && entitlement == AttemptEntitlement.Due)
             document.XbrlFactsAttempts = 0;
-        document.XbrlFactsAttemptVersion = CurrentVersion;
-    }
-
-    // The newest version that owes the document fresh attempts. An unrelated SEC replay must not replenish what a
-    // European report has left, so a replay that reaches European reports is named here with whom it reaches. A newer
-    // full-corpus replay still applies to every report.
-    private static int AllowanceVersion(Document document, bool perShareCurrencyDue)
-    {
-        if (document.DocumentType?.IsEsef() != true)
-            return CurrentVersion;
-        var json = document.XbrlType == XbrlType.JsonXbrl;
-        var version = json ? JsonPerShareReplayVersion : MinorUnitReplayVersion;
-        // The refusal replay reaches only an inline report left without tries.
-        if (
-            !json
-            && document.XbrlFactsVersion < EsefRefusalReplayVersion
-            && document.XbrlFactsAttempts >= Document.MaxXbrlFactsAttempts
-        )
-            version = EsefRefusalReplayVersion;
-        if (perShareCurrencyDue && document.XbrlFactsVersion < PerShareCurrencyVersion)
-            version = PerShareCurrencyVersion;
-        return Math.Max(TargetedReplayFloor, version);
+        else if (document.XbrlFactsAttempts >= Document.MaxXbrlFactsAttempts)
+            return false;
+        // Another process may already run a newer version.
+        document.XbrlFactsAttemptVersion = Math.Max(
+            document.XbrlFactsAttemptVersion,
+            CurrentVersion
+        );
+        return true;
     }
 
     /// <summary>
@@ -271,7 +278,7 @@ public class XbrlFactExtractionService
     /// <see cref="CurrentVersion"/> rerun only when they are recent or lagging 10-Q/10-K filings,
     /// or standalone instances.
     /// The next full-corpus bump sets this equal to <see cref="CurrentVersion"/>, which retires the
-    /// targeted replay.
+    /// targeted replay. It gives no new attempts: a document reruns with those it has left.
     /// </summary>
     public const int TargetedReplayFloor = 8;
 

@@ -1,0 +1,596 @@
+using System.Data.Common;
+using Equibles.CommonStocks.Data.Models;
+using Equibles.Data;
+using Equibles.IntegrationTests.Helpers;
+using Equibles.Media.BusinessLogic;
+using Equibles.Sec.Data.Models;
+using Equibles.Sec.FinancialFacts.Data.Enums;
+using Equibles.Sec.FinancialFacts.Data.Models;
+using Equibles.Sec.FinancialFacts.HostedService.Services;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.Extensions.DependencyInjection;
+using NSubstitute;
+using Xunit;
+using File = Equibles.Media.Data.Models.File;
+
+namespace Equibles.IntegrationTests.Sec;
+
+// Which reports get new attempts, through the real worker and the notification path, against a real store.
+public partial class PerShareScaleGateTests
+{
+    private const int Max = Document.MaxXbrlFactsAttempts;
+
+    // A filing several companies make grants one budget at version 28. A stored "Common" title asks for a read and
+    // grants none, alone or beside that replay.
+    [Theory]
+    [InlineData(0, 25, Max - 1, true, false, Max)]
+    [InlineData(0, 25, Max - 1, true, true, Max)]
+    [InlineData(27, 27, Max, true, true, Max)]
+    [InlineData(27, 27, Max, true, false, Max)]
+    [InlineData(26, 28, Max - 1, true, true, 1)]
+    [InlineData(26, 28, Max, true, true, 0)]
+    [InlineData(26, 29, Max - 1, true, false, 1)]
+    [InlineData(26, 26, Max - 1, false, true, 1)]
+    [InlineData(26, 27, Max - 1, false, true, 1)]
+    [InlineData(0, 25, Max - 1, false, false, 1)]
+    public async Task Replay_SharedFiling_GrantsOneBudgetAndATitleNone(
+        int version,
+        int attemptVersion,
+        int attempts,
+        bool shared,
+        bool title,
+        int reads
+    )
+    {
+        var filing = await SeedQuarterly(shared, title);
+        await SetAttempts(filing, version, attempts, attemptVersion);
+
+        await FailUntilNothingIsDue(filing, reads);
+    }
+
+    // A notification can arrive late or twice, and its read can fail. Together with the sweep the report gets what the
+    // currency replay owes it once, and nothing when the replay leaves it out. An inline report without any attempt
+    // left from before version 26 gets its own from the refusal replay.
+    [Theory]
+    [InlineData(XbrlType.JsonXbrl, Max - 1, 25, true, Max)]
+    [InlineData(XbrlType.JsonXbrl, Max, 25, true, Max)]
+    [InlineData(XbrlType.JsonXbrl, Max - 1, 26, true, Max)]
+    [InlineData(XbrlType.JsonXbrl, Max - 1, 27, true, 1)]
+    [InlineData(XbrlType.JsonXbrl, Max, 27, true, 0)]
+    [InlineData(XbrlType.JsonXbrl, Max - 1, 25, false, 1)]
+    [InlineData(XbrlType.JsonXbrl, Max, 25, false, 0)]
+    [InlineData(XbrlType.InlineIxbrl, Max - 1, 25, true, Max)]
+    [InlineData(XbrlType.InlineIxbrl, Max, 26, true, Max)]
+    [InlineData(XbrlType.InlineIxbrl, Max - 1, 26, false, 1)]
+    [InlineData(XbrlType.InlineIxbrl, Max, 26, false, 0)]
+    [InlineData(XbrlType.InlineIxbrl, Max, 25, false, Max)]
+    public async Task Notification_EuropeanReport_SpendsWithTheSweepWhatTheReplaysOwe(
+        XbrlType type,
+        int attempts,
+        int attemptVersion,
+        bool currencyInDoubt,
+        int reads
+    )
+    {
+        var report = await PreviousJsonRead();
+        report.XbrlType = type;
+        await SetAttempts(report, 24, attempts, attemptVersion);
+        if (!currencyInDoubt)
+            await SettleCurrency(report, "EUR");
+
+        (await ReadsOfNotificationsAndSweeps(report)).Should().Be(reads);
+
+        (await Attempts(report)).Version.Should().Be(24);
+        (await Attempts(report)).Attempts.Should().Be(Max);
+    }
+
+    [Theory]
+    [InlineData(0, 25, Max - 1, true, Max)]
+    [InlineData(0, 25, Max, true, Max)]
+    [InlineData(0, 25, Max - 1, false, 1)]
+    [InlineData(0, 25, Max, false, 0)]
+    [InlineData(26, 28, Max - 1, true, 1)]
+    [InlineData(26, 28, Max, true, 0)]
+    public async Task Notification_QuarterlyReport_GetsTheSharedFilingBudgetOnce(
+        int version,
+        int attemptVersion,
+        int attempts,
+        bool shared,
+        int reads
+    )
+    {
+        var filing = await SeedQuarterly(shared, title: true);
+        await SetAttempts(filing, version, attempts, attemptVersion);
+
+        (await ReadsOfNotificationsAndSweeps(filing)).Should().Be(reads);
+
+        (await Attempts(filing)).Attempts.Should().Be(Max);
+    }
+
+    private async Task<int> ReadsOfNotificationsAndSweeps(Document report)
+    {
+        var reads = 0;
+        for (var delivery = 0; delivery < 2; delivery++)
+            reads += await DeliverFailing(report) ? 1 : 0;
+        await using var reader = Fixture.CreateDbContext();
+        // The sweep reads each batch in a scope of its own, which never saw the report before the notifications.
+        await using var sweep = Fixture.CreateDbContext();
+        await Worker(reader, FailingFor(report, () => reads++), sweep: sweep).Run();
+        await Worker(reader, FailingFor(report, () => reads++), sweep: sweep).Run();
+        for (var delivery = 0; delivery < 2; delivery++)
+            reads += await DeliverFailing(report) ? 1 : 0;
+        return reads;
+    }
+
+    // Without an answer a notification leaves the report to the sweep: no read, no attempt, no stamp.
+    [Theory]
+    [InlineData("failure")]
+    [InlineData("archived")]
+    [InlineData("not captured")]
+    [InlineData("gone")]
+    public async Task Read_NoAnswerToHave_IsUnknownAndLeavesTheReport(string cause)
+    {
+        var report = await PreviousJsonRead();
+        await SetAttempts(report, 24, Max - 1, 25);
+        var commands = new LookupCommands { Fails = cause == "failure" };
+        await using var context = Fixture.CreateDbContext(options =>
+            options.AddInterceptors(commands)
+        );
+        if (cause == "archived")
+            DbContext.Add(
+                new SecArchiveDocument
+                {
+                    DocumentId = report.Id,
+                    AccessionNumber = "0000000001-26-000001",
+                    FilerCik = "1",
+                    Form = "20-F",
+                }
+            );
+        if (cause == "not captured")
+            report.XbrlStatus = XbrlCaptureStatus.NotPresent;
+        await DbContext.SaveChangesAsync();
+
+        var answer = await Entitlements(context)
+            .Read(cause == "gone" ? Guid.NewGuid() : report.Id, CancellationToken.None);
+
+        answer.Should().Be(AttemptEntitlement.Unknown);
+        XbrlFactExtractionService.BeginAttempt(report, null, answer).Should().BeFalse();
+        DbContext.Entry(report).State.Should().Be(EntityState.Unchanged);
+    }
+
+    [Fact]
+    public async Task Read_Cancelled_IsNoAnswer()
+    {
+        var report = await PreviousJsonRead();
+        using var stop = new CancellationTokenSource();
+        await using var context = Fixture.CreateDbContext();
+        await stop.CancelAsync();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            Entitlements(context).Read(report.Id, stop.Token)
+        );
+    }
+
+    // A document nothing was spent on costs one command, and a batch as many as one report.
+    [Fact]
+    public async Task Find_MoreReports_AsksNoMoreCommands()
+    {
+        var json = await PreviousJsonRead();
+        await SetAttempts(json, 24, Max - 1, 25);
+        var inline = await Seed(2022, Right().Build(Lei));
+        await SetAttempts(inline, 24, Max - 1, 25);
+        var filing = await SeedQuarterly(shared: true, title: true);
+        await SetAttempts(filing, 0, Max - 1, 25);
+        var fresh = await SeedUnread(2021);
+        var commands = new LookupCommands();
+        await using var context = Fixture.CreateDbContext(options =>
+            options.AddInterceptors(commands)
+        );
+        async Task<(AttemptEntitlements Found, int Commands)> Find(params Document[] asked)
+        {
+            commands.Count = 0;
+            var found = await AttemptEntitlementReader.Find(
+                context,
+                asked.Select(document => document.Id).ToList(),
+                currencyScanned: true,
+                CancellationToken.None
+            );
+            return (found, commands.Count);
+        }
+
+        (await Find(fresh)).Commands.Should().Be(1);
+        (await Find(filing)).Commands.Should().Be(2);
+        var one = await Find(json);
+        var all = await Find(json, inline, filing, fresh);
+
+        all.Commands.Should().Be(one.Commands);
+        all.Found.Of(json.Id).Should().Be(AttemptEntitlement.Due);
+        all.Found.Of(inline.Id).Should().Be(AttemptEntitlement.NotDue);
+        all.Found.Of(filing.Id).Should().Be(AttemptEntitlement.Due);
+        all.Found.Of(fresh.Id).Should().Be(AttemptEntitlement.NotDue);
+    }
+
+    // The sweep reads filings without spent attempts without asking anything. One it cannot get an answer for waits for
+    // the next cycle as it is, and does not hold up the others.
+    [Fact]
+    public async Task Replay_LookupFails_TheReportWaitsAndTheOthersAreRead()
+    {
+        var json = await PreviousJsonRead();
+        await SetAttempts(json, 24, Max - 1, 25);
+        var behind = await SeedUnread(2022);
+        var commands = new LookupCommands { Fails = true };
+        await using var sweep = Fixture.CreateDbContext(options =>
+            options.AddInterceptors(commands)
+        );
+        await using var reader = Fixture.CreateDbContext();
+        var failures = 0;
+        var worker = Worker(reader, FailingFor(json, () => failures++), sweep: sweep);
+
+        await worker.Run();
+
+        commands.Count.Should().Be(1);
+        failures.Should().Be(0);
+        (await Attempts(json)).Should().Be((24, Max - 1, 25));
+        (await ReadVersion(behind)).Should().Be(XbrlFactExtractionService.CurrentVersion);
+
+        commands.Fails = false;
+        await worker.Run();
+
+        failures.Should().Be(Max);
+    }
+
+    [Fact]
+    public async Task Replay_NothingSpent_AsksNothing()
+    {
+        var reports = new[] { await SeedUnread(2022), await SeedUnread(2021) };
+        var commands = new LookupCommands { Fails = true };
+        await using var sweep = Fixture.CreateDbContext(options =>
+            options.AddInterceptors(commands)
+        );
+        await using var reader = Fixture.CreateDbContext();
+
+        await Worker(reader, StoredFiles(), batchSize: 10, sweep: sweep).Run();
+
+        commands.Count.Should().Be(0);
+        foreach (var report in reports)
+            (await ReadVersion(report)).Should().Be(XbrlFactExtractionService.CurrentVersion);
+    }
+
+    // A stored "Common" makes even a European report due. It can prove no title and gives no attempts, so it does not
+    // let the report spend its last one while nobody knows what the currency replay owes it.
+    [Fact]
+    public async Task Replay_CurrencyScanFails_ATitleDoesNotReleaseAEuropeanReport()
+    {
+        var json = await PreviousJsonRead();
+        DbContext.Add(
+            new IssuerSecurityRegistration
+            {
+                EquityIssuerId = json.EquityIssuerId,
+                TradingSymbol = "PLAIN",
+                Title = "Common",
+                AccessionNumber = json.AccessionNumber,
+                FiledDate = json.ReportingDate,
+            }
+        );
+        await SetAttempts(json, 24, Max - 1, 25);
+        var scan = new ScanStages { Failing = ScanStage.Currency };
+        await using var sweep = Fixture.CreateDbContext(options => options.AddInterceptors(scan));
+        await using var reader = Fixture.CreateDbContext();
+        var failures = 0;
+
+        await Worker(reader, FailingFor(json, () => failures++), sweep: sweep).Run();
+
+        failures.Should().Be(0);
+        (await Attempts(json)).Should().Be((24, Max - 1, 25));
+    }
+
+    // Two processes read one filing at its last attempt. One of them records it.
+    [Fact]
+    public async Task TrySave_TwoProcessesAtTheLastAttempt_RecordOneFailure()
+    {
+        var filing = await SeedQuarterly(shared: false, title: false);
+        await SetAttempts(filing, 0, Max - 2, XbrlFactExtractionService.CurrentVersion);
+        await using var first = Fixture.CreateDbContext();
+        await using var second = Fixture.CreateDbContext();
+        var copies = new List<(EquiblesFinancialDbContext Db, Document Document)>();
+        foreach (var db in new[] { first, second })
+        {
+            var copy = await db.Set<Document>().SingleAsync(d => d.Id == filing.Id);
+            XbrlFactExtractionService
+                .BeginAttempt(copy, null, AttemptEntitlement.NotDue)
+                .Should()
+                .BeTrue();
+            XbrlFactExtractionService.FailAttempt(copy, new TimeoutException());
+            copies.Add((db, copy));
+        }
+
+        var saved = await Task.WhenAll(
+            copies.Select(copy =>
+                ExtractionAttempt.TrySave(copy.Db, copy.Document, CancellationToken.None)
+            )
+        );
+
+        saved.Count(won => won).Should().Be(1);
+        foreach (var (db, _) in copies)
+            await db.SaveChangesAsync();
+        (await Attempts(filing))
+            .Should()
+            .Be((0, Max - 1, XbrlFactExtractionService.CurrentVersion));
+    }
+
+    [Fact]
+    public async Task Replay_CancelledDuringASecFiling_LeavesNoStamp()
+    {
+        var filing = await SeedQuarterly(shared: true, title: true);
+        await SetAttempts(filing, 0, Max - 1, 25);
+        using var stop = new CancellationTokenSource();
+        var files = Substitute.For<IFileManager>();
+        files
+            .GetContent(Arg.Any<File>())
+            .Returns<Task<byte[]>>(_ =>
+            {
+                stop.Cancel();
+                throw new OperationCanceledException(stop.Token);
+            });
+        await using var reader = Fixture.CreateDbContext();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            Worker(reader, files).Run(stop.Token)
+        );
+
+        (await Attempts(filing)).Should().Be((0, Max - 1, 25));
+    }
+
+    // While the filing is read, a recapture replaces it, another process counts an attempt, or a correction sends it
+    // back. The late result belongs to a filing that is no longer there.
+    [Theory]
+    [InlineData("capture", true)]
+    [InlineData("capture", false)]
+    [InlineData("attempt", true)]
+    [InlineData("attempt", false)]
+    [InlineData("reset", true)]
+    [InlineData("reset", false)]
+    public async Task Replay_FilingChangedDuringTheRead_KeepsTheNewerState(string change, bool fails)
+    {
+        var filing = await SeedQuarterly(shared: false, title: false);
+        await SetAttempts(filing, 0, 1, XbrlFactExtractionService.CurrentVersion);
+        var replaced = false;
+        var files = Substitute.For<IFileManager>();
+        files
+            .GetContent(Arg.Any<File>())
+            .Returns(async call =>
+            {
+                if (!replaced)
+                {
+                    replaced = true;
+                    await using var other = Fixture.CreateDbContext();
+                    var row = other.Set<Document>().Where(d => d.Id == filing.Id);
+                    await (
+                        change switch
+                        {
+                            "capture" => row.ExecuteUpdateAsync(set =>
+                                set.SetProperty(d => d.XbrlContentId, filing.ContentId)
+                                    .SetProperty(d => d.XbrlFactsAttempts, Max)
+                            ),
+                            "attempt" => row.ExecuteUpdateAsync(set =>
+                                set.SetProperty(d => d.XbrlFactsAttempts, Max)
+                            ),
+                            _ => row.ExecuteUpdateAsync(set =>
+                                set.SetProperty(d => d.XbrlFactsVersion, 7)
+                                    .SetProperty(d => d.XbrlFactsAttempts, Max)
+                            ),
+                        }
+                    );
+                }
+                return fails ? [1, 2, 3] : ((File)call[0]).FileContent.Bytes;
+            });
+        await using var reader = Fixture.CreateDbContext();
+
+        await Worker(reader, files).Run();
+
+        (await Attempts(filing))
+            .Should()
+            .Be((change == "reset" ? 7 : 0, Max, XbrlFactExtractionService.CurrentVersion));
+        await files.Received(1).GetContent(Arg.Any<File>());
+    }
+
+    // Company Facts has no checkpoint for the issuer. That is no new calendar: the attempts and the evidence of the
+    // last read stay.
+    [Fact]
+    public async Task Replay_MissingCalendarCheckpoint_LeavesTheReadAndItsFingerprint()
+    {
+        var json = await PreviousJsonRead();
+        await SettleCurrency(json, "EUR");
+        json.XbrlCalendarEvidenceFingerprint = "known";
+        await SetAttempts(json, 24, Max - 1, 27);
+
+        await FailUntilNothingIsDue(json, 1);
+
+        json.XbrlCalendarEvidenceFingerprint.Should().Be("known");
+    }
+
+    // A newer worker beside this one has already stamped the filing.
+    [Fact]
+    public async Task Replay_AttemptOfANewerVersion_IsNeverStampedLower()
+    {
+        var filing = await SeedQuarterly(shared: true, title: true);
+        await SetAttempts(filing, 0, Max - 1, XbrlFactExtractionService.CurrentVersion + 1);
+
+        await FailUntilNothingIsDue(filing, 1);
+
+        filing.XbrlFactsAttemptVersion.Should().Be(XbrlFactExtractionService.CurrentVersion + 1);
+    }
+
+    // Another report contradicts the JSON one by a thousand, which version 22 reads for. Attempts spent at 22 or 23 stay
+    // spent: the hundredfold replay of version 24 and the disputed lines of 25 do not reach it.
+    [Theory]
+    [InlineData(21, Max - 1, Max)]
+    [InlineData(22, Max - 1, 1)]
+    [InlineData(23, Max - 1, 1)]
+    public async Task Replay_ThousandfoldJson_IsNotRenewedByTheHundredfoldReplay(
+        int attemptVersion,
+        int attempts,
+        int reads
+    )
+    {
+        var right = await Seed(2024, Right().Build(Lei));
+        await Stamp(right);
+        var json = await Seed(2025, Json(2024, "1470"), XbrlType.JsonXbrl);
+        await StoreConcept();
+        await Store(right, 2024, 1.47m, FinancialFactSource.FilingXbrl);
+        await Store(json, 2024, 1470m, FinancialFactSource.FilingXbrl);
+        await SettleCurrency(json, "EUR");
+        await SetAttempts(json, 21, attempts, attemptVersion);
+        (await Due()).Should().Equal(json.Id);
+
+        await FailUntilNothingIsDue(json, reads);
+    }
+
+    // The scan listed both reports. Reading the first settles the second's currency, so the list is out of date when its
+    // turn comes: it gives no attempts and spends none.
+    [Theory]
+    [InlineData(Max)]
+    [InlineData(Max - 2)]
+    public async Task Replay_ListedReportSettledBeforeItsTurn_IsLeftAlone(int attempts)
+    {
+        var listed = await Seed(2024, Right().Build(Lei));
+        var first = await Seed(2025, Right().Build(Lei));
+        await StoreConcept();
+        await Store(listed, 2024, 1.47m, FinancialFactSource.FilingXbrl);
+        await SetAttempts(listed, 26, attempts, 25);
+        (await CurrencyDue()).Should().Contain(listed.Id);
+        var reads = 0;
+        var files = Substitute.For<IFileManager>();
+        files
+            .GetContent(Arg.Any<File>())
+            .Returns(async call =>
+            {
+                if (((File)call[0]).Id == listed.XbrlContentId)
+                {
+                    reads++;
+                    return [1, 2, 3];
+                }
+                await SettleCurrency(listed, "EUR");
+                return [1, 2, 3];
+            });
+        await using var sweep = Fixture.CreateDbContext();
+        await using var reader = Fixture.CreateDbContext();
+        await SetAttempts(first, 0, Max - 1, XbrlFactExtractionService.CurrentVersion);
+
+        await Worker(reader, files, sweep: sweep).Run();
+
+        reads.Should().Be(0);
+        (await Attempts(listed)).Should().Be((26, attempts, 25));
+    }
+
+    // The failed currency scan says nothing of SEC filings. One owed the shared-filing replay and one with a title to
+    // prove are read, each with the attempts it is due.
+    [Fact]
+    public async Task Replay_CurrencyScanFails_SecFilingsAreStillRead()
+    {
+        var shared = await SeedQuarterly(shared: true, title: false);
+        await SetAttempts(shared, 0, Max - 1, 25);
+        var titled = await SeedQuarterly(shared: false, title: true, year: 2024);
+        await SetAttempts(titled, 27, Max - 1, 27);
+        var scan = new ScanStages { Failing = ScanStage.Currency };
+        await using var sweep = Fixture.CreateDbContext(options => options.AddInterceptors(scan));
+        await using var reader = Fixture.CreateDbContext();
+        var reads = new List<Guid?>();
+        var broken = new HashSet<Guid?> { shared.XbrlContentId, titled.XbrlContentId };
+
+        await Worker(reader, RecordedFiles(reads, broken), sweep: sweep).Run();
+
+        reads.Count(id => id == shared.XbrlContentId).Should().Be(Max);
+        reads.Count(id => id == titled.XbrlContentId).Should().Be(1);
+    }
+
+    private async Task<Document> SeedQuarterly(bool shared, bool title, int year = 2025)
+    {
+        var filing = await Seed(year, Right().Build(Lei));
+        filing.DocumentType = DocumentType.TenQ;
+        filing.AccessionNumber = $"0000811156-{year % 100}-000032";
+        if (shared)
+        {
+            var other = new EquityIssuer { Name = "Other registrant" };
+            DbContext.Add(
+                new Document
+                {
+                    Issuer = other,
+                    Content = StoredFile("copy", [0x20]),
+                    DocumentType = DocumentType.TenQ,
+                    ReportingForDate = filing.ReportingForDate,
+                    ReportingDate = filing.ReportingDate,
+                    AccessionNumber = filing.AccessionNumber,
+                    XbrlStatus = XbrlCaptureStatus.Captured,
+                    XbrlFactsVersion = XbrlFactExtractionService.CurrentVersion,
+                }
+            );
+        }
+        if (title)
+            DbContext.Add(
+                new IssuerSecurityRegistration
+                {
+                    EquityIssuerId = filing.EquityIssuerId,
+                    TradingSymbol = $"PLAIN{year}",
+                    Title = "Common",
+                    AccessionNumber = filing.AccessionNumber,
+                    FiledDate = filing.ReportingDate,
+                }
+            );
+        await DbContext.SaveChangesAsync();
+        return filing;
+    }
+
+    // What the commercial consumer does with one notification of a report whose file cannot be read: whether it opened it.
+    private async Task<bool> DeliverFailing(Document report)
+    {
+        await using var context = Fixture.CreateDbContext();
+        var document = await context.Set<Document>().SingleAsync(d => d.Id == report.Id);
+        if (
+            !XbrlFactExtractionService.BeginAttempt(
+                document,
+                await context
+                    .Set<FinancialFactsSyncStatus>()
+                    .Where(status => status.EquityIssuerId == document.EquityIssuerId)
+                    .Select(status => status.CalendarEvidenceFingerprint)
+                    .SingleOrDefaultAsync(),
+                await Entitlements(context).Read(document.Id, CancellationToken.None)
+            )
+        )
+            return false;
+        XbrlFactExtractionService.FailAttempt(document, new TimeoutException());
+        (await ExtractionAttempt.TrySave(context, document, CancellationToken.None))
+            .Should()
+            .BeTrue();
+        return true;
+    }
+
+    private static AttemptEntitlementReader Entitlements(EquiblesFinancialDbContext context) =>
+        new(
+            ServiceScopeSubstitute.Create((typeof(EquiblesFinancialDbContext), context)),
+            NullLogger<AttemptEntitlementReader>()
+        );
+
+    // Counts the commands of a context that only looks up, or the lookup's first ones on the sweep's, and can fail them.
+    private sealed class LookupCommands : DbCommandInterceptor
+    {
+        public int Count { get; set; }
+        public bool Fails { get; set; }
+
+        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+            DbCommand command,
+            CommandEventData eventData,
+            InterceptionResult<DbDataReader> result,
+            CancellationToken cancellationToken = default
+        )
+        {
+            if (Fails && !command.CommandText.Contains(AttemptEntitlementReader.QueryTag))
+                return ValueTask.FromResult(result);
+            Count++;
+            return Fails
+                ? throw new TimeoutException("The lookup took too long.")
+                : ValueTask.FromResult(result);
+        }
+    }
+}

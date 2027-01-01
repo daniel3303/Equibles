@@ -98,7 +98,7 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
         if (_perShareScaleReplay != null)
             return;
         // What an earlier scan listed before it failed may be out of date by now. A stage this one does not complete must
-        // read as unknown (WithoutUnknownAllowance), not as that older answer.
+        // read as unknown (HeldForTheCurrencyScan), not as that older answer.
         _jsonPerShareReplay = null;
         _perShareCurrencyReplay = null;
         try
@@ -251,6 +251,8 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
         // keep sending each other back never hold the cycle.
         var onlySentBack = false;
         var sentBackRead = new List<Guid>();
+        // Left as they are until the next cycle, so one that cannot be read now never takes the place of one that can.
+        var held = await HeldForTheCurrencyScan(stoppingToken);
 
         while (!stoppingToken.IsCancellationRequested)
         {
@@ -298,9 +300,8 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
                     json,
                     _perShareCurrencyReplay
                 );
-            // Null means the scan failed, not that it found nothing.
-            if (_perShareCurrencyReplay == null)
-                due = WithoutUnknownAllowance(due, checkpoints);
+            if (held.Count > 0)
+                due = due.Where(d => !held.Contains(d.Id));
             var batch = await due.OrderByDescending(d => d.ReportingDate)
                 .Take(batchSize)
                 .ToListAsync(stoppingToken);
@@ -312,6 +313,10 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
                 onlySentBack = true;
                 continue;
             }
+            var entitlements = await ReadEntitlements(db, batch, stoppingToken);
+            // A scan's list is only a lead. Without the stored rows behind it, a report has to be due on other grounds.
+            if (DropOutdatedLeads(entitlements))
+                continue;
             if (onlySentBack)
                 sentBackRead.AddRange(batch.Select(d => d.Id));
 
@@ -329,11 +334,17 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
             {
                 stoppingToken.ThrowIfCancellationRequested();
                 fingerprints.TryGetValue(document.EquityIssuerId, out var fingerprint);
-                XbrlFactExtractionService.BeginAttempt(
-                    document,
-                    fingerprint,
-                    _perShareCurrencyReplay?.Contains(document.Id) == true
-                );
+                if (
+                    !XbrlFactExtractionService.BeginAttempt(
+                        document,
+                        fingerprint,
+                        entitlements.Of(document.Id)
+                    )
+                )
+                {
+                    held.Add(document.Id);
+                    continue;
+                }
                 try
                 {
                     extracted += await extractionService.Extract(document, stoppingToken);
@@ -385,15 +396,14 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
                         $"documentId: {document.Id}, accession: {document.AccessionNumber}"
                     );
                 }
-                // Flushes this scope's change tracker, which must only ever hold
-                // the Document batch (plus lazily-loaded navigations): the
-                // extraction service confines all fact/dimension writes to its
-                // own scoped contexts, so this save persists exactly the
-                // version/attempt stamps. Keep it that way.
-                if (document.DocumentType?.IsEsef() == true)
-                    await EsefExtractionAttempt.TrySave(db, document, stoppingToken);
-                else
-                    await documentRepository.SaveChanges();
+                // The extraction service confines all fact/dimension writes to its
+                // own scoped contexts, so the version/attempt stamps are all there
+                // is to save here. Keep it that way.
+                if (!await ExtractionAttempt.TrySave(db, document, stoppingToken))
+                    Logger.LogInformation(
+                        "Document {DocumentId} changed while it was read; what is stored now stays.",
+                        document.Id
+                    );
             }
 
             Logger.LogInformation(
@@ -409,35 +419,130 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
         }
     }
 
+    // What the replays owe the documents of a batch with attempts spent. Asks nothing when none of them could be owed any.
+    private async Task<AttemptEntitlements> ReadEntitlements(
+        EquiblesFinancialDbContext db,
+        List<Document> batch,
+        CancellationToken stoppingToken
+    )
+    {
+        var answers = batch.ToDictionary(d => d.Id, _ => AttemptEntitlement.NotDue);
+        var known = new AttemptEntitlements(answers, [], [], []);
+        var spent = batch
+            .Where(XbrlFactExtractionService.MayBeOwedAttempts)
+            .Select(d => d.Id)
+            .ToList();
+        if (spent.Count == 0)
+            return known;
+        var found = await FindEntitlements(
+            db,
+            spent,
+            currencyScanned: _perShareCurrencyReplay != null,
+            stoppingToken
+        );
+        foreach (var id in spent)
+            answers[id] = found?.Of(id) ?? AttemptEntitlement.Unknown;
+        return (found ?? known) with { Answers = answers };
+    }
+
+    // Null when the lookup failed, which leaves every document it asked for unknown.
+    private async Task<AttemptEntitlements> FindEntitlements(
+        EquiblesFinancialDbContext db,
+        List<Guid> documentIds,
+        bool currencyScanned,
+        CancellationToken stoppingToken
+    )
+    {
+        try
+        {
+            return await AttemptEntitlementReader.Find(
+                db,
+                documentIds,
+                currencyScanned,
+                stoppingToken
+            );
+        }
+        catch (Exception ex)
+            when (ex is not OperationCanceledException || !stoppingToken.IsCancellationRequested)
+        {
+            Logger.LogWarning(
+                ex,
+                "Could not look up what the replays owe {Count} document(s); they wait for the next cycle.",
+                documentIds.Count
+            );
+            await ErrorReporter.Report(
+                ErrorSource,
+                "XbrlFactsExtraction.AttemptEntitlement",
+                ex,
+                string.Empty
+            );
+            return null;
+        }
+    }
+
+    private bool DropOutdatedLeads(AttemptEntitlements entitlements)
+    {
+        var dropped = 0;
+        foreach (var id in entitlements.ComparedReports)
+        {
+            if (!entitlements.ScaleLeads.Contains(id) && _perShareScaleReplay?.Remove(id) == true)
+                dropped++;
+            if (
+                !entitlements.CurrencyLeads.Contains(id)
+                && _perShareCurrencyReplay?.Remove(id) == true
+            )
+                dropped++;
+        }
+        return dropped > 0;
+    }
+
     // A report with some tries spent may be owed new ones by the currency replay. Read without knowing, it could spend
     // its last one, and the stamp of that read would then hide what the replay owed it for good. So it waits, unchanged,
-    // for a scan that succeeds. One whose tries BeginAttempt renews anyway does not: a changed calendar (compared as
-    // there) or a version its last attempt came before (XbrlFactExtractionService.AllowanceVersion, spelled out for EF).
-    internal static IQueryable<Document> WithoutUnknownAllowance(
-        IQueryable<Document> due,
+    // for a scan that succeeds, unless another replay owes it new ones anyway.
+    private async Task<List<Guid>> HeldForTheCurrencyScan(CancellationToken stoppingToken)
+    {
+        // Null means the scan failed, not that it found nothing.
+        if (_perShareCurrencyReplay != null)
+            return [];
+        await using var scope = ScopeFactory.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
+        var waiting = await WithUnknownAllowance(
+                scope.ServiceProvider.GetRequiredService<DocumentRepository>().GetLiveDocuments(),
+                db.Set<FinancialFactsSyncStatus>()
+            )
+            .Select(d => d.Id)
+            .ToListAsync(stoppingToken);
+        if (waiting.Count == 0)
+            return [];
+        var found = await FindEntitlements(
+            db,
+            waiting,
+            currencyScanned: false,
+            stoppingToken
+        );
+        return waiting.Where(id => found?.Of(id) != AttemptEntitlement.Due).ToList();
+    }
+
+    // The partly spent European reports the currency replay may reach. One with a changed calendar (compared as
+    // BeginAttempt does) gets new tries whatever that replay owes it.
+    internal static IQueryable<Document> WithUnknownAllowance(
+        IQueryable<Document> documents,
         IQueryable<FinancialFactsSyncStatus> checkpoints
     ) =>
-        due.Where(d =>
-            !(
-                (
-                    d.DocumentType == DocumentType.EsefAnnualReport
-                    || d.DocumentType == DocumentType.EsefReport
-                )
-                && d.XbrlFactsAttempts > 0
-                && d.XbrlFactsAttempts < Document.MaxXbrlFactsAttempts
-                && d.XbrlFactsVersion < XbrlFactExtractionService.PerShareCurrencyVersion
-                && d.XbrlFactsAttemptVersion < XbrlFactExtractionService.PerShareCurrencyVersion
-                && d.XbrlFactsAttemptVersion >= XbrlFactExtractionService.TargetedReplayFloor
-                && d.XbrlFactsAttemptVersion
-                    >= (
-                        d.XbrlType == XbrlType.JsonXbrl
-                            ? XbrlFactExtractionService.JsonPerShareReplayVersion
-                            : XbrlFactExtractionService.MinorUnitReplayVersion
-                    )
-                && checkpoints
-                    .Where(s => s.EquityIssuerId == d.EquityIssuerId)
-                    .Select(s => s.CalendarEvidenceFingerprint)
-                    .FirstOrDefault() == d.XbrlCalendarEvidenceFingerprint
+        documents.Where(d =>
+            d.XbrlStatus == XbrlCaptureStatus.Captured
+            && (
+                d.DocumentType == DocumentType.EsefAnnualReport
+                || d.DocumentType == DocumentType.EsefReport
+            )
+            && d.XbrlFactsAttempts > 0
+            && d.XbrlFactsAttempts < Document.MaxXbrlFactsAttempts
+            && d.XbrlFactsVersion < XbrlFactExtractionService.PerShareCurrencyVersion
+            && d.XbrlFactsAttemptVersion < XbrlFactExtractionService.PerShareCurrencyVersion
+            && !checkpoints.Any(s =>
+                s.EquityIssuerId == d.EquityIssuerId
+                && s.CalendarEvidenceFingerprint != null
+                && s.CalendarEvidenceFingerprint != d.XbrlCalendarEvidenceFingerprint
             )
         );
 
@@ -446,6 +551,8 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
     // Company Facts watermark (the documents a Company Facts gap can still affect), and standalone
     // instances. A whole-corpus re-drain would re-parse every captured filing for nothing. Every
     // captured periodic financial report below PrecisionReplayVersion reruns too, once.
+    // An arm that only asks for attempts left gives none. One that gives new ones also compares the version of the last
+    // attempt, which is how AttemptEntitlementReader tells them apart: write both tests as the other arms do.
     internal static IQueryable<Document> SelectDueDocuments(
         DocumentRepository documents,
         IQueryable<FinancialFactsSyncStatus> checkpoints,

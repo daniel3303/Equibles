@@ -975,6 +975,9 @@ public partial class PerShareScaleGateTests
         private static ScanStage? StageOf(DbCommand command)
         {
             var sql = command.CommandText;
+            // The lookup for a batch asks the same tables, after the scan.
+            if (sql.Contains(AttemptEntitlementReader.QueryTag))
+                return null;
             if (sql.Contains("\"ReportingDate\" DESC"))
                 return ScanStage.Selection;
             if (sql.Contains("\"FinancialFactRefusal\""))
