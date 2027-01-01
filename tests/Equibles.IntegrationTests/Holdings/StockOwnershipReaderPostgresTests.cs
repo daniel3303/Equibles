@@ -358,6 +358,40 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
         await AssertInsidersSummed(summed);
     }
 
+    // A whole title whose kind is open, because the newer row under its symbol is an unproven "Common", still names a
+    // possible class.
+    [Fact]
+    public async Task ClassWhoseWholeTitleIsInDoubt_KeepsInsidersUnsummed()
+    {
+        AddCoverCount(DbContext);
+        Equibles.TestSupport.EquityIssuerSeed.SetSecondaryTickers(_nvda, ["NVDAB"]);
+        var main = _nvda.Presentation.Listing.Security;
+        main.RegistrationType = ListedSecurityType.CommonShares;
+        main.RegistrationTitle = "Class A Common Stock";
+        var classB = _nvda.Securities.Single(security => security.Id != main.Id);
+        classB.RegistrationType = ListedSecurityType.CommonShares;
+        classB.RegistrationTitle = "Class B Common Stock";
+        classB.Listings.Single().Active = true;
+        DbContext.Add(classB);
+        DbContext.Add(
+            new IssuerSecurityRegistration
+            {
+                EquityIssuerId = _nvda.Id,
+                TradingSymbol = "NVDAB",
+                Title = "Common",
+                AccessionNumber = "newer",
+                FiledDate = Q2,
+            }
+        );
+        await DbContext.SaveChangesAsync();
+
+        (await RegistrationTypeRestamp.Apply(DbContext)).Should().Be(1);
+
+        await DbContext.Entry(classB).ReloadAsync();
+        classB.RegistrationType.Should().Be(ListedSecurityType.Other);
+        await AssertInsidersSummed(false);
+    }
+
     private async Task AssertInsidersSummed(bool summed)
     {
         var read = await Reader().Read(_nvda, "NVDA", complete: true);

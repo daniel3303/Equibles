@@ -385,13 +385,14 @@ public class XbrlFactExtractionServiceCoverListingsTests : ParadeDbMcpTestBase
     }
 
     // The kind goes with the lost title, also while another filing names the shares in full under the security's second
-    // symbol: that row does not say how the main line's title ends. It stays where the security's own title is a whole one.
+    // symbol: that row does not say how the main line's title ends. Where the security's own title is a whole one it goes
+    // too while the row under its symbol is an unproven "Common", and stays once that row is gone.
     [Theory]
     [InlineData("other row", true)]
     [InlineData("other row", false)]
     [InlineData("whole title", true)]
     [InlineData("whole title", false)]
-    public async Task Extract_CommonWithdrawnOrUnproven_KeepsOnlyTheKindOfAWholeTitle(
+    public async Task Extract_CommonWithdrawnOrUnproven_KeepsAWholeTitlesKindOnlyWithoutTheRow(
         string basis,
         bool withdrawn
     )
@@ -443,8 +444,37 @@ public class XbrlFactExtractionServiceCoverListingsTests : ParadeDbMcpTestBase
         security
             .RegistrationType.Should()
             .Be(
-                basis == "whole title" ? ListedSecurityType.CommonShares : ListedSecurityType.Other
+                basis == "whole title" && withdrawn
+                    ? ListedSecurityType.CommonShares
+                    : ListedSecurityType.Other
             );
+    }
+
+    // Reading the cover in full after its capture was lost gives the main line its title and its kind again.
+    [Fact]
+    public async Task Extract_CommonReadAgainInFull_BringsTheKindOfAWholeTitleBack()
+    {
+        var (stock, document) = await SeedTruncatedTitle("");
+        var capture = document.XbrlContent;
+        capture.FileContent.Bytes = GzipCompressor.Compress(
+            System.Text.Encoding.UTF8.GetBytes(CoverEnvelope(("C", "Common", "ACME", "NYSE")))
+        );
+        await ExtractAndStamp(document);
+        var main = stock.Presentation.Listing.Security;
+        main.RegistrationTitle = "Common Stock";
+        document.XbrlContent = null;
+        await DbContext.SaveChangesAsync();
+        await ExtractAndStamp(document);
+        await DbContext.Entry(main).ReloadAsync();
+        main.RegistrationType.Should().Be(ListedSecurityType.Other);
+        main.RegistrationTitle.Should().Be("Common Stock");
+
+        document.XbrlContent = capture;
+        document.XbrlStatus = XbrlCaptureStatus.Captured;
+        await DbContext.SaveChangesAsync();
+        await ExtractAndStamp(document);
+
+        await AssertSavedCommon(ListedSecurityType.CommonShares);
     }
 
     // The filing's new reading names the second class's symbol "Common Units". The class had its kind from the "Common"

@@ -28,6 +28,9 @@ public sealed record UsLineTitle(
     BareCommonTitleMatch Match
 )
 {
+    /// <summary>A bare "Common" that may be the start of a longer title, so it names no kind.</summary>
+    public bool IsUnprovenCommon => !IsReadInFull && BareCommonTitle.Is(Title);
+
     /// <summary>
     /// Every US listing of these issuers by its id, retired ones included. Proofs are read only for the issuers with a
     /// bare "Common" row, so a call over every issuer costs two queries and at most three small ones more.

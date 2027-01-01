@@ -1,5 +1,6 @@
 using Equibles.CommonStocks.Data.Models;
 using Equibles.Sec.FinancialFacts.BusinessLogic;
+using Equibles.Sec.FinancialFacts.Data.Models;
 using Equibles.Sec.FinancialFacts.Data.Registrations;
 using Microsoft.EntityFrameworkCore;
 
@@ -31,10 +32,19 @@ public static class RegistrationTypeRestamp
                 security.RegistrationType,
             })
             .ToListAsync(cancellationToken);
+        // BareCommonTitle.Is, spelled out for EF.
+        var commonRowIssuers = await dbContext
+            .Set<IssuerSecurityRegistration>()
+            .Where(row => row.Title.Trim().ToLower() == "common")
+            .Select(row => row.EquityIssuerId)
+            .ToHashSetAsync(cancellationToken);
         var titles = await UsLineTitle.LoadForSecurities(
             dbContext,
             stored
-                .Where(row => BareCommonTitle.Is(row.RegistrationTitle))
+                .Where(row =>
+                    BareCommonTitle.Is(row.RegistrationTitle)
+                    || commonRowIssuers.Contains(row.EquityIssuerId)
+                )
                 .Select(row => row.EquityIssuerId)
                 .Distinct()
                 .ToList(),
@@ -44,15 +54,18 @@ public static class RegistrationTypeRestamp
 
         foreach (var row in stored)
         {
-            var classified = ListedSecurityClassifier.Classify(row.RegistrationTitle);
+            var line = titles.GetValueOrDefault(row.Id);
+            var isBare = BareCommonTitle.Is(row.RegistrationTitle);
+            // A newer "Common" under the line's symbol decides over a whole title stored before it.
+            var classified =
+                !isBare && BareCommonTitle.Is(line?.Title)
+                    ? StoredRegistrationTitle.Classify(line)
+                    : ListedSecurityClassifier.Classify(row.RegistrationTitle);
             if (classified == row.RegistrationType)
                 continue;
             // Without proof the title names no kind, so what the security still has rests on something else. The line it
             // came from decides, as it does for a reader and for a kind taken back.
-            if (
-                BareCommonTitle.Is(row.RegistrationTitle)
-                && StoredRegistrationTitle.Classify(titles.GetValueOrDefault(row.Id)) != classified
-            )
+            if (isBare && StoredRegistrationTitle.Classify(line) != classified)
                 continue;
             // Conditioned on the values just read, so a filing extracted meanwhile keeps its own stamp.
             restamped += await securities

@@ -242,6 +242,7 @@ public class NCenPerShareReaderTests : IAsyncLifetime
     [InlineData("older copy")]
     [InlineData("duplicate")]
     [InlineData("retired sibling")]
+    [InlineData("sibling had it before")]
     [InlineData("other retired symbol", true)]
     public async Task Listing_BareRegistration_NeedsOneProvenSymbol(
         string change,
@@ -275,6 +276,12 @@ public class NCenPerShareReaderTests : IAsyncLifetime
             case "retired sibling":
             case "other retired symbol":
                 AddSibling(change == "retired sibling" ? "FU-ND" : "OLD", false);
+                break;
+            case "sibling had it before":
+                // The database records the symbol the listing leaves.
+                var line = AddSibling("FU-ND", false).Listings.Single();
+                await _db.SaveChangesAsync();
+                line.Ticker = "OLD";
                 break;
         }
         await _db.SaveChangesAsync();
@@ -336,6 +343,24 @@ public class NCenPerShareReaderTests : IAsyncLifetime
         sibling.SecurityType = EquitySecurityKind.PreferredShare;
         await _db.SaveChangesAsync();
         await AssertListing(true);
+    }
+
+    // The competing class lost the kind of its whole title to a newer "Common" not read in full. It is an open class like
+    // one stored as "Common", not one that is ruled out.
+    [Fact]
+    public async Task Listing_SecondClassWithAnUnprovenNewerTitle_StaysPending()
+    {
+        AddListedFund();
+        _owner.Securities.Single().SecurityType = EquitySecurityKind.OrdinaryShare;
+        BareRegistration("FUND");
+        var sibling = AddSibling("SIB", true);
+        sibling.RegistrationTitle = "Common Stock";
+        sibling.RegistrationType = ListedSecurityType.Other;
+        var (cover, _) = BareRegistration("SIB");
+        cover.XbrlFactsVersion = 28;
+        await _db.SaveChangesAsync();
+
+        await AssertListing(false);
     }
 
     private void AddListedFund()

@@ -145,21 +145,14 @@ public class NCenPerShareReader(
                 line.Security.RegistrationTitle,
             })
             .ToListAsync(cancellationToken);
-        var proven = registrations
-            .GetCommonTitlesReadInFull()
-            .Where(row => row.EquityIssuerId == issuerId);
+        var selected = await registrations.GetLineTitles([issuerId], cancellationToken);
         var titles = await registrations
             .GetByIssuerId(issuerId)
-            .Select(row => new
-            {
-                row.TradingSymbol,
-                row.Title,
-                ReadInFull = proven.Any(proof => proof.Id == row.Id),
-            })
+            .Select(row => new { row.TradingSymbol, row.Title })
             .ToListAsync(cancellationToken);
 
-        // A security can have several aliases. Only the requested line's symbol can prove its
-        // bare title, and even a retired sibling can make that symbol ambiguous.
+        // A security can have several lines. Only a row under the requested line's own symbol can prove its
+        // bare title here, and only one row: two spellings leave open which one is the line's.
         var bySymbol = titles.ToLookup(row =>
             TickerNormalizer.NormalizeIdentity(row.TradingSymbol)
         );
@@ -183,32 +176,44 @@ public class NCenPerShareReader(
                 continue;
 
             var savedBare = BareCommonTitle.Is(line.RegistrationTitle);
-            var staleType = savedBare && line.RegistrationType == ListedSecurityType.Other;
+            var rows = bySymbol[symbol];
+            var bare = savedBare || rows.Any(row => BareCommonTitle.Is(row.Title));
+            var staleType =
+                bare
+                && line.RegistrationTitle != null
+                && line.RegistrationType == ListedSecurityType.Other;
             if (
                 !staleType && ContradictsCommon(line.RegistrationType)
                 || ContradictsCommon(line.RegistrationTitle)
             )
                 continue;
 
-            var rows = bySymbol[symbol];
-            var bare = savedBare || rows.Any(row => BareCommonTitle.Is(row.Title));
             var shared = symbols[symbol]
-                .Any(other =>
-                    other.EquitySecurityId != line.EquitySecurityId && (other.Active || bare)
-                );
-            // "Other" can be the old classification of the saved fragment. It still vetoes
-            // this line, but cannot rule out a competing class while its title is unresolved.
-            if (bare && (staleType || shared || rows.Count() != 1 || !rows.Single().ReadInFull))
+                .Any(other => other.EquitySecurityId != line.EquitySecurityId && other.Active);
+            // "Other" can be what is left while the title is unresolved. It still vetoes
+            // this line, but cannot rule out a competing class until then.
+            var title = selected[line.Id];
+            if (
+                bare
+                && (
+                    staleType
+                    || rows.Count() != 1
+                    || title.RegistrationId == null
+                    || !title.IsReadInFull
+                )
+            )
             {
                 if (!rows.Any(row => ContradictsCommon(row.Title)))
                     unresolved.Add(line.EquitySecurityId);
                 continue;
             }
 
-            var filed = bare
-                ? rows.Single()
-                : rows.SingleOrDefault(row => row.TradingSymbol == symbol);
-            var type = StoredRegistrationTitle.Classify(filed?.Title, filed?.ReadInFull == true);
+            var type = bare
+                ? StoredRegistrationTitle.Classify(title)
+                : StoredRegistrationTitle.Classify(
+                    rows.SingleOrDefault(row => row.TradingSymbol == symbol)?.Title,
+                    isReadInFull: false
+                );
             if (
                 shared
                 || ContradictsCommon(type)

@@ -126,30 +126,32 @@ internal static class StockHolderSignalsInputsLoader
     }
 
     // A second class of common stock with an active US listing makes a cover-page count the
-    // entity total across classes, as the unified holder list reads it. An unproven "Common" counts as it does there
-    // (BareCommonTitle.Is, spelled out for EF).
+    // entity total across classes, as the unified holder list reads it. A title that names common shares while
+    // the security's kind is open counts as it does there.
     private static async Task<HashSet<Guid>> MultiClassIssuers(
         EquiblesFinancialDbContext dbContext,
         CancellationToken cancellationToken
-    ) =>
-        (
+    ) => (
             await dbContext
                 .Set<EquitySecurity>()
                 .AsNoTracking()
                 .Where(security =>
                     (
                         security.RegistrationType == ListedSecurityType.CommonShares
-                        || security.RegistrationTitle.Trim().ToLower() == "common"
+                        || security.RegistrationTitle != null
                     )
                     && security.Listings.Any(listing =>
                         listing.MarketCountryCode == "US" && listing.Active
                     )
                 )
-                .GroupBy(security => security.EquityIssuerId)
-                .Where(group => group.Count() > 1)
-                .Select(group => group.Key)
+                .Select(security => new
+                {
+                    security.EquityIssuerId,
+                    security.RegistrationType,
+                    security.RegistrationTitle,
+                })
                 .ToListAsync(cancellationToken)
-        ).ToHashSet();
+        ).Where(security => security.RegistrationType == ListedSecurityType.CommonShares || ListedSecurityClassifier.Classify(security.RegistrationTitle) == ListedSecurityType.CommonShares).GroupBy(security => security.EquityIssuerId).Where(group => group.Count() > 1).Select(group => group.Key).ToHashSet();
 
     // Each issuer's effective splits on its primary series dated in the window up to the quarter
     // end, so counts dated earlier restate onto the quarter's basis.
