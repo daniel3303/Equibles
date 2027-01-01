@@ -543,7 +543,7 @@ internal static partial class InsiderVehicleNames
     private static partial Regex NextCount();
 
     private const string AndThen =
-        @"^\s*(?:\([^()]*\))?\s*(?:,|,?\s*(?:&|(?:and/or|and|or|as\s+well\s+as|together\s+with|along\s+with|plus)\b))\s+(?:(?:by|in|through|directly|indirectly|held|owned)\s+)*";
+        @"^\s*(?:\([^()]*\))?\s*(?:,|,?\s*(?:&|(?:and/or|and|or|as\s+well\s+as|together\s+with|along\s+with|plus)\b))\s+(?:(?:by|in|through|directly|held|owned)\s+)*";
 
     [GeneratedRegex(AndThen + @"(?:the\s+)?(?-i:(?=[A-Z0-9(]))([^.;]{2,90})", AnyCase)]
     private static partial Regex SecondHolder();

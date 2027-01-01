@@ -265,6 +265,11 @@ public class InsiderNotedVehicleTests
     )]
     [InlineData("The shares are held by Acme Fund LP (\"Acme\"), Birch Fund LP (\"Birch\").", null)]
     [InlineData("Held by Acme GP LLC, the General Partner of Acme Fund LP.", "ACME GP LLC")]
+    // The second holds through the first.
+    [InlineData(
+        "The shares are owned directly by Acme Fund LP (\"Acme\") and indirectly by John Doe as the managing member of Doe Value LLC.",
+        "ACME FUND LP"
+    )]
     [InlineData("The shares are held by a limited liability company he controls.", null)]
     [InlineData("Includes 400 shares held by Acme Fund II, L.P.", null)]
     [InlineData("This statement shall not be deemed an admission that he owns the shares.", null)]
