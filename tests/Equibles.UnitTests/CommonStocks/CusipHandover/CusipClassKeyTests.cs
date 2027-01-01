@@ -46,7 +46,10 @@ public class CusipClassKeyTests
     [InlineData("Class AA Common Stock", "CommonShares|AA|share")]
     [InlineData("Class II Common Stock", "CommonShares|II|share")]
     [InlineData("Class A Subordinate Voting Shares", "CommonShares|A|share")]
-    [InlineData("Common Stock and associated preferred stock purchase rights", "CommonShares||share")]
+    [InlineData(
+        "Common Stock and associated preferred stock purchase rights",
+        "CommonShares||share"
+    )]
     // Nobody can tell which class these are, or that they have none.
     [InlineData("Common Stock and Series A Preferred Stock Purchase Rights", null)]
     [InlineData("Class A and Class B Common Stock", null)]
@@ -234,17 +237,35 @@ public class CusipClassKeyTests
     [InlineData("Common Stock, without par value", "")]
     [InlineData("Ordinary Shares, NIS 0.01 par value per share", "")]
     [InlineData("Common Stock, $1-2/3 par value", null)]
-    [InlineData("American Depositary Shares, each representing 13 Ordinary Shares, par value $0.0001 per share", "")]
-    [InlineData("American Depositary Shares, each representing one half of an Ordinary Share of 25\u00a2 each", "")]
-    [InlineData("American Depositary Shares (as evidenced by American Depositary Receipts), each representing one ordinary share", "")]
-    [InlineData("American Depositary Share representing 100 Series B Shares, par value 50 Rupiah per share", "B")]
+    [InlineData(
+        "American Depositary Shares, each representing 13 Ordinary Shares, par value $0.0001 per share",
+        ""
+    )]
+    [InlineData(
+        "American Depositary Shares, each representing one half of an Ordinary Share of 25\u00a2 each",
+        ""
+    )]
+    [InlineData(
+        "American Depositary Shares (as evidenced by American Depositary Receipts), each representing one ordinary share",
+        ""
+    )]
+    [InlineData(
+        "American Depositary Share representing 100 Series B Shares, par value 50 Rupiah per share",
+        "B"
+    )]
     [InlineData("American Depositary Shares, each representing two Class A ordinary shares", "A")]
     [InlineData("SPONSORED ADR", "")]
     [InlineData("SPON ADR NEW", "")]
     [InlineData("Units, each representing 5 common shares", null)]
     [InlineData("Common Stock, $0.01 par value including the Preferred Stock Purchase Rights", "")]
-    [InlineData("Common Stock, par value $0.01 per share (and associated Preferred Share Purchase Rights)", "")]
-    [InlineData("Common Stock, par value $0.01 per share, together with the associated Preferred Stock Purchase Rights", "")]
+    [InlineData(
+        "Common Stock, par value $0.01 per share (and associated Preferred Share Purchase Rights)",
+        ""
+    )]
+    [InlineData(
+        "Common Stock, par value $0.01 per share, together with the associated Preferred Stock Purchase Rights",
+        ""
+    )]
     [InlineData("Common Stock and Rights", null)]
     [InlineData("Common Stock and Warrants", null)]
     [InlineData("Rights to purchase Common Shares, no par value", null)]
@@ -453,6 +474,69 @@ public class CusipClassKeyTests
         CusipClassKey.Of(reading).Should().Be(expected);
     }
 
+    // The title is registered for the symbol, which the successor has now. Filers who named the number
+    // itself say which class that was, or that it was a receipt.
+    [Theory]
+    [InlineData("Class A Common Stock", "Class B Common Stock", "Class B Common Stock", null)]
+    [InlineData("Common Stock", "Class B Common Stock", "Class B Common Stock", null)]
+    [InlineData("Class A Common Stock", "Class B Common Stock", "Common Stock", null)]
+    [InlineData("Class A Common Stock", "Class A Common Stock", "Class B Common Stock", null)]
+    [InlineData("Class A Common Stock", "Series B North Group Common Stock", "Common Stock", null)]
+    [InlineData(
+        "Ordinary Shares",
+        "American Depositary Shares",
+        "American Depositary Shares",
+        null
+    )]
+    // Many leave the class out, or name the ordinary share behind a receipt, which denies nothing.
+    [InlineData("Class A Common Stock", "Common Stock", "Common Stock", "CommonShares|A|share")]
+    [InlineData(
+        "Class A Common Stock",
+        "Class A Common Stock",
+        "Common Stock",
+        "CommonShares|A|share"
+    )]
+    [InlineData("Common Stock", "Common Stock", "Common Stock", "CommonShares||share")]
+    public void Of_RegisteredTitleAndOwnershipFilers_HoldsOnlyAClassNobodyContradicts(
+        string registered,
+        string one,
+        string other,
+        string expected
+    )
+    {
+        var reading = Unrecorded(registered, one, other);
+
+        CusipClassKey.Of(reading).Should().Be(expected);
+        // What the verdicts read of it stays.
+        reading.Source.Should().Be(CusipClassSource.Registration);
+        reading.IsCommon.Should().BeTrue();
+    }
+
+    [Fact]
+    public void Of_OneFilerOfManyMisnamesTheClass_KeepsTheRegisteredOne() =>
+        CusipClassKey
+            .Of(
+                Unrecorded(
+                    "Class A Common Stock",
+                    "Class A Common Stock",
+                    "Class A Common Stock",
+                    "Class B Common Stock"
+                )
+            )
+            .Should()
+            .Be("CommonShares|A|share");
+
+    private static CusipClassReading Unrecorded(string registered, params string[] owned) =>
+        CusipClassReading.ReadUnrecorded(
+            Evidence(registered),
+            Cusip,
+            "CO",
+            owned.Select(
+                (title, filer) =>
+                    new OwnershipClassTitle($"{filer}", title, ListedSecurityType.CommonShares)
+            )
+        );
+
     [Fact]
     public void Of_UnreadOrDisputed_IsNull()
     {
@@ -507,25 +591,28 @@ public class CusipClassKeyTests
     }
 
     private static CusipClassReading Registered(string title, bool isAmericanDepositary = false) =>
-        CusipClassReading.OfSymbol(
-            new CusipHandoverEvidence
+        CusipClassReading.OfSymbol(Evidence(title, isAmericanDepositary), "CO");
+
+    private static CusipHandoverEvidence Evidence(
+        string title,
+        bool isAmericanDepositary = false
+    ) =>
+        new()
+        {
+            IssuerId = Guid.NewGuid(),
+            MainTicker = "CO",
+            Archive = new CusipSpanArchive([]),
+            Registrations = new Dictionary<string, RegisteredSecurity>
             {
-                IssuerId = Guid.NewGuid(),
-                MainTicker = "CO",
-                Archive = new CusipSpanArchive([]),
-                Registrations = new Dictionary<string, RegisteredSecurity>
-                {
-                    ["CO"] = new(
-                        "CO",
-                        title,
-                        ListedSecurityType.CommonShares,
-                        isAmericanDepositary,
-                        "1"
-                    ),
-                },
+                ["CO"] = new(
+                    "CO",
+                    title,
+                    ListedSecurityType.CommonShares,
+                    isAmericanDepositary,
+                    "1"
+                ),
             },
-            "CO"
-        );
+        };
 
     private static CusipClassReading Filed(params (string Title, int Holders)[] titles) =>
         CusipClassReading.Read(

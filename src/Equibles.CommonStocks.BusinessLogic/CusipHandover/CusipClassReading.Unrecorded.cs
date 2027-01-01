@@ -39,7 +39,12 @@ public sealed partial record CusipClassReading
                 Disputed: true
             );
         if (registered != null)
-            return registered;
+            return owned == ListedSecurityType.Unknown
+                ? registered
+                : WithoutContradicted(
+                    registered,
+                    filers.Where(title => KindOf(evidence, title) == owned).ToList()
+                );
         if (owned != ListedSecurityType.Unknown)
         {
             var titles = filers
@@ -68,6 +73,38 @@ public sealed partial record CusipClassReading
             ? OfSymbol(evidence, mainSymbol)
             : Read(evidence, evidence.MainCusip, mainSymbol);
     }
+
+    // A title is registered for a symbol, and the symbol can be the successor's by now. Filers who name
+    // another class for the number, or a receipt for it, leave nobody sure of its class, so no key forms.
+    // One that names none denies nothing: many leave it out.
+    private static CusipClassReading WithoutContradicted(
+        CusipClassReading registered,
+        IReadOnlyCollection<OwnershipClassTitle> owned
+    )
+    {
+        var named = owned
+            .Select(title => (title.FilerCik, Class: NamedClass(title.Title, registered.Kind)))
+            .Where(title => title.Class.Length > 0)
+            .Distinct()
+            .ToLookup(title => title.Class == registered.Designator);
+        return registered with
+        {
+            Designator =
+                named[false].Any() && named[false].Count() >= named[true].Count()
+                    ? null
+                    : registered.Designator,
+            IsDepositary =
+                registered.IsDepositary == false
+                && owned.Any(title => ClassDesignator.IsReceipt(title.Title) == true)
+                    ? null
+                    : registered.IsDepositary,
+        };
+    }
+
+    // The class a title names, or its letter alone when the whole cannot be read.
+    private static string NamedClass(string title, ListedSecurityType kind) =>
+        ClassDesignator.OfTitle(title, kind)
+        ?? TitleLetter().Match(title ?? string.Empty).Groups["letter"].Value.ToUpperInvariant();
 
     private static ListedSecurityType KindOf(
         CusipHandoverEvidence evidence,

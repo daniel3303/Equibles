@@ -11,7 +11,7 @@ namespace Equibles.CommonStocks.BusinessLogic.CusipHandover;
 public static class OneForOneContinuityRule
 {
     /// <summary>Raise it with any change that can move a result.</summary>
-    public const int Version = 3;
+    public const int Version = 4;
 
     private const int MinimumCommonFilers = 20;
     private const int WindowDays = CusipHandoverRule.WindowDays;
