@@ -11,7 +11,7 @@ namespace Equibles.InsiderTrading.BusinessLogic;
 /// (which fetches the XML) and the reprocess pipeline (which replays a cached copy
 /// when the parser version changes). Stateless — no I/O, no logging.
 /// </summary>
-public static class InsiderFilingParser
+public static partial class InsiderFilingParser
 {
     private const string XmlEnvelopeStart = "<XML>";
     private const string XmlEnvelopeEnd = "</XML>";
@@ -337,20 +337,47 @@ public static class InsiderFilingParser
             .Where(owner => !string.IsNullOrEmpty(owner.Cik))
             .ToList();
 
-    // Only the ownership nature and the balance: a note on a price or a trade date says nothing
-    // about who holds the shares, and would double the stored text.
+    // The notes on the ownership nature and the balance: a note on a price or a trade date says
+    // nothing about who holds the shares, and would double the stored text. One that defines a short
+    // name those use without defining it ('held by the "2021 Trust"') is kept beside them.
     internal static Dictionary<string, string> ParseHoldingNotes(XElement root)
     {
         var footnotes = BuildFootnotes(root);
         var table = root.Element("nonDerivativeTable");
-        return (table?.Elements() ?? [])
+        var cited = (table?.Elements() ?? [])
             .SelectMany(row =>
                 ParseOwnershipNatureFootnoteIds(row).Concat(ParseBalanceFootnoteIds(row))
             )
             .Distinct()
             .Where(footnotes.ContainsKey)
             .ToDictionary(id => id, id => footnotes[id]);
+        var defined = cited.Values.SelectMany(ShortNames).ToHashSet();
+        var used = string.Join(' ', cited.Values.Select(OneLine));
+        foreach (var (id, text) in footnotes.Where(note => !cited.ContainsKey(note.Key)).ToList())
+        {
+            if (ShortNames(text).Any(name => !defined.Contains(name) && IsUsedIn(used, name)))
+                cited[id] = text;
+        }
+        return cited;
     }
+
+    private static IEnumerable<string> ShortNames(string note) =>
+        ShortNameInBrackets()
+            .Matches(note)
+            .Select(match => OneLine(match.Groups[1].Value).Trim(' ', ',', '.'))
+            .Where(name => name.Length > 0);
+
+    private static bool IsUsedIn(string text, string name) =>
+        Regex.IsMatch(text, $"(?<![A-Za-z0-9]){Regex.Escape(name)}(?![A-Za-z0-9])");
+
+    private static string OneLine(string text) =>
+        string.Join(' ', text.Split((char[])null, StringSplitOptions.RemoveEmptyEntries));
+
+    [GeneratedRegex(
+        """\([^()]*?["“]+\s*(?:the\s+)?([^"“”()]{1,60}?)["”]+[^()]*\)""",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant
+    )]
+    private static partial Regex ShortNameInBrackets();
 
     /// <summary>
     /// The trading symbol an ownership filing states for <paramref name="issuerCik"/>, or null

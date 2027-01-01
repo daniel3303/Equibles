@@ -64,12 +64,22 @@ public static class InsiderHoldings
             .Where(stated => stated.Length > 0)
             .Distinct()
             .Count();
-        var balances = ordered
-            .SelectMany(
-                (filing, index) =>
-                    Read(filing.Filing, filing.Rows, index, persons, institutions, splits, classes)
-            )
-            .ToList();
+        var shortNames = new Dictionary<string, HashSet<string>>();
+        var balances = new List<InsiderHoldingBalance>();
+        foreach (var (index, (filing, rows)) in ordered.Index())
+        {
+            // Short names stand for what their own filing says, so those of earlier ones are kept
+            // apart, never read.
+            var before = shortNames.GetValueOrDefault(filing.OwnerCik) ?? [];
+            var aliases = new InsiderVehicleAliases(
+                InsiderVehicleNames.Definitions(filing.Notes?.Values ?? []),
+                before
+            );
+            balances.AddRange(
+                Read(filing, rows, index, aliases, persons, institutions, splits, classes)
+            );
+            shortNames[filing.OwnerCik] = [.. before, .. aliases.Here.Keys];
+        }
         AssignJointBlocks(balances);
 
         var groups = JoinReportsOfOneHolder(balances);
@@ -113,6 +123,7 @@ public static class InsiderHoldings
         InsiderHoldingsFiling filing,
         List<InsiderTransaction> rows,
         int index,
+        InsiderVehicleAliases aliases,
         InsiderHolderDirectory persons,
         InsiderHolderDirectory institutions,
         List<StockSplit> splits,
@@ -122,16 +133,28 @@ public static class InsiderHoldings
         var signers = Signers(filing).Select(signer => signer.Cik).ToHashSet();
         // An indirect row of a person who files alone is never held by that person.
         var reporter = signers.Count == 1 ? filing.OwnerCik : null;
+        var pointers = rows.ToLookup(PointsAtNotes);
         // One person's direct shares are one balance; a joint filing's are its signers' several.
-        var resolved =
+        var resolved = (
             reporter != null
-                ? InsiderPositionBalances.ResolveBalances(rows)
+                ? InsiderPositionBalances.ResolveBalances(pointers[false])
                 :
                 [
-                    .. InsiderPositionBalances.ResolveBalances(rows.Where(row => !IsDirect(row))),
-                    .. InsiderJointAllocations.Split(rows.Where(IsDirect), filing.Notes),
-                ];
-        foreach (var balance in resolved)
+                    .. InsiderPositionBalances.ResolveBalances(
+                        pointers[false].Where(row => !IsDirect(row))
+                    ),
+                    .. InsiderJointAllocations.Split(pointers[false].Where(IsDirect), filing.Notes),
+                ]
+        )
+            .Select(balance => new InsiderPointerBalance(balance, null))
+            .Concat(
+                InsiderPointerBalances.Resolve(
+                    pointers[true],
+                    row => BoundNotes(row, filing.Notes),
+                    HolderOf
+                )
+            );
+        foreach (var (balance, named) in resolved)
         {
             var closing = balance.Closing;
             var first = balance
@@ -142,6 +165,11 @@ public static class InsiderHoldings
             var designation = InsiderShareTitles.Designation(closing.SecurityTitle);
             var vehicle = direct ? "" : InsiderHolderNames.Vehicle(closing.NatureOfOwnership);
             var notes = BoundNotes(closing, filing.Notes);
+            var pointsAtNotes = PointsAtNotes(closing);
+            var noted = pointsAtNotes
+                ? InsiderNotedVehicle.Read(notes, closing.SharesOwnedAfter, aliases)
+                : null;
+            var vehicleName = noted?.Name ?? named;
             yield return new InsiderHoldingBalance
             {
                 Filing = index,
@@ -159,6 +187,16 @@ public static class InsiderHoldings
                 ShareClass = classes > 1 ? designation : "",
                 Vehicle = vehicle,
                 Notes = notes,
+                RowNotes =
+                [
+                    .. balance.Rows.SelectMany(row => BoundNotes(row, filing.Notes)).Distinct(),
+                ],
+                FilingNotes = filing.Notes?.Values.ToList() ?? [],
+                PointsAtNotes = pointsAtNotes,
+                NotedVehicle = vehicleName,
+                NotedHolders = noted?.Worded ?? new HashSet<string>(),
+                NotesNameOwner =
+                    vehicleName != null && persons.Find(vehicleName).Contains(filing.OwnerCik),
                 Holder =
                     direct && reporter != null
                         ? reporter
@@ -174,7 +212,29 @@ public static class InsiderHoldings
                             ),
             };
         }
+
+        // The holder a footnote-only row's own notes prove, or the vehicle they name exactly.
+        string HolderOf(InsiderTransaction row)
+        {
+            var notes = BoundNotes(row, filing.Notes);
+            var holder = NotedHolder(
+                row,
+                InsiderShareTitles.Designation(row.SecurityTitle),
+                InsiderHolderNames.Vehicle(row.NatureOfOwnership),
+                notes,
+                reporter,
+                persons,
+                institutions
+            );
+            return holder != null
+                ? "=" + holder
+                : InsiderNotedVehicle.Read(notes, row.SharesOwnedAfter, aliases).Name;
+        }
     }
+
+    private static bool PointsAtNotes(InsiderTransaction row) =>
+        !IsDirect(row)
+        && InsiderHolderNames.PointsAtNotes(InsiderHolderNames.Vehicle(row.NatureOfOwnership));
 
     private static bool IsDirect(InsiderTransaction row) =>
         row.OwnershipNature == OwnershipNature.Direct;

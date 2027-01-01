@@ -33,24 +33,43 @@ internal static class InsiderOmittedHoldings
             .OrderByDescending(lane => lane.Max(balance => balance.Filing))
             .ThenBy(lane => lane.Key.ShareClass, StringComparer.Ordinal)
             .ThenByDescending(lane => lane.Key.IsDirect)
-            .ThenBy(lane => lane.Key.Vehicle, StringComparer.Ordinal);
-        foreach (var lane in lanes)
+            .ThenBy(lane => lane.Key.Vehicle, StringComparer.Ordinal)
+            .Select(lane => (lane.Key, Closing: Newest(lane)))
+            .ToList();
+        var later = new InsiderReplacedVehicles(reports);
+        // A lane closed at nothing still says its block is gone.
+        var goingOn = lanes
+            .Where(lane =>
+                lane.Closing[0].Filing != newest && lane.Closing.Sum(balance => balance.Shares) > 0
+            )
+            .ToDictionary(lane => lane.Key, lane => later.GoOn(lane.Key, lane.Closing));
+        // Before any other lane: the rise these shares explain may be no other balance's.
+        var accountedFor = lanes
+            .Where(lane =>
+                goingOn.TryGetValue(lane.Key, out var on)
+                && on.Replaced.Count == 0
+                && later.AreAccountedFor(lane.Key, lane.Closing)
+            )
+            .ToDictionary(lane => lane.Key, lane => lane.Closing.Sum(balance => balance.Shares));
+        foreach (var (lane, shares) in accountedFor)
+            gainsUsed[lane.ShareClass] = gainsUsed.GetValueOrDefault(lane.ShareClass) + shares;
+        foreach (var (lane, newestClosing) in lanes)
         {
-            var stated = lane.Max(balance => balance.Filing);
-            var closing = lane.Where(balance => balance.Filing == stated).ToList();
-            // A lane closed at nothing still says its block is gone.
-            if (stated != newest && closing.Sum(balance => balance.Shares) > 0)
+            var closing = newestClosing;
+            if (goingOn.TryGetValue(lane, out var on))
             {
-                var others = reports.Where(balance => balance.Lane != lane.Key).ToList();
+                closing = closing.FindAll(balance => !on.Replaced.Contains(balance));
+                if (closing.Count == 0 || accountedFor.ContainsKey(lane))
+                    continue;
+                var stated = closing[0].Filing;
+                var others = reports.Where(balance => balance.Lane != lane).ToList();
                 if (IsTradedOn(closing, stated, others, splits))
                     continue;
-                closing = closing
-                    .Where(balance => !IsStillReported(balance, reports, stated))
-                    .ToList();
+                closing = closing.FindAll(balance => !IsStillReported(balance, reports, stated));
                 MarkGains(closing, stated, others, gainsUsed, splits);
                 foreach (
                     var balance in closing.Where(balance =>
-                        IsReciprocal(balance, reports, everyone, persons)
+                        on.IsInDoubt || IsReciprocal(balance, reports, everyone, persons)
                     )
                 )
                     balance.SharesInDoubt = balance.Shares;
@@ -58,6 +77,14 @@ internal static class InsiderOmittedHoldings
             foreach (var balance in closing)
                 yield return balance;
         }
+    }
+
+    private static List<InsiderHoldingBalance> Newest(
+        IGrouping<InsiderHoldingLane, InsiderHoldingBalance> lane
+    )
+    {
+        var stated = lane.Max(balance => balance.Filing);
+        return lane.Where(balance => balance.Filing == stated).ToList();
     }
 
     // A trade of the person's starts from exactly this balance, or a later row receives exactly it

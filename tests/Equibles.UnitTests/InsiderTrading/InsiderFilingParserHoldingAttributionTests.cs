@@ -44,4 +44,31 @@ public class InsiderFilingParserHoldingAttributionTests
                 }
             );
     }
+
+    [Fact]
+    public void StampHoldingAttribution_AHoldingNoteUsesAShortName_KeepsTheNoteThatDefinesIt()
+    {
+        var root = XElement.Parse(
+            """
+            <ownershipDocument>
+              <nonDerivativeTable>
+                <nonDerivativeTransaction>
+                  <transactionCoding><footnoteId id="F1"/></transactionCoding>
+                  <ownershipNature><natureOfOwnership><value>See footnote</value><footnoteId id="F3"/></natureOfOwnership></ownershipNature>
+                </nonDerivativeTransaction>
+              </nonDerivativeTable>
+              <footnotes>
+                <footnote id="F1">Sold by ForDyne B.V. ("ForDyne") at several prices.</footnote>
+                <footnote id="F2">Under a plan adopted by Doe Partners LP ("Doe Partners").</footnote>
+                <footnote id="F3">The shares are held directly by ForDyne.</footnote>
+              </footnotes>
+            </ownershipDocument>
+            """
+        );
+        var filing = new InsiderFiling();
+
+        InsiderFilingParser.StampHoldingAttribution(filing, root);
+
+        filing.HoldingNotes.Keys.Should().BeEquivalentTo("F1", "F3");
+    }
 }

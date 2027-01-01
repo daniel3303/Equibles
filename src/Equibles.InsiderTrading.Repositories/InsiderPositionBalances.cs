@@ -134,6 +134,10 @@ public static class InsiderPositionBalances
         return stated != null ? $"{stated} ({cited})" : $"Footnotes {cited}";
     }
 
+    /// <summary>The balances rows of one wording run through, each in filing order.</summary>
+    internal static List<List<InsiderTransaction>> Chains(List<InsiderTransaction> rows) =>
+        Chain(rows, out _);
+
     // Each chain is one vehicle's rows in filing order; its last row holds the closing balance.
     private static List<List<InsiderTransaction>> Chain(
         List<InsiderTransaction> rows,

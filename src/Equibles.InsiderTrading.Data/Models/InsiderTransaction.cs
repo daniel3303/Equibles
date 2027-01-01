@@ -51,9 +51,10 @@ public class InsiderTransaction
     /// filing names; v16 re-reads ADS ratios whose share noun is followed by a comma
     /// ("represents 20 ordinary shares, par value ..."); v17 stores every reporting owner and the
     /// notes on a holding by id on the filing (<see cref="InsiderFiling.ReportingOwners"/>,
-    /// <see cref="InsiderFiling.HoldingNotes"/>), which prove that two owners report one holding.
+    /// <see cref="InsiderFiling.HoldingNotes"/>), which prove that two owners report one holding;
+    /// v18 keeps beside those notes the ones that define a short name they use.
     /// </summary>
-    public const int CurrentParserVersion = HoldingAttributionParserVersion;
+    public const int CurrentParserVersion = 18;
 
     /// <summary>The first parser version that stores who signed a filing and its notes by id.</summary>
     public const int HoldingAttributionParserVersion = 17;

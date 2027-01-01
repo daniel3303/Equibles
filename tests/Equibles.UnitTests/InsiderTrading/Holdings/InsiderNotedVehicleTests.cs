@@ -1,0 +1,236 @@
+using Equibles.InsiderTrading.Data.Models;
+using Equibles.InsiderTrading.Repositories.Holdings;
+using Equibles.InsiderTrading.Repositories.Holdings.Models;
+
+namespace Equibles.UnitTests.InsiderTrading.Holdings;
+
+// Blocks whose nature of ownership only says "See footnote", so the note alone tells them apart.
+public class InsiderNotedVehicleTests
+{
+    public static TheoryData<string> Companies =>
+        [.. RecordedInsiderFilings.All.Select(recorded => recorded.Company)];
+
+    [Theory]
+    [MemberData(nameof(Companies))]
+    public void Count_RecordedFilingsOfOneInsider_CountsEveryBlockOnce(string company)
+    {
+        var recorded = RecordedInsiderFilings.Of(company);
+        foreach (var filing in recorded.Filings)
+        {
+            var stated = filing
+                .Rows.Where(row => row.Nature == (int)OwnershipNature.Indirect)
+                .Select(row => row.After)
+                .ToList();
+            filing
+                .Balances.Where(balance => !stated.Remove(balance))
+                .Should()
+                .BeEmpty($"{filing.Accession} states every balance the case is about");
+        }
+
+        var count = RecordedInsiderFilings.Count(recorded.Filings.Select(filing => filing.Build()));
+
+        count.Should().Be(new InsiderHoldingsCount(recorded.Shares, recorded.LowestShares));
+    }
+
+    [Theory]
+    // One of two trusts whose names differ only behind the word "trust".
+    [InlineData("MaxLinear", "0001288469-25-000015", 295_727)]
+    // One person's trust of two with one name, for different beneficiaries.
+    [InlineData("Thor Industries", "0001415889-24-029401", 124_000)]
+    [InlineData("Sonida Senior Living", "0000895345-24-000476", 1_565_481)]
+    [InlineData("GeneDx", "0000919574-25-005084", 3_007_164)]
+    // Two trusts of equal size whose names differ by initials.
+    [InlineData("Upstart", "0001647639-25-000059", 126_057)]
+    // Three trusts under one full name, told apart only by their short names.
+    [InlineData("New Mountain Finance", "0001104659-25-091289", 855_000)]
+    [InlineData("Dyne", "0000950170-24-134961", 62_301)]
+    [InlineData("Clarivate", "0000950103-24-016687", 12_259_847)]
+    public void Count_ALaterFilingRestatesOneNamedVehicle_KeepsTheOthers(
+        string company,
+        string accession,
+        long restated
+    )
+    {
+        var filing = RecordedInsiderFilings
+            .Of(company)
+            .Filings.Single(candidate => candidate.Accession == accession);
+        var all = RecordedInsiderFilings.Count([filing.Build()]);
+
+        var count = RecordedInsiderFilings.Count([filing.Build(), filing.Restate(restated)]);
+
+        count.Shares.Should().Be(all.Shares);
+    }
+
+    [Fact]
+    public void Count_ALaterFilingClosesOneVehicle_LeavesTheJointHolding()
+    {
+        var notes = new Dictionary<string, string>
+        {
+            ["F1"] = "The shares are held jointly by Mr. Doe and Ms. Doe.",
+            ["F2"] = "The shares are held by the Doe 2015 Trust, of which Mr. Doe is a trustee.",
+        };
+        var count = Count(
+            Filing("2026-06-01", notes, Held(1_000_756, "F1"), Held(11_340_600, "F2")),
+            Filing("2026-08-17", notes, Held(0, "F2").Sold(11_340_600))
+        );
+
+        count.Shares.Should().Be(1_000_756);
+    }
+
+    [Fact]
+    public void Count_TwoFilingsUseOneShortNameForTwoVehicles_KeepsBoth()
+    {
+        var count = Count(
+            Filing(
+                "2026-05-01",
+                new() { ["F1"] = "Held directly by Alder Capital Fund, L.P. (\"AC\")." },
+                Held(1_000, "F1")
+            ),
+            Filing(
+                "2026-06-01",
+                new() { ["F1"] = "Held directly by Aspen Capital Fund, L.P. (\"AC\")." },
+                Held(2_000, "F1")
+            )
+        );
+
+        // Nothing says where the second fund's shares came from, so the first's stay in doubt.
+        count.Should().Be(new InsiderHoldingsCount(3_000, 2_000));
+    }
+
+    [Fact]
+    public void Count_ANoteElsewhereInTheFilingDefinesTheShortName_ReadsItsVehicle()
+    {
+        var count = Count(
+            Filing(
+                "2026-05-01",
+                new() { ["F1"] = "The shares are held directly by Doe Ventures B.V." },
+                Held(5_462_846, "F1")
+            ),
+            Filing(
+                "2026-06-01",
+                new()
+                {
+                    ["F1"] = "Sold by Doe Ventures B.V. (\"DoeCo\") at several prices.",
+                    ["F2"] = "The shares are held directly by DoeCo.",
+                },
+                Held(4_774_058, "F2")
+            )
+        );
+
+        count.Should().Be(new InsiderHoldingsCount(4_774_058, 4_774_058));
+    }
+
+    [Fact]
+    public void Count_ALaterUnnamedTradeStartsFromTheOmittedBalance_ContinuesIt()
+    {
+        var count = Count(
+            FamilyTrust(100_000),
+            Filing(
+                "2026-06-01",
+                new() { ["F1"] = "The shares are held by a family trust." },
+                Held(90_000, "F1").Sold(10_000)
+            )
+        );
+
+        count.Should().Be(new InsiderHoldingsCount(90_000, 90_000));
+    }
+
+    [Fact]
+    public void Count_ALaterUnnamedRowOnlyMayBeTheOmittedVehicle_LeavesItInDoubt()
+    {
+        // A grant to the person is no proof that the trust's block became it.
+        var count = Count(
+            FamilyTrust(100_000),
+            Filing(
+                "2026-06-01",
+                new() { ["F1"] = "Represents restricted stock." },
+                Held(5_000, "F1").Bought(1_000)
+            )
+        );
+
+        count.Should().Be(new InsiderHoldingsCount(105_000, 5_000));
+    }
+
+    [Theory]
+    [InlineData("Includes 5,575 shares received from the termination of the Doe 2024 GRAT.")]
+    [InlineData("Includes 5,575 shares distributed to her from the Doe 2024 GRAT.")]
+    [InlineData("The reporting person indirectly owned no shares through the Doe 2024 GRAT.")]
+    public void Count_ALaterNoteSaysWhereAVehiclesSharesWent_CountsThemOnce(string note)
+    {
+        var direct = Row(OwnershipNature.Direct, null, 105_935);
+        direct.BalanceFootnoteIds = ["F1"];
+        var count = Count(
+            Filing(
+                "2026-05-01",
+                new() { ["F1"] = "Shares held by the Doe 2024 GRAT, of which she is trustee." },
+                Held(5_575, "F1")
+            ),
+            Filing("2026-06-01", new() { ["F1"] = note }, direct)
+        );
+
+        count.Should().Be(new InsiderHoldingsCount(105_935, 105_935));
+    }
+
+    [Theory]
+    [InlineData("Held by the Jane Doe Trust dated 10/5/09.", "JANE DOE TRUST DATED 10 5 2009")]
+    [InlineData("Held by the Jane Doe Trust dtd 10/5/2009.", "JANE DOE TRUST DATED 10 5 2009")]
+    [InlineData(
+        "Shares held by Jane Doe Trust #2 dtd 07/14/2023",
+        "JANE DOE TRUST 2 DATED 7 14 2023"
+    )]
+    [InlineData(
+        "The shares are held by the Jane Doe Trust for the benefit of the reporting person's children.",
+        "JANE DOE TRUST FOR THE BENEFIT OF THE REPORTING PERSONS CHILDREN"
+    )]
+    [InlineData("Acme Fund II, L.P. is the record holder of the shares.", "ACME FUND II LP")]
+    [InlineData("By MJR-VPF LLC, an entity controlled by the Reporting Person.", "MJR VPF LLC")]
+    // Two holders, a group, a kind of holder, and a count that is not the balance's.
+    [InlineData("The shares are held by Acme Fund I, L.P. and Acme Fund II, L.P.", null)]
+    [InlineData("The shares are held by the Acme Investment Funds.", null)]
+    [InlineData("The shares are held by a limited liability company he controls.", null)]
+    [InlineData("Includes 400 shares held by Acme Fund II, L.P.", null)]
+    [InlineData("This statement shall not be deemed an admission that he owns the shares.", null)]
+    [InlineData("Notes are included on Exhibit 99.1 hereto.", null)]
+    public void Read_TakesAnExactNameThatHoldsTheWholeBalance(string note, string expected) =>
+        InsiderNotedVehicle
+            .Read([note], 1_000, InsiderVehicleAliases.None)
+            .Name.Should()
+            .Be(expected);
+
+    private static InsiderHoldingsCount Count(params InsiderHoldingsFiling[] filings) =>
+        RecordedInsiderFilings.Count(filings);
+
+    private static InsiderHoldingsFiling FamilyTrust(long owned) =>
+        Filing(
+            "2026-05-01",
+            new() { ["F1"] = "The shares are held by the Jane Doe Family Trust." },
+            Held(owned, "F1")
+        );
+
+    private static InsiderHoldingsFiling Filing(
+        string filed,
+        Dictionary<string, string> notes,
+        params InsiderTransaction[] rows
+    ) =>
+        new TestFiling("100", "Doe Jane", DateOnly.Parse(filed), rows)
+            .With(notes)
+            .Build(DateOnly.Parse(filed).DayNumber % 1_000_000);
+
+    private static InsiderTransaction Held(long owned, string note)
+    {
+        var row = Row(OwnershipNature.Indirect, "See footnote", owned);
+        row.OwnershipNatureFootnoteIds = [note];
+        return row;
+    }
+
+    private static InsiderTransaction Row(OwnershipNature nature, string stated, long owned) =>
+        new()
+        {
+            SecurityTitle = "Common Stock",
+            SharesOwnedAfter = owned,
+            Shares = owned,
+            TransactionCode = TransactionCode.Holding,
+            OwnershipNature = nature,
+            NatureOfOwnership = stated,
+        };
+}
