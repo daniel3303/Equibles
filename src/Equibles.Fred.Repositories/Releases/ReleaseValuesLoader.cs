@@ -145,11 +145,7 @@ public static class ReleaseValuesLoader
             return [];
 
         var releaseIds = targets.Select(t => t.ReleaseId).Distinct().ToList();
-        var periods = targets
-            .Where(t => t.Period.HasValue)
-            .Select(t => t.Period.Value)
-            .Distinct()
-            .ToList();
+        var periods = targets.Select(t => t.Period).OfType<DateOnly>().Distinct().ToList();
         var announcementDates = targets
             .Where(t => t.MatchByDate)
             .Select(t => t.Date)
