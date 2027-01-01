@@ -216,11 +216,13 @@ public class InsiderTransactionRepository : BaseRepository<InsiderTransaction>
     /// incoming filing's trades may repeat, or be repeated by. Rows this context is about to
     /// delete (a superseded original) are left out, as they no longer report anything.
     /// </summary>
+    /// <param name="asStored">Reads what the database holds, past any change this context tracks.</param>
     public async Task<List<InsiderTransaction>> GetRepeatCounterparts(
         Guid ownerId,
         Guid issuerId,
         IReadOnlyCollection<DateOnly> transactionDates,
-        string exceptAccession
+        string exceptAccession,
+        bool asStored = false
     )
     {
         if (transactionDates.Count == 0)
@@ -239,7 +241,10 @@ public class InsiderTransactionRepository : BaseRepository<InsiderTransaction>
             .Where(t => transactionDates.Contains(t.TransactionDate))
             .Select(t => t.AccessionNumber)
             .Distinct();
-        var rows = await trades.Where(t => accessions.Contains(t.AccessionNumber)).ToListAsync();
+        var found = trades.Where(t => accessions.Contains(t.AccessionNumber));
+        if (asStored)
+            return await found.AsNoTracking().ToListAsync();
+        var rows = await found.ToListAsync();
         return rows.Where(row => DbContext.Entry(row).State != EntityState.Deleted).ToList();
     }
 

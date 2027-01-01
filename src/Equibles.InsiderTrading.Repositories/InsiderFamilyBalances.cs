@@ -59,8 +59,8 @@ internal static class InsiderFamilyBalances
             var open = new List<InsiderTransaction>(closings);
             foreach (var row in amendment.Closings)
             {
-                // A row left standing starts from the amended balance, so that one was passed on the
-                // way, whatever title the filer gave the security in each row.
+                // A row of the same holding left standing starts from the amended balance, so that one
+                // was passed on the way.
                 if (earlier.Any(later => StartsFrom(later, row)))
                     continue;
                 var candidates = open.Where(closing => IsSameHolding(closing, row)).ToList();
@@ -121,16 +121,24 @@ internal static class InsiderFamilyBalances
     private static bool StartsFrom(InsiderTransaction trade, InsiderTransaction balance) =>
         trade.TransactionCode != TransactionCode.Holding
         && trade.TransactionDate >= balance.TransactionDate
-        && trade.OwnershipNature == balance.OwnershipNature
-        && Holder(trade) == Holder(balance)
+        && IsSameHolding(trade, balance)
         && IsClose(InsiderPositionBalances.BalanceBefore(trade), balance.SharesOwnedAfter);
 
     private static bool IsSameHolding(InsiderTransaction first, InsiderTransaction second) =>
         first.OwnershipNature == second.OwnershipNature
-        && InsiderHolderNames.Words(first.SecurityTitle)
-            == InsiderHolderNames.Words(second.SecurityTitle)
+        && IsSameSecurity(first.SecurityTitle, second.SecurityTitle)
         // A security held directly is one balance, whatever its rows add in the nature field.
         && (first.OwnershipNature == OwnershipNature.Direct || Holder(first) == Holder(second));
+
+    // "Common Stock" on one row is the "Common Stock, par value $0.01 per share" of the next, but a
+    // class is a security of its own.
+    private static bool IsSameSecurity(string first, string second) =>
+        InsiderHolderNames.Words(first) == InsiderHolderNames.Words(second)
+        || (
+            InsiderShareTitles.IsCommon(first)
+            && InsiderShareTitles.IsCommon(second)
+            && InsiderShareTitles.Designation(first) == InsiderShareTitles.Designation(second)
+        );
 
     private static bool IsClose(long first, long second) =>
         Math.Abs(first - second) <= RoundingTolerance;

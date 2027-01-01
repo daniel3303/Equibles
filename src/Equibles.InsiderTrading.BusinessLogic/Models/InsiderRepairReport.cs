@@ -31,6 +31,7 @@ public sealed class InsiderRepairReport
     public int RowsRemoved { get; private set; }
     public int TradesWithheld { get; private set; }
     public int TradesReleased { get; private set; }
+    public int RowsCorrected { get; private set; }
     public int UnresolvedTrades { get; private set; }
     public int HoldingsKept { get; private set; }
     public int Redirects { get; private set; }
@@ -59,12 +60,15 @@ public sealed class InsiderRepairReport
             .Concat(repair.Withheld)
             .Concat(repair.Released)
             .Select(row => row.AccessionNumber)
+            // A correction is stated by the row's identity, which starts with its accession.
+            .Concat(repair.Corrected.Select(row => row.Before.Split('|')[0]))
             .Distinct()
             .Count();
         RowsAdded += repair.Added.Count;
         RowsRemoved += repair.Removed.Count;
         TradesWithheld += repair.Withheld.Count;
         TradesReleased += repair.Released.Count;
+        RowsCorrected += repair.Corrected.Count;
         Count(repair.Added, 0);
         Count(repair.Removed, 1);
         Count(repair.Withheld, 2);
@@ -102,7 +106,7 @@ public sealed class InsiderRepairReport
             $"Unreadable documents: {UnreadableDocuments:N0}; filings whose rows do not all match their document: {UnmatchedFilings:N0}; trades without a usable date: {TradesWithoutUsableDate:N0}; failed: {Failed:N0}"
         );
         Line(
-            $"Changed: {FamiliesChanged:N0} families, {FilingsChanged:N0} filings; rows added {RowsAdded:N0}, removed {RowsRemoved:N0}; trades withheld {TradesWithheld:N0}, released {TradesReleased:N0}"
+            $"Changed: {FamiliesChanged:N0} families, {FilingsChanged:N0} filings; rows added {RowsAdded:N0}, removed {RowsRemoved:N0}; trades withheld {TradesWithheld:N0}, released {TradesReleased:N0}; rows corrected in place {RowsCorrected:N0}"
         );
         Line(
             $"Unresolved amended trades: {UnresolvedTrades:N0}; amendments moved to the original their trades restate: {Redirects:N0}; holdings kept beside other holders' restated ones: {HoldingsKept:N0}"

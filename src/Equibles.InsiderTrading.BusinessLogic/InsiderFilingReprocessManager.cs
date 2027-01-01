@@ -95,9 +95,9 @@ public class InsiderFilingReprocessManager
     /// amendments are one unit: read, reconciled and committed together or not at all.
     /// </summary>
     /// <param name="plan">
-    /// What a dry run (<see cref="DryRun"/>) showed. A family is committed only when the rows it adds,
-    /// removes or stops counting are the plan's; any other is left as it is, still due, and counted
-    /// as held. Without a plan no row is added or removed.
+    /// What a dry run (<see cref="DryRun"/>) showed. A family whose rows change in number, identity or
+    /// what they count for is committed only when it ends exactly as the plan says; any other is left
+    /// untouched, still due, and counted as held. Without a plan no such change is made.
     /// </param>
     /// <param name="batchPause">
     /// Waited after each committed batch, so a drain of every stored filing leaves the database room
@@ -437,27 +437,36 @@ public class InsiderFilingReprocessManager
             return new FamilyStep(result, [accession]);
 
         var root = await GetOwnershipRoot(accession, rows, result);
-        if (root == null || !await KeepUnderTheIssuerNamed(root, rows, accession, result))
+        if (root == null)
         {
             await _transactionRepository.SaveChanges();
             return new FamilyStep(result, [accession]);
         }
+        // A fetched document is kept whatever becomes of the rows: no dry run can judge them without.
+        if (result.Fetched > 0)
+            await _filingRepository.SaveChanges();
 
         var seed = InsiderFamilyMember.FromStored(rows, root, renumber: true, _logger);
-        var families = await writer.FindFamilies(seed, arriving: false, renumber: true);
-        var (change, due) = await StageFamilies(families, writer, result);
+        var (change, due) = await Stage(seed, writer, result);
         var repair = InsiderFamilyRepair.Of(change);
         if (!plan.Approves(repair))
         {
             _logger.LogWarning(
-                "Insider reprocess: family of {AccessionNumber} held, its change is not the one a dry run showed: {Added} row(s) to add, {Removed} to remove, {Withheld} to stop counting, {Released} to count again",
+                "Insider reprocess: family of {AccessionNumber} held, its change is not the one a dry run showed: {Added} row(s) to add, {Removed} to remove, {Withheld} to stop counting, {Released} to count again, {Corrected} to correct",
                 repair.Family,
                 repair.Added.Count,
                 repair.Removed.Count,
                 repair.Withheld.Count,
-                repair.Released.Count
+                repair.Released.Count,
+                repair.Corrected.Count
             );
-            return new FamilyStep(await RefreshHeld(due, writer), due, Held: true);
+            // Nothing staged may reach a later save.
+            _dbContext.ChangeTracker.Clear();
+            return new FamilyStep(
+                new InsiderFilingReprocessResult { FamiliesHeld = 1, Fetched = result.Fetched },
+                due,
+                Held: true
+            );
         }
 
         result.RowsAdded += repair.Added.Count;
@@ -468,58 +477,39 @@ public class InsiderFilingReprocessManager
             await using var transaction = await _dbContext.Database.BeginTransactionAsync();
             await LeaveOldPositions(change);
             await _transactionRepository.SaveChanges();
-            if (repair.ChangesRows || change.Renumbered.Count > 0)
-                await VerifyStored(change, seed);
+            if (repair.ChangesRows)
+                await VerifyStored(change, seed, writer);
             await transaction.CommitAsync();
         });
         return new FamilyStep(result, due);
     }
 
-    // A held family's rows still get what an earlier version reads into them, as their stored version
-    // says they have: readers wait for that (who signed a filing, which decides the quarter's insider
-    // count). One version short of the current one, they stay due for the plan.
-    private async Task<InsiderFilingReprocessResult> RefreshHeld(
-        List<string> accessions,
-        InsiderFamilyWriter writer
-    )
-    {
-        const int held = InsiderTransaction.CurrentParserVersion - 1;
-        _dbContext.ChangeTracker.Clear();
-        var result = new InsiderFilingReprocessResult();
-        foreach (var accession in accessions)
-        {
-            var member = await writer.LoadMember(accession, renumber: true);
-            if (member?.Root == null || member.Stored.All(row => row.ParserVersion >= held))
-                continue;
-            await Refresh(member, result);
-            foreach (var row in member.Stored)
-                row.ParserVersion = Math.Max(row.ParserVersion, held);
-        }
-        await _transactionRepository.SaveChanges();
-        result.FamiliesHeld = 1;
-        return result;
-    }
-
-    // Reads every filing of the family, brings the due ones up to date and stages the reconciliation.
-    // Nothing is saved here, so the dry run shares it with the writing pass.
-    private async Task<(InsiderFamilyChange Change, List<string> Due)> StageFamilies(
-        List<InsiderFilingFamily> families,
+    // Reads every filing that changes with the seed, brings the due ones up to date and stages the
+    // reconciliation. Nothing is saved here: the dry run and the writing pass both judge what this
+    // returns, so neither can do anything the other does not see.
+    private async Task<(InsiderFamilyChange Change, List<string> Due)> Stage(
+        InsiderFamilyMember seed,
         InsiderFamilyWriter writer,
         InsiderFilingReprocessResult result,
         bool price = true
     )
     {
+        var families = await writer.FindFamilies(seed, arriving: false, renumber: true);
+        var foreign = await PutUnderTheIssuerNamed(families, result);
         var members = families.SelectMany(family => family.Members).ToList();
 
         // A filing without readable XML waits for its own turn, which may fetch it.
-        var due = members.Where(member => member.IsStale && member.Root != null).ToList();
-        foreach (var member in due)
+        var due = members
+            .Concat(foreign)
+            .Where(member => member.IsStale && member.Root != null)
+            .ToList();
+        foreach (var member in due.Except(foreign))
         {
             LogDroppedTrades(member);
             await Refresh(member, result);
         }
-        var change = writer.Apply(families);
-        if (change.Added.Count + change.Removed.Count > 0)
+        var change = writer.Apply(families, foreign);
+        if (InsiderFamilyRepair.ChangesRowsOf(change))
             await writer.MarkRepeats(change);
 
         // Date corrections must land before close lookup so price validation uses the repaired
@@ -537,12 +527,17 @@ public class InsiderFilingReprocessManager
                 )
             )
             .ToList();
-        if (price && reread.Count > 0)
-        {
-            var issuerId = members[0].IssuerId;
-            var (ticker, secondaryTickers) = await LoadTickers(issuerId);
-            result.Repaired += await _pricing.Apply(reread, issuerId, ticker, secondaryTickers);
-        }
+        if (price)
+            foreach (var issuer in reread.GroupBy(row => row.EquityIssuerId).ToList())
+            {
+                var (ticker, secondaryTickers) = await LoadTickers(issuer.Key);
+                result.Repaired += await _pricing.Apply(
+                    issuer.ToList(),
+                    issuer.Key,
+                    ticker,
+                    secondaryTickers
+                );
+            }
 
         foreach (var row in due.SelectMany(member => change.After[member]))
             row.ParserVersion = InsiderTransaction.CurrentParserVersion;
@@ -672,7 +667,11 @@ public class InsiderFilingReprocessManager
 
     // Before the commit, the database must hold what was there, less the planned removals, plus the
     // planned additions, each position once; and the family must still be the one that was read.
-    private async Task VerifyStored(InsiderFamilyChange change, InsiderFamilyMember seed)
+    private async Task VerifyStored(
+        InsiderFamilyChange change,
+        InsiderFamilyMember seed,
+        InsiderFamilyWriter writer
+    )
     {
         var accessions = change.Members.Select(member => member.AccessionNumber).ToList();
         var stored = (
@@ -694,9 +693,7 @@ public class InsiderFilingReprocessManager
             .Except(change.Removed.Select(row => row.Id))
             .Concat(change.Added.Select(row => row.Id))
             .ToHashSet();
-        var unexplained = stored.Count(row =>
-            row.Code != TransactionCode.IngestMarker && !survivors.Contains(row.Id)
-        );
+        var unexplained = stored.Count(row => row.IsReported && !survivors.Contains(row.Id));
         var positions = stored
             .Select(row => (row.AccessionNumber, row.Position))
             .Distinct()
@@ -711,7 +708,20 @@ public class InsiderFilingReprocessManager
                 $"Insider family of {change.Members[0].AccessionNumber} does not hold the planned rows; rolled back"
             );
 
+        // What the rows count for hangs on the same trades in other filings, so those must be as they
+        // were judged too: one that arrived or went since would leave a trade counted twice or not.
+        var counterparts = InsiderFamilyWriter.SameTrades(
+            change,
+            await writer.LoadCounterparts(change, asStored: true)
+        );
+        if (!Identities(counterparts).SequenceEqual(Identities(change.Counterparts)))
+            throw new DbUpdateConcurrencyException(
+                $"A filing repeating trades of {change.Members[0].AccessionNumber} changed while it was read"
+            );
+
         // Asked of the database, as an amendment may have arrived since the pass began.
+        if (change.After[seed].Count == 0)
+            return;
         var families = await NewWriter(null)
             .FindFamilies(
                 InsiderFamilyMember.FromStored(
@@ -731,6 +741,9 @@ public class InsiderFilingReprocessManager
             throw new DbUpdateConcurrencyException(
                 $"Insider family of {seed.AccessionNumber} changed while it was read"
             );
+
+        static IEnumerable<string> Identities(IEnumerable<InsiderTransaction> rows) =>
+            rows.Select(row => InsiderStoredRow.Of(row).Identity).Order(StringComparer.Ordinal);
     }
 
     /// <summary>
@@ -749,6 +762,8 @@ public class InsiderFilingReprocessManager
     {
         var report = new InsiderRepairReport();
         var writer = NewWriter(await LoadOwnersWithAmendments(cancellationToken));
+        // Filings shown already with the family of another one.
+        var shown = new HashSet<string>();
         await foreach (var batch in StoredFilings(accessions, cancellationToken))
         {
             foreach (var accession in batch)
@@ -756,7 +771,7 @@ public class InsiderFilingReprocessManager
                 cancellationToken.ThrowIfCancellationRequested();
                 try
                 {
-                    if (await PlanFamily(accession, writer, report) is not { } repair)
+                    if (await PlanFamily(accession, writer, report, shown) is not { } repair)
                         continue;
                     report.Add(repair);
                     if (repair.NeedsALook)
@@ -784,9 +799,12 @@ public class InsiderFilingReprocessManager
     private async Task<InsiderFamilyRepair> PlanFamily(
         string accession,
         InsiderFamilyWriter writer,
-        InsiderRepairReport report
+        InsiderRepairReport report,
+        HashSet<string> shown
     )
     {
+        if (shown.Contains(accession))
+            return null;
         report.FilingsRead++;
         var seed = await writer.LoadMember(accession, renumber: true);
         if (seed == null)
@@ -804,20 +822,20 @@ public class InsiderFilingReprocessManager
             report.UnreadableDocuments++;
             return null;
         }
-        report.TradesWithoutUsableDate += seed.Dropped.Count;
-        if (!seed.FromDocument)
-            report.UnmatchedFilings++;
-
-        var families = await writer.FindFamilies(seed, arriving: false, renumber: true);
-        var (change, _) = await StageFamilies(
-            families,
+        var (change, _) = await Stage(
+            seed,
             writer,
             new InsiderFilingReprocessResult(),
             price: false
         );
-        // Each family once: with its first filing that has a document.
-        if (change.Members.First(member => member.Root != null) != seed)
-            return null;
+        // The whole family, once, whichever of its filings was asked for.
+        if (change.Members.Count > 1)
+            shown.UnionWith(change.Members.Select(member => member.AccessionNumber));
+        report.FilingsRead += change.Members.Count - 1;
+        report.TradesWithoutUsableDate += change.Members.Sum(member => member.Dropped.Count);
+        report.UnmatchedFilings += change.Members.Count(member =>
+            member.Root != null && !member.FromDocument
+        );
         if (change.Members.Any(member => member.IsAmendment))
             report.FamiliesWithAmendments++;
         return InsiderFamilyRepair.Of(change);
@@ -855,123 +873,130 @@ public class InsiderFilingReprocessManager
     // EDGAR lists a filing under every company it names, so before the import checked the issuer a
     // company that reported its own stake in another issuer took that issuer's rows (Shopify
     // showing a subsidiary's Klaviyo warrant exercises as its insider trades). The document names
-    // the issuer: the rows move to it, or go when the directory does not hold it. Amendment pairing
-    // is the import's: where the issuer already holds the filing's amendment or original, the rows
-    // stay with the holder, since beside their counterpart the trade would be listed twice. False
-    // when they went.
-    private async Task<bool> KeepUnderTheIssuerNamed(
-        XElement root,
-        List<InsiderTransaction> rows,
-        string accession,
+    // the issuer: the rows move to it, an original with its amendments, or go when the directory does
+    // not hold it; those filings are returned. Where the issuer already holds an amendment or original
+    // these would pair with, all stay with the holder, since beside it a trade would be listed twice.
+    private async Task<List<InsiderFamilyMember>> PutUnderTheIssuerNamed(
+        List<InsiderFilingFamily> families,
         InsiderFilingReprocessResult result
     )
     {
-        var issuerCik = InsiderFilingParser.GetIssuerCik(root);
-        // Pre-XML filings name no issuer and stay with the feed that surfaced them.
-        if (string.IsNullOrEmpty(issuerCik))
-            return true;
-
-        var holder = rows[0].Issuer;
-        if (holder == null || HasCik(holder, issuerCik))
-            return true;
-        // Proof of the mechanism, not just a difference: an issuer merged into its successor
-        // keeps rows whose documents name the retired CIK, and those must never move or go.
-        if (!InsiderFilingParser.GetReportingOwnerCiks(root).Any(cik => HasCik(holder, cik)))
-            return true;
-
-        var named =
-            await _issuerRepository.GetByAnyCik(issuerCik)
-            ?? await _issuerRepository.GetByAnyCik(issuerCik.PadLeft(10, '0'));
-        if (named == null)
+        var members = families.SelectMany(family => family.Members).ToList();
+        var misplaced = new List<(InsiderFamilyMember Member, EquityIssuer Holder, string Cik)>();
+        foreach (var member in members.Where(member => member.Root != null))
         {
-            _transactionRepository.Delete(rows);
-            result.ForeignIssuerRowsRemoved += rows.Count;
+            var issuerCik = InsiderFilingParser.GetIssuerCik(member.Root);
+            // Pre-XML filings name no issuer and stay with the feed that surfaced them.
+            if (string.IsNullOrEmpty(issuerCik))
+                continue;
+            var holder = await _dbContext.Set<EquityIssuer>().FindAsync(member.IssuerId);
+            if (holder == null || HasCik(holder, issuerCik))
+                continue;
+            // Proof of the mechanism, not just a difference: an issuer merged into its successor
+            // keeps rows whose documents name the retired CIK, and those must never move or go.
+            if (
+                InsiderFilingParser
+                    .GetReportingOwnerCiks(member.Root)
+                    .Any(cik => HasCik(holder, cik))
+            )
+                misplaced.Add((member, holder, issuerCik));
+        }
+
+        var foreign = new List<InsiderFamilyMember>();
+        foreach (var filings in misplaced.GroupBy(filing => filing.Cik))
+        {
+            var moving = filings.Select(filing => filing.Member).ToList();
+            var accessions = string.Join(", ", moving.Select(member => member.AccessionNumber));
+            var holderCik = filings.First().Holder.Cik;
+            var rowCount = moving.Sum(member => member.Stored.Count);
+            var named =
+                await _issuerRepository.GetByAnyCik(filings.Key)
+                ?? await _issuerRepository.GetByAnyCik(filings.Key.PadLeft(10, '0'));
+            if (named == null)
+            {
+                foreach (var family in families)
+                    family.Members.RemoveAll(moving.Contains);
+                foreign.AddRange(moving);
+                result.ForeignIssuerRowsRemoved += rowCount;
+                _logger.LogInformation(
+                    "Insider reprocess: {Accessions}: {RowCount} rows held under reporting owner {HolderCik} go; issuer {IssuerCik} is outside the directory",
+                    accessions,
+                    rowCount,
+                    holderCik,
+                    filings.Key
+                );
+                continue;
+            }
+
+            if (await PairsAtTheIssuer(moving, members, named))
+            {
+                result.HeldForPairing += rowCount;
+                _logger.LogInformation(
+                    "Insider reprocess: {Accessions}: {RowCount} rows stay under reporting owner {HolderCik}; issuer {IssuerCik} holds the amendment or original they pair with",
+                    accessions,
+                    rowCount,
+                    holderCik,
+                    filings.Key
+                );
+                continue;
+            }
+
+            foreach (var member in moving)
+                member.MoveTo(named.Id);
+            result.Reattributed += rowCount;
             _logger.LogInformation(
-                "Insider reprocess: {AccessionNumber} removed {RowCount} rows held under reporting owner {HolderCik}; issuer {IssuerCik} is outside the directory",
-                accession,
-                rows.Count,
-                holder.Cik,
-                issuerCik
+                "Insider reprocess: {Accessions}: {RowCount} rows move from reporting owner {HolderCik} to issuer {IssuerCik}",
+                accessions,
+                rowCount,
+                holderCik,
+                filings.Key
             );
-            return false;
         }
-
-        if (await PairsAtTheIssuer(root, rows, accession, named))
-        {
-            result.HeldForPairing += rows.Count;
-            _logger.LogInformation(
-                "Insider reprocess: {AccessionNumber} left {RowCount} rows under reporting owner {HolderCik}; issuer {IssuerCik} holds the amendment or original they pair with",
-                accession,
-                rows.Count,
-                holder.Cik,
-                issuerCik
-            );
-            return true;
-        }
-
-        foreach (var row in rows)
-        {
-            row.EquityIssuerId = named.Id;
-            row.Issuer = named;
-        }
-        result.Reattributed += rows.Count;
-        _logger.LogInformation(
-            "Insider reprocess: {AccessionNumber} moved {RowCount} rows from reporting owner {HolderCik} to issuer {IssuerCik}",
-            accession,
-            rows.Count,
-            holder.Cik,
-            issuerCik
-        );
-        return true;
+        families.RemoveAll(family => family.Members.Count == 0);
+        return foreign;
     }
 
-    // Pairing was scoped to the holder when these rows were stored, so an amendment and its
-    // original taken by different companies never met; moved beside its counterpart the trade
-    // would be listed twice. A pair the amendment already claims is settled and moves as it is.
-    // A batch saves once, so rows it has already moved are read from the change tracker.
+    // Pairing was scoped to the holder when these rows were stored, so an amendment and its original
+    // taken by different companies never met; moved beside its counterpart the trade would be listed
+    // twice. Filings that move together are paired already.
     private async Task<bool> PairsAtTheIssuer(
-        XElement root,
-        List<InsiderTransaction> rows,
-        string accession,
+        List<InsiderFamilyMember> moving,
+        List<InsiderFamilyMember> members,
         EquityIssuer named
     )
     {
-        var form = root.Element("documentType")?.Value?.Trim();
-        var isAmendment = form?.Contains("/A", StringComparison.OrdinalIgnoreCase) == true;
-        var originalFilingDate = isAmendment
-            ? InsiderFilingParser.ParseDateOfOriginalSubmission(root)
-            : null;
-        // An amendment that states no original date pairs with nothing.
-        if (isAmendment && originalFilingDate == null)
-            return false;
-
-        var claimed = rows.Select(row => row.SupersededAccessionNumber)
-            .Where(claim => claim != null)
-            .Distinct()
-            .ToList();
-        var counterpart = InsiderTransactionRepository.PairingCounterpart(
-            rows[0].InsiderOwnerId,
-            named.Id,
-            InsiderFilingParser.ParseOwnershipForm(form),
-            rows[0].FilingDate,
-            originalFilingDate,
-            InsiderAmendmentPairing.OriginalDateShiftToleranceDays
-        );
-        var movedInThisBatch = _dbContext
-            .ChangeTracker.Entries<InsiderTransaction>()
-            .Where(entry => entry.State != EntityState.Deleted)
-            .Select(entry => entry.Entity)
-            .AsQueryable()
-            .Where(counterpart)
-            .Any(row => row.AccessionNumber != accession && !claimed.Contains(row.AccessionNumber));
-        return movedInThisBatch
-            || await _transactionRepository
-                .GetAll()
-                .IgnoreQueryFilters()
-                .Where(counterpart)
-                .AnyAsync(row =>
-                    row.AccessionNumber != accession && !claimed.Contains(row.AccessionNumber)
-                );
+        var together = members.Select(member => member.AccessionNumber).ToList();
+        foreach (var member in moving)
+        {
+            // An amendment that states no original date pairs with nothing.
+            if (member.IsAmendment && member.OriginalFilingDate == null)
+                continue;
+            var claimed = member
+                .Before.Select(row => row.Claim)
+                .Where(claim => claim != null)
+                .Distinct()
+                .ToList();
+            var counterpart = InsiderTransactionRepository.PairingCounterpart(
+                member.OwnerId,
+                named.Id,
+                member.Form,
+                member.FilingDate,
+                member.OriginalFilingDate,
+                InsiderAmendmentPairing.OriginalDateShiftToleranceDays
+            );
+            if (
+                await _transactionRepository
+                    .GetAll()
+                    .IgnoreQueryFilters()
+                    .Where(counterpart)
+                    .AnyAsync(row =>
+                        !together.Contains(row.AccessionNumber)
+                        && !claimed.Contains(row.AccessionNumber)
+                    )
+            )
+                return true;
+        }
+        return false;
     }
 
     private static bool HasCik(EquityIssuer issuer, string cik) =>

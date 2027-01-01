@@ -32,14 +32,12 @@ public sealed record InsiderRepairRow(
     long Shares,
     decimal Price,
     long SharesAfter,
-    InsiderRepairCause Cause
-)
-{
-    internal string Identity =>
-        FormattableString.Invariant(
-            $"{AccessionNumber}|{Position}|{(int)Code}|{Date:yyyy-MM-dd}|{Shares}|{Price:0.####}|{SharesAfter}"
-        );
-}
+    InsiderRepairCause Cause,
+    string RepeatOf = null
+);
+
+/// <summary>A stored row whose issuer, table, code, day, position or original changes.</summary>
+public sealed record InsiderRepairCorrection(string Before, string After);
 
 /// <summary>
 /// An original row replaced for another reason than the same trade or the same holder; the amended row
@@ -65,6 +63,9 @@ public sealed class InsiderFamilyRepair
     /// <summary>Stored trades that stop counting, and ones that count again.</summary>
     public List<InsiderRepairRow> Withheld { get; init; } = [];
     public List<InsiderRepairRow> Released { get; init; } = [];
+
+    /// <summary>Stored rows that stay and change in what tells them from others.</summary>
+    public List<InsiderRepairCorrection> Corrected { get; init; } = [];
 
     /// <summary>Every amended trade that no original could be told for, stored but never counted.</summary>
     public List<InsiderRepairRow> Unresolved { get; init; } = [];
@@ -92,7 +93,8 @@ public sealed class InsiderFamilyRepair
     public decimal ValueBoughtChange { get; init; }
     public decimal ValueSoldChange { get; init; }
 
-    public bool ChangesRows => Added.Count + Removed.Count + Withheld.Count + Released.Count > 0;
+    public bool ChangesRows =>
+        Added.Count + Removed.Count + Withheld.Count + Released.Count + Corrected.Count > 0;
 
     /// <summary>It changes rows, or a person should read how its amendment was paired.</summary>
     public bool NeedsALook =>
@@ -105,23 +107,35 @@ public sealed class InsiderFamilyRepair
             > 0;
 
     /// <summary>
-    /// A fingerprint of every row changed, each counted as often as it occurs, so the writing pass
-    /// can tell whether it is about to do what the dry run showed.
+    /// A fingerprint of every row of these filings before and after, with whether it counts, of the
+    /// same trades in the owner's other filings, and of the totals. The writing pass does what a dry
+    /// run showed only when all of it is the same: an unchanged list of rows to add can still count
+    /// differently once another filing reports one of them.
     /// </summary>
-    public string Digest
+    public string Digest { get; init; }
+
+    /// <summary>Whether any reported row comes, goes, or changes in identity or in counting.</summary>
+    internal static bool ChangesRowsOf(InsiderFamilyChange change) =>
+        !Identities(change.Before).SequenceEqual(Identities(RowsAfter(change)));
+
+    private static IEnumerable<InsiderStoredRow> RowsAfter(InsiderFamilyChange change) =>
+        change.After.Values.SelectMany(rows => rows).Select(InsiderStoredRow.Of);
+
+    private static IEnumerable<string> Identities(IEnumerable<InsiderStoredRow> rows) =>
+        rows.Where(row => row.IsReported).Select(row => row.Identity).Order(StringComparer.Ordinal);
+
+    private static string DigestOf(InsiderFamilyChange change, IEnumerable<string> totals)
     {
-        get
-        {
-            var lines = Added
-                .Select(row => "+" + row.Identity)
-                .Concat(Removed.Select(row => "-" + row.Identity))
-                .Concat(Withheld.Select(row => "<" + row.Identity))
-                .Concat(Released.Select(row => ">" + row.Identity))
-                .Order(StringComparer.Ordinal);
-            return Convert.ToHexString(
-                SHA256.HashData(Encoding.UTF8.GetBytes(string.Join('\n', lines)))
-            );
-        }
+        var lines = Identities(change.Before)
+            .Select(row => "<" + row)
+            .Concat(Identities(RowsAfter(change)).Select(row => ">" + row))
+            .Concat(
+                Identities(change.Counterparts.Select(InsiderStoredRow.Of)).Select(row => "=" + row)
+            )
+            .Concat(totals);
+        return Convert.ToHexString(
+            SHA256.HashData(Encoding.UTF8.GetBytes(string.Join('\n', lines)))
+        );
     }
 
     internal static InsiderFamilyRepair Of(InsiderFamilyChange change)
@@ -140,7 +154,7 @@ public sealed class InsiderFamilyRepair
         var before = change.Before.ToDictionary(row => row.Id);
         var after = change
             .After.SelectMany(member => member.Value)
-            .Where(row => row.TransactionCode != TransactionCode.IngestMarker)
+            .Where(row => InsiderStoredRow.Of(row).IsReported)
             .ToList();
         var addedIds = change.Added.Select(row => row.Id).ToHashSet();
 
@@ -152,6 +166,7 @@ public sealed class InsiderFamilyRepair
 
         var withheld = new List<InsiderRepairRow>();
         var released = new List<InsiderRepairRow>();
+        var corrected = new List<InsiderRepairCorrection>();
         foreach (var row in after.Where(row => before.ContainsKey(row.Id)))
         {
             var was = before[row.Id];
@@ -166,6 +181,24 @@ public sealed class InsiderFamilyRepair
                 );
             else if (was.RepeatOf != null && row.RepeatOfAccessionNumber == null)
                 released.Add(Row(row, InsiderRepairCause.RestatedByAmendment));
+
+            var now = InsiderStoredRow.Of(row);
+            var sameCounting = now with
+            {
+                RepeatOf = was.RepeatOf,
+                IsCountedTrade = was.IsCountedTrade,
+            };
+            if (
+                now.IsReported
+                && (
+                    sameCounting.Identity != was.Identity
+                    // Another filing is now the one it repeats.
+                    || (
+                        was.RepeatOf != null && now.RepeatOf != null && was.RepeatOf != now.RepeatOf
+                    )
+                )
+            )
+                corrected.Add(new InsiderRepairCorrection(was.Identity, now.Identity));
         }
         withheld.AddRange(
             change.MarkedElsewhere.Select(row => Row(row, InsiderRepairCause.RepeatedReport))
@@ -206,6 +239,15 @@ public sealed class InsiderFamilyRepair
             )
             .ToList();
         var first = change.Members[0];
+        // Every code that counts, by shares and filed value, not the two the report names alone.
+        var totals = counted
+            .GroupBy(row => row.Code)
+            .OrderBy(code => code.Key)
+            .Select(code =>
+                FormattableString.Invariant(
+                    $"{(int)code.Key}:{code.Sum(row => row.Shares)}:{code.Sum(row => row.Shares * row.Price):0.##########}"
+                )
+            );
         return new InsiderFamilyRepair
         {
             Family = first.AccessionNumber,
@@ -227,6 +269,8 @@ public sealed class InsiderFamilyRepair
                     InsiderRepairCause.RestatedByAmendment
                 ))
                 .ToList(),
+            Digest = DigestOf(change, totals),
+            Corrected = corrected,
             Withheld = withheld,
             Released = released,
             Unresolved = change
@@ -276,7 +320,8 @@ public sealed class InsiderFamilyRepair
                 row.Shares,
                 row.ReportedPricePerShare,
                 row.SharesOwnedAfter,
-                cause
+                cause,
+                row.RepeatOfAccessionNumber
             );
     }
 }

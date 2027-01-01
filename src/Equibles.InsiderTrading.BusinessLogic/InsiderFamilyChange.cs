@@ -6,10 +6,12 @@ namespace Equibles.InsiderTrading.BusinessLogic;
 /// <param name="Original">The original's accession, null while it is not known.</param>
 /// <param name="Members">Its stored filings, the original included.</param>
 /// <param name="Redirects">Amendments here that name another original's date.</param>
+/// <param name="IsJudged">False for a filing that states too little to be paired.</param>
 internal sealed record InsiderFilingFamily(
     string Original,
     List<InsiderFamilyMember> Members,
-    List<InsiderFamilyRedirect> Redirects
+    List<InsiderFamilyRedirect> Redirects,
+    bool IsJudged = true
 );
 
 /// <summary>An amendment whose trades belong to another original than the date it names.</summary>
@@ -41,6 +43,9 @@ internal sealed class InsiderFamilyChange
     /// <summary>The rows each filing ends with.</summary>
     public Dictionary<InsiderFamilyMember, List<InsiderTransaction>> After { get; } = [];
 
+    /// <summary>The same trades in the owner's other filings, as the change leaves them.</summary>
+    public List<InsiderTransaction> Counterparts { get; } = [];
+
     /// <summary>Rows of other filings that now count as repeats of this family's trades.</summary>
     public List<InsiderTransaction> MarkedElsewhere { get; } = [];
 }
@@ -48,35 +53,57 @@ internal sealed class InsiderFamilyChange
 /// <summary>A stored row's values, kept because the entity is changed in place.</summary>
 internal sealed record InsiderStoredRow(
     Guid Id,
+    Guid IssuerId,
     string AccessionNumber,
     int Position,
+    InsiderSecurityKind Table,
     TransactionCode Code,
     DateOnly Date,
+    AcquiredDisposed Direction,
     long Shares,
     decimal Price,
     decimal ReportedPrice,
     long SharesAfter,
+    string Claim,
     string RepeatOf,
+    bool IsReported,
     bool IsCountedTrade
 )
 {
     public static InsiderStoredRow Of(InsiderTransaction row) =>
         new(
             row.Id,
+            row.EquityIssuerId,
             row.AccessionNumber,
             row.TransactionOrder,
+            row.SecurityKind,
             row.TransactionCode,
             row.TransactionDate,
+            row.AcquiredDisposed,
             row.Shares,
             row.PricePerShare,
             row.ReportedPricePerShare,
             row.SharesOwnedAfter,
+            row.SupersededAccessionNumber,
             row.RepeatOfAccessionNumber,
+            // A marker and the "No Securities Owned" row, whatever code it was stored under, stand for
+            // a filing that reports nothing.
+            row.TransactionCode != TransactionCode.IngestMarker
+                && (row.SecurityTitle != InsiderFilingParser.NoSecuritiesTitle || row.Shares != 0),
             InsiderRepeatedReports.IsTrade(row)
                 && row.RepeatOfAccessionNumber == null
                 && InsiderFilingParser.IsPlausibleTransactionDate(
                     row.TransactionDate,
                     row.FilingDate
                 )
+        );
+
+    /// <summary>
+    /// Everything that decides where the row stands and what it counts for. The effective price is
+    /// left out: it is judged against market data that moves between a dry run and the writing pass.
+    /// </summary>
+    public string Identity =>
+        FormattableString.Invariant(
+            $"{AccessionNumber}|{Position}|{IssuerId:N}|{(int)Table}|{(int)Code}|{Date:yyyy-MM-dd}|{(int)Direction}|{Shares}|{ReportedPrice:0.##########}|{SharesAfter}|{Claim}|{RepeatOf}|{(IsCountedTrade ? 1 : 0)}"
         );
 }

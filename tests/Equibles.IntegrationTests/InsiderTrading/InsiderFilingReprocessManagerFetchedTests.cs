@@ -14,6 +14,7 @@ using Microsoft.EntityFrameworkCore;
 using NSubstitute;
 using Xunit;
 using File = Equibles.Media.Data.Models.File;
+using FileContent = Equibles.Media.Data.Models.FileContent;
 
 namespace Equibles.IntegrationTests.InsiderTrading;
 
@@ -105,6 +106,7 @@ public class InsiderFilingReprocessManagerFetchedTests : ParadeDbMcpTestBase
         // ownership XML and the file manager stands in for the cache write.
         var edgar = Substitute.For<ISecEdgarClient>();
         edgar.GetDocumentContent(accession, Arg.Any<string>()).Returns(ownershipXml);
+        await using var runCtx = Fixture.CreateDbContext();
         var fileManager = InsiderReprocessTestSupport.NewFileManager();
         fileManager
             .SaveInternalFile(
@@ -114,14 +116,19 @@ public class InsiderFilingReprocessManagerFetchedTests : ParadeDbMcpTestBase
                 Arg.Any<string>(),
                 Arg.Any<string>()
             )
-            .Returns(ci => new File
+            .Returns(ci =>
             {
-                Name = accession,
-                Extension = "gz",
-                ContentType = "application/gzip",
+                var file = new File
+                {
+                    Name = accession,
+                    Extension = "gz",
+                    ContentType = "application/gzip",
+                    FileContent = new FileContent { Bytes = ci.ArgAt<byte[]>(0) },
+                };
+                runCtx.Add(file);
+                return file;
             });
 
-        await using var runCtx = Fixture.CreateDbContext();
         var manager = new InsiderFilingReprocessManager(
             new InsiderTransactionRepository(runCtx),
             new InsiderFilingRepository(runCtx),
@@ -135,9 +142,12 @@ public class InsiderFilingReprocessManagerFetchedTests : ParadeDbMcpTestBase
             NullLogger<InsiderFilingReprocessManager>()
         );
 
-        var result = await manager.Run();
+        // The document is kept and the row waits for a dry run, which cannot fetch.
+        var fetched = await manager.Run();
+        fetched.Fetched.Should().Be(1);
+        fetched.FamiliesHeld.Should().Be(1);
+        var result = await manager.Run(plan: await InsiderReprocessTestSupport.Plan(manager));
 
-        result.Fetched.Should().Be(1);
         result.Reclassified.Should().Be(1);
         result.Failed.Should().Be(0);
         await edgar.Received().GetDocumentContent(accession, Arg.Any<string>());

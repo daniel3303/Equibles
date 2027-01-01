@@ -106,7 +106,7 @@ public class InsiderFilingRejectedDateReplayTests(ParadeDbFixture fixture)
             DbContext,
             NullLogger<InsiderFilingReprocessManager>()
         );
-        var result = await manager.Run();
+        var result = await manager.Run(plan: await InsiderReprocessTestSupport.Plan(manager));
         Assert.Equal(0, result.Failed);
         DbContext.ChangeTracker.Clear();
         var raw = await DbContext

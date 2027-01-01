@@ -1,3 +1,4 @@
+using Equibles.InsiderTrading.Data.Extensions;
 using Equibles.InsiderTrading.Data.Models;
 using Equibles.InsiderTrading.Repositories.Holdings;
 
@@ -21,9 +22,8 @@ namespace Equibles.InsiderTrading.BusinessLogic;
 /// trade or position total, and the original stays as filed.</item>
 /// <item>A surplus row replaces the one unmatched original equal to it in security, holder, direction,
 /// shares and price that differs only in the day or only in the code; then the one that differs in any
-/// single part of the key with equal shares and an equal filed balance, or in the holder alone with
-/// every other value equal, as another holder's balance is another one. Any other surplus row is an
-/// added trade and counts.</item>
+/// one of day, code, direction and title with equal shares and an equal filed balance, or in the holder
+/// alone with every other filed value equal. Any other surplus row is an added trade and counts.</item>
 /// </list>
 /// Holdings are restated per holder: an amendment's lines of a security replace the earlier lines of
 /// the holders they name and leave the other holders'. Nothing is removed on remarks or footnotes, and
@@ -95,12 +95,21 @@ public sealed class InsiderFamilyReconciliation
 
     private void Amend(InsiderFamilyFiling amendment)
     {
-        ReplaceHoldings(amendment);
+        // Balances the earlier filings left, read before the amended trades take their rows' place.
+        var earlierTrades = _live.Where(IsResolvedTrade).ToList();
+        // Trades first: one that stays unresolved says nothing about a holding either.
         ReplaceTrades(amendment.Rows.Where(IsTrade).ToList());
+        ReplaceHoldings(amendment, earlierTrades);
         _live.AddRange(amendment.Rows);
     }
 
-    private void ReplaceHoldings(InsiderFamilyFiling amendment)
+    private bool IsResolvedTrade(InsiderTransaction row) =>
+        IsTrade(row) && !_unresolved.Contains(row);
+
+    private void ReplaceHoldings(
+        InsiderFamilyFiling amendment,
+        List<InsiderTransaction> earlierTrades
+    )
     {
         var earlier = _live.Where(IsHolding).ToList();
         if (amendment.DeclaresNoSecurities)
@@ -144,7 +153,11 @@ public sealed class InsiderFamilyReconciliation
                 others.ForEach(row => Drop(row, InsiderReplacementRule.FewerHolders));
                 continue;
             }
-            foreach (var row in others.Where(row => IsFoldedInto(row, others, security, lines)))
+            foreach (
+                var row in others.Where(row =>
+                    IsFoldedInto(row, others, security, lines, earlierTrades)
+                )
+            )
                 Drop(row, InsiderReplacementRule.FoldedHolding);
         }
 
@@ -153,7 +166,8 @@ public sealed class InsiderFamilyReconciliation
         // which line the trade means.
         foreach (
             var trade in trades.Where(row =>
-                row.SecurityKind == InsiderSecurityKind.NonDerivative
+                IsResolvedTrade(row)
+                && row.SecurityKind == InsiderSecurityKind.NonDerivative
                 && row.FiledSharesAfter != null
                 && NamesHolder(row)
             )
@@ -178,11 +192,12 @@ public sealed class InsiderFamilyReconciliation
     }
 
     // Another holder's balance on the amendment rose by exactly this holding, and by no other one.
-    private bool IsFoldedInto(
+    private static bool IsFoldedInto(
         InsiderTransaction holding,
         List<InsiderTransaction> others,
         IEnumerable<InsiderTransaction> security,
-        List<InsiderTransaction> lines
+        List<InsiderTransaction> lines,
+        List<InsiderTransaction> earlierTrades
     )
     {
         if (
@@ -197,25 +212,24 @@ public sealed class InsiderFamilyReconciliation
                 var before = security
                     .Where(row => Holder(row) == holder.Key)
                     .Select(row => row.SharesOwnedAfter)
-                    .DefaultIfEmpty(LastTradedBalance(holder.First()) ?? -1)
+                    .DefaultIfEmpty(LastTradedBalance(earlierTrades, holder.First()) ?? -1)
                     .Sum();
                 return before >= 0
                     && holder.Sum(row => row.SharesOwnedAfter) - before == holding.SharesOwnedAfter;
             });
     }
 
-    private long? LastTradedBalance(InsiderTransaction line) =>
-        _live
+    private static long? LastTradedBalance(
+        List<InsiderTransaction> earlierTrades,
+        InsiderTransaction line
+    ) =>
+        earlierTrades
             .Where(row =>
-                IsTrade(row)
-                && row.FiledSharesAfter != null
+                row.FiledSharesAfter != null
                 && Security(row) == Security(line)
                 && Holder(row) == Holder(line)
             )
-            .OrderBy(row => row.TransactionDate)
-            .ThenBy(row => row.FilingDate)
-            .ThenBy(row => row.AccessionNumber, StringComparer.Ordinal)
-            .ThenBy(row => row.TransactionOrder)
+            .OrderOldestFirst()
             .Select(row => (long?)row.SharesOwnedAfter)
             .LastOrDefault();
 
@@ -223,7 +237,7 @@ public sealed class InsiderFamilyReconciliation
     {
         if (amended.Count == 0)
             return;
-        var earlier = _live.Where(row => IsTrade(row) && !_unresolved.Contains(row)).ToList();
+        var earlier = _live.Where(IsResolvedTrade).ToList();
         PairEqual(amended, earlier);
         FoldHolders(amended, earlier);
 
@@ -418,17 +432,20 @@ public sealed class InsiderFamilyReconciliation
         };
         if (parts.Count(differs => differs) != 1)
             return false;
-        if (
-            amended.FiledSharesAfter != null
-            && amended.FiledSharesAfter == original.FiledSharesAfter
-        )
-            return true;
-        return row.Holder != other.Holder
-            && amended.ReportedPricePerShare == original.ReportedPricePerShare
-            && amended.ExercisePrice == original.ExercisePrice
-            && amended.ExpirationDate == original.ExpirationDate
-            && amended.UnderlyingShares == original.UnderlyingShares;
+        // Two holders can trade equal lots and end at equal balances, so another holder is a
+        // correction only where nothing else differs; the balance may, as it is another holder's.
+        if (row.Holder != other.Holder)
+            return amended.ReportedPricePerShare == original.ReportedPricePerShare
+                && amended.ExercisePrice == original.ExercisePrice
+                && amended.UnderlyingShares == original.UnderlyingShares
+                && amended.FiledTerms == original.FiledTerms;
+        return Balance(amended) is { } balance && balance == Balance(original);
     }
+
+    // The balance after the trade as filed; null where none is stated. A row read without its document
+    // has the stored number alone, where 0 may mean either.
+    private static decimal? Balance(InsiderTransaction row) =>
+        row.FiledSharesAfter ?? (row.SharesOwnedAfter == 0 ? null : row.SharesOwnedAfter);
 
     private void Pair(
         InsiderTransaction original,
@@ -492,9 +509,10 @@ public sealed class InsiderFamilyReconciliation
             Key(row),
             Shares(row),
             row.ReportedPricePerShare,
-            row.SharesOwnedAfter,
+            Balance(row),
             row.ExercisePrice,
-            row.UnderlyingShares
+            row.UnderlyingShares,
+            row.FiledTerms
         );
 
     private static string Title(InsiderTransaction row) =>
@@ -519,8 +537,9 @@ public sealed class InsiderFamilyReconciliation
         TradeIdentity Key,
         decimal Shares,
         decimal Price,
-        long SharesAfter,
+        decimal? SharesAfter,
         decimal? Strike,
-        long? Underlying
+        long? Underlying,
+        string Terms
     );
 }

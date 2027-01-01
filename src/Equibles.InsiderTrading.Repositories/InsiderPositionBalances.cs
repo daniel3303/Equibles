@@ -60,8 +60,7 @@ public static class InsiderPositionBalances
     )
     {
         var rows = filed.ToList();
-        // An original read with its amendments: one holder may be spelled apart, and each filing
-        // numbers its rows from 0.
+        // Footnotes and row numbers mean something only inside one filing.
         var severalFilings = rows.Select(t => t.AccessionNumber).Distinct().Skip(1).Any();
         var balances = new List<Balance>();
         var ambiguous = false;
@@ -86,10 +85,19 @@ public static class InsiderPositionBalances
                 )
             )
             {
+                // Trades by day, as a filing need not list them so; a filing's holding lines state
+                // what is left after them.
                 var ordered = (
                     severalFilings
                         ? vehicle.OrderOldestFirst()
-                        : vehicle.OrderBy(t => t.TransactionOrder)
+                        : vehicle
+                            .Where(t => t.TransactionCode != TransactionCode.Holding)
+                            .OrderOldestFirst()
+                            .Concat(
+                                vehicle
+                                    .Where(t => t.TransactionCode == TransactionCode.Holding)
+                                    .OrderOldestFirst()
+                            )
                 ).ToList();
                 var chains = Chain(ordered, out var guessed);
                 if (vehicle.Key.Unnamed)
@@ -121,10 +129,15 @@ public static class InsiderPositionBalances
         return (balances, ambiguous);
     }
 
+    // "By Trust" and "Trust" are one holder on any rows; "Trust (1)" and "Trust (2)" are two in the
+    // filing that numbers them.
     private static string HolderKey(InsiderTransaction row, bool severalFilings)
     {
-        var holder = severalFilings ? InsiderHolderNames.Holder(row.NatureOfOwnership) : "";
-        return holder.Length > 0 ? holder : (row.NatureOfOwnership ?? "").ToUpperInvariant();
+        var nature = row.NatureOfOwnership;
+        var holder = InsiderHolderNames.Holder(nature);
+        if (holder.Length == 0)
+            return InsiderHolderNames.Words(nature);
+        return severalFilings ? holder : $"{holder}|{InsiderHolderNames.NoteMarks(nature)}";
     }
 
     // The vehicle as filed, with what sets a balance apart when the vehicle holds several or is
