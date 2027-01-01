@@ -14,6 +14,11 @@ public class NCenFundData
     public bool? IsIndexExclusive { get; set; }
     public decimal? MonthlyAverageNetAssets { get; set; }
     public decimal? DailyAverageNetAssets { get; set; }
+    public decimal? NavPerShare { get; set; }
+    public decimal? MarketPricePerShare { get; set; }
+
+    /// <summary>Per-share values the report filed that were zero, negative or unreadable.</summary>
+    public int RefusedPerShareValues { get; set; }
     public List<NCenAdviserData> Advisers { get; set; } = [];
     public List<NCenShareClassData> ShareClasses { get; set; } = [];
     public List<NCenExchangeListingData> ExchangeListings { get; set; } = [];

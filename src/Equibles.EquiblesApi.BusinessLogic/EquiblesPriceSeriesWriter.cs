@@ -190,7 +190,14 @@ public class EquiblesPriceSeriesWriter
             .Where(row =>
                 // Today's bar can still be the open session, so only settled sessions are stored.
                 DailyBarGuards.IsSettledDailyBar(row.Date, DateOnly.FromDateTime(DateTime.UtcNow))
-                && DailyBarGuards.IsValidCandle(row.Open, row.High, row.Low, row.Close, row.Volume)
+                // The account serves the exchange's published close, which can lie just outside the day's range.
+                && DailyBarGuards.IsValidPublishedCandle(
+                    row.Open,
+                    row.High,
+                    row.Low,
+                    row.Close,
+                    row.Volume
+                )
                 && !DailyBarGuards.ExceedsPriceRange(row.AdjustedClose)
             )
             // A page boundary can repeat a session; the unique (listing, date) index allows one.

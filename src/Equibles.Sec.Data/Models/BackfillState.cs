@@ -3,12 +3,8 @@ using System.ComponentModel.DataAnnotations;
 namespace Equibles.Sec.Data.Models;
 
 /// <summary>
-/// One row per backfill cursor, keyed by the worker-assigned cursor name. Persists the
-/// frontier and the last unfloored-rescan stamp so a process restart neither re-scans the
-/// corpus to find its position nor forgets when the full rescan last ran — deploy bursts
-/// would otherwise repeat the minutes-long corpus scan on every boot, or dodge the daily
-/// backstop indefinitely. A worker that runs its cycle through a step ledger also keeps its
-/// round here, in one row named after the worker; that row uses the nullable round columns only.
+/// One row per named backfill. Embedding workers persist the frontier and the last completed
+/// walk. Workers using a step ledger keep their round in the nullable round columns.
 /// </summary>
 public class BackfillState
 {
@@ -16,10 +12,10 @@ public class BackfillState
     [MaxLength(100)]
     public string Name { get; set; }
 
-    /// <summary>Backfill frontier (mirrors BackfillCursor.Floor); null until a batch advances it.</summary>
+    /// <summary>Backfill frontier, initialized on the first embedding walk.</summary>
     public DateTime? Floor { get; set; }
 
-    /// <summary>When the last unfloored full rescan started; null until the first one runs.</summary>
+    /// <summary>Last scan timestamp. Embedding workers stamp completion.</summary>
     public DateTime? LastFullRescanAt { get; set; }
 
     /// <summary>The worker's current or last round.</summary>

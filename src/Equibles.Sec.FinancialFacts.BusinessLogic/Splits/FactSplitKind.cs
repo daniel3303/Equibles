@@ -17,4 +17,7 @@ public enum FactSplitKind
 
     /// <summary>The cover-page common-share count, a literal count on its as-of date.</summary>
     ObservedShareCount,
+
+    /// <summary>The legal count including treasury shares, always on the period end's own basis.</summary>
+    IssuedShareCount,
 }

@@ -236,6 +236,61 @@ public class PresentedStandInFoldTests
             .Equal(AnchoredStandIns.LongTermDebt, DebtWithLeases);
     }
 
+    // The tag that names accounts receivable alone reads a date before the tags that combine them with others.
+    [Fact]
+    public void ForAll_AccountsReceivable_FoldsThePlainTagBeforeTheCombinedOnes()
+    {
+        FinancialConceptAliases.TryResolve("accounts-receivable", out var family);
+
+        AnchoredStandIns
+            .ForAll(family)
+            .Should()
+            .Equal(AnchoredStandIns.AccountsReceivable, AnchoredStandIns.CombinedReceivables);
+    }
+
+    // The amounts are Pentair's (30 September 2026: 500.6M, 31 December 2025: 673.2M) and a stated 700M is made up: the
+    // stated date keeps its figure, the plain tag fills its date unmarked and the combined tag the last one, labelled.
+    [Fact]
+    public void Fold_ReceivablesDates_ReadTheChainThenThePlainThenTheCombinedLine()
+    {
+        var december = new DateOnly(2025, 12, 31);
+        var june = new DateOnly(2026, 6, 30);
+        var september = new DateOnly(2026, 9, 30);
+        var stated = Balance(Guid.NewGuid(), december, 700m);
+        var plainTag = Guid.NewGuid();
+        var combinedTag = Guid.NewGuid();
+
+        var (withPlain, priority) = Fold(
+            AnchoredStandIns.AccountsReceivable,
+            [stated],
+            [Balance(plainTag, december, 673.2m), Balance(plainTag, june, 600m)],
+            new Dictionary<Guid, int> { [stated.FinancialConceptId] = 0 }
+        );
+        var (facts, _) = Fold(
+            AnchoredStandIns.CombinedReceivables,
+            withPlain,
+            [
+                Balance(combinedTag, december, 673.2m),
+                Balance(combinedTag, june, 650m),
+                Balance(combinedTag, september, 500.6m),
+            ],
+            priority
+        );
+
+        facts
+            .Select(f => (f.PeriodEnd, f.Value / 1_000_000m, Marker: AnchoredStandIns.MarkerFor(f)))
+            .Should()
+            .BeEquivalentTo([
+                (december, 700m, null),
+                (june, 600m, null),
+                (september, 500.6m, AnchoredStandIns.CombinedReceivables.Marker),
+            ]);
+        AnchoredStandIns
+            .LabelOf(facts.Single(f => f.PeriodEnd == september))
+            .Should()
+            .Be(AnchoredStandIns.CombinedReceivables);
+    }
+
     [Fact]
     public void Fold_ADateAnEarlierDefinitionFilled_TakesNoPresentedLine()
     {

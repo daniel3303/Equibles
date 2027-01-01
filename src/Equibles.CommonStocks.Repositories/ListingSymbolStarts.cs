@@ -4,7 +4,8 @@ using Equibles.CommonStocks.Data.Models;
 namespace Equibles.CommonStocks.Repositories;
 
 /// <summary>
-/// The recorded <see cref="EquityListingSymbolStart"/> boundaries, applied to a symbol map built
+/// The recorded <see cref="EquityListingSymbolStart"/> and
+/// <see cref="EquityListingFundSymbolStart"/> boundaries, applied to a symbol map built
 /// from today's tickers: on a date before a listing's start, its symbol named another security.
 /// </summary>
 public sealed class ListingSymbolStarts
@@ -13,9 +14,21 @@ public sealed class ListingSymbolStarts
 
     private readonly Dictionary<Guid, (string Ticker, DateOnly StartsOn)[]> _starts;
 
-    public ListingSymbolStarts(IEnumerable<EquityListingSymbolStart> starts)
+    /// <summary>Merges both kinds of start; a date must satisfy every one a listing has.</summary>
+    /// <param name="starts">Starts resting on another issuer's cover pages.</param>
+    /// <param name="fundStarts">Starts resting on a fund listing's own first trading day.</param>
+    public ListingSymbolStarts(
+        IEnumerable<EquityListingSymbolStart> starts,
+        IEnumerable<EquityListingFundSymbolStart> fundStarts = null
+    )
     {
         _starts = starts
+            .Select(start => (start.EquityListingId, start.Ticker, start.StartsOn))
+            .Concat(
+                (fundStarts ?? []).Select(start =>
+                    (start.EquityListingId, start.Ticker, start.StartsOn)
+                )
+            )
             .Where(start => TickerNormalizer.NormalizeIdentity(start.Ticker) != null)
             .GroupBy(start => start.EquityListingId)
             .ToDictionary(
@@ -31,12 +44,19 @@ public sealed class ListingSymbolStarts
 
     public bool IsEmpty => _starts.Count == 0;
 
-    public bool Admits(EquityListingReference listing, DateOnly date)
+    public bool Admits(EquityListingReference listing, DateOnly date) => !(date < StartOf(listing));
+
+    /// <summary>
+    /// The first date the listing's symbol names it, or null when no start is recorded for it.
+    /// </summary>
+    public DateOnly? StartOf(EquityListingReference listing)
     {
         if (!_starts.TryGetValue(listing.EquityListingId, out var starts))
-            return true;
+            return null;
         var ticker = TickerNormalizer.NormalizeIdentity(listing.ListedTicker);
-        return starts.All(start => start.Ticker != ticker || date >= start.StartsOn);
+        return starts
+            .Where(start => start.Ticker == ticker)
+            .Max(start => (DateOnly?)start.StartsOn);
     }
 
     /// <summary>

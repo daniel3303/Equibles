@@ -45,6 +45,51 @@ public class NportFilingRepository : BaseRepository<NportFiling>
     }
 
     /// <summary>
+    /// The derivative contracts among the holdings, by holding id. Basket components and extra
+    /// reference identifiers stay out: one contract can list a thousand of them.
+    /// </summary>
+    public async Task<IReadOnlyDictionary<Guid, NportContract>> GetContracts(
+        IReadOnlyCollection<Guid> holdingIds,
+        CancellationToken cancellationToken = default
+    )
+    {
+        if (holdingIds.Count == 0)
+            return new Dictionary<Guid, NportContract>();
+
+        return await ReadContracts(
+            DbContext.Set<NportDerivative>().Where(row => holdingIds.Contains(row.NportHoldingId)),
+            cancellationToken
+        );
+    }
+
+    /// <summary>Every derivative contract of one filing, by holding id.</summary>
+    public async Task<IReadOnlyDictionary<Guid, NportContract>> GetContracts(
+        NportFiling filing,
+        CancellationToken cancellationToken = default
+    ) =>
+        await ReadContracts(
+            GetHoldings(filing).SelectMany(holding => holding.Derivatives),
+            cancellationToken
+        );
+
+    private static async Task<Dictionary<Guid, NportContract>> ReadContracts(
+        IQueryable<NportDerivative> rows,
+        CancellationToken cancellationToken
+    ) =>
+        (
+            await rows.AsNoTracking()
+                .Where(row =>
+                    row.Part != NportDerivativePart.Component
+                    && row.Part != NportDerivativePart.Identifier
+                )
+                .ToListAsync(cancellationToken)
+        )
+            .GroupBy(row => row.NportHoldingId)
+            .Select(group => (group.Key, Contract: NportContract.Read(group)))
+            .Where(pair => pair.Contract != null)
+            .ToDictionary(pair => pair.Key, pair => pair.Contract);
+
+    /// <summary>
     /// The filing's holdings a reader ranks and aggregates: every row but the ones the report
     /// marks as mostly lending collateral (<see cref="NportHolding.IsLendingCollateral"/>). A row
     /// with no stated collateral stays, which is every row of a schedule stored before the parser
@@ -219,6 +264,42 @@ public class NportFilingRepository : BaseRepository<NportFiling>
             .Take(2)
             .ToListAsync(cancellationToken);
         return new NportListingIdentity(cusips, isins.Count == 1 ? isins[0] : null);
+    }
+
+    /// <summary>
+    /// The identity of one exact US listing. Where the company had another security under the same ticker, only the CUSIPs
+    /// recorded for the listing's own security count, never those recorded for the ticker.
+    /// </summary>
+    public async Task<NportListingIdentity> ResolveListingIdentity(
+        EquityIssuer stock,
+        EquityListing listing,
+        CancellationToken cancellationToken = default
+    )
+    {
+        var securityId = listing.EquitySecurityId;
+        var shared = stock
+            .Securities.SelectMany(security => security.Listings)
+            .Any(other =>
+                other.EquitySecurityId != securityId
+                && other.MarketCountryCode == "US"
+                && string.Equals(other.Ticker, listing.Ticker, StringComparison.OrdinalIgnoreCase)
+            );
+        if (!shared)
+            return await ResolveListingIdentity(stock, listing.Ticker, cancellationToken);
+
+        var security = stock.Securities.Single(candidate => candidate.Id == securityId);
+        var retired = await DbContext
+            .Set<EquityIssuerCusipAlias>()
+            .Where(alias => alias.EquitySecurityId == securityId)
+            .Select(alias => alias.Cusip)
+            .ToListAsync(cancellationToken);
+        var cusips = retired
+            .Append(security.Cusip)
+            .Where(cusip => cusip != null)
+            .Distinct()
+            .Order(StringComparer.Ordinal)
+            .ToList();
+        return new NportListingIdentity(cusips, security.Isin);
     }
 
     /// <summary>Whether the listing has a CUSIP or exactly one ISIN to match fund lines by.</summary>

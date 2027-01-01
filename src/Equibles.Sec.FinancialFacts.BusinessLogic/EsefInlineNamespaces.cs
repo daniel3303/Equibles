@@ -4,7 +4,8 @@ namespace Equibles.Sec.FinancialFacts.BusinessLogic;
 
 internal static class EsefInlineNamespaces
 {
-    public static bool AreUnambiguous(string html)
+    /// <summary>The rule the report breaks, or null when the shared parser reads its names faithfully.</summary>
+    public static EsefRefusal Check(string html)
     {
         var bindings = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var measures = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -31,10 +32,11 @@ internal static class EsefInlineNamespaces
                         || reader.NamespaceURI != "http://www.w3.org/1999/xhtml"
                     )
                 )
-                    return false;
+                    return EsefRefusal.WrongRoot();
 
                 // The shared HTML parser has one prefix map for the entire document.
-                // A scoped rebinding cannot be represented faithfully in that map.
+                // A scoped rebinding cannot be represented faithfully in that map, nor can two
+                // prefixes that differ only by case until EsefCaseOnlyPrefixes separates them.
                 while (reader.MoveToNextAttribute())
                 {
                     if (reader.Prefix != "xmlns" && reader.Name != "xmlns")
@@ -43,16 +45,15 @@ internal static class EsefInlineNamespaces
                     var value = reader.Value;
                     if (prefix.Length == 0)
                         continue;
-                    if (
-                        (bindings.TryGetValue(prefix, out var previous) && previous != value)
-                        || !ValidReservedBinding(prefix, value)
-                    )
-                        return false;
+                    if (!ValidReservedBinding(prefix, value))
+                        return EsefRefusal.ReservedPrefix(prefix);
+                    if (bindings.TryGetValue(prefix, out var previous) && previous != value)
+                        return EsefRefusal.ReboundPrefix(prefix);
                     bindings[prefix] = value;
                 }
                 reader.MoveToElement();
                 if (!HasSupportedPrefix(reader.Prefix, reader.NamespaceURI, reader.LocalName))
-                    return false;
+                    return EsefRefusal.AliasedElement(reader.Prefix);
                 // The shared parser matches element names in any case.
                 if (
                     reader.NamespaceURI == "http://www.xbrl.org/2003/instance"
@@ -61,9 +62,9 @@ internal static class EsefInlineNamespaces
                         "measure",
                         StringComparison.OrdinalIgnoreCase
                     )
-                    && !HasSupportedMeasure(reader, measures)
+                    && CheckMeasure(reader, measures) is { } unit
                 )
-                    return false;
+                    return unit;
                 // The shared parser finds numeric facts by their literal ix prefix, so one
                 // reached through a default or aliased inline binding would vanish silently.
                 if (
@@ -75,7 +76,7 @@ internal static class EsefInlineNamespaces
                     )
                     && !string.Equals(reader.Prefix, "ix", StringComparison.OrdinalIgnoreCase)
                 )
-                    return false;
+                    return EsefRefusal.AliasedElement(reader.Prefix);
                 if (
                     string.Equals(reader.Prefix, "ix", StringComparison.OrdinalIgnoreCase)
                     && string.Equals(
@@ -86,19 +87,23 @@ internal static class EsefInlineNamespaces
                 )
                 {
                     var name = reader.GetAttribute("name")?.Split(':');
-                    if (name?.Length != 2 || string.IsNullOrEmpty(reader.LookupNamespace(name[0])))
-                        return false;
+                    if (name?.Length != 2)
+                        return EsefRefusal.InvalidName();
+                    if (string.IsNullOrEmpty(reader.LookupNamespace(name[0])))
+                        return EsefRefusal.UndeclaredPrefix(name[0]);
                 }
             }
-            return bindings.ContainsKey("ix") && bindings.ContainsKey("xbrli");
+            if (!bindings.ContainsKey("ix"))
+                return EsefRefusal.MissingBinding("ix");
+            return bindings.ContainsKey("xbrli") ? null : EsefRefusal.MissingBinding("xbrli");
         }
-        catch (XmlException)
+        catch (XmlException exception)
         {
-            return false;
+            return EsefRefusal.NotXml(exception.Message);
         }
     }
 
-    private static bool HasSupportedMeasure(XmlReader reader, Dictionary<string, string> measures)
+    private static EsefRefusal CheckMeasure(XmlReader reader, Dictionary<string, string> measures)
     {
         var namespaces = ((IXmlNamespaceResolver)reader).GetNamespacesInScope(
             XmlNamespaceScope.All
@@ -106,29 +111,40 @@ internal static class EsefInlineNamespaces
         using var measure = reader.ReadSubtree();
         measure.MoveToContent();
         var parts = measure.ReadElementContentAsString().Trim().Split(':');
-        if (
-            parts.Length != 2
-            || parts.Any(string.IsNullOrEmpty)
-            || !namespaces.TryGetValue(parts[0], out var ns)
-        )
-            return false;
-        XmlConvert.VerifyNCName(parts[0]);
-        XmlConvert.VerifyNCName(parts[1]);
+        if (parts.Length != 2 || parts.Any(string.IsNullOrEmpty))
+            return EsefRefusal.UnsupportedUnit();
+        if (!namespaces.TryGetValue(parts[0], out var ns))
+            return EsefRefusal.UndeclaredPrefix(parts[0]);
+        if (!IsName(parts[0]) || !IsName(parts[1]))
+            return EsefRefusal.UnsupportedUnit();
         // The shared parser drops unit prefixes, so two namespaces sharing a bare name
         // would merge into one unit.
         if (measures.TryGetValue(parts[1], out var previous) && previous != ns)
-            return false;
+            return EsefRefusal.UnsupportedUnit(parts[0]);
         measures[parts[1]] = ns;
         // Only these namespaces give that abbreviated unit an unambiguous currency,
         // ratio or share-count identity.
         if (ns == "http://www.xbrl.org/2003/iso4217")
-            return true;
+            return null;
         if (ns == "http://www.xbrl.org/2003/instance")
-            return parts[1] is "pure" or "shares";
+            return parts[1] is "pure" or "shares" ? null : EsefRefusal.UnsupportedUnit(parts[0]);
         // A registry or issuer unit such as utr:tCO2e or an extension's employee keeps its
         // identity without the prefix, unless the bare name would read downstream as a
         // currency code, ratio or share count.
-        return !ReadsAsReservedUnit(parts[1]);
+        return ReadsAsReservedUnit(parts[1]) ? EsefRefusal.UnsupportedUnit(parts[0]) : null;
+    }
+
+    private static bool IsName(string text)
+    {
+        try
+        {
+            XmlConvert.VerifyNCName(text);
+            return true;
+        }
+        catch (XmlException)
+        {
+            return false;
+        }
     }
 
     // ISO 4217 list one (2026-09-17) plus retired codes ICU still recognises. Readers uppercase units,

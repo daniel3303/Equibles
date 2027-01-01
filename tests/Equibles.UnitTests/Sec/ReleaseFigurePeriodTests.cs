@@ -28,6 +28,28 @@ public class ReleaseFigurePeriodTests
     }
 
     [Theory]
+    [InlineData("2024-04-28", SecFiscalPeriod.Q1, SecFiscalPeriod.Q1, "Q1", true)]
+    [InlineData("2024-04-29", SecFiscalPeriod.Q1, SecFiscalPeriod.Q1, "Q1", true)]
+    [InlineData("2024-04-30", SecFiscalPeriod.Q1, SecFiscalPeriod.Q1, "Q1 YTD", false)]
+    [InlineData("2024-04-29", SecFiscalPeriod.FullYear, SecFiscalPeriod.Q4, "Q4", true)]
+    [InlineData("2024-06-30", SecFiscalPeriod.Q2, SecFiscalPeriod.Q2, "Q2 YTD", false)]
+    [InlineData("2024-09-30", SecFiscalPeriod.Q3, SecFiscalPeriod.Q3, "Q3 YTD", false)]
+    public void PeriodOf_AtTheDiscreteQuarterBoundary_UsesTheSameSpanAsTheStatement(
+        string end,
+        SecFiscalPeriod stamp,
+        SecFiscalPeriod quarter,
+        string label,
+        bool discrete
+    )
+    {
+        var figure = Figure("2024-01-01", end, stamp);
+        var period = ReleaseFigureReader.PeriodOf(figure);
+
+        period.Label.Should().Be(label);
+        period.Answers(quarter).Should().Be(discrete);
+    }
+
+    [Theory]
     [InlineData("2026-07-01", "2026-09-30", SecFiscalPeriod.Q3, SecFiscalPeriod.Q3, true)]
     [InlineData("2026-01-01", "2026-09-30", SecFiscalPeriod.Q3, SecFiscalPeriod.Q3, false)]
     [InlineData("2026-10-01", "2026-12-31", SecFiscalPeriod.FullYear, SecFiscalPeriod.Q4, true)]

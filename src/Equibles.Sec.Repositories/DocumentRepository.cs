@@ -68,6 +68,10 @@ public class DocumentRepository : BaseRepository<Document>
     public IQueryable<Document> GetLiveDocuments() =>
         GetAll().Where(d => !DbContext.Set<SecArchiveDocument>().Any(a => a.DocumentId == d.Id));
 
+    /// <summary>The documents <see cref="GetLiveDocuments"/> leaves out.</summary>
+    public IQueryable<Document> GetArchivedDocuments() =>
+        GetAll().Where(d => DbContext.Set<SecArchiveDocument>().Any(a => a.DocumentId == d.Id));
+
     public Task<bool> HasArchiveDocuments(CancellationToken token) =>
         DbContext.Set<SecArchiveDocument>().AnyAsync(token);
 
@@ -174,42 +178,44 @@ public class DocumentRepository : BaseRepository<Document>
             );
 
     /// <summary>
-    /// Locks one bounded FIFO batch of legacy rows that already have chunks but predate the
-    /// completion marker. The pending partial index bounds candidate discovery; the chunk probe
-    /// uses the DocumentId index and disappears once compatibility draining finishes.
+    /// Marks those of the given pending documents that already have chunks but predate the
+    /// completion marker, and returns their ids. The chunk probe runs once per given document on
+    /// every call, so callers pass one batch and never the whole queue. A document another
+    /// transaction holds is skipped and stays pending.
     /// </summary>
-    public Task<int> BackfillLegacyChunked(
-        int batchSize,
+    public Task<List<Guid>> BackfillLegacyChunked(
+        List<Guid> documentIds,
         DateTime chunkedAt,
         CancellationToken cancellationToken = default
     ) =>
-        DbContext.Database.ExecuteSqlInterpolatedAsync(
-            $"""
-            WITH candidates AS MATERIALIZED (
-                SELECT d."Id"
-                FROM "Document" AS d
-                WHERE d."ChunkedAt" IS NULL
-                  AND NOT EXISTS (
-                      SELECT 1
-                      FROM "SecArchiveDocument" AS a
-                      WHERE a."DocumentId" = d."Id"
-                  )
-                  AND EXISTS (
-                      SELECT 1
-                      FROM "Chunk" AS c
-                      WHERE c."DocumentId" = d."Id"
-                  )
-                ORDER BY d."CreationTime", d."Id"
-                LIMIT {batchSize}
-                FOR UPDATE OF d SKIP LOCKED
+        DbContext
+            .Database.SqlQuery<Guid>(
+                $"""
+                WITH candidates AS MATERIALIZED (
+                    SELECT d."Id"
+                    FROM "Document" AS d
+                    WHERE d."Id" = ANY({documentIds})
+                      AND d."ChunkedAt" IS NULL
+                      AND NOT EXISTS (
+                          SELECT 1
+                          FROM "SecArchiveDocument" AS a
+                          WHERE a."DocumentId" = d."Id"
+                      )
+                      AND EXISTS (
+                          SELECT 1
+                          FROM "Chunk" AS c
+                          WHERE c."DocumentId" = d."Id"
+                      )
+                    FOR UPDATE OF d SKIP LOCKED
+                )
+                UPDATE "Document" AS d
+                SET "ChunkedAt" = {chunkedAt}
+                FROM candidates AS c
+                WHERE d."Id" = c."Id"
+                RETURNING d."Id" AS "Value"
+                """
             )
-            UPDATE "Document" AS d
-            SET "ChunkedAt" = {chunkedAt}
-            FROM candidates AS c
-            WHERE d."Id" = c."Id";
-            """,
-            cancellationToken
-        );
+            .ToListAsync(cancellationToken);
 
     /// <summary>
     /// Claims one pending document for the current transaction. SKIP LOCKED keeps a concurrent
@@ -473,6 +479,58 @@ public class DocumentRepository : BaseRepository<Document>
             .Where(d => d.Id == documentId)
             .Select(d => d.ChunkAttempts)
             .SingleOrDefaultAsync(cancellationToken);
+    }
+
+    /// <summary>
+    /// Locks the document row and checks that its text file is still <paramref name="expectedContentId"/> before
+    /// applying changes computed for that text. Throws <see cref="DbUpdateConcurrencyException"/> with nothing saved
+    /// when another writer has replaced the text meanwhile.
+    /// </summary>
+    public async Task SaveUnchangedContent(
+        Document document,
+        Guid expectedContentId,
+        Action beforeSave,
+        CancellationToken cancellationToken = default
+    )
+    {
+        if (!DbContext.Database.IsRelational())
+        {
+            var storedContentId = await GetAll()
+                .AsNoTracking()
+                .Where(d => d.Id == document.Id)
+                .Select(d => (Guid?)d.ContentId)
+                .SingleOrDefaultAsync(cancellationToken);
+            if (storedContentId != expectedContentId)
+                throw new DbUpdateConcurrencyException(
+                    $"The text of document {document.Id} was replaced since it was loaded."
+                );
+            beforeSave?.Invoke();
+            await SaveChanges();
+            return;
+        }
+
+        await using var transaction = await CreateTransaction(
+            System.Data.IsolationLevel.ReadCommitted,
+            cancellationToken
+        );
+        var currentContentId = await DbContext
+            .Database.SqlQuery<Guid>(
+                $"""
+                SELECT d."ContentId" AS "Value"
+                FROM "Document" AS d
+                WHERE d."Id" = {document.Id}
+                FOR UPDATE
+                """
+            )
+            .SingleOrDefaultAsync(cancellationToken);
+        if (currentContentId != expectedContentId)
+            throw new DbUpdateConcurrencyException(
+                $"The text of document {document.Id} was replaced since it was loaded."
+            );
+
+        beforeSave?.Invoke();
+        await SaveChanges();
+        await transaction.CommitAsync(cancellationToken);
     }
 
     public virtual Task<Document> GetWithContent(

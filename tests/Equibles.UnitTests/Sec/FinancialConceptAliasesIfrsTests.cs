@@ -30,7 +30,10 @@ public class FinancialConceptAliasesIfrsTests
                 "capital-expenditures",
                 "PurchaseOfPropertyPlantAndEquipmentClassifiedAsInvestingActivities"
             },
-            { "dividends-paid", "DividendsPaid" },
+            {
+                "dividends-paid",
+                "DividendsPaidToEquityHoldersOfParentClassifiedAsFinancingActivities"
+            },
             {
                 "current-financial-assets-fvtpl",
                 "CurrentFinancialAssetsAtFairValueThroughProfitOrLoss"
@@ -66,15 +69,20 @@ public class FinancialConceptAliasesIfrsTests
             );
     }
 
+    // The equity statement's DividendsPaid is no member, and neither is the total classified as operating, which
+    // operating cash flow already deducts.
     [Fact]
-    public void DividendsPaid_OrdersCashFlowConceptBeforeGenericEquityMovement()
+    public void DividendsPaid_ReadsOnlyFinancingCashFlows_TheTotalBeforeTheParentsLine()
     {
         FinancialConceptAliases.TryResolve("dividends-paid", out var refs).Should().BeTrue();
 
-        var ifrs = refs.Where(reference => reference.Taxonomy == FactTaxonomy.IfrsFull).ToList();
-        ifrs.Select(reference => reference.Tag)
+        refs.Where(reference => reference.Taxonomy == FactTaxonomy.IfrsFull)
+            .Select(reference => reference.Tag)
             .Should()
-            .Equal("DividendsPaidClassifiedAsFinancingActivities", "DividendsPaid");
+            .Equal(
+                "DividendsPaidClassifiedAsFinancingActivities",
+                "DividendsPaidToEquityHoldersOfParentClassifiedAsFinancingActivities"
+            );
     }
 
     [Fact]

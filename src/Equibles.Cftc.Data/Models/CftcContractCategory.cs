@@ -2,6 +2,7 @@ using System.ComponentModel.DataAnnotations;
 
 namespace Equibles.Cftc.Data.Models;
 
+// Stored as an integer, so new values go at the end.
 public enum CftcContractCategory
 {
     [Display(Name = "Agriculture")]
@@ -24,4 +25,7 @@ public enum CftcContractCategory
 
     [Display(Name = "Other")]
     Other,
+
+    [Display(Name = "Crypto")]
+    Crypto,
 }

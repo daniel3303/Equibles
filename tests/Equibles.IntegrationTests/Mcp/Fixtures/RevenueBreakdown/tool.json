@@ -6,7 +6,7 @@
     "type": "object",
     "properties": {
       "ticker": {
-        "description": "Stock ticker symbol (e.g., AAPL, MSFT); a listing on another exchange is MIC:TICKER (XPAR:AIR).",
+        "description": "Stock ticker symbol (e.g., AAPL, MSFT); a listing on another exchange is MIC:TICKER (XPAR:AIR). A US listing\u0027s ID also works.",
         "type": "string"
       },
       "maxYears": {

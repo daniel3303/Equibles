@@ -43,6 +43,38 @@ public static class OperatingIncomeMistag
 
     public const string RevenueAlias = "revenue";
 
+    private static readonly (FactTaxonomy Taxonomy, string Tag)[] OperatingIncomePairs = Pairs([
+        OperatingIncomeAlias,
+    ]);
+
+    private static readonly (FactTaxonomy Taxonomy, string Tag)[] ExpenseTotalPairs = Pairs(
+        ExpenseTotalAliases
+    );
+
+    private static readonly (FactTaxonomy Taxonomy, string Tag)[] RevenuePairs = Pairs([
+        RevenueAlias,
+    ]);
+
+    private static readonly (FactTaxonomy Taxonomy, string Tag)[] TopLinePairs = Pairs(
+        TopLineAliases
+    );
+
+    /// <summary>
+    /// Every standard <c>(Taxonomy, Tag)</c> pair checked by <see cref="OperatingIncomeMistag"/>
+    /// across its four alias sets.
+    /// </summary>
+    public static IReadOnlyList<(FactTaxonomy Taxonomy, string Tag)> StandardConceptPairs { get; } =
+        OperatingIncomePairs
+            .Concat(ExpenseTotalPairs)
+            .Concat(RevenuePairs)
+            .Concat(TopLinePairs)
+            .Distinct()
+            .ToArray();
+
+    private static readonly bool AllStandardAliases = StandardConceptPairs.All(pair =>
+        pair.Taxonomy != FactTaxonomy.Custom
+    );
+
     /// <summary>
     /// The ids of the mis-tagged operating-income facts among <paramref name="consolidated"/>.
     /// <paramref name="all"/> is every stored fact the reader may see (the same filing's other
@@ -65,8 +97,9 @@ public static class OperatingIncomeMistag
         // to a total of its own filing, a handful of rows: as sibling conditions the planner led
         // with the reconciliation, joining each operating income to every revenue fact (AAPL: 30 ms
         // a read, against under 7 ms nested for every filer measured).
-        // The expense total is read from the consolidated read's own issuers: read from every
-        // stored fact, Postgres could hash it from a scan of the whole table.
+        // The cold subquery fallback reads the expense total from consolidated (scoped to the
+        // read's own issuers): with opaque concept subqueries, reading from all let Postgres hash
+        // the whole fact table with a sequential scan.
         return consolidated
             .Where(c => c.Value > 0 && incomeIds.Contains(c.FinancialConceptId))
             .Where(c =>
@@ -132,6 +165,135 @@ public static class OperatingIncomeMistag
     }
 
     /// <summary>
+    /// Pre-resolved counterpart of
+    /// <see cref="Ids(IQueryable{FinancialFact}, IQueryable{FinancialFact}, IQueryable{FinancialConcept})"/>
+    /// for callers with a warm standard-concept snapshot. Binding concrete <c>uuid[]</c> arrays
+    /// lets the expense-total probe read <paramref name="all"/> on the issuer-concept-period index
+    /// without repeating <paramref name="consolidated"/>'s issuer array filter, which otherwise
+    /// leads Postgres into a quadratic <c>Nested Loop Semi Join</c> / <c>Materialize</c> on batch
+    /// reads.
+    /// </summary>
+    public static IQueryable<Guid> Ids(
+        IQueryable<FinancialFact> consolidated,
+        IQueryable<FinancialFact> all,
+        OperatingIncomeMistagConceptIds conceptIds
+    )
+    {
+        var incomeIds = conceptIds.IncomeIds ?? [];
+        var totalIds = conceptIds.TotalIds ?? [];
+        var revenueIds = conceptIds.RevenueIds ?? [];
+        var topLineIds = conceptIds.TopLineIds ?? [];
+        // Probes read `all` correlated on `c.EquityIssuerId` with concrete `= ANY(@...Ids)`
+        // parameters so every probe uses IX_FinancialFact_IssuerConceptPeriod directly.
+        return consolidated
+            .Where(c => c.Value > 0 && incomeIds.Contains(c.FinancialConceptId))
+            .Where(c =>
+                all.Any(t =>
+                    t.EquityIssuerId == c.EquityIssuerId
+                    && t.AccessionNumber == c.AccessionNumber
+                    && t.PeriodStart == c.PeriodStart
+                    && t.PeriodEnd == c.PeriodEnd
+                    && t.Unit == c.Unit
+                    && t.DimensionsKey == ""
+                    && totalIds.Contains(t.FinancialConceptId)
+                    && t.Value == c.Value
+                    // Every column of the filing that states both agrees.
+                    && !all.Any(o =>
+                        o.EquityIssuerId == c.EquityIssuerId
+                        && o.AccessionNumber == c.AccessionNumber
+                        && o.DimensionsKey == ""
+                        && incomeIds.Contains(o.FinancialConceptId)
+                        && all.Any(other =>
+                            other.EquityIssuerId == o.EquityIssuerId
+                            && other.AccessionNumber == o.AccessionNumber
+                            && other.PeriodStart == o.PeriodStart
+                            && other.PeriodEnd == o.PeriodEnd
+                            && other.Unit == o.Unit
+                            && other.DimensionsKey == ""
+                            && other.FinancialConceptId == t.FinancialConceptId
+                            && other.Value != o.Value
+                        )
+                    )
+                    // The filing states revenue.
+                    && all.Any(r =>
+                        r.EquityIssuerId == c.EquityIssuerId
+                        && r.AccessionNumber == c.AccessionNumber
+                        && r.PeriodStart == c.PeriodStart
+                        && r.PeriodEnd == c.PeriodEnd
+                        && r.Unit == c.Unit
+                        && r.DimensionsKey == ""
+                        && revenueIds.Contains(r.FinancialConceptId)
+                    )
+                    // No top line less any of its totals gives the figure.
+                    && !all.Any(top =>
+                        top.EquityIssuerId == c.EquityIssuerId
+                        && top.AccessionNumber == c.AccessionNumber
+                        && top.PeriodStart == c.PeriodStart
+                        && top.PeriodEnd == c.PeriodEnd
+                        && top.Unit == c.Unit
+                        && top.DimensionsKey == ""
+                        && topLineIds.Contains(top.FinancialConceptId)
+                        && all.Any(total =>
+                            total.EquityIssuerId == c.EquityIssuerId
+                            && total.AccessionNumber == c.AccessionNumber
+                            && total.PeriodStart == c.PeriodStart
+                            && total.PeriodEnd == c.PeriodEnd
+                            && total.Unit == c.Unit
+                            && total.DimensionsKey == ""
+                            && totalIds.Contains(total.FinancialConceptId)
+                            && top.Value - Math.Abs(total.Value) == c.Value
+                        )
+                    )
+                )
+            )
+            .Select(c => c.Id);
+    }
+
+    /// <summary>
+    /// Resolves the four concept id arrays from an in-memory standard-taxonomy snapshot. Returns
+    /// <see langword="false"/> unless every pair across all four alias sets is present in the
+    /// snapshot, so callers fall back to SQL concept subqueries on a partially populated database
+    /// where missing tags could be committed later without invalidating the snapshot.
+    /// </summary>
+    public static bool TryResolveConceptIds<TEntry>(
+        IReadOnlyDictionary<(FactTaxonomy Taxonomy, string Tag), TEntry> snapshot,
+        Func<TEntry, Guid> idSelector,
+        out OperatingIncomeMistagConceptIds conceptIds
+    )
+    {
+        ArgumentNullException.ThrowIfNull(snapshot);
+        ArgumentNullException.ThrowIfNull(idSelector);
+        if (!AllStandardAliases)
+        {
+            conceptIds = default;
+            return false;
+        }
+
+        var incomeIds = ResolvePairs(OperatingIncomePairs, snapshot, idSelector);
+        var totalIds = ResolvePairs(ExpenseTotalPairs, snapshot, idSelector);
+        var revenueIds = ResolvePairs(RevenuePairs, snapshot, idSelector);
+        var topLineIds = ResolvePairs(TopLinePairs, snapshot, idSelector);
+        if (
+            incomeIds.Length != OperatingIncomePairs.Length
+            || totalIds.Length != ExpenseTotalPairs.Length
+            || revenueIds.Length != RevenuePairs.Length
+            || topLineIds.Length != TopLinePairs.Length
+        )
+        {
+            conceptIds = default;
+            return false;
+        }
+
+        conceptIds = new OperatingIncomeMistagConceptIds(
+            incomeIds,
+            totalIds,
+            revenueIds,
+            topLineIds
+        );
+        return true;
+    }
+
+    /// <summary>
     /// The operating-income concepts as one id query: a read asks the verdict only of a fact whose
     /// concept is one of these, so a batch that reads no operating income never builds its set.
     /// </summary>
@@ -167,6 +329,28 @@ public static class OperatingIncomeMistag
                 .Select(c => c.Id)
         );
     }
+
+    private static Guid[] ResolvePairs<TEntry>(
+        (FactTaxonomy Taxonomy, string Tag)[] pairs,
+        IReadOnlyDictionary<(FactTaxonomy Taxonomy, string Tag), TEntry> snapshot,
+        Func<TEntry, Guid> idSelector
+    )
+    {
+        var ids = new List<Guid>(pairs.Length);
+        foreach (var pair in pairs)
+        {
+            if (snapshot.TryGetValue(pair, out var entry))
+            {
+                var id = idSelector(entry);
+                if (!ids.Contains(id))
+                    ids.Add(id);
+            }
+        }
+        return [.. ids];
+    }
+
+    private static (FactTaxonomy Taxonomy, string Tag)[] Pairs(IEnumerable<string> aliases) =>
+        Refs(aliases).Select(r => (r.Taxonomy, r.Tag)).Distinct().ToArray();
 
     private static List<FinancialConceptAliases.ConceptRef> Refs(IEnumerable<string> aliases) =>
         aliases

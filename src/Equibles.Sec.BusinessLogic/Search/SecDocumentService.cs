@@ -38,7 +38,8 @@ public class SecDocumentService : ISecDocumentService
         int page = 1,
         DocumentType documentType = null,
         string itemNumber = null,
-        bool includeFirstSeen = false
+        bool includeFirstSeen = false,
+        CancellationToken cancellationToken = default
     )
     {
         try
@@ -93,7 +94,7 @@ public class SecDocumentService : ISecDocumentService
                         CompanyName = d.Issuer.Name,
                         DocumentType = d.DocumentType,
                         ReportingDate = d.ReportingDate,
-                        ReportingForDate = d.ReportingForDate,
+                        ReportingForDate = d.StatedReportingForDate,
                         LineCount = d.LineCount,
                         Items = d.Items,
                         AccessionNumber = d.AccessionNumber,
@@ -101,7 +102,7 @@ public class SecDocumentService : ISecDocumentService
                         IngestedAt = d.CreationTime,
                     },
                 })
-                .ToListAsync();
+                .ToListAsync(cancellationToken);
 
             // A venue presentation reads as MIC:TICKER, so Airbus's filings never show AAR's bare AIR.
             var documents = rows.Select(row =>
@@ -115,14 +116,16 @@ public class SecDocumentService : ISecDocumentService
                 .ToList();
             foreach (var document in documents)
             {
-                document.ReportingForDate = Document.StatedPeriod(document.ReportingForDate.Value);
                 if (!SecForms.IsEdgar(document.DocumentType))
                     document.AccessionNumber = null;
             }
 
             if (_summaryReader != null && documents.Count > 0)
             {
-                var summaries = await _summaryReader.Read(documents.Select(d => d.Id).ToList());
+                var summaries = await _summaryReader.Read(
+                    documents.Select(d => d.Id).ToList(),
+                    cancellationToken
+                );
                 foreach (var document in documents)
                     document.Summary = summaries.GetValueOrDefault(document.Id);
             }
@@ -134,7 +137,7 @@ public class SecDocumentService : ISecDocumentService
             );
             return documents;
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
         {
             _logger.LogError(
                 ex,
@@ -151,7 +154,8 @@ public class SecDocumentService : ISecDocumentService
         DateTime? endDate = null,
         DocumentType documentType = null,
         string itemNumber = null,
-        bool includeFirstSeen = false
+        bool includeFirstSeen = false,
+        CancellationToken cancellationToken = default
     )
     {
         return await BuildDocumentsQuery(
@@ -162,24 +166,28 @@ public class SecDocumentService : ISecDocumentService
                 itemNumber,
                 includeFirstSeen
             )
-            .CountAsync();
+            .CountAsync(cancellationToken);
     }
 
-    public async Task<int> CountFirstSeen(string ticker)
+    public async Task<int> CountFirstSeen(
+        string ticker,
+        CancellationToken cancellationToken = default
+    )
     {
         var types = DocumentType.GetAll().Where(t => t.DatedByFirstSeen).ToList();
         return types.Count == 0
             ? 0
             : await _documentRepository
                 .GetByOptionalTicker(ticker, includeFirstSeen: true)
-                .CountAsync(d => types.Contains(d.DocumentType));
+                .CountAsync(d => types.Contains(d.DocumentType), cancellationToken);
     }
 
     public async Task<SearchScopeCount> CountSearchScope(
         string ticker,
         DateTime? startDate,
         DateTime? endDate,
-        IReadOnlyCollection<DocumentType> documentTypes
+        IReadOnlyCollection<DocumentType> documentTypes,
+        CancellationToken cancellationToken = default
     )
     {
         var scoped = FilerInWindow(ticker, startDate, endDate);
@@ -188,8 +196,8 @@ public class SecDocumentService : ISecDocumentService
         var matching = await scoped
             .GroupBy(_ => 1)
             .Select(g => new { Total = g.Count(), Unindexed = g.Count(d => d.ChunkedAt == null) })
-            .FirstOrDefaultAsync();
-        var unfiltered = await FilerInWindow(ticker, null, null).CountAsync();
+            .FirstOrDefaultAsync(cancellationToken);
+        var unfiltered = await FilerInWindow(ticker, null, null).CountAsync(cancellationToken);
         return new SearchScopeCount(matching?.Total ?? 0, matching?.Unindexed ?? 0, unfiltered);
     }
 

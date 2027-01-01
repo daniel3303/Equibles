@@ -104,6 +104,60 @@ public class Realtime13FArchiveBuilderTests
         fields[1].Should().Be("Y");
     }
 
+    [Fact]
+    public async Task Build_OriginalFormWithCoverAmendmentChecked_PreservesEdgarFormType()
+    {
+        var filing = CreateFiling(isAmendment: true, accession: "0001376474-26-000479");
+        filing.Cik = "2051980";
+        filing.FormType = "13F-HR";
+        filing.AmendmentType = "NEW HOLDINGS";
+        filing.FilingDate = new DateOnly(2026, 7, 13);
+        filing.PeriodOfReport = new DateOnly(2026, 6, 30);
+
+        using var archive = _sut.Build([filing]);
+        var submissions = await Form13FSubmissionReader.Read(archive, null, new TsvParser());
+
+        var stored = submissions.Should().ContainSingle().Subject;
+        stored.AccessionNumber.Should().Be("0001376474-26-000479");
+        stored.IsAmendment.Should().BeFalse();
+        stored
+            .AmendmentType.Should()
+            .Be(Equibles.Holdings.Data.Models.Form13FAmendmentType.NewHoldings);
+        ReadEntry(archive, "COVERPAGE.tsv").Split('\n')[1].Split('\t')[1].Should().Be("Y");
+    }
+
+    [Fact]
+    public async Task Build_WithStatedFilingDate_PreservesSweepAndStatedDatesIndependently()
+    {
+        var reListed = CreateFiling(isAmendment: false, accession: "0001582681-26-000008");
+        reListed.Cik = "1582681";
+        reListed.FormType = "13F-HR";
+        reListed.FilingDate = new DateOnly(2026, 8, 25);
+        reListed.StatedFilingDate = new DateOnly(2026, 8, 3);
+        reListed.PeriodOfReport = new DateOnly(2026, 6, 30);
+
+        var ordinary = CreateFiling(isAmendment: true, accession: "0001582681-26-000010");
+        ordinary.Cik = "1582681";
+        ordinary.FormType = "13F-HR/A";
+        ordinary.FilingDate = new DateOnly(2026, 8, 24);
+        ordinary.PeriodOfReport = new DateOnly(2026, 6, 30);
+
+        using var archive = _sut.Build([reListed, ordinary]);
+        var lines = ReadEntry(archive, "SUBMISSION.tsv")
+            .Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        lines.Should().OnlyContain(line => line.Count(c => c == '\t') == 5);
+
+        var submissions = await Form13FSubmissionReader.Read(archive, null, new TsvParser());
+        submissions
+            .Single(row => row.AccessionNumber == "0001582681-26-000008")
+            .FilingDate.Should()
+            .Be(new DateOnly(2026, 8, 3));
+        submissions
+            .Single(row => row.AccessionNumber == "0001582681-26-000010")
+            .FilingDate.Should()
+            .Be(new DateOnly(2026, 8, 24));
+    }
+
     [Theory]
     [InlineData(true, "Y")]
     [InlineData(false, "N")]

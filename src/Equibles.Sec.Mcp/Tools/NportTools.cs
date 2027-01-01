@@ -119,8 +119,12 @@ public class NportTools
 
                 if (venue == null)
                 {
-                    string stockError;
-                    (stock, stockError) = await _commonStockRepository.ResolveByTicker(ticker);
+                    var line = await _retiredTickers.LineOf(_commonStockRepository, ticker);
+                    string stockError = null;
+                    if (line is { Listing.Active: true })
+                        stock = line.Stock;
+                    else
+                        (stock, stockError) = await _commonStockRepository.ResolveByTicker(ticker);
                     if (stockError != null)
                     {
                         (stock, venue, _) = await _commonStockRepository.ResolveSuffixAfterUsMiss(
@@ -130,21 +134,29 @@ public class NportTools
                         // Current fund holders need a listing that trades: a retired ticker keeps refusing, saying why.
                         if (venue == null)
                             return MarkdownText(
-                                await _retiredTickers.LiveOnlyMiss(ticker, "current fund holders")
-                                    ?? stockError
+                                await _retiredTickers.LiveOnlyMiss(
+                                    _commonStockRepository,
+                                    ticker,
+                                    "current fund holders"
+                                ) ?? stockError
                             );
                     }
                     else
                     {
                         if (quarter != null)
                             return "periodEnd reads a fund regime read one quarter at a time, which covers listings outside the US; a US listing reads each fund series' most recent Form NPORT-P, so leave periodEnd out.";
-                        var listedTicker = SecondaryTickerPolicy.ResolveListedTicker(stock, ticker);
+                        var listedTicker =
+                            line?.Listing.Ticker
+                            ?? SecondaryTickerPolicy.ResolveListedTicker(stock, ticker);
                         safeTicker = MarkdownText(listedTicker);
 
-                        var identity = await _nportRepository.ResolveListingIdentity(
-                            stock,
-                            listedTicker
-                        );
+                        var identity =
+                            line == null
+                                ? await _nportRepository.ResolveListingIdentity(stock, listedTicker)
+                                : await _nportRepository.ResolveListingIdentity(
+                                    stock,
+                                    line.Listing
+                                );
                         if (identity.IsEmpty)
                             return await WithListingsElsewhere(
                                 stock,
@@ -198,7 +210,14 @@ public class NportTools
                     );
                 }
 
-                var totalCount = await currentPositions.CountAsync();
+                // Materialize the filtered, ordered holder set once and page in memory: a single
+                // stock's current-holder set is bounded, whereas a separate CountAsync round trip
+                // runs the latest-per-series anti-join a second time.
+                var allPositions = await currentPositions
+                    .OrderByDescending(p => p.ValueUsd)
+                    .ThenBy(p => p.Id)
+                    .ToListAsync();
+                var totalCount = allPositions.Count;
                 if (totalCount == 0)
                 {
                     if (!string.IsNullOrWhiteSpace(registrantOrSeries))
@@ -209,12 +228,7 @@ public class NportTools
                 }
 
                 offset = McpLimit.ClampOffset(offset);
-                var positions = await currentPositions
-                    .OrderByDescending(p => p.ValueUsd)
-                    .ThenBy(p => p.Id)
-                    .Skip(offset)
-                    .Take(McpLimit.Clamp(maxResults))
-                    .ToListAsync();
+                var positions = allPositions.Skip(offset).Take(McpLimit.Clamp(maxResults)).ToList();
                 if (positions.Count == 0 && offset > 0)
                     return $"No results at offset {offset} - only {totalCount} current fund positions match; lower offset.";
 

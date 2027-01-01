@@ -14,4 +14,25 @@ public sealed record FiledFactVersion(FinancialFact Fact) : IFiledPeriod
     public string AccessionNumber => Fact.AccessionNumber;
     public bool IsOriginalAnnualReport =>
         FinancialFactSourcePriority.IsOriginalAnnualReport(Fact.Form);
+
+    /// <summary>
+    /// One version per filed figure of one line. A proven total is read beside its own copy in the place
+    /// of the tag it corrects (<see cref="RevenueTotals.Read"/>), and a figure a filing states once is
+    /// one version of its period however often it is read.
+    /// </summary>
+    internal static List<FiledFactVersion> OnePerFigure(IEnumerable<FinancialFact> facts) =>
+        facts
+            .DistinctBy(f =>
+                (
+                    f.FinancialConceptId,
+                    f.AccessionNumber,
+                    f.FiledDate,
+                    f.Form,
+                    f.PeriodStart,
+                    f.PeriodEnd,
+                    f.Value
+                )
+            )
+            .Select(f => new FiledFactVersion(f))
+            .ToList();
 }

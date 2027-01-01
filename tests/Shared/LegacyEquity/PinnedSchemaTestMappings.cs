@@ -17,6 +17,7 @@ internal class PinnedSchemaTestMappings : IModuleConfiguration
     internal PinnedSchemaTestMappings() { }
 
     protected virtual bool HasPreviousPresentation => false;
+    protected virtual bool HasFinancialFactSource => false;
 
     public void ConfigureEntities(ModelBuilder builder)
     {
@@ -49,8 +50,22 @@ internal class PinnedSchemaTestMappings : IModuleConfiguration
         // Added by 20261115205700_AddFiscalYearLabelOffset.
         builder.Entity<EquityIssuer>().Ignore(issuer => issuer.FiscalYearLabelOffset);
 
+        // Added by 20261229022414_AddFiscalYearNamingSource.
+        builder.Entity<EquityIssuer>().Ignore(issuer => issuer.FiscalYearLabelOffsetSource);
+        builder.Entity<EquityIssuer>().Ignore(issuer => issuer.FilingFiscalYearLabelOffset);
+        builder.Entity<EquityIssuer>().Ignore(issuer => issuer.FilingMajorityFiscalYearLabelOffset);
+
         // Added by 20261115031017_NportHoldingLendingCashCollateral.
         builder.Entity<NportHolding>().Ignore(holding => holding.LendingCashCollateralValue);
+
+        // Added by 20261229165411_AddNportHoldingDebtTerms.
+        builder.Entity<NportHolding>().Ignore(holding => holding.DebtSectionStated);
+        builder.Entity<NportHolding>().Ignore(holding => holding.DebtMaturityDate);
+        builder.Entity<NportHolding>().Ignore(holding => holding.DebtCouponKind);
+        builder.Entity<NportHolding>().Ignore(holding => holding.DebtAnnualizedRate);
+        builder.Entity<NportHolding>().Ignore(holding => holding.DebtInDefault);
+        builder.Entity<NportHolding>().Ignore(holding => holding.DebtInterestInArrears);
+        builder.Entity<NportHolding>().Ignore(holding => holding.DebtInterestPaidInKind);
 
         // Added by 20261115153855_AddEquityListingWasReferenceListed.
         builder.Entity<EquityListing>().Ignore(listing => listing.WasReferenceListed);
@@ -85,6 +100,9 @@ internal class PinnedSchemaTestMappings : IModuleConfiguration
         builder.Entity<StockSplit>().Ignore(split => split.PerShareEvidence);
         builder.Entity<StockSplit>().Ignore(split => split.PerShareEvidenceAsOf);
         builder.Entity<StockSplit>().Ignore(split => split.PerShareEvidenceTime);
+
+        // Added by StockSplitDepositaryRatioOnly.
+        builder.Entity<StockSplit>().Ignore(split => split.DepositaryRatioOnly);
 
         // Added by 20261223171937_StockSplitPriceHistoryEvidence.
         builder.Entity<StockSplit>().Ignore(split => split.PriceHistoryEvidence);
@@ -127,8 +145,9 @@ internal class PinnedSchemaTestMappings : IModuleConfiguration
         builder.Entity<NCenFiling>().Ignore(filing => filing.ParserVersion);
         builder.Entity<NCenFiling>().Ignore(filing => filing.ReprocessAttempts);
 
-        // Added by 20261017203549_AddFinancialFactSource.
-        builder.Entity<FinancialFact>().Ignore(fact => fact.Source);
+        // Added by 20261017205920_AddFinancialFactSource.
+        if (!HasFinancialFactSource)
+            builder.Entity<FinancialFact>().Ignore(fact => fact.Source);
 
         // Added by 20261018160523_AddCongressLegislatorTerms.
         builder.Ignore<CongressMemberTerm>();
@@ -164,7 +183,7 @@ internal class PinnedSchemaTestMappings : IModuleConfiguration
 
 // The historical fixtures add the previous-presentation column after their migrations, because every US ticker lookup
 // reads it. A type of its own, since the model cache tells configurations apart by their types.
-internal sealed class HistoricalSchemaTestMappings : PinnedSchemaTestMappings
+internal class HistoricalSchemaTestMappings : PinnedSchemaTestMappings
 {
     // Not public, so the module scan leaves it out of every other test's model.
     internal HistoricalSchemaTestMappings() { }

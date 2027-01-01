@@ -9,6 +9,7 @@ using Equibles.Sec.FinancialFacts.Data.Statements;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Npgsql;
 
 namespace Equibles.Sec.FinancialFacts.HostedService.Services;
 
@@ -85,6 +86,50 @@ public class BalanceSheetRefusalGate
         }
     }
 
+    // Publication uses independent transactions. Hold both locks on a separate connection
+    // through the last write. FOR SHARE blocks corrections but allows the facts' foreign keys.
+    internal async Task<IAsyncDisposable> HoldEsef(
+        Document document,
+        EquiblesFinancialDbContext trackingContext,
+        CancellationToken cancellationToken
+    )
+    {
+        await using var scope = _scopeFactory.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
+        var source = (NpgsqlConnection)db.Database.GetDbConnection();
+        var connection = (NpgsqlConnection)((ICloneable)source).Clone();
+        try
+        {
+            await connection.OpenAsync(cancellationToken);
+            var transaction = await connection.BeginTransactionAsync(cancellationToken);
+            await using var command = connection.CreateCommand();
+            command.Transaction = transaction;
+            command.CommandText = """
+                SELECT pg_advisory_xact_lock(@family, hashtext(@issuer));
+                SELECT "Id" FROM "Document" WHERE "Id" = @id FOR SHARE
+                """;
+            command.Parameters.AddWithValue("family", LockFamily);
+            command.Parameters.AddWithValue("issuer", document.EquityIssuerId.ToString());
+            command.Parameters.AddWithValue("id", document.Id);
+            await command.ExecuteNonQueryAsync(cancellationToken);
+            if (
+                !await EsefExtractionAttempt
+                    .Unchanged(db, document, trackingContext)
+                    .AnyAsync(cancellationToken)
+            )
+                throw new DbUpdateConcurrencyException(
+                    "European report changed during extraction."
+                );
+            // The connection owns the read-only transaction. Closing it releases both locks.
+            return connection;
+        }
+        catch
+        {
+            await connection.DisposeAsync();
+            throw;
+        }
+    }
+
     /// <summary>
     /// Judges a Company Facts import: the evaluator on the complete raw figures and the issuer's fills, then the
     /// quality filter, whose vote leaves out what the evaluator refused. Records both refusals and returns the
@@ -94,7 +139,8 @@ public class BalanceSheetRefusalGate
         Guid issuerId,
         IReadOnlyCollection<FinancialFact> facts,
         IReadOnlyDictionary<(FactTaxonomy Taxonomy, string Tag), Guid> conceptIds,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        bool recordDecisions = true
     )
     {
         using var scope = _scopeFactory.CreateScope();
@@ -126,6 +172,11 @@ public class BalanceSheetRefusalGate
                 )
             )
         );
+
+        // Repairing a form needs the same verdict without deleting or restoring
+        // any figures or advancing the judgement checkpoint.
+        if (!recordDecisions)
+            return quality;
 
         // A period ending after its filing is never stored, so its refusal could restore nothing.
         var refusals = refused
@@ -253,6 +304,24 @@ public class BalanceSheetRefusalGate
         );
     }
 
+    /// <summary>
+    /// Which of an archived report's <paramref name="fills"/> the evaluator refuses beside the issuer's other balances.
+    /// It only reads: nothing stored is deleted, no refusal is recorded and no import is sent back.
+    /// </summary>
+    internal async Task<IReadOnlySet<FactKey>> RefusedOfArchived(
+        Guid issuerId,
+        IReadOnlyCollection<FinancialFact> fills,
+        CancellationToken cancellationToken
+    )
+    {
+        using var scope = _scopeFactory.CreateScope();
+        var dbContext = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
+        var known = await Load(dbContext, issuerId, cancellationToken, includeArchived: true);
+        var refusedBefore = known.Recorded.Select(refusal => refusal.ToFact()).ToList();
+        var (refused, _) = Evaluate(known.Concepts, refusedBefore, known.Stored, fills);
+        return refused.Keys.Concat(refusedBefore.Select(FactKey.Of)).ToHashSet();
+    }
+
     // An import under way has judged without these fills: clearing its attempt keeps it from recording itself as
     // complete, so the replay still runs once its cooldown ends. One statement on the row as it stands, so an attempt
     // claimed at any moment before it is cleared too.
@@ -299,15 +368,18 @@ public class BalanceSheetRefusalGate
     private static async Task<Known> Load(
         EquiblesFinancialDbContext dbContext,
         Guid issuerId,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        bool includeArchived = false
     )
     {
         var concepts = await ConceptsRead(dbContext, cancellationToken);
         var conceptIds = concepts.Keys.ToList();
+        var balances = includeArchived
+            ? dbContext.Set<FinancialFact>()
+            : WithoutArchived(dbContext);
         return new Known(
             concepts,
-            await dbContext
-                .Set<FinancialFact>()
+            await balances
                 .Where(fact =>
                     fact.EquityIssuerId == issuerId
                     && fact.DimensionsKey == ""
@@ -319,7 +391,9 @@ public class BalanceSheetRefusalGate
             await dbContext
                 .Set<FinancialFactRefusal>()
                 .Where(refusal =>
-                    refusal.EquityIssuerId == issuerId && OwnRules.Contains(refusal.Rule)
+                    refusal.EquityIssuerId == issuerId
+                    && OwnRules.Contains(refusal.Rule)
+                    && JudgedSources.Contains(refusal.Source)
                 )
                 .ToListAsync(cancellationToken),
             await dbContext
@@ -327,6 +401,19 @@ public class BalanceSheetRefusalGate
                 .FirstOrDefaultAsync(row => row.EquityIssuerId == issuerId, cancellationToken)
         );
     }
+
+    // What an archived report stated is no evidence here, or reading an archive could delete a live figure.
+    private static IQueryable<FinancialFact> WithoutArchived(
+        EquiblesFinancialDbContext dbContext
+    ) =>
+        dbContext
+            .Set<FinancialFact>()
+            .Where(fact =>
+                fact.Source != FinancialFactSource.FilingXbrl
+                || !dbContext
+                    .Set<SecArchiveDocument>()
+                    .Any(archived => archived.DocumentId == fact.DocumentId)
+            );
 
     // One candidate per natural key: a later source outranks an earlier one stating the same fact.
     private static (Dictionary<FactKey, Refusal> Refused, int Suspected) Evaluate(
@@ -402,19 +489,22 @@ public class BalanceSheetRefusalGate
         var recorded = known.Recorded.ToDictionary(row =>
             (Key: FactKey.Of(row.ToFact()), row.Rule)
         );
-        dbContext.RemoveRange(known.Stored.Where(fact => refusedKeys.Contains(FactKey.Of(fact))));
-        var added = 0;
+        var newRows = new List<FinancialFactRefusal>();
+        var existingKeys = new HashSet<FactKey>();
         foreach (var refusal in refusals)
         {
             var key = (FactKey.Of(refusal.Fact), refusal.Rule.ToString());
             if (!recorded.Remove(key, out var row))
             {
                 row = new FinancialFactRefusal { RefusedAt = now };
-                dbContext.Add(row);
-                added++;
+                newRows.Add(row);
             }
-            else if (!SameEvidence(row.Evidence, refusal.Evidence))
-                row.RefusedAt = now;
+            else
+            {
+                existingKeys.Add(key.Item1);
+                if (!SameEvidence(row.Evidence, refusal.Evidence))
+                    row.RefusedAt = now;
+            }
             Record(row, refusal);
         }
         var lifted = recorded.Count;
@@ -435,12 +525,25 @@ public class BalanceSheetRefusalGate
         state.EvaluatorVersion = BalanceSheetEvaluator.Version;
         state.Suspected = suspected;
         state.JudgedAt = now;
-        await dbContext
+        var added = await dbContext
             .Database.CreateExecutionStrategy()
             .ExecuteAsync(async () =>
             {
                 await using var transaction = await dbContext.Database.BeginTransactionAsync(
                     cancellationToken
+                );
+                var accepted = new HashSet<FactKey>(existingKeys);
+                var inserted = 0;
+                if (newRows.Count > 0)
+                {
+                    var written = await FinancialFactStorage
+                        .InsertRefusals(dbContext, newRows)
+                        .RunAndReturnAsync(cancellationToken);
+                    inserted = written.Count;
+                    accepted.UnionWith(written.Select(row => FactKey.Of(row.ToFact())));
+                }
+                dbContext.RemoveRange(
+                    known.Stored.Where(fact => accepted.Contains(FactKey.Of(fact)))
                 );
                 await dbContext.SaveChangesAsync(
                     acceptAllChangesOnSuccess: false,
@@ -449,6 +552,7 @@ public class BalanceSheetRefusalGate
                 if (reopenCompanyFacts)
                     await ReopenCompanyFacts(dbContext, issuerId, cancellationToken);
                 await transaction.CommitAsync(cancellationToken);
+                return inserted;
             });
         dbContext.ChangeTracker.AcceptAllChanges();
 
@@ -521,20 +625,19 @@ public class BalanceSheetRefusalGate
             .Set<BalanceSheetJudgementState>()
             .Where(state => state.EvaluatorVersion >= BalanceSheetEvaluator.Version)
             .Select(state => state.EquityIssuerId);
+        var facts = WithoutArchived(dbContext);
         // From the issuers, probing each one's fills, so the hourly check reads no fill when nobody is due.
         return await dbContext
             .Set<EquityIssuer>()
             .Where(issuer =>
                 !current.Contains(issuer.Id)
                 && !excluded.Contains(issuer.Id)
-                && dbContext
-                    .Set<FinancialFact>()
-                    .Any(fact =>
-                        fact.EquityIssuerId == issuer.Id
-                        && fact.Source == FinancialFactSource.FilingXbrl
-                        && fact.DimensionsKey == ""
-                        && fact.PeriodType == FactPeriodType.Instant
-                    )
+                && facts.Any(fact =>
+                    fact.EquityIssuerId == issuer.Id
+                    && fact.Source == FinancialFactSource.FilingXbrl
+                    && fact.DimensionsKey == ""
+                    && fact.PeriodType == FactPeriodType.Instant
+                )
             )
             .OrderBy(issuer => issuer.Id)
             .Select(issuer => issuer.Id)

@@ -1,0 +1,189 @@
+<?xml version="1.0" encoding="UTF-8"?><edgarSubmission xmlns="http://www.sec.gov/edgar/nport" xmlns:com="http://www.sec.gov/edgar/common" xmlns:ncom="http://www.sec.gov/edgar/nportcommon" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://www.sec.gov/edgar/nport eis_NPORT_Filer.xsd">
+  <headerData>
+    <submissionType>NPORT-P</submissionType>
+  </headerData>
+  <formData>
+    <genInfo>
+      <regName>PGIM ETF Trust</regName>
+      <regFileNumber>811-23324</regFileNumber>
+      <regCik>0001727074</regCik>
+      <regLei>549300OXS91LYTDQF355</regLei>
+      <regStreet1>655 Broad Street</regStreet1>
+      <regCity>Newark</regCity>
+      <regStateConditional regCountry="US" regState="US-NJ"/>
+      <regZipOrPostalCode>07102-4077</regZipOrPostalCode>
+      <regPhone>888-247-8090</regPhone>
+      <seriesName>PGIM Floating Rate Income ETF</seriesName>
+      <seriesId>S000075490</seriesId>
+      <seriesLei>549300CYXIT4H0WK8H76</seriesLei>
+      <repPdEnd>2026-08-31</repPdEnd>
+      <repPdDate>2026-05-29</repPdDate>
+      <isFinalFiling>N</isFinalFiling>
+    </genInfo>
+    <fundInfo>
+      <totAssets>122506240.49</totAssets>
+      <totLiabs>6330254.76</totLiabs>
+      <netAssets>116175985.73</netAssets>
+    </fundInfo>
+    <invstOrSecs>
+      <invstOrSec>
+        <name>INTERCONTINENTAL EXCHANGE, INC.</name>
+        <lei>5493000F4ZO33MV32P92</lei>
+        <title>CDS CDX.NA.HY.46.V1</title>
+        <cusip>000000000</cusip>
+        <identifiers>
+          <other otherDesc="INTERNAL" value="SWZ97JNT7P5"/>
+        </identifiers>
+        <balance>1.00000000</balance>
+        <units>NC</units>
+        <curCd>USD</curCd>
+        <valUSD>11051.06000000</valUSD>
+        <pctVal>0.009512344509</pctVal>
+        <payoffProfile>N/A</payoffProfile>
+        <assetCat>DCR</assetCat>
+        <issuerCat>CORP</issuerCat>
+        <invCountry>US</invCountry>
+        <isRestrictedSec>N</isRestrictedSec>
+
+        <fairValLevel>2</fairValLevel>
+        <derivativeInfo>
+          <swapDeriv derivCat="SWP">
+            <counterparties>
+              <counterpartyName>INTERCONTINENTAL EXCHANGE, INC.</counterpartyName>
+              <counterpartyLei>5493000F4ZO33MV32P92</counterpartyLei>
+            </counterparties>
+            <descRefInstrmnt>
+              <otherRefInst>
+                <issuerName>IHS MARKIT LTD</issuerName>
+                <issueTitle>CDX.NA.HY.46.V1</issueTitle>
+                <identifiers>
+                  <cusip value="000000000"/>
+                  <other otherDesc="INTERNAL" value="2I65BRAE1_INDEX_US"/>
+                </identifiers>
+              </otherRefInst>
+            </descRefInstrmnt>
+            <swapFlag>Y</swapFlag>
+            <fixedRecDesc amount="N/A" curCd="USD" fixedOrFloating="Fixed" fixedRt="5.00000000"/>
+            <otherPmntDesc fixedOrFloating="Other">Default Event</otherPmntDesc>
+            <terminationDt>2031-06-20</terminationDt>
+            <upfrontPmnt>4275.98000000</upfrontPmnt>
+            <pmntCurCd>USD</pmntCurCd>
+            <upfrontRcpt>0.00000000</upfrontRcpt>
+            <rcptCurCd>USD</rcptCurCd>
+            <notionalAmt>118800.00000000</notionalAmt>
+            <curCd>USD</curCd>
+            <unrealizedAppr>6775.08000000</unrealizedAppr>
+          </swapDeriv>
+        </derivativeInfo>
+        <securityLending>
+          <isCashCollateral>N</isCashCollateral>
+          <isNonCashCollateral>N</isNonCashCollateral>
+          <isLoanByFund>N</isLoanByFund>
+        </securityLending>
+      </invstOrSec>
+      <invstOrSec>
+        <name>Davis-Standard</name>
+        <lei>254900EH8GRZUGRWRH57</lei>
+        <title>Davis-Standard Term Loan B 550 2030-11-26</title>
+        <cusip>23344YAG7</cusip>
+        <identifiers>
+          <isin value="US23344YAG70"/>
+          <other otherDesc="INTERNAL" value="BL4485100"/>
+        </identifiers>
+        <balance>98250.00000000</balance>
+        <units>PA</units>
+        <curCd>USD</curCd>
+        <valUSD>85231.88000000</valUSD>
+        <pctVal>0.073364456057</pctVal>
+        <payoffProfile>Long</payoffProfile>
+        <assetCat>LON</assetCat>
+        <issuerCat>CORP</issuerCat>
+        <invCountry>US</invCountry>
+        <isRestrictedSec>N</isRestrictedSec>
+
+        <fairValLevel>2</fairValLevel>
+        <debtSec>
+          <maturityDt>2031-01-31</maturityDt>
+          <couponKind>Floating</couponKind>
+          <annualizedRt>10.88000000</annualizedRt>
+          <isDefault>N</isDefault>
+          <areIntrstPmntsInArrs>N</areIntrstPmntsInArrs>
+          <isPaidKind>N</isPaidKind>
+        </debtSec>
+        <securityLending>
+          <isCashCollateral>N</isCashCollateral>
+          <isNonCashCollateral>N</isNonCashCollateral>
+          <isLoanByFund>N</isLoanByFund>
+        </securityLending>
+      </invstOrSec>
+      <invstOrSec>
+        <name>WELLS FARGO &amp; COMPANY</name>
+        <lei>PBLD0EJDB5FWOLXP3B76</lei>
+        <title>WFC V6.125 PERP GG</title>
+        <cusip>95002YAE3</cusip>
+        <identifiers>
+          <isin value="US95002YAE32"/>
+        </identifiers>
+        <balance>700000.00000000</balance>
+        <units>PA</units>
+        <curCd>USD</curCd>
+        <valUSD>704565.61000000</valUSD>
+        <pctVal>0.606464068777</pctVal>
+        <payoffProfile>Long</payoffProfile>
+        <assetCat>DBT</assetCat>
+        <issuerCat>CORP</issuerCat>
+        <invCountry>US</invCountry>
+        <isRestrictedSec>N</isRestrictedSec>
+
+        <fairValLevel>2</fairValLevel>
+        <debtSec>
+          <maturityDt>N/A</maturityDt>
+          <couponKind>Fixed</couponKind>
+          <annualizedRt>6.12500000</annualizedRt>
+          <isDefault>N</isDefault>
+          <areIntrstPmntsInArrs>N</areIntrstPmntsInArrs>
+          <isPaidKind>N</isPaidKind>
+        </debtSec>
+        <securityLending>
+          <isCashCollateral>N</isCashCollateral>
+          <isNonCashCollateral>N</isNonCashCollateral>
+          <isLoanByFund>N</isLoanByFund>
+        </securityLending>
+      </invstOrSec>
+      <invstOrSec>
+        <name>RADIATE HOLDCO LLC</name>
+        <lei>5493000GQJ5RDX9DNJ71</lei>
+        <title>RADIAT 9.25 03/25/30 144A</title>
+        <cusip>75026JAH3</cusip>
+        <identifiers>
+          <isin value="US75026JAH32"/>
+        </identifiers>
+        <balance>21229.00000000</balance>
+        <units>PA</units>
+        <curCd>USD</curCd>
+        <valUSD>17326.03000000</valUSD>
+        <pctVal>0.014913607051</pctVal>
+        <payoffProfile>Long</payoffProfile>
+        <assetCat>DBT</assetCat>
+        <issuerCat>CORP</issuerCat>
+        <invCountry>US</invCountry>
+        <isRestrictedSec>Y</isRestrictedSec>
+
+        <fairValLevel>2</fairValLevel>
+        <debtSec>
+          <maturityDt>2030-03-25</maturityDt>
+          <couponKind>Fixed</couponKind>
+          <annualizedRt>9.25000000</annualizedRt>
+          <isDefault>N</isDefault>
+          <areIntrstPmntsInArrs>N</areIntrstPmntsInArrs>
+          <isPaidKind>Y</isPaidKind>
+        </debtSec>
+        <securityLending>
+          <isCashCollateral>N</isCashCollateral>
+          <isNonCashCollateral>N</isNonCashCollateral>
+          <isLoanByFund>N</isLoanByFund>
+        </securityLending>
+      </invstOrSec>
+    </invstOrSecs>
+  </formData>
+</edgarSubmission>

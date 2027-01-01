@@ -12,14 +12,28 @@ public static class DocumentTickerQueryExtensions
     public static bool IsVenueSymbol(string symbol) =>
         EquityListingSymbol.TryParse(symbol, out _, out _);
 
+    // A symbol of one exact listing, abroad or by its ID: its issuer's documents answer whatever ticker they were cut
+    // under, so passages are filtered by document. An ended line's ticker may be on another company's passages.
+    public static bool ScopesByDocument(string symbol) =>
+        IsVenueSymbol(symbol) || UsListingId.TryParse(symbol, out _);
+
     // A bare ticker keeps its US meaning; MIC:TICKER selects the issuer of that exact active, verified
-    // venue listing. Callers resolve aliases and suffixes first and pass the listing's display symbol.
+    // venue listing, and a US listing's ID the issuer of that listing. Callers resolve aliases and suffixes first and
+    // pass the listing's display symbol.
     public static IQueryable<Document> ForListingSymbol(
         this IQueryable<Document> documents,
         string symbol,
         EquiblesFinancialDbContext context
     )
     {
+        if (UsListingId.TryParse(symbol, out var listingId))
+        {
+            var companies = context
+                .Set<EquityListing>()
+                .Where(listing => listing.Id == listingId && listing.MarketCountryCode == "US")
+                .Select(listing => listing.Security.EquityIssuerId);
+            return documents.Where(document => companies.Contains(document.EquityIssuerId));
+        }
         if (!EquityListingSymbol.TryParse(symbol, out var code, out var ticker))
             return documents.ForUsTicker(symbol, context);
         var issuers = context
