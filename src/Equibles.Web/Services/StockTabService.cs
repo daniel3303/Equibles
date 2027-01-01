@@ -845,6 +845,31 @@ public class StockTabService
                 )
                 .ToListAsync();
 
+        var sheets = SingleFilingSheets.None;
+        if (
+            statementType == FinancialStatementType.BalanceSheet
+            && (balanceSheetDate ?? SingleFilingSheetFacts.DateOf(facts, fiscalPeriod))
+                is { } sheetDate
+        )
+        {
+            sheets = await SingleFilingSheetFacts.Load(
+                _financialFactRepository,
+                _financialConceptRepository,
+                [stock.Id],
+                sheetDate
+            );
+            if (balanceSheetDate == null)
+                facts = await SingleFilingSheetFacts.WithOtherStamps(
+                    _financialFactRepository,
+                    sheets,
+                    stock.Id,
+                    facts,
+                    sheetDate,
+                    fiscalYear,
+                    fiscalPeriod,
+                    conceptIds
+                );
+        }
         // Depreciation and amortization reads as the issuer's whole history folds it, the same
         // figure the MCP statement tool shows (DepreciationTotal).
         if (statementLines.Any(line => DepreciationTotal.IsFamily(line.Concepts)))
@@ -881,17 +906,6 @@ public class StockTabService
                 sources: _standInSources,
                 financialConceptCalculationRepository: _financialConceptCalculationRepository
             );
-        // A later filing that restates some lines leaves a sheet that no longer balances, so such a date reads one
-        // filing (SingleFilingSheets), judged after the folds so a figure they refuse never returns.
-        if (statementType == FinancialStatementType.BalanceSheet)
-            facts = (
-                await SingleFilingSheetFacts.Load(
-                    _financialFactRepository,
-                    _financialConceptRepository,
-                    [stock.Id],
-                    balanceSheetDate
-                )
-            ).ReadStatement(facts, statementLines, conceptIdByKey);
         // Diluted EPS reads a continuing operations' figure where its filing proves it the whole, the
         // figure the fact series shows for the period (ContinuingOperationsEps).
         if (statementLines.Any(line => ContinuingOperationsEps.IsFamily(line.Concepts)))
@@ -1041,6 +1055,10 @@ public class StockTabService
             fiscalPeriod,
             reportedPeriodEnds: []
         );
+        // A later filing that restates some lines leaves a sheet that no longer balances, so such a date reads one
+        // filing (SingleFilingSheets), judged after the folds so a figure they refuse never returns.
+        var units = new SeriesUnits(facts);
+        facts = sheets.ReadStatement(facts, statementLines, conceptIdByKey, units);
 
         // The currently-reported fact per concept: span-aware so a quarter never
         // shows the 10-Q's year-to-date figure, latest-ending so a comparative
@@ -1048,7 +1066,8 @@ public class StockTabService
         // restatements — the same pick the MCP statement tool applies (#1546).
         var latestByConcept = StatementLineFacts.PickCurrentlyReportedByConcept(
             facts,
-            fiscalPeriod
+            fiscalPeriod,
+            units
         );
 
         // The filer's own face lines the template has no place for (FilerStatementLines), each

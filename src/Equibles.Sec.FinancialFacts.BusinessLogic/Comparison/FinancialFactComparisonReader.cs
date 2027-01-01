@@ -202,8 +202,8 @@ public class FinancialFactComparisonReader
                 }
             }
         }
-        // A balance reads the filing its whole sheet reads, as GetFinancialFact and the statement show it.
-        var sheets = FinancialConceptAliases.AreInstant(conceptRefs)
+        // A balance sheet line reads the filing its whole sheet reads, as GetFinancialFact and the statement show it.
+        var sheets = FinancialStatementConcepts.IsBalanceSheetLine(conceptRefs)
             ? await SingleFilingSheetFacts.Load(
                 _financialFactRepository,
                 _financialConceptRepository,
@@ -344,8 +344,7 @@ public class FinancialFactComparisonReader
                     );
                     (folded, conceptPriority) = standIns.Fold(folded, conceptPriority);
                 }
-                facts = sheets
-                    .ReadLine(folded, conceptPriority)
+                facts = (await FromOneFiling(folded))
                     .Where(f =>
                         f.FiscalYear == year
                         && (
@@ -355,19 +354,31 @@ public class FinancialFactComparisonReader
                     )
                     .ToList();
             }
-            // The slice can miss the sheet's filing, which may stamp the date with another year, so the line is read
-            // over its whole history.
+            // The slice can miss the sheet's filing, which may stamp the date with another year, so the line of a company
+            // with such a sheet is read over its whole history.
             else if (!sheets.IsEmpty)
-                facts = sheets
-                    .ReadLine(
-                        await _financialFactRepository
-                            .GetConsolidatedByIssuerIds(stockIds)
-                            .Where(f => loadedConceptIds.Contains(f.FinancialConceptId))
-                            .ToListAsync(),
-                        conceptPriority
-                    )
-                    .Where(f => f.FiscalYear == year && periods.Contains(f.FiscalPeriod))
-                    .ToList();
+            {
+                var companies = sheets.IssuerIds.ToList();
+                var history = await _financialFactRepository
+                    .GetConsolidatedByIssuerIds(companies)
+                    .Where(f => loadedConceptIds.Contains(f.FinancialConceptId))
+                    .ToListAsync();
+                facts =
+                [
+                    .. facts.Where(f => !sheets.IssuerIds.Contains(f.EquityIssuerId)),
+                    .. (await FromOneFiling(history)).Where(f =>
+                        f.FiscalYear == year && periods.Contains(f.FiscalPeriod)
+                    ),
+                ];
+            }
+            // A filing's two currencies are settled as the pick below settles them, by all its rows.
+            async Task<List<FinancialFact>> FromOneFiling(List<FinancialFact> history)
+            {
+                if (sheets.IsEmpty)
+                    return history;
+                var units = await FilingUnits.Load(_financialFactRepository, history);
+                return sheets.ReadLine(history, conceptPriority, units.GetValueOrDefault);
+            }
 
             // A foreign filer's owners' profit reads the sign its filing proves, as
             // GetFinancialFact reads it (OwnersProfitSign).

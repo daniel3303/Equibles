@@ -14,6 +14,9 @@ public class SingleFilingSheetsTests
 
     private const string TotalEquity =
         "StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest";
+    private const string OwnersTemporary = "TemporaryEquityCarryingAmountAttributableToParent";
+    private const string Redeemable = "RedeemableNoncontrollingInterestEquityCarryingAmount";
+    private static readonly Guid Peer = Guid.NewGuid();
 
     // Microsoft as filed: the 2018 annual report restates only the equity of a date two years back.
     private static List<FinancialFact> Microsoft() =>
@@ -224,6 +227,275 @@ public class SingleFilingSheetsTests
             .. Filing("2019-08-01", ("StockholdersEquity", 45)),
         ]);
 
+    // A reader shows the owners' equity before a newer total, so one filing already supplies all three lines shown.
+    [Fact]
+    public void Read_TheThreeLinesShownComeFromOneFiling_ChangesNothing() =>
+        Unchanged([
+            .. Filing(
+                "2017-08-02",
+                ("Assets", 100),
+                ("Liabilities", 50),
+                ("StockholdersEquity", 50)
+            ),
+            .. Filing(
+                "2018-08-03",
+                ("Assets", 100),
+                ("Liabilities", 50),
+                ("StockholdersEquity", 30)
+            ),
+            .. Filing("2019-08-01", (TotalEquity, 70)),
+        ]);
+
+    // A property company's 31 December 2018, as its filings state it: the annual report of February 2020
+    // supplies every line shown, later reports repeat the total alone, and the sheet needs both its amounts of
+    // temporary equity, of which that report tags one.
+    [Fact]
+    public void Read_RecordedSheetOfOneFiling_ChangesNothing() =>
+        Unchanged([
+            .. Filing(
+                "0001482512-19-000132",
+                "2019-11-01",
+                ("Assets", 7_070.879m),
+                ("Liabilities", 3_117.793m),
+                ("StockholdersEquity", 3_543.546m),
+                (TotalEquity, 3_830.130m),
+                (OwnersTemporary, 113.141m),
+                (Redeemable, 9.815m)
+            ),
+            .. Filing(
+                "0001482512-20-000040",
+                "2020-02-24",
+                ("Assets", 7_070.879m),
+                ("Liabilities", 3_117.793m),
+                ("StockholdersEquity", 3_543.546m),
+                (TotalEquity, 3_830.130m),
+                (Redeemable, 9.815m)
+            ),
+            .. Filing("0001482512-20-000060", "2020-05-08", (TotalEquity, 3_830.130m)),
+        ]);
+
+    // A company merged into a listed shell, 31 December 2022, as filed: its own sheet states all three figures shown,
+    // later reports repeat its equity alone, and the shell's older sheet, which adds up, is another company's.
+    [Fact]
+    public void Read_TheFiguresShownAreOneFilingsOwn_NeverGoBackToThePredecessor() =>
+        Unchanged([
+            .. Filing(
+                "0001564590-23-001729",
+                "2023-02-10",
+                ("Assets", 91.959m),
+                ("Liabilities", 1.830m),
+                ("StockholdersEquity", 90.129m)
+            ),
+            .. Filing(
+                "0000950170-24-031495",
+                "2024-03-14",
+                ("Assets", 83.298m),
+                ("Liabilities", 10.374m),
+                ("StockholdersEquity", -76.825m)
+            ),
+            .. Filing("0000950170-24-059573", "2024-05-14", ("StockholdersEquity", -76.825m)),
+        ]);
+
+    // A filing whose own temporary equity or noncontrolling interest does not fit proves no sheet.
+    [Theory]
+    [InlineData(OwnersTemporary)]
+    [InlineData("MinorityInterest")]
+    public void Read_TheOlderFilingAddsUpOnlyWithoutItsOwnAdjustment_ChangesNothing(
+        string adjustment
+    ) =>
+        Unchanged([
+            .. Filing(
+                "2017-08-02",
+                ("Assets", 100),
+                ("Liabilities", 50),
+                ("StockholdersEquity", 50),
+                (adjustment, 10)
+            ),
+            .. Filing("2018-08-03", ("StockholdersEquity", 30)),
+        ]);
+
+    // The same as filed for 30 September 2018: 20.599M of liabilities and 9.168M of equity already make the 29.766M of
+    // assets, so the 0.666M of temporary equity is held in one of them and the sheet is ambiguous.
+    [Fact]
+    public void Read_RecordedSheetThatHoldsItsTemporaryEquityElsewhere_IsNotChosen() =>
+        Unchanged([
+            .. Filing(
+                "0001493152-18-016019",
+                "2018-11-14",
+                ("Assets", 29.766400m),
+                ("Liabilities", 20.598843m),
+                ("StockholdersEquity", 8.245727m),
+                (TotalEquity, 9.167557m),
+                ("MinorityInterest", 0.921830m),
+                (OwnersTemporary, 0.666216m)
+            ),
+            .. Filing("0001493152-20-015944", "2020-08-14", (TotalEquity, -2.391276m)),
+            .. Filing("0001493152-20-023801", "2020-12-17", ("StockholdersEquity", -2.391276m)),
+        ]);
+
+    // As filed for 31 December 2016: the annual report tags its one 11.938M of equity as temporary equity too, and its
+    // other reports state the same amount without it, so it counts once.
+    [Fact]
+    public void Read_OneAmountUnderBothEquityTags_CountsOnce()
+    {
+        List<FinancialFact> facts =
+        [
+            .. Filing(
+                "0001213900-18-004551",
+                "2018-04-17",
+                ("Assets", 14.508785m),
+                ("Liabilities", 2.570335m),
+                ("StockholdersEquity", 11.938450m),
+                (OwnersTemporary, 11.938450m)
+            ),
+            .. Filing("0001213900-18-006360", "2018-05-15", ("StockholdersEquity", 1.877985m)),
+        ];
+
+        Shown(Read(facts))["StockholdersEquity"].Should().Be((11.938450m, "0001213900-18-004551"));
+    }
+
+    // Two kinds of temporary equity are two amounts.
+    [Fact]
+    public void Read_TemporaryEquityInTwoParts_AddsThemUp()
+    {
+        List<FinancialFact> facts =
+        [
+            .. Filing(
+                "2017-08-02",
+                ("Assets", 100),
+                ("Liabilities", 50),
+                ("StockholdersEquity", 30),
+                (OwnersTemporary, 12),
+                (Redeemable, 8)
+            ),
+            .. Filing("2018-08-03", ("StockholdersEquity", 70)),
+        ];
+
+        Shown(Read(facts))["StockholdersEquity"].Should().Be((30, "2017-08-02"));
+    }
+
+    // The restating filing's own temporary equity applies to its equity, so 50 + 50 + 10 beside assets of 100 is mixed.
+    // Without one of its own, the older amount can be part of the equity since: 50 + 50 stands.
+    [Theory]
+    [InlineData(true, 40)]
+    [InlineData(false, 50)]
+    public void Read_TheRestatedEquityBesideTemporaryEquity_CountsWhatItsOwnFilingStates(
+        bool statesIt,
+        int shown
+    )
+    {
+        List<FinancialFact> facts =
+        [
+            .. Filing(
+                "2017-08-02",
+                ("Assets", 100),
+                ("Liabilities", 50),
+                ("StockholdersEquity", 40),
+                (OwnersTemporary, 10)
+            ),
+            .. Filing("2018-08-03", ("StockholdersEquity", 50)),
+            .. statesIt ? Filing("2018-08-03", (OwnersTemporary, 10)) : [],
+        ];
+
+        Shown(Read(facts))["StockholdersEquity"].Value.Should().Be(shown);
+    }
+
+    // A note's figure and a share count as of the same date are no lines of the sheet: a later report's stays.
+    [Theory]
+    [InlineData("RevenueRemainingPerformanceObligation")]
+    [InlineData("CommonStockSharesOutstanding")]
+    public void Read_ADisclosureOfTheSameDate_KeepsItsNewestFiling(string tag)
+    {
+        List<FinancialFact> facts =
+        [
+            .. Microsoft(),
+            .. Filing("2017-08-02", (tag, 10)),
+            .. Filing("2018-08-03", (tag, 12)),
+        ];
+        var disclosure = facts.FindAll(fact => TagOf(fact) == tag);
+        var sheets = Sheets(facts);
+
+        sheets
+            .ReadLine(disclosure, new Dictionary<Guid, int> { [Id(tag)] = 0 })
+            .Should()
+            .Equal(disclosure);
+        sheets
+            .ReadRows(facts, Balance)
+            .Where(fact => TagOf(fact) == tag)
+            .Should()
+            .Equal(disclosure);
+        sheets.Read(disclosure, []).Should().Equal(disclosure);
+    }
+
+    // The correction states the restated equity in dollars and in euros. The company's own rows settle it in dollars,
+    // alone or read beside a company whose figures are all in euros.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Read_TwoCurrenciesInOneFiling_KeepsTheCurrencyShownWhoeverIsReadBeside(
+        bool withPeer
+    )
+    {
+        List<FinancialFact> company =
+        [
+            .. Filing(
+                "2017-08-02",
+                ("Assets", 100),
+                ("Liabilities", 50),
+                ("StockholdersEquity", 50)
+            ),
+            .. Filing("2018-08-03", ("StockholdersEquity", 80)),
+            .. In("EUR", Filing("2018-08-03", ("StockholdersEquity", 72))),
+        ];
+        var peer = Enumerable
+            .Range(1, 9)
+            .SelectMany(year =>
+                In("EUR", Filing($"{2000 + year}-08-01", ("StockholdersEquity", year)))
+            )
+            .ToList();
+        peer.ForEach(fact => fact.EquityIssuerId = Peer);
+        List<FinancialFact> read = withPeer ? [.. peer, .. company] : company;
+
+        var line = Sheets(read).ReadLine(Equity(read), EquityPriority);
+
+        var shown = Pick(line.FindAll(fact => fact.EquityIssuerId == Issuer));
+        (shown.Unit, shown.Value, shown.AccessionNumber).Should().Be(("USD", 50m, "2017-08-02"));
+        if (withPeer)
+            line.FindAll(fact => fact.EquityIssuerId == Peer).Should().Equal(peer);
+    }
+
+    // Every report states the equity in euros too, and that figure is the one shown, so the dollar sheet changes nothing.
+    [Fact]
+    public void Read_TheOtherCurrencyIsShown_KeepsIt()
+    {
+        List<FinancialFact> facts =
+        [
+            .. Microsoft(),
+            .. In("EUR", Filing("2016-07-28", ("StockholdersEquity", 64_800))),
+            .. In("EUR", Filing("2017-08-02", ("StockholdersEquity", 64_900))),
+            .. In("EUR", Filing("2018-08-03", ("StockholdersEquity", 71_200))),
+        ];
+        var before = Pick(Equity(facts));
+
+        var after = Pick(Sheets(facts).ReadLine(Equity(facts), EquityPriority));
+
+        before.Unit.Should().Be("EUR");
+        after.Should().BeSameAs(before);
+    }
+
+    // An older figure in another currency can never be picked over the sheet's, so it stays for a reader of that currency.
+    [Fact]
+    public void Read_AnOlderFigureInAnotherCurrency_Stays()
+    {
+        var euros = In("EUR", Filing("2016-07-28", ("StockholdersEquity", 64_000))).Single();
+        List<FinancialFact> facts = [.. Microsoft(), euros];
+
+        var line = Sheets(facts).ReadLine(Equity(facts), EquityPriority);
+
+        line.Should().Contain(euros);
+        Pick(line).Value.Should().Be(71_997);
+    }
+
     // A later proxy never restates a periodic report, here as in every reader's own ranking.
     [Fact]
     public void Read_ANewerFilingOfALesserForm_IsNotTheNewest()
@@ -348,7 +620,7 @@ public class SingleFilingSheetsTests
         var cut = Filing("2018-08-03", ("StockholdersEquity", 2_282)).Single();
         cut.DimensionsKey = "retained-earnings";
 
-        Sheets(Microsoft()).Read([.. Microsoft(), cut], []).Should().Contain(cut);
+        Read([.. Microsoft(), cut]).Should().Contain(cut);
     }
 
     [Fact]
@@ -356,18 +628,7 @@ public class SingleFilingSheetsTests
     {
         var facts = Microsoft();
 
-        var read = Sheets(facts)
-            .ReadRows(
-                facts,
-                fact => new StatedBalance(
-                    fact.EquityIssuerId,
-                    fact.FinancialConceptId,
-                    fact.PeriodStart,
-                    fact.PeriodEnd,
-                    fact.Unit,
-                    fact.AccessionNumber
-                )
-            );
+        var read = Sheets(facts).ReadRows(facts, Balance);
 
         read.Select(fact => (TagOf(fact), fact.AccessionNumber))
             .Should()
@@ -379,10 +640,47 @@ public class SingleFilingSheetsTests
             ]);
     }
 
+    private static StatedBalance Balance(FinancialFact fact) =>
+        new(
+            fact.EquityIssuerId,
+            fact.FinancialConceptId,
+            fact.PeriodStart,
+            fact.PeriodEnd,
+            fact.Unit,
+            fact.AccessionNumber
+        );
+
     private static void Unchanged(List<FinancialFact> facts) => Read(facts).Should().Equal(facts);
 
+    // Every balance sheet concept as a line of its own.
     private static List<FinancialFact> Read(List<FinancialFact> facts) =>
-        Sheets(facts).Read(facts, []);
+        Sheets(facts)
+            .Read(
+                facts,
+                facts
+                    .Select(fact => fact.FinancialConceptId)
+                    .Where(LineIds.Contains)
+                    .Distinct()
+                    .Select(id => (IReadOnlyList<Guid>)[id])
+            );
+
+    private static FinancialFact Pick(List<FinancialFact> line) =>
+        FinancialFactSeriesShaper
+            .PickPerDate(line, EquityPriority)
+            .Should()
+            .ContainSingle()
+            .Subject;
+
+    private static List<FinancialFact> Equity(List<FinancialFact> facts) =>
+        facts.FindAll(fact => EquityPriority.ContainsKey(fact.FinancialConceptId));
+
+    private static Dictionary<Guid, int> EquityPriority =>
+        new() { [Id("StockholdersEquity")] = 0, [Id(TotalEquity)] = 1 };
+
+    private static IReadOnlySet<Guid> LineIds =>
+        Ids.Where(id => FinancialStatementConcepts.BalanceSheetConcepts.Contains(id.Key))
+            .Select(id => id.Value)
+            .ToHashSet();
 
     private static SingleFilingSheets Sheets(IEnumerable<FinancialFact> facts) =>
         SingleFilingSheets.From(
@@ -396,7 +694,8 @@ public class SingleFilingSheetsTests
                 fact.Form,
                 fact.FiledDate,
                 fact.AccessionNumber
-            ))
+            )),
+            LineIds
         );
 
     // The figure each concept shows, picked as every statement picks it.
@@ -406,6 +705,23 @@ public class SingleFilingSheetsTests
         StatementLineFacts
             .PickCurrentlyReportedByConcept(facts, SecFiscalPeriod.FullYear)
             .Values.ToDictionary(TagOf, fact => (fact.Value, fact.AccessionNumber));
+
+    private static List<FinancialFact> In(string unit, List<FinancialFact> facts)
+    {
+        facts.ForEach(fact => fact.Unit = unit);
+        return facts;
+    }
+
+    private static List<FinancialFact> Filing(
+        string accession,
+        string filed,
+        params (string Tag, decimal Value)[] lines
+    )
+    {
+        var facts = Filing(filed, lines);
+        facts.ForEach(fact => fact.AccessionNumber = accession);
+        return facts;
+    }
 
     private static List<FinancialFact> Filing(
         string filed,

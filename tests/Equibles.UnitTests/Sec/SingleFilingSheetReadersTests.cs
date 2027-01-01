@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Equibles.CommonStocks.Data;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
@@ -26,6 +27,7 @@ namespace Equibles.UnitTests.Sec;
 public sealed class SingleFilingSheetReadersTests : IDisposable
 {
     private const string Restated = "83,090,000,000";
+    private static readonly DateOnly YearEnd = new(2016, 6, 30);
     private static readonly (string Alias, decimal Value)[] Sheet =
     [
         ("total-assets", 193_468_000_000m),
@@ -35,6 +37,7 @@ public sealed class SingleFilingSheetReadersTests : IDisposable
 
     private readonly EquiblesFinancialDbContext _db = NewDb();
     private readonly EquityIssuer _issuer;
+    private readonly Dictionary<string, FinancialConcept> _concepts = [];
 
     public SingleFilingSheetReadersTests()
     {
@@ -45,21 +48,6 @@ public sealed class SingleFilingSheetReadersTests : IDisposable
             Cik: "789019"
         );
         _db.Add(_issuer);
-        var concepts = new[]
-        {
-            "Assets",
-            "Liabilities",
-            "StockholdersEquity",
-            "Revenues",
-        }.ToDictionary(
-            tag => tag,
-            tag => new FinancialConcept
-            {
-                Taxonomy = FactTaxonomy.UsGaap,
-                Tag = tag,
-                Label = tag,
-            }
-        );
         void File(
             string accession,
             string filed,
@@ -68,27 +56,18 @@ public sealed class SingleFilingSheetReadersTests : IDisposable
         )
         {
             foreach (var (tag, millions) in lines)
-                _db.Add(
-                    new FinancialFact
-                    {
-                        EquityIssuerId = _issuer.Id,
-                        FinancialConcept = concepts[tag],
-                        Unit = "USD",
-                        PeriodType =
-                            tag == "Revenues" ? FactPeriodType.Duration : FactPeriodType.Instant,
-                        PeriodStart =
-                            tag == "Revenues"
-                                ? new DateOnly(2015, 7, 1)
-                                : new DateOnly(2016, 6, 30),
-                        PeriodEnd = new DateOnly(2016, 6, 30),
-                        FiscalYear = stamped,
-                        FiscalPeriod = SecFiscalPeriod.FullYear,
-                        Value = millions * 1_000_000m,
-                        Form = DocumentType.TenK,
-                        FiledDate = DateOnly.Parse(filed),
-                        AccessionNumber = accession,
-                    }
-                );
+            {
+                if (!_concepts.TryGetValue(tag, out var concept))
+                    _concepts[tag] = concept = Concept(tag);
+                var fact = Fact(_issuer.Id, concept, millions, accession, filed);
+                fact.FiscalYear = stamped;
+                if (tag == "Revenues")
+                    (fact.PeriodType, fact.PeriodStart) = (
+                        FactPeriodType.Duration,
+                        new DateOnly(2015, 7, 1)
+                    );
+                _db.Add(fact);
+            }
         }
         File(
             "0001193125-16-662209",
@@ -126,16 +105,172 @@ public sealed class SingleFilingSheetReadersTests : IDisposable
             .And.NotContain(Restated);
     }
 
-    // The day after the 2018 report an as-of statement meets the same restatement; before it, nothing had to be chosen.
+    // A statement as it stood on a day shows each line as its newest filing of that day stated it, restatement included.
     [Theory]
-    [InlineData("2016-12-31", "193,694,000,000")]
-    [InlineData("2018-08-04", "193,468,000,000")]
-    public async Task Statement_AsOfADay_ChoosesAmongTheFilingsKnownThen(string asOf, string assets)
+    [InlineData("2016-12-31", "193,694,000,000", "71,997,000,000")]
+    [InlineData("2018-08-02", "193,468,000,000", "71,997,000,000")]
+    [InlineData("2018-08-03", "193,468,000,000", Restated)]
+    public async Task Statement_AsOfADay_KeepsWhatEachFilingStatedByThen(
+        string asOf,
+        string assets,
+        string equity
+    )
     {
         var statement = await Statements()
             .GetFinancialStatement("MSFT", "balance", 2016, "FY", asOf);
 
-        statement.Should().Contain(assets).And.Contain("71,997,000,000").And.NotContain(Restated);
+        statement.Should().Contain(assets).And.Contain(equity);
+    }
+
+    // A line only the filer's own sheet has follows the sheet, and the dated statement keeps the later figure.
+    [Fact]
+    public async Task FilersOwnLine_FollowsTheSheetAndStaysAsFiledOnADay()
+    {
+        var other = Concept("OtherAssetsNoncurrent");
+        Balance(other, 3_416, "0001564590-17-014900", "2017-08-02");
+        Balance(other, 3_900, "0001564590-18-019062", "2018-08-03");
+        _db.Add(
+            new ReportedFinancialStatement
+            {
+                EquityIssuerId = _issuer.Id,
+                DocumentId = Guid.NewGuid(),
+                AccessionNumber = "0001564590-17-014900",
+                Kind = ReportedStatementKind.BalanceSheet,
+                RoleUri = "http://example.com/role/BalanceSheets",
+                FiscalYear = 2016,
+                FiscalPeriod = SecFiscalPeriod.FullYear,
+                PrimaryPeriodEnd = YearEnd,
+                Form = DocumentType.TenK,
+                FiledDate = new DateOnly(2017, 8, 2),
+                Scale = 1_000_000,
+                Payload = JsonSerializer.Serialize(
+                    new ReportedStatementPayload
+                    {
+                        Columns =
+                        [
+                            new ReportedStatementColumn { PeriodEnd = YearEnd, Currency = "USD" },
+                        ],
+                        Rows =
+                        [
+                            Row("OtherAssetsNoncurrent", 3_416),
+                            Row("Assets", 193_468),
+                            Row("Liabilities", 121_471),
+                            Row("StockholdersEquity", 71_997),
+                        ],
+                    }
+                ),
+            }
+        );
+        await _db.SaveChangesAsync();
+
+        var current = await Statements().GetFinancialStatement("MSFT", "balance", 2016, "FY");
+        var dated = await Statements()
+            .GetFinancialStatement("MSFT", "balance", 2016, "FY", "2018-08-03");
+
+        current.Should().Contain("3,416,000,000").And.NotContain("3,900,000,000");
+        dated.Should().Contain("3,900,000,000").And.Contain(Restated);
+    }
+
+    // No flow dates the period, so the sheet is loaded by its stamp, and the filing that balances stamps the same date
+    // with the year after.
+    [Fact]
+    public async Task Statement_NoFlowAndTheSheetUnderAnotherYear_ReadsItForTheSameDate()
+    {
+        _db.RemoveRange(_db.Set<FinancialFact>().Where(f => f.PeriodStart != f.PeriodEnd));
+        foreach (
+            var fact in _db.Set<FinancialFact>()
+                .Where(f => f.AccessionNumber != "0001564590-18-019062")
+        )
+            fact.FiscalYear = 2017;
+        await _db.SaveChangesAsync();
+
+        var statement = await Statements().GetFinancialStatement("MSFT", "balance", 2016, "FY");
+
+        statement
+            .Should()
+            .Contain("2016-06-30")
+            .And.Contain("193,468,000,000")
+            .And.Contain("121,471,000,000")
+            .And.Contain("71,997,000,000")
+            .And.NotContain(Restated);
+    }
+
+    // A note's figure as of the sheet's date keeps the later report's.
+    [Fact]
+    public async Task HistoryAndComparison_ANotesFigureOfTheSameDate_KeepTheNewestFiling()
+    {
+        var obligations = Concept("RevenueRemainingPerformanceObligation");
+        Balance(obligations, 10_000, "0001564590-17-014900", "2017-08-02");
+        Balance(obligations, 12_000, "0001564590-18-019062", "2018-08-03");
+        await _db.SaveChangesAsync();
+
+        var history = await Facts().GetFinancialFact("MSFT", "remaining-performance-obligation");
+        var comparison = await Facts()
+            .CompareFinancialFact(["MSFT"], "remaining-performance-obligation", 2016, "FY");
+
+        history.Should().Contain("12,000,000,000").And.NotContain("10,000,000,000");
+        comparison.Should().Contain("12,000,000,000").And.NotContain("10,000,000,000");
+    }
+
+    // The report that restates the equity states it in euros too, and its other figures in dollars: the company compares
+    // in dollars, from the sheet that balances, whoever it is compared with.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Comparison_ASheetInTwoCurrencies_IsTheSameBesideAnyCompany(bool withPeer)
+    {
+        Balance(
+            _concepts["StockholdersEquity"],
+            73_000,
+            "0001564590-18-019062",
+            "2018-08-03",
+            "EUR"
+        );
+        Balance(
+            Concept("RetainedEarningsAccumulatedDeficit"),
+            13_682,
+            "0001564590-18-019062",
+            "2018-08-03"
+        );
+        var peer = EquityIssuerSeed.Create(
+            Id: Guid.NewGuid(),
+            Ticker: "EURO",
+            Name: "Euro Company",
+            Cik: "1"
+        );
+        _db.Add(peer);
+        foreach (var year in Enumerable.Range(2001, 16))
+            _db.Add(
+                Fact(
+                    peer.Id,
+                    _concepts["StockholdersEquity"],
+                    year,
+                    $"euro-{year}",
+                    $"{year + 1}-03-01",
+                    "EUR",
+                    new DateOnly(year, 12, 31)
+                )
+            );
+        await _db.SaveChangesAsync();
+        FinancialConceptAliases.TryResolveReported("stockholders-equity", out var concepts);
+
+        var compared = await new FinancialFactComparisonReader(
+            new StatementFactRepository(_db),
+            new FinancialConceptRepository(_db)
+        ).Compare(
+            concepts,
+            withPeer ? [_issuer, peer] : [_issuer],
+            2016,
+            SecFiscalPeriod.FullYear,
+            calendar: false
+        );
+
+        var fact = compared.BestByIssuer[_issuer.Id];
+        (fact.Unit, fact.Value, fact.AccessionNumber)
+            .Should()
+            .Be(("USD", 71_997_000_000m, "0001564590-17-014900"));
+        if (withPeer)
+            compared.BestByIssuer[peer.Id].Unit.Should().Be("EUR");
     }
 
     [Fact]
@@ -209,6 +344,56 @@ public sealed class SingleFilingSheetReadersTests : IDisposable
             .Equal(Sheet.Select(line => line.Value));
     }
 
+    private void Balance(
+        FinancialConcept concept,
+        decimal millions,
+        string accession,
+        string filed,
+        string unit = "USD"
+    ) => _db.Add(Fact(_issuer.Id, concept, millions, accession, filed, unit));
+
+    private static FinancialFact Fact(
+        Guid issuer,
+        FinancialConcept concept,
+        decimal millions,
+        string accession,
+        string filed,
+        string unit = "USD",
+        DateOnly? date = null
+    ) =>
+        new()
+        {
+            EquityIssuerId = issuer,
+            FinancialConcept = concept,
+            Unit = unit,
+            PeriodType = FactPeriodType.Instant,
+            PeriodStart = date ?? YearEnd,
+            PeriodEnd = date ?? YearEnd,
+            FiscalYear = (date ?? YearEnd).Year,
+            FiscalPeriod = SecFiscalPeriod.FullYear,
+            Value = millions * 1_000_000m,
+            Form = DocumentType.TenK,
+            FiledDate = DateOnly.Parse(filed),
+            AccessionNumber = accession,
+        };
+
+    private static FinancialConcept Concept(string tag) =>
+        new()
+        {
+            Taxonomy = FactTaxonomy.UsGaap,
+            Tag = tag,
+            Label = tag,
+        };
+
+    private static ReportedStatementRow Row(string concept, decimal value) =>
+        new()
+        {
+            Taxonomy = "us-gaap",
+            Concept = concept,
+            Label = concept,
+            Values = [value],
+        };
+
     private FinancialStatementTools Statements() =>
         new(
             new StatementFactRepository(_db),
@@ -216,7 +401,8 @@ public sealed class SingleFilingSheetReadersTests : IDisposable
             new EquityIssuerRepository(_db),
             new StockSplitRepository(_db),
             null,
-            NullLogger<FinancialStatementTools>.Instance
+            NullLogger<FinancialStatementTools>.Instance,
+            reportedStatementRepository: new ReportedFinancialStatementRepository(_db)
         );
 
     private FinancialFactsTools Facts() =>
@@ -240,6 +426,7 @@ public sealed class SingleFilingSheetReadersTests : IDisposable
                 new CommonStocksModuleConfiguration(),
                 new CorporateActionsModuleConfiguration(),
                 new FinancialFactsTestModuleConfiguration(),
+                new ReportedStatementsTestModuleConfiguration(),
             }
         );
         db.Database.EnsureCreated();
