@@ -116,28 +116,103 @@ public class CommonStockRepositoryExtensionsResolveByTickerTests : IDisposable
     {
         // The default owner claims DUP twice, so a duplicate-keeping read could fill both
         // owner slots with it and hide the second claimant.
-        _dbContext.AddRange(
-            Equibles.TestSupport.EquityIssuerSeed.Create(
-                Id: Guid.NewGuid(),
-                Ticker: "DUP",
-                Name: "Default owner",
-                Cik: "2001",
-                ReferenceTickers: ["DUP"]
-            ),
-            Equibles.TestSupport.EquityIssuerSeed.Create(
-                Id: Guid.NewGuid(),
-                Ticker: "OTHR",
-                Name: "Reference owner",
-                Cik: "2002",
-                ReferenceTickers: ["DUP"]
-            )
+        EquityIssuer defaultOwner = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Id: Guid.NewGuid(),
+            Ticker: "DUP",
+            Name: "Default owner",
+            Cik: "2001",
+            ReferenceTickers: ["DUP"]
         );
+        EquityIssuer referenceOwner = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Id: Guid.NewGuid(),
+            Ticker: "OTHR",
+            Name: "Reference owner",
+            Cik: "2002",
+            ReferenceTickers: ["DUP"]
+        );
+        // Its directory-only line claims nothing, so it is no candidate either.
+        EquityIssuer bystander = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Id: Guid.NewGuid(),
+            Ticker: "BYST",
+            Name: "Directory secondary",
+            Cik: "2003",
+            SecondaryTickers: ["DUP"]
+        );
+        _dbContext.AddRange(defaultOwner, referenceOwner, bystander);
         await _dbContext.SaveChangesAsync();
 
         var (stock, error) = await _repository.ResolveByTicker("DUP");
+        var (_, historyError) = await _repository.ResolveByTickerIncludingDelisted("DUP");
 
         stock.Should().BeNull();
-        error.Should().Be("Listed security 'DUP' is ambiguous.");
+        error
+            .Should()
+            .Be(
+                "Listed security 'DUP' is ambiguous. Name the listing by its ID: "
+                    + string.Join(
+                        "; ",
+                        new[] { defaultOwner, referenceOwner }
+                            .Select(owner =>
+                                (owner.Name, Line: UsEquityDirectory.GetOrAddListing(owner, "DUP"))
+                            )
+                            .OrderBy(owner => owner.Line.Id)
+                            .Select(owner =>
+                                $"{owner.Name} (DUP), active, listing ID {owner.Line.Id}"
+                            )
+                    )
+                    + "."
+            );
+        historyError.Should().Be(error);
+    }
+
+    [Fact]
+    public async Task ResolveByTicker_DottedTickerClaimedTwiceInDashForm_NamesTheDashListings()
+    {
+        EquityIssuer first = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "DUP-B",
+            Name: "First",
+            Cik: "2101"
+        );
+        EquityIssuer second = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "DUP-B",
+            Name: "Second",
+            Cik: "2102"
+        );
+        _dbContext.AddRange(first, second);
+        await _dbContext.SaveChangesAsync();
+
+        var (_, error) = await _repository.ResolveByTicker("DUP.B");
+
+        error
+            .Should()
+            .StartWith("Listed security 'DUP.B' is ambiguous. ")
+            .And.Contain($"First (DUP-B), active, listing ID {first.Presentation.Listing.Id}")
+            .And.Contain($"Second (DUP-B), active, listing ID {second.Presentation.Listing.Id}");
+    }
+
+    [Fact]
+    public async Task ResolveByTicker_MoreThanFiveClaimants_NamesFiveAndSaysThereAreMore()
+    {
+        var owners = Enumerable
+            .Range(1, 6)
+            .Select(index =>
+                Equibles.TestSupport.EquityIssuerSeed.Create(
+                    Ticker: "MANY",
+                    Name: $"Owner {index}",
+                    Cik: $"220{index}"
+                )
+            )
+            .ToList();
+        _dbContext.AddRange(owners);
+        await _dbContext.SaveChangesAsync();
+
+        var (_, error) = await _repository.ResolveByTicker("MANY");
+
+        owners
+            .Count(owner => error.Contains(owner.Presentation.Listing.Id.ToString()))
+            .Should()
+            .Be(5);
+        error.Should().EndWith(", among others.");
     }
 
     [Fact]
@@ -239,7 +314,9 @@ public class CommonStockRepositoryExtensionsResolveByTickerTests : IDisposable
         var (stock, error) = await _repository.ResolveByTickerIncludingDelisted("TWICE");
 
         stock.Should().BeNull();
-        error.Should().Be("Listed security 'TWICE' is ambiguous.");
+        error
+            .Should()
+            .StartWith("Listed security 'TWICE' is ambiguous. Name the listing by its ID: ");
     }
 
     [Fact]

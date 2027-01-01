@@ -54,10 +54,7 @@ public partial class SecEdgarClient
         ArgumentNullException.ThrowIfNull(acknowledgeStorage);
         selection = selection.Normalize();
 
-        using var linked = CancellationTokenSource.CreateLinkedTokenSource(
-            cancellationToken,
-            _hostStopping
-        );
+        using var linked = LinkShutdownToken(cancellationToken);
         var token = linked.Token;
         token.ThrowIfCancellationRequested();
         state.Begin(selection);
@@ -116,10 +113,10 @@ public partial class SecEdgarClient
                 "A slice needs at least one listing request per CIK",
                 nameof(options)
             );
-        using var linked = CancellationTokenSource.CreateLinkedTokenSource(
-            cancellationToken,
-            _hostStopping
-        );
+        // A slice takes neither the work nor the stop of a backoff scope around it. The change ends with
+        // this method.
+        AmbientBackoffWork.Value = null;
+        using var linked = LinkShutdownToken(cancellationToken);
         var token = linked.Token;
         token.ThrowIfCancellationRequested();
         state.Begin(selection);
@@ -625,7 +622,7 @@ public partial class SecEdgarClient
                         or IOException
                         or InvalidDataException
                         or OperationCanceledException
-                && !run.Token.IsCancellationRequested
+                && !IsStopping(run.Token)
             )
         {
             _logger.LogWarning(ex, "Archive submission {Accession} was not read", accession);

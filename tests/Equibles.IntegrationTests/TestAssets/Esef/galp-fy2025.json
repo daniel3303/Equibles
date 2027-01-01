@@ -1,0 +1,454 @@
+{
+  "source": "https://filings.xbrl.org/2138003319Y7NM75FG53/2025-12-31/ESEF/PT/0/023179-2025-12-31.json",
+  "start": "2025-01-01",
+  "end": "2025-12-31",
+  "period": "FY",
+  "facts": [
+    {
+      "tag": "BasicEarningsLossPerShare",
+      "taxonomy": "IfrsFull",
+      "label": "Basic earnings (loss) per share",
+      "value": 1.51,
+      "unit": "EUR/shares",
+      "decimals": 2
+    },
+    {
+      "tag": "ComprehensiveIncome",
+      "taxonomy": "IfrsFull",
+      "label": "Comprehensive income",
+      "value": 520000000.0,
+      "unit": "EUR",
+      "decimals": -6
+    },
+    {
+      "tag": "ComprehensiveIncomeAttributableToNoncontrollingInterests",
+      "taxonomy": "IfrsFull",
+      "label": "Comprehensive income, attributable to non-controlling interests",
+      "value": 56000000.0,
+      "unit": "EUR",
+      "decimals": -6
+    },
+    {
+      "tag": "ComprehensiveIncomeAttributableToOwnersOfParent",
+      "taxonomy": "IfrsFull",
+      "label": "Comprehensive income, attributable to owners of parent",
+      "value": 463000000.0,
+      "unit": "EUR",
+      "decimals": -6
+    },
+    {
+      "tag": "DilutedEarningsLossPerShare",
+      "taxonomy": "IfrsFull",
+      "label": "Diluted earnings (loss) per share",
+      "value": 1.51,
+      "unit": "EUR/shares",
+      "decimals": 2
+    },
+    {
+      "tag": "EmployeeBenefitsExpense",
+      "taxonomy": "IfrsFull",
+      "label": "Employee benefits expense",
+      "value": 451000000.0,
+      "unit": "EUR",
+      "decimals": -6
+    },
+    {
+      "tag": "ExpenseByNature",
+      "taxonomy": "IfrsFull",
+      "label": "Expenses, by nature",
+      "value": 18205000000.0,
+      "unit": "EUR",
+      "decimals": -6
+    },
+    {
+      "tag": "FinanceCosts",
+      "taxonomy": "IfrsFull",
+      "label": "Finance costs",
+      "value": 260000000.0,
+      "unit": "EUR",
+      "decimals": -6
+    },
+    {
+      "tag": "FinanceIncome",
+      "taxonomy": "IfrsFull",
+      "label": "Finance income",
+      "value": 121000000.0,
+      "unit": "EUR",
+      "decimals": -6
+    },
+    {
+      "tag": "GainsLossesOnExchangeDifferencesOnTranslationBeforeTax",
+      "taxonomy": "IfrsFull",
+      "label": "Foreign exchange translation",
+      "value": -739000000.0,
+      "unit": "EUR",
+      "decimals": -6
+    },
+    {
+      "tag": "galp:AmortizacoesDepreciacoesEImparidadesEmAtivosFixos",
+      "taxonomy": "Custom",
+      "label": "Amortization, depreciation and impairments on fixed assets",
+      "value": 723000000.0,
+      "unit": "EUR",
+      "decimals": -6
+    },
+    {
+      "tag": "galp:ContribuicaoExtraordinariaSobreOSectorEnergetico",
+      "taxonomy": "Custom",
+      "label": "Energy sector extraordinary contribution",
+      "value": 69000000.0,
+      "unit": "EUR",
+      "decimals": -6
+    },
+    {
+      "tag": "galp:CustoDasVendasEVariacaoDeProducao",
+      "taxonomy": "Custom",
+      "label": "Cost of sales and variation in production",
+      "value": 14293000000.0,
+      "unit": "EUR",
+      "decimals": -6
+    },
+    {
+      "tag": "galp:FornecimentosEOutrosServicosExternosVariados",
+      "taxonomy": "Custom",
+      "label": "Supplies and other external services expenses",
+      "value": 2149000000.0,
+      "unit": "EUR",
+      "decimals": -6
+    },
+    {
+      "tag": "galp:ImpostoSobreORendimentoEParticipacaoEspecial",
+      "taxonomy": "Custom",
+      "label": "Taxes and spt",
+      "value": 685000000.0,
+      "unit": "EUR",
+      "decimals": -6
+    },
+    {
+      "tag": "galp:ProvisoesEPerdasPorImparidadesDeContasAReceber",
+      "taxonomy": "Custom",
+      "label": "Provisions and impairment losses on other receivables",
+      "value": -36000000.0,
+      "unit": "EUR",
+      "decimals": -6
+    },
+    {
+      "tag": "galp:ReclassificacaodeReservasdeConversaoCambialParaResultados",
+      "taxonomy": "Custom",
+      "label": "Reclassification Of Currency Translation Reserve To Profit Or Loss",
+      "value": 0.0,
+      "unit": "EUR",
+      "decimals": -6
+    },
+    {
+      "tag": "galp:ResultadosDoExercicioAntesDeImpostosEContribuicoes",
+      "taxonomy": "Custom",
+      "label": "Profit or Loss before taxes and other contributions",
+      "value": 2033000000.0,
+      "unit": "EUR",
+      "decimals": -6
+    },
+    {
+      "tag": "galp:TaxaExtraordinariaSobreLucros",
+      "taxonomy": "Custom",
+      "label": "Windfall tax",
+      "value": 0.0,
+      "unit": "EUR",
+      "decimals": -6
+    },
+    {
+      "tag": "IncomeTaxRelatingToComponentsOfOtherComprehensiveIncomeThatWillBeReclassifiedToProfitOrLoss",
+      "taxonomy": "IfrsFull",
+      "label": "Income tax relating to components of other comprehensive income that will be reclassified to profit or loss",
+      "value": 6000000.0,
+      "unit": "EUR",
+      "decimals": -6
+    },
+    {
+      "tag": "IncomeTaxRelatingToRemeasurementsOfDefinedBenefitPlansOfOtherComprehensiveIncome",
+      "taxonomy": "IfrsFull",
+      "label": "Income tax relating to remeasurements of defined benefit plans included in other comprehensive income",
+      "value": -8000000.0,
+      "unit": "EUR",
+      "decimals": -6
+    },
+    {
+      "tag": "MiscellaneousOtherOperatingExpense",
+      "taxonomy": "IfrsFull",
+      "label": "[Miscellaneous other operating expense]",
+      "value": 366000000.0,
+      "unit": "EUR",
+      "decimals": -6
+    },
+    {
+      "tag": "OtherComprehensiveIncome",
+      "taxonomy": "IfrsFull",
+      "label": "Other comprehensive income",
+      "value": -760000000.0,
+      "unit": "EUR",
+      "decimals": -6
+    },
+    {
+      "tag": "OtherComprehensiveIncomeBeforeTaxCashFlowHedges",
+      "taxonomy": "IfrsFull",
+      "label": "Other comprehensive income, before tax, cash flow hedges",
+      "value": 11000000.0,
+      "unit": "EUR",
+      "decimals": -6
+    },
+    {
+      "tag": "OtherComprehensiveIncomeBeforeTaxGainsLossesOnRemeasurementsOfDefinedBenefitPlans",
+      "taxonomy": "IfrsFull",
+      "label": "Other comprehensive income, before tax, gains (losses) on remeasurements of defined benefit plans",
+      "value": -34000000.0,
+      "unit": "EUR",
+      "decimals": -6
+    },
+    {
+      "tag": "OtherIncome",
+      "taxonomy": "IfrsFull",
+      "label": "Other income",
+      "value": 574000000.0,
+      "unit": "EUR",
+      "decimals": -6
+    },
+    {
+      "tag": "ProfitLoss",
+      "taxonomy": "IfrsFull",
+      "label": "Profit/(loss) for the year",
+      "value": 1280000000.0,
+      "unit": "EUR",
+      "decimals": -6
+    },
+    {
+      "tag": "ProfitLossAttributableToNoncontrollingInterests",
+      "taxonomy": "IfrsFull",
+      "label": "Profit (loss), attributable to non-controlling interests",
+      "value": 160000000.0,
+      "unit": "EUR",
+      "decimals": -6
+    },
+    {
+      "tag": "ProfitLossAttributableToOwnersOfParent",
+      "taxonomy": "IfrsFull",
+      "label": "Profit (loss), attributable to owners of parent",
+      "value": 1120000000.0,
+      "unit": "EUR",
+      "decimals": -6
+    },
+    {
+      "tag": "RevenueAndOperatingIncome",
+      "taxonomy": "IfrsFull",
+      "label": "Revenue and other operating income",
+      "value": 20238000000.0,
+      "unit": "EUR",
+      "decimals": -6
+    },
+    {
+      "tag": "RevenueFromRenderingOfServices",
+      "taxonomy": "IfrsFull",
+      "label": "Revenue from rendering of services",
+      "value": 529000000.0,
+      "unit": "EUR",
+      "decimals": -6
+    },
+    {
+      "tag": "RevenueFromSaleOfGoods",
+      "taxonomy": "IfrsFull",
+      "label": "Total Timing of transfer of goods and services",
+      "value": 18978000000.0,
+      "unit": "EUR",
+      "decimals": -6
+    },
+    {
+      "tag": "ShareOfProfitLossOfAssociatesAndJointVenturesAccountedForUsingEquityMethod",
+      "taxonomy": "IfrsFull",
+      "label": "Share of profit (loss) of associates and joint ventures accounted for using equity method, investing",
+      "value": 36000000.0,
+      "unit": "EUR",
+      "decimals": -6
+    }
+  ],
+  "calculations": [
+    {
+      "role": "http://www.galp.com/role/DemonstracaoDeResultados",
+      "parent": "ComprehensiveIncome",
+      "child": "galp:ReclassificacaodeReservasdeConversaoCambialParaResultados",
+      "weight": 1.0
+    },
+    {
+      "role": "http://www.galp.com/role/DemonstracaoDeResultados",
+      "parent": "ComprehensiveIncome",
+      "child": "OtherComprehensiveIncome",
+      "weight": 1.0
+    },
+    {
+      "role": "http://www.galp.com/role/DemonstracaoDeResultados",
+      "parent": "ComprehensiveIncome",
+      "child": "ProfitLoss",
+      "weight": 1.0
+    },
+    {
+      "role": "http://www.galp.com/role/DemonstracaoDeResultados",
+      "parent": "ExpenseByNature",
+      "child": "EmployeeBenefitsExpense",
+      "weight": 1.0
+    },
+    {
+      "role": "http://www.galp.com/role/DemonstracaoDeResultados",
+      "parent": "ExpenseByNature",
+      "child": "FinanceCosts",
+      "weight": 1.0
+    },
+    {
+      "role": "http://www.galp.com/role/DemonstracaoDeResultados",
+      "parent": "ExpenseByNature",
+      "child": "galp:AmortizacoesDepreciacoesEImparidadesEmAtivosFixos",
+      "weight": 1.0
+    },
+    {
+      "role": "http://www.galp.com/role/DemonstracaoDeResultados",
+      "parent": "ExpenseByNature",
+      "child": "galp:CustoDasVendasEVariacaoDeProducao",
+      "weight": 1.0
+    },
+    {
+      "role": "http://www.galp.com/role/DemonstracaoDeResultados",
+      "parent": "ExpenseByNature",
+      "child": "galp:FornecimentosEOutrosServicosExternosVariados",
+      "weight": 1.0
+    },
+    {
+      "role": "http://www.galp.com/role/DemonstracaoDeResultados",
+      "parent": "ExpenseByNature",
+      "child": "galp:ProvisoesEPerdasPorImparidadesDeContasAReceber",
+      "weight": 1.0
+    },
+    {
+      "role": "http://www.galp.com/role/DemonstracaoDeResultados",
+      "parent": "ExpenseByNature",
+      "child": "MiscellaneousOtherOperatingExpense",
+      "weight": 1.0
+    },
+    {
+      "role": "http://www.galp.com/role/DemonstracaoDeResultados",
+      "parent": "galp:ResultadosDoExercicioAntesDeImpostosEContribuicoes",
+      "child": "ExpenseByNature",
+      "weight": -1.0
+    },
+    {
+      "role": "http://www.galp.com/role/DemonstracaoDeResultados",
+      "parent": "galp:ResultadosDoExercicioAntesDeImpostosEContribuicoes",
+      "child": "RevenueAndOperatingIncome",
+      "weight": 1.0
+    },
+    {
+      "role": "http://www.galp.com/role/DemonstracaoDeResultados",
+      "parent": "OtherComprehensiveIncome",
+      "child": "GainsLossesOnExchangeDifferencesOnTranslationBeforeTax",
+      "weight": 1.0
+    },
+    {
+      "role": "http://www.galp.com/role/DemonstracaoDeResultados",
+      "parent": "OtherComprehensiveIncome",
+      "child": "IncomeTaxRelatingToComponentsOfOtherComprehensiveIncomeThatWillBeReclassifiedToProfitOrLoss",
+      "weight": -1.0
+    },
+    {
+      "role": "http://www.galp.com/role/DemonstracaoDeResultados",
+      "parent": "OtherComprehensiveIncome",
+      "child": "IncomeTaxRelatingToRemeasurementsOfDefinedBenefitPlansOfOtherComprehensiveIncome",
+      "weight": -1.0
+    },
+    {
+      "role": "http://www.galp.com/role/DemonstracaoDeResultados",
+      "parent": "OtherComprehensiveIncome",
+      "child": "OtherComprehensiveIncomeBeforeTaxCashFlowHedges",
+      "weight": 1.0
+    },
+    {
+      "role": "http://www.galp.com/role/DemonstracaoDeResultados",
+      "parent": "OtherComprehensiveIncome",
+      "child": "OtherComprehensiveIncomeBeforeTaxGainsLossesOnRemeasurementsOfDefinedBenefitPlans",
+      "weight": 1.0
+    },
+    {
+      "role": "http://www.galp.com/role/DemonstracaoDeResultados",
+      "parent": "ProfitLoss",
+      "child": "galp:ContribuicaoExtraordinariaSobreOSectorEnergetico",
+      "weight": -1.0
+    },
+    {
+      "role": "http://www.galp.com/role/DemonstracaoDeResultados",
+      "parent": "ProfitLoss",
+      "child": "galp:ImpostoSobreORendimentoEParticipacaoEspecial",
+      "weight": -1.0
+    },
+    {
+      "role": "http://www.galp.com/role/DemonstracaoDeResultados",
+      "parent": "ProfitLoss",
+      "child": "galp:ResultadosDoExercicioAntesDeImpostosEContribuicoes",
+      "weight": 1.0
+    },
+    {
+      "role": "http://www.galp.com/role/DemonstracaoDeResultados",
+      "parent": "ProfitLoss",
+      "child": "galp:TaxaExtraordinariaSobreLucros",
+      "weight": -1.0
+    },
+    {
+      "role": "http://www.galp.com/role/DemonstracaoDeResultados",
+      "parent": "RevenueAndOperatingIncome",
+      "child": "FinanceIncome",
+      "weight": 1.0
+    },
+    {
+      "role": "http://www.galp.com/role/DemonstracaoDeResultados",
+      "parent": "RevenueAndOperatingIncome",
+      "child": "OtherIncome",
+      "weight": 1.0
+    },
+    {
+      "role": "http://www.galp.com/role/DemonstracaoDeResultados",
+      "parent": "RevenueAndOperatingIncome",
+      "child": "RevenueFromRenderingOfServices",
+      "weight": 1.0
+    },
+    {
+      "role": "http://www.galp.com/role/DemonstracaoDeResultados",
+      "parent": "RevenueAndOperatingIncome",
+      "child": "RevenueFromSaleOfGoods",
+      "weight": 1.0
+    },
+    {
+      "role": "http://www.galp.com/role/DemonstracaoDeResultados",
+      "parent": "RevenueAndOperatingIncome",
+      "child": "ShareOfProfitLossOfAssociatesAndJointVenturesAccountedForUsingEquityMethod",
+      "weight": 1.0
+    },
+    {
+      "role": "http://www.galp.com/role/DemonstracaoDeResultados_1",
+      "parent": "ComprehensiveIncome",
+      "child": "ComprehensiveIncomeAttributableToNoncontrollingInterests",
+      "weight": 1.0
+    },
+    {
+      "role": "http://www.galp.com/role/DemonstracaoDeResultados_1",
+      "parent": "ComprehensiveIncome",
+      "child": "ComprehensiveIncomeAttributableToOwnersOfParent",
+      "weight": 1.0
+    },
+    {
+      "role": "http://www.galp.com/role/DemonstracaoDeResultados_1",
+      "parent": "ProfitLoss",
+      "child": "ProfitLossAttributableToNoncontrollingInterests",
+      "weight": 1.0
+    },
+    {
+      "role": "http://www.galp.com/role/DemonstracaoDeResultados_1",
+      "parent": "ProfitLoss",
+      "child": "ProfitLossAttributableToOwnersOfParent",
+      "weight": 1.0
+    }
+  ]
+}

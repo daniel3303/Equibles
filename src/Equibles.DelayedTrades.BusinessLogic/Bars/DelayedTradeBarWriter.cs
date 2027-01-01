@@ -2,8 +2,11 @@ using System.Data;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.Core.AutoWiring;
+using Equibles.CorporateActions.Data;
+using Equibles.CorporateActions.Repositories;
 using Equibles.DelayedTrades.BusinessLogic.RetiredLines;
 using Equibles.DelayedTrades.BusinessLogic.Sessions;
+using Equibles.DelayedTrades.Data.Models;
 using Equibles.DelayedTrades.Repositories;
 using Equibles.EquityMarkets.Data.Catalog;
 using Equibles.Integrations.DelayedTrades;
@@ -16,8 +19,9 @@ using Microsoft.Extensions.Logging;
 
 namespace Equibles.DelayedTrades.BusinessLogic.Bars;
 
-// One short transaction per bar: lock the issuer row, revalidate the listing, then insert or overwrite the
-// session's row in the shared price store. Prices stay in the listing's quotation unit, as the daily price feed stores them.
+// One short transaction per bar: lock the issuer row, revalidate the listing, then insert the session's row in the
+// shared price store, re-derive the venue's own, or fill a feed row that holds no trade. Prices stay in the listing's
+// quotation unit, as the daily price feed stores them.
 [Service]
 public class DelayedTradeBarWriter(
     IServiceScopeFactory scopeFactory,
@@ -29,7 +33,8 @@ public class DelayedTradeBarWriter(
         DelayedTradeSessionBar bar,
         string currencyToken,
         DateOnly localToday,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        ProvisionalBarSettle provisional = null
     )
     {
         if (
@@ -86,13 +91,49 @@ public class DelayedTradeBarWriter(
         }
         else if (VenuePriceSource.IsVenueOwned(stored))
         {
+            var record =
+                provisional is { } settle && settle.PriceIds.Contains(stored.Id)
+                    ? await ProvisionalRecord(
+                        scope.ServiceProvider,
+                        settle.MarketCode,
+                        stored,
+                        cancellationToken
+                    )
+                    : null;
+            var ownsAdjustment =
+                record != null && ProvisionalBarRecord.OwnsAdjustment(record, stored);
             if (IsSameBar(stored, bar))
             {
-                await transaction.RollbackAsync(cancellationToken);
+                if (record != null)
+                {
+                    ProvisionalBarRecord.Confirm(record, stored, ownsAdjustment);
+                    await prices.SaveChanges();
+                    await transaction.CommitAsync(cancellationToken);
+                }
+                else
+                    await transaction.RollbackAsync(cancellationToken);
                 return DelayedTradeBarOutcome.Unchanged;
             }
-            Overwrite(stored, bar, sourceKey);
+            if (record != null)
+            {
+                // The adjusted close of a provisional bar was scaled from its neighbours, so the factor is kept, not the price.
+                var adjustedClose = Scaled(bar.Close.Value, stored);
+                Overwrite(stored, bar, sourceKey);
+                stored.AdjustedClose = adjustedClose;
+                ProvisionalBarRecord.Confirm(record, stored, ownsAdjustment);
+            }
+            else
+                Overwrite(stored, bar, sourceKey);
             outcome = DelayedTradeBarOutcome.Rederived;
+        }
+        // The last trade here is not the closing price a feed bar states, so a session the feed holds as traded keeps its bar.
+        // The prints fill what it lacks: no row, a placeholder without volume, or prices no session can have.
+        else if (IsTradedFeedBar(stored))
+        {
+            await transaction.RollbackAsync(cancellationToken);
+            return MeetsTheDayOf(stored, bar)
+                ? DelayedTradeBarOutcome.KeptFeedBar
+                : DelayedTradeBarOutcome.SkippedBasis;
         }
         else
         {
@@ -131,6 +172,228 @@ public class DelayedTradeBarWriter(
         }
         await transaction.CommitAsync(cancellationToken);
         return outcome;
+    }
+
+    // Fills the missing daily bar of a session the venue's file never settled from the listing's own complete reading
+    // of that session. It only ever inserts: any stored bar is kept. The row is keyed as the venue's own, so a later
+    // settle of the session overwrites it, its volume included. A series holding feed rows is written only where their
+    // basis is proven to be the session's (ProvisionalAdjustedClose).
+    public async Task<DelayedTradeBarOutcome> InsertProvisional(
+        DelayedTradeListingReference target,
+        LatestDelayedTrade reading,
+        DateOnly localToday,
+        CancellationToken cancellationToken
+    )
+    {
+        if (
+            reading.Volume <= 0
+            || !DailyBarGuards.IsValidCandle(
+                reading.SessionOpen,
+                reading.SessionHigh,
+                reading.SessionLow,
+                reading.LastPrice,
+                reading.Volume
+            )
+        )
+            return DelayedTradeBarOutcome.SkippedInvalid;
+        if (!DailyBarGuards.IsSettledDailyBar(reading.SessionDate, localToday))
+            return DelayedTradeBarOutcome.Unsettled;
+
+        using var scope = scopeFactory.CreateScope();
+        var issuers = scope.ServiceProvider.GetRequiredService<EquityIssuerRepository>();
+        var prices = scope.ServiceProvider.GetRequiredService<EquityDailyStockPriceRepository>();
+        await using var transaction = await prices.CreateTransaction(
+            IsolationLevel.ReadCommitted,
+            cancellationToken
+        );
+        var issuer = await issuers.GetForUpdate(target.EquityIssuerId, cancellationToken);
+        var listing = Revalidate(issuer, target, reading.Mic, reading.Isin, reading.Currency);
+        if (listing == null)
+        {
+            await transaction.RollbackAsync(cancellationToken);
+            return DelayedTradeBarOutcome.SkippedIdentity;
+        }
+        var series = prices.GetByListing(listing.Id);
+        if (await series.AnyAsync(price => price.Date == reading.SessionDate, cancellationToken))
+        {
+            await transaction.RollbackAsync(cancellationToken);
+            return DelayedTradeBarOutcome.Unchanged;
+        }
+        var adjustedClose = await HasCorporateActionSince(
+            scope.ServiceProvider,
+            issuer.Id,
+            reading.SessionDate,
+            localToday,
+            cancellationToken
+        )
+            ? null
+            : await ProvisionalAdjustedClose(series, reading, cancellationToken);
+        if (adjustedClose == null)
+        {
+            await transaction.RollbackAsync(cancellationToken);
+            return DelayedTradeBarOutcome.SkippedBasis;
+        }
+        var price = new EquityDailyStockPrice
+        {
+            EquityListingId = listing.Id,
+            SourceTicker = VenuePriceSource.Key(listing.MarketIdentifierCode, target.Isin),
+            Date = reading.SessionDate,
+            Open = reading.SessionOpen,
+            High = reading.SessionHigh,
+            Low = reading.SessionLow,
+            Close = reading.LastPrice,
+            AdjustedClose = adjustedClose.Value,
+            Volume = reading.Volume,
+        };
+        prices.Add(price);
+        scope
+            .ServiceProvider.GetRequiredService<DelayedTradeImportPartitionRepository>()
+            .Add(ProvisionalBarRecord.Of(reading, price));
+        await prices.SaveChanges();
+        await transaction.CommitAsync(cancellationToken);
+        return DelayedTradeBarOutcome.Inserted;
+    }
+
+    // Settles what becomes of a provisional bar once a file of its session is settled. A row another writer took over,
+    // rekeyed, replaced or restated is only let go of. One still ours is withdrawn when the file proves it absent, unless
+    // its adjusted close was changed elsewhere, and loses its confirmation when the file proves nothing about it.
+    // Returns whether it was withdrawn.
+    public async Task<bool> ResolveProvisional(
+        DelayedTradeImportPartition unresolved,
+        Func<EquityDailyStockPrice, ProvisionalBarVerdict> judge,
+        CancellationToken cancellationToken
+    )
+    {
+        using var scope = scopeFactory.CreateScope();
+        var partitions =
+            scope.ServiceProvider.GetRequiredService<DelayedTradeImportPartitionRepository>();
+        var prices = scope.ServiceProvider.GetRequiredService<EquityDailyStockPriceRepository>();
+        await using var transaction = await prices.CreateTransaction(
+            IsolationLevel.ReadCommitted,
+            cancellationToken
+        );
+        var priceId = ProvisionalBarRecord.PriceId(unresolved);
+        var issuerId = await prices
+            .GetAllSeries()
+            .Where(price => price.Id == priceId)
+            .Select(price => (Guid?)price.Listing.Security.EquityIssuerId)
+            .SingleOrDefaultAsync(cancellationToken);
+        if (issuerId is { } id)
+            await scope
+                .ServiceProvider.GetRequiredService<EquityIssuerRepository>()
+                .GetForUpdate(id, cancellationToken);
+        // The feed writes without the issuer's lock, so the row itself is held while its ownership is judged.
+        var stored = await prices.GetForUpdate(priceId, cancellationToken);
+        var record = await partitions.GetMarker(
+            unresolved.Dataset,
+            unresolved.PartitionDate,
+            unresolved.ScopeKey,
+            cancellationToken
+        );
+        if (record == null)
+            return false;
+        var owned = stored != null && ProvisionalBarRecord.Owns(record, stored);
+        var verdict = owned ? judge(stored) : ProvisionalBarVerdict.Unproven;
+        if (verdict == ProvisionalBarVerdict.Priced)
+            return false;
+        var withdrawn =
+            verdict == ProvisionalBarVerdict.Absent
+            && ProvisionalBarRecord.OwnsAdjustment(record, stored);
+        if (withdrawn)
+            prices.Delete(stored);
+        if (owned && verdict == ProvisionalBarVerdict.Unproven)
+            record.MatchedCount = 0;
+        else
+            partitions.Delete(record);
+        await prices.SaveChanges();
+        await transaction.CommitAsync(cancellationToken);
+        if (withdrawn)
+            logger.LogWarning(
+                "Provisional daily bar of {Listing} on {Date} is withdrawn: the session's own file states no price for it",
+                stored.SourceTicker,
+                stored.Date
+            );
+        return withdrawn;
+    }
+
+    // The bar's record while the bar is still as the record left it; one another writer restated is an ordinary bar.
+    private static async Task<DelayedTradeImportPartition> ProvisionalRecord(
+        IServiceProvider services,
+        string marketCode,
+        EquityDailyStockPrice stored,
+        CancellationToken cancellationToken
+    )
+    {
+        var record = await services
+            .GetRequiredService<DelayedTradeImportPartitionRepository>()
+            .GetMarker(
+                DelayedTradeDataset.ProvisionalBar,
+                stored.Date,
+                DelayedTradeDataset.ProvisionalBarScope(marketCode, stored.Id),
+                cancellationToken
+            );
+        return record != null && ProvisionalBarRecord.Owns(record, stored) ? record : null;
+    }
+
+    // A split from the session's own day on, or a dividend after it, may have restated the stored series since the
+    // reading was taken. Any listing of the issuer counts, as sources attribute an action to different ones.
+    private static async Task<bool> HasCorporateActionSince(
+        IServiceProvider services,
+        Guid issuerId,
+        DateOnly sessionDate,
+        DateOnly localToday,
+        CancellationToken cancellationToken
+    ) =>
+        await services
+            .GetRequiredService<StockSplitRepository>()
+            .GetEffectiveByStock(issuerId, localToday)
+            .AnyAsync(split => split.EffectiveDate >= sessionDate, cancellationToken)
+        || await services
+            .GetRequiredService<CashDividendRepository>()
+            .GetByStock(issuerId)
+            .AnyAsync(
+                dividend => dividend.ExDate > sessionDate && dividend.ExDate <= localToday,
+                cancellationToken
+            );
+
+    // The adjusted close a session's bar takes between its stored neighbours, or null when their basis is not proven to
+    // be its own. A series only the venue wrote is unadjusted. Otherwise each neighbour's close (a placeholder carries
+    // the close before it, on the feed's basis) must lie closer to the session's prices than a sizable split moves
+    // them, and both neighbours must carry one adjustment factor; with no later bar to confirm it, only an unadjusted
+    // series is certain.
+    private static async Task<decimal?> ProvisionalAdjustedClose(
+        IQueryable<EquityDailyStockPrice> series,
+        LatestDelayedTrade reading,
+        CancellationToken cancellationToken
+    )
+    {
+        if (!await series.TickerOwned().AnyAsync(cancellationToken))
+            return reading.LastPrice;
+        var priced = series.Where(price => price.Close > 0);
+        var earlier = await priced
+            .Where(price => price.Date < reading.SessionDate)
+            .OrderByDescending(price => price.Date)
+            .FirstOrDefaultAsync(cancellationToken);
+        var later = await priced
+            .Where(price => price.Date > reading.SessionDate)
+            .OrderBy(price => price.Date)
+            .FirstOrDefaultAsync(cancellationToken);
+        if (earlier == null || !IsNear(earlier) || (later != null && !IsNear(later)))
+            return null;
+        if (later == null)
+            return earlier.AdjustedClose == earlier.Close ? reading.LastPrice : null;
+        var before = Scaled(reading.LastPrice, earlier);
+        var after = Scaled(reading.LastPrice, later);
+        // Both factors come from closes stored to four decimals, so they agree only to that rounding.
+        var rounding = 0.0001m * (1m + reading.LastPrice * (1m / earlier.Close + 1m / later.Close));
+        return Math.Abs(before - after) <= rounding ? after : null;
+
+        bool IsNear(EquityDailyStockPrice neighbour) =>
+            neighbour.AdjustedClose > 0
+            && reading.SessionLow
+                < neighbour.Close * (1m + SplitEvents.MinimumCrossSourceRatioShift)
+            && reading.SessionHigh * (1m + SplitEvents.MinimumCrossSourceRatioShift)
+                > neighbour.Close;
     }
 
     // The locked graph must still carry exactly the listing the print was matched to.
@@ -175,6 +438,29 @@ public class DelayedTradeBarWriter(
         )
             return null;
         return listing;
+    }
+
+    private static bool IsTradedFeedBar(EquityDailyStockPrice stored) =>
+        stored.Volume > 0
+        && DailyBarGuards.IsValidPublishedCandle(
+            stored.Open,
+            stored.High,
+            stored.Low,
+            stored.Close,
+            stored.Volume
+        );
+
+    // Whether the prints and the feed's bar can be one session on one basis. A last trade and a published close can lie further
+    // apart than two closes on one basis do, so it is the prices of the day that have to meet, not the two closes.
+    private static bool MeetsTheDayOf(EquityDailyStockPrice stored, DelayedTradeSessionBar bar)
+    {
+        if (bar.High is not { } high || bar.Low is not { } low)
+            return false;
+        var lowest = Math.Min(stored.Low, stored.Close);
+        var highest = Math.Max(stored.High, stored.Close);
+        return high >= lowest && low <= highest
+            || DailyBarGuards.IsSameSplitBasis(high, lowest)
+            || DailyBarGuards.IsSameSplitBasis(low, highest);
     }
 
     private static bool IsSameBar(EquityDailyStockPrice stored, DelayedTradeSessionBar bar) =>

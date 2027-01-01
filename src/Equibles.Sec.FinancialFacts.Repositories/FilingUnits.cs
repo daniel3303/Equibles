@@ -21,7 +21,8 @@ public static class FilingUnits
     )
     {
         var ambiguous = facts
-            .GroupBy(f => (f.EquityIssuerId, f.FinancialConceptId, f.AccessionNumber, f.PeriodEnd))
+            // By rank: a figure that takes another tag's place meets that tag's figure in the other currency.
+            .GroupBy(f => (f.EquityIssuerId, f.AliasRankConceptId, f.AccessionNumber, f.PeriodEnd))
             .Where(g =>
                 g.Key.AccessionNumber != null && g.Select(f => f.Unit).Distinct().Count() > 1
             )

@@ -263,6 +263,20 @@ public class CusipArchiveEvidenceServiceTests(ParadeDbFixture fixture) : IAsyncL
     }
 
     [Fact]
+    public async Task Read_ProgressCannotBeSaved_LeavesNoneForALaterSave()
+    {
+        await using var context = fixture.CreateDbContext(options =>
+            options.AddInterceptors(new FailedArchiveProgressSave { At = 1 })
+        );
+
+        await Read(context);
+        await context.SaveChangesAsync();
+
+        (await Filings()).Should().BeEmpty();
+        (await context.Set<CusipArchiveRead>().CountAsync()).Should().Be(0);
+    }
+
+    [Fact]
     public async Task Read_NoOpenCandidate_AsksForNothing()
     {
         await using (var context = fixture.CreateDbContext())
@@ -433,6 +447,37 @@ public class CusipArchiveEvidenceServiceTests(ParadeDbFixture fixture) : IAsyncL
         }
     }
 
+    // The archive is needed for a late quarter-end alone: the window was read past it.
+    [Fact]
+    public async Task Read_ArchiveOfALateQuarterEndIsUnavailable_StillReadsTheNewestForTheWindow()
+    {
+        await SeedLateReports();
+        await ReadWindow();
+        _edgar
+            .DownloadStream(Arg.Is<string>(url => url.EndsWith(SummerOf2024)))
+            .Returns<Task<Stream>>(_ => throw new IOException("unavailable"));
+        await using (var context = fixture.CreateDbContext())
+        {
+            context.Add(Processed("01dec2024-28feb2025_form13f.zip"));
+            await context.SaveChangesAsync();
+        }
+
+        await Read();
+        await Refresh();
+
+        var newest = new DateOnly(2025, 2, 28);
+        (await Reads())
+            .Where(read => read.ReportDate == null || read.ReportDate <= WindowEnd)
+            .Should()
+            .HaveCount(8)
+            .And.OnlyContain(read => read.ReadThrough == newest);
+        (await Continuities()).Should().ContainSingle(row => row.ArchivesReadThrough == newest);
+        (await Reads())
+            .Single(read => read.ReportDate == FourthEnd)
+            .ReadThrough.Should()
+            .Be(new DateOnly(2024, 5, 31), "its own later archives still wait for the missing one");
+    }
+
     private static bool IsLateNext(CusipArchiveFiling filing, DateOnly quarter) =>
         filing.Cusip == Next && filing.ReportDate == quarter;
 
@@ -588,8 +633,11 @@ public class CusipArchiveEvidenceServiceTests(ParadeDbFixture fixture) : IAsyncL
     private async Task<bool?> Read()
     {
         await using var context = fixture.CreateDbContext();
-        return await Service(context).Read(Oldest, CancellationToken.None);
+        return await Read(context);
     }
+
+    private Task<bool?> Read(EquiblesFinancialDbContext context) =>
+        Service(context).Read(Oldest, CancellationToken.None);
 
     private async Task Refresh()
     {

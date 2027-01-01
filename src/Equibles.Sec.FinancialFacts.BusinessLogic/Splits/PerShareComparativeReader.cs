@@ -79,7 +79,8 @@ public class PerShareComparativeReader
             })
             .ToListAsync(cancellationToken);
         // A dual-class issuer may state earnings per share by class only; any other cut (a segment, a
-        // pro forma, a prior-period adjustment) is another figure under the same concept.
+        // pro forma, a prior-period adjustment) is another figure under the same concept. A figure per
+        // depositary receipt is one too: beside the figure per share it would contradict every ratio change.
         var dimensionMembers = _factRepository.GetDimensionMembers();
         var perClass = await _factRepository
             .GetByIssuerIds(issuerIds)
@@ -129,21 +130,23 @@ public class PerShareComparativeReader
                 )
             )
             .Concat(
-                perClass.Select(fact =>
-                    (
-                        fact.EquityIssuerId,
-                        Figure: new PerShareComparative(
-                            fact.FinancialConceptId,
-                            fact.Unit,
-                            $"{fact.Axis}|{fact.Member}",
-                            fact.PeriodStart,
-                            fact.PeriodEnd,
-                            fact.FiledDate,
-                            fact.AccessionNumber,
-                            fact.Value
+                perClass
+                    .Where(fact => !ReceiptMember.Is(fact.Member))
+                    .Select(fact =>
+                        (
+                            fact.EquityIssuerId,
+                            Figure: new PerShareComparative(
+                                fact.FinancialConceptId,
+                                fact.Unit,
+                                $"{fact.Axis}|{fact.Member}",
+                                fact.PeriodStart,
+                                fact.PeriodEnd,
+                                fact.FiledDate,
+                                fact.AccessionNumber,
+                                fact.Value
+                            )
                         )
                     )
-                )
             )
             .ToLookup(entry => entry.EquityIssuerId, entry => entry.Figure);
     }

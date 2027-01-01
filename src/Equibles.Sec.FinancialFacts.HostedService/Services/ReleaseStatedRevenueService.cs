@@ -186,9 +186,11 @@ public class ReleaseStatedRevenueService
                 .ToListAsync(cancellationToken);
             var fingerprint = Fingerprint(releases);
             var known = stored.Where(row => row.PeriodEnd == end).ToList();
+            // The unit a year is filed in can change without any release text changing, so the row is read for one unit.
             if (
                 known is [{ Version: ReleaseStatedRevenue.CurrentVersion } row]
                 && row.TextsFingerprint == fingerprint
+                && row.Unit == currency
             )
                 continue;
 
@@ -217,6 +219,7 @@ public class ReleaseStatedRevenueService
             )
         );
 
+    // LookUp skips a stored row only when row.Unit matches currency, so Read must store the unit it was given.
     private async Task<ReleaseStatedRevenue> Read(
         Guid issuerId,
         DateOnly end,
@@ -230,6 +233,7 @@ public class ReleaseStatedRevenueService
             EquityIssuerId = issuerId,
             PeriodEnd = end,
             Version = ReleaseStatedRevenue.CurrentVersion,
+            Unit = currency,
         };
         // The one still without its text may state another figure, so the year stays unchecked until it is read.
         if (releases.Exists(release => release.LineCount == 0))

@@ -50,6 +50,12 @@ public class Document
     /// </summary>
     public virtual List<SecFilingArtifact> Artifacts { get; set; } = [];
 
+    /// <summary>The funds the filing's SEC header declares; empty for a filing that is not about fund series.</summary>
+    public virtual List<DocumentFundSeries> FundSeries { get; set; } = [];
+
+    /// <summary>Which parts of the stored text belong to which of those funds.</summary>
+    public virtual List<DocumentFundSection> FundSections { get; set; } = [];
+
     /// <summary>
     /// The file containing the document content.
     /// </summary>
@@ -82,12 +88,24 @@ public class Document
 
     /// <summary>
     /// The period the filing covers, or null when EDGAR states none (a registration statement,
-    /// a tender offer, some proxies); the column stores that absence as <see cref="DateOnly.MinValue"/>.
+    /// a tender offer, some proxies); <see cref="ReportingForDate"/> stores that absence as <see cref="DateOnly.MinValue"/>.
     /// </summary>
-    public DateOnly? StatedReportingForDate => StatedPeriod(ReportingForDate);
+    /// <remarks>
+    /// Also a generated column (<see cref="StatedPeriodSql"/>), so a query that groups or aggregates by
+    /// period uses it: no date part of the stored -infinity converts to an integer.
+    /// </remarks>
+    public DateOnly? StatedReportingForDate
+    {
+        get => StatedPeriod(ReportingForDate);
+        // EF maps only a property it can set; the value always follows ReportingForDate.
+        private set { }
+    }
 
     public static DateOnly? StatedPeriod(DateOnly reportingForDate) =>
         reportingForDate == DateOnly.MinValue ? null : reportingForDate;
+
+    /// <summary><see cref="StatedPeriod"/> in SQL: Npgsql stores <see cref="DateOnly.MinValue"/> as -infinity.</summary>
+    public const string StatedPeriodSql = "NULLIF(\"ReportingForDate\", '-infinity'::date)";
 
     public int LineCount { get; set; }
 

@@ -16,7 +16,7 @@ Run the full stack through Docker. Fall back to local `dotnet run` only when you
 | Command | What runs |
 |---|---|
 | `docker compose up db` | Just ParadeDB (Postgres + pgvector + pg_search) on `localhost:5432`. Use this when you're running the .NET hosts locally for debugging. |
-| `docker compose up` | Full stack: `db` (5432), `web` (8080), `mcp` (8081), `worker`. |
+| `docker compose up` | Full stack: `db` (5432), `migrate` (runs, then exits), `web` (8080), `mcp` (8081), `worker`. |
 | `docker compose -f docker-compose.yml -f docker-compose.embedding.yml up` | Adds Ollama on `11434` and enables embeddings on the existing worker. |
 | `docker compose up -d --build` | Rebuild images and run detached after a `git pull`. |
 
@@ -133,7 +133,7 @@ dotnet ef migrations add <Name> \
   --startup-project src/Equibles.Migrations
 ```
 
-The `--startup-project` is `Equibles.Migrations` itself — its `DesignTimeDbContextFactory` knows about every module. Hosts apply migrations on startup via `MigrateAsync`; you don't need to run `dotnet ef database update` locally.
+The `--startup-project` is `Equibles.Migrations` itself — its `DesignTimeDbContextFactory` knows about every module. The compose `migrate` service applies migrations, as does a Web host started without it; you don't need to run `dotnet ef database update` locally.
 
 ## Adding things
 

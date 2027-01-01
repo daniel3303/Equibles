@@ -2,7 +2,9 @@
 using System.Collections.Concurrent;
 using Equibles.Errors.BusinessLogic;
 using Equibles.Errors.Data.Models;
+using Equibles.TestSupport;
 using Equibles.Worker;
+using Equibles.Worker.Steps;
 using FluentAssertions;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -161,6 +163,38 @@ public class BaseScraperWorkerStartupCycleTests
     }
 
     [Fact]
+    public async Task ExecuteAsync_StepThatGaveUp_IsNotRecordedAsACompletion()
+    {
+        var laterRan = false;
+        using var worker = NewWorker(
+            skip: true,
+            completedAt: null,
+            sleepInterval: TimeSpan.FromHours(1),
+            doWork: w =>
+                w.CallRunSteps(
+                    new WorkerStep("fails", _ => throw new InvalidOperationException("boom")),
+                    new WorkerStep(
+                        "later",
+                        _ =>
+                        {
+                            laterRan = true;
+                            return Task.CompletedTask;
+                        }
+                    )
+                )
+        );
+
+        await worker.StartAsync(CancellationToken.None);
+        await WaitUntil(() => !worker.Waits.IsEmpty);
+        await worker.StopAsync(CancellationToken.None);
+
+        laterRan.Should().BeTrue();
+        worker.Recorded.Should().BeNull();
+        worker.Waits.TryPeek(out var wait).Should().BeTrue();
+        wait.Should().Be(TimeSpan.FromHours(1));
+    }
+
+    [Fact]
     public async Task ExecuteAsync_FaultedCycle_IsNotRecordedAsACompletion()
     {
         using var worker = NewWorker(
@@ -259,6 +293,7 @@ public class BaseScraperWorkerStartupCycleTests
         protected override TimeSpan SleepInterval { get; }
         protected override ErrorSource ErrorSource => ErrorSource.Other;
         protected override bool SkipStartupCycleWhenFresh => _skip;
+        protected override TimeProvider StepClock { get; } = new ManualTimeProvider();
 
         public int DoWorkCalls;
         public int ReadCalls;
@@ -287,6 +322,9 @@ public class BaseScraperWorkerStartupCycleTests
         }
 
         public void CallRequestRetrySoon() => RequestRetrySoon();
+
+        public Task CallRunSteps(params WorkerStep[] steps) =>
+            RunSteps(steps, CancellationToken.None);
 
         public void CallRequestImmediateContinuation() => RequestImmediateContinuation();
 

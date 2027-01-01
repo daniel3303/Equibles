@@ -181,6 +181,26 @@ internal static class SeriesMath
             : Math.Max(bars.Highs[i], bars.Closes[i - 1])
                 - Math.Min(bars.Lows[i], bars.Closes[i - 1]);
 
+    // The true range for studies that set it against traded highs and lows. A previous close outside its own day's range
+    // counts as at that range's nearer end: from there, unlike from the close itself, no day's move beyond the previous
+    // high or low is longer than its range, and a day without a range holds no move. In-range closes read as TrueRange.
+    public static decimal TradedTrueRange(TechnicalIndicatorInput bars, int i)
+    {
+        if (i == 0)
+            return bars.Highs[0] - bars.Lows[0];
+        var previous = CloseWithin(bars, i - 1, bars.Lows[i - 1], bars.Highs[i - 1]);
+        return Math.Max(bars.Highs[i], previous) - Math.Min(bars.Lows[i], previous);
+    }
+
+    // The close inside a range. A published close can lie just outside the day's traded range, and an oscillator that
+    // places the close in a range would leave its bounds, so it counts as at the nearer end.
+    public static decimal CloseWithin(
+        TechnicalIndicatorInput bars,
+        int i,
+        decimal low,
+        decimal high
+    ) => Math.Clamp(bars.Closes[i], low, high);
+
     public static decimal Typical(TechnicalIndicatorInput bars, int i) =>
         (bars.Highs[i] + bars.Lows[i] + bars.Closes[i]) / 3;
 

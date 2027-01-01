@@ -27,6 +27,8 @@ public static class FourthQuarterProof
     /// The year is the version the series shows where the concept states it. A superseded quarter
     /// version that happens to match never proves a row, and under a year that changed basis the
     /// quarters must be stated alike since the change (<see cref="FilingVintage.Refuses"/>).
+    /// For an unchanged year, three refiled quarters may instead confirm the original nine months
+    /// exactly (<see cref="FilingVintage.ConfirmedNineMonths{T}"/>).
     /// </remarks>
     public static FinancialFact Witness(
         FinancialFact year,
@@ -43,7 +45,7 @@ public static class FourthQuarterProof
     /// <param name="year">The fiscal year as shown.</param>
     /// <param name="quarters">The shown first, second and third quarters, in order.</param>
     /// <param name="stated">Every filed version the rows were picked from.</param>
-    /// <param name="firstFiled">Reads a restated year's quarter as first filed where the company's own release allows it, and withholds it where it does not; null keeps every such quarter withheld.</param>
+    /// <param name="firstFiled">Reads a restated year's quarter as first filed where the company's own release allows it, and no quarter where it does not; null reads the shown year less the shown quarters only. A caller asks for that reading too and keeps its figure (<see cref="FirstFiledReleaseChecks.TakesOver"/>).</param>
     /// <param name="removed">Filed figures the series shows another one for, which can show that a year was restated. No row is picked or subtracted from them.</param>
     /// <param name="laterReports">What else the same reports state of the line, for a caller whose <paramref name="stated"/> holds one tag or one year only: its other tags, and its figures under later fiscal stamps, by which a later year's report is known.</param>
     public static FourthQuarterReading Read(
@@ -53,9 +55,24 @@ public static class FourthQuarterProof
         FirstFiledReleaseChecks firstFiled = null,
         IEnumerable<FinancialFact> laterReports = null,
         IEnumerable<FinancialFact> removed = null
+    ) => Read(year, quarters, stated, firstFiled, laterReports, removed, null);
+
+    internal static FourthQuarterReading Read(
+        FinancialFact year,
+        IReadOnlyList<FinancialFact> quarters,
+        IEnumerable<FinancialFact> stated,
+        FirstFiledReleaseChecks firstFiled,
+        IEnumerable<FinancialFact> laterReports,
+        IEnumerable<FinancialFact> removed,
+        ComparableRevenueTotals totals
     )
     {
-        if (year == null || quarters is not { Count: 3 })
+        if (
+            year == null
+            || quarters is not { Count: 3 }
+            || BankSumProof.IsVerifiedNegativeRevenue(year)
+            || quarters.Any(BankSumProof.IsVerifiedNegativeRevenue)
+        )
             return null;
 
         List<FinancialFact> OnTheYearsBasis(IEnumerable<FinancialFact> facts) =>
@@ -91,20 +108,20 @@ public static class FourthQuarterProof
                     .Select(f => new FiledFactVersion(f))
                     .ToList()
                 : null;
+        static List<FiledFactVersion> Under(Guid tag, List<FinancialFact> facts) =>
+            facts
+                .Where(f => f.FinancialConceptId == tag)
+                .Select(f => new FiledFactVersion(f))
+                .ToList();
+
         FourthQuarterReading plain = null;
         foreach (var concept in concepts)
         {
             var (reading, decides) = ReadUnder(
                 year,
                 quarters,
-                filed
-                    .Where(f => f.FinancialConceptId == concept)
-                    .Select(f => new FiledFactVersion(f))
-                    .ToList(),
-                evidence
-                    .Where(f => f.FinancialConceptId == concept)
-                    .Select(f => new FiledFactVersion(f))
-                    .ToList(),
+                Under(concept, filed),
+                Under(concept, evidence),
                 reports,
                 firstFiled
             );
@@ -114,18 +131,75 @@ public static class FourthQuarterProof
             if (plain != null && reports == null)
                 return plain;
         }
-        return plain;
+
+        // Only a single tag's own, directly filed quarters can independently confirm its nine
+        // months. Try this after every ordinary and first-filed reading has had its say.
+        if (
+            plain != null
+            || !CurrencyUnits.IsCurrency(year.Unit)
+            // A sum of two lines carries one line's filing, but no filing states the sum.
+            || DepreciationTotal.IsSum(year)
+            || quarters.Any(q => q.FinancialConceptId != year.FinancialConceptId)
+            || OnTheYearsBasis([year, .. quarters]).Count != 4
+        )
+            return plain;
+
+        var confirmed = FilingVintage.ConfirmedNineMonths(
+            new FiledFactVersion(year),
+            quarters.Select(q => new FiledFactVersion(q)).ToList(),
+            FiledFactVersion.OnePerFigure(
+                filed.Where(f => f.FinancialConceptId == year.FinancialConceptId)
+            ),
+            inputs =>
+                inputs.All(v => v.Fact.WorkedOutFrom == null)
+                && totals?.Comparable(inputs.Select(v => v.Fact)) != false,
+            Under(year.FinancialConceptId, evidence)
+        );
+        // No filing states a bank's sum either, so both lines behind it have to confirm it.
+        if (
+            confirmed == null
+            || year.FinancialConceptId == BankTopLine.ConceptId
+                && !BankSumParts.Confirm(year, quarters, confirmed.Fact)
+        )
+            return null;
+        return new FourthQuarterReading(year) { ConfirmedNineMonths = confirmed.Fact };
     }
 
     /// <summary>
-    /// Whether a worked-out fourth quarter already is the one first filed, by one concept's own versions
-    /// of the figures it comes from. <paramref name="stated"/> is the line's figures as filed, every
-    /// fiscal stamp included.
+    /// The proof for a bank whose year and first three quarters leave exactly one day out between them, or whose second
+    /// or third quarter starts on the day the one before it ends, which
+    /// <see cref="Read(FinancialFact, IReadOnlyList{FinancialFact}, IEnumerable{FinancialFact}, FirstFiledReleaseChecks, IEnumerable{FinancialFact}, IEnumerable{FinancialFact})"/>
+    /// does not judge. Null where the dates have no such slip or more than one, and where no filing states the same net
+    /// interest income and the same noninterest income on exact dates. It never reads a quarter as first filed. A
+    /// reading of the figures as originally reported does not ask for it, since the other filing can be a later one.
     /// </summary>
-    public static bool IsAsFirstFiled(FinancialFact fourth, IEnumerable<FinancialFact> stated)
+    /// <param name="year">The fiscal year as shown, a bank sum.</param>
+    /// <param name="quarters">The shown first, second and third quarters, in order, bank sums too.</param>
+    /// <param name="stated">Every filed version the rows were picked from.</param>
+    /// <param name="evidence">The bank's filed lines (<see cref="BankSumProof.Periods"/>), of the same knowledge date as the rows, or narrowed to it with <see cref="BankPeriodEvidence.KnownOn"/>.</param>
+    /// <param name="removed">As <see cref="Read(FinancialFact, IReadOnlyList{FinancialFact}, IEnumerable{FinancialFact}, FirstFiledReleaseChecks, IEnumerable{FinancialFact}, IEnumerable{FinancialFact})"/> takes it.</param>
+    /// <param name="totals">As <see cref="DerivedFourthQuarter.Append"/> takes it.</param>
+    public static FourthQuarterReading ReadBankPeriods(
+        FinancialFact year,
+        IReadOnlyList<FinancialFact> quarters,
+        IReadOnlyCollection<FinancialFact> stated,
+        BankPeriodEvidence evidence,
+        IReadOnlyCollection<FinancialFact> removed = null,
+        ComparableRevenueTotals totals = null
+    ) => BankPeriodProof.Read(year, quarters, stated ?? [], evidence, removed, totals);
+
+    /// <summary>
+    /// The figures first filed that a worked-out fourth quarter already comes from, by one concept's own
+    /// versions of them, or null where it is not the quarter as first filed. <paramref name="stated"/> is the
+    /// line's figures as filed, every fiscal stamp included.
+    /// </summary>
+    public static FirstFiledYear<FiledFactVersion> AsFirstFiled(
+        FinancialFact fourth,
+        IEnumerable<FinancialFact> stated
+    )
     {
-        if (fourth.WorkedOutFrom is not [var year, _, _, _] sources)
-            return false;
+        if (fourth.BankPeriods != null || fourth.WorkedOutFrom is not [var year, _, _, _] sources)
+            return null;
         var filed = stated
             .Where(f =>
                 !StatementQuarterDerivation.IsDerived(f)
@@ -140,14 +214,17 @@ public static class FourthQuarterProof
         var quarters = sources.Skip(1).Select(f => new FiledFactVersion(f)).ToList();
         return filed
             .GroupBy(f => f.Fact.FinancialConceptId)
-            .Any(concept =>
-                FirstFiledFourthQuarter.IsAsFirstFiled(
+            .OrderByDescending(concept => concept.Key == year.FinancialConceptId)
+            .ThenBy(concept => concept.Key)
+            .Select(concept =>
+                FirstFiledFourthQuarter.AsFirstFiled(
                     new FiledFactVersion(year),
                     quarters,
                     [.. concept],
                     filed
                 )
-            );
+            )
+            .FirstOrDefault(first => first != null);
     }
 
     // reports is null for a reader that keeps a restated year's quarter withheld. A concept that shows the
@@ -177,7 +254,7 @@ public static class FourthQuarterProof
                 return (null, true);
             if (judged.IsAsFirstFiled)
                 return (
-                    firstFiled.Shows(judged)
+                    firstFiled.Passes(judged)
                         ? new FourthQuarterReading(judged.Year.Fact, judged)
                         : null,
                     true

@@ -2,6 +2,7 @@ using System.ComponentModel;
 using Equibles.Cftc.Data.Models;
 using Equibles.Cftc.Mcp.Models;
 using Equibles.Cftc.Repositories;
+using Equibles.Core.Contracts;
 using Equibles.Core.Extensions;
 using Equibles.Errors.BusinessLogic;
 using Equibles.Errors.BusinessLogic.Extensions;
@@ -18,7 +19,7 @@ namespace Equibles.Cftc.Mcp.Tools;
 public class CftcTools
 {
     private const string AcceptedCategories =
-        "Agriculture, Energy, Metals, EquityIndices, InterestRates, Currencies";
+        "Agriculture, Energy, Metals, EquityIndices, InterestRates, Currencies, Crypto";
 
     private readonly CftcContractRepository _contractRepository;
     private readonly CftcPositionReportRepository _reportRepository;
@@ -42,11 +43,11 @@ public class CftcTools
         ReadOnly = true
     )]
     [Description(
-        "Get Commitments of Traders (COT) positioning over time for one futures contract: commercial and non-commercial positions, in contract counts, from the legacy futures-only report (positions as of each Tuesday, published Friday). SearchCftcMarkets finds market codes."
+        "Get Commitments of Traders (COT) positioning over time for one futures contract: commercial and non-commercial positions, in contract counts, from the legacy futures-only report (positions as of each Tuesday, published Friday). Standard and micro contracts differ in size, so do not add their contract counts together. SearchCftcMarkets finds market codes."
     )]
     public Task<string> GetCftcPositioning(
         [Description(
-            "CFTC market code, common contract name or futures symbol (067651, WTI, ES, Gold futures)"
+            "CFTC market code, common contract name or futures symbol (067651, WTI, ES, Gold futures, Micro Bitcoin)"
         )]
             string marketCode,
         [Description("First day, YYYY-MM-DD (default 1 year ago)")] string startDate = null,
@@ -65,7 +66,10 @@ public class CftcTools
                     .FirstOrDefaultAsync();
 
                 if (contract == null)
+                {
+                    AnswerOutcome.Mark(AnswerOutcome.UnknownIdentifier, marketCode);
                     return $"No match for '{marketCode}' in the tracked CFTC contract set. Use SearchCftcMarkets to list that curated set.";
+                }
 
                 var rangeError = ParseRangeStrict(
                     startDate,
@@ -75,7 +79,10 @@ public class CftcTools
                     out var end
                 );
                 if (rangeError != null)
+                {
+                    AnswerOutcome.Mark(AnswerOutcome.InvalidInput, marketCode);
                     return rangeError;
+                }
 
                 maxResults = McpLimit.Clamp(maxResults);
 
@@ -86,6 +93,9 @@ public class CftcTools
                     .OrderByDescending(r => r.ReportDate)
                     .Take(maxResults)
                     .ToListAsync();
+
+                if (reports.Count == 0)
+                    AnswerOutcome.Mark(AnswerOutcome.NoData, contract.MarketCode);
 
                 var rows = reports
                     .OrderBy(r => r.ReportDate)
@@ -132,11 +142,11 @@ public class CftcTools
         ReadOnly = true
     )]
     [Description(
-        "Get the latest COT positioning snapshot across all tracked futures contracts, grouped by category (Agriculture, Energy, Metals, Equity Indices, Interest Rates, Currencies): commercial and non-commercial net positions, in contract counts, from the legacy futures-only report (positions as of each Tuesday, published Friday). Each row carries the market code GetCftcPositioning takes."
+        "Get the latest COT positioning snapshot across all tracked futures contracts, grouped by category (Agriculture, Energy, Metals, Equity Indices, Interest Rates, Currencies, Crypto): commercial and non-commercial net positions, in contract counts, from the legacy futures-only report (positions as of each Tuesday, published Friday). Each row carries the market code GetCftcPositioning takes."
     )]
     public Task<string> GetLatestCftcPositioning(
         [Description(
-            "Agriculture, Energy, Metals, EquityIndices, InterestRates or Currencies; omit for all"
+            "Agriculture, Energy, Metals, EquityIndices, InterestRates, Currencies or Crypto; omit for all"
         )]
             string category = null
     )
@@ -151,7 +161,10 @@ public class CftcTools
                 {
                     parsedCategory = ParseCategory(category);
                     if (parsedCategory == null)
+                    {
+                        AnswerOutcome.Mark(AnswerOutcome.InvalidInput, category);
                         return McpOutput.InvalidArgument("category", category, AcceptedCategories);
+                    }
                     contractQuery = _contractRepository.GetByCategory(parsedCategory.Value);
                 }
                 else
@@ -165,9 +178,12 @@ public class CftcTools
                     .ToListAsync();
 
                 if (contracts.Count == 0)
+                {
+                    AnswerOutcome.Mark(AnswerOutcome.NoData, parsedCategory?.ToString() ?? "cftc");
                     return parsedCategory != null
                         ? $"No tracked contracts in the {parsedCategory.Value.NameForHumans()} category."
                         : "No CFTC contracts found in the database.";
+                }
 
                 var latestReports = await _reportRepository
                     .GetLatestPerContract()
@@ -209,7 +225,7 @@ public class CftcTools
 
                 result.AppendLine();
                 result.AppendLine(
-                    "_Values are contract counts. Use GetCftcPositioning(marketCode) for a contract's positioning history._"
+                    "_Values are contract counts. Standard and micro contracts differ in size, so do not add their counts together. Use GetCftcPositioning(marketCode) for a contract's positioning history._"
                 );
 
                 return result.ToString();
@@ -225,11 +241,11 @@ public class CftcTools
         ReadOnly = true
     )]
     [Description(
-        "Search the tracked CFTC futures contracts by name, market code or futures symbol, or list them all, with codes and categories for GetCftcPositioning. Covers about 35 major contracts across Agriculture, Energy, Metals, Equity Indices, Interest Rates and Currencies; other markets have no COT data here."
+        "Search the tracked CFTC futures contracts by name, market code or futures symbol, or list them all, with codes and categories for GetCftcPositioning. Covers about 39 major contracts across Agriculture, Energy, Metals, Equity Indices, Interest Rates, Currencies and Crypto; other markets have no COT data here."
     )]
     public Task<string> SearchCftcMarkets(
         [Description(
-            "Market code, name words, common name or futures symbol ('gold futures', 'WTI', 'ES', 'S&P 500', '088691'). Every word must match; any word when none does. Omit to list all"
+            "Market code, name words, common name or futures symbol ('gold futures', 'WTI', 'ES', 'S&P 500', 'bitcoin', '088691'). Every word must match; any word when none does. Omit to list all"
         )]
             string query = null,
         [Description("Contracts to return (default 50, max 500)")] int maxResults = 50
@@ -252,11 +268,17 @@ public class CftcTools
                     .Take(maxResults)
                     .ToListAsync();
 
+                if (contracts.Count == 0 && !string.IsNullOrWhiteSpace(query))
+                {
+                    AnswerOutcome.Mark(AnswerOutcome.OutsideCoverage, query);
+                    AnswerOutcome.MarkQuery(query);
+                }
+
                 var table = MarkdownTable.Render(
                     contracts,
                     string.IsNullOrWhiteSpace(query)
                         ? "No CFTC contracts found in the database."
-                        : $"No match for '{query}' in the tracked, curated set of ~35 contracts. This does not assert that the futures market does not exist; omit the query to list every tracked contract.",
+                        : $"No match for '{query}' in the tracked, curated set of ~39 contracts. This does not assert that the futures market does not exist; omit the query to list every tracked contract.",
                     string.IsNullOrWhiteSpace(query)
                         ? "Tracked CFTC contracts:"
                         : $"CFTC contracts matching '{query}':",

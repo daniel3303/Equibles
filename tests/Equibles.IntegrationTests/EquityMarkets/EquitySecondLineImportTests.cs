@@ -427,13 +427,20 @@ public partial class EquitySecondLineImportTests(ParadeDbFixture fixture)
         ServiceProvider services,
         EquityMarket market,
         params EquityMarketDirectoryRow[] rows
+    ) => Import(services, market, new XetraRows(rows is { Length: > 0 } ? rows : Rows));
+
+    private static Task<EquityMarketDirectoryImportResult> Import(
+        ServiceProvider services,
+        EquityMarket market,
+        IEquityMarketDirectorySource source,
+        string lei = null
     )
     {
         var scopes = services.GetRequiredService<IServiceScopeFactory>();
         return new EquityMarketDirectoryImporter(
-            [new XetraRows(rows is { Length: > 0 } ? rows : Rows)],
+            [source],
             [],
-            new RegisterGleif(),
+            new RegisterGleif(lei),
             new EquityDirectoryIdentityImporter(scopes),
             new EquityDirectorySnapshotManager(scopes),
             scopes,
@@ -452,9 +459,11 @@ public partial class EquitySecondLineImportTests(ParadeDbFixture fixture)
             .ToListAsync();
     }
 
-    // Everything of the companies and their shares but the Xetra lines themselves.
-    private async Task<string> Companies()
+    // Everything of the companies and their shares except the listings under test.
+    private async Task<string> Companies(params string[] excluded)
     {
+        if (excluded.Length == 0)
+            excluded = ["XETR"];
         await using var db = Fixture.CreateDbContext();
         var issuers = await db.Set<EquityIssuer>()
             .AsNoTracking()
@@ -477,7 +486,7 @@ public partial class EquitySecondLineImportTests(ParadeDbFixture fixture)
                         security.Cusip,
                         security.SecurityType,
                         Lines = security
-                            .Listings.Where(line => line.MarketIdentifierCode != "XETR")
+                            .Listings.Where(line => !excluded.Contains(line.MarketIdentifierCode))
                             .OrderBy(line => line.Ticker)
                             .Select(line => new
                             {
@@ -508,7 +517,7 @@ public partial class EquitySecondLineImportTests(ParadeDbFixture fixture)
     }
 
     // GLEIF maps each ISIN to the company its register line names.
-    private sealed class RegisterGleif()
+    private sealed class RegisterGleif(string lei = null)
         : GleifIdentityClient(new HttpClient(), NullLogger<GleifIdentityClient>())
     {
         public override Task<GleifIssuerIdentity> GetIssuerForIsin(
@@ -519,7 +528,7 @@ public partial class EquitySecondLineImportTests(ParadeDbFixture fixture)
                 new GleifIssuerIdentity
                 {
                     RequestedIsin = isin,
-                    LegalEntityIdentifier = Register[isin].Lei,
+                    LegalEntityIdentifier = lei ?? Register[isin].Lei,
                     LegalName = "Legal name of " + isin,
                     EntityStatus = "ACTIVE",
                     RegistrationStatus = "ISSUED",

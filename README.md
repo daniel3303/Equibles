@@ -19,7 +19,7 @@ See [`docs/`](docs/README.md) for the user guide and technical documentation.
 
 ## What's Included
 
-Everything marked **Self-hosted** is scraped, stored, and served by this repo — **74 MCP tools**, no account, no key. [Equibles Cloud](https://equibles.com) runs this exact core over the same protocol with the same tool names, and adds more tools on top.
+Everything marked **Self-hosted** is stored and served by this repo — **74 MCP tools**, no account or key to use them. The repo collects the data itself, except daily prices, dividends and splits, which a self-hosted install reads from [your own Equibles account](#prices-from-your-equibles-account); a few sources ask for a free API key of their own. [Equibles Cloud](https://equibles.com) runs this exact core over the same protocol with the same tool names, and adds more tools on top.
 
 | Domain | Data Source | Self-hosted | [Equibles Cloud](https://equibles.com) | Description |
 |--------|------------|:---:|:---:|-------------|
@@ -31,7 +31,7 @@ Everything marked **Self-hosted** is scraped, stored, and served by this repo �
 | **Insider Trading** | SEC Forms 3/4/5/144 | ✅ | ✅ | Director, officer, and 10% owner transactions, annual ownership statements, and proposed (Form 144) sales |
 | **Congressional Trading** | House/Senate disclosures | ✅ | ✅ | Securities transactions by members of Congress, including the filed stock, option, bond, or other instrument |
 | **Short Data** | SEC / FINRA | ✅ | ✅ | Fails-to-deliver (SEC), daily short volume and short interest (FINRA) |
-| **Economic Indicators** | FRED (Federal Reserve), Bank of Canada, Statistics Canada, European Central Bank, Central Reserve Bank of Peru | ✅ | ✅ | US and Canadian interest rates, inflation, employment, GDP, yield spreads, the ECB's daily euro reference rates, daily gold and silver quotations, and more |
+| **Economic Indicators** | FRED (Federal Reserve), Bank of Canada, Statistics Canada, European Central Bank, Central Reserve Bank of Peru | ✅ | ✅ | US and Canadian interest rates, inflation, employment, GDP, yield spreads, ECB euro reference and policy rates, €STR, euro-area AAA spot rates, monthly EU national 10-year yields, and daily gold and silver quotations |
 | **Stock Prices** | Your [Equibles account](#prices-from-your-equibles-account) | ✅ | ✅ | Daily OHLCV prices with technical indicators (SMA, RSI, MACD) |
 | **European Listings** | ESMA/FCA FIRDS + exchange directories | ✅ | ✅ | Verified share listings on Euronext (Paris, Amsterdam, Brussels, Dublin, Oslo, Milan, Lisbon), Xetra, Nasdaq Stockholm, Helsinki and Copenhagen (main market and First North), BME, GPW and the London Stock Exchange (main market and AIM), keyed by ISIN and venue, with daily prices in the listing's own currency; every market with a directory adapter runs automatically; the price, dividend, financial-statement and fund-holding MCP tools accept them as `MIC:TICKER` (`XPAR:AIR`; see `docs/equity-identity.md`) |
 | **Futures Positioning** | CFTC | ✅ | ✅ | Commitments of Traders (COT) data for 30+ futures contracts |
@@ -92,6 +92,7 @@ This starts:
 | Service | Port | Description |
 |---------|------|-------------|
 | **db** | 5432 | ParadeDB (PostgreSQL + pgvector + pg_search) |
+| **migrate** | — | Brings the database up to date, then exits; the services below start once it has succeeded |
 | **web** | 8080 | Web portal for browsing data |
 | **mcp** | 8081 | MCP server for AI assistants |
 | **worker** | — | Scrapers (SEC, FINRA, Congress, FRED, Bank of Canada, Statistics Canada, European Central Bank, Central Reserve Bank of Peru, Equibles account prices, CFTC, CBOE, USAspending, open.canada.ca contracts, FDA, FIRDS, European exchange directories) |
@@ -149,6 +150,8 @@ On the Pro plan, `EquiblesApi__WholeMarket=true` mirrors every US listing of the
 To mirror other markets as well, name their countries: `EquiblesApi__WholeMarketCountries__0=GB`, `EquiblesApi__WholeMarketCountries__1=JP`, and so on. Every verified listing of each country in the install's catalog is then mirrored the same way, in the unit it is quoted in, from that market's daily file (one request for each 1,000 listings); its last three sessions are read again each day, since some exchanges' closes land a day or two late. A country's first sync costs about 8 requests a listing (Germany has about 3,600 listings, India about 6,800), and it waits each day until the US listings' upkeep is done; once synced, Germany costs about 2,000 requests a day, nearly all of it its listings' upkeep.
 
 A US listing that leaves the install's directory (a delisting, a merger, a ticker change) is read once more for the sessions it traded since the last sync, and its last dividends and splits, from the account's history of that retired listing. While the account still prices the ticker as trading, nothing is written and it is asked again the next day, for up to a month after the listing's last stored session. A listing on another exchange is not read after it leaves.
+
+Only a listing the install's directory shows as trading can be added to the sync. One that had already left when you named it gets no price history, and neither do the sessions the account does not hold. Price tools answer from what the install has stored: for a retired listing they say whether any daily history is stored, or which dates it covers.
 
 **Ticker Filtering (optional):**
 
@@ -219,9 +222,9 @@ git pull
 dotnet build Equibles.sln
 ```
 
-Database migrations are applied automatically on startup. Review the [changelog](CHANGELOG.md) for notable changes before upgrading.
+Database migrations are applied automatically: with Docker Compose by the `migrate` service, which the other services wait for however long it takes (`docker compose logs -f migrate`), and from source by the web portal when it starts. See [Upgrade to the latest release](docs/guide/how-to-upgrade.md) for the details. Review the [changelog](CHANGELOG.md) for notable changes before upgrading.
 
-The `db` service runs a pinned ParadeDB image. A database created by a newer image cannot run on an older one (releases up to 1.6.1 ran `paradedb/paradedb:latest`), so the web service stops at startup and names the image to set as `PARADEDB_IMAGE` in `.env`. Set it and run the update command again; your data is untouched.
+The `db` service runs a pinned ParadeDB image. A database created by a newer image cannot run on an older one (releases up to 1.6.1 ran `paradedb/paradedb:latest`), so the `migrate` service stops and names the image to set as `PARADEDB_IMAGE` in `.env`. Set it and run the update command again; your data is untouched.
 
 ## Web Portal
 
@@ -232,7 +235,7 @@ The web portal at `http://localhost:8080` provides a browser-based interface for
 - **Advisers** — Browse SEC-registered and exempt reporting investment advisers (`/advisers`), ranked by assets under management, with per-firm profiles (regulatory AUM, main office, employee count, fee structure)
 - **Insider Trading** — Dashboard showing the top insider buys, sells, and biggest transactions over the last 90 days
 - **Short Activity** — Most-shorted leaderboard (`/most-shorted`, ranked by FINRA short interest) and largest daily short volume (`/short-volume`), each with a date selector, server-side sort, and pagination
-- **Economy** — Browse US and Canadian economic indicators from FRED, the Bank of Canada and Statistics Canada, the European Central Bank's euro reference rates, and the Central Reserve Bank of Peru's gold and silver quotations, grouped by category (interest rates, inflation, employment, GDP, etc.) with charts and statistics
+- **Economy** — Browse US and Canadian economic indicators from FRED, the Bank of Canada and Statistics Canada, ECB euro reference rates, policy rates, €STR, euro-area AAA spot rates, monthly national convergence yields and the Central Reserve Bank of Peru's gold and silver quotations, grouped by category (interest rates, inflation, employment, GDP, etc.) with charts and statistics
 - **Futures** — CFTC Commitments of Traders positioning data for 30+ futures contracts (commodities, indices, currencies) with commercial/non-commercial position charts
 - **Market** — CBOE market indicators: VIX volatility index with OHLC charts, put/call ratios (equity, index, total, VIX, ETP)
 - **Search** — Global search across stocks, institutions, insiders, and congress members with category filtering and date ranges
@@ -249,7 +252,7 @@ The MCP server exposes financial data tools for AI assistants (Claude, ChatGPT, 
 - **Financial Statements** — XBRL fact time series per ticker, cross-ticker fact comparison, full income statement / balance sheet / cash flow per fiscal period
 - **Fund & Adviser Filings** — Fund portfolio holdings (NPORT), registered-fund operations (N-CEN), exempt offerings (Form D), crowdfunding offerings (Form C), and SEC-registered and exempt reporting investment-adviser lookup and search (Form ADV)
 - **Short Data** — Daily short volume, market-wide largest daily short volume, bi-monthly short interest, and the latest short-interest snapshot across tickers
-- **Economic Indicators** — FRED, Bank of Canada, Statistics Canada, European Central Bank and Central Reserve Bank of Peru lookup, a latest macro snapshot per country (US, CA or EZ), indicator search across categories
+- **Economic Indicators** — FRED, Bank of Canada, Statistics Canada, European Central Bank and Central Reserve Bank of Peru lookup, a snapshot for one stored country or area (US by default), indicator search across categories
 - **Stock Prices** — Daily OHLCV history with adjusted close, latest close across one or more tickers, and on-demand technical indicators (28, from moving averages, MACD, ADX and the Ichimoku Cloud to RSI, Williams %R, Bollinger Bands, Keltner Channels, ATR and Money Flow Index)
 - **Futures Positioning** — COT positioning data, latest snapshot across all contracts, contract search
 - **Market Indicators** — VIX historical data, put/call ratios by type (equity, index, total, VIX, ETP)
@@ -439,9 +442,9 @@ This self-hosted build exposes 74 tools over MCP. The hosted server at `https://
 
 **Economic data (FRED, Bank of Canada, Statistics Canada, European Central Bank, Central Reserve Bank of Peru)**
 
-- GetEconomicIndicator — a curated US or Canadian series, an ECB euro reference rate, or a BCRP gold or silver quotation
-- GetLatestEconomicIndicators — latest values by category for one country (US, CA or EZ), leaving out series their publisher no longer updates
-- SearchEconomicIndicators — strict-first tokenized curated-series search with standard macro aliases
+- GetEconomicIndicator — read history by stored ID or a standard name such as `core CPI`, `ECB deposit rate`, `ECB refi rate`, `ECB marginal lending rate` or `€STR`
+- GetLatestEconomicIndicators — read one stored country or area at a time, excluding discontinued series. The default is `US`. Use `EZ` for euro-area series, `DE` for Germany or `PE` with `Commodities` for gold and silver. Available codes depend on imports.
+- SearchEconomicIndicators — find IDs across countries. Try `ECB policy rates`, `euro area AAA yield curve` (daily 2, 3, 5, 7, 10 and 30-year spot rates) or `Germany 10Y yield`. `Bund` finds Germany’s monthly 10-year convergence yield only. Use the returned ID for history. Exact IDs take priority. A missing named series or unsupported qualifier gives no match. Other searches try all words before broadening to any word.
 - GetEconomicCalendar — US and Canadian macro release calendar
 
 **Futures (CFTC COT)**
