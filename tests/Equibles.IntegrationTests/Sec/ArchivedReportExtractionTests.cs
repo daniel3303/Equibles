@@ -154,6 +154,29 @@ public class ArchivedReportExtractionTests(ParadeDbFixture fixture) : ParadeDbMc
     }
 
     [Fact]
+    public async Task DoWork_RecoveredFixedYearEnd_DoesNotPlaceAnArchivedBalance()
+    {
+        var issuer = await SeedIssuer();
+        issuer.FiscalYearEndMonthChangedAt = new DateTime(2026, 12, 30, 0, 0, 0, DateTimeKind.Utc);
+        issuer.FiscalYearEndFromReports.Should().BeTrue();
+        // An interim report can compare its balance with the last year end without declaring a calendar.
+        var balanceEnd = new DateOnly(2011, 12, 31);
+        var quarter = await SeedArchived(
+            issuer,
+            DocumentType.TenQ,
+            QuarterEnd,
+            new ReportedFact("us-gaap:Assets", balanceEnd, balanceEnd, 1_000)
+        );
+
+        await Sweep(allowance: 5);
+
+        (await Facts()).Should().BeEmpty();
+        (await Stored(quarter))
+            .XbrlFactsVersion.Should()
+            .Be(XbrlFactExtractionService.CurrentVersion);
+    }
+
+    [Fact]
     public async Task DoWork_YearLongSpanOffTheFiscalYearEnd_IsNeverStoredAsAFiscalYear()
     {
         var quarter = await SeedArchived(
@@ -187,10 +210,26 @@ public class ArchivedReportExtractionTests(ParadeDbFixture fixture) : ParadeDbMc
             .Be(XbrlFactExtractionService.CurrentVersion);
     }
 
-    [Fact]
-    public async Task DoWork_RowAnotherSourceStored_KeepsItsValueAndLabel()
+    [Theory]
+    [InlineData(false, 399)]
+    [InlineData(true, 400)]
+    public async Task DoWork_RowAnotherSourceStored_KeepsItsValueLabelAndPrecision(
+        bool recoveredYearEnd,
+        int companyFactsRevenue
+    )
     {
         var issuer = await SeedIssuer();
+        if (recoveredYearEnd)
+            issuer.FiscalYearEndMonthChangedAt = new DateTime(
+                2026,
+                12,
+                30,
+                0,
+                0,
+                0,
+                DateTimeKind.Utc
+            );
+        issuer.FiscalYearEndFromReports.Should().Be(recoveredYearEnd);
         var annual = await SeedArchived(
             issuer,
             DocumentType.TwentyF,
@@ -203,12 +242,25 @@ public class ArchivedReportExtractionTests(ParadeDbFixture fixture) : ParadeDbMc
             }
         );
         // Company Facts links no row to an archived document.
-        var companyFact = CompanyFact(issuer, annual, "Revenues", YearStart, YearEnd, 399);
+        var companyFact = CompanyFact(
+            issuer,
+            annual,
+            "Revenues",
+            YearStart,
+            YearEnd,
+            companyFactsRevenue
+        );
         companyFact.DocumentId = null;
         DbContext.Add(companyFact);
         await DbContext.SaveChangesAsync();
 
         await Sweep(allowance: 5);
+        // Even a matching value under this accession cannot take precision from the archive.
+        (await Facts())
+            .Single(fact => fact.Id == companyFact.Id)
+            .Decimals.Should()
+            .BeNull();
+
         // A second read repairs what the first one wrote, and still nothing else.
         await DbContext
             .Set<FinancialFact>()
@@ -228,10 +280,11 @@ public class ArchivedReportExtractionTests(ParadeDbFixture fixture) : ParadeDbMc
             .BeEquivalentTo(
                 new
                 {
-                    Value = 399m,
+                    Value = (decimal)companyFactsRevenue,
                     FiscalYear = 2011,
                     FiscalPeriod = SecFiscalPeriod.Q4,
                     Decimals = (int?)null,
+                    Source = FinancialFactSource.CompanyFacts,
                 }
             );
         facts

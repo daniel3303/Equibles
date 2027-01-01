@@ -62,7 +62,7 @@ public class InstitutionalHoldingsToolsResolveMarketActivityDatesNotFoundTests :
         // A future off-list date snaps to the nearest report on or before it — the latest
         // quarter — with an explicit substitution note.
         var snapped = await sut.GetMostHeldStocks(reportDate: "2099-12-31");
-        snapped.Should().Contain("Most-held 13F stocks as of 2024-12-31");
+        snapped.Should().Contain("Most-held 13F stocks and ETFs as of 2024-12-31");
         snapped.Should().Contain("2099-12-31 is not a 13F report date");
 
         // A date older than the tracked history has nothing on or before it → an error that

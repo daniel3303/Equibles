@@ -99,7 +99,8 @@ public class HolderIntelligenceLoadConventionTests
             )
             .ToList();
         calls.Should().NotBeEmpty();
-        foreach (var (file, method) in calls)
+        // A market ranking is built from Form 13F rows alone.
+        foreach (var (file, method) in calls.Where(call => call.Method != "GetMarketRankingState"))
             method.Should().StartWith("Get13F", $"{file} must read 13F rows only");
         foreach (var (file, text) in sources)
             text.Should()

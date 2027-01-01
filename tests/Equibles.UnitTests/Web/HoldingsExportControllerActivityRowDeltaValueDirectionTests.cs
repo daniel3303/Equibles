@@ -1,5 +1,5 @@
-using System.Collections;
 using System.Reflection;
+using Equibles.Holdings.BusinessLogic;
 using Equibles.Holdings.Repositories.Models;
 using Equibles.Web.Controllers;
 
@@ -29,19 +29,10 @@ public class HoldingsExportControllerActivityRowDeltaValueDirectionTests
             PreviousFilerCount = 3,
         };
 
-        var stockLabelType = typeof(HoldingsExportController).GetNestedType(
-            "StockLabel",
-            BindingFlags.NonPublic
-        );
-        var stockLabelCtor = stockLabelType.GetConstructor([
-            typeof(Guid),
-            typeof(string),
-            typeof(string),
-        ]);
-        var stockLabel = stockLabelCtor.Invoke([stockId, "AAPL", "Apple Inc."]);
-        var dictType = typeof(Dictionary<,>).MakeGenericType(typeof(Guid), stockLabelType);
-        var stocks = (IDictionary)Activator.CreateInstance(dictType);
-        stocks.Add(stockId, stockLabel);
+        var labels = new Dictionary<RankedSecurity, RankedSecurityLabel>
+        {
+            [new(stockId, null)] = new("AAPL", "Apple Inc."),
+        };
 
         var activityRow = typeof(HoldingsExportController).GetMethod(
             "ActivityRow",
@@ -50,7 +41,7 @@ public class HoldingsExportControllerActivityRowDeltaValueDirectionTests
         var result = (string[])
             activityRow.Invoke(
                 null,
-                ["TopBuys", activity, new DateOnly(2024, 12, 31), new DateOnly(2024, 9, 30), stocks]
+                ["TopBuys", activity, new DateOnly(2024, 12, 31), new DateOnly(2024, 9, 30), labels]
             );
 
         // Column 8 = DeltaValue = 10_000 - 4_000 = 6_000

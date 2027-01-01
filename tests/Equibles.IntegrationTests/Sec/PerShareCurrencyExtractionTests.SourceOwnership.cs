@@ -372,6 +372,59 @@ public partial class PerShareCurrencyExtractionTests
         fact.FiledDate.Should().Be(report.ReportingDate);
     }
 
+    [Fact]
+    public async Task Extract_RecoveredYearEnd_RefreshesLegacyEsefIdentityAndKeepsExchangeDisclosure()
+    {
+        var report = await Seed(2024, await Excerpt("atalaya-2024"), lei: "549300QNQPXVRXGXOX56");
+        report.Issuer.FiscalYearEndMonthChangedAt = new DateTime(
+            2026,
+            1,
+            1,
+            0,
+            0,
+            0,
+            DateTimeKind.Utc
+        );
+        await StoreConcept(Proposed);
+        report.Issuer.FiscalYearEndFromReports.Should().BeTrue();
+        var legacy = await Store(
+            report,
+            Proposed,
+            2024,
+            0.03m,
+            "USD/shares",
+            FinancialFactSource.CompanyFacts,
+            fact =>
+            {
+                fact.FiscalYear = 2023;
+                fact.FiscalPeriod = SecFiscalPeriod.Q3;
+            }
+        );
+        var disclosure = await Store(
+            report,
+            Proposed,
+            2023,
+            0.04m,
+            "USD/shares",
+            FinancialFactSource.ExchangeDisclosure,
+            fact =>
+            {
+                fact.FiscalYear = 2022;
+                fact.FiscalPeriod = SecFiscalPeriod.Q3;
+                fact.Decimals = -2;
+                fact.Frame = "CY2023";
+            }
+        );
+
+        legacy.FiscalYear = 2024;
+        legacy.FiscalPeriod = SecFiscalPeriod.FullYear;
+        legacy.Decimals = 2;
+        await Extract(report);
+        await AssertFacts(Facts(report), legacy, disclosure);
+        await Extract(report);
+        await AssertFacts(Facts(report), legacy, disclosure);
+    }
+
     [Theory]
     [InlineData(FinancialFactSource.ReportedStatement, true)]
     [InlineData(FinancialFactSource.ExchangeDisclosure, false)]

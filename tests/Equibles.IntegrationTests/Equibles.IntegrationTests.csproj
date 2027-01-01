@@ -33,7 +33,7 @@
       CopyToOutputDirectory="PreserveNewest"
     />
     <Content
-      Include="../Equibles.UnitTests/TestAssets/Sec/8k-cover-rename-aomc.htm"
+      Include="../Equibles.UnitTests/TestAssets/Sec/8k-cover-rename-aomc.htm;../Equibles.UnitTests/TestAssets/Sec/annual-report-exhibit-index.txt"
       Link="TestAssets/Sec/%(Filename)%(Extension)"
       CopyToOutputDirectory="PreserveNewest"
     />
@@ -53,7 +53,7 @@
       CopyToOutputDirectory="PreserveNewest"
     />
     <Content
-      Include="../Equibles.UnitTests/Fred/Fixtures/us-schedule-*"
+      Include="../Equibles.UnitTests/Fred/Fixtures/us-schedule-*;../Equibles.UnitTests/Fred/Fixtures/ny-fed-staff-nowcast.xlsx"
       Link="Fred/Fixtures/%(Filename)%(Extension)"
       CopyToOutputDirectory="PreserveNewest"
     />
@@ -68,7 +68,7 @@
       CopyToOutputDirectory="PreserveNewest"
     />
     <Content
-      Include="../Equibles.UnitTests/Sec/Fixtures/*-universe-pharmaceuticals-*.json;../Equibles.UnitTests/Sec/Fixtures/filing-xbrl-trx-gold-*.json;../Equibles.UnitTests/Sec/Fixtures/*-aios-tech-*.json;../Equibles.UnitTests/Sec/Fixtures/companyfacts-hill-rom-balance-sheet.json;../Equibles.UnitTests/Sec/Fixtures/companyfacts-solitron-balance-sheet.json;../Equibles.UnitTests/Sec/Fixtures/reported-income-statement-broadcom-*.json"
+      Include="../Equibles.UnitTests/Sec/Fixtures/*-universe-pharmaceuticals-*.json;../Equibles.UnitTests/Sec/Fixtures/filing-xbrl-trx-gold-*.json;../Equibles.UnitTests/Sec/Fixtures/*-aios-tech-*.json;../Equibles.UnitTests/Sec/Fixtures/companyfacts-hill-rom-balance-sheet.json;../Equibles.UnitTests/Sec/Fixtures/companyfacts-solitron-balance-sheet.json;../Equibles.UnitTests/Sec/Fixtures/companyfacts-american-dg-annual-reports.json;../Equibles.UnitTests/Sec/Fixtures/reported-income-statement-broadcom-*.json"
       Link="Sec/Fixtures/%(Filename)%(Extension)"
       CopyToOutputDirectory="PreserveNewest"
     />

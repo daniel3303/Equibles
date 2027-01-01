@@ -377,9 +377,14 @@ public class CoRegistrantFiguresTests(ParadeDbFixture fixture) : IAsyncLifetime
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Import_SharedAnnualReport_OnlyNamesYearsFromEligibleFacts(bool filerKnown)
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    public async Task Import_SharedAnnualReport_UsesOnlyEligibleFiscalYearEvidence(
+        bool filerKnown,
+        bool hasRecordedYearEnd
+    )
     {
         const string accession = "0001193125-26-157013";
         const string tag = "RevenueFromContractWithCustomerExcludingAssessedTax";
@@ -392,13 +397,16 @@ public class CoRegistrantFiguresTests(ParadeDbFixture fixture) : IAsyncLifetime
         var subsidiary = EquityIssuerSeed.Create(
             Ticker: "SOHOB",
             Cik: "1313536",
-            FiscalYearEndMonth: 12,
-            FiscalYearEndDay: 31
+            FiscalYearEndMonth: hasRecordedYearEnd ? 12 : null,
+            FiscalYearEndDay: hasRecordedYearEnd ? 31 : null
         );
-        subsidiary.FiscalYearLabelOffset = -1;
-        subsidiary.FiscalYearLabelOffsetSource = FiscalYearNamingSource.AnnualReports;
-        subsidiary.FilingFiscalYearLabelOffset = -1;
-        subsidiary.FilingMajorityFiscalYearLabelOffset = -1;
+        if (hasRecordedYearEnd)
+        {
+            subsidiary.FiscalYearLabelOffset = -1;
+            subsidiary.FiscalYearLabelOffsetSource = FiscalYearNamingSource.AnnualReports;
+            subsidiary.FilingFiscalYearLabelOffset = -1;
+            subsidiary.FilingMajorityFiscalYearLabelOffset = -1;
+        }
         var document = new Document
         {
             EquityIssuerId = parent.Id,
@@ -413,11 +421,7 @@ public class CoRegistrantFiguresTests(ParadeDbFixture fixture) : IAsyncLifetime
         };
         await using var db = fixture.CreateDbContext();
         db.AddRange(parent, subsidiary);
-        if (filerKnown)
-            db.Add(document);
         await db.SaveChangesAsync();
-        if (filerKnown)
-            await Extract(document.Id);
 
         // Replay the REIT's consolidated annual revenue as Company Facts under the partnership's CIK.
         var annualRevenue = new InlineXbrlParser()
@@ -430,47 +434,93 @@ public class CoRegistrantFiguresTests(ParadeDbFixture fixture) : IAsyncLifetime
                 && fact.PeriodStart == new DateOnly(2025, 1, 1)
                 && fact.PeriodEnd == periodEnd
             );
-        await Import(
-            subsidiary.Id,
-            new CompanyFactsResponse
+        var values = new List<CompanyFactValue>
+        {
+            new()
             {
-                Facts = new()
+                Start = annualRevenue.PeriodStart,
+                End = annualRevenue.PeriodEnd,
+                Val = annualRevenue.Value,
+                Accn = accession,
+                Fy = 2025,
+                Fp = "FY",
+                Form = "10-K",
+                Filed = filed,
+            },
+        };
+        var response = new CompanyFactsResponse
+        {
+            Facts = new()
+            {
+                ["us-gaap"] = new()
                 {
-                    ["us-gaap"] = new()
+                    [tag] = new CompanyFactConcept
                     {
-                        [tag] = new CompanyFactConcept
-                        {
-                            Label = "Revenue",
-                            Units = new()
-                            {
-                                ["USD"] =
-                                [
-                                    new CompanyFactValue
-                                    {
-                                        Start = annualRevenue.PeriodStart,
-                                        End = annualRevenue.PeriodEnd,
-                                        Val = annualRevenue.Value,
-                                        Accn = accession,
-                                        Fy = 2025,
-                                        Fp = "FY",
-                                        Form = "10-K",
-                                        Filed = filed,
-                                    },
-                                ],
-                            },
-                        },
+                        Label = "Revenue",
+                        Units = new() { ["USD"] = values },
                     },
                 },
-            }
-        );
+            },
+        };
+        const string ownAccession = "0001313536-27-000001";
+        if (!hasRecordedYearEnd)
+        {
+            await Import(subsidiary.Id, response);
+            await db.Entry(subsidiary).ReloadAsync();
+            subsidiary.FiscalYearEndMonth.Should().BeNull();
+            (await ImportedAccessions()).Should().Equal(accession);
+            values.Add(
+                new CompanyFactValue
+                {
+                    Start = new DateOnly(2026, 1, 1),
+                    End = new DateOnly(2026, 12, 31),
+                    Val = 25_000_000m,
+                    Accn = ownAccession,
+                    Fy = 2026,
+                    Fp = "FY",
+                    Form = "10-K",
+                    Filed = new DateOnly(2027, 4, 15),
+                }
+            );
+        }
+        if (filerKnown)
+        {
+            db.Add(document);
+            await db.SaveChangesAsync();
+            await Extract(document.Id);
+        }
+
+        await Import(subsidiary.Id, response);
 
         await db.Entry(subsidiary).ReloadAsync();
         subsidiary.FilesAsCoRegistrant.Should().Be(filerKnown ? true : null);
+        if (!hasRecordedYearEnd)
+        {
+            (subsidiary.FiscalYearEndMonth, subsidiary.FiscalYearEndDay)
+                .Should()
+                .Be(filerKnown ? ((int?)null, (int?)null) : (12, 31));
+            subsidiary.FiscalYearEndFromReports.Should().Be(!filerKnown);
+            (await ImportedAccessions())
+                .Should()
+                .BeEquivalentTo(filerKnown ? [ownAccession] : new[] { ownAccession, accession });
+            return;
+        }
+
         subsidiary.FiscalYearLabelOffsetSource.Should().Be(FiscalYearNamingSource.AnnualReports);
         subsidiary.FiscalYearLabelOffset.Should().Be(filerKnown ? -1 : 0);
         subsidiary.FilingFiscalYearLabelOffset.Should().Be(filerKnown ? -1 : 0);
         subsidiary.FilingMajorityFiscalYearLabelOffset.Should().Be(filerKnown ? -1 : null);
         FiscalYearLabel.For(periodEnd.Year, subsidiary).Should().Be(filerKnown ? 2024 : 2025);
+
+        Task<List<string>> ImportedAccessions() =>
+            db.Set<FinancialFact>()
+                .Where(fact =>
+                    fact.EquityIssuerId == subsidiary.Id
+                    && fact.Source == FinancialFactSource.CompanyFacts
+                )
+                .Select(fact => fact.AccessionNumber)
+                .Distinct()
+                .ToListAsync();
     }
 
     [Theory]

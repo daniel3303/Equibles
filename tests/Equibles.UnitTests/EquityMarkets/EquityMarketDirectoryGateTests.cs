@@ -616,13 +616,13 @@ public class EquityMarketDirectoryGateTests
     }
 
     [Theory]
-    [InlineData("ETLX", "ETLX", "EUR", true)]
     [InlineData("BGEM", "BGEM", "EUR", true)]
+    [InlineData("ETLX", "ETLX", "EUR", false)]
     [InlineData("MTAA", "MTAA", "EUR", false)]
     [InlineData("EXGM", "EXGM", "EUR", false)]
-    [InlineData("ETLX", "BGEM", "EUR", false)]
-    [InlineData("ETLX", "ETLX", null, false)]
-    [InlineData("ETLX", "ETLX", "unknown", false)]
+    [InlineData("BGEM", "ETLX", "EUR", false)]
+    [InlineData("BGEM", "BGEM", null, false)]
+    [InlineData("BGEM", "BGEM", "unknown", false)]
     public void IsHeldSecondLine_ARegisteredSegmentNeedsItsOwnShareAndQuoteUnit(
         string directoryMic,
         string registerMic,
@@ -638,6 +638,32 @@ public class EquityMarketDirectoryGateTests
 
         EquityMarketDirectoryGate
             .IsHeldSecondLine(EquityMarketCatalog.TryGet("euronext-milan"), row, line, [Apple()])
+            .Should()
+            .Be(admitted);
+    }
+
+    [Theory]
+    [InlineData("ETLX", "ETLX", true)]
+    [InlineData("BGEM", "BGEM", true)]
+    [InlineData("ETLX", "BGEM", false)]
+    [InlineData("BGEM", "ETLX", false)]
+    public void IsHeldSecondLine_WhenSeveralRegisteredSegmentsAreListed_EachNeedsItsOwnRegisterLine(
+        string directoryMic,
+        string registerMic,
+        bool admitted
+    )
+    {
+        var market = EquityMarketCatalog.TryGet("euronext-milan") with
+        {
+            SecondLineCodes = ["BGEM", "ETLX"],
+        };
+        var row = AppleRow(directoryMic);
+        var line = AppleLine();
+        line.Mic = registerMic;
+        line.Currency = "USD";
+
+        EquityMarketDirectoryGate
+            .IsHeldSecondLine(market, row, line, [Apple()])
             .Should()
             .Be(admitted);
     }

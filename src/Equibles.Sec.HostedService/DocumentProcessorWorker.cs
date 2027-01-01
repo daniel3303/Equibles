@@ -17,7 +17,7 @@ public class DocumentProcessorWorker : BaseScraperWorker
     protected override int ErrorReportThreshold => 20;
 
     // Each batch uses a fresh scope. Keep both walks alive between batches on the singleton.
-    private readonly BackfillCursor _embeddingCursor = new("chunk-embedding");
+    private readonly BackfillCursor _embeddingCursor = new(DocumentManager.EmbeddingCursorName);
     private readonly BackfillCursor _archiveEmbeddingCursor = new("archive-chunk-embedding");
 
     public DocumentProcessorWorker(
