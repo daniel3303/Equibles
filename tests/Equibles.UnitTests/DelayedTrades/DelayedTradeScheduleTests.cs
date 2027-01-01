@@ -635,4 +635,79 @@ public class DelayedTradeScheduleTests
         due.RetryKeptFallback.Should().BeTrue();
         due.Settle.Should().BeFalse();
     }
+
+    [Theory]
+    [InlineData(22, 44, 22, 37, false)] // 23:44 Lisbon: only the cadence decides, and it is not due
+    [InlineData(22, 45, 22, 37, true)] // 23:45: the day's last chance does not wait for the cadence
+    [InlineData(22, 59, 22, 46, false)] // it was taken at 23:46 and runs once
+    public void ClosingPoll_StillMissing_IsAskedOnceMoreBeforeMidnight(
+        int hour,
+        int minute,
+        int lastHour,
+        int lastMinute,
+        bool expected
+    )
+    {
+        var state = new DelayedTradeMarketState
+        {
+            SettledThroughDate = new DateOnly(2030, 1, 1),
+            LastRecheckDate = new DateOnly(2026, 9, 15),
+            LastIntradayPollUtc = new DateTime(
+                2026,
+                9,
+                15,
+                lastHour,
+                lastMinute,
+                0,
+                DateTimeKind.Utc
+            ),
+        };
+        var now = new DateTime(2026, 9, 15, hour, minute, 0, DateTimeKind.Utc);
+
+        Plan(Lisbon, LisbonZone, now, state).Intraday.Should().Be(expected);
+
+        state.ClosingPollResolvedDate = new DateOnly(2026, 9, 15);
+        Plan(Lisbon, LisbonZone, now, state).Intraday.Should().BeFalse("the day is resolved");
+    }
+
+    [Fact]
+    public void Plan_LateAuthoritativeCheck_DoesNotWaitForAClosingFileThatStaysUnreadable()
+    {
+        // Paris, whose final refresh is due from 18:05 local (16:05 UTC) and was tried in vain.
+        var state = new DelayedTradeMarketState
+        {
+            SettledThroughDate = new DateOnly(2026, 9, 14),
+            LastRecheckDate = new DateOnly(2026, 9, 15),
+            LastSettleAttemptUtc = new DateTime(2026, 9, 15, 10, 0, 0, DateTimeKind.Utc),
+            LastIntradayPollUtc = new DateTime(2026, 9, 15, 15, 55, 0, DateTimeKind.Utc),
+            NewestMarkerFallbackDate = new DateOnly(2026, 9, 14),
+        };
+        var now = new DateTime(2026, 9, 15, 16, 11, 0, DateTimeKind.Utc);
+        Plan(Paris, ParisZone, now, state).LateAuthoritativeCheck.Should().BeFalse();
+
+        state.LastIntradayPollUtc = new DateTime(2026, 9, 15, 16, 10, 0, DateTimeKind.Utc);
+        Plan(Paris, ParisZone, now, state).LateAuthoritativeCheck.Should().BeTrue();
+    }
+
+    [Fact]
+    public void Plan_PendingDeliveries_AreRetriedHourlyWithoutVenueSettle()
+    {
+        var state = new DelayedTradeMarketState
+        {
+            SettledThroughDate = new DateOnly(2030, 1, 1),
+            LastRecheckDate = new DateOnly(2026, 9, 19),
+            LastDeliveryAttemptUtc = new DateTime(2026, 9, 19, 7, 0, 0, DateTimeKind.Utc),
+            DeliveriesPending = true,
+        };
+        var saturday = new DateTime(2026, 9, 19, 7, 59, 0, DateTimeKind.Utc);
+        Plan(Paris, ParisZone, saturday, state).IsEmpty.Should().BeTrue();
+
+        var due = Plan(Paris, ParisZone, saturday.AddMinutes(1), state);
+        due.RetryDeliveries.Should().BeTrue();
+        due.Settle.Should().BeFalse();
+        due.Recheck.Should().BeFalse();
+
+        state.DeliveriesPending = false;
+        Plan(Paris, ParisZone, saturday.AddHours(3), state).IsEmpty.Should().BeTrue();
+    }
 }
