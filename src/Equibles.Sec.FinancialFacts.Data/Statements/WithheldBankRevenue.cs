@@ -260,7 +260,10 @@ public sealed class WithheldBankRevenue
         && quarter.PeriodEnd.DayNumber - quarter.PeriodStart.DayNumber
             >= FiscalPeriodSpanDays.MinQuarter;
 
-    /// <summary>A derived quarter cannot fill a withheld span.</summary>
+    /// <summary>
+    /// A derived quarter cannot fill a withheld span, nor an older comparative take its label. Rows to show also pass
+    /// <see cref="KeepPlaces"/>, which guards the label of every figure left out.
+    /// </summary>
     public List<FinancialFact> Filter(List<FinancialFact> rows, List<FinancialFact> facts)
     {
         rows = Standing(rows);
@@ -271,10 +274,19 @@ public sealed class WithheldBankRevenue
             !quarters.Any(q =>
                 q.EquityIssuerId == row.EquityIssuerId
                 && q.Unit == row.Unit
-                && q.PeriodEnd == row.PeriodEnd
-                && StatementQuarterDerivation.IsDerived(row)
-                // A quarter whose tag or sum cannot stand can have a proof of its own.
-                && _proof?.ProvesRemainder(row, _concepts) != true
+                && (
+                    (
+                        q.PeriodEnd == row.PeriodEnd
+                        && StatementQuarterDerivation.IsDerived(row)
+                        // A quarter whose tag or sum cannot stand can have a proof of its own.
+                        && _proof?.ProvesRemainder(row, _concepts) != true
+                    )
+                    || (
+                        q.FiscalYear == row.FiscalYear
+                        && q.FiscalPeriod == row.FiscalPeriod
+                        && q.PeriodStart > row.PeriodEnd
+                    )
+                )
             )
         );
     }
