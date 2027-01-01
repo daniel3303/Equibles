@@ -64,7 +64,7 @@ public class InstitutionalHoldingsToolsGetMarketWide13FActivityEmptyMoversTests
 
         var output = await sut.GetMarketWide13FActivity(bucket: "top-buys");
 
-        output.Should().Contain("No stocks moved in this direction this quarter");
+        output.Should().Contain("No stocks or ETFs moved in this direction this quarter");
         output.Should().NotContain("| # | Ticker |");
     }
 

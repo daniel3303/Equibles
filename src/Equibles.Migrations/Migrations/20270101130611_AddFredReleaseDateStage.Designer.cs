@@ -14,7 +14,7 @@ using Pgvector;
 namespace Equibles.Migrations.Migrations
 {
     [DbContext(typeof(EquiblesFinancialDbContext))]
-    [Migration("20270101055200_AddFredReleaseDateStage")]
+    [Migration("20270101130611_AddFredReleaseDateStage")]
     partial class AddFredReleaseDateStage
     {
         /// <inheritdoc />

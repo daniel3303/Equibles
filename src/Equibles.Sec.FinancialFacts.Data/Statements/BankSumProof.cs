@@ -47,6 +47,7 @@ public sealed class BankSumProof
     private readonly List<FinancialFact> _splits;
     private readonly BankNoninterestEvidence _noninterest;
     private readonly List<NegativeReading> _negative;
+    private readonly RefusedBankRevenue _refusedRevenue;
 
     private sealed record NegativeReading(
         FinancialFact Total,
@@ -63,7 +64,8 @@ public sealed class BankSumProof
         BankSumEvidence evidence = null,
         BankNoninterestEvidence noninterest = null,
         List<NegativeReading> negative = null,
-        BankSumEvidence rawEvidence = null
+        BankSumEvidence rawEvidence = null,
+        RefusedBankRevenue refusedRevenue = null
     )
     {
         Evidence = evidence;
@@ -75,6 +77,7 @@ public sealed class BankSumProof
         _splits = splits ?? [];
         _noninterest = noninterest;
         _negative = negative ?? [];
+        _refusedRevenue = refusedRevenue;
     }
 
     /// <summary>The filings' lines the proof was read from; null where they prove and withhold nothing.</summary>
@@ -119,13 +122,17 @@ public sealed class BankSumProof
 
     /// <summary>
     /// Whether a revenue alias candidate is smaller than the net interest its own filing proves alongside
-    /// positive noninterest income. Even a standard revenue tag can hold a component or a note amount.
+    /// positive noninterest income, or a part of the top line beside a net interest tag the same filing proves to be
+    /// gross. Even a standard revenue tag can hold a component or a note amount. Both rest on the candidate's own
+    /// filing, so they also hold in the reading as originally reported.
     /// </summary>
     public bool WithholdsReportedComponent(FinancialFact selected) =>
-        _noninterest != null
-        && selected != null
+        selected != null
         && FiledBankRevenue.IsFiled(selected)
-        && _noninterest.IsIncompleteHeadline(selected);
+        && (
+            _noninterest?.IsIncompleteHeadline(selected) == true
+            || _refusedRevenue?.ReadOwn(selected) == BankRevenueReading.Part
+        );
 
     /// <summary>
     /// Whether a revenue alias candidate is a filed zero beside net interest income and noninterest income that its own
@@ -145,6 +152,74 @@ public sealed class BankSumProof
         WithholdsReportedComponent(selected)
         || WithholdsFiledZero(selected)
         || WithholdsFee(selected, concept);
+
+    /// <summary>
+    /// Whether a revenue tag, or a figure worked out from one, cannot stand beside a refused bank sum: of its exact
+    /// dates, or of its own filing. The current reading keeps a tag only where its filing's lines add up to it, net or
+    /// before interest expense, and no later filing says otherwise of that measure. A worked-out figure falls with any
+    /// figure it comes from.
+    /// </summary>
+    /// <param name="concepts">The tag of each concept: one that names a measure cannot stand for another.</param>
+    /// <param name="asOriginallyReported">
+    /// Judges by the figure's own filing alone, since the refusal can come later. Only a part, or a total after the
+    /// provision, that the filing proves on its own day is left out.
+    /// </param>
+    public bool WithholdsRevenue(
+        FinancialFact fact,
+        IReadOnlyDictionary<Guid, FinancialConceptAliases.ConceptRef> concepts,
+        bool asOriginallyReported = false
+    ) =>
+        fact != null
+        && _refusedRevenue != null
+        && (
+            asOriginallyReported
+                ? _refusedRevenue.ReadOwn(fact) == BankRevenueReading.Part
+                    || _refusedRevenue.IsOwnAfterProvision(fact)
+                : _refusedRevenue.Withholds(fact, concepts)
+        );
+
+    /// <summary>
+    /// Whether a figure worked out for a refused span has a proof of its own: each figure it comes from is a proven
+    /// total of one measure, and each of their two lines leaves what the span's filings state of it.
+    /// </summary>
+    public bool ProvesRemainder(
+        FinancialFact fact,
+        IReadOnlyDictionary<Guid, FinancialConceptAliases.ConceptRef> concepts
+    ) => fact != null && _refusedRevenue?.Closes(fact, concepts) == true;
+
+    /// <summary>Whether the filings refuse a bank sum at all, so that a reader has a revenue tag to judge.</summary>
+    public bool JudgesRevenue => _refusedRevenue != null;
+
+    /// <summary>
+    /// Whether a revenue tag needs its own proof (<see cref="WithholdsRevenue"/>). <see cref="Refuses"/> says only that
+    /// the period has no sum, and also takes dates a day apart.
+    /// </summary>
+    public bool RefusesRevenueOf(FinancialFact selected) =>
+        selected != null && _refusedRevenue?.IsJudged(selected) == true;
+
+    /// <summary>
+    /// Which measure an annual total is where its filing tags gross interest as net, so that no net interest line is
+    /// left to compare it with. Null for any other figure.
+    /// </summary>
+    public BankRevenueBasis? StatedAnnualBasis(
+        FinancialFact annual,
+        IReadOnlyDictionary<Guid, FinancialConceptAliases.ConceptRef> concepts
+    )
+    {
+        if (
+            _refusedRevenue == null
+            || annual is not { FiscalPeriod: SecFiscalPeriod.FullYear, WorkedOutFrom: null }
+            || annual.FinancialConceptId == BankTopLine.ConceptId
+            || !FiledBankRevenue.IsFiled(annual)
+            || !FinancialFactSourcePriority.IsAnnualPeriodicForm(annual.Form)
+            || annual.FiledDate < annual.PeriodEnd
+        )
+            return null;
+        var column = new Column(annual);
+        return column.IsYear && Evidence.ProvenGross.ContainsKey(column)
+            ? _refusedRevenue.Basis(annual, concepts)
+            : null;
+    }
 
     /// <summary>
     /// Whether the figure is a sum no one filing states (<see cref="BankSplitQuarter"/>). It belongs to the issuer's
@@ -188,7 +263,7 @@ public sealed class BankSumProof
         bool AcceptsInput(FinancialFact source) =>
             source.WorkedOutFrom != null || source.BankParts != null
                 ? AcceptsRevenueRemainder(source)
-                : _noninterest?.IsIncompleteHeadline(source) != true && !WithholdsFiledZero(source);
+                : !WithholdsReportedComponent(source) && !WithholdsFiledZero(source);
 
         bool AcceptsInterest(FinancialFact source) =>
             source.WorkedOutFrom is { } earlier
@@ -203,11 +278,18 @@ public sealed class BankSumProof
 
     /// <summary>
     /// The US GAAP tag a candidate's own column must include for
-    /// <see cref="WithholdsReportedComponent"/> to refuse it using facts alone.
+    /// <see cref="WithholdsReportedComponent"/> to refuse it as a part of a noninterest total using facts alone.
     /// This can screen candidates before loading their witnesses. Earlier filings
     /// may still be needed to establish the fiscal label of the exact span.
     /// </summary>
     public static string ReportedComponentFactAnchor => BankNoninterestEvidence.OtherIncomeTag;
+
+    /// <summary>
+    /// The US GAAP tag a candidate's own column must include for <see cref="WithholdsReportedComponent"/> to refuse
+    /// it beside a net interest tag that holds gross interest. That column is the only witness this needs, so a
+    /// caller that screens has to accept either anchor.
+    /// </summary>
+    public static string GrossInterestPartFactAnchor => AfterProvision;
 
     /// <summary>The us-gaap tags whose facts <see cref="Of"/> takes.</summary>
     public static IReadOnlyList<string> EvidenceTags { get; } =
@@ -290,10 +372,12 @@ public sealed class BankSumProof
             .ToList();
         var proven = new List<(Column Column, decimal Total)>();
         var refused = new List<FinancialFact>();
+        var refusedSpans = new HashSet<RevenuePeriod>();
         foreach (var period in periods)
         {
             var (proof, isRefused) = Prove(evidence, period);
             if (isRefused)
+            {
                 refused.Add(
                     Stated(
                         evidence,
@@ -301,6 +385,10 @@ public sealed class BankSumProof
                         0m
                     )
                 );
+                // A revenue tag is judged on its own dates, so a refusal of dates a day apart does not reach it.
+                if (evidence.GrossColumns.Any(c => c.Period == period))
+                    refusedSpans.Add(period);
+            }
             else if (
                 proof is { } found
                 && found.Total > 0m
@@ -357,7 +445,12 @@ public sealed class BankSumProof
             evidence,
             components,
             negative,
-            original
+            original,
+            // Without noninterest income in any filing there is no bank sum a revenue tag could be mistaken for.
+            evidence.GrossColumns.Count == 0
+            || !evidence.Columns.Any(c => evidence.States(c, [Noninterest, .. NoninterestParts]))
+                ? null
+                : new(evidence, refusedSpans)
         )
         {
             Periods = dated,
@@ -678,6 +771,12 @@ public sealed class BankSumProof
             : null;
         return routes.Exists(route => route != net) ? null : net;
     }
+
+    /// <summary>
+    /// The column's net interest income where at least one route the filing states reaches it and none disagrees.
+    /// </summary>
+    internal static decimal? ReconciledNetOf(BankSumEvidence evidence, Column column) =>
+        NetInterestRoutes(evidence, column).Count > 0 ? NetOf(evidence, column) : null;
 
     /// <summary>
     /// The total a filing's income statement closes on: its income is, to the last digit, its pre-tax income, costs and

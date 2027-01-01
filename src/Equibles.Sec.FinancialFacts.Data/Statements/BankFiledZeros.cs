@@ -56,18 +56,18 @@ internal sealed class BankFiledZeros
         && lines.Append(fact).Select(f => f.DocumentId).OfType<Guid>().Distinct().Count() <= 1;
 
     /// <summary>
-    /// Whether the figure is an older comparative under the label of a zero that was left out: an annual report can stamp
-    /// the year before into its own. The zero kept it from being shown as the later period, and it must not take that
-    /// place now. It stays evidence of its own period.
+    /// Whether the figure is an older comparative under the label of a zero, or any other figure, that was left out: an
+    /// annual report can stamp the year before into its own. The figure left out kept it from being shown as the later
+    /// period, and it must not take that place now. It stays evidence of its own period.
     /// </summary>
-    public static bool IsBehind(FinancialFact fact, IEnumerable<FinancialFact> zeros) =>
-        zeros.Any(zero => zero.PeriodStart > fact.PeriodEnd && HasLabelOf(zero, fact));
+    public static bool IsBehind(FinancialFact fact, IEnumerable<FinancialFact> leftOut) =>
+        leftOut.Any(held => held.PeriodStart > fact.PeriodEnd && HasLabelOf(held, fact));
 
-    /// <summary>Whether the figure is of the fiscal period, length and currency the zero was filed for.</summary>
-    public static bool HasLabelOf(FinancialFact zero, FinancialFact fact)
+    /// <summary>Whether the figure is of the fiscal period, length and currency the one left out was filed for.</summary>
+    public static bool HasLabelOf(FinancialFact leftOut, FinancialFact fact)
     {
-        var (held, own) = (new Column(zero), new Column(fact));
-        return (zero.EquityIssuerId, zero.Unit, zero.FiscalYear, zero.FiscalPeriod)
+        var (held, own) = (new Column(leftOut), new Column(fact));
+        return (leftOut.EquityIssuerId, leftOut.Unit, leftOut.FiscalYear, leftOut.FiscalPeriod)
                 == (fact.EquityIssuerId, fact.Unit, fact.FiscalYear, fact.FiscalPeriod)
             && (held.IsYear, held.IsQuarter) == (own.IsYear, own.IsQuarter);
     }
