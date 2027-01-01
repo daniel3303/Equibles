@@ -1,5 +1,6 @@
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.Data.Models.Chunks;
+using Equibles.Sec.FinancialFacts.Data.Models;
 using Microsoft.EntityFrameworkCore;
 
 namespace Equibles.IntegrationTests.Helpers;
@@ -38,8 +39,11 @@ public class SecTestModuleConfiguration : Equibles.Data.IModuleConfiguration
         );
         builder.Entity<NCenFiling>();
         builder.Entity<NCenServiceProvider>();
+        builder.Entity<NCenRegistrantReport>();
+        builder.Entity<IssuerSecurityRegistration>();
         builder.Entity<NportFiling>();
         builder.Entity<NportHolding>();
+        builder.Entity<NportDerivative>();
         builder.Entity<ProcessedNportFiling>();
         builder.Ignore<Chunk>();
         builder.Ignore<Embedding>();

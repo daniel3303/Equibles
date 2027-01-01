@@ -2,7 +2,7 @@
 
 @{
     ViewData["Title"] = "Economic Data";
-    ViewData["Description"] = "Browse US and Canadian economic indicators from FRED, the Bank of Canada and Statistics Canada, the European Central Bank's euro reference rates, and the Central Reserve Bank of Peru's gold and silver quotations: interest rates, inflation, employment, GDP, exchange rates, commodities, and more.";
+    ViewData["Description"] = "Browse US and Canadian indicators, ECB policy rates, €STR, euro reference rates, euro-area AAA spot rates, monthly EU national 10-year bond yields and Peru’s gold and silver quotations.";
 }
 
 <div class="max-w-6xl mx-auto px-6 py-12">
@@ -23,9 +23,9 @@
                 <icon name="chart-bar" size="12" class="text-base-content/20 mb-4" />
                 <p class="text-base-content/60 mb-1">No economic indicators have been imported yet.</p>
                 <p class="text-sm text-base-content/40">
-                    Configure a
-                    <a href="https://fred.stlouisfed.org/docs/api/api_key.html" target="_blank" rel="noopener" class="link link-primary">FRED API key</a>
-                    and run the FRED scraper to start importing data.
+                    Run the worker to import indicators. ECB rates need no key.
+                    For FRED series, configure a
+                    <a href="https://fred.stlouisfed.org/docs/api/api_key.html" target="_blank" rel="noopener" class="link link-primary">FRED API key</a>.
                 </p>
             </div>
         </div>

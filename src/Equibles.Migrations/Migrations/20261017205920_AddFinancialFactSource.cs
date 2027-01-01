@@ -12,12 +12,11 @@ namespace Equibles.Migrations.Migrations
         /// <inheritdoc />
         protected override void Up(MigrationBuilder migrationBuilder)
         {
-            migrationBuilder.AddColumn<int>(
-                name: "Source",
-                table: "FinancialFact",
-                type: "integer",
-                nullable: false,
-                defaultValue: 0);
+            // Commits before the concurrent build below, so a retry of an interrupted build meets the column.
+            migrationBuilder.Sql(
+                "ALTER TABLE \"FinancialFact\" "
+                    + "ADD COLUMN IF NOT EXISTS \"Source\" integer NOT NULL DEFAULT 0;"
+            );
 
             // FinancialFact is large: build without blocking writers, dropping an invalid leftover of an
             // interrupted build first because IF NOT EXISTS would keep it.

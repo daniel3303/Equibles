@@ -9,6 +9,7 @@ using Equibles.Errors.Data.Models;
 using Equibles.InsiderTrading.BusinessLogic;
 using Equibles.InsiderTrading.Data.Models;
 using Equibles.InsiderTrading.Repositories;
+using Equibles.Integrations.Sec;
 using Equibles.Integrations.Sec.Contracts;
 using Equibles.Integrations.Sec.Models;
 using Equibles.Media.BusinessLogic;
@@ -124,6 +125,7 @@ public class InsiderTradingFilingProcessor : IFilingProcessor
         if (existingRows.Count != staleIngestMarkers.Count)
             return false;
 
+        var runsBefore = SecEdgarClient.TransientBackoffRuns;
         var xmlContent = await secEdgarClient.GetDocumentContent(filing);
         if (string.IsNullOrWhiteSpace(xmlContent))
         {
@@ -135,6 +137,19 @@ public class InsiderTradingFilingProcessor : IFilingProcessor
             );
             return false;
         }
+
+        // A fresh pass that ran while the download waited on a failing EDGAR may have stored the filing.
+        if (
+            SecEdgarClient.TransientBackoffRuns != runsBefore
+            && await transactionRepository
+                .GetByAccessionNumber(filing.AccessionNumber)
+                .IgnoreQueryFilters()
+                .AnyAsync(row =>
+                    row.TransactionCode != TransactionCode.IngestMarker
+                    || row.ParserVersion >= InsiderTransaction.CurrentParserVersion
+                )
+        )
+            return false;
 
         var tombstoneRepository =
             scope.ServiceProvider.GetRequiredService<FailedFilingIngestRepository>();

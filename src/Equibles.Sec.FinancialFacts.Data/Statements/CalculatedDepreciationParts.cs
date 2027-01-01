@@ -259,7 +259,7 @@ public static class CalculatedDepreciationParts
                 if (result == null || RestatedWithOtherParts(key, period.Key.EquityIssuerId))
                     return null;
                 var stating = Latest(result.PartFacts);
-                var sum = stating.Restamped(stating.FiscalYear, stating.FiscalPeriod);
+                var sum = stating.RestampedAsComputed(stating.FiscalYear, stating.FiscalPeriod);
                 sum.FinancialConceptId = result.Plain
                     ? DepreciationTotal.ConceptId
                     : DepreciationTotal.ImpairmentInclusiveSumConceptId;

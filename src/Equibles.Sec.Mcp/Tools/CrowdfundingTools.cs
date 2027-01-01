@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Globalization;
+using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Repositories;
 using Equibles.CommonStocks.Repositories.Extensions;
 using Equibles.Errors.BusinessLogic;
@@ -136,7 +137,9 @@ public class CrowdfundingTools
     )]
     public Task<string> GetCrowdfundingOfferings(
         [Description("Issuer CIK, with or without leading zeros (2042609)")] string cik = null,
-        [Description("Ticker of a listed company that raised through crowdfunding")]
+        [Description(
+            "Ticker of a listed company that raised through crowdfunding, or a US listing's ID"
+        )]
             string ticker = null,
         [Description("SEC file number of one offering (020-37169)")] string fileNumber = null,
         [Description("Notices to return (default 50; clamped to 1-500)")] int maxResults = 50,
@@ -156,13 +159,13 @@ public class CrowdfundingTools
                 string subject;
                 if (!string.IsNullOrWhiteSpace(ticker))
                 {
-                    var (issuer, error) = await _issuerRepository.ResolveByTickerIncludingDelisted(
-                        ticker
-                    );
+                    var (issuer, error) =
+                        await _issuerRepository.ResolveCompanyHistoryIncludingDelisted(ticker);
                     if (error != null)
                         return error;
                     query = _repository.GetByIssuerId(issuer.Id);
-                    subject = $"{issuer.Name} ({ticker})";
+                    subject =
+                        $"{issuer.Name} ({UsListingId.Printed(ticker, UsEquityDirectory.MainLine(issuer).Ticker)})";
                 }
                 else if (!string.IsNullOrWhiteSpace(cik))
                 {
@@ -214,7 +217,8 @@ public class CrowdfundingTools
                 return result.ToString();
             },
             "GetCrowdfundingOfferings",
-            $"cik: {cik}, ticker: {ticker}, fileNumber: {fileNumber}, offset: {offset}"
+            $"cik: {cik}, ticker: {ticker}, fileNumber: {fileNumber}, offset: {offset}",
+            lead: ListingIdLead.For(_issuerRepository, ticker)
         );
     }
 

@@ -148,6 +148,9 @@ public class HoldingsImportService
                 IsComplete: false,
                 HoldingsUntouched: true
             );
+        // Before the dedup and before a restatement deletes the rollup of what it replaces: this
+        // is the only record of when each of them was filed.
+        await RecordFiledSubmissions(context, cancellationToken);
         DeduplicateSubmissions(context);
         var submissionCount = context.Submissions.Count;
         await ParseSummaryPages(context, cancellationToken);
@@ -196,7 +199,8 @@ public class HoldingsImportService
                 submissionCount,
                 IsComplete: false,
                 InsertedHoldings: holdingsResult.Inserted,
-                ConflictedFilings: holdingsResult.ConflictedAccessions
+                ConflictedFilings: holdingsResult.ConflictedAccessions,
+                VacatedDates: holdingsResult.VacatedDates
             );
         }
         await SyncFilingSummaries(context, cancellationToken);
@@ -207,7 +211,35 @@ public class HoldingsImportService
             submissionCount,
             IsComplete: true,
             InsertedHoldings: holdingsResult.Inserted,
-            ConflictedFilings: holdingsResult.ConflictedAccessions
+            ConflictedFilings: holdingsResult.ConflictedAccessions,
+            VacatedDates: holdingsResult.VacatedDates
+        );
+    }
+
+    private async Task RecordFiledSubmissions(
+        ImportContext context,
+        CancellationToken cancellationToken
+    )
+    {
+        // Left unnamed: the import skips submissions outside its window, so its rows never prove
+        // that a data set was read whole.
+        var filed = context
+            .Submissions.Values.Select(submission =>
+                Form13FSubmissionReader.Create(
+                    submission,
+                    context.CoverPages.GetValueOrDefault(submission.AccessionNumber)?.AmendmentType,
+                    dataSetFileName: null
+                )
+            )
+            .Where(submission => submission != null)
+            .ToList();
+        if (filed.Count == 0)
+            return;
+        using var scope = _scopeFactory.CreateScope();
+        await Form13FSubmissionWriter.Record(
+            scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>(),
+            filed,
+            cancellationToken
         );
     }
 
@@ -348,7 +380,7 @@ public class HoldingsImportService
             await _bus.Publish(new Filings13FImported(reportDate, count), cancellationToken);
         }
 
-        _logger.LogInformation(
+        _logger.LogDebug(
             "Published Filings13FImported for {Quarters} distinct quarter(s)",
             byQuarter.Count
         );
@@ -397,7 +429,7 @@ public class HoldingsImportService
             return false;
         }
 
-        _logger.LogInformation("Found {Count} submissions", submissions.Count);
+        _logger.LogDebug("Found {Count} submissions", submissions.Count);
         context.Submissions = submissions;
         return true;
     }
@@ -463,6 +495,7 @@ public class HoldingsImportService
         {
             AccessionNumber = accession,
             FilingDate = GetValue(row, "FILING_DATE"),
+            StatedFilingDate = GetValue(row, "STATED_FILING_DATE"),
             PeriodOfReport = periodOfReport,
             FormType = formType,
             Cik = GetValue(row, "CIK")?.TrimStart('0'),
@@ -662,7 +695,7 @@ public class HoldingsImportService
             }
         }
 
-        _logger.LogInformation("Parsed {Count} summary pages with declared totals", parsed);
+        _logger.LogDebug("Parsed {Count} summary pages with declared totals", parsed);
     }
 
     private async Task<bool> ParseCoverPages(
@@ -680,7 +713,7 @@ public class HoldingsImportService
             context.Submissions
         );
 
-        _logger.LogInformation("Parsed {Count} cover pages", coverPages.Count);
+        _logger.LogDebug("Parsed {Count} cover pages", coverPages.Count);
         context.CoverPages = coverPages;
         return true;
     }
@@ -782,7 +815,7 @@ public class HoldingsImportService
             }
         }
 
-        _logger.LogInformation("Found {Count} unique CUSIPs in INFOTABLE", uniqueCusips.Count);
+        _logger.LogDebug("Found {Count} unique CUSIPs in INFOTABLE", uniqueCusips.Count);
 
         using var scope = _scopeFactory.CreateScope();
         EquityIssuerRepository stockRepo =
@@ -835,7 +868,7 @@ public class HoldingsImportService
         var cusipAliases = claims.Aliases;
         var listedCusips = claims.Listed;
 
-        _logger.LogInformation(
+        _logger.LogDebug(
             "Mapped {Count} CUSIPs to tracked stocks ({AliasCount} retired aliases, {ListedCount} secondary listings, out of {Total} in data set)",
             cusipMapping.Count,
             cusipAliases.Count,
@@ -963,7 +996,7 @@ public class HoldingsImportService
             cancellationToken
         );
 
-        _logger.LogInformation(
+        _logger.LogDebug(
             "Read stored closing prices for {Found}/{Requested} (stock, date) pairs",
             context.StockPrices.Count,
             requests.Count
@@ -996,7 +1029,7 @@ public class HoldingsImportService
             cancellationToken
         );
 
-        _logger.LogInformation(
+        _logger.LogDebug(
             "Loaded {Splits} split(s) across {Stocks} stock(s) for share-basis restatement",
             splits.Count,
             context.StockSplits.Count
@@ -1228,7 +1261,7 @@ public class HoldingsImportService
 
         await holderRepo.SaveChanges();
 
-        _logger.LogInformation("Upserted {Count} institutional holders", cikToHolderId.Count);
+        _logger.LogDebug("Upserted {Count} institutional holders", cikToHolderId.Count);
         context.CikToHolderId = cikToHolderId;
     }
 
@@ -1519,7 +1552,7 @@ public class HoldingsImportService
         }
 
         context.OtherManagers = managers;
-        _logger.LogInformation("Parsed other-manager mappings for {Count} filings", managers.Count);
+        _logger.LogDebug("Parsed other-manager mappings for {Count} filings", managers.Count);
     }
 
     /// <summary>
@@ -1574,7 +1607,7 @@ public class HoldingsImportService
             pair => pair.Value.OrderBy(item => item.Sort).Select(item => item.Identity).ToList(),
             StringComparer.OrdinalIgnoreCase
         );
-        _logger.LogInformation(
+        _logger.LogDebug(
             "Parsed cover-page other-manager lists for {Count} filings",
             context.CoverPageOtherManagers.Count
         );
@@ -1778,7 +1811,8 @@ public class HoldingsImportService
                     .Where(m => staleIds.Contains(m.Id))
                     .ExecuteDeleteAsync(cancellationToken);
 
-        _logger.LogInformation(
+        _logger.Log(
+            removed > 0 ? LogLevel.Information : LogLevel.Debug,
             "Stored {Count} other-manager row(s) across {Filings} filing(s), removing {Removed} stale row(s)",
             deduped.Count,
             accessions.Count,
@@ -1906,6 +1940,7 @@ public class HoldingsImportService
         var totalDuplicates = 0;
         var totalPending = 0;
         var conflictedAccessions = new List<string>();
+        var vacatedDates = new HashSet<DateOnly>();
         var skippedStaleParent = false;
         string currentAccession = null;
 
@@ -1962,6 +1997,7 @@ public class HoldingsImportService
                     cancellationToken
                 );
                 skippedStaleParent |= flushed.SkippedStaleParent;
+                vacatedDates.UnionWith(flushed.VacatedDates);
                 if (flushed.Conflicted)
                     conflictedAccessions.Add(emptyAccession);
             }
@@ -2002,6 +2038,7 @@ public class HoldingsImportService
                     totalDuplicates += flushed.Duplicates;
                     totalPending += flushed.Pending;
                     skippedStaleParent |= flushed.SkippedStaleParent;
+                    vacatedDates.UnionWith(flushed.VacatedDates);
                     if (flushed.Conflicted)
                         conflictedAccessions.Add(currentAccession);
                     bufferedRows.Clear();
@@ -2061,6 +2098,7 @@ public class HoldingsImportService
                 totalDuplicates += flushed.Duplicates;
                 totalPending += flushed.Pending;
                 skippedStaleParent |= flushed.SkippedStaleParent;
+                vacatedDates.UnionWith(flushed.VacatedDates);
                 if (flushed.Conflicted)
                     conflictedAccessions.Add(currentAccession);
                 bufferedRows.Clear();
@@ -2079,13 +2117,19 @@ public class HoldingsImportService
         LogValueBasisAudit(context);
         await FlushUnmappedCusips(context, cancellationToken);
 
-        return new HoldingsStreamResult(totalInserted, skippedStaleParent, conflictedAccessions);
+        return new HoldingsStreamResult(
+            totalInserted,
+            skippedStaleParent,
+            conflictedAccessions,
+            vacatedDates.OrderBy(date => date).ToList()
+        );
     }
 
     private readonly record struct HoldingsStreamResult(
         int Inserted,
         bool SkippedStaleParent,
-        IReadOnlyList<string> ConflictedAccessions
+        IReadOnlyList<string> ConflictedAccessions,
+        IReadOnlyList<DateOnly> VacatedDates
     );
 
     // Runs the per-filing share-count repair over one accession's buffered rows,
@@ -2097,7 +2141,8 @@ public class HoldingsImportService
         int Duplicates,
         int Pending,
         bool SkippedStaleParent,
-        bool Conflicted
+        bool Conflicted,
+        IReadOnlyList<DateOnly> VacatedDates
     )> RepairMergeAndFlush(
         string accession,
         List<BufferedHoldingRow> bufferedRows,
@@ -2107,7 +2152,7 @@ public class HoldingsImportService
     {
         // An interrupted import of this archive already committed the filing.
         if (context.Checkpoint?.Committed.Contains(accession) == true)
-            return (0, 0, 0, false, false);
+            return (0, 0, 0, false, false, []);
 
         // Preserve source identity before repair can remove an unpriceable source leg.
         // Identity-only copies also validate groups with no surviving writable rows.
@@ -2201,10 +2246,17 @@ public class HoldingsImportService
                 accession,
                 conflict.Message
             );
-            return (0, duplicates, pending, false, true);
+            return (0, duplicates, pending, false, true, []);
         }
 
-        return (flushResult.Inserted, duplicates, pending, flushResult.SkippedStaleParent, false);
+        return (
+            flushResult.Inserted,
+            duplicates,
+            pending,
+            flushResult.SkippedStaleParent,
+            false,
+            flushResult.VacatedDates ?? []
+        );
     }
 
     // A duplicated or swapped share-count column is a property of the filing, never of one row,
@@ -2809,7 +2861,11 @@ public class HoldingsImportService
             ? shareCountFactor * closePrice
             : null;
 
-    private readonly record struct HoldingsFlushResult(int Inserted, bool SkippedStaleParent);
+    private readonly record struct HoldingsFlushResult(
+        int Inserted,
+        bool SkippedStaleParent,
+        IReadOnlyList<DateOnly> VacatedDates = null
+    );
 
     private async Task<HoldingsFlushResult> FlushBatch(
         List<InstitutionalHolding> holdings,
@@ -2956,7 +3012,7 @@ public class HoldingsImportService
             await MarkVacatedQuartersDirty(dbContext, vacatedDates, cancellationToken);
             await RecordCommitted(dbContext, accession, context, cancellationToken);
             await transaction.CommitAsync(cancellationToken);
-            return new HoldingsFlushResult(0, SkippedStaleParent: false);
+            return new HoldingsFlushResult(0, SkippedStaleParent: false, vacatedDates);
         }
 
         // PostgreSQL takes a KEY SHARE lock on each issuer while checking the holding FK.
@@ -3064,7 +3120,11 @@ public class HoldingsImportService
         if (transaction != null)
             await transaction.CommitAsync(cancellationToken);
 
-        return new HoldingsFlushResult(safeHoldings.Count, SkippedStaleParent: skipped > 0);
+        return new HoldingsFlushResult(
+            safeHoldings.Count,
+            SkippedStaleParent: skipped > 0,
+            vacatedDates
+        );
     }
 
     // Inside the accession's own transaction, so every recorded accession is a committed one.
@@ -3629,7 +3689,7 @@ public class HoldingsImportService
         );
         var synced = await RefreshFilingSummaries(dbContext, affected, context, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
-        _logger.LogInformation(
+        _logger.LogDebug(
             "Synced {Count} filing summaries across {Pairs} (holder, quarter) pair(s)",
             synced,
             affected.Count

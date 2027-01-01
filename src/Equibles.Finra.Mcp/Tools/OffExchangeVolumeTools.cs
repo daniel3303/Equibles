@@ -61,7 +61,7 @@ public class OffExchangeVolumeTools
             + "once FINRA has published all of its tiers."
     )]
     public Task<string> GetOffExchangeVolume(
-        [Description("Stock or ETF ticker (AAPL, VOO, GME)")] string ticker,
+        [Description("Stock or ETF ticker (AAPL, VOO, GME), or a US listing's ID")] string ticker,
         [Description("First day, YYYY-MM-DD (default 6 months ago)")] string startDate = null,
         [Description("Last day, YYYY-MM-DD (default latest)")] string endDate = null,
         [Description(
@@ -77,7 +77,11 @@ public class OffExchangeVolumeTools
                 var retired =
                     stockError == null
                         ? null
-                        : await _retiredTickers.AfterMiss(ticker, RetiredTickerRead.Listing);
+                        : await _retiredTickers.AfterMiss(
+                            _commonStockRepository,
+                            ticker,
+                            RetiredTickerRead.Listing
+                        );
                 if (stockError != null && retired?.Stock == null)
                     return McpToolExecutor.MarkTickerResolutionError(
                         ticker,
@@ -97,9 +101,20 @@ public class OffExchangeVolumeTools
 
                 maxResults = McpLimit.Clamp(maxResults);
 
-                var query = _offExchangeVolumeRepository
-                    .GetHistoryByListing(stock, listedTicker)
-                    .Where(d => d.WeekStartDate >= startWeek && d.WeekStartDate <= endWeek);
+                // One exact line is read by its own id: its company can have listed the ticker again.
+                var history =
+                    retired == null
+                        ? _offExchangeVolumeRepository.GetHistoryByListing(stock, listedTicker)
+                        : _offExchangeVolumeRepository.GetHistoryByListingId(retired.Listing.Id);
+                // A week is stored by its Monday, which can come before the line's first day in it.
+                if (retired?.Days is { } days)
+                    history = (days with { From = days.From?.AddDays(-6) }).Own(
+                        history,
+                        row => row.WeekStartDate
+                    );
+                var query = history.Where(d =>
+                    d.WeekStartDate >= startWeek && d.WeekStartDate <= endWeek
+                );
 
                 var total = await query.CountAsync();
                 var records = await query
@@ -109,6 +124,8 @@ public class OffExchangeVolumeTools
                 var splits = await _stockSplitRepository
                     .GetEffectiveByStock(stock.Id, DateOnly.FromDateTime(DateTime.UtcNow))
                     .ToListAsync();
+                if (retired?.Days != null)
+                    splits = PriceSeriesSplitScope.OfLine(splits, retired.Listing, retired.Days);
                 var unresolvedBasis = records.Any(row =>
                     PriceSeriesSplitScope.HasUnresolvedBasis(
                         splits,
@@ -150,7 +167,8 @@ public class OffExchangeVolumeTools
                 return retired.Lead(AppendNotes(table, notes));
             },
             "GetOffExchangeVolume",
-            $"ticker: {ticker}"
+            $"ticker: {ticker}",
+            lead: ListingIdLead.For(_commonStockRepository, ticker)
         );
     }
 

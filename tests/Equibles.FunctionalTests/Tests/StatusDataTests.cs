@@ -23,7 +23,7 @@ public class StatusDataTests
     public async Task Data_GetWithEmptyDatabase_ReturnsJsonPayloadWithAllDataCountsAndWorkerStatuses()
     {
         // /status/data is the dashboard's auto-refresh JSON endpoint. The action stitches together
-        // DataCountService (11 distinct counts), the worker matrix, and error totals — a single
+        // StatusCountService (11 estimated row counts), the worker matrix, and error totals — a single
         // missing/renamed key here would silently break the live-refresh script on the Status
         // page. Anonymous DTOs in ASP.NET Core's Json() helper serialise to camelCase, so the
         // assertion pins the wire-level property names too.
@@ -41,16 +41,18 @@ public class StatusDataTests
         var root = doc.RootElement;
 
         // Anonymous-object property names round-trip through ASP.NET Core's camelCase policy,
-        // but Dictionary<string, int> keys are written through verbatim — pin both contracts.
+        // but Dictionary<string, long?> keys are written through verbatim — pin both contracts.
         root.GetProperty("databaseConnected")
             .GetBoolean()
             .Should()
             .BeTrue("the Testcontainers Postgres instance is reachable during the request");
         root.GetProperty("dataCounts")
             .GetProperty("StockCount")
-            .GetInt32()
-            .Should()
-            .Be(0, "ResetAndSeedAsync truncates every user table before each test");
+            .ValueKind.Should()
+            .Be(
+                JsonValueKind.Null,
+                "a truncated table has no statistics, and unknown must not read as zero"
+            );
         root.GetProperty("workers")
             .GetArrayLength()
             .Should()
@@ -58,7 +60,7 @@ public class StatusDataTests
                 0,
                 "BuildWorkerStatuses returns a non-empty matrix even with no API keys configured"
             );
-        root.GetProperty("totalErrorCount").GetInt32().Should().Be(0);
+        root.GetProperty("totalErrorCount").ValueKind.Should().Be(JsonValueKind.Null);
         root.GetProperty("unseenErrorCount").GetInt32().Should().Be(0);
         root.GetProperty("activeWorkerCount").ValueKind.Should().Be(JsonValueKind.Number);
         root.GetProperty("totalWorkerCount")

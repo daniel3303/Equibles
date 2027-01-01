@@ -1,4 +1,5 @@
 using System.Xml;
+using Equibles.Sec.FinancialFacts.BusinessLogic;
 
 namespace Equibles.Sec.HostedService.Services;
 
@@ -42,17 +43,13 @@ internal sealed class EsefEnvelopeNamespaces
         if (prefix == null)
         {
             if (ReservedPrefixes.Contains(originalPrefix))
-                throw new InvalidDataException(
-                    "A reserved XBRL prefix is bound to an unsupported namespace."
-                );
+                throw EsefRefusal.ReservedPrefix(originalPrefix).ToException();
             prefix = originalPrefix;
         }
         if (prefix.Length == 0)
             return prefix;
         if (bindings.TryGetValue(prefix, out var bound) && bound != namespaceUri)
-            throw new InvalidDataException(
-                "Report mixes namespaces that the shared XBRL parser cannot distinguish."
-            );
+            throw EsefRefusal.ReboundPrefix(prefix).ToException();
         bindings[prefix] = namespaceUri;
         return prefix;
     }
@@ -61,24 +58,22 @@ internal sealed class EsefEnvelopeNamespaces
     {
         var parts = value.Trim().Split(':');
         if (parts.Length is < 1 or > 2 || parts.Any(string.IsNullOrEmpty))
-            throw new InvalidDataException("Invalid XBRL QName.");
+            throw EsefRefusal.InvalidName().ToException();
         try
         {
             foreach (var part in parts)
                 XmlConvert.VerifyNCName(part);
         }
-        catch (XmlException exception)
+        catch (XmlException)
         {
-            throw new InvalidDataException("Invalid XBRL QName.", exception);
+            throw EsefRefusal.InvalidName().ToException();
         }
         var namespaceUri = reader.LookupNamespace(parts.Length == 2 ? parts[0] : "");
         if (string.IsNullOrEmpty(namespaceUri))
-            throw new InvalidDataException("XBRL QName has no resolved namespace.");
+            throw EsefRefusal.UndeclaredPrefix(parts.Length == 2 ? parts[0] : "").ToException();
         var prefix = Prefix(namespaceUri, parts.Length == 2 ? parts[0] : "");
         if (prefix.Length == 0)
-            throw new InvalidDataException(
-                "An unsupported unprefixed QName cannot be represented by the shared parser."
-            );
+            throw EsefRefusal.UnprefixedName().ToException();
         if (prefix != "xml" && declared.Add(prefix))
             writer.WriteAttributeString("xmlns", prefix, Xmlns, namespaceUri);
         return prefix + ":" + parts[^1];

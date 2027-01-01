@@ -378,8 +378,9 @@ internal static class TrendIndicators
             Name = "Average directional index (ADX)",
             ShortName = "ADX",
             Family = TechnicalIndicatorFamily.Trend,
+            UsesRange = true,
             Reading =
-                "ADX scores trend strength from 0 to 100, above 25 reads as trending; +DI above -DI reads as an uptrend.",
+                "ADX scores trend strength from 0 to 100, above 25 reads as trending; +DI above -DI reads as an uptrend. A previous close outside its day's traded range counts as at the nearer end.",
             Aliases =
             [
                 "dmi",
@@ -407,6 +408,7 @@ internal static class TrendIndicators
             Name = "Aroon",
             ShortName = "Aroon",
             Family = TechnicalIndicatorFamily.Trend,
+            UsesRange = true,
             Reading =
                 "Up and Down score how recently the period's high and low were set, 0 to 100; Up above 70 with Down below 30 reads as an uptrend.",
             Aliases = ["aroonindicator", "aroonoscillator"],
@@ -439,8 +441,9 @@ internal static class TrendIndicators
             Name = "Vortex indicator",
             ShortName = "VI",
             Family = TechnicalIndicatorFamily.Trend,
+            UsesRange = true,
             Reading =
-                "Upward against downward movement over the period's true range; VI+ crossing above VI- reads as a new uptrend.",
+                "Upward against downward movement over the period's true range; VI+ crossing above VI- reads as a new uptrend. A previous close outside its day's traded range counts as at the nearer end.",
             Aliases = ["vi", "vortexindicator"],
             Parameters = [Period(14, 400)],
             Outputs =
@@ -458,6 +461,7 @@ internal static class TrendIndicators
             Name = "Ichimoku Cloud",
             ShortName = "Ichimoku",
             Family = TechnicalIndicatorFamily.Trend,
+            UsesRange = true,
             Reading =
                 "A close above the cloud between Span A and Span B reads as an uptrend; the conversion line crossing above the base line as rising momentum.",
             Aliases = ["ichimokucloud", "ichimokukinkohyo"],
@@ -498,6 +502,7 @@ internal static class TrendIndicators
             Name = "Parabolic SAR",
             ShortName = "SAR",
             Family = TechnicalIndicatorFamily.Trend,
+            UsesRange = true,
             Reading =
                 "A trailing stop below the price in an uptrend and above it in a downtrend; the price crossing it turns the trend.",
             Aliases = ["sar", "parabolic", "parabolicsar"],
@@ -544,6 +549,7 @@ internal static class TrendIndicators
             Name = "Supertrend",
             ShortName = "Supertrend",
             Family = TechnicalIndicatorFamily.Trend,
+            UsesRange = true,
             Reading =
                 "A trailing line below the price in an uptrend and above it in a downtrend; a close through it turns the trend.",
             Parameters =
@@ -573,6 +579,7 @@ internal static class TrendIndicators
             Name = "Chandelier exit",
             ShortName = "CE",
             Family = TechnicalIndicatorFamily.Trend,
+            UsesRange = true,
             Reading =
                 "Trailing stops a set number of ATRs from the period's highest high (for a long position) and lowest low (for a short one); a close through one reads as the trend ending.",
             Aliases = ["chandelierexit", "ce"],
@@ -605,6 +612,7 @@ internal static class TrendIndicators
             Name = "Pivot points (traditional)",
             ShortName = "Pivots",
             Family = TechnicalIndicatorFamily.Trend,
+            UsesRange = true,
             Reading =
                 "Support (S) and resistance (R) levels in force on each day from the previous sessions' high, low and close; a close above P reads as strength.",
             Aliases = ["pivot", "pivotpoints", "floorpivots", "classicpivots", "standardpivots"],
@@ -638,6 +646,7 @@ internal static class TrendIndicators
             Name = "Fibonacci pivot points",
             ShortName = "FibPivots",
             Family = TechnicalIndicatorFamily.Trend,
+            UsesRange = true,
             Reading =
                 "Support and resistance at 0.382, 0.618 and 1 range from the pivot, in force on each day from the previous sessions.",
             Aliases = ["fibonaccipivots", "fibonaccipivotpoints", "fibpivot"],
@@ -671,6 +680,7 @@ internal static class TrendIndicators
             Name = "Camarilla pivot points",
             ShortName = "Camarilla",
             Family = TechnicalIndicatorFamily.Trend,
+            UsesRange = true,
             Reading =
                 "Tight support and resistance around the previous close, in force on each day; R3 and S3 read as reversal levels, R4 and S4 as breakouts.",
             Aliases = ["camarillapivots", "camarillapivotpoints"],

@@ -1,4 +1,3 @@
-using System.Security.Cryptography;
 using System.Text;
 using Equibles.Integrations.Common.RateLimiter;
 using Equibles.Integrations.Common.Retry;
@@ -16,8 +15,7 @@ public sealed partial class OpenFigiClient(HttpClient http, ILogger<OpenFigiClie
     private const int RequestsPerMinute = 25;
     private const string NoIdentifier = "No identifier found.";
     private const string WrongCount = "OpenFIGI answered a different number of jobs.";
-    private const string ApiKeyHeader = "X-OPENFIGI-APIKEY";
-    private const int LoggedBodyLength = 500;
+    private const string InvalidId = "Invalid idValue format";
     private static readonly IRateLimiter SharedPace = new RateLimiter(
         1,
         TimeSpan.FromMinutes(1) / RequestsPerMinute
@@ -35,26 +33,38 @@ public sealed partial class OpenFigiClient(HttpClient http, ILogger<OpenFigiClie
     {
         if (jobs.Count is 0 or > JobsPerRequest)
             throw new ArgumentException("An OpenFIGI request carries 1 to 10 jobs.", nameof(jobs));
-        return await Ask(jobs, token) ?? await Ask(jobs, token) ?? await Narrow(jobs, token);
+        var first = await Ask(jobs, token);
+        if (first.Count == jobs.Count)
+            return first;
+        var second = await Ask(jobs, token);
+        if (second.Count == jobs.Count)
+            return second;
+        return await Narrow(jobs, first, second, token);
     }
 
-    // Asks the jobs in halves, each failing half in halves again, in at most as many requests as asking every job alone.
-    // Jobs no request settled failed for now.
     private async Task<IReadOnlyList<OpenFigiAnswer>> Narrow(
         IReadOnlyList<OpenFigiJob> jobs,
+        IReadOnlyList<OpenFigiAnswer> firstReply,
+        IReadOnlyList<OpenFigiAnswer> secondReply,
         CancellationToken token
     )
     {
+        var mismatches = new List<(int Start, int Count, OpenFigiAnswer Only)>();
+        var singles = new Dictionary<int, IReadOnlyList<OpenFigiAnswer>>();
+        RememberMismatch(0, jobs.Count, firstReply);
+        RememberMismatch(0, jobs.Count, secondReply);
+
         var answers = new OpenFigiAnswer[jobs.Count];
         var reason = WrongCount;
+        // Split failing groups within the cost of asking each job alone.
         var groups = new Stack<(int Start, int Count)>();
         Halve(0, jobs.Count);
         for (var request = 0; request < jobs.Count && groups.TryPop(out var group); request++)
         {
-            IReadOnlyList<OpenFigiAnswer> settled;
+            IReadOnlyList<OpenFigiAnswer> reply;
             try
             {
-                settled = await Ask(jobs.Skip(group.Start).Take(group.Count).ToList(), token);
+                reply = await Ask(jobs.Skip(group.Start).Take(group.Count).ToList(), token);
             }
             catch (Exception exception)
                 when (!token.IsCancellationRequested
@@ -69,12 +79,60 @@ public sealed partial class OpenFigiClient(HttpClient http, ILogger<OpenFigiClie
                 reason = exception.Message;
                 break;
             }
-            if (settled == null)
+            if (group.Count == 1)
+                singles[group.Start] = reply;
+            if (reply.Count != group.Count)
+            {
+                RememberMismatch(group.Start, group.Count, reply);
                 Halve(group.Start, group.Count);
-            for (var index = 0; index < (settled?.Count ?? 0); index++)
-                answers[group.Start + index] = settled[index];
+                continue;
+            }
+            for (var index = 0; index < reply.Count; index++)
+                answers[group.Start + index] = reply[index];
         }
+
+        // A later short reply can expose a constant response. Only the containing pair and an
+        // independent answer (or omission) for its other job can corroborate a repeated mapping.
+        var ambiguous = 0;
+        foreach (var (index, single) in singles)
+        {
+            if (single.Count != 1 || single[0].FailedForNow)
+                continue;
+            if (
+                mismatches.Any(m =>
+                    Same(m.Only, single[0]) && !Corroborates(m.Start, m.Count, index, single[0])
+                )
+            )
+            {
+                answers[index] = new(null, WrongCount, FailedForNow: true);
+                ambiguous++;
+            }
+        }
+        if (ambiguous > 0)
+            LogAmbiguous(logger, ambiguous);
         return answers.Select(answer => answer ?? new(null, reason, FailedForNow: true)).ToList();
+
+        void RememberMismatch(int start, int count, IReadOnlyList<OpenFigiAnswer> reply)
+        {
+            if (reply.Count == 1)
+                mismatches.Add((start, count, reply[0]));
+        }
+
+        bool Corroborates(int start, int count, int index, OpenFigiAnswer answer)
+        {
+            if (
+                count != 2
+                || (index != start && index != start + 1)
+                || answer.Instruments is not { Count: > 0 }
+            )
+                return false;
+            var sibling = index == start ? start + 1 : start;
+            return singles.TryGetValue(sibling, out var other)
+                && (
+                    other.Count == 0
+                    || (other.Count == 1 && !other[0].FailedForNow && !Same(other[0], answer))
+                );
+        }
 
         void Halve(int start, int count)
         {
@@ -86,7 +144,9 @@ public sealed partial class OpenFigiClient(HttpClient http, ILogger<OpenFigiClie
         }
     }
 
-    // The answers in job order, or null when OpenFIGI answered another number of jobs.
+    private static bool Same(OpenFigiAnswer left, OpenFigiAnswer right) =>
+        left.Error == right.Error && JToken.DeepEquals(left.Instruments, right.Instruments);
+
     private async Task<IReadOnlyList<OpenFigiAnswer>> Ask(
         IReadOnlyList<OpenFigiJob> jobs,
         CancellationToken token
@@ -123,57 +183,71 @@ public sealed partial class OpenFigiClient(HttpClient http, ILogger<OpenFigiClie
         {
             throw new InvalidDataException("OpenFIGI did not return a JSON array.", exception);
         }
-        if (answers.Count != jobs.Count)
-        {
+        var outcomes = answers.Select(Answer).ToList();
+        if (outcomes.Count != jobs.Count)
             LogWrongCount(
                 logger,
-                answers.Count,
+                outcomes.Count,
                 jobs.Count,
                 (int)response.StatusCode,
-                Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(reply))),
-                string.Join(", ", jobs.Select(job => job.Key)),
-                Sample(reply)
+                outcomes.Count(a => a.Instruments is { Count: > 0 }),
+                outcomes.Count(a => a.Instruments is { Count: 0 }),
+                outcomes.Count(a => a.Error != null && !a.FailedForNow),
+                outcomes.Count(a => a.FailedForNow)
             );
-            return null;
-        }
-        return answers.Select(Answer).ToList();
+        return outcomes;
     }
 
     private static OpenFigiAnswer Answer(JToken answer)
     {
-        if (answer is not JObject row)
-            return new(null, "OpenFIGI answered a job with a non-object.", FailedForNow: true);
-        if (row["data"] is JArray data && data.All(item => item is JObject))
-            return new(data, null);
-        if ((string)row["warning"] == NoIdentifier && row["data"] == null)
-            return new([], null);
-        return ((string)row["error"] ?? (string)row["warning"]) is { } refusal
-            ? new(null, refusal)
-            : new(null, "OpenFIGI gave no answer.", FailedForNow: true);
+        if (answer is JObject row)
+        {
+            var data = row["data"];
+            var warning = row["warning"];
+            var error = row["error"];
+            if (
+                data is JArray instruments
+                && warning == null
+                && error == null
+                && instruments.All(IsInstrument)
+            )
+                return new(instruments, null);
+            if (data == null && error == null && warning is JValue { Value: NoIdentifier })
+                return new([], null);
+            if (data == null && warning == null && error is JValue { Value: InvalidId })
+                return new(null, InvalidId);
+        }
+        return new(null, "OpenFIGI gave no definitive answer.", FailedForNow: true);
     }
 
-    // The start of a reply on one log line, without the API key a host may have configured.
-    private string Sample(string reply)
-    {
-        if (http.DefaultRequestHeaders.TryGetValues(ApiKeyHeader, out var keys))
-            reply = keys.Where(key => key.Length > 0)
-                .Aggregate(reply, (text, key) => text.Replace(key, "[key]"));
-        return reply[..Math.Min(reply.Length, LoggedBodyLength)].ReplaceLineEndings(" ");
-    }
+    private static bool IsInstrument(JToken item) =>
+        item is JObject instrument
+        && instrument["figi"] is JValue { Value: string figi }
+        && !string.IsNullOrWhiteSpace(figi)
+        && instrument
+            .Properties()
+            .All(property => property.Value.Type is JTokenType.String or JTokenType.Null);
 
     [LoggerMessage(
         Level = LogLevel.Warning,
-        Message = "OpenFIGI answered {Answered} of {Asked} jobs with status {Status}, SHA-256 {Hash}, for {Jobs}: {Reply}"
+        Message = "OpenFIGI answered {Answered} of {Asked} jobs with status {Status} ({Populated} populated, {Empty} empty, {Refused} refused, {Invalid} invalid)"
     )]
     private static partial void LogWrongCount(
         ILogger logger,
         int answered,
         int asked,
         int status,
-        string hash,
-        string jobs,
-        string reply
+        int populated,
+        int empty,
+        int refused,
+        int invalid
     );
+
+    [LoggerMessage(
+        Level = LogLevel.Warning,
+        Message = "OpenFIGI left {Count} singleton answers ambiguous"
+    )]
+    private static partial void LogAmbiguous(ILogger logger, int count);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "OpenFIGI throttled; retrying in {Delay}")]
     private static partial void LogThrottled(ILogger logger, TimeSpan delay);

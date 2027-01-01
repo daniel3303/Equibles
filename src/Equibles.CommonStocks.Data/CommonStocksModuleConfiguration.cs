@@ -212,6 +212,14 @@ public class CommonStocksModuleConfiguration : Equibles.Data.IFinancialModule
             .WithMany()
             .HasForeignKey(start => start.EquityListingId)
             .OnDelete(DeleteBehavior.Restrict);
+        // Thousands of listings hold a start. It says nothing without its listing, and a release that does
+        // not know the table must still be able to remove one.
+        builder
+            .Entity<EquityListingFundSymbolStart>()
+            .HasOne(start => start.Listing)
+            .WithMany()
+            .HasForeignKey(start => start.EquityListingId)
+            .OnDelete(DeleteBehavior.Cascade);
         builder
             .Entity<EquityListingFormerSymbol>()
             .HasOne(former => former.Listing)

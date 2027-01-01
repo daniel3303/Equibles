@@ -209,7 +209,10 @@ public static class PresentedDepreciationParts
     // A copy keeps EF-tracked facts untouched.
     private static FinancialFact Sum(FinancialFact depreciation, FinancialFact amortization)
     {
-        var sum = depreciation.Restamped(depreciation.FiscalYear, depreciation.FiscalPeriod);
+        var sum = depreciation.RestampedAsComputed(
+            depreciation.FiscalYear,
+            depreciation.FiscalPeriod
+        );
         sum.FinancialConceptId = ConceptId;
         sum.Value = depreciation.Value + amortization.Value;
         return sum;

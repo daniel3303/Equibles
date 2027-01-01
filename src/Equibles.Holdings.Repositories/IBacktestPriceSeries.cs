@@ -12,6 +12,12 @@ public interface IBacktestPriceSeries
     DateOnly? CloseDateOn(DateOnly date);
 
     /// <summary>
+    /// When the listing verifiably stopped trading; null while it trades and when no end is
+    /// verified. The series states no close after it.
+    /// </summary>
+    BacktestListingEnd ListingEnd => null;
+
+    /// <summary>
     /// The uncertified splits that took effect after the close in force on <paramref name="from"/>
     /// and no later than <paramref name="to"/>. Closes on both sides of one cannot be compared.
     /// </summary>

@@ -1,3 +1,4 @@
+using System.Globalization;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
 using Equibles.Sec.FinancialFacts.Data.Statements;
@@ -31,7 +32,7 @@ public class RestatedYearBreaksTests
     public void Find_TheReportStatesTheYearBefore_AsShownOrNot(string stated, bool breaks)
     {
         _before.Value = stated == "110.4" ? 110_412_000m : 110_000_000m;
-        var beside = Year(2022, decimal.Parse(stated), Later);
+        var beside = Year(2022, decimal.Parse(stated, CultureInfo.InvariantCulture), Later);
 
         Find(120m, beside).Should().HaveCount(breaks ? 1 : 0);
     }

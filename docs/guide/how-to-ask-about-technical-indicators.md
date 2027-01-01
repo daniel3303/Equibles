@@ -32,6 +32,6 @@ One table over the recent trading days, newest first, with a column for each ind
 - **Accumulation/distribution line**: a running total of each day's volume weighted by where the close sits in its range, also counted from the first day of the window.
 - **Pivot points**: support (S) and resistance (R) levels in force on each day, from the high, low and close of the session before it, or of the last few sessions with a parameter, such as `pivots(5)`.
 
-A dash means the indicator has too little earlier history for that day, or that its look-back reaches across a stock split, where stored prices on the two sides may sit on different bases.
+A dash means the indicator has too little earlier history for that day, or that its look-back reaches across a stock split, where stored prices or volumes on the two sides may sit on different bases.
 
 If the reply says there's no data, the stock's prices probably haven't been imported yet: confirm the worker has run, then try a large, liquid ticker such as AAPL.

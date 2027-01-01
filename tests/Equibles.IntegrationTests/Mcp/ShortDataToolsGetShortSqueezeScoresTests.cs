@@ -103,6 +103,32 @@ public class ShortDataToolsGetShortSqueezeScoresTests : ParadeDbMcpTestBase
             .BeGreaterThan(0, "the harder-shorted stock ranks first");
         result.IndexOf("| 2 | COLD |").Should().BeGreaterThan(result.IndexOf("| 1 | HOT |"));
         result.Should().Contain("30.0");
+
+        var byId = await Sut().GetShortSqueezeScores(ticker: $"{hot.Presentation.Listing.Id}");
+
+        byId.Should().StartWith("# Short-squeeze score — HOT (Hot Corp)");
+        byId.Should().Contain("rank 1 of 2 scored stocks");
+    }
+
+    // The score is a company's, so a sibling line has none, whether it is named by ticker or by ID.
+    [Fact]
+    public async Task GetShortSqueezeScores_IdOfASiblingLine_IsRefused()
+    {
+        var issuer = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "MAIN",
+            Name: "Two lines",
+            Cik: "0000000198",
+            SecondaryTickers: ["SIDE"]
+        );
+        DbContext.Add(issuer);
+        await DbContext.SaveChangesAsync();
+        var side = issuer
+            .Securities.SelectMany(security => security.Listings)
+            .Single(listing => listing.Ticker == "SIDE");
+
+        var result = await Sut().GetShortSqueezeScores(ticker: $"{side.Id}");
+
+        result.Should().Contain("is computed for a company's main listing only");
     }
 
     [Fact]

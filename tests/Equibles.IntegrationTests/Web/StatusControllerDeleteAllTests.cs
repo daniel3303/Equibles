@@ -105,7 +105,12 @@ public class StatusControllerDeleteAllTests : ParadeDbMcpTestBase
             flashMessage,
             configuration,
             DbContext,
-            dataCountService,
+            new StatusCountService(
+                DbContext,
+                dataCountService,
+                errorRepository,
+                Substitute.For<ILogger<StatusCountService>>()
+            ),
             new ActivityFeedBroadcaster(),
             Microsoft.Extensions.Options.Options.Create(
                 new Equibles.Integrations.EquiblesApi.Configuration.EquiblesApiOptions

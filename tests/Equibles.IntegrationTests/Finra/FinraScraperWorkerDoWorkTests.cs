@@ -52,6 +52,8 @@ public class FinraScraperWorkerDoWorkTests : ParadeDbMcpTestBase
             (typeof(EquityListingRepository), new EquityListingRepository(DbContext)),
             (typeof(DailyShortVolumeRepository), new DailyShortVolumeRepository(DbContext)),
             (typeof(OffExchangeVolumeRepository), new OffExchangeVolumeRepository(DbContext)),
+            (typeof(FinraImportPartitionRepository), new FinraImportPartitionRepository(DbContext)),
+            (typeof(FinraListingCoverageRepository), new FinraListingCoverageRepository(DbContext)),
             OverTheCounterLineSeed.Registration(DbContext)
         );
         var tickerMapService = new TickerMapService(scopeFactory);

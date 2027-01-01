@@ -111,9 +111,20 @@ public sealed record AnchoredStandIn(
     /// <summary>True when the definition drops a part of the debt tagged as the whole.</summary>
     public bool DropsUnpresentedParts => FinanceLeaseTags != null;
 
+    /// <summary>
+    /// The total, parent's and minorities' lines of the alias's payment, or null. Set, a period reads either its total or
+    /// the parent's line of a filing whose parts add up to its total, and the other figures leave
+    /// (<see cref="OwnersSplit"/>).
+    /// </summary>
+    public OwnersSplit Split { get; init; }
+
+    /// <summary>True when the definition drops figures a split settles.</summary>
+    public bool DropsSplits => Split != null;
+
     /// <summary>True when the definition drops any of the alias's stored figures.</summary>
     public bool DropsFigures =>
         DropsReclassified
+        || DropsSplits
         || DropsNegative
         || PairedReclassification != null
         || DropsUnpresentedParts;
@@ -128,7 +139,8 @@ public sealed record AnchoredStandIn(
     /// A stored fact as a fold drops it; the copy a reader restamps keeps the same key. The key leaves the unit out, so
     /// a figure's other-currency copies under its tag and filing leave with it: Enbridge's 316M EUR beside its 460M CAD
     /// stray (31 December 2023) would otherwise outrank the 80,438M CAD total. It holds the dimensions, so a
-    /// consolidated figure that leaves takes no segment's or instrument's row with it.
+    /// consolidated figure that leaves takes no segment's or instrument's row with it. A set that settles each currency
+    /// on its own compares keys by <see cref="InItsCurrency"/>.
     /// </summary>
     public readonly record struct FactKey(
         Guid IssuerId,
@@ -139,6 +151,38 @@ public sealed record AnchoredStandIn(
         string DimensionsKey
     )
     {
+        /// <summary>
+        /// Tells the figure's currencies apart; a key with no <see cref="Unit"/> stands for all of them.
+        /// </summary>
+        public static readonly IEqualityComparer<FactKey> InItsCurrency =
+            EqualityComparer<FactKey>.Create(
+                (left, right) =>
+                    left.Equals(right)
+                    && (left.Unit == null || right.Unit == null || left.Unit == right.Unit),
+                key => key.GetHashCode()
+            );
+
+        /// <summary>The figure's unit, no part of the key's own equality.</summary>
+        public string Unit { get; init; }
+
+        public bool Equals(FactKey other) =>
+            IssuerId == other.IssuerId
+            && ConceptId == other.ConceptId
+            && AccessionNumber == other.AccessionNumber
+            && PeriodStart == other.PeriodStart
+            && PeriodEnd == other.PeriodEnd
+            && DimensionsKey == other.DimensionsKey;
+
+        public override int GetHashCode() =>
+            HashCode.Combine(
+                IssuerId,
+                ConceptId,
+                AccessionNumber,
+                PeriodStart,
+                PeriodEnd,
+                DimensionsKey
+            );
+
         public static FactKey Of(FinancialFact fact) =>
             new(
                 fact.EquityIssuerId,
@@ -147,7 +191,10 @@ public sealed record AnchoredStandIn(
                 fact.PeriodStart,
                 fact.PeriodEnd,
                 fact.DimensionsKey
-            );
+            )
+            {
+                Unit = fact.Unit,
+            };
     }
 
     /// <summary>

@@ -8,6 +8,61 @@ namespace Equibles.Holdings.Repositories;
 public class HoldingsImportFailureRepository(EquiblesFinancialDbContext dbContext)
     : BaseRepository<HoldingsImportFailure>(dbContext)
 {
+    internal static readonly TimeSpan Tier1Age = TimeSpan.FromHours(24);
+    internal static readonly TimeSpan Tier2Age = TimeSpan.FromDays(7);
+    internal static readonly TimeSpan Tier3Age = TimeSpan.FromDays(30);
+
+    internal static readonly TimeSpan Tier0Delay = TimeSpan.FromHours(6);
+    internal static readonly TimeSpan Tier1Delay = TimeSpan.FromHours(24);
+    internal static readonly TimeSpan Tier2Delay = TimeSpan.FromHours(72);
+    internal static readonly TimeSpan Tier3Delay = TimeSpan.FromDays(7);
+
+    // Deterministic, lengthen-only jitter in [1.0, 1.10] derived solely from the CIK's canonical
+    // digits (never string.GetHashCode()), spreading retries without shortening any backoff tier.
+    internal static double CikJitterMultiplier(string cik)
+    {
+        const uint offsetBasis = 2166136261u;
+        const uint prime = 16777619u;
+        var hash = offsetBasis;
+        var digits = (cik ?? string.Empty).TrimStart('0');
+        var sawDigit = false;
+        foreach (var ch in digits)
+        {
+            if (ch is < '0' or > '9')
+                continue;
+            sawDigit = true;
+            hash ^= (uint)(ch - '0');
+            hash *= prime;
+        }
+        if (!sawDigit)
+            return 1.0;
+        var basisPoints = hash % 1001u;
+        return 1.0 + basisPoints / 10000.0;
+    }
+
+    internal static TimeSpan ComputeBackoffDelay(TimeSpan episodeAge, string cik)
+    {
+        var baseDelay =
+            episodeAge >= Tier3Age ? Tier3Delay
+            : episodeAge >= Tier2Age ? Tier2Delay
+            : episodeAge >= Tier1Age ? Tier1Delay
+            : Tier0Delay;
+        return TimeSpan.FromSeconds(baseDelay.TotalSeconds * CikJitterMultiplier(cik));
+    }
+
+    private static (double Tier0, double Tier1, double Tier2, double Tier3) BackoffTierSeconds(
+        string cik
+    )
+    {
+        var multiplier = CikJitterMultiplier(cik);
+        return (
+            Tier0Delay.TotalSeconds * multiplier,
+            Tier1Delay.TotalSeconds * multiplier,
+            Tier2Delay.TotalSeconds * multiplier,
+            Tier3Delay.TotalSeconds * multiplier
+        );
+    }
+
     public Task Record(
         string accession,
         string cik,
@@ -15,8 +70,10 @@ public class HoldingsImportFailureRepository(EquiblesFinancialDbContext dbContex
         DateOnly? reportDate,
         HoldingsImportFailureReason reason,
         CancellationToken cancellationToken
-    ) =>
-        DbContext.Database.ExecuteSqlInterpolatedAsync(
+    )
+    {
+        var (tier0, tier1, tier2, tier3) = BackoffTierSeconds(cik);
+        return DbContext.Database.ExecuteSqlInterpolatedAsync(
             $"""
             INSERT INTO "HoldingsImportFailure"
               ("AccessionNumber", "Cik", "FilingDate", "ReportDate", "Reason", "Attempts",
@@ -24,13 +81,32 @@ public class HoldingsImportFailureRepository(EquiblesFinancialDbContext dbContex
             VALUES ({accession}, {cik}, {filed}, {reportDate}, {(int)reason}, 1,
                     clock_timestamp(), clock_timestamp(), clock_timestamp(), NULL)
             ON CONFLICT ("AccessionNumber") DO UPDATE SET
-              "Reason" = EXCLUDED."Reason", "ReportDate" = COALESCE(EXCLUDED."ReportDate", "HoldingsImportFailure"."ReportDate"),
+              "Reason" = EXCLUDED."Reason",
+              "ReportDate" = COALESCE(EXCLUDED."ReportDate", "HoldingsImportFailure"."ReportDate"),
               "Attempts" = "HoldingsImportFailure"."Attempts" + 1,
-              "LastAttemptAt" = clock_timestamp(), "NextAttemptAt" = clock_timestamp() + interval '6 hours',
+              "FirstFailedAt" = CASE
+                WHEN "HoldingsImportFailure"."ResolvedAt" IS NOT NULL THEN clock_timestamp()
+                ELSE "HoldingsImportFailure"."FirstFailedAt"
+              END,
+              "LastAttemptAt" = clock_timestamp(),
+              "NextAttemptAt" = CASE
+                WHEN "HoldingsImportFailure"."ResolvedAt" IS NOT NULL THEN
+                  clock_timestamp() + make_interval(secs => {tier0})
+                ELSE GREATEST(
+                  "HoldingsImportFailure"."NextAttemptAt",
+                  clock_timestamp() + CASE
+                    WHEN clock_timestamp() - "HoldingsImportFailure"."FirstFailedAt" >= interval '30 days' THEN make_interval(secs => {tier3})
+                    WHEN clock_timestamp() - "HoldingsImportFailure"."FirstFailedAt" >= interval '7 days' THEN make_interval(secs => {tier2})
+                    WHEN clock_timestamp() - "HoldingsImportFailure"."FirstFailedAt" >= interval '24 hours' THEN make_interval(secs => {tier1})
+                    ELSE make_interval(secs => {tier0})
+                  END
+                )
+              END,
               "ResolvedAt" = NULL
             """,
             cancellationToken
         );
+    }
 
     // Reasons that close a row without a holdings write; any other reason on a resolved row means
     // the filing's holdings were written.
@@ -127,7 +203,11 @@ public class HoldingsImportFailureRepository(EquiblesFinancialDbContext dbContex
             VALUES ({accession}, {cik}, {filed}, {(int)reason}, 0,
                     clock_timestamp(), clock_timestamp(), clock_timestamp(), NULL)
             ON CONFLICT ("AccessionNumber") DO UPDATE SET
-              "ResolvedAt" = NULL, "LastAttemptAt" = clock_timestamp(),
+              "ResolvedAt" = NULL,
+              "FirstFailedAt" = CASE WHEN "HoldingsImportFailure"."ResolvedAt" IS NOT NULL
+                THEN clock_timestamp()
+                ELSE "HoldingsImportFailure"."FirstFailedAt" END,
+              "LastAttemptAt" = clock_timestamp(),
               "NextAttemptAt" = clock_timestamp(),
               "Reason" = CASE WHEN "HoldingsImportFailure"."ResolvedAt" IS NOT NULL
                 THEN {(int)reason}
@@ -184,6 +264,7 @@ public class HoldingsImportFailureRepository(EquiblesFinancialDbContext dbContex
         );
 
     // Brings forward the filer's rows first queued since <paramref name="discoveredSince"/>.
+    // Intentionally exempt from the never-shorten backoff guard for short listing-lag retries.
     public Task<int> RetrySoon(
         string cik,
         DateTime discoveredSince,
@@ -199,11 +280,26 @@ public class HoldingsImportFailureRepository(EquiblesFinancialDbContext dbContex
                 cancellationToken
             );
 
-    public Task Defer(string cik, DateTime attemptedAt, CancellationToken cancellationToken) =>
-        GetAll()
-            .Where(row => row.Cik == cik && row.ResolvedAt == null)
-            .ExecuteUpdateAsync(
-                setters => setters.SetProperty(row => row.NextAttemptAt, attemptedAt.AddHours(6)),
-                cancellationToken
-            );
+    public Task Defer(string cik, DateTime attemptedAt, CancellationToken cancellationToken)
+    {
+        var (tier0, tier1, tier2, tier3) = BackoffTierSeconds(cik);
+        return DbContext.Database.ExecuteSqlInterpolatedAsync(
+            $"""
+            UPDATE "HoldingsImportFailure"
+            SET "NextAttemptAt" = GREATEST(
+              "NextAttemptAt",
+              {attemptedAt} + CASE
+                WHEN {attemptedAt} - "FirstFailedAt" >= interval '30 days' THEN make_interval(secs => {tier3})
+                WHEN {attemptedAt} - "FirstFailedAt" >= interval '7 days' THEN make_interval(secs => {tier2})
+                WHEN {attemptedAt} - "FirstFailedAt" >= interval '24 hours' THEN make_interval(secs => {tier1})
+                ELSE make_interval(secs => {tier0})
+              END
+            )
+            WHERE "Cik" = {cik}
+              AND "ResolvedAt" IS NULL
+              AND "NextAttemptAt" <= {attemptedAt}
+            """,
+            cancellationToken
+        );
+    }
 }

@@ -563,4 +563,600 @@ public class SourceInstrumentIdentityTests(ParadeDbFixture fixture) : ParadeDbMc
         renamed.Name.Should().Be(expected);
         renamed.NameAliases.Should().Contain("中国工商银行股份有限公司");
     }
+
+    private async Task<Guid> RecordSnapshot(string source)
+    {
+        var record = new EquityDirectorySourceRecord
+        {
+            Source = source,
+            SourceRecordKey = "snapshot",
+            PayloadJson = "{}",
+            PayloadHash = new string('a', 64),
+        };
+        DbContext.Add(record);
+        DbContext.Add(
+            new EquityDirectorySnapshotState
+            {
+                Source = source,
+                SourceRecordKey = "snapshot",
+                SourceRecord = record,
+                ObservedAt = new DateTime(2026, 12, 30, 0, 0, 0, DateTimeKind.Utc),
+            }
+        );
+        await DbContext.SaveChangesAsync();
+        DbContext.ChangeTracker.Clear();
+        return record.Id;
+    }
+
+    private static EquityDirectoryListingInput CanadianInput(
+        string ticker,
+        string issuerKey,
+        string securityKey,
+        string listingKey,
+        Guid? provenSecurityId,
+        DateOnly listedOn,
+        Guid? snapshotId = null,
+        Guid? expectedFormerIssuerId = null
+    ) =>
+        new()
+        {
+            Source = "canadian-equity-directory",
+            DirectorySnapshotId = snapshotId,
+            SourceIssuerIdentifier = issuerKey,
+            SourceSecurityIdentifier = securityKey,
+            SourceListingIdentifier = listingKey,
+            ProvenSecurityId = provenSecurityId,
+            ExpectedFormerIssuerId = expectedFormerIssuerId,
+            IssuerName = ticker + " Corp.",
+            ListedOn = listedOn,
+            Ticker = ticker,
+            MarketIdentifierCode = "XTSE",
+            MarketCountryCode = "CA",
+            TradingCurrency = "CAD",
+            QuoteUnitMultiplier = 1m,
+            SourceUrl = "https://www.tsx.com/listings/" + ticker,
+            PayloadJson = JsonConvert.SerializeObject(
+                new
+                {
+                    ticker,
+                    issuerKey,
+                    listedOn,
+                }
+            ),
+        };
+
+    [Fact]
+    public async Task RestatedAdmissionDate_NearRecordedSuccession_PreservesOriginalListedOn()
+    {
+        var us = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "BIP",
+            Name: "Brookfield Infrastructure Partners Inc.",
+            Cusip: "11275T101"
+        );
+        us.Cik = "2155396";
+        DbContext.Add(us);
+        await DbContext.SaveChangesAsync();
+        var securityId = us.Presentation.Listing.EquitySecurityId;
+        await using var services = Services();
+        var importer = Importer(services);
+        var originalDate = new DateOnly(2009, 9, 10);
+        var listingId = await importer.ImportListing(
+            CanadianInput(
+                "BIP",
+                "tmx:BRO0028",
+                "figi:share-bip",
+                "figi:line-bip",
+                securityId,
+                originalDate
+            )
+        );
+        DbContext.Add(
+            new EquityIssuerSuccession
+            {
+                EquityIssuerId = us.Id,
+                PredecessorCik = "1406234",
+                SuccessorCik = "0002155396",
+                Ticker = "BIP",
+                HandoverOn = new DateOnly(2026, 11, 20),
+                ReleasedCusip = "G16252101",
+            }
+        );
+        await DbContext.SaveChangesAsync();
+        DbContext.ChangeTracker.Clear();
+
+        // Both a venue date shortly after HandoverOn and one shortly before it (SEC lag) are accepted.
+        var afterHandover = CanadianInput(
+            "BIP",
+            "tmx:X-1738",
+            "figi:share-bip",
+            "figi:line-bip",
+            securityId,
+            new DateOnly(2026, 11, 23)
+        );
+        (await importer.ImportListing(afterHandover)).Should().Be(listingId);
+
+        var beforeHandover = CanadianInput(
+            "BIP",
+            "tmx:X-1738",
+            "figi:share-bip",
+            "figi:line-bip",
+            securityId,
+            new DateOnly(2026, 11, 18)
+        );
+        (await importer.ImportListing(beforeHandover)).Should().Be(listingId);
+
+        DbContext.ChangeTracker.Clear();
+        var listing = await DbContext.Set<EquityListing>().SingleAsync(row => row.Id == listingId);
+        listing.ListedOn.Should().Be(originalDate);
+        (
+            await DbContext
+                .Set<EquityIssuerSourceIdentifier>()
+                .SingleAsync(row =>
+                    row.Source == "canadian-equity-directory" && row.Identifier == "tmx:X-1738"
+                )
+        )
+            .EquityIssuerId.Should()
+            .Be(us.Id);
+    }
+
+    [Fact]
+    public async Task RestatedAdmissionDate_RefusedWhenSuccessionDoesNotProveContinuation()
+    {
+        var us = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "BIP",
+            Name: "Brookfield Infrastructure Partners Inc.",
+            Cusip: "11275T101"
+        );
+        us.Cik = "2155396";
+        var sibling = new EquitySecurity
+        {
+            Issuer = us,
+            IdentitySourceUrl = "https://example.org/pref",
+        };
+        us.Securities.Add(sibling);
+        DbContext.Add(us);
+        await DbContext.SaveChangesAsync();
+        var presentationSecurityId = us.Presentation.Listing.EquitySecurityId;
+        await using var services = Services();
+        var importer = Importer(services);
+        var originalDate = new DateOnly(2009, 9, 10);
+        await importer.ImportListing(
+            CanadianInput(
+                "BIP",
+                "tmx:BRO0028",
+                "figi:share-bip",
+                "figi:line-bip",
+                presentationSecurityId,
+                originalDate
+            )
+        );
+        await importer.ImportListing(
+            CanadianInput(
+                "BIP.PR.A",
+                "tmx:BRO0028",
+                "figi:share-pref",
+                "figi:line-pref",
+                sibling.Id,
+                originalDate
+            )
+        );
+
+        // No succession yet: refused.
+        var restated = () =>
+            importer.ImportListing(
+                CanadianInput(
+                    "BIP",
+                    "tmx:BRO0028",
+                    "figi:share-bip",
+                    "figi:line-bip",
+                    presentationSecurityId,
+                    new DateOnly(2026, 11, 23)
+                )
+            );
+        await restated.Should().ThrowAsync<InvalidDataException>().WithMessage("*admission date*");
+
+        // Record a succession with a different CIK first: refused.
+        DbContext.Add(
+            new EquityIssuerSuccession
+            {
+                EquityIssuerId = us.Id,
+                PredecessorCik = "1406234",
+                SuccessorCik = "9999999",
+                Ticker = "BIP",
+                HandoverOn = new DateOnly(2026, 11, 20),
+            }
+        );
+        await DbContext.SaveChangesAsync();
+        DbContext.ChangeTracker.Clear();
+        await restated.Should().ThrowAsync<InvalidDataException>().WithMessage("*admission date*");
+
+        // Succession HandoverOn on or before the recorded admission date: refused.
+        var storedSuccession = await DbContext.Set<EquityIssuerSuccession>().SingleAsync();
+        storedSuccession.SuccessorCik = "2155396";
+        storedSuccession.HandoverOn = originalDate;
+        await DbContext.SaveChangesAsync();
+        DbContext.ChangeTracker.Clear();
+        var nearOldHandover = () =>
+            importer.ImportListing(
+                CanadianInput(
+                    "BIP",
+                    "tmx:BRO0028",
+                    "figi:share-bip",
+                    "figi:line-bip",
+                    presentationSecurityId,
+                    originalDate.AddDays(3)
+                )
+            );
+        await nearOldHandover
+            .Should()
+            .ThrowAsync<InvalidDataException>()
+            .WithMessage("*admission date*");
+
+        // Restore valid HandoverOn, then test outside 30-day window, earlier date, missing ProvenSecurityId, and sibling security.
+        storedSuccession = await DbContext.Set<EquityIssuerSuccession>().SingleAsync();
+        storedSuccession.HandoverOn = new DateOnly(2026, 11, 20);
+        await DbContext.SaveChangesAsync();
+        DbContext.ChangeTracker.Clear();
+
+        var outsideWindow = () =>
+            importer.ImportListing(
+                CanadianInput(
+                    "BIP",
+                    "tmx:BRO0028",
+                    "figi:share-bip",
+                    "figi:line-bip",
+                    presentationSecurityId,
+                    new DateOnly(2026, 12, 21)
+                )
+            );
+        await outsideWindow
+            .Should()
+            .ThrowAsync<InvalidDataException>()
+            .WithMessage("*admission date*");
+
+        var earlierDate = () =>
+            importer.ImportListing(
+                CanadianInput(
+                    "BIP",
+                    "tmx:BRO0028",
+                    "figi:share-bip",
+                    "figi:line-bip",
+                    presentationSecurityId,
+                    new DateOnly(2008, 1, 1)
+                )
+            );
+        await earlierDate
+            .Should()
+            .ThrowAsync<InvalidDataException>()
+            .WithMessage("*admission date*");
+
+        var withoutProvenSecurity = () =>
+            importer.ImportListing(
+                CanadianInput(
+                    "BIP",
+                    "tmx:BRO0028",
+                    "figi:share-bip",
+                    "figi:line-bip",
+                    provenSecurityId: null,
+                    new DateOnly(2026, 11, 23)
+                )
+            );
+        await withoutProvenSecurity
+            .Should()
+            .ThrowAsync<InvalidDataException>()
+            .WithMessage("*admission date*");
+
+        var nonPresentationSecurity = () =>
+            importer.ImportListing(
+                CanadianInput(
+                    "BIP.PR.A",
+                    "tmx:BRO0028",
+                    "figi:share-pref",
+                    "figi:line-pref",
+                    sibling.Id,
+                    new DateOnly(2026, 11, 23)
+                )
+            );
+        await nonPresentationSecurity
+            .Should()
+            .ThrowAsync<InvalidDataException>()
+            .WithMessage("*admission date*");
+    }
+
+    [Fact]
+    public async Task ExpectedFormerIssuerId_ReassignsSourceKeyWithoutMergingIssuers()
+    {
+        var former = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "VBNK",
+            Name: "VersaBank",
+            Cusip: "92512J106"
+        );
+        former.Cik = "1690639";
+        former.Presentation.Listing.Active = false;
+        former.Presentation.Listing.DelistedOn = new DateOnly(2026, 11, 17);
+        var successor = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "VRSA",
+            Name: "Versa Bancorp",
+            Cusip: "92511X106"
+        );
+        successor.Cik = "2100848";
+        DbContext.AddRange(former, successor);
+        await DbContext.SaveChangesAsync();
+        var oldEvidence = new EquityDirectorySourceRecord
+        {
+            Source = "canadian-equity-directory",
+            SourceRecordKey = "old",
+            PayloadJson = "{}",
+            PayloadHash = new string('b', 64),
+        };
+        DbContext.Add(oldEvidence);
+        DbContext.Add(
+            new EquityIssuerSourceIdentifier
+            {
+                EquityIssuerId = former.Id,
+                Source = "canadian-equity-directory",
+                Identifier = "tmx:PAC0028",
+                SourceRecord = oldEvidence,
+            }
+        );
+        await DbContext.SaveChangesAsync();
+        DbContext.ChangeTracker.Clear();
+        var snapshotId = await RecordSnapshot("canadian-equity-directory");
+        var successorSecurityId = successor.Presentation.Listing.EquitySecurityId;
+        await using var services = Services();
+        var importer = Importer(services);
+
+        var listingId = await importer.ImportListing(
+            CanadianInput(
+                "VRSA",
+                "tmx:PAC0028",
+                "figi:share-vrsa",
+                "figi:line-vrsa",
+                successorSecurityId,
+                new DateOnly(2013, 8, 27),
+                snapshotId,
+                expectedFormerIssuerId: former.Id
+            )
+        );
+
+        DbContext.ChangeTracker.Clear();
+        var listing = await DbContext
+            .Set<EquityListing>()
+            .Include(row => row.Security)
+            .SingleAsync(row => row.Id == listingId);
+        listing.Security.EquityIssuerId.Should().Be(successor.Id);
+        listing.ListedOn.Should().Be(new DateOnly(2013, 8, 27));
+        var binding = await DbContext
+            .Set<EquityIssuerSourceIdentifier>()
+            .SingleAsync(row =>
+                row.Source == "canadian-equity-directory" && row.Identifier == "tmx:PAC0028"
+            );
+        binding.EquityIssuerId.Should().Be(successor.Id);
+        binding.SourceRecordId.Should().NotBe(oldEvidence.Id);
+        var formerAfter = await new EquityIssuerRepository(DbContext).Get(former.Id);
+        formerAfter.Name.Should().Be("VersaBank");
+        formerAfter.Cik.Should().Be("1690639");
+        formerAfter.Securities.Should().ContainSingle().Which.Cusip.Should().Be("92512J106");
+        (await DbContext.Set<EquityIssuerSuccession>().CountAsync()).Should().Be(0);
+
+        // Next pass without ExpectedFormerIssuerId is read as unchanged on the successor.
+        var nextPass = CanadianInput(
+            "VRSA",
+            "tmx:PAC0028",
+            "figi:share-vrsa",
+            "figi:line-vrsa",
+            successorSecurityId,
+            new DateOnly(2013, 8, 27),
+            snapshotId
+        );
+        var unchanged = await importer.ReadUnchanged([nextPass]);
+        unchanged.Should().ContainKey(nextPass);
+        unchanged[nextPass].Should().Be(successor.Id);
+    }
+
+    [Fact]
+    public async Task ExpectedFormerIssuerId_RefusedAndRolledBack_WhenAnyGuardFails()
+    {
+        var former = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "VBNK",
+            Name: "VersaBank",
+            Cusip: "92512J106"
+        );
+        var successor = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "VRSA",
+            Name: "Versa Bancorp",
+            Cusip: "92511X106"
+        );
+        var noCusipSuccessor = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "NOCU",
+            Name: "No Cusip Corp",
+            Cusip: null
+        );
+        DbContext.AddRange(former, successor, noCusipSuccessor);
+        await DbContext.SaveChangesAsync();
+        var oldEvidence = new EquityDirectorySourceRecord
+        {
+            Source = "canadian-equity-directory",
+            SourceRecordKey = "old",
+            PayloadJson = "{}",
+            PayloadHash = new string('c', 64),
+        };
+        DbContext.Add(oldEvidence);
+        DbContext.Add(
+            new EquityIssuerSourceIdentifier
+            {
+                EquityIssuerId = former.Id,
+                Source = "canadian-equity-directory",
+                Identifier = "tmx:PAC0028",
+                SourceRecord = oldEvidence,
+            }
+        );
+        await DbContext.SaveChangesAsync();
+        DbContext.ChangeTracker.Clear();
+        var successorSecurityId = successor.Presentation.Listing.EquitySecurityId;
+        var noCusipSecurityId = noCusipSuccessor.Presentation.Listing.EquitySecurityId;
+        await using var services = Services();
+        var importer = Importer(services);
+
+        // Missing DirectorySnapshotId or ConfirmedIssuerByBothSources fails input validation before any write.
+        var missingSnapshot = () =>
+            importer.ImportListing(
+                CanadianInput(
+                    "VRSA",
+                    "tmx:PAC0028",
+                    "figi:share-vrsa",
+                    "figi:line-vrsa",
+                    successorSecurityId,
+                    new DateOnly(2013, 8, 27),
+                    snapshotId: null,
+                    expectedFormerIssuerId: former.Id
+                )
+            );
+        await missingSnapshot.Should().ThrowAsync<InvalidDataException>();
+
+        var confirmedWithReassignment = CanadianInput(
+            "VRSA",
+            "tmx:PAC0028",
+            "figi:share-vrsa",
+            "figi:line-vrsa",
+            successorSecurityId,
+            new DateOnly(2013, 8, 27),
+            snapshotId: Guid.NewGuid(),
+            expectedFormerIssuerId: former.Id
+        );
+        confirmedWithReassignment.ConfirmedIssuerByBothSources = true;
+        var confirmedReassignment = () => importer.ImportListing(confirmedWithReassignment);
+        await confirmedReassignment.Should().ThrowAsync<InvalidDataException>();
+
+        // Random DirectorySnapshotId with no SnapshotState in DB is refused.
+        var unrecordedSnapshot = () =>
+            importer.ImportListing(
+                CanadianInput(
+                    "VRSA",
+                    "tmx:PAC0028",
+                    "figi:share-vrsa",
+                    "figi:line-vrsa",
+                    successorSecurityId,
+                    new DateOnly(2013, 8, 27),
+                    snapshotId: Guid.NewGuid(),
+                    expectedFormerIssuerId: former.Id
+                )
+            );
+        await unrecordedSnapshot
+            .Should()
+            .ThrowAsync<InvalidDataException>()
+            .WithMessage("*conflicting issuers*");
+
+        var snapshotId = await RecordSnapshot("canadian-equity-directory");
+
+        // Omitting ExpectedFormerIssuerId still refuses an inferred merge.
+        var withoutExpected = () =>
+            importer.ImportListing(
+                CanadianInput(
+                    "VRSA",
+                    "tmx:PAC0028",
+                    "figi:share-vrsa",
+                    "figi:line-vrsa",
+                    successorSecurityId,
+                    new DateOnly(2013, 8, 27),
+                    snapshotId,
+                    expectedFormerIssuerId: null
+                )
+            );
+        await withoutExpected
+            .Should()
+            .ThrowAsync<InvalidDataException>()
+            .WithMessage("*conflicting issuers*");
+
+        // Former issuer still has an active listing on US market: refused.
+        var formerStillActive = () =>
+            importer.ImportListing(
+                CanadianInput(
+                    "VRSA",
+                    "tmx:PAC0028",
+                    "figi:share-vrsa",
+                    "figi:line-vrsa",
+                    successorSecurityId,
+                    new DateOnly(2013, 8, 27),
+                    snapshotId,
+                    expectedFormerIssuerId: former.Id
+                )
+            );
+        await formerStillActive
+            .Should()
+            .ThrowAsync<InvalidDataException>()
+            .WithMessage("*conflicting issuers*");
+
+        // Deactivate former issuer's listing, then test stale ExpectedFormerIssuerId and no-CUSIP successor.
+        var formerListing = await DbContext
+            .Set<EquityListing>()
+            .SingleAsync(row => row.Id == former.Presentation.EquityListingId);
+        formerListing.Active = false;
+        await DbContext.SaveChangesAsync();
+        DbContext.ChangeTracker.Clear();
+
+        var staleFormer = () =>
+            importer.ImportListing(
+                CanadianInput(
+                    "VRSA",
+                    "tmx:PAC0028",
+                    "figi:share-vrsa",
+                    "figi:line-vrsa",
+                    successorSecurityId,
+                    new DateOnly(2013, 8, 27),
+                    snapshotId,
+                    expectedFormerIssuerId: Guid.NewGuid()
+                )
+            );
+        await staleFormer
+            .Should()
+            .ThrowAsync<InvalidDataException>()
+            .WithMessage("*conflicting issuers*");
+
+        var noCusip = () =>
+            importer.ImportListing(
+                CanadianInput(
+                    "NOCU",
+                    "tmx:PAC0028",
+                    "figi:share-nocu",
+                    "figi:line-nocu",
+                    noCusipSecurityId,
+                    new DateOnly(2013, 8, 27),
+                    snapshotId,
+                    expectedFormerIssuerId: former.Id
+                )
+            );
+        await noCusip
+            .Should()
+            .ThrowAsync<InvalidDataException>()
+            .WithMessage("*conflicting issuers*");
+
+        // Another candidate (ProvenIssuerId) pointing to a third issuer refuses.
+        var thirdCandidate = CanadianInput(
+            "VRSA",
+            "tmx:PAC0028",
+            "figi:share-vrsa",
+            "figi:line-vrsa",
+            successorSecurityId,
+            new DateOnly(2013, 8, 27),
+            snapshotId,
+            expectedFormerIssuerId: former.Id
+        );
+        thirdCandidate.ProvenIssuerId = noCusipSuccessor.Id;
+        var conflictingCandidate = () => importer.ImportListing(thirdCandidate);
+        await conflictingCandidate
+            .Should()
+            .ThrowAsync<InvalidDataException>()
+            .WithMessage("*conflicting issuers*");
+
+        // Binding remained untouched on the former issuer across all refusals.
+        DbContext.ChangeTracker.Clear();
+        var binding = await DbContext
+            .Set<EquityIssuerSourceIdentifier>()
+            .SingleAsync(row =>
+                row.Source == "canadian-equity-directory" && row.Identifier == "tmx:PAC0028"
+            );
+        binding.EquityIssuerId.Should().Be(former.Id);
+        binding.SourceRecordId.Should().Be(oldEvidence.Id);
+    }
 }

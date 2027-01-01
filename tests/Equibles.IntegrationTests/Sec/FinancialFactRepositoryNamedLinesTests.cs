@@ -19,13 +19,14 @@ namespace Equibles.IntegrationTests.Sec;
 public class FinancialFactRepositoryNamedLinesTests(ParadeDbFixture fixture)
     : ParadeDbMcpTestBase(fixture)
 {
-    // One figure on every line makes each operating income equal to an expense total.
+    // One figure on every standard line makes each operating income equal to an expense total.
+    // These are SEC filings, so no regulator-specific line is admissible in any of them.
     private const string OneFigure = "one-figure";
 
     // The same without the lines that show expenses by function, so its IFRS cost of sales is no whole cost either.
     private const string ByNature = "by-nature";
 
-    // Operating incomes of their own, filed last: nothing here is refused.
+    // Operating incomes of their own, filed last: all standard lines stand.
     private const string Sound = "sound";
 
     private static readonly DateOnly BeforeSound = new(2025, 12, 31);
@@ -50,7 +51,13 @@ public class FinancialFactRepositoryNamedLinesTests(ParadeDbFixture fixture)
         var stored = await Read(repository.GetByIssuerId(issuerId));
         var whole = await Read(repository.GetConsolidatedByIssuerId(issuerId));
 
+        var regulatorLines = lines
+            .Where(line => RegulatorBalances.IsReserved(line.Taxonomy, line.Tag))
+            .Select(line => line.Id)
+            .ToHashSet();
+        whole.Should().NotContain(fact => regulatorLines.Contains(fact.Line));
         stored
+            .Where(fact => !regulatorLines.Contains(fact.Line))
             .Except(whole)
             .Select(fact => (fact.Filing, tagById[fact.Line]))
             .Should()
@@ -112,6 +119,100 @@ public class FinancialFactRepositoryNamedLinesTests(ParadeDbFixture fixture)
         await DbContext.SaveChangesAsync();
 
         (await Incomes()).Should().Equal("fy2019");
+    }
+
+    [Fact]
+    public async Task Consolidated_OfNamedLinesWithWarmCatalog_MatchesColdFallbackAcrossRepositoriesAndKnownOn()
+    {
+        var (issuerId, lines) = await Seed();
+        using var catalog = await WarmCatalogAsync();
+        var cold = new FinancialFactRepository(DbContext);
+        var warm = new FinancialFactRepository(DbContext, catalog);
+        var warmStatement = new StatementFactRepository(DbContext, catalog);
+
+        var coldWhole = await Read(cold.GetConsolidatedByIssuerId(issuerId));
+        var warmWhole = await Read(warm.GetConsolidatedByIssuerId(issuerId));
+        warmWhole.Should().Equal(coldWhole);
+        (await Read(warmStatement.GetConsolidatedByIssuerId(issuerId))).Should().Equal(coldWhole);
+
+        var operatingIncomeLines = lines
+            .Where(line => line.Tag is "OperatingIncomeLoss" or "ProfitLossFromOperatingActivities")
+            .ToList();
+        warm.GetConsolidatedByIssuerId(issuerId, operatingIncomeLines)
+            .ToQueryString()
+            .Should()
+            .NotContain("\"FinancialConcept\"");
+        var coldNamed = await Read(cold.GetConsolidatedByIssuerId(issuerId, operatingIncomeLines));
+        (await Read(warm.GetConsolidatedByIssuerId(issuerId, operatingIncomeLines)))
+            .Should()
+            .Equal(coldNamed);
+        (await Read(warm.GetConsolidatedByIssuerIds([issuerId], operatingIncomeLines)))
+            .Should()
+            .Equal(coldNamed);
+        (await Read(warmStatement.GetConsolidatedByIssuerId(issuerId, operatingIncomeLines)))
+            .Should()
+            .Equal(coldNamed);
+
+        var coldAsOf = await Read(
+            cold.KnownOn(BeforeSound).GetConsolidatedByIssuerId(issuerId, operatingIncomeLines)
+        );
+        (
+            await Read(
+                warm.KnownOn(BeforeSound).GetConsolidatedByIssuerId(issuerId, operatingIncomeLines)
+            )
+        )
+            .Should()
+            .Equal(coldAsOf);
+    }
+
+    [Fact]
+    public async Task Consolidated_WithWarmCatalogMissingOperatingIncome_FallsBackWhenConceptInsertedLater()
+    {
+        var issuer = new EquityIssuer { Name = "VICI" };
+        var revenue = Concept(FactTaxonomy.UsGaap, "Revenues");
+        var costs = Concept(FactTaxonomy.UsGaap, "OperatingCostsAndExpenses");
+        DbContext.AddRange(issuer, revenue, costs);
+        Add(issuer, revenue, "fy2019", 894_798m, filed: new DateOnly(2020, 2, 20));
+        Add(issuer, costs, "fy2019", 52_299m, filed: new DateOnly(2020, 2, 20));
+        Add(issuer, revenue, "fy2020", 1_225_574m, filed: new DateOnly(2021, 2, 18));
+        Add(issuer, costs, "fy2020", 321_018m, filed: new DateOnly(2021, 2, 18));
+        await DbContext.SaveChangesAsync();
+
+        // Warm catalog BEFORE OperatingIncomeLoss exists: incomeIds is empty, so the repository
+        // must fall back to the SQL concept subqueries rather than binding an empty array.
+        using var catalog = await WarmCatalogAsync();
+        var warmFacts = new FinancialFactRepository(DbContext, catalog);
+
+        var income = Concept(FactTaxonomy.UsGaap, "OperatingIncomeLoss");
+        DbContext.Add(income);
+        Add(issuer, income, "fy2019", 842_499m, filed: new DateOnly(2020, 2, 20));
+        Add(issuer, income, "fy2020", 321_018m, filed: new DateOnly(2021, 2, 18));
+        await DbContext.SaveChangesAsync();
+
+        var line = await new FinancialConceptRepository(DbContext).Resolve(
+            [FactTaxonomy.UsGaap],
+            ["OperatingIncomeLoss"]
+        );
+        var filings = (await Read(warmFacts.GetConsolidatedByIssuerId(issuer.Id, line))).Select(
+            fact => fact.Filing
+        );
+        filings.Should().Equal("fy2019");
+    }
+
+    private async Task<FinancialConceptCatalog> WarmCatalogAsync()
+    {
+        var catalog = new FinancialConceptCatalog(async ct =>
+        {
+            await using var ctx = Fixture.CreateDbContext();
+            var taxonomies = FinancialConceptCatalog.StandardTaxonomies;
+            return await ctx.Set<FinancialConcept>()
+                .AsNoTracking()
+                .Where(c => taxonomies.Contains(c.Taxonomy))
+                .Select(c => new ConceptKey(c.Id, c.Taxonomy, c.Tag))
+                .ToListAsync(ct);
+        });
+        _ = await catalog.GetSnapshotAsync();
+        return catalog;
     }
 
     private async Task<(Guid IssuerId, List<ConceptKey> Lines)> Seed()
