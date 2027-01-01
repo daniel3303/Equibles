@@ -334,6 +334,139 @@ public static class CuratedSeriesRegistry
             "SAAR",
             "https://www150.statcan.gc.ca/t1/tbl1/en/tv.action?pid=3610010401"
         ),
+        // The figure each other scheduled Statistics Canada release leads with.
+        Canadian(
+            "STATCAN-V1446859483",
+            IndicatorSource.StatisticsCanada,
+            "1446859483",
+            "Retail Sales for Canada",
+            FredSeriesCategory.GdpAndOutput,
+            "M",
+            "Thousands of Canadian Dollars",
+            "SA",
+            "https://www150.statcan.gc.ca/t1/tbl1/en/tv.action?pid=2010005601"
+        ),
+        Canadian(
+            "STATCAN-V87008984",
+            IndicatorSource.StatisticsCanada,
+            "87008984",
+            "Merchandise Trade Balance for Canada",
+            FredSeriesCategory.GdpAndOutput,
+            "M",
+            "Millions of Canadian Dollars",
+            "SA",
+            "https://www150.statcan.gc.ca/t1/tbl1/en/tv.action?pid=1210001101"
+        ),
+        Canadian(
+            "STATCAN-V1675119645",
+            IndicatorSource.StatisticsCanada,
+            "1675119645",
+            "Value of Building Permits for Canada",
+            FredSeriesCategory.Housing,
+            "M",
+            "Thousands of Canadian Dollars",
+            "SA",
+            "https://www150.statcan.gc.ca/t1/tbl1/en/tv.action?pid=3410029201"
+        ),
+        Canadian(
+            "STATCAN-V800450",
+            IndicatorSource.StatisticsCanada,
+            "800450",
+            "Manufacturing Sales for Canada",
+            FredSeriesCategory.GdpAndOutput,
+            "M",
+            "Thousands of Canadian Dollars",
+            "SA",
+            "https://www150.statcan.gc.ca/t1/tbl1/en/tv.action?pid=1610004701"
+        ),
+        Canadian(
+            "STATCAN-V1545665354",
+            IndicatorSource.StatisticsCanada,
+            "1545665354",
+            "Wholesale Sales for Canada, Excluding Petroleum, Oilseed and Grain",
+            FredSeriesCategory.GdpAndOutput,
+            "M",
+            "Thousands of Canadian Dollars",
+            "SA",
+            "https://www150.statcan.gc.ca/t1/tbl1/en/tv.action?pid=2010007401"
+        ),
+        Canadian(
+            "STATCAN-V1230995983",
+            IndicatorSource.StatisticsCanada,
+            "1230995983",
+            "Industrial Product Price Index for Canada",
+            FredSeriesCategory.Inflation,
+            "M",
+            "Index January 2020=100",
+            "NSA",
+            "https://www150.statcan.gc.ca/t1/tbl1/en/tv.action?pid=1810026501"
+        ),
+        Canadian(
+            "STATCAN-V79310773",
+            IndicatorSource.StatisticsCanada,
+            "79310773",
+            "Payroll Employment for Canada",
+            FredSeriesCategory.Employment,
+            "M",
+            "Persons",
+            "SA",
+            "https://www150.statcan.gc.ca/t1/tbl1/en/tv.action?pid=1410022301"
+        ),
+        Canadian(
+            "STATCAN-V1705315926",
+            IndicatorSource.StatisticsCanada,
+            "1705315926",
+            "Investment in Building Construction for Canada",
+            FredSeriesCategory.GdpAndOutput,
+            "M",
+            "Canadian Dollars",
+            "SA",
+            "https://www150.statcan.gc.ca/t1/tbl1/en/tv.action?pid=3410029301"
+        ),
+        Canadian(
+            "STATCAN-V61915649",
+            IndicatorSource.StatisticsCanada,
+            "61915649",
+            "Net Foreign Investment in Canadian Securities",
+            FredSeriesCategory.Market,
+            "M",
+            "Millions of Canadian Dollars",
+            "NSA",
+            "https://www150.statcan.gc.ca/t1/tbl1/en/tv.action?pid=3610002801"
+        ),
+        Canadian(
+            "STATCAN-V1409153",
+            IndicatorSource.StatisticsCanada,
+            "1409153",
+            "Labour Productivity of Canadian Businesses",
+            FredSeriesCategory.GdpAndOutput,
+            "Q",
+            "Index 2017=100",
+            "SA",
+            "https://www150.statcan.gc.ca/t1/tbl1/en/tv.action?pid=3610020601"
+        ),
+        Canadian(
+            "STATCAN-V61915304",
+            IndicatorSource.StatisticsCanada,
+            "61915304",
+            "Current Account Balance for Canada",
+            FredSeriesCategory.GdpAndOutput,
+            "Q",
+            "Millions of Canadian Dollars",
+            "SA",
+            "https://www150.statcan.gc.ca/t1/tbl1/en/tv.action?pid=3610001801"
+        ),
+        Canadian(
+            "STATCAN-V61916596",
+            IndicatorSource.StatisticsCanada,
+            "61916596",
+            "Net International Investment Position of Canada",
+            FredSeriesCategory.GdpAndOutput,
+            "Q",
+            "Millions of Canadian Dollars",
+            "NSA",
+            "https://www150.statcan.gc.ca/t1/tbl1/en/tv.action?pid=3610048501"
+        ),
     ]);
 
     private static CuratedSeries Canadian(
