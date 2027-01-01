@@ -447,11 +447,11 @@ public class InsiderFilingFamilyTests(ParadeDbFixture fixture) : ParadeDbMcpTest
             context,
             new DateOnly(2026, 9, 30),
             [issuer.Id],
-            new HashSet<string>(),
+            new Dictionary<string, string>(),
             new Dictionary<Guid, List<Equibles.CorporateActions.Data.Models.StockSplit>>(),
             CancellationToken.None
         );
-        shares[issuer.Id].Should().Be(110_496 + 1_152_070);
+        shares[issuer.Id].Shares.Should().Be(110_496 + 1_152_070);
     }
 
     [Fact]

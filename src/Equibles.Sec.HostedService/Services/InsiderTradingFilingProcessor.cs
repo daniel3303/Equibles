@@ -674,7 +674,10 @@ public class InsiderTradingFilingProcessor : IFilingProcessor
             .GetByAccessionNumber(filing.AccessionNumber)
             .FirstOrDefaultAsync();
         if (stored is { CaptureStatus: InsiderFilingCaptureStatus.Captured, ContentId: not null })
+        {
+            InsiderFilingParser.StampHoldingAttribution(stored, root);
             return;
+        }
 
         var rawBytes = Encoding.UTF8.GetBytes(root.ToString(SaveOptions.DisableFormatting));
         var compressed = GzipCompressor.Compress(rawBytes);
@@ -685,26 +688,16 @@ public class InsiderTradingFilingProcessor : IFilingProcessor
             "application/gzip"
         );
 
-        if (stored == null)
-        {
-            filingRepository.Add(
-                new InsiderFiling
-                {
-                    AccessionNumber = filing.AccessionNumber,
-                    FilingForm = InsiderFilingParser.ParseOwnershipForm(filing.Form),
-                    Content = file,
-                    UncompressedSize = rawBytes.Length,
-                    CaptureStatus = InsiderFilingCaptureStatus.Captured,
-                }
-            );
-        }
-        else
-        {
-            stored.FilingForm = InsiderFilingParser.ParseOwnershipForm(filing.Form);
-            stored.Content = file;
-            stored.UncompressedSize = rawBytes.Length;
-            stored.CaptureStatus = InsiderFilingCaptureStatus.Captured;
-        }
+        var isNew = stored == null;
+        stored ??= new InsiderFiling { AccessionNumber = filing.AccessionNumber };
+        stored.FilingForm = InsiderFilingParser.ParseOwnershipForm(filing.Form);
+        stored.Content = file;
+        stored.UncompressedSize = rawBytes.Length;
+        stored.CaptureStatus = InsiderFilingCaptureStatus.Captured;
+        InsiderFilingParser.StampHoldingAttribution(stored, root);
+        // Added once its file is attached: a file attached to a tracked row is taken for a stored one.
+        if (isNew)
+            filingRepository.Add(stored);
     }
 
     // Returns the parsed ownership root, or (null, reason) when the content is

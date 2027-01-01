@@ -1,5 +1,5 @@
-using Equibles.InsiderTrading.Data;
 using Equibles.InsiderTrading.Data.Models;
+using Equibles.InsiderTrading.Repositories.Holdings;
 
 namespace Equibles.InsiderTrading.BusinessLogic;
 
@@ -155,7 +155,7 @@ public sealed class InsiderFamilyReconciliation
             var trade in trades.Where(row =>
                 row.SecurityKind == InsiderSecurityKind.NonDerivative
                 && row.FiledSharesAfter != null
-                && InsiderOwnershipNature.NamesHolder(row)
+                && NamesHolder(row)
             )
         )
         {
@@ -469,7 +469,7 @@ public sealed class InsiderFamilyReconciliation
     private static decimal Shares(InsiderTransaction row) => row.FiledShares ?? row.Shares;
 
     private static HolderIdentity Holder(InsiderTransaction row) =>
-        new(row.OwnershipNature, InsiderOwnershipNature.Normalize(row.NatureOfOwnership));
+        new(row.OwnershipNature, InsiderHolderNames.Holder(row.NatureOfOwnership));
 
     private static (InsiderSecurityKind Table, string Title) Security(InsiderTransaction row) =>
         (row.SecurityKind, Title(row));
@@ -498,14 +498,11 @@ public sealed class InsiderFamilyReconciliation
         );
 
     private static string Title(InsiderTransaction row) =>
-        string.Join(
-                ' ',
-                (row.SecurityTitle ?? string.Empty).Split(
-                    (char[])null,
-                    StringSplitOptions.RemoveEmptyEntries
-                )
-            )
-            .ToUpperInvariant();
+        InsiderHolderNames.Words(row.SecurityTitle);
+
+    // Indirect rows that only point at a footnote can be several holders under one text.
+    private static bool NamesHolder(InsiderTransaction row) =>
+        row.OwnershipNature == OwnershipNature.Direct || Holder(row).Nature.Length > 0;
 
     private sealed record HolderIdentity(OwnershipNature Ownership, string Nature);
 

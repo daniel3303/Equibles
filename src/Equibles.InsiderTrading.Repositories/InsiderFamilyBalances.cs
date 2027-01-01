@@ -1,5 +1,5 @@
-using Equibles.InsiderTrading.Data;
 using Equibles.InsiderTrading.Data.Models;
+using Equibles.InsiderTrading.Repositories.Holdings;
 using Equibles.InsiderTrading.Repositories.Models;
 
 namespace Equibles.InsiderTrading.Repositories;
@@ -16,26 +16,48 @@ internal static class InsiderFamilyBalances
 
     public static InsiderPositionClosings Resolve(IReadOnlyCollection<InsiderTransaction> rows)
     {
-        var filings = rows.GroupBy(row => row.AccessionNumber)
-            .Select(filing => filing.ToList())
+        var filings = InFilingOrder(
+            rows.GroupBy(row => row.AccessionNumber).Select(filing => filing.ToList())
+        );
+        if (filings.Count < 2)
+            return InsiderPositionBalances.Resolve(rows);
+        var resolved = filings.Select(filing => InsiderPositionBalances.Resolve(filing)).ToList();
+        var closings = Combine(
+            resolved.Select((filing, index) => (filing.Rows, filings[index])).ToList()
+        );
+        return closings with
+        {
+            IndirectAmbiguous =
+                closings.IndirectAmbiguous || resolved.Any(filing => filing.IndirectAmbiguous),
+        };
+    }
+
+    /// <summary>The original first, then its amendments as they were filed.</summary>
+    public static List<List<InsiderTransaction>> InFilingOrder(
+        IEnumerable<List<InsiderTransaction>> filings
+    ) =>
+        filings
             .OrderBy(filing => filing[0].IsAmendment)
             .ThenBy(filing => filing.Min(row => row.FilingDate))
             .ThenBy(filing => filing[0].AccessionNumber, StringComparer.Ordinal)
             .ToList();
-        if (filings.Count < 2)
-            return InsiderPositionBalances.Resolve(rows);
 
-        var first = InsiderPositionBalances.Resolve(filings[0]);
-        var ambiguous = first.IndirectAmbiguous;
-        var closings = first.Rows;
-        var earlier = new List<InsiderTransaction>(filings[0]);
+    /// <summary>
+    /// The closing rows that count among those the filings of one family close at, given in
+    /// <see cref="InFilingOrder"/> each with all of its rows.
+    /// </summary>
+    public static InsiderPositionClosings Combine(
+        IReadOnlyList<(List<InsiderTransaction> Closings, List<InsiderTransaction> Rows)> filings
+    )
+    {
+        var ambiguous = false;
+        var closings = new List<InsiderTransaction>(filings[0].Closings);
+        var earlier = new List<InsiderTransaction>(filings[0].Rows);
         var inDoubt = new Dictionary<Guid, long>();
         foreach (var amendment in filings.Skip(1))
         {
-            var amended = InsiderPositionBalances.Resolve(amendment);
-            ambiguous |= amended.IndirectAmbiguous;
             var open = new List<InsiderTransaction>(closings);
-            foreach (var row in amended.Rows)
+            foreach (var row in amendment.Closings)
             {
                 // A row left standing starts from the amended balance, so that one was passed on the
                 // way, whatever title the filer gave the security in each row.
@@ -79,7 +101,7 @@ internal static class InsiderFamilyBalances
                     );
                 }
             }
-            earlier.AddRange(amendment);
+            earlier.AddRange(amendment.Rows);
         }
         return new InsiderPositionClosings(closings, ambiguous) { InDoubt = inDoubt };
     }
@@ -101,29 +123,18 @@ internal static class InsiderFamilyBalances
         && trade.TransactionDate >= balance.TransactionDate
         && trade.OwnershipNature == balance.OwnershipNature
         && Holder(trade) == Holder(balance)
-        && IsClose(BalanceBefore(trade), balance.SharesOwnedAfter);
+        && IsClose(InsiderPositionBalances.BalanceBefore(trade), balance.SharesOwnedAfter);
 
     private static bool IsSameHolding(InsiderTransaction first, InsiderTransaction second) =>
         first.OwnershipNature == second.OwnershipNature
-        && Normalize(first.SecurityTitle) == Normalize(second.SecurityTitle)
+        && InsiderHolderNames.Words(first.SecurityTitle)
+            == InsiderHolderNames.Words(second.SecurityTitle)
         // A security held directly is one balance, whatever its rows add in the nature field.
         && (first.OwnershipNature == OwnershipNature.Direct || Holder(first) == Holder(second));
 
     private static bool IsClose(long first, long second) =>
         Math.Abs(first - second) <= RoundingTolerance;
 
-    private static long BalanceBefore(InsiderTransaction row) =>
-        row.AcquiredDisposed == AcquiredDisposed.Acquired
-            ? row.SharesOwnedAfter - row.Shares
-            : row.SharesOwnedAfter + row.Shares;
-
     private static string Holder(InsiderTransaction row) =>
-        InsiderOwnershipNature.Normalize(row.NatureOfOwnership);
-
-    private static string Normalize(string text) =>
-        string.Join(
-                ' ',
-                (text ?? string.Empty).Split((char[])null, StringSplitOptions.RemoveEmptyEntries)
-            )
-            .ToUpperInvariant();
+        InsiderHolderNames.Holder(row.NatureOfOwnership);
 }

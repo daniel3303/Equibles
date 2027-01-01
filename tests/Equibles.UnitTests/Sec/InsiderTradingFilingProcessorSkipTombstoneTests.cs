@@ -4,6 +4,7 @@ using Equibles.CorporateActions.Data;
 using Equibles.CorporateActions.Repositories;
 using Equibles.Data;
 using Equibles.InsiderTrading.BusinessLogic;
+using Equibles.InsiderTrading.Data;
 using Equibles.InsiderTrading.Data.Models;
 using Equibles.InsiderTrading.Repositories;
 using Equibles.Integrations.Sec.Contracts;
@@ -42,9 +43,6 @@ public class InsiderTradingFilingProcessorSkipTombstoneTests
         public void ConfigureEntities(ModelBuilder builder)
         {
             builder.Entity<FailedFilingIngest>();
-            builder.Entity<InsiderOwner>();
-            builder.Entity<InsiderTransaction>();
-            builder.Entity<InsiderFiling>();
         }
     }
 
@@ -59,6 +57,7 @@ public class InsiderTradingFilingProcessorSkipTombstoneTests
                 new CommonStocksModuleConfiguration(),
                 new CorporateActionsModuleConfiguration(),
                 new MediaModuleConfiguration(),
+                new InsiderTradingModuleConfiguration(),
                 new SecTombstoneModuleConfiguration(),
             }
         );

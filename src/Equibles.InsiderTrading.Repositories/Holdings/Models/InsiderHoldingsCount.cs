@@ -1,0 +1,22 @@
+namespace Equibles.InsiderTrading.Repositories.Holdings.Models;
+
+/// <summary>Insiders' common shares in one issuer, each holding counted once.</summary>
+/// <param name="Shares">The total with only the proven repeats removed.</param>
+/// <param name="LowestShares">
+/// The total if every suspected repeat were one: equal to <paramref name="Shares"/> when nothing in
+/// the filings suggests a holding is still counted twice.
+/// </param>
+public sealed record InsiderHoldingsCount(long Shares, long LowestShares)
+{
+    // A float this much larger under one reading than under the other is two different figures.
+    private const decimal MaximumFloatSpread = 0.05m;
+
+    /// <summary>
+    /// Whether the unproven repeats move the free float by more than a twentieth of its smallest
+    /// value. Measured on the float because a dispute that is small against every share can be most
+    /// of a small float.
+    /// </summary>
+    public bool LeavesFloatOpen(long sharesOutstanding) =>
+        Shares - LowestShares > MaximumFloatSpread * (sharesOutstanding - Shares)
+        && Shares != LowestShares;
+}

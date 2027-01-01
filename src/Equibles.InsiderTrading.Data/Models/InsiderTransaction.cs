@@ -49,11 +49,17 @@ public class InsiderTransaction
     /// footnote ids on the row's reported balance, where some filers name the vehicle; v15 moves
     /// rows a company took from a filing where it is the reporting owner to the issuer that
     /// filing names; v16 re-reads ADS ratios whose share noun is followed by a comma
-    /// ("represents 20 ordinary shares, par value ..."); v17 reads dates written with a time zone,
-    /// whose trades were dropped, and reconciles every original with its amendments trade by trade,
-    /// so the re-read restores what an amendment of one trade had deleted.
+    /// ("represents 20 ordinary shares, par value ..."); v17 stores every reporting owner and the
+    /// notes on a holding by id on the filing (<see cref="InsiderFiling.ReportingOwners"/>,
+    /// <see cref="InsiderFiling.HoldingNotes"/>), which prove that two owners report one holding; v18
+    /// reads dates written with a time zone, whose trades were dropped, and reconciles every original
+    /// with its amendments trade by trade, so the re-read restores what an amendment of one trade had
+    /// deleted.
     /// </summary>
-    public const int CurrentParserVersion = 17;
+    public const int CurrentParserVersion = 18;
+
+    /// <summary>The first parser version that stores who signed a filing and its notes by id.</summary>
+    public const int HoldingAttributionParserVersion = 17;
 
     public Guid Id { get; set; } = Guid.NewGuid();
 

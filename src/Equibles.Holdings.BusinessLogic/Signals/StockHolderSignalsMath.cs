@@ -28,9 +28,13 @@ public static class StockHolderSignalsMath
     public static decimal? CostCoverage(StockQuarterlyHolderSignals row) =>
         row.Shares > 0 ? (decimal)row.PricedShares / row.Shares : null;
 
-    /// <summary>Shares outstanding less insiders' shares, where both divide this listing.</summary>
+    /// <summary>
+    /// Shares outstanding less insiders' shares, where both divide this listing and leave some.
+    /// </summary>
     public static long? EstimatedFreeFloat(StockQuarterlyHolderSignals row) =>
-        StockHolderSignalsCalculator.CountDividesListing(row) && row.InsiderShares is { } insiders
+        StockHolderSignalsCalculator.CountDividesListing(row)
+        && row.FreeFloatUnavailableReason == null
+        && row.InsiderShares is { } insiders
             ? row.SharesOutstanding.Value - insiders
             : null;
 
@@ -104,6 +108,24 @@ public static class StockHolderSignalsMath
         StockHolderSignalsCalculator.Ranks(row)
             ? null
             : $"fewer than {StockHolderSignalsCalculator.MinimumRankedFilers} 13F filers, too few to rank";
+
+    /// <summary>
+    /// Why no free float is given beside a count that divides this listing; null when one is, or when
+    /// <see cref="OutstandingUnavailableReason"/> already says why.
+    /// </summary>
+    public static string FreeFloatNotGivenReason(StockQuarterlyHolderSignals row) =>
+        !StockHolderSignalsCalculator.CountDividesListing(row)
+            ? null
+            : row.FreeFloatUnavailableReason switch
+            {
+                FreeFloatUnavailableReason.InsiderHoldingsUnresolved =>
+                    "some insider holdings may be counted twice, by another insider or by the fund manager that runs them, and the filings do not show whether they are",
+                FreeFloatUnavailableReason.InsidersHoldEveryShare =>
+                    "insiders report at least as many shares as the company counts",
+                FreeFloatUnavailableReason.InsiderFilingsPending =>
+                    "some of the quarter's insider filings are still being read",
+                _ => null,
+            };
 
     /// <summary>Why a percentage of shares outstanding cannot be given for this row; null when it can.</summary>
     public static string OutstandingUnavailableReason(StockQuarterlyHolderSignals row) =>

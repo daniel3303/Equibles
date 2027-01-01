@@ -51,6 +51,22 @@ public static class InsiderTradingQueryOrderExtensions
             .ThenByDescending(t => t.Id);
     }
 
+    /// <summary>
+    /// The order in which an owner's filings tell a position, oldest first: trade day, filing day,
+    /// accession, then the row's place in its filing. Each filing numbers its rows from 0, so the place
+    /// alone would shuffle the rows of an original with those of its amendments. No generated id takes
+    /// part: an accession and a place are one row.
+    /// </summary>
+    public static IOrderedEnumerable<InsiderTransaction> OrderOldestFirst(
+        this IEnumerable<InsiderTransaction> rows
+    )
+    {
+        return rows.OrderBy(t => t.TransactionDate)
+            .ThenBy(t => t.FilingDate)
+            .ThenBy(t => t.AccessionNumber, StringComparer.Ordinal)
+            .ThenBy(t => t.TransactionOrder);
+    }
+
     public static IOrderedQueryable<Form144Filing> OrderNewestFirst(
         this IQueryable<Form144Filing> query
     )

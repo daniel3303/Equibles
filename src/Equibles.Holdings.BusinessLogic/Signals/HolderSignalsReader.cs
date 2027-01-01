@@ -331,12 +331,17 @@ public class HolderSignalsReader
             ))
             .ToList();
 
+        var countsOnce = await _signalsRepository
+            .GetSignalQuarters(StockHolderSignalsCalculator.OneHoldingVersion)
+            .AnyAsync(state => state.ReportDate == latest, cancellationToken);
+
         return new StockHolderSignalsView
         {
             ListedTicker = listedTicker,
             LatestQuarter = latest,
             Current = current,
             Previous = previous,
+            CountsInsiderHoldingsOnce = countsOnce,
             PeersAsOf = peersAsOf,
             Peers = peers,
             ConvictionHolders =

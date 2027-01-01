@@ -1,7 +1,7 @@
 using System.Xml.Linq;
 using Equibles.InsiderTrading.BusinessLogic;
-using Equibles.InsiderTrading.Data;
 using Equibles.InsiderTrading.Data.Models;
+using Equibles.InsiderTrading.Repositories.Holdings;
 using Equibles.TestSupport;
 
 namespace Equibles.UnitTests.InsiderTrading.BusinessLogic;
@@ -418,10 +418,10 @@ public class InsiderFamilyReconciliationTests
     [InlineData("See Footnotes(1)(3)", "")]
     [InlineData("By Trust (See footnote 4)", "TRUST")]
     [InlineData("By Trust (2)", "TRUST")]
-    [InlineData("The Tarang Amin 2025 GRAT", "THE TARANG AMIN 2025 GRAT")]
+    [InlineData("The Tarang Amin 2025 GRAT", "TARANG AMIN 2025 GRAT")]
     [InlineData(null, "")]
     public void HolderNames_HaveOneSpelling(string filed, string expected) =>
-        InsiderOwnershipNature.Normalize(filed).Should().Be(expected);
+        InsiderHolderNames.Holder(filed).Should().Be(expected);
 
     private static void SetShares(XElement trade, string shares)
     {

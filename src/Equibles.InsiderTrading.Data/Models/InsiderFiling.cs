@@ -60,5 +60,18 @@ public class InsiderFiling
     /// </summary>
     public int CaptureAttempts { get; set; }
 
+    /// <summary>
+    /// Every reporting person in document order. The filing's rows name only the first, so a joint
+    /// filing's other signers are known here alone. Null until read at parser version 17.
+    /// </summary>
+    public List<InsiderFilingOwner> ReportingOwners { get; set; }
+
+    /// <summary>
+    /// The notes an actual-share row cites on its ownership nature or its balance, by footnote id:
+    /// where filers name the record holder. A row's pooled <see cref="InsiderTransaction.Notes"/>
+    /// do not say which field each note explains. Null until read at parser version 17.
+    /// </summary>
+    public Dictionary<string, string> HoldingNotes { get; set; }
+
     public DateTime CreationTime { get; set; } = DateTime.UtcNow;
 }

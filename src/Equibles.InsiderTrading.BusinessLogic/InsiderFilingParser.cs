@@ -346,6 +346,42 @@ public static class InsiderFilingParser
             .ToList();
 
     /// <summary>
+    /// Records on <paramref name="filing"/> who signed the document and the notes its actual-share
+    /// rows cite on a holding, which readers need to tell one holding reported twice from two.
+    /// </summary>
+    public static void StampHoldingAttribution(InsiderFiling filing, XElement root)
+    {
+        filing.ReportingOwners = ParseReportingOwners(root);
+        filing.HoldingNotes = ParseHoldingNotes(root);
+    }
+
+    internal static List<InsiderFilingOwner> ParseReportingOwners(XElement root) =>
+        root.Elements("reportingOwner")
+            .Select(owner => owner.Element("reportingOwnerId"))
+            .Select(id => new InsiderFilingOwner
+            {
+                Cik = id?.Element("rptOwnerCik")?.Value?.Trim().TrimStart('0'),
+                Name = id?.Element("rptOwnerName")?.Value?.Trim(),
+            })
+            .Where(owner => !string.IsNullOrEmpty(owner.Cik))
+            .ToList();
+
+    // Only the ownership nature and the balance: a note on a price or a trade date says nothing
+    // about who holds the shares, and would double the stored text.
+    internal static Dictionary<string, string> ParseHoldingNotes(XElement root)
+    {
+        var footnotes = BuildFootnotes(root);
+        var table = root.Element("nonDerivativeTable");
+        return (table?.Elements() ?? [])
+            .SelectMany(row =>
+                ParseOwnershipNatureFootnoteIds(row).Concat(ParseBalanceFootnoteIds(row))
+            )
+            .Distinct()
+            .Where(footnotes.ContainsKey)
+            .ToDictionary(id => id, id => footnotes[id]);
+    }
+
+    /// <summary>
     /// The trading symbol an ownership filing states for <paramref name="issuerCik"/>, or null
     /// when the document is not that issuer's (a filing in a reporting owner's feed) or states none.
     /// </summary>

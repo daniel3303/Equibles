@@ -106,9 +106,25 @@ public static class InsiderFilingFamilies
     }
 
     /// <summary>
+    /// What the rows of one family share among an owner's rows at an issuer: the original's accession,
+    /// or the original filing date its amendments state while it is not stored.
+    /// </summary>
+    public static string KeyOf(InsiderTransaction row) =>
+        row.SupersededAccessionNumber
+        ?? (
+            row is { IsAmendment: true, OriginalFilingDate: { } originalDate }
+                ? FormattableString.Invariant($"{row.FilingForm} of {originalDate:yyyy-MM-dd}")
+                : row.AccessionNumber ?? row.Id.ToString()
+        );
+
+    /// <summary>
     /// Whether the row is an amended trade that no original trade could be told for: it names a
     /// filing of its own family as the one it repeats, and its balance counts nowhere.
     /// </summary>
     public static bool IsUnresolved(InsiderTransaction row, IReadOnlySet<string> family) =>
-        row.RepeatOfAccessionNumber != null && family.Contains(row.RepeatOfAccessionNumber);
+        row.RepeatOfAccessionNumber != null
+        && (
+            row.RepeatOfAccessionNumber == row.SupersededAccessionNumber
+            || family.Contains(row.RepeatOfAccessionNumber)
+        );
 }

@@ -291,11 +291,20 @@ public class HolderSignalsTools
                 ? $"Shares outstanding {McpFormat.WholeNumber(current.SharesOutstanding ?? 0)} (the issuer's reported count of common shares at {FormatDate(asOf)})"
                 : "Shares outstanding is the issuer's reported count of common shares";
             notes.Add(
-                current.InsiderShares is { } insiders
-                    ? $"{floatNote}; estimated free float subtracts {McpFormat.WholeNumber(insiders)} insider shares (Forms 3, 4, 5 within two years, 13F filers excluded)."
-                    : $"{floatNote}."
+                StockHolderSignalsMath.FreeFloatNotGivenReason(current) is { } floatReason
+                    ? $"{floatNote}. No estimated free float: {floatReason}."
+                : current.InsiderShares is { } insiders
+                    ? $"{floatNote}; estimated free float subtracts {McpFormat.WholeNumber(insiders)} insider shares (Forms 3, 4, 5 within two years, {(view.CountsInsiderHoldingsOnce ? "each holding once" : "as each insider reports them")}, 13F filers excluded)."
+                : $"{floatNote}."
             );
         }
+        if (
+            previous != null
+            && StockHolderSignalsMath.FreeFloatNotGivenReason(previous) is { } previousFloatReason
+        )
+            notes.Add(
+                $"No estimated free float for {FormatDate(previous.ReportDate)}: {previousFloatReason}."
+            );
         if (current.TopScoreNetBuyValue == null)
             notes.Add(
                 "Top-scored managers' buying is measured for the newest closed quarter only."

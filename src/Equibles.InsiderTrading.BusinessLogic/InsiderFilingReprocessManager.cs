@@ -454,11 +454,7 @@ public class InsiderFilingReprocessManager
                 repair.Withheld.Count,
                 repair.Released.Count
             );
-            return new FamilyStep(
-                new InsiderFilingReprocessResult { FamiliesHeld = 1 },
-                due,
-                Held: true
-            );
+            return new FamilyStep(await RefreshHeld(due, writer), due, Held: true);
         }
 
         result.RowsAdded += repair.Added.Count;
@@ -474,6 +470,31 @@ public class InsiderFilingReprocessManager
             await transaction.CommitAsync();
         });
         return new FamilyStep(result, due);
+    }
+
+    // A held family's rows still get what an earlier version reads into them, as their stored version
+    // says they have: readers wait for that (who signed a filing, which decides the quarter's insider
+    // count). One version short of the current one, they stay due for the plan.
+    private async Task<InsiderFilingReprocessResult> RefreshHeld(
+        List<string> accessions,
+        InsiderFamilyWriter writer
+    )
+    {
+        const int held = InsiderTransaction.CurrentParserVersion - 1;
+        _dbContext.ChangeTracker.Clear();
+        var result = new InsiderFilingReprocessResult();
+        foreach (var accession in accessions)
+        {
+            var member = await writer.LoadMember(accession, renumber: true);
+            if (member?.Root == null || member.Stored.All(row => row.ParserVersion >= held))
+                continue;
+            await Refresh(member, result);
+            foreach (var row in member.Stored)
+                row.ParserVersion = Math.Max(row.ParserVersion, held);
+        }
+        await _transactionRepository.SaveChanges();
+        result.FamiliesHeld = 1;
+        return result;
     }
 
     // Reads every filing of the family, brings the due ones up to date and stages the reconciliation.
@@ -563,7 +584,10 @@ public class InsiderFilingReprocessManager
             .GetByAccessionNumber(member.AccessionNumber)
             .FirstOrDefaultAsync();
         if (storedFiling != null)
+        {
             storedFiling.FilingForm = member.Form;
+            InsiderFilingParser.StampHoldingAttribution(storedFiling, member.Root);
+        }
 
         foreach (var (reparsed, row) in member.StoredBySource)
         {
@@ -1013,26 +1037,16 @@ public class InsiderFilingReprocessManager
             "application/gzip"
         );
 
-        if (filing == null)
-        {
-            _filingRepository.Add(
-                new InsiderFiling
-                {
-                    AccessionNumber = accession,
-                    FilingForm = filingForm,
-                    Content = file,
-                    UncompressedSize = rawBytes.Length,
-                    CaptureStatus = InsiderFilingCaptureStatus.Captured,
-                }
-            );
-        }
-        else
-        {
-            filing.FilingForm = filingForm;
-            filing.Content = file;
-            filing.UncompressedSize = rawBytes.Length;
-            filing.CaptureStatus = InsiderFilingCaptureStatus.Captured;
-        }
+        var isNew = filing == null;
+        filing ??= new InsiderFiling { AccessionNumber = accession };
+        filing.FilingForm = filingForm;
+        filing.Content = file;
+        filing.UncompressedSize = rawBytes.Length;
+        filing.CaptureStatus = InsiderFilingCaptureStatus.Captured;
+        InsiderFilingParser.StampHoldingAttribution(filing, root);
+        // Added once its file is attached: a file attached to a tracked row is taken for a stored one.
+        if (isNew)
+            _filingRepository.Add(filing);
     }
 
     private void RecordFailure(
