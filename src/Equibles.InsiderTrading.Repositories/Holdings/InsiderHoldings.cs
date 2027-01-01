@@ -69,23 +69,24 @@ public static class InsiderHoldings
 
         var groups = JoinReportsOfOneHolder(balances);
         // A block a 13F filer reports as its own, or holds, is left out under every other name too.
-        var holdings = Current(balances, splits)
+        var blocks = Current(balances, splits)
             .Where(balance => !IsInterestEnded(balance))
             .GroupBy(groups.Root)
-            .Where(block =>
-                !block.Any(balance =>
+            .ToLookup(block =>
+                block.Any(balance =>
                     institutionCiks.Contains(balance.Owner)
                     || (balance.Holder != null && institutionCiks.Contains(balance.Holder))
                 )
-            )
-            .SelectMany(Separate)
-            .ToList();
+            );
+        var holdings = blocks[false].SelectMany(Separate).ToList();
 
         var shares = holdings.Sum(holding => holding[0].Shares);
-        return new InsiderHoldingsCount(
-            shares,
-            shares - InsiderHoldingSuspicions.Surplus(holdings, persons)
+        var surplus = InsiderHoldingSuspicions.Surplus(
+            holdings,
+            blocks[true].SelectMany(Separate).ToList(),
+            persons
         );
+        return new InsiderHoldingsCount(shares, shares - surplus);
     }
 
     private static IEnumerable<(string Cik, string Name)> Signers(InsiderHoldingsFiling filing) =>

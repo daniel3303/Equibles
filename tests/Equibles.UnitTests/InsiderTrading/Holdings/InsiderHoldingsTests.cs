@@ -315,6 +315,28 @@ public class InsiderHoldingsTests
     }
 
     [Fact]
+    public void Count_AReportMayBeA13FFilersBlock_LeavesItOpen()
+    {
+        // Alkami: the sponsor's long list of signers needed a second filing, led by another of them.
+        var count = Count(
+            Filing(
+                "1517137",
+                "Starboard Value LP",
+                "2026-05-14",
+                Indirect("See footnote", 19_420_994).Sold(1_000)
+            ),
+            Filing(
+                "1850009",
+                "Starboard Genpar (Bermuda)",
+                "2026-05-14",
+                Indirect("See footnote", 19_420_994).Sold(1_000)
+            )
+        );
+
+        count.Should().Be(new InsiderHoldingsCount(19_420_994, 0));
+    }
+
+    [Fact]
     public void Count_OneSecuritySpelledTwoWaysInAFiling_IsOneBalance()
     {
         // Z Squared, accession 0001683168-26-001029.

@@ -21,33 +21,47 @@ internal static class InsiderHoldingSuspicions
 
     /// <summary>
     /// The shares counted more than once if every suspicion holds: of each suspected set, all but the
-    /// newest closing. <paramref name="holdings"/> are proven holdings, newest report first.
+    /// newest closing, and every one where the set may be a 13F filer's block.
     /// </summary>
+    /// <param name="holdings">The proven holdings that count, each with its newest report first.</param>
+    /// <param name="institutional">The 13F filers' blocks already left out, in the same form.</param>
     public static long Surplus(
         IReadOnlyList<List<InsiderHoldingBalance>> holdings,
+        IReadOnlyList<List<InsiderHoldingBalance>> institutional,
         InsiderHolderDirectory persons
     )
     {
-        var held = holdings
-            .Where(reports => reports[0].Shares > 0)
-            .Select(reports => new Holding(reports, persons))
-            .ToList();
+        var held = Read(holdings);
+        var counted = held.Count;
+        held.AddRange(Read(institutional));
         var sets = new InsiderHoldingGroups();
-        for (var left = 0; left < held.Count; left++)
+        for (var left = 0; left < counted; left++)
         for (var right = left + 1; right < held.Count; right++)
             if (MayBeOne(held[left], held[right], held))
                 sets.Join(held[left].Newest, held[right].Newest);
 
-        return held.Select(holding => holding.Newest)
+        var leftOut = held.Skip(counted).Select(holding => sets.Root(holding.Newest)).ToHashSet();
+        return held.Take(counted)
+            .Select(holding => holding.Newest)
             .GroupBy(sets.Root)
             .Sum(set =>
                 set.Sum(balance => balance.Shares)
-                - set.OrderByDescending(balance => balance.Closing.TransactionDate)
-                    .ThenByDescending(balance => balance.Closing.FilingDate)
-                    .ThenByDescending(balance => balance.Shares)
-                    .First()
-                    .Shares
+                - (
+                    leftOut.Contains(set.Key)
+                        ? 0
+                        : set.OrderByDescending(balance => balance.Closing.TransactionDate)
+                            .ThenByDescending(balance => balance.Closing.FilingDate)
+                            .ThenByDescending(balance => balance.Shares)
+                            .First()
+                            .Shares
+                )
             );
+
+        List<Holding> Read(IReadOnlyList<List<InsiderHoldingBalance>> reported) =>
+            reported
+                .Where(reports => reports[0].Shares > 0)
+                .Select(reports => new Holding(reports, persons))
+                .ToList();
     }
 
     private static bool MayBeOne(Holding left, Holding right, List<Holding> all)
