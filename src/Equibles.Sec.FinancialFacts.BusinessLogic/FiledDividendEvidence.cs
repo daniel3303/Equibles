@@ -178,7 +178,8 @@ public class FiledDividendEvidence : IFiledDividendEvidence
             BareCommonTitle.Is(row.Title)
             && await _registrations
                 .GetCommonTitlesReadInFull()
-                .AnyAsync(proven => proven.Id == row.Id, cancellationToken);
+                .AnyAsync(proven => proven.Id == row.Id, cancellationToken)
+            && !await _registrations.IsSharedSymbol(equityIssuerId, identity, cancellationToken);
         return StoredRegistrationTitle.Classify(row.Title, isReadInFull)
             == ListedSecurityType.CommonShares;
     }

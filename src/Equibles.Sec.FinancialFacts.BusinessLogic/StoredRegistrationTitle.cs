@@ -17,4 +17,8 @@ public static class StoredRegistrationTitle
         BareCommonTitle.Is(title) && !isReadInFull
             ? ListedSecurityType.Other
             : ListedSecurityClassifier.Classify(title);
+
+    /// <summary>The same for the title selected for a line; none names no kind.</summary>
+    public static ListedSecurityType Classify(UsLineTitle line) =>
+        line == null ? ListedSecurityType.Other : Classify(line.Title, line.IsReadInFull);
 }

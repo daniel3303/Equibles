@@ -56,4 +56,18 @@ public sealed record UsSecuritySymbol(
             .Where(symbol => symbol.Symbol != null)
             .ToList();
     }
+
+    /// <summary>
+    /// The symbols more than one security of an issuer has or had. A registration names a symbol and never a security, so
+    /// one under such a symbol could be any holder's and proves none of them, the one trading under it now included.
+    /// When the change of symbol was recorded says nothing of when it happened, so no date settles whose it is.
+    /// </summary>
+    public static HashSet<(Guid IssuerId, string Symbol)> Shared(
+        IEnumerable<UsSecuritySymbol> symbols
+    ) =>
+        symbols
+            .GroupBy(held => (held.IssuerId, held.Symbol))
+            .Where(holders => holders.Select(held => held.SecurityId).Distinct().Skip(1).Any())
+            .Select(holders => holders.Key)
+            .ToHashSet();
 }

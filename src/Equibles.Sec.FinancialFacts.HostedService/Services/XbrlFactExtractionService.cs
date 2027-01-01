@@ -1988,7 +1988,7 @@ public class XbrlFactExtractionService
             cancellationToken
         );
         await dbContext.SaveChangesAsync(cancellationToken);
-        // The symbols whose "Common" this read takes away or replaces.
+        // The symbols whose "Common" this read takes away, replaces or leaves unproven.
         var withdrawnSymbols = withdrawn.Select(row => row.TradingSymbol).ToList();
         if (incoming.Count == 0)
         {
@@ -2062,23 +2062,32 @@ public class XbrlFactExtractionService
             row.FiledDate = document.ReportingDate;
         }
 
-        // Only the owned row this read just established can count before the worker stamps the filing.
-        if (
-            tickerSymbol != null
-            && existingBySymbol.TryGetValue(tickerSymbol, out var tickerRow)
-            && (
-                readCommonForTicker
-                || !BareCommonTitle.Is(tickerRow.Title)
-                || await listedRepository
-                    .GetCommonTitlesReadInFull()
-                    .AnyAsync(row => row.Id == tickerRow.Id, cancellationToken)
-            )
-        )
+        if (tickerSymbol != null && existingBySymbol.TryGetValue(tickerSymbol, out var tickerRow))
         {
-            primaryListing.Security.RegistrationType = ListedSecurityClassifier.Classify(
-                tickerRow.Title
-            );
-            primaryListing.Security.RegistrationTitle = tickerRow.Title;
+            // Only the owned row this read just established can count before the worker stamps the filing, and under a
+            // symbol another security has or had the title may be that one's.
+            if (
+                !BareCommonTitle.Is(tickerRow.Title)
+                || (
+                    readCommonForTicker
+                    || await listedRepository
+                        .GetCommonTitlesReadInFull()
+                        .AnyAsync(row => row.Id == tickerRow.Id, cancellationToken)
+                )
+                    && !await listedRepository.IsSharedSymbol(
+                        issuer.Id,
+                        tickerSymbol,
+                        cancellationToken
+                    )
+            )
+            {
+                primaryListing.Security.RegistrationType = ListedSecurityClassifier.Classify(
+                    tickerRow.Title
+                );
+                primaryListing.Security.RegistrationTitle = tickerRow.Title;
+            }
+            else
+                withdrawnSymbols.Add(tickerSymbol);
         }
 
         await dbContext.SaveChangesAsync(cancellationToken);

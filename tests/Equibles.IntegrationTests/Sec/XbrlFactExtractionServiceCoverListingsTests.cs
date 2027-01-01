@@ -334,6 +334,49 @@ public class XbrlFactExtractionServiceCoverListingsTests : ParadeDbMcpTestBase
         await AssertSavedCommon(kind);
     }
 
+    // The symbol the main line trades under was a sibling's before, so a cover that says only "Common" may mean either. It
+    // gives the main line no kind, and one it had from that title goes. A whole title needs no proof and still counts.
+    [Theory]
+    [InlineData("Common", false, ListedSecurityType.Other)]
+    [InlineData("Common", true, ListedSecurityType.Other)]
+    [InlineData("Common Stock", false, ListedSecurityType.CommonShares)]
+    public async Task Extract_SymbolASiblingHadBefore_ProvesNoBareCommon(
+        string title,
+        bool stampedBefore,
+        ListedSecurityType kind
+    )
+    {
+        var (stock, document) = await SeedTruncatedTitle("");
+        var main = stock.Presentation.Listing.Security;
+        if (stampedBefore)
+            main.RegistrationType = ListedSecurityType.CommonShares;
+        document.XbrlContent.FileContent.Bytes = GzipCompressor.Compress(
+            System.Text.Encoding.UTF8.GetBytes(CoverEnvelope(("C", title, "ACME", "NYSE")))
+        );
+        var sibling = new EquitySecurity { EquityIssuerId = stock.Id };
+        sibling.Listings.Add(
+            new EquityListing
+            {
+                EquitySecurityId = sibling.Id,
+                MarketCountryCode = "US",
+                Ticker = "AC-ME",
+            }
+        );
+        DbContext.Add(sibling);
+        await DbContext.SaveChangesAsync();
+        sibling.Listings.Single().Ticker = "ACMEB";
+        await DbContext.SaveChangesAsync();
+
+        await ExtractAndStamp(document);
+
+        var stored = await DbContext
+            .Set<EquitySecurity>()
+            .AsNoTracking()
+            .SingleAsync(security => security.Id == main.Id);
+        stored.RegistrationTitle.Should().Be(title);
+        stored.RegistrationType.Should().Be(kind);
+    }
+
     private async Task AssertSavedCommon(ListedSecurityType kind)
     {
         var security = await DbContext.Set<EquitySecurity>().AsNoTracking().SingleAsync();
@@ -341,14 +384,14 @@ public class XbrlFactExtractionServiceCoverListingsTests : ParadeDbMcpTestBase
         security.RegistrationType.Should().Be(kind);
     }
 
-    // The kind goes only when nothing but the lost title gave it: not while another filing names the security's shares
-    // in full under its second symbol, nor where the security's own title is a whole one.
+    // The kind goes with the lost title, also while another filing names the shares in full under the security's second
+    // symbol: that row does not say how the main line's title ends. It stays where the security's own title is a whole one.
     [Theory]
     [InlineData("other row", true)]
     [InlineData("other row", false)]
     [InlineData("whole title", true)]
     [InlineData("whole title", false)]
-    public async Task Extract_CommonWithdrawnOrUnproven_KeepsAKindWithAnotherBasis(
+    public async Task Extract_CommonWithdrawnOrUnproven_KeepsOnlyTheKindOfAWholeTitle(
         string basis,
         bool withdrawn
     )
@@ -397,7 +440,11 @@ public class XbrlFactExtractionServiceCoverListingsTests : ParadeDbMcpTestBase
         (await RegistrationTypeRestamp.Apply(DbContext)).Should().Be(0);
         var security = await DbContext.Set<EquitySecurity>().AsNoTracking().SingleAsync();
         security.RegistrationTitle.Should().Be(title);
-        security.RegistrationType.Should().Be(ListedSecurityType.CommonShares);
+        security
+            .RegistrationType.Should()
+            .Be(
+                basis == "whole title" ? ListedSecurityType.CommonShares : ListedSecurityType.Other
+            );
     }
 
     // The filing's new reading names the second class's symbol "Common Units". The class had its kind from the "Common"
