@@ -598,7 +598,7 @@ public partial class FinancialFactsToolsBankStatedTotalsTests
     public async Task AnnualRevenue_UsesOnlyProvenBasesWhileAStatementIsHeldOrCompletedEmpty()
     {
         // Put the recorded before-interest column beside the component fixture to exercise a change
-        // of basis. The next reported total has no component evidence and its basis remains unknown.
+        // of basis. The next total has no component evidence, so the mixed history does not prove its growth.
         const string gross = """
             0000000001-21-000001 10-K 2021-03-15 2019-01-01 2019-12-31 2019 FY NII=195576 NONII=31270 IEO=130611 REV=357457
             0000000001-22-000001 10-K 2022-03-15 2020-01-01 2020-12-31 2020 FY REV=152659
@@ -613,7 +613,7 @@ public partial class FinancialFactsToolsBankStatedTotalsTests
         pending[2019].Value.Should().Be(357_457_000m);
         pending[2019].YearChangeRefusal.Should().BeNull();
         pending[2020].Value.Should().Be(152_659_000m);
-        pending[2020].YearChangeRefusal.Should().BeNull();
+        pending[2020].YearChangeRefusal.Should().Be(ChangeRefusal.BankRevenueBasisUnconfirmed);
         AssertLossRefusesGrowth(pending);
 
         var repository = new ReportedFinancialStatementRepository(DbContext);
@@ -625,7 +625,8 @@ public partial class FinancialFactsToolsBankStatedTotalsTests
         var completed = await CaptureAnnualRevenue();
         completed[2018].Value.Should().Be(132_267_000m);
         completed[2019].YearChangeRefusal.Should().Be(ChangeRefusal.BankRevenueBasisChanged);
-        completed[2020].YearChangeRefusal.Should().BeNull();
+        completed[2020].Value.Should().Be(152_659_000m);
+        completed[2020].YearChangeRefusal.Should().Be(ChangeRefusal.BankRevenueBasisUnconfirmed);
         AssertLossRefusesGrowth(completed);
 
         async Task<Dictionary<int, FinancialFactCaptureRow>> CaptureAnnualRevenue()
