@@ -38,10 +38,16 @@ public class MarketWideStockActivity
     public IReadOnlyList<StockQuarterlyListingActivity> ListingShares { get; set; } = [];
 
     /// <summary>
-    /// The row's symbols that more than one security of the issuer has used, so a split under one
-    /// cannot be told to belong to these shares.
+    /// The symbols that a line in a company row's totals shares with another security of the issuer,
+    /// so a split under one cannot be told to belong to these shares.
     /// </summary>
     public IReadOnlyList<string> ReusedSymbols { get; set; } = [];
+
+    /// <summary>
+    /// The totals hold shares <see cref="ListingShares"/> does not state, as those of a line filed
+    /// under a symbol a product uses too: a split of any line then leaves them on no one basis.
+    /// </summary>
+    public bool HasUnlistedShares { get; set; }
 
     /// <summary>
     /// The two quarters' share counts cannot be put on one split basis: the share figures hold what

@@ -42,11 +42,16 @@ public class MarketActivityShareRestater
         if (stockIds.Length == 0)
             return;
 
-        var primaryTickers = await _commonStockRepository
+        var primaryLines = await _commonStockRepository
             .GetCurrentUsDirectoryByIds(stockIds)
             .AsNoTracking()
-            .Select(stock => new { stock.Id, Ticker = UsEquityDirectory.MainLine(stock).Ticker })
-            .ToDictionaryAsync(stock => stock.Id, stock => stock.Ticker, cancellationToken);
+            .Select(stock => new
+            {
+                stock.Id,
+                ListingId = UsEquityDirectory.MainLine(stock).Id,
+                UsEquityDirectory.MainLine(stock).Ticker,
+            })
+            .ToDictionaryAsync(stock => stock.Id, cancellationToken);
         var splitsByStock = (
             await _stockSplitRepository
                 .GetEffective(DateOnly.FromDateTime(DateTime.UtcNow))
@@ -56,9 +61,11 @@ public class MarketActivityShareRestater
         )
             .GroupBy(split => split.EquityIssuerId)
             .ToDictionary(group => group.Key, group => (IReadOnlyList<StockSplit>)group.ToList());
-
-        var productTickers = await LoadProductTickers(
-            activity.Where(row => splitsByStock.ContainsKey(row.CommonStockId)),
+        var symbolOwners = await LoadSymbolOwners(
+            splitsByStock
+                .Where(issuer => issuer.Value.Any(NamesOnlyASymbol))
+                .Select(issuer => issuer.Key)
+                .ToArray(),
             cancellationToken
         );
 
@@ -68,61 +75,127 @@ public class MarketActivityShareRestater
         {
             if (!splitsByStock.TryGetValue(row.CommonStockId, out var splits))
                 continue;
+            primaryLines.TryGetValue(row.CommonStockId, out var primary);
+            if (row.EquityListingId is { } listingId)
+            {
+                var own = ProductSplits(
+                    row.ProductTicker,
+                    listingId,
+                    primary?.ListingId == listingId,
+                    splits,
+                    symbolOwners[row.CommonStockId].ToList(),
+                    earlierReportDate
+                );
+                if (own == null)
+                    row.SharesUnavailable = true;
+                else
+                    RestateProduct(row, currentReportDate, previousReportDate, own);
+                continue;
+            }
+            if (primary == null)
+                throw new InvalidOperationException(
+                    $"Cannot restate holdings activity for missing stock {row.CommonStockId}."
+                );
             if (row.ReusedSymbols.Any(symbol => HasSplitUnder(splits, symbol, earlierReportDate)))
             {
                 row.SharesUnavailable = true;
                 continue;
             }
-            primaryTickers.TryGetValue(row.CommonStockId, out var primaryTicker);
-            if (row.EquityListingId is { } listingId)
+            // Shares no line states stand while none of the lines splits, and have no basis after.
+            if (row.HasUnlistedShares || row.ListingShares.Count == 0)
             {
-                RestateProduct(
-                    row,
-                    currentReportDate,
-                    previousReportDate,
-                    ShareCountSplitScope.ForListedSeries(
-                        splits,
-                        primaryTicker,
-                        productTickers.GetValueOrDefault(listingId, row.ProductTicker)
-                    )
-                );
-                continue;
-            }
-            if (primaryTicker == null)
-                throw new InvalidOperationException(
-                    $"Cannot restate holdings activity for missing stock {row.CommonStockId}."
-                );
-            // Without the lines its totals are made of, nothing says which shares a split moved.
-            if (row.ListingShares.Count == 0)
-            {
-                row.SharesUnavailable = splits.Any(split => Moves(split, earlierReportDate));
+                row.SharesUnavailable = row
+                    .ListingShares.Select(line => line.PriceSeriesTicker)
+                    .Append(primary.Ticker)
+                    .Any(symbol =>
+                        SplitAdjustment.ShareCountFactor(
+                            earlierReportDate,
+                            ShareCountSplitScope.ForListedSeries(splits, primary.Ticker, symbol)
+                        ) != 1m
+                    );
                 continue;
             }
 
-            RestateRow(row, currentReportDate, previousReportDate, primaryTicker, splits);
+            RestateRow(row, currentReportDate, previousReportDate, primary.Ticker, splits);
         }
     }
 
-    // The symbol a product trades under today, which its splits are recorded with.
-    private Task<Dictionary<Guid, string>> LoadProductTickers(
-        IEnumerable<MarketWideStockActivity> rows,
+    private readonly record struct SymbolOwner(Guid ListingId, Guid SecurityId, string Ticker);
+
+    private static bool NamesOnlyASymbol(StockSplit split) =>
+        split.EquityListingId == null && split.PriceSeriesTicker != null;
+
+    // Which security holds or held each US symbol, for the splits that name a symbol alone.
+    private async Task<ILookup<Guid, SymbolOwner>> LoadSymbolOwners(
+        Guid[] issuerIds,
         CancellationToken cancellationToken
     )
     {
-        var listingIds = rows.Where(row => row.EquityListingId != null)
-            .Select(row => row.EquityListingId.Value)
-            .ToArray();
-        return listingIds.Length == 0
-            ? Task.FromResult(new Dictionary<Guid, string>())
-            : _commonStockRepository
-                .GetListings()
-                .Where(listing => listingIds.Contains(listing.Id))
-                .Select(listing => new { listing.Id, listing.Ticker })
-                .ToDictionaryAsync(
-                    listing => listing.Id,
-                    listing => listing.Ticker,
-                    cancellationToken
-                );
+        if (issuerIds.Length == 0)
+            return Enumerable.Empty<SymbolOwner>().ToLookup(_ => Guid.Empty);
+        var listings = await _commonStockRepository
+            .GetListings()
+            .Where(listing =>
+                listing.MarketCountryCode == "US"
+                && issuerIds.Contains(listing.Security.EquityIssuerId)
+            )
+            .Select(listing => new
+            {
+                listing.Id,
+                listing.EquitySecurityId,
+                listing.Security.EquityIssuerId,
+                listing.Ticker,
+            })
+            .ToListAsync(cancellationToken);
+        return listings.ToLookup(
+            listing => listing.EquityIssuerId,
+            listing => new SymbolOwner(listing.Id, listing.EquitySecurityId, listing.Ticker)
+        );
+    }
+
+    // The splits of a product's own listing: those that name it, whatever symbol either has had,
+    // and those that name only the symbol it was ranked under or trades under today. Null when such
+    // a symbol is or was another security's of the issuer too, since the split may be that one's.
+    private static List<StockSplit> ProductSplits(
+        string rankedTicker,
+        Guid listingId,
+        bool primary,
+        IReadOnlyList<StockSplit> splits,
+        IReadOnlyList<SymbolOwner> symbolOwners,
+        DateOnly asOf
+    )
+    {
+        var own = ShareCountSplitScope.ForListedSeries(splits, listingId, primary);
+        if (symbolOwners.Count == 0)
+            return own;
+
+        var listing = symbolOwners.FirstOrDefault(owner => owner.ListingId == listingId);
+        var unnamed = splits
+            .Where(split =>
+                NamesOnlyASymbol(split)
+                && (
+                    SameSymbol(split.PriceSeriesTicker, rankedTicker)
+                    || SameSymbol(split.PriceSeriesTicker, listing.Ticker)
+                )
+            )
+            .ToList();
+        var mayBeAnothers = unnamed.Any(split =>
+            Moves(split, asOf)
+            && symbolOwners.Any(owner =>
+                owner.SecurityId != listing.SecurityId
+                && SameSymbol(owner.Ticker, split.PriceSeriesTicker)
+            )
+        );
+        if (mayBeAnothers)
+            return null;
+        // One event can be recorded both ways; the row that names the listing stands.
+        var named = own.Select(split => split.EffectiveDate).ToHashSet();
+        return own.Concat(
+                unnamed
+                    .Where(split => !named.Contains(split.EffectiveDate))
+                    .DistinctBy(split => split.EffectiveDate)
+            )
+            .ToList();
     }
 
     private static bool HasSplitUnder(
@@ -133,12 +206,14 @@ public class MarketActivityShareRestater
         splits.Any(split =>
             Moves(split, asOf)
             && (split.EquityListingId == null || split.Listing?.MarketCountryCode == "US")
-            && string.Equals(
+            && SameSymbol(
                 split.EquityListingId == null ? split.PriceSeriesTicker : split.Listing.Ticker,
-                symbol,
-                StringComparison.OrdinalIgnoreCase
+                symbol
             )
         );
+
+    private static bool SameSymbol(string left, string right) =>
+        string.Equals(left, right, StringComparison.OrdinalIgnoreCase);
 
     private static bool Moves(StockSplit split, DateOnly asOf) =>
         SplitAdjustment.ShareCountFactor(asOf, [split]) != 1m;

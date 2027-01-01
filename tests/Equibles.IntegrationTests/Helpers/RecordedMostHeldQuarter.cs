@@ -80,11 +80,19 @@ public sealed class RecordedMostHeldQuarter
 
     public EquityIssuer Issuer(string ticker) => _issuers[ticker];
 
-    public EquityListing Listing(string ticker) =>
-        _issuers
-            .Values.SelectMany(issuer => issuer.Securities)
+    /// <summary>The live listing of a symbol, or the retired one no live listing took it from.</summary>
+    public EquityListing Listing(string ticker) => Listing(_issuers.Values, ticker);
+
+    public EquityListing Listing(string issuer, string ticker) =>
+        Listing([_issuers[issuer]], ticker);
+
+    private static EquityListing Listing(IEnumerable<EquityIssuer> issuers, string ticker) =>
+        issuers
+            .SelectMany(issuer => issuer.Securities)
             .SelectMany(security => security.Listings)
-            .Single(listing => listing.Ticker == ticker);
+            .Where(listing => listing.Ticker == ticker)
+            .OrderByDescending(listing => listing.Active)
+            .First();
 
     /// <summary>Runs the worker's own rebuild of both quarters over the seeded rows.</summary>
     public async Task Rank(Func<EquiblesFinancialDbContext> context)

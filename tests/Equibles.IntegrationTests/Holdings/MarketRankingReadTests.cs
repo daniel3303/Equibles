@@ -10,6 +10,7 @@ using Equibles.Holdings.Repositories.Extensions;
 using Equibles.Holdings.Repositories.Models;
 using Equibles.IntegrationTests.Helpers;
 using Equibles.Sec.Repositories;
+using Equibles.TestSupport;
 using Microsoft.EntityFrameworkCore;
 
 namespace Equibles.IntegrationTests.Holdings;
@@ -49,8 +50,13 @@ public class MarketRankingReadTests : IAsyncLifetime
         var computed = await Read(recorded.Current, recorded.Previous, combined);
 
         await recorded.Rank(_fixture.CreateDbContext);
-        // Nothing but the stored rows can answer now.
-        await Execute(db => db.Set<InstitutionalHolding>().ExecuteDeleteAsync());
+        // One line is left to say which quarter came before; only the stored rows hold the others.
+        var left = recorded
+            .Entities.OfType<InstitutionalHolding>()
+            .First(held => held.ReportDate == recorded.Previous);
+        await Execute(db =>
+            db.Set<InstitutionalHolding>().Where(held => held.Id != left.Id).ExecuteDeleteAsync()
+        );
         var stored = await Read(recorded.Current, recorded.Previous, combined);
 
         stored.Activity.Should().HaveCount(24, "every fund, note and company with a position");
@@ -176,6 +182,40 @@ public class MarketRankingReadTests : IAsyncLifetime
         skipping.Activity.Should().OnlyContain(row => row.PreviousFilerCount <= 1);
     }
 
+    // September was ranked against March before June came in, and March was amended since. The rows
+    // still name March, and nothing dirties September for it: the pair is no longer adjacent.
+    [Fact]
+    public async Task GetMarketRanking_QuarterArrivedInBetween_NoLongerAnswersFromTheStoredRows()
+    {
+        var march = new DateOnly(2026, 3, 31);
+        var recorded = new RecordedMostHeldQuarter(march, September);
+        await Seed(recorded);
+        await recorded.Rank(_fixture.CreateDbContext);
+        var ivvId = recorded.Listing("IVV").Id;
+        var stored = await Read(September, march, combined: false);
+
+        await Execute(async db =>
+        {
+            db.Add(Position(recorded, "IVV", June, shares: 7, value: 700));
+            await db.SaveChangesAsync();
+            return await db.Set<InstitutionalHolding>()
+                .Where(held => held.ReportDate == march && held.ListedTicker == "IVV")
+                .ExecuteUpdateAsync(set =>
+                    set.SetProperty(held => held.Value, held => held.Value * 2)
+                );
+        });
+        var amended = await Read(September, march, combined: false);
+
+        stored
+            .Activity.Single(row => row.EquityListingId == ivvId)
+            .PreviousValue.Should()
+            .Be(201_998_097);
+        amended
+            .Activity.Single(row => row.EquityListingId == ivvId)
+            .PreviousValue.Should()
+            .Be(2 * 201_998_097L);
+    }
+
     // Either quarter's amendment rebuilds the open lane, and a dirty quarter is never cached.
     [Fact]
     public async Task GetMarketRankingState_RebuildsAndDirt_MoveTheGeneration()
@@ -243,62 +283,126 @@ public class MarketRankingReadTests : IAsyncLifetime
         Shares(sold).Should().Be((0, 10_120, 0, 0), "another note's split moves nothing here");
     }
 
-    // A second fund of the trust once traded as IVV. A split under the symbol may be either's, so
-    // the shares are stated as unavailable: the fund leaves the boards that need a share change
-    // and keeps its value and filers. Without a split the ranked shares stand.
+    // Two notes of the bank followed each other under one symbol, and the later one split. That says
+    // nothing about the bank's shares, whose row leaves out every product symbol.
     [Fact]
-    public async Task RestateMarketActivity_SplitUnderAReusedSymbol_StatesNoShareChange()
+    public async Task RestateMarketActivity_TwoNotesSharedASymbol_KeepsTheBanksOwnShares()
     {
         var recorded = new RecordedMostHeldQuarter();
-        var trust = recorded.Issuer("AAXJ");
-        var former = new EquitySecurity { Issuer = trust, EquityIssuerId = trust.Id };
-        former.Listings.Add(
-            new EquityListing
-            {
-                Security = former,
-                EquitySecurityId = former.Id,
-                Ticker = "IVV",
-                MarketCountryCode = "US",
-                WasReferenceListed = true,
-                Active = false,
-                DelistedOn = new DateOnly(2019, 1, 1),
-            }
-        );
-        var listing = recorded.Listing("IVV");
-        trust.Securities.Add(former);
+        AddFormerProduct(recorded.Issuer("BMO"), "FNGU");
         await Seed(recorded);
         await recorded.Rank(_fixture.CreateDbContext);
-        var before = await Restated();
+        await Execute(db => Add(db, Split(recorded, "BMO", 2), Split(recorded, "FNGU", 10)));
 
-        await Execute(async db =>
-        {
-            db.Add(Split(recorded, listing, 3));
-            return await db.SaveChangesAsync();
-        });
-        var after = await Restated();
+        var rows = await Restated();
 
-        var standing = before.Single(row => row.EquityListingId == listing.Id);
-        standing.SharesUnavailable.Should().BeFalse();
-        standing.DeltaShares.Should().Be(136_582);
-        before.TopBuyers().Should().Contain(standing);
-        var unknown = after.Single(row => row.EquityListingId == listing.Id);
+        var bank = rows.Single(row =>
+            row.CommonStockId == recorded.Issuer("BMO").Id && row.EquityListingId == null
+        );
+        bank.SharesUnavailable.Should().BeFalse();
+        Shares(bank).Should().Be((52_047, 19_189 * 2, 369, 0));
+    }
+
+    // A line of the bank itself and a retired note have used one symbol, so the bank's total has a
+    // part no listing row states. Another note's split moves none of it; the bank's own does.
+    [Fact]
+    public async Task RestateMarketActivity_BankLineAndNoteSharedASymbol_FollowsOnlyTheBanksSplits()
+    {
+        var recorded = new RecordedMostHeldQuarter();
+        var bank = recorded.Issuer("BMO");
+        EquityIssuerSeed.SetSecondaryTickers(bank, ["BMO-B"]);
+        var (note, line) = (AddFormerProduct(bank, "BMO-B"), recorded.Listing("BMO", "BMO-B"));
+        (note.Security.Cusip, line.Security.Cusip) = ("111111101", "222222202");
+        await Seed(recorded);
+        await Execute(db =>
+            Add(db, Position(recorded, line, September, shares: 40, value: 400, "222222202"))
+        );
+        await recorded.Rank(_fixture.CreateDbContext);
+        await Execute(db => Add(db, Split(recorded, "FNGU", 10)));
+        var otherNote = Bank(await Restated());
+        await Execute(db => Add(db, Split(recorded, "BMO", 2)));
+        var own = Bank(await Restated());
+
+        otherNote.SharesUnavailable.Should().BeFalse();
+        otherNote.CurrentShares.Should().Be(52_047 + 40);
+        own.SharesUnavailable.Should().BeTrue();
+
+        MarketWideStockActivity Bank(IReadOnlyList<MarketWideStockActivity> rows) =>
+            rows.Single(row => row.CommonStockId == bank.Id && row.EquityListingId == null);
+    }
+
+    // A second fund of the trust once traded as IVV. A split that names its listing is that fund's
+    // alone; one that names only the symbol may be either's, so the share change is stated as
+    // unavailable: the fund leaves the boards that need one and keeps its value and filers.
+    [Fact]
+    public async Task RestateMarketActivity_SymbolOfTwoFunds_TakesOnlyTheSplitsThatNameTheFund()
+    {
+        var recorded = new RecordedMostHeldQuarter();
+        var former = AddFormerProduct(recorded.Issuer("AAXJ"), "IVV");
+        var listing = recorded.Listing("IVV");
+        await Seed(recorded);
+        await recorded.Rank(_fixture.CreateDbContext);
+
+        await Execute(db => Add(db, Split(recorded, former, 5)));
+        var othersSplit = Fund(await Restated());
+        await Execute(db => Add(db, Split(recorded, listing, 3)));
+        var ownSplit = Fund(await Restated());
+        var unnamed = Split(recorded, listing, 2);
+        (unnamed.EquityListingId, unnamed.EffectiveDate) = (null, new DateOnly(2026, 9, 1));
+        await Execute(db => Add(db, unnamed));
+        var rows = await Restated();
+
+        othersSplit.SharesUnavailable.Should().BeFalse();
+        othersSplit.DeltaShares.Should().Be(136_582);
+        ownSplit.SharesUnavailable.Should().BeFalse();
+        Shares(ownSplit).Should().Be((415_646, 269_730 * 3, 9_809, 475 * 3));
+        var unknown = Fund(rows);
         unknown.SharesUnavailable.Should().BeTrue();
         unknown.CurrentShares.Should().Be(415_646, "a missing change is never a zero");
         (unknown.CurrentFilerCount, unknown.CurrentValue).Should().Be((9, 318_322_485L));
-        after.TopBuyers().Concat(after.TopSellers()).Should().NotContain(unknown);
-        after.Count(row => row.SharesUnavailable).Should().Be(1);
+        rows.TopBuyers().Concat(rows.TopSellers()).Should().NotContain(unknown);
+        rows.Count(row => row.SharesUnavailable).Should().Be(1);
 
-        async Task<IReadOnlyList<MarketWideStockActivity>> Restated()
-        {
-            await using var read = _fixture.CreateDbContext();
-            var ranking = await new InstitutionalHoldingRepository(read).GetMarketRanking(
-                September,
-                June,
-                combined: false
-            );
-            await Restater(read).RestateMarketActivity(ranking.Activity, September, June);
-            return ranking.Activity;
-        }
+        MarketWideStockActivity Fund(IReadOnlyList<MarketWideStockActivity> ranked) =>
+            ranked.Single(row => row.EquityListingId == listing.Id);
+    }
+
+    // Ranked as IVV, the fund has since taken the symbol an ended fund of the trust used, and that
+    // one split. A split that names a listing is that listing's; one that names only the symbol
+    // another fund used could be either's, and one under the symbol nobody else had is its own.
+    [Theory]
+    [InlineData("OLDF", true)]
+    [InlineData("IVV", false)]
+    public async Task RestateMarketActivity_FundRenamedToAnotherFundsSymbol_KeepsItsOwnBasis(
+        string unnamedSymbol,
+        bool ambiguous
+    )
+    {
+        var recorded = new RecordedMostHeldQuarter();
+        var former = AddFormerProduct(recorded.Issuer("AAXJ"), "OLDF");
+        var listing = recorded.Listing("IVV");
+        await Seed(recorded);
+        await recorded.Rank(_fixture.CreateDbContext);
+        await Execute(db =>
+            db.Set<EquityListing>()
+                .Where(row => row.Id == listing.Id)
+                .ExecuteUpdateAsync(set => set.SetProperty(row => row.Ticker, "OLDF"))
+        );
+
+        await Execute(db => Add(db, Split(recorded, former, 5)));
+        var named = Fund(await Restated());
+        var unnamed = Split(recorded, listing, 2);
+        (unnamed.EquityListingId, unnamed.PriceSeriesTicker) = (null, unnamedSymbol);
+        await Execute(db => Add(db, unnamed));
+        var after = Fund(await Restated());
+
+        named.SharesUnavailable.Should().BeFalse();
+        Shares(named).Should().Be((415_646, 269_730, 9_809, 475));
+        after.SharesUnavailable.Should().Be(ambiguous);
+        after.PreviousShares.Should().Be(ambiguous ? 269_730 : 269_730 * 2);
+
+        MarketWideStockActivity Fund(IReadOnlyList<MarketWideStockActivity> ranked) =>
+            ranked.Single(row => row.EquityListingId == listing.Id);
     }
 
     // The host's verified name leads, a fund series follows, and the trust's own name is left to
@@ -369,6 +473,43 @@ public class MarketRankingReadTests : IAsyncLifetime
         later[onlyNote].Should().Be(new RankedSecurityLabel("NOTE", null), "a note is no company");
     }
 
+    private async Task<IReadOnlyList<MarketWideStockActivity>> Restated()
+    {
+        await using var read = _fixture.CreateDbContext();
+        var ranking = await new InstitutionalHoldingRepository(read).GetMarketRanking(
+            September,
+            June,
+            combined: false
+        );
+        await Restater(read).RestateMarketActivity(ranking.Activity, September, June);
+        return ranking.Activity;
+    }
+
+    private static async Task<int> Add(EquiblesFinancialDbContext db, params object[] rows)
+    {
+        db.AddRange(rows);
+        return await db.SaveChangesAsync();
+    }
+
+    // An ended fund or note of the issuer that traded under the symbol before today's.
+    private static EquityListing AddFormerProduct(EquityIssuer issuer, string ticker)
+    {
+        var former = new EquitySecurity { Issuer = issuer, EquityIssuerId = issuer.Id };
+        var listing = new EquityListing
+        {
+            Security = former,
+            EquitySecurityId = former.Id,
+            Ticker = ticker,
+            MarketCountryCode = "US",
+            WasReferenceListed = true,
+            Active = false,
+            DelistedOn = new DateOnly(2019, 1, 1),
+        };
+        former.Listings.Add(listing);
+        issuer.Securities.Add(former);
+        return listing;
+    }
+
     private static (long, long, long, long) Shares(MarketWideStockActivity row) =>
         (
             row.CurrentShares,
@@ -405,17 +546,27 @@ public class MarketRankingReadTests : IAsyncLifetime
         DateOnly reportDate,
         long shares,
         long value
+    ) => Position(recorded, recorded.Listing(ticker), reportDate, shares, value, null);
+
+    private static InstitutionalHolding Position(
+        RecordedMostHeldQuarter recorded,
+        EquityListing listing,
+        DateOnly reportDate,
+        long shares,
+        long value,
+        string cusip
     ) =>
         new()
         {
-            EquityIssuerId = recorded.Listing(ticker).Security.EquityIssuerId,
+            EquityIssuerId = listing.Security.EquityIssuerId,
+            Cusip = cusip,
             InstitutionalHolderId = recorded
                 .Entities.OfType<InstitutionalHolding>()
                 .First()
                 .InstitutionalHolder.Id,
             ReportDate = reportDate,
             FilingDate = reportDate.AddDays(10),
-            ListedTicker = ticker,
+            ListedTicker = listing.Ticker,
             Shares = shares,
             Value = value,
             InvestmentDiscretion = InvestmentDiscretion.Sole,

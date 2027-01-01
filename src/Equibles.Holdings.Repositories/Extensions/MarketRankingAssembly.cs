@@ -135,11 +135,14 @@ public static class MarketRankingAssembly
     /// The rows as a ranking, each company row with the lines its totals are made of: every symbol
     /// but the products', so a fund's shares never get into the company when a split restates it.
     /// </summary>
+    /// <param name="reusedCompanySymbols">
+    /// The symbols a line of an issuer's own shares with another of its securities.
+    /// </param>
     public static MarketRanking ToRanking(
         IReadOnlyCollection<StockQuarterlyRankingActivity> rows,
         IEnumerable<StockQuarterlyListingActivity> listings,
         IReadOnlySet<(Guid EquityIssuerId, string Ticker)> productSymbols,
-        IReadOnlyCollection<(Guid EquityIssuerId, string Ticker)> reusedSymbols
+        IEnumerable<(Guid EquityIssuerId, string Ticker)> reusedCompanySymbols
     )
     {
         // The stamp ties the lines to the generation they were ranked in.
@@ -148,25 +151,18 @@ public static class MarketRankingAssembly
                 !productSymbols.Contains((listing.EquityIssuerId, listing.PriceSeriesTicker))
             )
             .ToLookup(listing => (listing.EquityIssuerId, listing.ComputedAt));
-        var reused = reusedSymbols.ToLookup(
+        var reused = reusedCompanySymbols.ToLookup(
             symbol => symbol.EquityIssuerId,
             symbol => symbol.Ticker
         );
         var activity = rows.Select(row =>
             {
                 var ranked = row.ToActivity();
-                var ofIssuer = reused[row.EquityIssuerId].ToList();
                 if (row.EquityListingId != null)
-                {
-                    ranked.ReusedSymbols = ofIssuer
-                        .Where(symbol => symbol == row.ProductTicker)
-                        .ToList();
                     return ranked;
-                }
-                ranked.ReusedSymbols = ofIssuer;
-                var own = lines[(row.EquityIssuerId, row.ComputedAt)].ToList();
-                if (AddUp(own, row))
-                    ranked.ListingShares = own;
+                ranked.ReusedSymbols = reused[row.EquityIssuerId].ToList();
+                ranked.ListingShares = lines[(row.EquityIssuerId, row.ComputedAt)].ToList();
+                ranked.HasUnlistedShares = !AddUp(ranked.ListingShares, row);
                 return ranked;
             })
             .ToList();
@@ -174,7 +170,7 @@ public static class MarketRankingAssembly
     }
 
     private static bool AddUp(
-        List<StockQuarterlyListingActivity> lines,
+        IReadOnlyList<StockQuarterlyListingActivity> lines,
         StockQuarterlyRankingActivity row
     ) =>
         lines.Sum(line => line.CurrentShares) == row.CurrentShares
