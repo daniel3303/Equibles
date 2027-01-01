@@ -196,7 +196,12 @@ public class FinancialFactsImportService
             annualReportEvidence
         );
         if (readsYearsFromReports)
+        {
             await RecoverFiscalYearEnd(stock, annualReportEvidence, cancellationToken);
+            // A source can have recorded a year end since the import read a blank one.
+            readsYearsFromReports =
+                stock.FiscalYearEndMonth == null || stock.FiscalYearEndFromReports;
+        }
         HistoricalFiscalCalendar calendar;
         try
         {
@@ -328,8 +333,8 @@ public class FinancialFactsImportService
     }
 
     // Fills a blank year end from the company's own annual reports, ahead of the calendar, so this
-    // import already labels by it. A recorded year end stands, and the company record still
-    // replaces a filled one.
+    // import already labels by it. A recorded year end stands, one a source records while this import runs
+    // included, and the company record still replaces a filled one.
     private async Task RecoverFiscalYearEnd(
         EquityIssuer stock,
         AnnualReportEvidence evidence,
@@ -341,24 +346,35 @@ public class FinancialFactsImportService
 
         using var scope = _scopeFactory.CreateScope();
         var stockRepository = scope.ServiceProvider.GetRequiredService<EquityIssuerRepository>();
-        var tracked = await stockRepository
-            .GetByIds([stock.Id])
+        var issuerRow = stockRepository.GetIssuerRows().Where(issuer => issuer.Id == stock.Id);
+        // The as-reported statements parsed without a year end took the calendar quarter they
+        // close in, so they are labelled again.
+        DateTime? filledAt = DateTime.UtcNow;
+        await issuerRow
+            .Where(issuer => issuer.FiscalYearEndMonth == null)
+            .ExecuteUpdateAsync(
+                set =>
+                    set.SetProperty(issuer => issuer.FiscalYearEndMonth, yearEnd.Month)
+                        .SetProperty(issuer => issuer.FiscalYearEndDay, yearEnd.Day)
+                        .SetProperty(issuer => issuer.FiscalYearEndMonthChangedAt, filledAt),
+                cancellationToken
+            );
+
+        var stored = await issuerRow
+            .Select(issuer => new
+            {
+                issuer.FiscalYearEndMonth,
+                issuer.FiscalYearEndDay,
+                issuer.FiscalYearEndMonthChangedAt,
+                issuer.FiscalYearEndMonthBeforeChange,
+            })
             .FirstOrDefaultAsync(cancellationToken);
-        if (tracked == null)
+        if (stored == null)
             return;
-        if (tracked.FiscalYearEndMonth == null)
-        {
-            tracked.FiscalYearEndMonth = yearEnd.Month;
-            tracked.FiscalYearEndDay = yearEnd.Day;
-            // The as-reported statements parsed without a year end took the calendar quarter they
-            // close in, so they are labelled again.
-            tracked.FiscalYearEndMonthChangedAt = DateTime.UtcNow;
-            await stockRepository.SaveChanges();
-        }
-        stock.FiscalYearEndMonth = tracked.FiscalYearEndMonth;
-        stock.FiscalYearEndDay = tracked.FiscalYearEndDay;
-        stock.FiscalYearEndMonthChangedAt = tracked.FiscalYearEndMonthChangedAt;
-        stock.FiscalYearEndMonthBeforeChange = tracked.FiscalYearEndMonthBeforeChange;
+        stock.FiscalYearEndMonth = stored.FiscalYearEndMonth;
+        stock.FiscalYearEndDay = stored.FiscalYearEndDay;
+        stock.FiscalYearEndMonthChangedAt = stored.FiscalYearEndMonthChangedAt;
+        stock.FiscalYearEndMonthBeforeChange = stored.FiscalYearEndMonthBeforeChange;
     }
 
     private static AnnualReportEvidence AnnualReportEvidenceOf(

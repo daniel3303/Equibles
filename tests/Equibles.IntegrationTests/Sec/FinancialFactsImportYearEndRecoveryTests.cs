@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.Text;
 using Equibles.CommonStocks.BusinessLogic;
 using Equibles.CommonStocks.BusinessLogic.Merge;
@@ -27,10 +28,12 @@ using Equibles.Sec.FinancialFacts.Repositories;
 using Equibles.Sec.Repositories;
 using MassTransit;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Newtonsoft.Json;
+using Npgsql;
 using NSubstitute;
 using Xunit;
 using File = Equibles.Media.Data.Models.File;
@@ -62,6 +65,7 @@ public class FinancialFactsImportYearEndRecoveryTests : IAsyncLifetime
 
     private readonly ParadeDbFixture _fixture;
     private readonly List<EquiblesFinancialDbContext> _contexts = [];
+    private Action<DbContextOptionsBuilder<EquiblesFinancialDbContext>> _configure;
 
     public FinancialFactsImportYearEndRecoveryTests(ParadeDbFixture fixture) => _fixture = fixture;
 
@@ -210,6 +214,100 @@ public class FinancialFactsImportYearEndRecoveryTests : IAsyncLifetime
         var stored = await StoredIssuer(stock);
         (stored.FiscalYearEndMonth, stored.FiscalYearEndDay).Should().Be((6, 30));
         stored.FiscalYearEndMonthChangedAt.Should().BeNull();
+    }
+
+    // The company record states a June year end after this import has read a blank one. The disclosure stands, and the
+    // import goes on with it: another read of the same reports changes nothing.
+    [Fact]
+    public async Task Import_YearEndRecordedDuringTheImport_IsNotReplacedByTheReports()
+    {
+        var stock = await Seed();
+        var disclosure = new YearEndRecordedBeforeTheImports(_fixture.ConnectionString, 6, 30);
+        _configure = options => options.AddInterceptors(disclosure);
+
+        await Import(stock, Recorded(LabelledRight));
+
+        disclosure.Written.Should().Be(1);
+        var stored = await StoredIssuer(stock);
+        (stored.FiscalYearEndMonth, stored.FiscalYearEndDay).Should().Be((6, 30));
+        stored.FiscalYearEndMonthChangedAt.Should().BeNull();
+        stored.FiscalYearEndFromReports.Should().BeFalse();
+        (stock.FiscalYearEndMonth, stock.FiscalYearEndDay, stock.FiscalYearEndMonthChangedAt)
+            .Should()
+            .Be((6, 30, null));
+
+        _configure = null;
+        var first = await Facts(stock);
+        await using (var context = _fixture.CreateDbContext())
+            await context
+                .Set<FinancialFactsSyncStatus>()
+                .ExecuteUpdateAsync(set => set.SetProperty(status => status.ImporterVersion, 0));
+        await Import(stored, Recorded(LabelledRight));
+        (await Facts(stock)).Select(Labelled).Should().BeEquivalentTo(first.Select(Labelled));
+    }
+
+    // 2010 is known only from the report on 2011, whose gross profit and cost add up to 45 million of sales. A zero, an
+    // amount in thousands and a segment's sales stay with that report; the sum itself and the profit take their year.
+    [Theory]
+    [InlineData(0, 2011)]
+    [InlineData(45_000, 2011)]
+    [InlineData(12_000_000, 2011)]
+    [InlineData(45_000_000, 2010)]
+    public async Task Import_ComparativeItsOwnFilingContradicts_StaysWithThatFiling(
+        int stated,
+        int fiscalYear
+    )
+    {
+        var stock = await Seed();
+        CompanyFactValue Year(int year, decimal value, int report) =>
+            new()
+            {
+                Start = new DateOnly(year, 1, 1),
+                End = new DateOnly(year, 12, 31),
+                Val = value,
+                Accn = $"0000000010-{report - 1999}-000001",
+                Fy = report,
+                Fp = "FY",
+                Form = "10-K",
+                Filed = new DateOnly(report + 1, 3, 15),
+            };
+        CompanyFactConcept Concept(params CompanyFactValue[] values) =>
+            new()
+            {
+                Label = "Line",
+                Units = new() { ["USD"] = [.. values] },
+            };
+        var response = new CompanyFactsResponse
+        {
+            Facts = new()
+            {
+                ["us-gaap"] = new()
+                {
+                    ["SalesRevenueNet"] = Concept(
+                        Year(2010, stated, 2011),
+                        Year(2011, 47_000_000m, 2011),
+                        Year(2012, 49_000_000m, 2012)
+                    ),
+                    ["GrossProfit"] = Concept(
+                        Year(2010, 18_000_000m, 2011),
+                        Year(2011, 19_000_000m, 2011)
+                    ),
+                    ["CostOfRevenue"] = Concept(
+                        Year(2010, 27_000_000m, 2011),
+                        Year(2011, 28_000_000m, 2011)
+                    ),
+                },
+            },
+        };
+
+        await Import(stock, response);
+
+        var of2010 = (await Facts(stock)).Where(fact => fact.PeriodEnd.Year == 2010).ToList();
+        of2010.Single(fact => fact.Value == stated).FiscalYear.Should().Be(fiscalYear);
+        of2010
+            .Where(fact => fact.Value != stated)
+            .Should()
+            .OnlyContain(fact => fact.FiscalYear == 2010);
     }
 
     // Implant Sciences' 10-Q of December 2016 states two trailing years; neither closes its June year.
@@ -1352,7 +1450,7 @@ public class FinancialFactsImportYearEndRecoveryTests : IAsyncLifetime
             .CreateScope()
             .Returns(_ =>
             {
-                var context = _fixture.CreateDbContext();
+                var context = _fixture.CreateDbContext(_configure);
                 _contexts.Add(context);
                 var provider = Substitute.For<IServiceProvider>();
                 provider.GetService(typeof(EquiblesFinancialDbContext)).Returns(context);
@@ -1377,5 +1475,54 @@ public class FinancialFactsImportYearEndRecoveryTests : IAsyncLifetime
                 return scope;
             });
         return scopeFactory;
+    }
+
+    // Records a year end from another connection just before the import writes the one it read from the reports.
+    private sealed class YearEndRecordedBeforeTheImports(
+        string connectionString,
+        int month,
+        int day
+    ) : DbCommandInterceptor
+    {
+        public int Written { get; private set; }
+
+        public override async ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+            DbCommand command,
+            CommandEventData eventData,
+            InterceptionResult<DbDataReader> result,
+            CancellationToken cancellationToken = default
+        )
+        {
+            await Record(command, cancellationToken);
+            return result;
+        }
+
+        public override async ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(
+            DbCommand command,
+            CommandEventData eventData,
+            InterceptionResult<int> result,
+            CancellationToken cancellationToken = default
+        )
+        {
+            await Record(command, cancellationToken);
+            return result;
+        }
+
+        private async Task Record(DbCommand command, CancellationToken cancellationToken)
+        {
+            if (
+                Written > 0
+                || !command.CommandText.Contains("UPDATE \"EquityIssuer\"")
+                || !command.CommandText.Contains("\"FiscalYearEndMonth\" =")
+            )
+                return;
+            await using var connection = new NpgsqlConnection(connectionString);
+            await connection.OpenAsync(cancellationToken);
+            await using var write = new NpgsqlCommand(
+                $"UPDATE \"EquityIssuer\" SET \"FiscalYearEndMonth\" = {month}, \"FiscalYearEndDay\" = {day}",
+                connection
+            );
+            Written = await write.ExecuteNonQueryAsync(cancellationToken);
+        }
     }
 }
