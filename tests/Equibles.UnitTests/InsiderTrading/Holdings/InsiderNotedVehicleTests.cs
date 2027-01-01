@@ -272,6 +272,22 @@ public class InsiderNotedVehicleTests
             .Name.Should()
             .Be(expected);
 
+    [Fact]
+    public void Read_TwoNotesOfOneFilingGiveAShortNameToTwoFunds_NamesNeither()
+    {
+        string[] notes =
+        [
+            "Bought by Aspen Capital Fund, L.P. (\"AC\").",
+            "The manager of Alder Capital Fund, L.P. (\"AC\"). The shares are held by AC.",
+        ];
+        var aliases = new InsiderVehicleAliases(
+            InsiderVehicleNames.Definitions(notes),
+            new HashSet<string>()
+        );
+
+        InsiderNotedVehicle.Read([notes[1]], 1_000, aliases).Name.Should().BeNull();
+    }
+
     private static InsiderHoldingsCount Count(params InsiderHoldingsFiling[] filings) =>
         RecordedInsiderFilings.Count(filings);
 

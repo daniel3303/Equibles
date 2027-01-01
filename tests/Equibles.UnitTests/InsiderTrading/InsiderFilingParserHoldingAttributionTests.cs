@@ -71,4 +71,35 @@ public class InsiderFilingParserHoldingAttributionTests
 
         filing.HoldingNotes.Keys.Should().BeEquivalentTo("F1", "F3");
     }
+
+    [Theory]
+    // The uncited note gives "AC" to another fund, so both must be stored to leave it unresolved.
+    [InlineData("Bought by Aspen Capital Fund, L.P. (\"AC\").", true)]
+    [InlineData("Bought by Alder Capital Fund, L.P. (\"AC\").", false)]
+    public void StampHoldingAttribution_ANoteRedefinesAShortName_IsKeptOnlyWhenItDisagrees(
+        string uncited,
+        bool isKept
+    )
+    {
+        var root = XElement.Parse(
+            $"""
+            <ownershipDocument>
+              <nonDerivativeTable>
+                <nonDerivativeHolding>
+                  <ownershipNature><natureOfOwnership><value>See footnote</value><footnoteId id="F2"/></natureOfOwnership></ownershipNature>
+                </nonDerivativeHolding>
+              </nonDerivativeTable>
+              <footnotes>
+                <footnote id="F1">{uncited}</footnote>
+                <footnote id="F2">The manager of Alder Capital Fund, L.P. ("AC"). The shares are held by AC.</footnote>
+              </footnotes>
+            </ownershipDocument>
+            """
+        );
+        var filing = new InsiderFiling();
+
+        InsiderFilingParser.StampHoldingAttribution(filing, root);
+
+        filing.HoldingNotes.ContainsKey("F1").Should().Be(isKept);
+    }
 }

@@ -339,7 +339,8 @@ public static partial class InsiderFilingParser
 
     // The notes on the ownership nature and the balance: a note on a price or a trade date says
     // nothing about who holds the shares, and would double the stored text. One that defines a short
-    // name those use without defining it ('held by the "2021 Trust"') is kept beside them.
+    // name those use ('held by the "2021 Trust"') is kept beside them, unless they define it in the
+    // same words: two definitions that disagree leave the name unresolved, so both must be seen.
     internal static Dictionary<string, string> ParseHoldingNotes(XElement root)
     {
         var footnotes = BuildFootnotes(root);
@@ -355,17 +356,29 @@ public static partial class InsiderFilingParser
         var used = string.Join(' ', cited.Values.Select(OneLine));
         foreach (var (id, text) in footnotes.Where(note => !cited.ContainsKey(note.Key)).ToList())
         {
-            if (ShortNames(text).Any(name => !defined.Contains(name) && IsUsedIn(used, name)))
+            if (ShortNames(text).Any(name => !defined.Contains(name) && IsUsedIn(used, name.Name)))
                 cited[id] = text;
         }
         return cited;
     }
 
-    private static IEnumerable<string> ShortNames(string note) =>
+    // Each short name a note gives in brackets, with the words right before it: what it stands for.
+    private static IEnumerable<(string Name, string Meaning)> ShortNames(string note) =>
         ShortNameInBrackets()
             .Matches(note)
-            .Select(match => OneLine(match.Groups[1].Value).Trim(' ', ',', '.'))
-            .Where(name => name.Length > 0);
+            .Select(match =>
+                (
+                    Name: OneLine(match.Groups[1].Value).Trim(' ', ',', '.'),
+                    Meaning: string.Join(
+                        ' ',
+                        Word()
+                            .Matches(note[..match.Index])
+                            .Select(word => word.Value.ToUpperInvariant())
+                            .TakeLast(4)
+                    )
+                )
+            )
+            .Where(name => name.Name.Length > 0);
 
     private static bool IsUsedIn(string text, string name) =>
         Regex.IsMatch(text, $"(?<![A-Za-z0-9]){Regex.Escape(name)}(?![A-Za-z0-9])");
@@ -378,6 +391,9 @@ public static partial class InsiderFilingParser
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant
     )]
     private static partial Regex ShortNameInBrackets();
+
+    [GeneratedRegex(@"\w+")]
+    private static partial Regex Word();
 
     /// <summary>
     /// The trading symbol an ownership filing states for <paramref name="issuerCik"/>, or null
