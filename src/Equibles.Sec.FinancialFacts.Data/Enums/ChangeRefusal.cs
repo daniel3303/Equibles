@@ -30,7 +30,10 @@ public enum ChangeRefusal
     /// <summary>One end is a directly verified negative bank revenue figure, available for display.</summary>
     VerifiedNegativeBankRevenue = 8,
 
-    /// <summary>Annual bank revenue before interest expense is paired with revenue after interest expense.</summary>
+    /// <summary>
+    /// Two annual bank revenue figures are proven to be two measures: before interest expense, after it, or after the
+    /// loan-loss provision as well (<see cref="BankRevenueBasis"/>).
+    /// </summary>
     BankRevenueBasisChanged = 9,
 
     /// <summary>

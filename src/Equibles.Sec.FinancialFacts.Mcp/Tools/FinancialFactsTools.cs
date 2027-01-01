@@ -1134,7 +1134,11 @@ public class FinancialFactsTools
                 }
                 NoteRefusal(
                     ChangeRefusal.BankRevenueBasisChanged,
-                    "Growth comparisons are withheld between annual revenue before and after interest expense."
+                    picked.Exists(f =>
+                        changeRefusals.AnnualMeasures?.BasisOf(f) == BankRevenueBasis.AfterProvision
+                    )
+                        ? "Growth comparisons are withheld between annual revenue on different bases: before interest expense, after it, or after the loan-loss provision as well."
+                        : "Growth comparisons are withheld between annual revenue before and after interest expense."
                 );
                 NoteRefusal(
                     ChangeRefusal.BankRevenueBasisUnconfirmed,
@@ -2136,8 +2140,11 @@ public class FinancialFactsTools
             ? null
             : measures.BasisOf(row) switch
             {
+                BankRevenueBasis.Net when measures.IsAfterProvision(row) =>
+                    "after interest expense, no loan-loss provision",
                 BankRevenueBasis.Net => "after interest expense",
                 BankRevenueBasis.BeforeInterest => "before interest expense",
+                BankRevenueBasis.AfterProvision => "after interest expense and loan-loss provision",
                 _ => "unconfirmed",
             };
 
