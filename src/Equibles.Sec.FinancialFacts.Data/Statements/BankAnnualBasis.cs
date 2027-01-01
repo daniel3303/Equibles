@@ -140,6 +140,51 @@ internal sealed class BankAnnualBasis(
         );
 
     /// <summary>
+    /// The measure the total is by the precision its report states: it may miss the lines of that measure by half a unit
+    /// of its own and half a unit of each of them. A total and three lines in thousands can be two thousand apart. An
+    /// amount without a stated precision, among those that take part, leaves only exact equality. Null where the total fits
+    /// neither measure or both, or where another line of the report says otherwise.
+    /// </summary>
+    /// <param name="named">The totals filed under a tag that names net revenue.</param>
+    /// <param name="interestIncome">The lines of interest income before interest expense.</param>
+    internal BankRevenueBasis? WithinStatedPrecision(
+        FinancialFact filed,
+        ILookup<Column, FinancialFact> named,
+        ILookup<Column, FinancialFact> interestIncome
+    )
+    {
+        var column = new Column(filed);
+        if (!StatesOneSplit(filed))
+            return null;
+        var total = BankLineReading.Of(filed);
+        var interest = Line(_interest);
+        var expense = Line(_expense);
+        var net = interest?.Plus(Line(_other));
+        var isNet = total.IsWithinPrecisionOf(net);
+        var isBeforeInterest =
+            expense is { Value: > 0m } && total.IsWithinPrecisionOf(net?.Plus(expense));
+        if (isNet == isBeforeInterest)
+            return null;
+        List<FinancialFact> beside = [filed, .. named[column], .. interestIncome[column]];
+        var agrees =
+            IsOneDocument(beside)
+            && (!named[column].Any() || Line(named)?.IsWithinPrecisionOf(net) == true)
+            && (
+                !interestIncome[column].Any()
+                || expense != null
+                    && Line(interestIncome)?.IsWithinPrecisionOf(interest.Plus(expense)) == true
+            );
+        return !agrees ? null
+            : isNet ? BankRevenueBasis.Net
+            : BankRevenueBasis.BeforeInterest;
+
+        BankLineReading Line(ILookup<Column, FinancialFact> lines) =>
+            Single(lines[column], filed) == null
+                ? null
+                : BankLineReading.Finest([.. lines[column]]);
+    }
+
+    /// <summary>
     /// Whether the total's own report also states revenue net of interest expense under a tag that names it, and the
     /// interest expense between the two, to the unit. That proves the total to be before the expense without either line
     /// of the sum: Raymond James' 9,910 million for 2021 stand beside 9,760 million net of 150 million, and its report
@@ -221,7 +266,8 @@ internal sealed class BankAnnualBasis(
 
     /// <summary>
     /// Whether the total's own column states both lines and the interest expense, one amount each, and they add up to
-    /// neither measure. Only a precision that every one of the amounts states can explain a difference.
+    /// neither measure. Only a precision stated of every amount that takes part in a measure can explain a difference from
+    /// it, and interest expense takes no part in the net one.
     /// </summary>
     internal bool Contradicts(FinancialFact filed)
     {
@@ -232,13 +278,11 @@ internal sealed class BankAnnualBasis(
             || !StatesOneSplit(filed)
         )
             return false;
-        var allowance =
-            HalfUnit([filed])
-            + HalfUnit(_interest[column])
-            + HalfUnit(_other[column])
-            + HalfUnit(_expense[column]);
-        return Math.Abs(sum - filed.Value) > (allowance ?? 0m)
-            && Math.Abs(sum + expense - filed.Value) > (allowance ?? 0m);
+        var net =
+            HalfUnit([filed]) + HalfUnit(_interest[column]) + HalfUnit(_other[column]);
+        var beforeInterest = net + HalfUnit(_expense[column]);
+        return Math.Abs(sum - filed.Value) > (net ?? 0m)
+            && Math.Abs(sum + expense - filed.Value) > (beforeInterest ?? 0m);
     }
 
     // The coarsest precision stated of one line; null where a copy of it states none.

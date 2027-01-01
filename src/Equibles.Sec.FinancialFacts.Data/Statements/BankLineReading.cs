@@ -31,6 +31,24 @@ internal sealed record BankLineReading(
             ? null
             : new(Value + other.Value, HalfUnit + other.HalfUnit, [.. Facts, .. other.Facts]);
 
+    /// <summary>
+    /// The one amount the figures state, allowed only the finest precision among them; null where they state none, or two.
+    /// </summary>
+    public static BankLineReading Finest(IReadOnlyList<FinancialFact> facts)
+    {
+        if (facts.Select(f => f.Value).Distinct().ToList() is not [var amount])
+            return null;
+        var halves = facts.Select(HalfUnitOf).ToList();
+        return new(amount, halves.Contains(null) ? null : halves.Min(), facts);
+    }
+
+    /// <summary>
+    /// Whether two readings are one amount: at most half a unit apart for each figure behind them, or equal where any of
+    /// those states no precision.
+    /// </summary>
+    public bool IsWithinPrecisionOf(BankLineReading other) =>
+        other != null && Math.Abs(Value - other.Value) <= (HalfUnit + other.HalfUnit ?? 0m);
+
     // A copy that holds another amount than its filed figure has no stated precision of its own.
     private static decimal? HalfUnitOf(FinancialFact fact) =>
         fact.Decimals != null && fact.Unmodified(_ => false) != null

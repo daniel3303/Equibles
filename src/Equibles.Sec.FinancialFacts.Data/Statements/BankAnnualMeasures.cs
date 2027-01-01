@@ -22,6 +22,7 @@ public sealed class BankAnnualMeasures
     private readonly ILookup<Column, FinancialFact> _named;
     private readonly ILookup<Column, FinancialFact> _after;
     private readonly ILookup<Column, FinancialFact> _provisions;
+    private readonly ILookup<Column, FinancialFact> _interestIncome;
     private readonly List<FinancialFact> _filed;
     private readonly bool _asOriginallyReported;
     private readonly Dictionary<FinancialFact, IReadOnlyList<BankRevenueBasis>> _read = new(
@@ -30,6 +31,7 @@ public sealed class BankAnnualMeasures
     private readonly Lazy<HashSet<(Guid Issuer, string Unit)>> _mixed;
 
     /// <param name="provisionLines">The filings' rows under <see cref="BankProvisionLines.Tags"/>.</param>
+    /// <param name="interestIncome">The filings' lines of interest income before interest expense.</param>
     /// <param name="stated">The measure of a total whose filing tags gross interest as net.</param>
     /// <param name="namesNet">Whether a total's tag names revenue net of interest expense.</param>
     /// <param name="tagged">Every filed total of the revenue alias. Only its own report's are read beside a figure.</param>
@@ -38,6 +40,7 @@ public sealed class BankAnnualMeasures
     internal BankAnnualMeasures(
         BankAnnualBasis basis,
         IReadOnlyCollection<(string Tag, FinancialFact Fact)> provisionLines,
+        IReadOnlyCollection<FinancialFact> interestIncome,
         Func<FinancialFact, BankRevenueBasis?> stated,
         Func<FinancialFact, bool> namesNet,
         IReadOnlyCollection<FinancialFact> tagged,
@@ -57,6 +60,9 @@ public sealed class BankAnnualMeasures
             .ToLookup(line => line.Tag == BankProvisionLines.AfterProvisionTag, line => line.Fact);
         _after = lines[true].ToLookup(f => new Column(f));
         _provisions = lines[false].ToLookup(f => new Column(f));
+        _interestIncome = interestIncome
+            .Where(FiledBankRevenue.IsFiled)
+            .ToLookup(f => new Column(f));
         _filed = [.. revenue.Select(BankAnnualBasis.FiledTotal).OfType<FinancialFact>()];
         _asOriginallyReported = asOriginallyReported;
         _mixed = new(() =>
@@ -171,20 +177,19 @@ public sealed class BankAnnualMeasures
 
     private BankRevenueBasis? Own(FinancialFact annual)
     {
-        var basis =
-            _basis.Classify(annual)
-            ?? _stated(annual)
-            ?? (
-                BankAnnualBasis.FiledTotal(annual) is { } filed
-                && _basis.IsAboveNamedNet(filed, _named)
-                    ? BankRevenueBasis.BeforeInterest
-                    : (BankRevenueBasis?)null
-            );
+        var basis = _basis.Classify(annual) ?? _stated(annual);
+        if (basis == null && BankAnnualBasis.FiledTotal(annual) is { } filed)
+            basis = _basis.IsAboveNamedNet(filed, _named)
+                ? BankRevenueBasis.BeforeInterest
+                : WithinStatedPrecision(filed);
         // A tag that names net revenue cannot hold the amount before interest expense, whatever adds up.
         return basis == BankRevenueBasis.BeforeInterest && _namesNet(annual) ? null : basis;
     }
 
-    // The measure an earlier annual report proves of the very amount, to the unit and under a tag that allows it, where no
+    private BankRevenueBasis? WithinStatedPrecision(FinancialFact filed) =>
+        _basis.WithinStatedPrecision(filed, _named, _interestIncome);
+
+    // The measure an earlier annual report proves of the very amount, by its lines and under a tag that allows it, where no
     // report since states the year, or a line of it, otherwise. A report that only comes near a measure lends none, but
     // still disputes another. The original reading knows only the figure's own filing.
     private BankRevenueBasis? Carried(FinancialFact annual)
@@ -218,7 +223,9 @@ public sealed class BankAnnualMeasures
         if (witnesses.Select(witness => witness.Basis).Distinct().Count() != 1)
             return null;
         var basis = witnesses[0].Basis.Value;
-        var witness = witnesses.Find(w => _basis.Proves(w.Fact, basis)).Fact;
+        var witness = witnesses
+            .Find(w => _basis.Proves(w.Fact, basis) || WithinStatedPrecision(w.Fact) == basis)
+            .Fact;
         if (witness == null)
             return null;
         return

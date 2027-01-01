@@ -34,8 +34,19 @@ public static class BankTopLineFacts
             List<(string Tag, FinancialFact Fact)> facts,
             IReadOnlyList<(string Tag, FinancialFact Fact)> provisionLines
         )
-            : this(proof, provisionLines) =>
+            : this(proof, provisionLines)
+        {
             _completeSums = new(() => BankSumProof.CompleteSums(facts, proof));
+            InterestIncome =
+            [
+                .. facts
+                    .Where(line => line.Tag == BankTopLine.InterestIncomeTag)
+                    .Select(line => line.Fact),
+            ];
+        }
+
+        /// <summary>Every fetched row under <see cref="BankTopLine.InterestIncomeTag"/>.</summary>
+        internal IReadOnlyList<FinancialFact> InterestIncome { get; } = [];
 
         /// <summary><see cref="BankSumProof.CompleteSums"/> over the same read, worked out when first asked for.</summary>
         [JsonIgnore]
@@ -126,6 +137,7 @@ public static class BankTopLineFacts
                 NoninterestIncome,
                 InterestExpense,
                 ProvisionLines,
+                Reading?.InterestIncome ?? [],
                 Proof,
                 Judge(concepts, asOriginallyReported),
                 concepts,
