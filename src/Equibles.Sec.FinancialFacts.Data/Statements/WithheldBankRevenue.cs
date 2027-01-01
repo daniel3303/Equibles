@@ -244,6 +244,10 @@ public sealed class WithheldBankRevenue
                 && stating == filing
             );
 
+    /// <summary>The positive sums a filing states for a quarter and a later filing contradicts.</summary>
+    internal IEnumerable<FinancialFact> ContradictedQuarters(List<FinancialFact> facts) =>
+        Quarters(facts).Where(quarter => quarter.BankParts != null && quarter.Value > 0m);
+
     /// <summary>
     /// Whether a filing states both parts of a sum for this quarter of the year, though a later one contradicts it.
     /// The marker of a refused period is no such quarter: it has no parts, since no filing states that sum. A quarter
@@ -255,9 +259,7 @@ public sealed class WithheldBankRevenue
         FinancialFact year,
         SecFiscalPeriod period,
         List<FinancialFact> facts
-    ) =>
-        Quarters(facts)
-            .Exists(q => q.BankParts != null && q.Value > 0m && IsQuarterOf(q, year, period));
+    ) => ContradictedQuarters(facts).Any(quarter => IsQuarterOf(quarter, year, period));
 
     /// <summary>
     /// Whether a figure is this quarter of the year by its dates, unit and length too. A report can stamp the prior

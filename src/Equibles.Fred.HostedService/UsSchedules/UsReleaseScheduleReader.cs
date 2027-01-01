@@ -33,7 +33,11 @@ public class UsReleaseScheduleReader
         _errorReporter = errorReporter;
     }
 
-    public async Task<UsReleaseSchedules> Read(DateOnly today, CancellationToken cancellationToken)
+    public async Task<UsReleaseSchedules> Read(
+        DateOnly today,
+        CancellationToken cancellationToken,
+        bool includeGdp = true
+    )
     {
         using var client = _httpFactory.CreateClient(ClientName);
         var stated = new Dictionary<int, ReleaseScheduleStatement>();
@@ -61,7 +65,20 @@ public class UsReleaseScheduleReader
             );
         }
         var budgetOffice = await ReadBudgetOffice(client, today, stated, cancellationToken);
-        return new(stated, unread, budgetOffice);
+        var gdp = includeGdp
+            ? await Attempt(
+                "Bureau of Economic Analysis (GDP estimate stages)",
+                async () =>
+                    BeaGdpReleaseSchedule.Parse(
+                        await client.GetStringAsync(
+                            BeaGdpReleaseSchedule.Address,
+                            cancellationToken
+                        )
+                    ),
+                cancellationToken
+            )
+            : null;
+        return new(stated, unread, budgetOffice, gdp);
     }
 
     private async Task<Dictionary<int, ReleaseScheduleStatement>> ReadBudgetOffice(
@@ -161,7 +178,10 @@ public class UsReleaseScheduleReader
             );
         }
         // An HttpClient timeout is a TaskCanceledException too; only shutdown may end the cycle.
-        catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
+        catch (Exception exception)
+            when (exception is not OperationCanceledException
+                || !cancellationToken.IsCancellationRequested
+            )
         {
             _logger.LogError(
                 exception,

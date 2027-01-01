@@ -378,6 +378,12 @@ public class CusipHandoverConversionService
             row => row,
             row => CusipHandoverRule.Judge(evidence, row.ListedTicker, row.Cusip)
         );
+        var walk = new CusipChainWalk(
+            directory.Archive,
+            TickerNormalizer.ArchiveSymbol(issuer.MainTicker),
+            issuer.MainCusip,
+            directory.OwnCusips[issuerId]
+        );
         var predecessors = decisions.Values.All(decision =>
             decision.Outcome == CusipHandoverOutcome.Proven
         )
@@ -396,7 +402,16 @@ public class CusipHandoverConversionService
                         ? entry.Value.NextStartsOn?.ToString("O")
                         : null,
                     entry.Value.NextCusip
-                ))
+                )
+                {
+                    NextStartsOn = entry.Value.NextStartsOn,
+                    Chain = walk.From(
+                        walk.Next(
+                            entry.Key.Cusip,
+                            TickerNormalizer.ArchiveSymbol(entry.Key.ListedTicker)
+                        )
+                    ),
+                })
                 .ToList()
             : null;
         return new(decisions, predecessors, issuer.Ciks);

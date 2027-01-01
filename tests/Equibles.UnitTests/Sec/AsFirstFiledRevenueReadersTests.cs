@@ -761,7 +761,8 @@ public sealed class AsFirstFiledRevenueReadersTests : IDisposable
             FirstFiledReleaseChecks.NoStore,
             statements: null,
             AnnualFactRows.Empty,
-            canFill: null
+            canFill: null,
+            yearsFromReports: issuer.FiscalYearsFromReports
         );
 
         foreach (var reading in new[] { rows.Today, rows.WithFirstFiled })
@@ -777,7 +778,8 @@ public sealed class AsFirstFiledRevenueReadersTests : IDisposable
                 null,
                 issuer.Id,
                 2013,
-                SecFiscalPeriod.Q4
+                SecFiscalPeriod.Q4,
+                yearsFromReports: issuer.FiscalYearsFromReports
             )
         )
             .Value.Should()

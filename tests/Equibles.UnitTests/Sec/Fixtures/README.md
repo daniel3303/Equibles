@@ -107,6 +107,12 @@ Recorded 2026-12-22 UTC from `https://www.sec.gov/Archives/edgar/data/1989788/00
 |---|---|---|
 | `submission-guru-app-factory-10q-0001683168-26-009701-wrapped-inline.txt` | Guru App Factory 10-Q, CIK 1989788, cut to the primary document's root, title and one hidden fact with its context and unit, and to the schema's root | `f8b3b7fd811f335b7a737905b494dc8f0eca5390b415d3c8b1ab93ccf918f1a2` |
 
+Recorded 2026-12-23 UTC from the Company Facts values the importer stored for a company with no fiscal year end on record, whose labels are the ones SEC sends.
+
+| File | Source | SHA-256 |
+|---|---|---|
+| `companyfacts-american-dg-annual-reports.json` | American DG Energy, CIK 1378706, cut to four concepts of its 10-Ks for 2011 to 2016; those for 2014 (`0001378706-15-000003`) and 2015 (`0001378706-16-000176`) carry fiscal year 2013 | `846918054e0354171de169e1ef80b34564e2e3a4c3bfc17194e94050cc0bd945` |
+
 Recorded 2026-12-23 UTC: shareholder reports that each cover several funds, in `FundReports/`. A `.md` file is the text as it is stored, cut to whole lines around each place where the fund changes, around every line that names a fund outside its own part, and to the numbered notes and items; the lines kept are unchanged and in order. The `.hdr.sgml` beside it holds the series, classes and tickers of the funds in EDGAR's header layout, written from the fund directory; class numbers `C1` and `C2` stand for ones not recorded. `horizon-485bpos.hdr.sgml` is a header as EDGAR serves it.
 
 | File | Source | SHA-256 |

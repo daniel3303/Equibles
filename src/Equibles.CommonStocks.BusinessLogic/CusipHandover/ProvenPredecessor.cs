@@ -12,4 +12,11 @@ public sealed record ProvenPredecessor(
     CusipHandoverProof Proof,
     string ProofSource,
     string NextCusip
-);
+)
+{
+    /// <summary>The day <see cref="NextCusip"/> took over; null when no source states it.</summary>
+    public DateOnly? NextStartsOn { get; init; }
+
+    /// <summary>The numbers that followed it, in the order they start; empty when the caller did not look.</summary>
+    public IReadOnlyList<ChainedCusip> Chain { get; init; } = [];
+}

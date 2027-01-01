@@ -137,6 +137,7 @@ public class FinancialFactComparisonReader
             return null;
 
         var stockIds = stocks.Select(s => s.Id).ToList();
+        var yearsFromReports = stocks.ToDictionary(s => s.Id, s => s.FiscalYearsFromReports);
         // The revenue alias also loads a bank's net interest and noninterest income,
         // which stand in for a missing or partial revenue line (BankTopLine).
         var bankComponentIds = foldsRevenue
@@ -728,6 +729,7 @@ public class FinancialFactComparisonReader
                     beforeInterest,
                     year,
                     period,
+                    yearsFromReports,
                     readings
                 );
                 // Where the filings refuse the sum, what each filing proves of its own revenue tag decides, and the
@@ -749,6 +751,7 @@ public class FinancialFactComparisonReader
                     refused,
                     year,
                     period,
+                    yearsFromReports,
                     readings,
                     excludeDisputedProvision: true
                 );
@@ -823,7 +826,8 @@ public class FinancialFactComparisonReader
                             _revenueTotalsOptIn,
                             stockId,
                             year,
-                            period
+                            period,
+                            yearsFromReports[stockId]
                         );
                     if (confirmed != null)
                         best[stockId] = confirmed;
@@ -867,6 +871,7 @@ public class FinancialFactComparisonReader
                         signedIssuers,
                         year,
                         period,
+                        yearsFromReports,
                         readings
                     )
                 )

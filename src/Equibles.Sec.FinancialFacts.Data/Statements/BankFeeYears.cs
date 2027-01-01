@@ -41,8 +41,9 @@ public static class BankFeeYears
         var byYear = sums.ToLookup(f => f.FiscalYear);
         var reports = filed.ToLookup(f => f.FiscalYear);
 
+        // Prove the fee against every candidate quarter before a reader applies its fiscal calendar.
         var years = FlowFactRows
-            .Pick(facts, priority, false, null)
+            .Pick(facts, priority, false, null, yearsFromReports: false)
             .Where(FiledBankRevenue.IsFiled)
             .GroupBy(f => f.FiscalYear)
             .Where(year => byYear.Contains(year.Key) && !year.Any(IsBankSum))
@@ -211,7 +212,8 @@ public static class BankFeeYears
                         is var newest
                     && confirm(newest)?.Value == newest.Value
                     && Repeats(netInterestIncome, newest, newest.BankParts?.NetInterestIncome)
-                    && Repeats(noninterestIncome, newest, newest.BankParts?.NoninterestIncome)
+                    // The line above holds only where the sum carries its parts.
+                    && Repeats(noninterestIncome, newest, newest.BankParts.NoninterestIncome)
                 )
                 .SelectMany(versions => versions),
         ];

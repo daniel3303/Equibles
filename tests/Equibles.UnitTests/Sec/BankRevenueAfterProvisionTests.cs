@@ -428,6 +428,7 @@ public sealed class BankRevenueAfterProvisionTests : IDisposable
             ComparableRevenueTotals.None,
             issuer.Id,
             firstFiled: null,
+            yearsFromReports: issuer.FiscalYearsFromReports,
             asOriginallyReported: original
         );
         return rows.ConvertAll(row =>

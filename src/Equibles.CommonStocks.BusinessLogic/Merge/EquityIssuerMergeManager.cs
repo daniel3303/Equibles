@@ -216,6 +216,23 @@ public class EquityIssuerMergeManager
         if (figuresFollow)
             policy = RuleFigures(policy.Rules, follow: true);
         var rekeyer = EquityReferenceRekeyer.Create(_context.Database, catalog, policy, report);
+        // A moved alias may meet a candidate even if the retired issuer had no watch of its own.
+        // Capture the numbers now, but advance only the row that survives all the folds.
+        var moved = await _context
+            .Set<LateCusipSeries>()
+            .Where(row => row.EquityIssuerId == retiredId)
+            .Select(row => row.Cusip)
+            .Union(
+                _context
+                    .Set<EquityIssuerCusipAlias>()
+                    .Where(row =>
+                        row.EquityIssuerId == retiredId
+                        && row.ProofKind != null
+                        && row.ProofKind != CusipHandoverProof.SameNumber
+                    )
+                    .Select(row => row.Cusip.ToUpper())
+            )
+            .ToListAsync(cancellationToken);
         // Trigger-guarded rows are lifted out before the securities move, then re-inserted under the survivor.
         var references = rekeyer
             .IssuerReferences(IssuerTable, IssuerKey, IssuerColumnSuffix)
@@ -233,12 +250,22 @@ public class EquityIssuerMergeManager
             return;
         await rekeyer.Reattach(survivorId, cancellationToken);
         // Only once the issuer-level staging is re-inserted: the listing fold stages rows of its own.
+        var promotions = new List<(string Cusip, bool Changed)>();
         if (request.SuccessorFold)
         {
-            await FoldListings(retired, survivor, report, cancellationToken);
+            await FoldListings(retired, survivor, report, promotions, cancellationToken);
             if (!report.IsClean)
                 return;
         }
+
+        await EquityIdentityManager.AdvanceMergedLateSeries(
+            _context,
+            _issuers,
+            survivorId,
+            moved,
+            promotions,
+            cancellationToken
+        );
 
         // The audit row commits only with the merge, so it records the merge as executed.
         report.Executed = request.Execute;
@@ -351,6 +378,7 @@ public class EquityIssuerMergeManager
         EquityIssuer retired,
         EquityIssuer survivor,
         EquityIssuerMergeReport report,
+        List<(string Cusip, bool Changed)> promotions,
         CancellationToken cancellationToken
     )
     {
@@ -565,10 +593,13 @@ public class EquityIssuerMergeManager
                 );
             }
             if (from.Cusip != null)
+            {
                 await _context.Database.ExecuteSqlInterpolatedAsync(
                     $"DELETE FROM \"EquityIssuerCusipAlias\" WHERE \"EquityIssuerId\" = {survivor.Id} AND \"Cusip\" = {from.Cusip}",
                     cancellationToken
                 );
+                promotions.Add((from.Cusip.ToUpperInvariant(), from.Cusip != to.Cusip));
+            }
             await _context.Database.ExecuteSqlInterpolatedAsync(
                 $"""
                 UPDATE "EquitySecurity" SET
@@ -722,7 +753,8 @@ public class EquityIssuerMergeManager
     }
 
     // Figures that followed the merge were labelled against the retired issuer's fiscal year end, so that calendar
-    // follows them; the survivor's own came from a registration that supplied no figures.
+    // follows them, with where it came from: a year end read from the annual reports leaves quarters and held
+    // comparatives at their filings' labels. The survivor's own came from a registration that supplied no figures.
     private async Task AdoptFiscalCalendar(
         EquityIssuer survivor,
         EquityIssuer retired,
@@ -735,7 +767,9 @@ public class EquityIssuerMergeManager
             $"""
             UPDATE "EquityIssuer" SET
                 "FiscalYearEndMonth" = {retired.FiscalYearEndMonth},
-                "FiscalYearEndDay" = {retired.FiscalYearEndDay}
+                "FiscalYearEndDay" = {retired.FiscalYearEndDay},
+                "FiscalYearEndMonthChangedAt" = {retired.FiscalYearEndMonthChangedAt},
+                "FiscalYearEndMonthBeforeChange" = {retired.FiscalYearEndMonthBeforeChange}
             WHERE "Id" = {survivor.Id}
             """,
             token

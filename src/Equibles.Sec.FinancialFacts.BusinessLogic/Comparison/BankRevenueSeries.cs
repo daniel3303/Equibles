@@ -26,8 +26,8 @@ public static class BankRevenueSeries
     /// of the year it was worked out from (<see cref="DerivedFourthQuarter.WithoutReplacedYears"/>).
     /// </param>
     /// <param name="WithheldYears">
-    /// The filed versions, as a bank's sum, of each year that shows at that sum with no fourth quarter, each of the
-    /// other three shown or contradicted by a later filing.
+    /// The filed versions, as a bank's sum, of each year that shows at that sum with no fourth quarter. Its other
+    /// quarters are shown, contradicted by a later filing, or established by dates on a recovered calendar.
     /// </param>
     internal sealed record Rows(
         List<FinancialFact> Today,
@@ -49,6 +49,7 @@ public static class BankRevenueSeries
     /// <param name="totals">The revenue alias's proven totals.</param>
     /// <param name="issuerId">The issuer whose history is read.</param>
     /// <param name="firstFiled">The available filing-vintage checks for derived quarters.</param>
+    /// <param name="yearsFromReports">As <see cref="FlowFactRows.Pick"/> takes it.</param>
     /// <param name="asOriginallyReported">Whether to select the earliest available filing for each period.</param>
     /// <param name="cancellationToken">Cancels the evidence reads.</param>
     public static async Task<List<FinancialFact>> Read(
@@ -58,6 +59,7 @@ public static class BankRevenueSeries
         ComparableRevenueTotals totals,
         Guid issuerId,
         FirstFiledReleaseChecks firstFiled,
+        bool yearsFromReports,
         bool asOriginallyReported = false,
         CancellationToken cancellationToken = default
     )
@@ -69,6 +71,7 @@ public static class BankRevenueSeries
             totals,
             issuerId,
             firstFiled,
+            yearsFromReports,
             cancellationToken,
             asOriginallyReported: asOriginallyReported,
             includeNative: true,
@@ -88,6 +91,7 @@ public static class BankRevenueSeries
         Guid issuerId,
         int fiscalYear,
         SecFiscalPeriod period,
+        bool yearsFromReports,
         CancellationToken cancellationToken = default
     )
     {
@@ -98,6 +102,7 @@ public static class BankRevenueSeries
             issuerId,
             fiscalYear,
             period,
+            yearsFromReports,
             cancellationToken
         );
         return row?.FinancialConceptId == BankTopLine.ConceptId ? row : null;
@@ -110,6 +115,7 @@ public static class BankRevenueSeries
         Guid issuerId,
         int fiscalYear,
         SecFiscalPeriod period,
+        bool yearsFromReports,
         CancellationToken cancellationToken = default
     )
     {
@@ -136,6 +142,7 @@ public static class BankRevenueSeries
             ),
             issuerId,
             firstFiled: null,
+            yearsFromReports,
             cancellationToken,
             row => row.FiscalYear == fiscalYear && row.FiscalPeriod == period,
             includeNative: true
@@ -155,6 +162,7 @@ public static class BankRevenueSeries
     /// <param name="concepts">The stored concepts of the caller's lines, those of the revenue alias among them.</param>
     /// <param name="totals">The issuer's proven revenue totals, as the fact series reads them.</param>
     /// <param name="firstFiled">As <see cref="FourthQuarterProof.Read"/> takes it.</param>
+    /// <param name="yearsFromReports">As <see cref="FlowFactRows.Pick"/> takes it.</param>
     public static async Task<List<FinancialFact>> Load(
         StatementFactRepository financialFactRepository,
         BankTopLineFacts.Components bank,
@@ -162,6 +170,7 @@ public static class BankRevenueSeries
         ComparableRevenueTotals totals,
         Guid issuerId,
         FirstFiledReleaseChecks firstFiled,
+        bool yearsFromReports,
         CancellationToken cancellationToken = default
     ) =>
         SumsOf(
@@ -173,6 +182,7 @@ public static class BankRevenueSeries
                     totals,
                     issuerId,
                     firstFiled,
+                    yearsFromReports,
                     cancellationToken
                 )
             ).WithFirstFiled
@@ -198,6 +208,7 @@ public static class BankRevenueSeries
         IQueryable<ReportedFinancialStatement> statements,
         AnnualFactRows annual,
         IReadOnlySet<(int FiscalYear, SecFiscalPeriod FiscalPeriod)> statementPeriods,
+        bool yearsFromReports,
         CancellationToken cancellationToken = default
     )
     {
@@ -211,6 +222,7 @@ public static class BankRevenueSeries
             statements,
             annual,
             row => statementPeriods.Contains((row.FiscalYear, row.FiscalPeriod)),
+            yearsFromReports,
             cancellationToken
         );
         return (rows.WithFirstFiled, rows.ReplacedYears.ToHashSet());
@@ -226,6 +238,7 @@ public static class BankRevenueSeries
         IQueryable<ReportedFinancialStatement> statements,
         AnnualFactRows annual,
         Func<FinancialFact, bool> canFill,
+        bool yearsFromReports,
         CancellationToken cancellationToken = default
     )
     {
@@ -236,10 +249,12 @@ public static class BankRevenueSeries
             totals,
             issuerId,
             firstFiled,
+            yearsFromReports,
             cancellationToken,
             canFill,
             statements: statements,
-            annual: annual
+            annual: annual,
+            includeBaselineFourths: true
         );
         // A total a later report states for a period that had only a line after the provision is under no tag of the
         // period's own reports.
@@ -268,6 +283,7 @@ public static class BankRevenueSeries
         IReadOnlyCollection<Guid> issuerIds,
         int year,
         SecFiscalPeriod period,
+        IReadOnlyDictionary<Guid, bool> yearsFromReports,
         IReadOnlyDictionary<Guid, BankTopLineFacts.ProofReading> readings,
         bool excludeDisputedProvision = false
     )
@@ -318,8 +334,9 @@ public static class BankRevenueSeries
                     priority,
                     concepts,
                     totals,
-                    null,
-                    false
+                    firstFiled: null,
+                    yearsFromReports[pair.Key],
+                    asOriginallyReported: false
                 )
         );
         var stated = await BankStatedTotalFacts.Load(
@@ -387,21 +404,32 @@ public static class BankRevenueSeries
         ComparableRevenueTotals totals,
         Guid issuerId,
         FirstFiledReleaseChecks firstFiled,
+        bool yearsFromReports,
         CancellationToken cancellationToken,
         Func<FinancialFact, bool> canFill = null,
         bool asOriginallyReported = false,
         bool includeNative = false,
         bool replaceNativeYears = false,
         IQueryable<ReportedFinancialStatement> statements = null,
-        AnnualFactRows annual = null
+        AnnualFactRows annual = null,
+        bool includeBaselineFourths = false
     )
     {
+        var hostAnnual = annual?.Annual(issuerId, AnnualFactsMetric.Revenue);
+        bool Eligible(FinancialFact row) =>
+            hostAnnual == null
+            || (
+                row.FiscalPeriod != SecFiscalPeriod.FullYear
+                && BankStatedTotals.IsMissing(row, hostAnnual)
+            );
         bool InScope(FinancialFact row) => canFill == null || canFill(row);
         if (
             !includeNative
             && !bank.StatesBothParts
             && bank.Proof.Sums.Count == 0
-            && BankStatedCandidates.Of([bank.Proof], InScope, asOriginallyReported).IsEmpty
+            && BankStatedCandidates
+                .Of([bank.Proof], row => InScope(row) && Eligible(row), asOriginallyReported)
+                .IsEmpty
         )
             return Rows.None;
 
@@ -425,7 +453,7 @@ public static class BankRevenueSeries
             totals,
             asOriginallyReported
         );
-        List<FinancialFact> Select(FirstFiledReleaseChecks checks) =>
+        List<FinancialFact> Select(FirstFiledReleaseChecks checks, bool useReportedYears) =>
             PickRows(
                 facts,
                 priority,
@@ -433,11 +461,21 @@ public static class BankRevenueSeries
                 totals,
                 revenue,
                 checks,
+                useReportedYears,
                 asOriginallyReported,
                 bank.Proof.Periods
             );
-        var rows = Select(null);
+        var rows = Select(null, yearsFromReports);
+        // A statement can still derive a fourth quarter the series holds, so check its inputs privately.
+        List<FinancialFact> baselineFourths =
+            includeBaselineFourths && yearsFromReports && !asOriginallyReported
+                ? Select(null, useReportedYears: false)
+                    .FindAll(row =>
+                        row.FiscalPeriod == SecFiscalPeriod.Q4 && row.WorkedOutFrom != null
+                    )
+                : [];
         var quarters = rows.FindAll(row => row.FiscalPeriod != SecFiscalPeriod.FullYear);
+        quarters.AddRange(baselineFourths);
         var replacedYears = new HashSet<int>();
         List<FinancialFact> restated = [];
         // A year under one of the issuer's own tags can be replaced by a later report.
@@ -474,9 +512,12 @@ public static class BankRevenueSeries
                         .Except(rows)
                         .Where(row => row.FiscalPeriod == SecFiscalPeriod.FullYear)
                         .ToList();
-            var kept = DerivedFourthQuarter.WithoutReplacedYears(shown);
+            List<FinancialFact> dependents =
+                baselineFourths.Count == 0 ? shown : [.. shown, .. baselineFourths];
+            var kept = DerivedFourthQuarter.WithoutReplacedYears(dependents);
             var dropped = quarters.Except(kept).ToHashSet();
             replacedYears.UnionWith(dropped.Select(row => row.FiscalYear));
+            baselineFourths.RemoveAll(dropped.Contains);
             // The statement renders a host's annual line itself; retain the series' filing basis for filling.
             rows = replaceNativeYears ? kept : rows.FindAll(row => !dropped.Contains(row));
         }
@@ -485,29 +526,57 @@ public static class BankRevenueSeries
         Func<FinancialFact, bool> inScopeOrInput =
             canFill == null
                 ? InScope
-                : BankStatedTotals.ScopeWithInputs(rows, InScope, asOriginallyReported);
+                : BankStatedTotals.ScopeWithInputs(
+                    rows.Concat(baselineFourths),
+                    InScope,
+                    asOriginallyReported
+                );
         var stated = await BankStatedTotalFacts.Load(
             financialFactRepository,
             [bank.Proof],
             revenue,
             conceptsById,
             figure =>
-                inScopeOrInput(figure)
+                Eligible(figure)
+                && inScopeOrInput(figure)
                 && BankStatedTotals.IsMissing(figure, rows, asOriginallyReported),
             asOriginallyReported: asOriginallyReported,
             cancellationToken: cancellationToken
         );
-        var filled = bank.Proof.FillVerifiedNegativeRevenue(
-            stated.Fill(rows, asOriginallyReported),
+        var statedRows = stated.Fill(rows, asOriginallyReported);
+        var displayed =
+            hostAnnual == null
+                ? statedRows
+                : annual.ReplaceAnnual(issuerId, AnnualFactsMetric.Revenue, statedRows);
+        var candidates =
+            asOriginallyReported || firstFiled == null
+                ? null
+                : Select(firstFiled, yearsFromReports);
+        if (candidates != null && restated.Count > 0)
+            candidates = LaterReportRevenue.MarkFirstFiledQuarters(
+                candidates,
+                restated,
+                facts,
+                firstFiled
+            );
+        var firstFiledFourths = candidates?.Where(row => row.AsFirstFiled) ?? [];
+        var scopedCalculations = statedRows
+            .Concat(baselineFourths)
+            .Concat(firstFiledFourths)
+            .Where(InScope);
+        var (filled, keepingSignedInputs) = bank.Proof.FillVerifiedNegativeRevenueForPeriods(
+            statedRows,
+            displayed,
+            scopedCalculations,
             conceptsById,
             asOriginallyReported,
-            inScope: figure =>
-                InScope(figure)
-                && (
-                    figure.FiscalPeriod != SecFiscalPeriod.FullYear
-                    || annual?.Overrides(issuerId, AnnualFactsMetric.Revenue) != true
-                )
+            formFilter: null,
+            inScope: InScope,
+            eligible: figure =>
+                figure.FiscalPeriod != SecFiscalPeriod.FullYear || hostAnnual == null
         );
+        var keepingInputs = BankStatedTotals.KeepingInputs(rows, filled);
+        bool KeepsInputs(FinancialFact row) => keepingInputs(row) && keepingSignedInputs(row);
         if (!ReferenceEquals(rows, filled))
         {
             var kept = filled.ToHashSet<FinancialFact>(ReferenceEqualityComparer.Instance);
@@ -519,24 +588,19 @@ public static class BankRevenueSeries
                     )
                     .Select(row => row.FiscalYear)
             );
+            replacedYears.UnionWith(
+                baselineFourths.Where(row => !KeepsInputs(row)).Select(row => row.FiscalYear)
+            );
+            replacedYears.UnionWith(
+                firstFiledFourths
+                    .Where(row => InScope(row) && !keepingSignedInputs(row))
+                    .Select(row => row.FiscalYear)
+            );
         }
-        if (asOriginallyReported || firstFiled == null)
+        if (candidates == null)
             return new Rows(filled, filled, replacedYears, withheldYears) { Withheld = withheld };
 
-        var candidates = Select(firstFiled);
-        if (restated.Count > 0)
-            candidates = LaterReportRevenue.MarkFirstFiledQuarters(
-                candidates,
-                restated,
-                facts,
-                firstFiled
-            );
-        var overlay = OverlayFirstFiled(
-            candidates,
-            filled,
-            firstFiled,
-            BankStatedTotals.KeepingInputs(rows, filled)
-        );
+        var overlay = OverlayFirstFiled(candidates, filled, firstFiled, KeepsInputs);
         return new Rows(filled, overlay, replacedYears, withheldYears) { Withheld = withheld };
 
         List<FinancialFact> WithheldYears()
@@ -544,25 +608,125 @@ public static class BankRevenueSeries
             SecFiscalPeriod[] others = [SecFiscalPeriod.Q1, SecFiscalPeriod.Q2, SecFiscalPeriod.Q3];
             // A contradicted quarter counts: the bank filed it, so its year still measures revenue though no fourth can
             // be worked out. A refused marker does not: no filing states that sum.
-            var years = rows.GroupBy(row => row.FiscalYear)
-                .Where(year =>
-                    year.All(row => row.FiscalPeriod != SecFiscalPeriod.Q4)
-                    && year.FirstOrDefault(row => row.FiscalPeriod == SecFiscalPeriod.FullYear)
-                        is { } annual
-                    && WithheldBankRevenue.ShowsTheSum(annual, facts)
-                    && others.All(period =>
-                        year.Any(row => WithheldBankRevenue.IsQuarterOf(row, annual, period))
-                        || withheld.HasContradictedQuarter(annual, period, facts)
+            List<FinancialFact> contradicted = null;
+            List<FinancialFact> ContradictedQuarters() =>
+                contradicted ??= withheld.ContradictedQuarters(facts).ToList();
+
+            ILookup<(Guid, string, string, SecFiscalPeriod), FinancialFact> bankQuarters = null;
+            bool HasRecoveredQuarterChain(FinancialFact annual)
+            {
+                if (
+                    annual.PeriodType != FactPeriodType.Duration
+                    || !CurrencyUnits.IsCurrency(annual.Unit)
+                    || annual.PeriodEnd.DayNumber - annual.PeriodStart.DayNumber
+                        is < FiscalPeriodSpanDays.MinAnnual
+                            or > FiscalPeriodSpanDays.MaxAnnual
+                )
+                    return false;
+
+                // A later fiscal label can hide an exact bank quarter in selection. Its dates can
+                // prove that the smaller tag is a part, but this evidence supplies no Q4 value.
+                bankQuarters ??= rows.Concat(facts)
+                    .Concat(ContradictedQuarters())
+                    .Where(row =>
+                        row.FinancialConceptId == BankTopLine.ConceptId
+                        && row.Value > 0m
+                        && row.PeriodType == FactPeriodType.Duration
+                        && !StatementQuarterDerivation.IsDerived(row)
+                        && row.FiscalPeriod is >= SecFiscalPeriod.Q1 and <= SecFiscalPeriod.Q3
+                        && row.PeriodEnd.DayNumber - row.PeriodStart.DayNumber
+                            is >= FiscalPeriodSpanDays.MinQuarter
+                                and <= FiscalPeriodSpanDays.MaxQuarter
+                    )
+                    .ToLookup(row =>
+                        (row.EquityIssuerId, row.Unit, row.DimensionsKey, row.FiscalPeriod)
+                    );
+                var byQuarter = others.Select(p =>
+                    bankQuarters[(annual.EquityIssuerId, annual.Unit, annual.DimensionsKey, p)]
+                );
+                HashSet<DateOnly> starts = [annual.PeriodStart];
+                foreach (var matches in byQuarter)
+                {
+                    starts = matches
+                        .Where(row =>
+                            starts.Contains(row.PeriodStart)
+                            && row.PeriodEnd < annual.PeriodEnd
+                            && StatementQuarterDerivation.OneBasis(row, annual)
+                        )
+                        .Select(row => row.PeriodEnd.AddDays(1))
+                        .ToHashSet();
+                    if (starts.Count == 0)
+                        return false;
+                }
+                return starts.Any(start =>
+                    annual.PeriodEnd.DayNumber - start.DayNumber
+                        is >= FiscalPeriodSpanDays.MinQuarter
+                            and <= FiscalPeriodSpanDays.MaxQuarter
+                );
+            }
+
+            // A bank quarter can cancel to zero and still prove the annual measure.
+            var bankPeriodFourths =
+                baselineFourths.Count == 0
+                    ? []
+                    : LateYearFourthQuarter.Withheld(
+                        baselineFourths.FindAll(row => row.BankPeriods != null),
+                        facts
+                    );
+            var bankYearsWithoutFourth = rows.GroupBy(row => row.FiscalYear)
+                .Where(year => year.All(row => row.FiscalPeriod != SecFiscalPeriod.Q4))
+                .Select(year =>
+                    (
+                        Rows: year,
+                        Annual: year.FirstOrDefault(row =>
+                            row.FiscalPeriod == SecFiscalPeriod.FullYear
+                        )
                     )
                 )
-                .Select(year => year.First(row => row.FiscalPeriod == SecFiscalPeriod.FullYear))
-                .ToList();
+                .Where(pair =>
+                    pair.Annual != null && WithheldBankRevenue.ShowsTheSum(pair.Annual, facts)
+                );
+            var years = new List<FinancialFact>();
+            var alignedYears = new List<(FinancialFact Annual, FinancialFact Aligned)>();
+            foreach (var (year, annual) in bankYearsWithoutFourth)
+            {
+                var hasQuarters = others.All(period =>
+                    year.Any(row => WithheldBankRevenue.IsQuarterOf(row, annual, period))
+                    || ContradictedQuarters()
+                        .Exists(row => WithheldBankRevenue.IsQuarterOf(row, annual, period))
+                );
+                // A proven bank quarter under another year's label stays private. Its annual basis
+                // can still show that the smaller tag is a part, including on the proven aligned dates.
+                var bankPeriod = bankPeriodFourths
+                    .FirstOrDefault(row => ReferenceEquals(row.WorkedOutFrom[0], annual))
+                    ?.BankPeriods;
+                if (bankPeriod is { Kind: BankPeriodMatchKind.AlignedYear, Aligned: { } aligned })
+                    alignedYears.Add((annual, aligned));
+                if (
+                    hasQuarters
+                    || yearsFromReports && (HasRecoveredQuarterChain(annual) || bankPeriod != null)
+                )
+                    years.Add(annual);
+            }
             return facts.FindAll(f =>
                 f.FinancialConceptId == BankTopLine.ConceptId
-                && years.Exists(year =>
-                    year.PeriodStart == f.PeriodStart
-                    && year.PeriodEnd == f.PeriodEnd
-                    && year.Unit == f.Unit
+                && (
+                    years.Exists(year =>
+                        year.PeriodStart == f.PeriodStart
+                        && year.PeriodEnd == f.PeriodEnd
+                        && year.Unit == f.Unit
+                    )
+                    || alignedYears.Exists(year =>
+                        f.FiscalYear == year.Annual.FiscalYear
+                        && f.FiscalPeriod == SecFiscalPeriod.FullYear
+                        && f.PeriodType == year.Annual.PeriodType
+                        && f.EquityIssuerId == year.Annual.EquityIssuerId
+                        && f.DimensionsKey == year.Annual.DimensionsKey
+                        && f.Unit == year.Annual.Unit
+                        && f.PeriodStart == year.Aligned.PeriodStart
+                        && f.PeriodEnd == year.Aligned.PeriodEnd
+                        && StatementQuarterDerivation.OneBasis(f, year.Annual)
+                    )
                 )
             );
         }
@@ -615,6 +779,7 @@ public static class BankRevenueSeries
         IReadOnlyDictionary<Guid, FinancialConceptAliases.ConceptRef> conceptsById,
         ComparableRevenueTotals totals,
         FirstFiledReleaseChecks firstFiled,
+        bool yearsFromReports,
         bool asOriginallyReported
     )
     {
@@ -633,6 +798,7 @@ public static class BankRevenueSeries
             totals,
             revenue,
             firstFiled,
+            yearsFromReports,
             asOriginallyReported,
             bank.Proof.Periods
         );
@@ -671,11 +837,15 @@ public static class BankRevenueSeries
         ComparableRevenueTotals totals,
         List<FinancialFact> revenue,
         FirstFiledReleaseChecks firstFiled,
+        bool yearsFromReports,
         bool asOriginallyReported,
         BankPeriodEvidence bankPeriods
     ) =>
         asOriginallyReported
-            ? withheld.KeepPlaces(FlowFactRows.Pick(facts, priority, true, null), facts)
+            ? withheld.KeepPlaces(
+                FlowFactRows.Pick(facts, priority, true, null, yearsFromReports),
+                facts
+            )
             : FlowFactRows.PickWithDerivedQuarters(
                 facts,
                 priority,
@@ -684,7 +854,8 @@ public static class BankRevenueSeries
                 revenue,
                 new HashSet<FinancialFact>(ReferenceEqualityComparer.Instance),
                 firstFiled,
-                withheld,
-                bankPeriods
+                yearsFromReports: yearsFromReports,
+                withheld: withheld,
+                bankPeriods: bankPeriods
             );
 }

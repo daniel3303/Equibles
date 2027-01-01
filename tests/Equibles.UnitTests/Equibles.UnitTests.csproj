@@ -22,6 +22,9 @@
     <None Update="Fred/Fixtures/*.html">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
+    <None Update="Fred/Fixtures/*.ics.gz;Fred/Fixtures/*.xlsx">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
     <None Update="Fred/Fixtures/*.pdf">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
@@ -168,6 +171,7 @@
       Link="Helpers/RecordedProvisionBanks.cs"
     />
     <Compile Include="../Shared/EsefPerShareReport.cs" Link="Helpers/EsefPerShareReport.cs" />
+    <Compile Include="../Shared/LateCusipFixture.cs" Link="Helpers/LateCusipFixture.cs" />
     <Compile
       Include="../Shared/FinancialDimensionSeed.cs"
       Link="Helpers/FinancialDimensionSeed.cs"

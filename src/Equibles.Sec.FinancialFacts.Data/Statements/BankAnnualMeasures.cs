@@ -22,6 +22,7 @@ public sealed class BankAnnualMeasures
     private readonly ILookup<Column, FinancialFact> _named;
     private readonly ILookup<Column, FinancialFact> _after;
     private readonly ILookup<Column, FinancialFact> _provisions;
+    private readonly ILookup<Column, FinancialFact> _interestIncome;
     private readonly List<FinancialFact> _filed;
     private readonly bool _asOriginallyReported;
     private readonly Dictionary<FinancialFact, IReadOnlyList<BankRevenueBasis>> _read = new(
@@ -30,6 +31,7 @@ public sealed class BankAnnualMeasures
     private readonly Lazy<HashSet<(Guid Issuer, string Unit)>> _mixed;
 
     /// <param name="provisionLines">The filings' rows under <see cref="BankProvisionLines.Tags"/>.</param>
+    /// <param name="interestIncome">The filings' lines of interest income before interest expense.</param>
     /// <param name="stated">The measure of a total whose filing tags gross interest as net.</param>
     /// <param name="namesNet">Whether a total's tag names revenue net of interest expense.</param>
     /// <param name="tagged">Every filed total of the revenue alias. Only its own report's are read beside a figure.</param>
@@ -38,6 +40,7 @@ public sealed class BankAnnualMeasures
     internal BankAnnualMeasures(
         BankAnnualBasis basis,
         IReadOnlyCollection<(string Tag, FinancialFact Fact)> provisionLines,
+        IReadOnlyCollection<FinancialFact> interestIncome,
         Func<FinancialFact, BankRevenueBasis?> stated,
         Func<FinancialFact, bool> namesNet,
         IReadOnlyCollection<FinancialFact> tagged,
@@ -57,6 +60,9 @@ public sealed class BankAnnualMeasures
             .ToLookup(line => line.Tag == BankProvisionLines.AfterProvisionTag, line => line.Fact);
         _after = lines[true].ToLookup(f => new Column(f));
         _provisions = lines[false].ToLookup(f => new Column(f));
+        _interestIncome = interestIncome
+            .Where(FiledBankRevenue.IsFiled)
+            .ToLookup(f => new Column(f));
         _filed = [.. revenue.Select(BankAnnualBasis.FiledTotal).OfType<FinancialFact>()];
         _asOriginallyReported = asOriginallyReported;
         _mixed = new(() =>
@@ -89,14 +95,21 @@ public sealed class BankAnnualMeasures
         return measures;
     }
 
-    private IReadOnlyList<BankRevenueBasis> Read(FinancialFact annual)
+    private IReadOnlyList<BankRevenueBasis> Read(FinancialFact annual) =>
+        Proven(annual) is { Count: > 0 } own ? own : Carried(annual);
+
+    // What the total's own report proves of it. A total after the provision is that one alone, however near another
+    // measure it comes, also where a later report asks this one.
+    private IReadOnlyList<BankRevenueBasis> Proven(FinancialFact annual)
     {
         var isAfterProvision = _basis.IsAfterProvision(annual, _after);
         if (isAfterProvision && !_basis.HasEqualInterestLines(annual, _after))
             return [BankRevenueBasis.AfterProvision];
-        List<BankRevenueBasis> measures = _basis.HasNoInterestExpense(annual, _named)
+        var stated = WithinStatedPrecision(annual);
+        var hasNoExpense = _basis.HasNoInterestExpense(annual, _named) || stated.Count > 1;
+        List<BankRevenueBasis> measures = hasNoExpense
             ? [BankRevenueBasis.Net, BankRevenueBasis.BeforeInterest]
-            : [.. new[] { Own(annual) ?? Carried(annual) }.OfType<BankRevenueBasis>()];
+            : [.. new[] { Own(annual, stated) }.OfType<BankRevenueBasis>()];
         if (isAfterProvision && BankAnnualBasis.StatesNoProvision(annual, _after, _provisions))
             measures.Add(BankRevenueBasis.AfterProvision);
         return measures;
@@ -131,7 +144,7 @@ public sealed class BankAnnualMeasures
     public bool IsContradicted(FinancialFact annual) =>
         MeasuresOf(annual).Count == 0
         && BankAnnualBasis.FiledTotal(annual) is { } filed
-        && _basis.Contradicts(filed);
+        && _basis.Contradicts(filed, _named, _interestIncome);
 
     /// <summary>
     /// Whether the bank's annual history in one currency proves two measures, so that an unproven total can be either.
@@ -169,32 +182,35 @@ public sealed class BankAnnualMeasures
             : BankMeasureComparison.Unquestioned;
     }
 
-    private BankRevenueBasis? Own(FinancialFact annual)
+    private BankRevenueBasis? Own(FinancialFact annual, IReadOnlyList<BankRevenueBasis> stated)
     {
-        var basis =
-            _basis.Classify(annual)
-            ?? _stated(annual)
-            ?? (
-                BankAnnualBasis.FiledTotal(annual) is { } filed
-                && _basis.IsAboveNamedNet(filed, _named)
-                    ? BankRevenueBasis.BeforeInterest
-                    : (BankRevenueBasis?)null
-            );
+        var basis = _basis.Classify(annual) ?? _stated(annual);
+        if (basis == null && BankAnnualBasis.FiledTotal(annual) is { } filed)
+            basis =
+                _basis.IsAboveNamedNet(filed, _named) ? BankRevenueBasis.BeforeInterest
+                : stated is [var measure] ? measure
+                : null;
         // A tag that names net revenue cannot hold the amount before interest expense, whatever adds up.
         return basis == BankRevenueBasis.BeforeInterest && _namesNet(annual) ? null : basis;
     }
 
-    // The measure an earlier annual report proves of the very amount, to the unit and under a tag that allows it, where no
+    private IReadOnlyList<BankRevenueBasis> WithinStatedPrecision(FinancialFact annual) =>
+        BankAnnualBasis.FiledTotal(annual) is { } filed
+            ? _basis.WithinStatedPrecision(filed, _named, _interestIncome)
+            : [];
+
+    // What an earlier annual report proves of the very amount, by its lines and under a tag that allows it, where no
     // report since states the year, or a line of it, otherwise. A report that only comes near a measure lends none, but
-    // still disputes another. The original reading knows only the figure's own filing.
-    private BankRevenueBasis? Carried(FinancialFact annual)
+    // still disputes another, and so does one that proves a total after the provision. The original reading knows only the
+    // figure's own filing.
+    private IReadOnlyList<BankRevenueBasis> Carried(FinancialFact annual)
     {
         if (
             _asOriginallyReported
             || BankAnnualBasis.FiledTotal(annual) is not { } filed
             || !_basis.LacksOperands(filed)
         )
-            return null;
+            return [];
         var column = new Column(filed);
         var versions = _filed.FindAll(f =>
             new Column(f).Period.IsSamePeriodAs(column.Period)
@@ -210,28 +226,36 @@ public sealed class BankAnnualMeasures
                 && own.Filed < column.Filed
                 && own.Rank <= column.Rank
             )
-            .Select(f => (Fact: f, Basis: Own(f)))
-            .Where(witness => witness.Basis != null)
+            .Select(f => (Fact: f, Measures: Proven(f)))
+            .Where(witness => witness.Measures.Count > 0)
             .OrderByDescending(witness => witness.Fact.FiledDate)
             .ThenByDescending(witness => witness.Fact.AccessionNumber, StringComparer.Ordinal)
             .ToList();
-        if (witnesses.Select(witness => witness.Basis).Distinct().Count() != 1)
-            return null;
-        var basis = witnesses[0].Basis.Value;
-        var witness = witnesses.Find(w => _basis.Proves(w.Fact, basis)).Fact;
-        if (witness == null)
-            return null;
-        return
-            _basis.KeepsLines(witness)
-            && versions
-                .Where(f => f.FiledDate >= witness.FiledDate)
-                .All(f =>
-                    f.FinancialConceptId == filed.FinancialConceptId
-                        ? f.Value == filed.Value && !_basis.Contradicts(f)
-                        // Another tag may state the other measure, never another amount of this one.
-                        : f.Value == filed.Value || Own(f) != basis
-                )
-            ? basis
-            : null;
+        if (witnesses.Count == 0)
+            return [];
+        List<BankRevenueBasis> lent =
+        [
+            .. witnesses[0].Measures.Where(m => m != BankRevenueBasis.AfterProvision),
+        ];
+        if (!witnesses.TrueForAll(w => lent.TrueForAll(w.Measures.Contains) && Lends(w.Measures)))
+            return [];
+        var witness = witnesses.Find(w => IsProvenByItsLines(w.Fact)).Fact;
+        if (witness == null || !_basis.KeepsLines(witness))
+            return [];
+        return versions.Where(f => f.FiledDate >= witness.FiledDate).All(Agrees) ? lent : [];
+
+        bool Lends(IReadOnlyList<BankRevenueBasis> measures) =>
+            lent.Count > 0
+            && measures.Count(m => m != BankRevenueBasis.AfterProvision) == lent.Count;
+
+        bool IsProvenByItsLines(FinancialFact fact) =>
+            lent.Exists(measure => _basis.Proves(fact, measure))
+            || lent.Intersect(WithinStatedPrecision(fact)).Any();
+
+        bool Agrees(FinancialFact fact) =>
+            fact.FinancialConceptId == filed.FinancialConceptId
+                ? fact.Value == filed.Value && !_basis.Contradicts(fact, _named, _interestIncome)
+                // Another tag may state the other measure, never another amount of this one.
+                : fact.Value == filed.Value || !lent.Intersect(Proven(fact)).Any();
     }
 }
