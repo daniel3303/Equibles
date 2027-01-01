@@ -181,6 +181,71 @@ public class RegistrationTypeRestampTests : ParadeDbMcpTestBase
             .Equal(full);
     }
 
+    // The database records a listing's earlier symbols. A title proven under one of them stays proven after the change, as
+    // long as it was read in full and no other security of the issuer had that symbol.
+    [Theory]
+    [InlineData("proven", true)]
+    [InlineData("proven, kind not set yet", true)]
+    [InlineData("proven, then retired", true)]
+    [InlineData("proven two symbols ago", true)]
+    [InlineData("never read in full", false)]
+    [InlineData("symbol now on a sibling", false)]
+    [InlineData("symbol once on a sibling", false)]
+    public async Task Apply_SymbolChangedOnTheSameListing_KeepsTheProofOfTheEarlierOne(
+        string state,
+        bool proven
+    )
+    {
+        var unset = state == "proven, kind not set yet";
+        var issuer = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Cik: "8",
+            Ticker: "BEFORE",
+            SecondaryTickers: ["SIB"],
+            ListedSecurityType: unset ? ListedSecurityType.Other : ListedSecurityType.CommonShares,
+            ListedSecurityTitle: "Common"
+        );
+        var listing = issuer.Presentation.Listing;
+        var sibling = issuer.Securities.Single(other => other.Id != listing.EquitySecurityId);
+        DbContext.Add(issuer);
+        var row = SeedCommonCover(issuer, "BEFORE", BareCommonTitle.ReadInFullVersion);
+        if (state == "never read in full")
+            row.FullTitleDocumentId = row.FullTitleXbrlContentId = null;
+        await DbContext.SaveChangesAsync();
+
+        listing.Ticker = "AFTER";
+        listing.Active = state != "proven, then retired";
+        await DbContext.SaveChangesAsync();
+        if (state == "proven two symbols ago")
+            listing.Ticker = "LATEST";
+        if (state.EndsWith("on a sibling"))
+            sibling.Listings.Single().Ticker = "BEFORE";
+        await DbContext.SaveChangesAsync();
+        if (state == "symbol once on a sibling")
+            sibling.Listings.Single().Ticker = "SIB";
+        await DbContext.SaveChangesAsync();
+
+        (await RegistrationTypeRestamp.Apply(DbContext)).Should().Be(proven && !unset ? 0 : 1);
+        (await RegistrationTypeRestamp.Apply(DbContext)).Should().Be(0);
+
+        var stored = await DbContext
+            .Set<EquitySecurity>()
+            .AsNoTracking()
+            .SingleAsync(security => security.Id == listing.EquitySecurityId);
+        stored
+            .RegistrationType.Should()
+            .Be(proven ? ListedSecurityType.CommonShares : ListedSecurityType.Other);
+        // A new match still needs the proven symbol itself to trade.
+        var matches = await BareCommonTitle.MatchSecurities(DbContext, [issuer.Id], default);
+        matches
+            .GetValueOrDefault((issuer.Id, listing.EquitySecurityId))
+            .Should()
+            .Be(
+                proven ? BareCommonTitleMatch.NoActiveMatch
+                : state == "never read in full" ? BareCommonTitleMatch.MissingProof
+                : BareCommonTitleMatch.SiblingVeto
+            );
+    }
+
     // Swap which alias is shared, so the result must be independent of listing order.
     [Theory]
     [InlineData("FIRST", "SECOND", true)]

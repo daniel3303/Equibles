@@ -308,6 +308,32 @@ public class XbrlFactExtractionServiceCoverListingsTests : ParadeDbMcpTestBase
         await AssertSavedCommon(ListedSecurityType.Other);
     }
 
+    // The proof stands under the symbol the listing had then, so losing that row takes the kind back in the same write.
+    [Theory]
+    [InlineData("Common", ListedSecurityType.CommonShares)]
+    [InlineData("Common Units", ListedSecurityType.Other)]
+    public async Task Extract_ProvenUnderAnEarlierSymbol_KeepsTheKindUntilThatRowChanges(
+        string reread,
+        ListedSecurityType kind
+    )
+    {
+        var (stock, document) = await SeedTruncatedTitle("");
+        foreach (var title in new[] { "Common", reread })
+        {
+            document.XbrlContent.FileContent.Bytes = GzipCompressor.Compress(
+                System.Text.Encoding.UTF8.GetBytes(CoverEnvelope(("C", title, "ACME", "NYSE")))
+            );
+            await ExtractAndStamp(document);
+            await DbContext.Entry(stock.Presentation.Listing.Security).ReloadAsync();
+            stock.Presentation.Listing.Ticker = "NEWCO";
+            await DbContext.SaveChangesAsync();
+        }
+
+        await AssertSavedCommon(kind);
+        (await RegistrationTypeRestamp.Apply(DbContext)).Should().Be(0);
+        await AssertSavedCommon(kind);
+    }
+
     private async Task AssertSavedCommon(ListedSecurityType kind)
     {
         var security = await DbContext.Set<EquitySecurity>().AsNoTracking().SingleAsync();

@@ -126,7 +126,8 @@ public static class BareCommonTitle
 
     /// <summary>
     /// A new match needs a live US line carrying the proven symbol itself. Retired lines still
-    /// count against uniqueness, and an active alias cannot establish a different symbol.
+    /// count against uniqueness, and an active alias cannot establish a different symbol. A proof under a symbol the
+    /// security's own listing had before (<see cref="UsSecuritySymbol"/>) stands, as one under a retired line does.
     /// </summary>
     public static async Task<
         Dictionary<(Guid IssuerId, Guid SecurityId), BareCommonTitleMatch>
@@ -159,38 +160,28 @@ public static class BareCommonTitle
             return [];
 
         var provenIssuers = rows.Select(row => row.EquityIssuerId).Distinct().ToList();
-        var lines = await dbContext
-            .Set<EquityListing>()
-            .AsNoTracking()
-            .Where(listing =>
-                listing.MarketCountryCode == "US"
-                && provenIssuers.Contains(listing.Security.EquityIssuerId)
-            )
-            .Select(listing => new
-            {
-                listing.Security.EquityIssuerId,
-                listing.EquitySecurityId,
-                listing.Ticker,
-                listing.Active,
-            })
-            .ToListAsync(cancellationToken);
-
         var matches = new Dictionary<(Guid, Guid), BareCommonTitleMatch>();
-        var symbols = lines.GroupBy(line =>
-            (line.EquityIssuerId, Symbol: TickerNormalizer.NormalizeIdentity(line.Ticker))
-        );
-        foreach (var symbol in symbols.Where(group => rows.Contains(group.Key)))
+        var symbols = await UsSecuritySymbol.Load(dbContext, provenIssuers, cancellationToken);
+        foreach (
+            var symbol in symbols
+                .GroupBy(held => (held.IssuerId, held.Symbol))
+                .Where(group => rows.Contains(group.Key))
+        )
         {
-            var carriers = symbol
-                .Select(line => (line.EquityIssuerId, line.EquitySecurityId))
-                .Distinct()
-                .ToList();
-            var match =
-                carriers.Count > 1 ? BareCommonTitleMatch.SiblingVeto
-                : symbol.Any(line => line.Active) ? BareCommonTitleMatch.Active
-                : BareCommonTitleMatch.NoActiveMatch;
-            foreach (var key in carriers.Where(key => match > matches.GetValueOrDefault(key)))
-                matches[key] = match;
+            var securities = symbol.GroupBy(held => held.SecurityId).ToList();
+            var current = securities.Count(security => security.Any(held => !held.Former));
+            foreach (var security in securities)
+            {
+                // Under a symbol it left, a security keeps its proof only if no other one ever had that symbol.
+                var carriers = security.All(held => held.Former) ? securities.Count : current;
+                var match =
+                    carriers > 1 ? BareCommonTitleMatch.SiblingVeto
+                    : security.Any(held => held.Active) ? BareCommonTitleMatch.Active
+                    : BareCommonTitleMatch.NoActiveMatch;
+                var key = (symbol.Key.IssuerId, security.Key);
+                if (match > matches.GetValueOrDefault(key))
+                    matches[key] = match;
+            }
         }
         return matches;
     }
