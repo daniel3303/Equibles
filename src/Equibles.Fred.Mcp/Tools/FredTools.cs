@@ -500,7 +500,7 @@ public class FredTools
         ReadOnly = true
     )]
     [Description(
-        "Get the economic release calendar: publication dates of US and Canadian macro releases (next 30 days by default), each with its market, the series it updates, an importance tier (High = CPI, PPI, jobs, GDP, PCE, retail sales, rate decisions; Medium = other scheduled prints; Low = daily levels) and its headline series' actual and previous value with the period of each. Status: Upcoming (previous only), Released, Pending (date reached, no new period stored: not in yet, or only a revision) or Past (a later release followed; GetEconomicIndicator reads its history). Values are the latest stored, revisions included; no forecasts. The FOMC Press Release is dated on the meeting's last day; meetings after the next are tentative. Over maxResults, lower tiers are left out first, and the answer says how many. It names any High or Medium release whose stored dates start or end inside the window."
+        "Get the economic release calendar: publication dates of US and Canadian macro releases (next 30 days by default), each with its market, the series it updates, an importance tier (High = CPI, PPI, jobs, GDP, PCE, retail sales, rate decisions; Medium = other scheduled prints; Low = daily levels) and its headline series' actual and previous value with the period of each. Status: Upcoming (previous only), Released, Pending (date reached, no value known to be its print: not in yet, or only a revision) or Past (a later release followed; GetEconomicIndicator reads its history). Values are the latest stored, revisions included; no forecasts. The FOMC Press Release is dated on the meeting's last day; meetings after the next are tentative. Over maxResults, lower tiers are left out first, and the answer says how many. It names any High or Medium release whose stored dates start or end inside the window."
     )]
     public Task<string> GetEconomicCalendar(
         [Description("First day, YYYY-MM-DD (default today, UTC)")] string startDate = null,
@@ -652,6 +652,7 @@ public class FredTools
                 var values = await ReleaseValuesLoader.Load(
                     _seriesRepository,
                     _observationRepository,
+                    _releaseDateRepository,
                     entries.Select(e => (e.FredReleaseId, e.Date))
                 );
 
@@ -740,10 +741,10 @@ public class FredTools
                     "|------|--------|---------|--------|------------|----------------|--------|----------|--------|----------|",
                     e =>
                     {
-                        var row = values.GetValueOrDefault((e.FredReleaseId, e.Date));
-                        var headline = row?.Headline;
+                        var row = values[(e.FredReleaseId, e.Date)];
+                        var headline = row.Headline;
                         return $"| {e.Date:yyyy-MM-dd} | {e.CountryCode} | {e.ReleaseName} | {e.ReferencePeriod} | {e.Importance} | {string.Join(", ", e.Series)} "
-                            + $"| {row?.Status.ToString() ?? "-"} | {SeriesWithUnits(headline)} "
+                            + $"| {row.Status} | {SeriesWithUnits(headline)} "
                             + $"| {ValueWithPeriod(headline?.Actual, headline?.ActualDate)} | {ValueWithPeriod(headline?.Previous, headline?.PreviousDate)} |";
                     }
                 );
@@ -758,10 +759,10 @@ public class FredTools
                                 e.FredReleaseId,
                                 e.Date,
                                 e.ReleaseName,
-                                Row: values.GetValueOrDefault((e.FredReleaseId, e.Date))
+                                Row: values[(e.FredReleaseId, e.Date)]
                             )
                         )
-                        .Where(e => e.Row is { Readings.Count: > 0 })
+                        .Where(e => e.Row.Readings.Count > 0)
                         .DistinctBy(e =>
                             (e.FredReleaseId, e.Row.Status == ReleaseValueStatus.Upcoming)
                         )

@@ -569,4 +569,64 @@ public class FredToolsGetEconomicCalendarTests : ParadeDbMcpTestBase
             )
             .And.Contain("| +1.5 |");
     }
+
+    // A rate takes effect the day after its decision, and a report that updates no series still states where it stands.
+    [Fact]
+    public async Task GetEconomicCalendar_RateDecisionAndReportWithoutSeries_StateTheirStatus()
+    {
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        var decision = today.AddDays(-4);
+        FredRelease Bank(string name) =>
+            new()
+            {
+                CountryCode = "CA",
+                Source = IndicatorSource.BankOfCanada,
+                SourceKey = name,
+                Name = name,
+                Importance = FredReleaseImportance.High,
+            };
+        var announcement = Bank("Rate announcement");
+        var report = Bank("Policy report");
+        var rate = new FredSeries
+        {
+            SeriesId = "BOC-V39079",
+            Title = "Overnight rate",
+            Frequency = "D",
+            CountryCode = "CA",
+            FredRelease = announcement,
+        };
+        DbContext.AddRange(
+            Enumerable
+                .Range(-2, 7)
+                .Select(day => new FredObservation
+                {
+                    FredSeries = rate,
+                    Date = decision.AddDays(day),
+                    Value = day > 0 ? 2.75m : 2.5m,
+                })
+        );
+        DbContext
+            .Set<FredReleaseDate>()
+            .AddRange(
+                new FredReleaseDate { FredRelease = announcement, Date = decision },
+                new FredReleaseDate { FredRelease = report, Date = decision },
+                new FredReleaseDate { FredRelease = report, Date = today.AddDays(20) }
+            );
+        await DbContext.SaveChangesAsync();
+
+        var result = await Sut()
+            .GetEconomicCalendar(
+                $"{decision:yyyy-MM-dd}",
+                $"{today.AddDays(30):yyyy-MM-dd}",
+                country: "CA"
+            );
+
+        result
+            .Should()
+            .Contain(
+                $"| Released | BOC-V39079 | 2.75 ({decision.AddDays(1):yyyy-MM-dd}) | 2.5 ({decision:yyyy-MM-dd}) |"
+            );
+        result.Should().Contain("| Policy report |  | High |  | Released | - | - | - |");
+        result.Should().Contain("| Policy report |  | High |  | Upcoming | - | - | - |");
+    }
 }

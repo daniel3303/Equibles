@@ -61,7 +61,7 @@ public class FredObservationRepositoryQueryTranslationTests
             .GetForReleaseValues([Guid.NewGuid()])
             .ToQueryString();
 
-        Regex.Matches(sql, "UNION ALL").Should().HaveCount(2);
-        Regex.Matches(sql, "LIMIT 1").Should().HaveCount(3);
+        Regex.Matches(sql, "UNION ALL").Should().HaveCount(3);
+        Regex.Matches(sql, "LIMIT 1").Should().HaveCount(4);
     }
 }

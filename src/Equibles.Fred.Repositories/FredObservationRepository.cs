@@ -54,38 +54,69 @@ public class FredObservationRepository : BaseRepository<FredObservation>
 
     /// <summary>
     /// What a release calendar needs of the given series, in one query: each one's latest and previous observation and, for
-    /// a daily level a scheduled release decides, the one in force on the release's most recent day. The same observation
-    /// can come back twice.
+    /// a daily level a scheduled release decides, the one in force on the release's most recent day and the first one after
+    /// it. The same observation can come back more than once.
     /// </summary>
     public IQueryable<FredObservation> GetForReleaseValues(IReadOnlyCollection<Guid> seriesIds)
     {
-        var today = DateOnly.FromDateTime(DateTime.UtcNow);
         var requested = DbContext.Set<FredSeries>().Where(s => seriesIds.Contains(s.Id));
+        return GetPerSeries(requested, newerObservations: 0)
+            .Concat(GetPerSeries(requested, newerObservations: 1))
+            .Concat(GetDecidedLevels(requested, afterTheDecision: false))
+            .Concat(GetDecidedLevels(requested, afterTheDecision: true));
+    }
+
+    // The level in force on the day of each series' most recent decision, or the first one dated after it. Later levels are
+    // not the decision's: a change between meetings would replace its value.
+    private IQueryable<FredObservation> GetDecidedLevels(
+        IQueryable<FredSeries> scope,
+        bool afterTheDecision
+    )
+    {
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
         var observations = GetAll();
-        var inForceOnReleaseDay =
-            from series in requested
-            from observation in observations
+        var decided =
+            from series in scope
             where
                 series.Frequency == DailyFrequency
                 && series.FredRelease.Importance > FredReleaseImportance.Low
-                && observation.FredSeriesId == series.Id
+            select new
+            {
+                series.Id,
+                Date = series
+                    .FredRelease.ReleaseDates.Where(d => d.Date <= today)
+                    .Max(d => (DateOnly?)d.Date),
+            };
+        return afterTheDecision
+            ? from series in decided
+            from observation in observations
+            where
+                observation.FredSeriesId == series.Id
                 && observation.Date
                     == observations
                         .Where(o =>
                             o.FredSeriesId == series.Id
                             && o.Value != null
-                            && o.Date
-                                <= series
-                                    .FredRelease.ReleaseDates.Where(d => d.Date <= today)
-                                    .Max(d => (DateOnly?)d.Date)
+                            && o.Date > series.Date
+                            && o.Date <= today
+                        )
+                        .OrderBy(o => o.Date)
+                        .Select(o => (DateOnly?)o.Date)
+                        .FirstOrDefault()
+            select observation
+            : from series in decided
+            from observation in observations
+            where
+                observation.FredSeriesId == series.Id
+                && observation.Date
+                    == observations
+                        .Where(o =>
+                            o.FredSeriesId == series.Id && o.Value != null && o.Date <= series.Date
                         )
                         .OrderByDescending(o => o.Date)
                         .Select(o => (DateOnly?)o.Date)
                         .FirstOrDefault()
             select observation;
-        return GetPerSeries(requested, newerObservations: 0)
-            .Concat(GetPerSeries(requested, newerObservations: 1))
-            .Concat(inForceOnReleaseDay);
     }
 
     // Observed means a stated value dated today or earlier: a projection series (GDPPOT carries CBO
