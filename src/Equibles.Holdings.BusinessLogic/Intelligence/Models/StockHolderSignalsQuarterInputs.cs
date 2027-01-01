@@ -25,6 +25,12 @@ public sealed record StockHolderSignalsQuarterInputs
     /// </summary>
     public IReadOnlySet<Guid> UnresolvedInsiders { get; init; } = new HashSet<Guid>();
 
+    /// <summary>
+    /// Insider balances whose filing lists its trades in another order than their days and closes
+    /// elsewhere in it, with no proof for either. Logged, never shown.
+    /// </summary>
+    public int UndecidedInsiderOrders { get; init; }
+
     public IReadOnlyDictionary<
         HolderSecurityKey,
         Schedule13DGCounts

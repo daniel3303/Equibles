@@ -8,6 +8,12 @@ namespace Equibles.InsiderTrading.Repositories.Holdings.Models;
 /// </param>
 public sealed record InsiderHoldingsCount(long Shares, long LowestShares)
 {
+    /// <summary>
+    /// Balances of these filings read by day although the form lists them otherwise and closes
+    /// elsewhere, with no proof for either order. For our own count, never shown.
+    /// </summary>
+    public int UndecidedOrders { get; init; }
+
     // A float this much larger under one reading than under the other is two different figures.
     private const decimal MaximumFloatSpread = 0.05m;
 

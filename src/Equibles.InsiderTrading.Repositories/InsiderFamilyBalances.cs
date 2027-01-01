@@ -29,6 +29,7 @@ internal static class InsiderFamilyBalances
         {
             IndirectAmbiguous =
                 closings.IndirectAmbiguous || resolved.Any(filing => filing.IndirectAmbiguous),
+            UndecidedOrders = resolved.Sum(filing => filing.UndecidedOrders),
         };
     }
 

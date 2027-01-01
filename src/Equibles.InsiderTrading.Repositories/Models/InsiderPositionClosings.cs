@@ -19,4 +19,10 @@ public sealed record InsiderPositionClosings(List<InsiderTransaction> Rows, bool
     /// the two contradict each other.
     /// </summary>
     public IReadOnlyDictionary<Guid, long> InDoubt { get; init; } = new Dictionary<Guid, long>();
+
+    /// <summary>
+    /// Holdings that close differently by day and as the form lists them, the filed amounts proving
+    /// neither or both (<see cref="InsiderFilingRows.IsUndecided"/>). For our own count, never shown.
+    /// </summary>
+    public int UndecidedOrders { get; init; }
 }
