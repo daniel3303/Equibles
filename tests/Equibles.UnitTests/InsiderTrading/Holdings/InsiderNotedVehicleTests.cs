@@ -151,6 +151,49 @@ public class InsiderNotedVehicleTests
         count.Should().Be(new InsiderHoldingsCount(105_000, 5_000));
     }
 
+    [Fact]
+    public void Count_OneRiseCouldBeEitherOfTwoOmittedTrusts_KeepsBothAndDoubtsOne()
+    {
+        var notes = new Dictionary<string, string>
+        {
+            ["F1"] = "The shares are held by the Alder Family Trust.",
+            ["F2"] = "The shares are held by the Birch Family Trust.",
+        };
+        var count = Count(
+            Filing(
+                "2026-05-01",
+                notes,
+                Row(OwnershipNature.Direct, null, 50_000),
+                Held(10_000, "F1"),
+                Held(10_000, "F2")
+            ),
+            // Opens at 60,000: 10,000 more than it closed.
+            Filing("2026-06-01", [], Row(OwnershipNature.Direct, null, 61_000).Bought(1_000))
+        );
+
+        count.Should().Be(new InsiderHoldingsCount(81_000, 71_000));
+    }
+
+    [Fact]
+    public void Count_OneNamedRowFollowsTwoEqualUnnamedBalances_KeepsTheOther()
+    {
+        var notes = new Dictionary<string, string>
+        {
+            ["F1"] = "The shares are held by a family trust.",
+            ["F2"] = "The shares are held by another family trust.",
+        };
+        var count = Count(
+            Filing("2026-05-01", notes, Held(10_000, "F1"), Held(10_000, "F2")),
+            Filing(
+                "2026-06-01",
+                new() { ["F1"] = "The shares are held by the Alder Family Trust." },
+                Held(10_000, "F1")
+            )
+        );
+
+        count.Shares.Should().Be(20_000);
+    }
+
     [Theory]
     [InlineData("Includes 5,575 shares received from the termination of the Doe 2024 GRAT.")]
     [InlineData("Includes 5,575 shares distributed to her from the Doe 2024 GRAT.")]

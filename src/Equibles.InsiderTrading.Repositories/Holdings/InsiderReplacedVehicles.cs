@@ -35,6 +35,7 @@ internal sealed partial class InsiderReplacedVehicles
         var stated = _noted[lane].Max(balance => balance.Filing);
         var mayGoOn = false;
         var replaced = new HashSet<InsiderHoldingBalance>();
+        var ranOn = new HashSet<(InsiderHoldingLane, long)>();
         foreach (
             var later in _reports.Where(balance =>
                 balance.Filing > stated
@@ -57,12 +58,15 @@ internal sealed partial class InsiderReplacedVehicles
             if (ran is [var only] && only == lane)
             {
                 var start = Start(later);
-                var matched = omitted.Where(balance => IsAt(balance, start)).ToList();
-                replaced.UnionWith(
-                    InsiderHoldings.Agrees(omitted.Sum(balance => balance.Shares), start)
-                        ? omitted
-                        : matched
-                );
+                if (InsiderHoldings.Agrees(omitted.Sum(balance => balance.Shares), start))
+                    replaced.UnionWith(omitted);
+                // One vehicle goes on from one balance, however often later filings repeat it.
+                else if (ranOn.Add((later.Lane, start)))
+                    replaced.UnionWith(
+                        omitted
+                            .Where(balance => IsAt(balance, start) && !replaced.Contains(balance))
+                            .Take(1)
+                    );
             }
             else
                 mayGoOn |= ran.Count == 0;
@@ -72,7 +76,71 @@ internal sealed partial class InsiderReplacedVehicles
         return (replaced, mayGoOn || replaced.Count > 0);
     }
 
-    /// <summary>Whether a later filing says, or its balances show, where the shares went.</summary>
+    /// <summary>
+    /// The omitted vehicles whose shares another balance gained: it opens higher than it closed by
+    /// exactly what one of them, and no other, last held. A rise that could be several vehicles'
+    /// proves none of them moved.
+    /// </summary>
+    /// <param name="omitted">Every vehicle a later filing leaves out, with its last balances.</param>
+    public IEnumerable<InsiderHoldingLane> TakenOver(
+        IReadOnlyCollection<(InsiderHoldingLane Lane, List<InsiderHoldingBalance> Closing)> omitted
+    )
+    {
+        var rises = _reports
+            .GroupBy(balance => balance.Lane)
+            .SelectMany(Rises)
+            .Select(rise =>
+                omitted
+                    .Where(vehicle =>
+                        vehicle.Lane != rise.Later.Lane
+                        && vehicle.Lane.ShareClass == rise.Later.ShareClass
+                        && vehicle.Closing[0].Filing < rise.Later.Filing
+                        && Amounts(vehicle.Closing)
+                            .Any(shares => InsiderHoldings.Agrees(shares, rise.Shares))
+                    )
+                    .ToList()
+            )
+            .ToList();
+        return rises
+            .Where(vehicles => vehicles.Count == 1)
+            .Select(vehicles => vehicles[0])
+            // Two rises of this size leave open which one took the shares over.
+            .Where(vehicle =>
+                vehicle.Closing is [{ IsNotedOnly: true, NotedVehicle: not null }]
+                && rises.Count(vehicles => vehicles.Contains(vehicle)) == 1
+            )
+            .Select(vehicle => vehicle.Lane);
+    }
+
+    // Unnamed balances share a lane, and each alone may be the one that moved.
+    private static IEnumerable<long> Amounts(List<InsiderHoldingBalance> closing) =>
+        closing
+            .Select(balance => balance.Shares)
+            .Where(shares => shares > 0)
+            .Append(closing.Sum(balance => balance.Shares));
+
+    // The shares a vehicle's running balance opens higher by than it last closed.
+    private static IEnumerable<(InsiderHoldingBalance Later, long Shares)> Rises(
+        IGrouping<InsiderHoldingLane, InsiderHoldingBalance> vehicle
+    )
+    {
+        var filings = vehicle
+            .GroupBy(balance => balance.Filing)
+            .OrderBy(filing => filing.Key)
+            .Select(filing => filing.ToList())
+            .ToList();
+        foreach (var (before, after) in filings.Zip(filings.Skip(1)))
+        {
+            if (
+                before is [{ Shares: > 0 } earlier]
+                && after is [{ Opening: { } opening and not 0 } later]
+                && opening > earlier.Shares
+            )
+                yield return (later, opening - earlier.Shares);
+        }
+    }
+
+    /// <summary>Whether a later filing's words say where the shares went.</summary>
     public bool AreAccountedFor(InsiderHoldingLane lane, List<InsiderHoldingBalance> omitted)
     {
         var vehicle = omitted[0];
@@ -87,13 +155,10 @@ internal sealed partial class InsiderReplacedVehicles
             return true;
         var shares = omitted.Sum(balance => balance.Shares);
         return omitted.TrueForAll(balance => balance.IsNotedOnly && balance.NotedVehicle != null)
-            && (
-                _reports
-                    .Where(later => later.Filing > vehicle.Filing)
-                    .SelectMany(later => later.RowNotes)
-                    .Any(note => InsiderVehicleMoves.Accounts(note, name, shares))
-                || OpensHigherBy(shares, lane, vehicle.Filing)
-            );
+            && _reports
+                .Where(later => later.Filing > vehicle.Filing)
+                .SelectMany(later => later.RowNotes)
+                .Any(note => InsiderVehicleMoves.Accounts(note, name, shares));
     }
 
     // A zero row that names no vehicle of its own tells of this one in its note, or a filing made
@@ -112,33 +177,6 @@ internal sealed partial class InsiderReplacedVehicles
             .DistinctBy(later => later.Filing)
             .SelectMany(later => later.FilingNotes)
             .Any(note => InsiderVehicleMoves.SaysNoneIsHeld(note, vehicle));
-
-    // One other vehicle's running balance opens higher than it closed by exactly these shares.
-    private bool OpensHigherBy(long shares, InsiderHoldingLane lane, int stated)
-    {
-        var opensHigher = 0;
-        foreach (
-            var other in _reports
-                .Where(balance => balance.Lane != lane && balance.ShareClass == lane.ShareClass)
-                .GroupBy(balance => balance.Lane)
-        )
-        {
-            var filings = other
-                .GroupBy(balance => balance.Filing)
-                .OrderBy(filing => filing.Key)
-                .Select(filing => filing.ToList())
-                .ToList();
-            opensHigher += filings
-                .Zip(filings.Skip(1))
-                .Count(pair =>
-                    pair is ([var earlier], [{ Opening: { } opening and not 0 } later])
-                    && later.Filing > stated
-                    && earlier.Shares > 0
-                    && InsiderHoldings.Agrees(opening - earlier.Shares, shares)
-                );
-        }
-        return opensHigher == 1;
-    }
 
     // The row may be the lane's vehicle: no name of the one conflicts with the other's, and no
     // earlier filing lists the two side by side.

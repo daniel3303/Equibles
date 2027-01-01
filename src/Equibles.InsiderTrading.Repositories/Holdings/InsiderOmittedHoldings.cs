@@ -44,11 +44,15 @@ internal static class InsiderOmittedHoldings
             )
             .ToDictionary(lane => lane.Key, lane => later.GoOn(lane.Key, lane.Closing));
         // Before any other lane: the rise these shares explain may be no other balance's.
-        var accountedFor = lanes
+        var open = lanes
             .Where(lane =>
-                goingOn.TryGetValue(lane.Key, out var on)
-                && on.Replaced.Count == 0
-                && later.AreAccountedFor(lane.Key, lane.Closing)
+                goingOn.TryGetValue(lane.Key, out var on) && on.Replaced.Count < lane.Closing.Count
+            )
+            .ToList();
+        var takenOver = later.TakenOver(open).ToHashSet();
+        var accountedFor = open.Where(lane =>
+                goingOn[lane.Key].Replaced.Count == 0
+                && (takenOver.Contains(lane.Key) || later.AreAccountedFor(lane.Key, lane.Closing))
             )
             .ToDictionary(lane => lane.Key, lane => lane.Closing.Sum(balance => balance.Shares));
         foreach (var (lane, shares) in accountedFor)
