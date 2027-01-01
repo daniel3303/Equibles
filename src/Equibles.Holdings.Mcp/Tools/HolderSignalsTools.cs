@@ -295,7 +295,7 @@ public class HolderSignalsTools
                     ? $"{floatNote}. No estimated free float: {floatReason}."
                 : current.InsiderShares is { } insiders
                     ? $"{floatNote}; estimated free float subtracts {McpFormat.WholeNumber(insiders)} insider shares (Forms 3, 4, 5 within two years, each holding once, 13F filers excluded)."
-                    : $"{floatNote}."
+                : $"{floatNote}."
             );
         }
         if (current.TopScoreNetBuyValue == null)

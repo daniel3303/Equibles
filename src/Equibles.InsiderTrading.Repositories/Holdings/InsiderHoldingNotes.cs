@@ -45,10 +45,8 @@ internal static partial class InsiderHoldingNotes
     }
 
     /// <summary>Every subject of the closed set the note names, in any role.</summary>
-    public static IEnumerable<string> Mentioned(
-        string note,
-        InsiderHolderDirectory holders
-    ) => Mentions(Split(note), [holders]).SelectMany(mention => mention.Ciks);
+    public static IEnumerable<string> Mentioned(string note, InsiderHolderDirectory holders) =>
+        Mentions(Split(note), [holders]).SelectMany(mention => mention.Ciks);
 
     /// <summary>
     /// The first words of each holder the note states, whoever it is: enough to see two notes name
@@ -61,9 +59,7 @@ internal static partial class InsiderHoldingNotes
             .Where(InsiderHolderNames.IsSpecific);
 
     private static string[] Split(string note) =>
-        InsiderHolderNames
-            .Normalize(note)
-            .Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        InsiderHolderNames.Normalize(note).Split(' ', StringSplitOptions.RemoveEmptyEntries);
 
     // The longest name at each place, so "Fund II LP" is never read as "Fund II".
     private static List<Mention> Mentions(
@@ -103,10 +99,7 @@ internal static partial class InsiderHoldingNotes
             return false;
 
         var before = string.Join(' ', words[Math.Max(0, mention.Start - 60)..mention.Start]);
-        var after = string.Join(
-            ' ',
-            words[mention.End..Math.Min(words.Length, mention.End + 14)]
-        );
+        var after = string.Join(' ', words[mention.End..Math.Min(words.Length, mention.End + 14)]);
         // "May be deemed to be owned by" attributes an interest, not the record holding.
         if (words[Math.Max(0, mention.Start - 9)..mention.Start].Contains("DEEMED"))
             return false;

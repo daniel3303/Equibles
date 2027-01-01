@@ -42,20 +42,20 @@ public class InsiderHoldingsTests
         // Hour Loop.
         var count = Count(
             Filing(
-                "1904116",
-                "Lai Sam",
-                "2026-07-02",
-                Direct(16_681_657),
-                Indirect("By spouse", 16_681_657, "F1")
-            )
+                    "1904116",
+                    "Lai Sam",
+                    "2026-07-02",
+                    Direct(16_681_657),
+                    Indirect("By spouse", 16_681_657, "F1")
+                )
                 .With(notes: new() { ["F1"] = HourLoopNote("Sau Kuen Yu, Mr. Lai's") }),
             Filing(
-                "1903992",
-                "Yu Sau Kuen",
-                "2026-07-02",
-                Direct(16_681_657),
-                Indirect("By spouse", 16_681_657, "F1")
-            )
+                    "1903992",
+                    "Yu Sau Kuen",
+                    "2026-07-02",
+                    Direct(16_681_657),
+                    Indirect("By spouse", 16_681_657, "F1")
+                )
                 .With(notes: new() { ["F1"] = HourLoopNote("Sam Lai, Ms. Yu's") })
         );
 
@@ -94,18 +94,18 @@ public class InsiderHoldingsTests
         var artal = ("2048403", "Artal Participations S.a r.l.");
         var count = Count(
             Filing(
-                "1512762",
-                "Invus Global Management, LLC",
-                "2026-02-04",
-                Indirect("See Footnotes", 154_734_327, "F4")
-            )
+                    "1512762",
+                    "Invus Global Management, LLC",
+                    "2026-02-04",
+                    Indirect("See Footnotes", 154_734_327, "F4")
+                )
                 .With(notes: new() { ["F4"] = note }, signers: [artal]),
             Filing(
-                "2048403",
-                artal.Item2,
-                "2026-05-08",
-                Indirect("See Footnotes", 175_156_062, "F2").Bought(20_421_735)
-            )
+                    "2048403",
+                    artal.Item2,
+                    "2026-05-08",
+                    Indirect("See Footnotes", 175_156_062, "F2").Bought(20_421_735)
+                )
                 .With(notes: new() { ["F2"] = note }, signers: [("1053890", "DEBBANE RAYMOND")])
         );
 
@@ -120,11 +120,11 @@ public class InsiderHoldingsTests
         var count = Count(
             Filing("1844765", "TCO GROUP HOLDINGS, L.P.", "2026-09-28", Direct(102_576_555)),
             Filing(
-                "1850001",
-                "IGNITE AGGREGATOR LP",
-                "2026-09-28",
-                Indirect("See Footnotes", 102_576_555, "F2")
-            )
+                    "1850001",
+                    "IGNITE AGGREGATOR LP",
+                    "2026-09-28",
+                    Indirect("See Footnotes", 102_576_555, "F2")
+                )
                 .With(
                     notes: new()
                     {
@@ -194,8 +194,9 @@ public class InsiderHoldingsTests
     {
         // InnSuites: the gift filing lists only the direct balance it changed.
         var count = Count(
+            Filing("935419", "WIRTH JAMES F", "2026-06-01", Direct(1_001_000)),
             Filing("935419", "WIRTH JAMES F", "2026-08-31", Indirect("By Spouse", 7_983_386)),
-            Filing("935419", "WIRTH JAMES F", "2026-09-01", Direct(1_000_000))
+            Filing("935419", "WIRTH JAMES F", "2026-09-01", Direct(1_000_000).Sold(1_000))
         );
 
         count.Shares.Should().Be(8_983_386);
@@ -232,11 +233,11 @@ public class InsiderHoldingsTests
         var count = Count(
             Filing("2071437", "Fosun Pharma USA Inc.", "2025-06-06", Direct(2_854_607)),
             Filing(
-                "1557798",
-                "Shanghai Fosun Pharmaceutical (Group) Co., Ltd.",
-                "2025-06-30",
-                Indirect("by Fosun Pharma USA Inc.", 0).Sold(2_854_607)
-            )
+                    "1557798",
+                    "Shanghai Fosun Pharmaceutical (Group) Co., Ltd.",
+                    "2025-06-30",
+                    Indirect("by Fosun Pharma USA Inc.", 0).Sold(2_854_607)
+                )
                 .With(notes: [], signers: [("2071437", "Fosun Pharma USA Inc.")])
         );
 
@@ -265,19 +266,19 @@ public class InsiderHoldingsTests
         var vehicle = ("2085166", "BCPE BDF Investor, LP");
         var count = Count(
             Filing(
-                "1517137",
-                "Starboard Value LP",
-                "2026-02-17",
-                Indirect("See Footnotes.", 95_370_751, "F1")
-            )
+                    "1517137",
+                    "Starboard Value LP",
+                    "2026-02-17",
+                    Indirect("See Footnotes.", 95_370_751, "F1")
+                )
                 .With(notes: new() { ["F1"] = note }, signers: [vehicle]),
             Filing(
-                "2100847",
-                "Kilgallon John Thomas",
-                "2026-02-17",
-                Direct(1_000),
-                Indirect("See Footnotes.", 95_370_751, "F1")
-            )
+                    "2100847",
+                    "Kilgallon John Thomas",
+                    "2026-02-17",
+                    Direct(1_000),
+                    Indirect("See Footnotes.", 95_370_751, "F1")
+                )
                 .With(notes: new() { ["F1"] = note })
         );
 
@@ -347,12 +348,7 @@ public class InsiderHoldingsTests
     )
     {
         var count = Count(
-            Filing(
-                "1",
-                "Hu Fred",
-                "2026-06-01",
-                Indirect("See Footnotes", 12_035_635, "F1")
-            )
+            Filing("1", "Hu Fred", "2026-06-01", Indirect("See Footnotes", 12_035_635, "F1"))
                 .With(
                     notes: new()
                     {
@@ -360,11 +356,11 @@ public class InsiderHoldingsTests
                     }
                 ),
             Filing(
-                "2",
-                "Yang William Wang",
-                "2026-06-01",
-                Indirect("See Footnotes", 12_035_635, "F1")
-            )
+                    "2",
+                    "Yang William Wang",
+                    "2026-06-01",
+                    Indirect("See Footnotes", 12_035_635, "F1")
+                )
                 .With(notes: new() { ["F1"] = otherNote })
         );
 

@@ -95,7 +95,11 @@ public class InsiderSharesAsOfLoaderTests : IAsyncLifetime
                     ReportingOwners =
                     [
                         new InsiderFilingOwner { Cik = "1512762", Name = "Invus Global" },
-                        new InsiderFilingOwner { Cik = "2048403", Name = "Artal Participations SA" },
+                        new InsiderFilingOwner
+                        {
+                            Cik = "2048403",
+                            Name = "Artal Participations SA",
+                        },
                     ],
                     HoldingNotes = new Dictionary<string, string>
                     {

@@ -35,8 +35,10 @@ public sealed class InsiderHolderDirectory
     {
         var directory = new InsiderHolderDirectory();
         foreach (var (cik, registered) in persons)
-        foreach (var form in InsiderHolderNames.Forms(registered))
-            directory.Add(form, cik);
+        {
+            foreach (var form in InsiderHolderNames.Forms(registered))
+                directory.Add(form, cik);
+        }
         return directory;
     }
 

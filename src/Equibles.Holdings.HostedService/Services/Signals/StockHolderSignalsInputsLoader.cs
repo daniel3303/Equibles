@@ -209,9 +209,13 @@ internal static class StockHolderSignalsInputsLoader
                 .Where(holder => chunk.Contains(holder.Id))
                 .Select(holder => new { holder.Cik, holder.Name })
                 .ToListAsync(cancellationToken);
-            foreach (var row in rows)
-                if (CikNormalizer.Canonicalize(row.Cik) is { } canonical)
-                    names[canonical] = row.Name;
+            foreach (
+                var (cik, name) in rows.Select(row =>
+                        (Cik: CikNormalizer.Canonicalize(row.Cik), row.Name)
+                    )
+                    .Where(filer => filer.Cik != null)
+            )
+                names[cik] = name;
         }
         return names;
     }

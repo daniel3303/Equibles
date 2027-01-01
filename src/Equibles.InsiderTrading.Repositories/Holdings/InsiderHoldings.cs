@@ -32,6 +32,9 @@ public static class InsiderHoldings
     // by award, may hold that vehicle's shares under another name.
     private const decimal AbsorbedShare = 0.1m;
 
+    /// <summary>
+    /// The issuer's insider total with every proven repeat removed, and the lowest it could be.
+    /// </summary>
     /// <param name="filings">The issuer's filings known by the date the count is for.</param>
     /// <param name="institutions">The names of the quarter's 13F filers.</param>
     /// <param name="institutionCiks">Their CIKs, without leading zeros: their blocks are left out.</param>
@@ -134,7 +137,14 @@ public static class InsiderHoldings
                     direct && reporter != null
                         ? reporter
                         : NamedHolder(vehicle, reporter, filing.OwnerCik, persons, institutions)
-                            ?? NotedHolder(closing, vehicle, notes, reporter, persons, institutions),
+                            ?? NotedHolder(
+                                closing,
+                                vehicle,
+                                notes,
+                                reporter,
+                                persons,
+                                institutions
+                            ),
             };
         }
     }
@@ -227,9 +237,7 @@ public static class InsiderHoldings
         }
     }
 
-    private static InsiderHoldingGroups JoinReportsOfOneHolder(
-        List<InsiderHoldingBalance> balances
-    )
+    private static InsiderHoldingGroups JoinReportsOfOneHolder(List<InsiderHoldingBalance> balances)
     {
         var groups = new InsiderHoldingGroups();
         foreach (
@@ -240,26 +248,30 @@ public static class InsiderHoldings
         {
             // One person's successive reports of one vehicle follow the same block, unless a filing
             // splits the vehicle into several.
-            foreach (var lane in reports.GroupBy(balance => balance.Lane))
+            var successive = reports
+                .GroupBy(balance => balance.Lane)
+                .Select(lane =>
+                    lane.GroupBy(balance => balance.Filing)
+                        .Where(filing => filing.Count() == 1)
+                        .Select(filing => filing.Single())
+                        .ToList()
+                );
+            foreach (var single in successive)
             {
-                var single = lane.GroupBy(balance => balance.Filing)
-                    .Where(filing => filing.Count() == 1)
-                    .Select(filing => filing.Single())
-                    .ToList();
                 for (var index = 1; index < single.Count; index++)
                     groups.Join(single[index], single[index - 1]);
             }
 
+            // Only balances near this one's closing or opening can be its block, so the rest of a
+            // long history is never compared.
             var byShares = reports.ToLookup(balance => balance.Shares);
             foreach (var report in reports)
             {
-                foreach (var other in Near(byShares, report.Shares))
-                    if (report.Lane != other.Lane && SameBlock(report, other))
-                        groups.Join(report, other);
-                if (report.Opening is { } opening)
-                    foreach (var other in Near(byShares, opening))
-                        if (report.Lane != other.Lane && Continues(report, other))
-                            groups.Join(report, other);
+                var near = Near(byShares, report.Shares)
+                    .Concat(Near(byShares, report.Opening ?? report.Shares))
+                    .Where(other => report.Lane != other.Lane && SameBlock(report, other));
+                foreach (var other in near)
+                    groups.Join(report, other);
             }
         }
         return groups;
@@ -294,14 +306,15 @@ public static class InsiderHoldings
         {
             var reports = person.ToList();
             var newest = reports.Max(balance => balance.Filing);
-            foreach (var lane in reports.GroupBy(balance => balance.Lane))
-            {
-                var stated = lane.Max(balance => balance.Filing);
-                var closing = lane.Where(balance => balance.Filing == stated).ToList();
-                if (stated == newest || !IsReplaced(closing, stated, reports, splits))
-                    foreach (var balance in closing)
-                        yield return balance;
-            }
+            var closings = reports
+                .GroupBy(balance => balance.Lane)
+                .Select(lane => lane.GroupBy(balance => balance.Filing).MaxBy(filing => filing.Key))
+                .Where(closing =>
+                    closing.Key == newest
+                    || !IsReplaced(closing.ToList(), closing.Key, reports, splits)
+                );
+            foreach (var balance in closings.SelectMany(closing => closing))
+                yield return balance;
         }
     }
 
@@ -334,26 +347,31 @@ public static class InsiderHoldings
 
         var lane = omitted[0].Lane;
         var others = reports.Where(balance => balance.Lane != lane).ToList();
-        foreach (var balance in others.Where(balance => balance.Filing >= stated))
-        foreach (var row in balance.Rows)
-        {
-            if (
-                row.TransactionCode != TransactionCode.Holding
-                && Matches(Adjusted(InsiderPositionBalances.BalanceBefore(row), row, splits))
-            )
-                return true;
-            if (balance.Filing > stated && Matches(Adjusted(row.SharesOwnedAfter, row, splits)))
-                return true;
-        }
+        // A row that starts from the omitted balance, or a later one that closes at it, continues it.
+        bool StartsFrom(InsiderTransaction row) =>
+            row.TransactionCode != TransactionCode.Holding
+            && Matches(Adjusted(InsiderPositionBalances.BalanceBefore(row), row, splits));
+        if (
+            others
+                .Where(balance => balance.Filing >= stated)
+                .Any(balance =>
+                    balance.Rows.Any(row =>
+                        StartsFrom(row)
+                        || (
+                            balance.Filing > stated
+                            && Matches(Adjusted(row.SharesOwnedAfter, row, splits))
+                        )
+                    )
+                )
+        )
+            return true;
 
         foreach (var other in others.GroupBy(balance => balance.Lane))
         {
             long known = 0;
             long unexplained = 0;
             foreach (
-                var filing in other
-                    .GroupBy(balance => balance.Filing)
-                    .OrderBy(filing => filing.Key)
+                var filing in other.GroupBy(balance => balance.Filing).OrderBy(filing => filing.Key)
             )
             {
                 var closing = filing.Sum(balance => balance.Shares);

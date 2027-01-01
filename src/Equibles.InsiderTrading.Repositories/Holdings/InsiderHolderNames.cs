@@ -46,12 +46,15 @@ public static partial class InsiderHolderNames
     /// <summary>Upper-case words with accents, punctuation and thousands separators removed.</summary>
     public static string Words(string text)
     {
-        var folded = new StringBuilder();
-        foreach (var letter in (text ?? "").ToUpperInvariant().Normalize(NormalizationForm.FormD))
-            if (CharUnicodeInfo.GetUnicodeCategory(letter) != UnicodeCategory.NonSpacingMark)
-                folded.Append(letter);
-        var joined = ThousandsSeparator()
-            .Replace(WordInnerMark().Replace(folded.ToString(), ""), "");
+        var folded = string.Concat(
+            (text ?? "")
+                .ToUpperInvariant()
+                .Normalize(NormalizationForm.FormD)
+                .Where(letter =>
+                    CharUnicodeInfo.GetUnicodeCategory(letter) != UnicodeCategory.NonSpacingMark
+                )
+        );
+        var joined = ThousandsSeparator().Replace(WordInnerMark().Replace(folded, ""), "");
         return string.Join(
             ' ',
             NotWord().Replace(joined, " ").Split(' ', StringSplitOptions.RemoveEmptyEntries)
@@ -90,10 +93,7 @@ public static partial class InsiderHolderNames
     /// <summary>The holder a nature of ownership names: "Held by Fund II, L.P. (1)" is "FUND II LP".</summary>
     public static string Vehicle(string natureOfOwnership) =>
         Leading()
-            .Replace(
-                Normalize(FootnoteMark().Replace(natureOfOwnership ?? "", "")) + " ",
-                ""
-            )
+            .Replace(Normalize(FootnoteMark().Replace(natureOfOwnership ?? "", "")) + " ", "")
             .Trim();
 
     /// <summary>Whether a nature of ownership only points at the footnotes.</summary>

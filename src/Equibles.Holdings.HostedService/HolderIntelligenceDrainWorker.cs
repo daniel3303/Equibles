@@ -317,9 +317,7 @@ public class HolderIntelligenceDrainWorker : BackgroundService
             .RunAsync(cancellationToken);
         await dbContext
             .Set<HolderIntelligenceQuarterState>()
-            .Where(state =>
-                state.DirtyAt == null && state.CalculationVersion < version
-            )
+            .Where(state => state.DirtyAt == null && state.CalculationVersion < version)
             .ExecuteUpdateAsync(
                 setters => setters.SetProperty(state => state.DirtyAt, DateTime.UnixEpoch),
                 cancellationToken

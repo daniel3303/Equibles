@@ -235,7 +235,8 @@ public sealed class StockHolderSignalsCalculator
     {
         if (inputs.UnresolvedInsiders.Contains(issuerId))
             return FreeFloatUnavailableReason.InsiderHoldingsUnresolved;
-        return inputs.InsiderShares.TryGetValue(issuerId, out var insiders)
+        return
+            inputs.InsiderShares.TryGetValue(issuerId, out var insiders)
             && insiders >= sharesOutstanding
             ? FreeFloatUnavailableReason.InsidersHoldEveryShare
             : null;

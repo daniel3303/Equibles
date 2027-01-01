@@ -36,9 +36,11 @@ internal static class InsiderHoldingSuspicions
         held.AddRange(Read(institutional));
         var sets = new InsiderHoldingGroups();
         for (var left = 0; left < counted; left++)
-        for (var right = left + 1; right < held.Count; right++)
-            if (MayBeOne(held[left], held[right], held))
-                sets.Join(held[left].Newest, held[right].Newest);
+        {
+            for (var right = left + 1; right < held.Count; right++)
+                if (MayBeOne(held[left], held[right], held))
+                    sets.Join(held[left].Newest, held[right].Newest);
+        }
 
         var leftOut = held.Skip(counted).Select(holding => sets.Root(holding.Newest)).ToHashSet();
         return held.Take(counted)
@@ -91,9 +93,7 @@ internal static class InsiderHoldingSuspicions
             || right.Mentions.Overlaps(left.Persons)
             || left.Mentions.Overlaps(right.Mentions)
             || (
-                !a.IsDirect
-                && !b.IsDirect
-                && a.Closing.TransactionDate != b.Closing.TransactionDate
+                !a.IsDirect && !b.IsDirect && a.Closing.TransactionDate != b.Closing.TransactionDate
             );
     }
 
