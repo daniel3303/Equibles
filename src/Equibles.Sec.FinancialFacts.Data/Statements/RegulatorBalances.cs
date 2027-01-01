@@ -42,13 +42,24 @@ public static class RegulatorBalances
             Dart
         ),
         (
+            "current-loans-received-and-current-portion-of-noncurrent-loans-received",
+            "ifrs-full:CurrentLoansReceivedAndCurrentPortionOfNoncurrentLoansReceived",
+            Dart
+        ),
+        (
             "other-current-borrowings-and-current-portion-of-other-noncurrent-borrowings",
             "ifrs-full:OtherCurrentBorrowingsAndCurrentPortionOfOtherNoncurrentBorrowings",
             Dart
         ),
         ("current-bonds-issued", "dart:CurrentBondsIssued", Dart),
         ("current-portion-of-convertible-bonds", "dart:CurrentPortionOfConvertibleBonds", Dart),
+        ("current-portion-of-bond-with-warrant", "dart:CurrentPortionOfBondWithWarrant", Dart),
         ("long-term-borrowings-gross", "dart:LongTermBorrowingsGross", Dart),
+        (
+            "noncurrent-portion-of-noncurrent-loans-received",
+            "ifrs-full:NoncurrentPortionOfNoncurrentLoansReceived",
+            Dart
+        ),
         (
             "noncurrent-portion-of-noncurrent-bonds-issued",
             "ifrs-full:NoncurrentPortionOfNoncurrentBondsIssued",

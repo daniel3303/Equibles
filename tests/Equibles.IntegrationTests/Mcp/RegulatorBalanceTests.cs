@@ -260,6 +260,60 @@ public class RegulatorBalanceTests(ParadeDbFixture fixture) : ParadeDbMcpTestBas
         (row.AsFiled, row.PeriodEnd, row.Value).Should().Be((true, End.AddYears(-1), 100m));
     }
 
+    private static readonly (string Alias, string Tag, long Value, string Unit)[] DartComponents =
+    [
+        (
+            "current-loans-received-and-current-portion-of-noncurrent-loans-received",
+            "ifrs-full:CurrentLoansReceivedAndCurrentPortionOfNoncurrentLoansReceived",
+            31_000_000,
+            "KRW"
+        ),
+        (
+            "noncurrent-portion-of-noncurrent-loans-received",
+            "ifrs-full:NoncurrentPortionOfNoncurrentLoansReceived",
+            54_000_000,
+            "KRW"
+        ),
+        (
+            "current-portion-of-bond-with-warrant",
+            "dart:CurrentPortionOfBondWithWarrant",
+            7_000_000,
+            "KRW"
+        ),
+    ];
+
+    [Fact]
+    public async Task Debt_DartComponentsRequireTheirExactAccountAndReport()
+    {
+        DbContext.Add(_issuer);
+        Add("Assets", 100, "KRW", "DART-report");
+        Add("Assets", 100, "KRW", "EDINET-report");
+        foreach (var line in DartComponents)
+        {
+            var localName = line.Tag.Split(':')[1];
+            Add("issuer:" + localName, 11, "KRW", "DART-report");
+            Add(localName, 12, "KRW", "DART-report");
+            Add(line.Tag, 13, "KRW", "EDINET-report");
+            Add(line.Tag, 14, "KRW", "DART-report", source: FinancialFactSource.FilingXbrl);
+            Add(line.Tag, 15, "USD", "DART-report");
+            Add(line.Tag, 16, "KRW", "DART-report").DimensionsKey = "member";
+            Add(line.Tag, 17, "KRW", "DART-report").PeriodStart = End.AddDays(-1);
+        }
+        await DbContext.SaveChangesAsync();
+
+        var tools = Tools();
+        foreach (var line in DartComponents)
+            (await tools.GetFinancialFact("FIRST", line.Alias))
+                .Should()
+                .Contain($"No '{line.Alias}' data");
+
+        var retained = await new FinancialFactRepository(DbContext)
+            .GetConsolidatedByIssuerId(_issuer.Id)
+            .Select(f => f.Value)
+            .ToListAsync();
+        retained.Should().BeEquivalentTo([100m, 100m, 11m, 11m, 11m, 12m, 12m, 12m]);
+    }
+
     [Fact]
     public async Task Debt_SeparateLinesReadOnlyTheirOwnAmountAndCurrencyInHistoryAndComparison()
     {
@@ -291,6 +345,7 @@ public class RegulatorBalanceTests(ParadeDbFixture fixture) : ParadeDbMcpTestBas
                 "JPY"
             ),
             ("dart-short-term-borrowings", "dart:ShortTermBorrowings", 790_688_000_000, "KRW"),
+            .. DartComponents,
             ("short-term-borrowings", "ifrs-full:ShorttermBorrowings", 19_507_863_856, "KRW"),
             (
                 "current-portion-of-long-term-borrowings",
@@ -355,6 +410,8 @@ public class RegulatorBalanceTests(ParadeDbFixture fixture) : ParadeDbMcpTestBas
         }
         foreach (var alias in new[] { "short-term-debt", "long-term-debt" })
         {
+            FinancialConceptAliases.TryResolve(alias, out var valuationInputs).Should().BeTrue();
+            valuationInputs.Should().NotContain(c => c.Taxonomy == FactTaxonomy.Custom);
             (await tools.GetFinancialFact("FIRST", alias)).Should().Contain($"No '{alias}' data");
             (await tools.CompareFinancialFact(["FIRST"], alias, 2026, "FY"))
                 .Should()

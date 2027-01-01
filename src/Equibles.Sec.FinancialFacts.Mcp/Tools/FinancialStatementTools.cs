@@ -824,9 +824,22 @@ public class FinancialStatementTools
                     rejectNegativeConceptIds
                 )
             );
+            var cashFlowIds = OperatingCashFlowQuarterEvidence.ConceptIds(conceptIdByKey);
             facts = normalizedNetInterest.FilterDerived(
                 StatementQuarterDerivation
-                    .AppendDerived(facts, rejectNegativeConceptIds)
+                    .AppendDerived(
+                        facts,
+                        rejectNegativeConceptIds,
+                        cashFlowIds,
+                        await OperatingCashFlowQuarterFacts.NextYearWitnesses(
+                            knownFacts,
+                            stock.Id,
+                            cashFlowIds,
+                            selectedYear,
+                            selectedPeriod,
+                            facts
+                        )
+                    )
                     .Concat(halfYearFacts)
                     .ToList()
             );
@@ -1243,14 +1256,16 @@ public class FinancialStatementTools
                 bankRevenue.Today
             );
             componentWithheld |= isComponentWithheld;
-            return
-                DropsTodaysRevenue(fact)
-                || fact != null
-                    && !BankStatedTotals.IsStated(fact)
-                    && StatementQuarterDerivation.IsDerived(fact)
-                    && partialRevenue.ContainsKey(fact.FinancialConceptId)
-                ? default
-                : (concept, fact);
+            if (DropsTodaysRevenue(fact))
+                return default;
+            var isPart =
+                fact != null
+                && !BankStatedTotals.IsStated(fact)
+                && StatementQuarterDerivation.IsDerived(fact)
+                && partialRevenue.ContainsKey(fact.FinancialConceptId);
+            // The company filed a figure, only not its whole revenue, so the answer says why the line is empty.
+            componentWithheld |= isPart;
+            return isPart ? default : (concept, fact);
         }
         // A locally worked-out quarter leaves with its replaced year.
         bool DropsTodaysRevenue(FinancialFact fact) =>

@@ -50,6 +50,10 @@ public static class FlowFactRows
     /// As <see cref="DerivedFourthQuarter.Append"/> takes it; given, it only adds fourth quarters to these rows or labels one.
     /// </param>
     /// <param name="bankPeriods">As <see cref="DerivedFourthQuarter.Append"/> takes it.</param>
+    /// <param name="operatingCashFlow">
+    /// Whether the alias is operating cash flow, whose second quarter is withheld, before a fourth is worked out,
+    /// where its filing repeats the half-year there (<see cref="OperatingCashFlowQuarterEvidence"/>).
+    /// </param>
     public static List<FinancialFact> PickWithDerivedQuarters(
         List<FinancialFact> facts,
         IReadOnlyDictionary<Guid, int> conceptPriority,
@@ -59,7 +63,8 @@ public static class FlowFactRows
         HashSet<FinancialFact> derived,
         FirstFiledReleaseChecks firstFiled,
         WithheldBankRevenue withheld = null,
-        BankPeriodEvidence bankPeriods = null
+        BankPeriodEvidence bankPeriods = null,
+        bool operatingCashFlow = false
     )
     {
         withheld ??= WithheldBankRevenue.None;
@@ -71,6 +76,14 @@ public static class FlowFactRows
                 StatementQuarterDerivation.AppendDerived(year.ToList(), rejectNegative)
             )
             .ToList();
+        if (operatingCashFlow)
+        {
+            var cashFlow = OperatingCashFlowQuarterEvidence.Read(
+                facts,
+                conceptPriority.Keys.ToHashSet()
+            );
+            withQuarters = [.. cashFlow.WithoutRefused(withQuarters), .. cashFlow.Replacements];
+        }
         withQuarters = withheld.Filter(withQuarters, facts);
         derived.UnionWith(withQuarters.Where(f => !filed.Contains(f)));
         var picked = withheld.KeepPlaces(

@@ -1,7 +1,6 @@
 ### Fixed
 
-- Bank revenue no longer shows a tagged total that the filing's own lines prove to be taken after the loan loss provision.
-  The period shows a standard total where the filings state one: a total the bank tags, before interest expense included, or
-  net interest income plus noninterest income as the newest reports state them. Otherwise it stays empty. A tag the filing
-  does not prove either way stays in the history, and direct reads of the tag still show it as filed.
-- A comparison of bank revenue reads such a period from the newest report that states both lines, as the statement does.
+- A bank's annual revenue after its loan-loss provision is now a basis of its own. Growth shows between two such years,
+  where each filing's lines add up to the total exactly, and not between one of them and a year on another basis. Each
+  such yearly row says that it is after interest expense and loan-loss provision. A year without a provision compares
+  with either, and its row says so.

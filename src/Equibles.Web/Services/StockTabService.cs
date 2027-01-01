@@ -999,8 +999,23 @@ public class StockTabService
                 statementLines,
                 conceptIdByKey
             );
+            var cashFlowIds = OperatingCashFlowQuarterEvidence.ConceptIds(conceptIdByKey);
             facts = normalizedNetInterest.FilterDerived(
-                StatementQuarterDerivation.AppendDerived(facts, rejectNegativeConceptIds).ToList()
+                StatementQuarterDerivation
+                    .AppendDerived(
+                        facts,
+                        rejectNegativeConceptIds,
+                        cashFlowIds,
+                        await OperatingCashFlowQuarterFacts.NextYearWitnesses(
+                            _financialFactRepository,
+                            stock.Id,
+                            cashFlowIds,
+                            fiscalYear,
+                            fiscalPeriod,
+                            facts
+                        )
+                    )
+                    .ToList()
             );
         }
         if (balanceSheetDate == null)
