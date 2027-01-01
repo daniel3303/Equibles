@@ -24,7 +24,7 @@ namespace Equibles.IntegrationTests.InsiderTrading;
 /// the unique <c>IX_InsiderFiling_AccessionNumber</c> index — and that conflict must not discard
 /// the batch's transaction work (parser-version advance, security-kind reclassification, price
 /// repair), which is exactly what happened in production (every ~10s) before the fix (#2454).
-/// The cache write is best-effort; the transaction updates are not.
+/// The batch is read again whole, so neither the updates nor any filing's text is lost.
 /// </summary>
 [Collection(ParadeDbCollection.Name)]
 public class InsiderFilingReprocessManagerConcurrentInsertTests : ParadeDbMcpTestBase
@@ -125,6 +125,7 @@ public class InsiderFilingReprocessManagerConcurrentInsertTests : ParadeDbMcpTes
                 }
                 return ownershipXml;
             });
+        await using var runCtx = Fixture.CreateDbContext();
         var fileManager = InsiderReprocessTestSupport.NewFileManager();
         fileManager
             .SaveInternalFile(
@@ -133,14 +134,19 @@ public class InsiderFilingReprocessManagerConcurrentInsertTests : ParadeDbMcpTes
                 Arg.Any<string>(),
                 Arg.Any<string>()
             )
-            .Returns(_ => new File
+            .Returns(_ =>
             {
-                Name = accession,
-                Extension = "gz",
-                ContentType = "application/gzip",
+                // The real manager adds the file to the context it shares with the run.
+                var file = new File
+                {
+                    Name = accession,
+                    Extension = "gz",
+                    ContentType = "application/gzip",
+                };
+                runCtx.Add(file);
+                return file;
             });
 
-        await using var runCtx = Fixture.CreateDbContext();
         var manager = new InsiderFilingReprocessManager(
             new InsiderTransactionRepository(runCtx),
             new InsiderFilingRepository(runCtx),
