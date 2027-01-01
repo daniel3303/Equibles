@@ -29,6 +29,8 @@ public class IssuerCoverStatementRepository : BaseRepository<IssuerCoverStatemen
                         FiledDate = incoming.FiledDate,
                         FileNumber = incoming.FileNumber,
                         IsShellCompany = incoming.IsShellCompany,
+                        RegistrantRole = incoming.RegistrantRole,
+                        RegistrantMember = incoming.RegistrantMember,
                     }
             )
             .RunAsync(cancellationToken);

@@ -665,6 +665,78 @@ public class FinancialFactsImportYearEndRecoveryTests : IAsyncLifetime
         after.Resolve(liveEnd, liveEnd).Should().Be((2020, SecFiscalPeriod.FullYear));
     }
 
+    [Fact]
+    public async Task Read_SharedCompanyFactsAnnualSpan_LeavesTheEligibleEraIntact()
+    {
+        var stock = await ImportChangedYearEnd();
+        var reader = CalendarReader(ScopeFactory());
+        var ownEnd = new DateOnly(2020, 6, 30);
+        var sharedEnd = new DateOnly(2020, 12, 31);
+        var before = await reader.Read(stock.Id, [], CancellationToken.None);
+        before.Resolve(ownEnd, ownEnd).Should().Be((2020, SecFiscalPeriod.FullYear));
+
+        await using var context = _fixture.CreateDbContext();
+        var parent = new EquityIssuer { Name = "Parent", Cik = "811156" };
+        var shared = new Document
+        {
+            Issuer = parent,
+            Content = new File
+            {
+                Name = "annual",
+                Extension = "txt",
+                ContentType = "text/plain",
+            },
+            DocumentType = DocumentType.TenK,
+            ReportingDate = sharedEnd.AddDays(40),
+            ReportingForDate = sharedEnd,
+            AccessionNumber = "0000811156-21-000001",
+        };
+        var concept = await context
+            .Set<FinancialConcept>()
+            .SingleAsync(concept => concept.Tag == "NetIncomeLoss");
+        // Both year ends would claim FY2020 if the stored row were used.
+        context.Add(
+            new FinancialFact
+            {
+                EquityIssuerId = stock.Id,
+                FinancialConceptId = concept.Id,
+                Unit = "USD",
+                PeriodType = FactPeriodType.Duration,
+                PeriodStart = new DateOnly(2020, 1, 1),
+                PeriodEnd = sharedEnd,
+                Value = 1_000_000m,
+                Form = shared.DocumentType,
+                FiledDate = shared.ReportingDate,
+                AccessionNumber = shared.AccessionNumber,
+                FiscalYear = 2020,
+                FiscalPeriod = SecFiscalPeriod.FullYear,
+                Source = FinancialFactSource.CompanyFacts,
+            }
+        );
+        context.Add(shared);
+        await context.SaveChangesAsync();
+
+        var waiting = await reader.Read(stock.Id, [], CancellationToken.None);
+        waiting.Fingerprint.Should().Be(before.Fingerprint);
+
+        context.Add(
+            new IssuerCoverStatement
+            {
+                Document = shared,
+                Issuer = parent,
+                Form = shared.DocumentType,
+                FiledDate = shared.ReportingDate,
+                AccessionNumber = shared.AccessionNumber,
+                RegistrantRole = FilingRegistrantRole.Filer,
+            }
+        );
+        await context.SaveChangesAsync();
+
+        var refused = await reader.Read(stock.Id, [], CancellationToken.None);
+        refused.Fingerprint.Should().Be(before.Fingerprint);
+        refused.Resolve(ownEnd, ownEnd).Should().Be((2020, SecFiscalPeriod.FullYear));
+    }
+
     // A January year end. The first company calls the year that ended in January 2017 fiscal 2016, as
     // Chico's does, and the second changes its mind between reports. Its quarters keep the SEC's year, so
     // its years keep it too: nothing is recovered and every row has its filing's label. The third names

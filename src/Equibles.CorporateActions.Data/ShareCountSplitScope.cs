@@ -13,6 +13,15 @@ public static class ShareCountSplitScope
         ForListing(splits, listingId, IsContradicted);
 
     /// <summary>
+    /// The rows of <see cref="ForListing(IEnumerable{StockSplit}, Guid)"/>, one list for each event.
+    /// Grouping those rows again is no substitute: without the row that linked it, one event reads as two.
+    /// </summary>
+    public static List<List<StockSplit>> EventsForListing(
+        IEnumerable<StockSplit> splits,
+        Guid listingId
+    ) => EventsForListing(splits, listingId, IsContradicted);
+
+    /// <summary>
     /// <see cref="ForListing(IEnumerable{StockSplit}, Guid)"/> for a caller with its own rule for
     /// the rows its evidence refutes.
     /// </summary>
@@ -20,10 +29,16 @@ public static class ShareCountSplitScope
         IEnumerable<StockSplit> splits,
         Guid listingId,
         Func<StockSplit, bool> isRefuted
+    ) => EventsForListing(splits, listingId, isRefuted).SelectMany(rows => rows).ToList();
+
+    private static List<List<StockSplit>> EventsForListing(
+        IEnumerable<StockSplit> splits,
+        Guid listingId,
+        Func<StockSplit, bool> isRefuted
     ) =>
         SplitEvents
             .Group(splits ?? [])
-            .SelectMany(rows =>
+            .Select(rows =>
             {
                 // Group before filtering: a dropped row can be the link that makes rows one event.
                 var standing = rows.Where(split => !isRefuted(split)).ToList();
@@ -34,8 +49,10 @@ public static class ShareCountSplitScope
                         .Where(split =>
                             split.ShareCountEvidence == StockSplitShareCountEvidence.Confirmed
                         )
-                        .Take(1);
+                        .Take(1)
+                        .ToList();
             })
+            .Where(rows => rows.Count > 0)
             .ToList();
 
     private static bool IsContradicted(StockSplit split) =>

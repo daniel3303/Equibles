@@ -563,6 +563,10 @@ public class FiledShareGate
 
     private static decimal? Corrected(FinancialFactRefusal row) => Number(row, "corrected");
 
+    /// <summary>The value a figure of this ledger row is stored at, or null for one withheld or of another gate.</summary>
+    internal static decimal? CorrectedValue(FinancialFactRefusal row) =>
+        Rules.Contains(row.Rule) ? Corrected(row) : null;
+
     private static int? Decimals(FinancialFactRefusal row) => (int?)Number(row, "decimals");
 
     private static decimal? Number(FinancialFactRefusal row, string name)

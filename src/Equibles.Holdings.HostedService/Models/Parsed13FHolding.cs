@@ -41,5 +41,10 @@ public class Parsed13FHolding
     /// </summary>
     public string OtherManagers { get; set; }
 
+    // Parsed zero and absent evidence have different meanings when comparing two source legs.
+    internal bool MissingValue { get; set; }
+    internal bool MissingSole { get; set; }
+    internal bool MissingShared { get; set; }
+    internal bool MissingNone { get; set; }
     internal bool HasExplicitZeroQuantities { get; set; }
 }

@@ -13,9 +13,9 @@ public class ProcessedDataSet
     // the real rows for a backfill.
     public const string BackfillGuardFileName = "__backfill-guard__";
 
-    // Legacy CUSIP rescan marker. Older writers did not retain the triggering identity,
-    // so these requests still require a conservative full replay during an upgrade.
-    // New requests live in HoldingsCusipRescan and never clear the bulk ledger.
+    // Asks for one full replay of the archives. Written only when a HoldingsReplayBatch closes,
+    // whose conversions name too many filings for the queue; a single change of CUSIP lives in
+    // HoldingsCusipRescan and never clears the bulk ledger.
     public const string RescanPendingFileName = "__rescan-pending__";
 
     // Written before a bulk import can replace holdings; survives a worker restart until
