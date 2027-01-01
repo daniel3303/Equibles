@@ -22,7 +22,8 @@ public class FundScore
     // 4: certified splits are crossed and holdings with no close on the buy date are left out.
     // 5: a score exists only for a representative clone (BacktestCoverage.IsRepresentative) over
     // at least a year, for a filer that still files.
-    public const int CurrentCalculationVersion = 5;
+    // 6: a listing that had ended before a rebalance is no longer bought at its last close.
+    public const int CurrentCalculationVersion = 6;
 
     public Guid Id { get; set; } = Guid.NewGuid();
 

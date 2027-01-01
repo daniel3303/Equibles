@@ -62,7 +62,7 @@ public class CongressTools
         "Get congressional securities transactions for one ticker, newest first (last year by default): which members of Congress reported a purchase or sale, the transaction date and the date first disclosed (for an amended trade, the original report's filing date). Amounts are disclosed ranges, not exact values; Asset identifies the filed instrument (such as stock, option, or bond). For one member's trades across all tickers use GetMemberTrades."
     )]
     public Task<string> GetCongressionalTrades(
-        [Description("Stock or ETF ticker (AAPL, VOO)")] string ticker,
+        [Description("Stock or ETF ticker (AAPL, VOO), or a US listing's ID")] string ticker,
         [Description("Purchase or Sale (Buy and Sell also work); omit for all")]
             string transactionType = null,
         [Description("First day, YYYY-MM-DD (default 1 year ago)")] string startDate = null,
@@ -78,7 +78,11 @@ public class CongressTools
                 var retired =
                     stockError == null
                         ? null
-                        : await _retiredTickers.AfterMiss(ticker, RetiredTickerRead.Listing);
+                        : await _retiredTickers.AfterMiss(
+                            _commonStockRepository,
+                            ticker,
+                            RetiredTickerRead.Listing
+                        );
                 if (stockError != null && retired?.Stock == null)
                     return retired?.Refusal ?? stockError;
                 stock = retired?.Stock ?? stock;
@@ -93,7 +97,11 @@ public class CongressTools
 
                 var listedTicker =
                     retired?.ReadTicker ?? SecondaryTickerPolicy.ResolveListedTicker(stock, ticker);
-                var query = _tradeRepository.GetByListing(stock, listedTicker, start, end);
+                var query = retired?.Days is { } days
+                    ? CongressionalTradeRepository
+                        .OfLine(_tradeRepository.GetAll(), stock, retired.Listing, days)
+                        .Where(t => t.TransactionDate >= start && t.TransactionDate <= end)
+                    : _tradeRepository.GetByListing(stock, listedTicker, start, end);
                 if (typeFilter != null)
                     query = query.Where(t => t.TransactionType == typeFilter);
 
@@ -133,7 +141,8 @@ public class CongressTools
                 return retired.Lead(note.Length == 0 ? table : $"{table}\n{note}");
             },
             "GetCongressionalTrades",
-            $"ticker: {ticker}, offset: {offset}"
+            $"ticker: {ticker}, offset: {offset}",
+            lead: ListingIdLead.For(_commonStockRepository, ticker)
         );
     }
 
@@ -155,7 +164,7 @@ public class CongressTools
             "Trades to skip, for paging (max 100000, then narrow the filters). Stop at the answer's total, or when a page has fewer rows than maxResults (capped at 500)"
         )]
             int offset = 0,
-        [Description("Only this stock ticker (AAPL)")] string ticker = null
+        [Description("Only this stock ticker (AAPL), or a US listing's ID")] string ticker = null
     )
     {
         return _runner.Execute(
@@ -187,6 +196,7 @@ public class CongressTools
                     if (stockError != null)
                     {
                         retired = await _retiredTickers.AfterMiss(
+                            _commonStockRepository,
                             ticker,
                             RetiredTickerRead.Listing
                         );
@@ -199,22 +209,21 @@ public class CongressTools
                         ?? SecondaryTickerPolicy.ResolveListedTicker(stock, ticker);
                 }
 
-                var query = _tradeRepository
-                    .GetByMember(member)
-                    .Where(t => t.TransactionDate >= start && t.TransactionDate <= end);
+                var query = _tradeRepository.GetByMember(member);
+                if (retired?.Days is { } days)
+                    query = CongressionalTradeRepository.OfLine(
+                        query,
+                        stock,
+                        retired.Listing,
+                        days
+                    );
+                else if (stock != null)
+                    query = _tradeRepository
+                        .GetByListing(stock, listedTicker)
+                        .Where(t => t.CongressMemberId == member.Id);
+                query = query.Where(t => t.TransactionDate >= start && t.TransactionDate <= end);
                 if (typeFilter != null)
                     query = query.Where(t => t.TransactionType == typeFilter);
-                if (stock != null)
-                    query = query.Where(t =>
-                        t.EquityIssuerId == stock.Id
-                        && (
-                            t.FiledTicker == listedTicker
-                            || (
-                                t.FiledTicker == ""
-                                && listedTicker == UsEquityDirectory.MainLine(stock).Ticker
-                            )
-                        )
-                    );
 
                 maxResults = McpLimit.Clamp(maxResults);
                 offset = McpLimit.ClampOffset(offset);
@@ -230,6 +239,11 @@ public class CongressTools
                     return retired.Lead(
                         $"No results at offset {offset} - only {totalCount} trades match; lower offset."
                     );
+
+                var spellings = await UsListingSpellings.Load(
+                    _commonStockRepository,
+                    trades.Select(t => t.EquityIssuerId)
+                );
 
                 // One set-based lookup for the whole page: the party comes from the term that
                 // covered each transaction date, so a mid-career switch splits the rows.
@@ -254,17 +268,18 @@ public class CongressTools
                     {
                         var type = t.TransactionType.NameForHumans();
                         var amount = FormatAmountRange(t);
-                        var filedTicker = string.IsNullOrWhiteSpace(t.FiledTicker)
+                        var symbol = string.IsNullOrWhiteSpace(t.FiledTicker)
                             ? UsEquityDirectory.MainLine(t.Issuer)?.Ticker
-                            : t.FiledTicker;
-                        return $"| {t.TransactionDate:yyyy-MM-dd} | {t.FilingDate:yyyy-MM-dd} | {filedTicker} | {type} | {amount} | {EscapeCell(t.AssetName)} | {EscapeCell(HouseAssetTypeCodes.Display(t.AssetType))} | {FormatOwner(t.OwnerType)} | {EscapeCell(t.Subholding)} | {EscapeCell(partyByTrade.GetValueOrDefault(t.Id))} |";
+                            : spellings.Of(t.EquityIssuerId, t.FiledTicker);
+                        return $"| {t.TransactionDate:yyyy-MM-dd} | {t.FilingDate:yyyy-MM-dd} | {symbol} | {type} | {amount} | {EscapeCell(t.AssetName)} | {EscapeCell(HouseAssetTypeCodes.Display(t.AssetType))} | {FormatOwner(t.OwnerType)} | {EscapeCell(t.Subholding)} | {EscapeCell(partyByTrade.GetValueOrDefault(t.Id))} |";
                     }
                 );
                 var note = McpOutput.PagedTruncationNote(trades.Count, totalCount, offset);
                 return retired.Lead(note.Length == 0 ? table : $"{table}\n{note}");
             },
             "GetMemberTrades",
-            $"memberName: {memberName}, ticker: {ticker}, offset: {offset}"
+            $"memberName: {memberName}, ticker: {ticker}, offset: {offset}",
+            lead: ListingIdLead.For(_commonStockRepository, ticker)
         );
     }
 

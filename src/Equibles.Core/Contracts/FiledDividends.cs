@@ -4,8 +4,9 @@ namespace Equibles.Core.Contracts;
 public enum FiledDividends
 {
     /// <summary>
-    /// Nothing is known: no operating report of the issuer is on record for the period read, or the
-    /// listing is not shown to trade its common shares.
+    /// Nothing is known: no operating report of the issuer is on record for the period read, the
+    /// listing is not shown to trade its common shares, or its reports state only dividends that may
+    /// all have gone to other owners.
     /// </summary>
     Unknown,
 

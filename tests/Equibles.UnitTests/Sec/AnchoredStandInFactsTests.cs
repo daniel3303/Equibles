@@ -82,4 +82,18 @@ public class AnchoredStandInFactsTests
             .Should()
             .BeFalse();
     }
+
+    // A presented line reads the filings' own statements, so a host with no anchor tables or sources still loads it.
+    [Fact]
+    public void CanLoad_PresentedReceivables_NeedsNoAnchorsOrSources()
+    {
+        AnchoredStandInFacts
+            .CanLoad(AnchoredStandIns.AccountsReceivable, null, [])
+            .Should()
+            .BeTrue();
+        AnchoredStandInFacts
+            .CanLoad(AnchoredStandIns.CombinedReceivables, null, [])
+            .Should()
+            .BeTrue();
+    }
 }

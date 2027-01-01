@@ -80,6 +80,8 @@ public class JsonXbrlParser
                 && fact.ConsolidatedLei == requiredIssuer
                 && fact.PeriodEnd > indexedPeriodEnd
             )
+            && EsefReportYear.Find(result, requiredIssuer, indexedPeriodEnd)?.End
+                != indexedPeriodEnd
         )
             throw new InvalidDataException(
                 "The structured report contains later issuer periods than the indexed report."

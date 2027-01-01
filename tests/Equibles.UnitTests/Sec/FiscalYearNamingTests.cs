@@ -155,4 +155,84 @@ public class FiscalYearNamingTests
             .Should()
             .Be(-1);
     }
+
+    // Annual reports of a January year end, newest first from fiscal 2026, each off its stored year
+    // by the given offset.
+    private static AnnualReportFiscalYear[] JanuaryReports(params int[] offsets) =>
+        offsets
+            .Select(
+                (offset, index) =>
+                    Report($"{2026 - index}-01-31", 2026 - index + offset, 2026 - index)
+            )
+            .ToArray();
+
+    [Theory]
+    [InlineData(-1, new[] { -1, -1, 0, 0, -1, -1, -1 })]
+    [InlineData(0, new[] { 0, 0, -1, 0, 0, 0, 0 })]
+    public void ReadMajority_FiveOfSevenWithTheNewestTwo_GivesTheirNaming(int naming, int[] offsets)
+    {
+        FiscalYearNaming.ReadMajority(JanuaryReports(offsets)).Should().Be(naming);
+    }
+
+    [Theory]
+    // The newest two disagree.
+    [InlineData(new[] { 0, -1, -1, -1, -1, -1, -1 })]
+    [InlineData(new[] { -1, 0, -1, -1, -1, -1, -1 })]
+    // Four of seven agree.
+    [InlineData(new[] { -1, -1, 0, 0, 0, -1, -1 })]
+    // Six years only.
+    [InlineData(new[] { -1, -1, -1, -1, -1, -1 })]
+    // One year is further from the stored one than a naming can be.
+    [InlineData(new[] { -1, -1, -2, -1, -1, -1, -1 })]
+    [InlineData(new[] { 0, 0, 1, 0, 0, 0, 0 })]
+    public void ReadMajority_WithoutAClearMajority_SettlesNothing(int[] offsets)
+    {
+        FiscalYearNaming.ReadMajority(JanuaryReports(offsets)).Should().BeNull();
+    }
+
+    [Fact]
+    public void ReadMajority_DisagreementOlderThanTheSevenYears_IsIgnored()
+    {
+        FiscalYearNaming
+            .ReadMajority(JanuaryReports(-1, -1, -1, -1, -1, 0, 0, 0, 0))
+            .Should()
+            .Be(-1);
+    }
+
+    [Fact]
+    public void ReadMajority_AMissingYearAmongTheSeven_SettlesNothing()
+    {
+        var reports = JanuaryReports(-1, -1, -1, -1, -1, -1, -1, -1);
+
+        FiscalYearNaming
+            .ReadMajority(reports.Where(report => report.StoredFiscalYear != 2023))
+            .Should()
+            .BeNull();
+    }
+
+    [Fact]
+    public void ReadMajority_OneYearNotEndingEarly_IsNotNamedForItsStart()
+    {
+        var reports = JanuaryReports(-1, -1, -1, -1, -1, -1, -1);
+        // The company moved its year end: fiscal 2020 closed in June.
+        reports[^1] = Report("2020-06-30", 2019, 2020);
+
+        FiscalYearNaming.ReadMajority(reports).Should().BeNull();
+    }
+
+    [Fact]
+    public void ReadMajority_YearFiledTwice_CountsOnceByItsNewestFiling()
+    {
+        // The first filing of fiscal 2026 would split the newest two years; the later one, with the
+        // company's own number, is the one read, and the pair still counts as one year of seven.
+        AnnualReportFiscalYear[] reports =
+        [
+            Report("2026-01-31", 2026, 2026, "0000000000-26-000001", "2026-03-18"),
+            Report("2026-01-31", 2025, 2026, "0000000000-26-000009", "2026-04-02"),
+            .. JanuaryReports(-1, -1, -1, -1, -1, -1, -1).Skip(1),
+        ];
+
+        FiscalYearNaming.ReadMajority(reports).Should().Be(-1);
+        FiscalYearNaming.ReadMajority(reports[..^1]).Should().BeNull();
+    }
 }

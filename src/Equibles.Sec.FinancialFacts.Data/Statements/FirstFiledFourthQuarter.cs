@@ -91,12 +91,12 @@ public static class FirstFiledFourthQuarter
     }
 
     /// <summary>
-    /// Whether a fourth quarter worked out as <paramref name="year"/> less <paramref name="quarters"/>
-    /// already is the one first filed: the year at its own annual report's figure, and quarters that
-    /// have not moved since. For a caller that shows the year another way, as a later report under
-    /// another tag does (<see cref="LaterReportRevenue"/>).
+    /// The figures first filed that a fourth quarter worked out as <paramref name="year"/> less
+    /// <paramref name="quarters"/> already comes from: the year at its own annual report's figure, and
+    /// quarters that have not moved since; null where it is another quarter. For a caller that shows the year
+    /// another way, as a later report under another tag does (<see cref="LaterReportRevenue"/>).
     /// </summary>
-    public static bool IsAsFirstFiled<T>(
+    public static FirstFiledYear<T> AsFirstFiled<T>(
         T year,
         IReadOnlyList<T> quarters,
         IReadOnlyCollection<T> versions,
@@ -107,12 +107,14 @@ public static class FirstFiledFourthQuarter
         reports ??= versions;
         var original = OriginalReport(year, AnnualVersions(year, versions), reports);
         if (original == null || original.Value != year.Value)
-            return false;
+            return null;
         var then = InnerPeriods<T>.StandingOn(original.FiledDate, year, quarters, versions);
-        return then != null
+        return
+            then != null
             && Refusal(original, then, versions, reports) == null
-            && then.Subtracted.Sum(period => period.Value)
-                == quarters.Sum(quarter => quarter.Value);
+            && then.Subtracted.Sum(period => period.Value) == quarters.Sum(quarter => quarter.Value)
+            ? new FirstFiledYear<T>(FirstFiledOutcome.AsFirstFiled, original, then.Subtracted)
+            : null;
     }
 
     /// <summary>
@@ -173,12 +175,14 @@ public static class FirstFiledFourthQuarter
         var nineMonths = quarters.Subtracted.Sum(period => period.Value);
         if (Math.Sign(original.Value) * Math.Sign(nineMonths) < 0)
             return FirstFiledOutcome.SignsDiffer;
-        return
-            original.Value - nineMonths >= ScaleBreak * quarters.Largest
-            && original.Value != nineMonths
+        return BreaksScale(original.Value - nineMonths, quarters.Largest)
             ? FirstFiledOutcome.ScaleBreak
             : null;
     }
+
+    /// <summary>Whether a fourth quarter is out of scale with <paramref name="largest"/>, the largest size of the first three.</summary>
+    internal static bool BreaksScale(decimal fourth, decimal largest) =>
+        fourth != 0m && fourth >= ScaleBreak * largest;
 
     // The report states the year before under a tag that no earlier filing used for it: then the earlier
     // figure under any tag is the one to compare with, and one that none of them agrees with is a recast.

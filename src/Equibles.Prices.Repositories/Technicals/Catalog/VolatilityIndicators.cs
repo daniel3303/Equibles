@@ -86,6 +86,7 @@ internal static class VolatilityIndicators
             Name = "Keltner Channels",
             ShortName = "KC",
             Family = TechnicalIndicatorFamily.Volatility,
+            UsesRange = true,
             Reading =
                 "Bands a set number of ATRs around the EMA of the close; a close outside them reads as a strong move.",
             Aliases = ["kc", "keltnerchannel", "keltnerchannels"],
@@ -134,6 +135,7 @@ internal static class VolatilityIndicators
             Name = "Donchian Channels",
             ShortName = "DC",
             Family = TechnicalIndicatorFamily.Volatility,
+            UsesRange = true,
             Reading =
                 "The period's highest high and lowest low with their midpoint; a close at a new high or low reads as a breakout.",
             Aliases = ["dc", "donchianchannel", "donchianchannels"],
@@ -214,6 +216,7 @@ internal static class VolatilityIndicators
             Name = "Average true range (ATR)",
             ShortName = "ATR",
             Family = TechnicalIndicatorFamily.Volatility,
+            UsesRange = true,
             Reading =
                 "Wilder's average daily range including gaps, in price units; used for position sizing and stops.",
             Aliases = ["averagetruerange"],
@@ -240,6 +243,7 @@ internal static class VolatilityIndicators
             Name = "Normalized average true range (NATR)",
             ShortName = "NATR",
             Family = TechnicalIndicatorFamily.Volatility,
+            UsesRange = true,
             Reading =
                 "ATR as a percent of the close, so volatility compares across stocks at any price.",
             Aliases = ["atrp", "atrpercent", "normalizedatr", "normalizedaveragetruerange"],
@@ -257,6 +261,7 @@ internal static class VolatilityIndicators
             Name = "True range",
             ShortName = "TR",
             Family = TechnicalIndicatorFamily.Volatility,
+            UsesRange = true,
             Reading =
                 "The day's high-low range widened to any gap from the previous close, in price units; ATR averages it.",
             Aliases = ["trange", "truerange"],
@@ -309,8 +314,9 @@ internal static class VolatilityIndicators
             Name = "Choppiness index",
             ShortName = "CHOP",
             Family = TechnicalIndicatorFamily.Volatility,
+            UsesRange = true,
             Reading =
-                "How sideways the market has been, 0 to 100; above 61.8 reads as choppy, below 38.2 as trending.",
+                "How sideways the market has been, 0 to 100; above 61.8 reads as choppy, below 38.2 as trending. A previous close outside its day's traded range counts as at the nearer end.",
             Aliases = ["choppiness", "choppinessindex", "ci"],
             Parameters = [Period(14, 400)],
             Outputs =
@@ -333,6 +339,7 @@ internal static class VolatilityIndicators
             Name = "Mass index",
             ShortName = "Mass",
             Family = TechnicalIndicatorFamily.Volatility,
+            UsesRange = true,
             Reading =
                 "The widening of the daily range, summed; a rise above 27 then a fall below 26.5 (the reversal bulge) reads as a trend about to turn.",
             Aliases = ["massindex"],

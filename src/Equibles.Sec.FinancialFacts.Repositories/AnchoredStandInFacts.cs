@@ -44,6 +44,18 @@ public static class AnchoredStandInFacts
         public HashSet<AnchoredStandIn.FactKey> DroppedFacts { get; init; } = [];
 
         /// <summary>
+        /// The parent's figures that replace a total (<see cref="OwnersSplit"/>), with that total's concept. They rank
+        /// where it did: beside a total the filing also states in another currency, the filer's own currency settles
+        /// the period (<see cref="SeriesUnits"/>), not the tag.
+        /// </summary>
+        public Dictionary<AnchoredStandIn.FactKey, Guid> Places { get; init; } = [];
+
+        internal FinancialFact InItsPlace(FinancialFact fact) =>
+            Places.TryGetValue(AnchoredStandIn.FactKey.Of(fact), out var conceptId)
+                ? fact.InPlaceOf(conceptId, fact.FiscalYear, fact.FiscalPeriod)
+                : fact;
+
+        /// <summary>
         /// <see cref="AnchoredStandIn.Fold"/> one issuer at a time: <paramref name="family"/> is the alias's
         /// consolidated facts of any of the loaded issuers, each across its whole history, since a year's stand-in
         /// depends on the years the issuer states.
@@ -71,7 +83,7 @@ public static class AnchoredStandInFacts
                     CombinedConceptIds,
                     DroppedFacts
                 );
-                facts.AddRange(issuerFacts);
+                facts.AddRange(issuerFacts.Select(InItsPlace));
                 foreach (var (conceptId, rank) in issuerPriority)
                     priority.TryAdd(conceptId, rank);
             }
@@ -144,8 +156,22 @@ public static class AnchoredStandInFacts
             asOriginallyReported,
             cancellationToken
         );
+        var (splitDrops, places) = standIn.DropsSplits
+            ? await LoadSplitDrops(
+                standIn.Split,
+                financialFactRepository,
+                financialConceptRepository,
+                issuerIds,
+                cancellationToken
+            )
+            : ([], []);
         List<FinancialFact> droppedFacts = [.. reclassified, .. debtDrops, .. refused];
-        var dropped = droppedFacts.Select(AnchoredStandIn.FactKey.Of).ToHashSet();
+        // A debt figure leaves in every currency its filing states it in, while a split settles its own alone.
+        var dropped = new HashSet<AnchoredStandIn.FactKey>(
+            droppedFacts.Select(f => AnchoredStandIn.FactKey.Of(f) with { Unit = null }),
+            AnchoredStandIn.FactKey.InItsCurrency
+        );
+        dropped.UnionWith(splitDrops.Select(AnchoredStandIn.FactKey.Of));
         var presented = standIn.ReadsPresented
             ? await LoadPresented(
                 standIn,
@@ -182,6 +208,7 @@ public static class AnchoredStandInFacts
         )
         {
             DroppedFacts = dropped,
+            Places = places,
         };
     }
 
@@ -225,6 +252,62 @@ public static class AnchoredStandInFacts
             disproved.UnionWith(reclassified.Concat(debtDrops).Select(f => f.Id));
         }
         return disproved;
+    }
+
+    // The totals and the parent's figures that leave where a payment is split (OwnersSplit), and the parent's figures that
+    // take a total's place. An issuer's every period is read, whatever period the caller asks for: a year is judged with
+    // its interim totals.
+    private static async Task<(
+        List<FinancialFact> Leaving,
+        Dictionary<AnchoredStandIn.FactKey, Guid> Places
+    )> LoadSplitDrops(
+        OwnersSplit split,
+        FinancialFactRepository financialFactRepository,
+        FinancialConceptRepository financialConceptRepository,
+        IReadOnlyCollection<Guid> issuerIds,
+        CancellationToken cancellationToken
+    )
+    {
+        if (issuerIds.Count == 0)
+            return ([], []);
+        var concepts = await financialConceptRepository.Resolve(
+            [FactTaxonomy.IfrsFull],
+            [split.TotalTag, split.ParentTag, split.MinoritiesTag],
+            cancellationToken
+        );
+        var tagById = concepts.ToDictionary(c => c.Id, c => c.Tag);
+        if (!tagById.ContainsValue(split.TotalTag) || !tagById.ContainsValue(split.ParentTag))
+            return ([], []);
+        var facts = (
+            await financialFactRepository
+                .GetConsolidatedByIssuerIds(issuerIds, concepts)
+                .Where(f => f.PeriodType == FactPeriodType.Duration)
+                .AsNoTracking()
+                .ToListAsync(cancellationToken)
+        ).ToLookup(f => tagById[f.FinancialConceptId]);
+        var totals = facts[split.TotalTag].ToList();
+        var parents = facts[split.ParentTag].ToList();
+        var leaving = OwnersSplit.Superseded(totals, parents, facts[split.MinoritiesTag]);
+        // A parent's figure still on a period and currency whose total left is the one that replaces it.
+        var left = leaving.ToHashSet();
+        var replaced = totals
+            .Where(left.Contains)
+            .ToLookup(
+                total => (total.EquityIssuerId, total.PeriodStart, total.PeriodEnd, total.Unit),
+                total => total.FinancialConceptId
+            );
+        var places = new Dictionary<AnchoredStandIn.FactKey, Guid>(
+            AnchoredStandIn.FactKey.InItsCurrency
+        );
+        foreach (var parent in parents.Where(parent => !left.Contains(parent)))
+        {
+            var total = replaced[
+                (parent.EquityIssuerId, parent.PeriodStart, parent.PeriodEnd, parent.Unit)
+            ];
+            if (total.Any())
+                places[AnchoredStandIn.FactKey.Of(parent)] = total.First();
+        }
+        return (leaving, places);
     }
 
     // The issuers' consolidated facts of the lines, from the oldest period end the caller reads or all of them without
@@ -1491,14 +1574,19 @@ public static class AnchoredStandInFacts
             .AsNoTracking()
             .ToListAsync(cancellationToken);
         var (folded, _) = history.Fold(familyFacts, priority);
-        return standIn.ForStatement(
-            statementFacts,
-            fiscalYear,
-            folded,
-            history.CombinedConceptIds,
-            balanceSheetDate,
-            history.DroppedFacts,
-            priority.Keys.ToHashSet()
-        );
+        return
+        [
+            .. standIn
+                .ForStatement(
+                    statementFacts,
+                    fiscalYear,
+                    folded,
+                    history.CombinedConceptIds,
+                    balanceSheetDate,
+                    history.DroppedFacts,
+                    priority.Keys.ToHashSet()
+                )
+                .Select(history.InItsPlace),
+        ];
     }
 }

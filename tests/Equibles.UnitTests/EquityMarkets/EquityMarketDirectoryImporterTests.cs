@@ -104,7 +104,8 @@ public class EquityMarketDirectoryImporterTests
         DateTime? terminated = null,
         string authority = "FR",
         bool? issuerRequested = null,
-        string lei = Lei
+        string lei = Lei,
+        string currency = "EUR"
     )
     {
         using var context = NewContext(options);
@@ -117,7 +118,7 @@ public class EquityMarketDirectoryImporterTests
                 IssuerRequested = issuerRequested,
                 Lei = lei,
                 Cfi = cfi,
-                Currency = "EUR",
+                Currency = currency,
                 FullName = isin,
                 RelevantCompetentAuthority = authority,
                 RelevantTradingVenue = venue,
@@ -1408,12 +1409,12 @@ public class EquityMarketDirectoryImporterTests
             );
     }
 
-    // An Austrian company's lines on Xetra and Paris: Austria is in no catalog market, FIRDS files the share's relevant
-    // venue in Vienna, and the directory states Vienna as its primary market.
-    private const string AustrianIsin = "AT0000937503";
+    // A Slovenian company's lines on Xetra and Paris: Slovenia is in no catalog market, FIRDS files the share's relevant
+    // venue in Ljubljana, and the directory states Ljubljana as its primary market.
+    private const string SlovenianIsin = "SI0031102120";
     private static readonly EquityMarket Xetra = EquityMarketCatalog.TryGet("xetra");
 
-    private static async Task SeedAustrianLines(
+    private static async Task SeedSlovenianLines(
         DbContextOptions<EquiblesFinancialDbContext> options,
         bool? requestedOnXetra = true,
         bool? requestedInParis = null
@@ -1422,24 +1423,24 @@ public class EquityMarketDirectoryImporterTests
         await SeedFullImport(options);
         await SeedFirds(
             options,
-            AustrianIsin,
+            SlovenianIsin,
             "XETA",
-            "WBAH",
-            authority: "AT",
+            "XLJU",
+            authority: "SI",
             issuerRequested: requestedOnXetra
         );
         await SeedFirds(
             options,
-            AustrianIsin,
+            SlovenianIsin,
             "XPAR",
-            "WBAH",
-            authority: "AT",
+            "XLJU",
+            authority: "SI",
             issuerRequested: requestedInParis
         );
     }
 
-    private static EquityMarketDirectoryRow AustrianRow(string mic = "XETR") =>
-        Row(AustrianIsin, "VOE", mic, mic == "XETR" ? "XWBO" : null);
+    private static EquityMarketDirectoryRow SlovenianRow(string mic = "XETR") =>
+        Row(SlovenianIsin, "KRKG", mic, mic == "XETR" ? "XLJU" : null);
 
     // An active listing of a security of this ISIN under an issuer with this LEI, as another pass stored it.
     private static async Task SeedListing(
@@ -1458,7 +1459,7 @@ public class EquityMarketDirectoryImporterTests
             new EquityListing
             {
                 Security = security,
-                Ticker = "VOE",
+                Ticker = "KRKG",
                 MarketIdentifierCode = mic,
                 MarketCountryCode = country,
                 IdentityState = EquityIdentityState.Verified,
@@ -1473,8 +1474,8 @@ public class EquityMarketDirectoryImporterTests
     public async Task ALineTheCompanyRequestedWhereItIsHeldNowhere_IsAdmittedAsItsListingOnTheMarket()
     {
         var options = NewDbOptions();
-        await SeedAustrianLines(options);
-        var harness = Build(options, "xetra", "xetra", [AustrianRow()]);
+        await SeedSlovenianLines(options);
+        var harness = Build(options, "xetra", "xetra", [SlovenianRow()]);
 
         var result = await harness.Importer.Import(Xetra, CancellationToken.None);
 
@@ -1482,12 +1483,12 @@ public class EquityMarketDirectoryImporterTests
         result.Imported.Should().Be(1);
         result.Requested.Should().Be(1);
         result.Skipped.Should().Be(0);
-        harness.Source.Resolved.Should().Equal(AustrianIsin);
+        harness.Source.Resolved.Should().Equal(SlovenianIsin);
         await harness
             .Identity.Received(1)
             .ImportListing(
                 Arg.Is<EquityDirectoryListingInput>(input =>
-                    input.Isin == AustrianIsin
+                    input.Isin == SlovenianIsin
                     && input.MarketIdentifierCode == "XETR"
                     && input.MarketCountryCode == "DE"
                     && input.LegalEntityIdentifier == Lei
@@ -1501,7 +1502,7 @@ public class EquityMarketDirectoryImporterTests
             .Reconcile(
                 Arg.Is<EquityDirectorySnapshotInput>(input =>
                     input.Listings.Any(key =>
-                        key.Isin == AustrianIsin && key.MarketIdentifierCode == "XETR"
+                        key.Isin == SlovenianIsin && key.MarketIdentifierCode == "XETR"
                     )
                 ),
                 Arg.Any<CancellationToken>()
@@ -1514,8 +1515,8 @@ public class EquityMarketDirectoryImporterTests
     public async Task ALineTheCompanyNeverRequested_StaysRefused(bool? requested)
     {
         var options = NewDbOptions();
-        await SeedAustrianLines(options, requestedOnXetra: requested);
-        var harness = Build(options, "xetra", "xetra", [AustrianRow()]);
+        await SeedSlovenianLines(options, requestedOnXetra: requested);
+        var harness = Build(options, "xetra", "xetra", [SlovenianRow()]);
 
         var result = await harness.Importer.Import(Xetra, CancellationToken.None);
 
@@ -1524,10 +1525,10 @@ public class EquityMarketDirectoryImporterTests
         harness.Source.Resolved.Should().BeEmpty();
     }
 
-    // The share joins as one more listing and never as the home, whether its other market is a catalog one or the US
-    // directory, which states no venue code.
+    // The share joins as one more listing and never as the home, whether its other market states a venue code or is the
+    // US directory, which states none.
     [Theory]
-    [InlineData("XWBO", "AT")]
+    [InlineData("XLJU", "SI")]
     [InlineData(null, "US")]
     public async Task ARequestedLineOfAShareHeldOnAnotherMarket_IsAdmittedBesideIt(
         string mic,
@@ -1535,9 +1536,9 @@ public class EquityMarketDirectoryImporterTests
     )
     {
         var options = NewDbOptions();
-        await SeedAustrianLines(options);
-        await SeedListing(options, AustrianIsin, mic, country);
-        var harness = Build(options, "xetra", "xetra", [AustrianRow()]);
+        await SeedSlovenianLines(options);
+        await SeedListing(options, SlovenianIsin, mic, country);
+        var harness = Build(options, "xetra", "xetra", [SlovenianRow()]);
 
         var result = await harness.Importer.Import(Xetra, CancellationToken.None);
 
@@ -1546,7 +1547,7 @@ public class EquityMarketDirectoryImporterTests
             .Identity.Received(1)
             .ImportListing(
                 Arg.Is<EquityDirectoryListingInput>(input =>
-                    input.Isin == AustrianIsin
+                    input.Isin == SlovenianIsin
                     && input.MarketIdentifierCode == "XETR"
                     && !input.HomeListing
                 ),
@@ -1558,9 +1559,9 @@ public class EquityMarketDirectoryImporterTests
     public async Task ALineTheCompanyNeverRequestedOfAShareHeldOnAnotherMarket_StaysRefusedOffTheSecondLineList()
     {
         var options = NewDbOptions();
-        await SeedAustrianLines(options, requestedOnXetra: false);
-        await SeedListing(options, AustrianIsin, "XWBO", "AT");
-        var harness = Build(options, "xetra", "xetra", [AustrianRow()]);
+        await SeedSlovenianLines(options, requestedOnXetra: false);
+        await SeedListing(options, SlovenianIsin, "XLJU", "SI");
+        var harness = Build(options, "xetra", "xetra", [SlovenianRow()]);
 
         var result = await harness.Importer.Import(
             Xetra with
@@ -1579,12 +1580,12 @@ public class EquityMarketDirectoryImporterTests
     public async Task ALineTheCompanyNeverRequestedOfAShareHeldOnAnotherMarket_JoinsItAsASecondLine()
     {
         var options = NewDbOptions();
-        await SeedAustrianLines(options, requestedOnXetra: false);
-        await SeedListing(options, AustrianIsin, "XWBO", "AT");
+        await SeedSlovenianLines(options, requestedOnXetra: false);
+        await SeedListing(options, SlovenianIsin, "XLJU", "SI");
         Guid held;
         using (var context = NewContext(options))
             held = (await context.Set<EquitySecurity>().SingleAsync()).Id;
-        var harness = Build(options, "xetra", "xetra", [AustrianRow()]);
+        var harness = Build(options, "xetra", "xetra", [SlovenianRow()]);
 
         var result = await harness.Importer.Import(Xetra, CancellationToken.None);
 
@@ -1613,6 +1614,84 @@ public class EquityMarketDirectoryImporterTests
             );
     }
 
+    // Euronext Milan, 2026-12-26. Each row links to itself, so the source defers to FIRDS for its home.
+    [Fact]
+    public async Task MilanSecondLines_UseEachSegmentsOwnRegisterEvidence()
+    {
+        const string isin = "US88554D2053";
+        const string lei = "5493003HHDOCCW4OP744";
+        var milan = EquityMarketCatalog.TryGet("euronext-milan");
+        var options = NewDbOptions();
+        await SeedFullImport(options);
+        await SeedListing(options, isin, "FRAB", "DE", lei);
+        foreach (var mic in new[] { "BGEM", "ETLX" })
+            await SeedFirds(
+                options,
+                isin,
+                mic,
+                "FRAB",
+                authority: "DE",
+                issuerRequested: false,
+                lei: lei,
+                currency: "USD"
+            );
+        var harness = Build(
+            options,
+            "euronext",
+            milan.Code,
+            [Row(isin, "4DDD", "ETLX"), Row(isin, "1DDD", "BGEM"), Row(isin, "2DDD", "MTAH")]
+        );
+        harness
+            .Gleif.GetIssuerForIsin(isin, Arg.Any<CancellationToken>())
+            .Returns(Issuer(isin, lei));
+
+        var result = await harness.Importer.Import(milan, CancellationToken.None);
+
+        (result.Imported, result.SecondLines, result.Skipped).Should().Be((2, 2, 1));
+        var inputs = harness
+            .Identity.ReceivedCalls()
+            .SelectMany(call => call.GetArguments())
+            .OfType<EquityDirectoryListingInput>()
+            .ToList();
+        inputs
+            .Select(input => (input.MarketIdentifierCode, input.Ticker, input.TradingCurrency))
+            .Should()
+            .BeEquivalentTo([("ETLX", "4DDD", "EUR"), ("BGEM", "1DDD", "EUR")]);
+        foreach (var input in inputs)
+        {
+            var evidence = JsonNode.Parse(input.PayloadJson)["Firds"];
+            evidence["Mic"].GetValue<string>().Should().Be(input.MarketIdentifierCode);
+            evidence["Currency"].GetValue<string>().Should().Be("USD");
+        }
+    }
+
+    [Fact]
+    public async Task MilanSecondLine_WithoutAPriceCurrency_NeverUsesTheRegisterDenomination()
+    {
+        const string isin = "SE0000379190";
+        var milan = EquityMarketCatalog.TryGet("euronext-milan");
+        var options = NewDbOptions();
+        await SeedFullImport(options);
+        await SeedListing(options, isin, "XSTO", "SE");
+        await SeedFirds(
+            options,
+            isin,
+            "BGEM",
+            "XSTO",
+            authority: "SE",
+            issuerRequested: false,
+            currency: "SEK"
+        );
+        var row = Row(isin, "1CAST", "BGEM");
+        row.ReportedCurrency = "";
+        var harness = Build(options, "euronext", milan.Code, [row]);
+
+        var result = await harness.Importer.Import(milan, CancellationToken.None);
+
+        (result.SecondLines, result.Skipped, result.Failed).Should().Be((0, 1, 0));
+        harness.Source.Resolved.Should().BeEmpty();
+    }
+
     private const string OtherLei = "HWUPKR0MPOU8FGXBT394";
 
     // The company's LEI is never a second line's to write: a different one in the register or in GLEIF refuses the row.
@@ -1620,9 +1699,9 @@ public class EquityMarketDirectoryImporterTests
     public async Task ASecondLineWhoseIssuerIsNotTheCompanyHoldingTheShare_IsRefused()
     {
         var byRegister = NewDbOptions();
-        await SeedAustrianLines(byRegister, requestedOnXetra: false);
-        await SeedListing(byRegister, AustrianIsin, "XWBO", "AT", lei: OtherLei);
-        var register = Build(byRegister, "xetra", "xetra", [AustrianRow()]);
+        await SeedSlovenianLines(byRegister, requestedOnXetra: false);
+        await SeedListing(byRegister, SlovenianIsin, "XLJU", "SI", lei: OtherLei);
+        var register = Build(byRegister, "xetra", "xetra", [SlovenianRow()]);
 
         var refused = await register.Importer.Import(Xetra, CancellationToken.None);
 
@@ -1630,12 +1709,12 @@ public class EquityMarketDirectoryImporterTests
         register.Source.Resolved.Should().BeEmpty();
 
         var byGleif = NewDbOptions();
-        await SeedAustrianLines(byGleif, requestedOnXetra: false);
-        await SeedListing(byGleif, AustrianIsin, "XWBO", "AT");
-        var gleif = Build(byGleif, "xetra", "xetra", [AustrianRow()]);
+        await SeedSlovenianLines(byGleif, requestedOnXetra: false);
+        await SeedListing(byGleif, SlovenianIsin, "XLJU", "SI");
+        var gleif = Build(byGleif, "xetra", "xetra", [SlovenianRow()]);
         gleif
-            .Gleif.GetIssuerForIsin(AustrianIsin, Arg.Any<CancellationToken>())
-            .Returns(Issuer(AustrianIsin, OtherLei));
+            .Gleif.GetIssuerForIsin(SlovenianIsin, Arg.Any<CancellationToken>())
+            .Returns(Issuer(SlovenianIsin, OtherLei));
 
         (await gleif.Importer.Import(Xetra, CancellationToken.None)).Failed.Should().Be(1);
         await gleif
@@ -1648,17 +1727,17 @@ public class EquityMarketDirectoryImporterTests
     {
         var options = NewDbOptions();
         await SeedFullImport(options);
-        string[] isins = [AustrianIsin, "AT0000A18XM4", "AT0000A3EPA4"];
+        string[] isins = [SlovenianIsin, "SI0031102153", "SI0021117344"];
         foreach (var isin in isins)
         {
-            await SeedFirds(options, isin, "XETB", "WBAH", authority: "AT", issuerRequested: false);
-            await SeedListing(options, isin, "XWBO", "AT");
+            await SeedFirds(options, isin, "XETB", "XLJU", authority: "SI", issuerRequested: false);
+            await SeedListing(options, isin, "XLJU", "SI");
         }
         var harness = Build(
             options,
             "xetra",
             "xetra",
-            [.. isins.Select((isin, index) => Row(isin, "AT" + index, "XETR", "XWBO"))]
+            [.. isins.Select((isin, index) => Row(isin, "SI" + index, "XETR", "XLJU"))]
         );
         harness.Importer.MaxNewSecondLinesPerPass = 2;
 
@@ -1674,9 +1753,9 @@ public class EquityMarketDirectoryImporterTests
     public async Task ARequestedLineOfAnIssuerHeldUnderAnotherSecurity_IsRefused()
     {
         var options = NewDbOptions();
-        await SeedAustrianLines(options);
-        await SeedListing(options, "AT0000A18XM4", "XWBO", "AT");
-        var harness = Build(options, "xetra", "xetra", [AustrianRow()]);
+        await SeedSlovenianLines(options);
+        await SeedListing(options, "SI0031102153", "XLJU", "SI");
+        var harness = Build(options, "xetra", "xetra", [SlovenianRow()]);
 
         var result = await harness.Importer.Import(Xetra, CancellationToken.None);
 
@@ -1688,14 +1767,14 @@ public class EquityMarketDirectoryImporterTests
     // A Swiss listing states its ISIN, so the line on Xetra joins the same security: holding the company in Zurich, by
     // the share or by its issuer's other share, never refuses a line the company requested.
     [Theory]
-    [InlineData(AustrianIsin)]
-    [InlineData("AT0000A18XM4")]
+    [InlineData(SlovenianIsin)]
+    [InlineData("SI0031102153")]
     public async Task ARequestedLineOfACompanyHeldInSwitzerland_IsStillAdmitted(string heldIsin)
     {
         var options = NewDbOptions();
-        await SeedAustrianLines(options);
+        await SeedSlovenianLines(options);
         await SeedListing(options, heldIsin, "XSWX", "CH");
-        var harness = Build(options, "xetra", "xetra", [AustrianRow()]);
+        var harness = Build(options, "xetra", "xetra", [SlovenianRow()]);
 
         var result = await harness.Importer.Import(Xetra, CancellationToken.None);
 
@@ -1708,8 +1787,8 @@ public class EquityMarketDirectoryImporterTests
     public async Task AnAdmittedRequestedLine_ReadsAsCurrentOnTheNextPass()
     {
         var options = NewDbOptions();
-        await SeedAustrianLines(options);
-        var row = AustrianRow();
+        await SeedSlovenianLines(options);
+        var row = SlovenianRow();
         await SeedVerifiedListing(options, row, DateTime.UtcNow.AddDays(-10), source: "xetra");
         var harness = Build(options, "xetra", "xetra", [row]);
 
@@ -1726,8 +1805,8 @@ public class EquityMarketDirectoryImporterTests
     public async Task TwoMarketsWithARequestedLineOfOneUnheldCompany_BothListTheShare()
     {
         var options = NewDbOptions();
-        await SeedAustrianLines(options, requestedOnXetra: true, requestedInParis: true);
-        var xetra = Build(options, "xetra", "xetra", [AustrianRow()]);
+        await SeedSlovenianLines(options, requestedOnXetra: true, requestedInParis: true);
+        var xetra = Build(options, "xetra", "xetra", [SlovenianRow()]);
         // The identity write the mocked importer stands in for: the admitted row becomes an active Xetra listing.
         xetra
             .Identity.ImportListing(
@@ -1736,10 +1815,10 @@ public class EquityMarketDirectoryImporterTests
             )
             .Returns(async _ =>
             {
-                await SeedListing(options, AustrianIsin, "XETR", "DE");
+                await SeedListing(options, SlovenianIsin, "XETR", "DE");
                 return Guid.NewGuid();
             });
-        var paris = Build(options, AustrianRow("XPAR"));
+        var paris = Build(options, SlovenianRow("XPAR"));
 
         var first = await xetra.Importer.Import(Xetra, CancellationToken.None);
         var second = await paris.Importer.Import(Paris, CancellationToken.None);
@@ -1759,12 +1838,12 @@ public class EquityMarketDirectoryImporterTests
         var options = NewDbOptions();
         await SeedFullImport(options);
         // The share's home joins the catalog: the register names a Paris venue as relevant, so Paris homes it.
-        await SeedFirds(options, AustrianIsin, "XETA", "XPAR", issuerRequested: true);
-        await SeedFirds(options, AustrianIsin, "XPAR", "XPAR", issuerRequested: true);
-        var row = AustrianRow();
+        await SeedFirds(options, SlovenianIsin, "XETA", "XPAR", issuerRequested: true);
+        await SeedFirds(options, SlovenianIsin, "XPAR", "XPAR", issuerRequested: true);
+        var row = SlovenianRow();
         await SeedVerifiedListing(options, row, DateTime.UtcNow.AddDays(-10), source: "xetra");
         var xetra = Build(options, "xetra", "xetra", [row]);
-        var paris = Build(options, AustrianRow("XPAR"));
+        var paris = Build(options, SlovenianRow("XPAR"));
 
         var home = await paris.Importer.Import(Paris, CancellationToken.None);
         var secondary = await xetra.Importer.Import(Xetra, CancellationToken.None);
@@ -1775,7 +1854,7 @@ public class EquityMarketDirectoryImporterTests
             .Identity.Received(1)
             .ImportListing(
                 Arg.Is<EquityDirectoryListingInput>(input =>
-                    input.Isin == AustrianIsin && input.HomeListing
+                    input.Isin == SlovenianIsin && input.HomeListing
                 ),
                 Arg.Any<CancellationToken>()
             );
@@ -1788,7 +1867,7 @@ public class EquityMarketDirectoryImporterTests
             .Snapshots.Received(1)
             .Reconcile(
                 Arg.Is<EquityDirectorySnapshotInput>(input =>
-                    input.Listings.Any(key => key.Isin == AustrianIsin)
+                    input.Listings.Any(key => key.Isin == SlovenianIsin)
                 ),
                 Arg.Any<CancellationToken>()
             );

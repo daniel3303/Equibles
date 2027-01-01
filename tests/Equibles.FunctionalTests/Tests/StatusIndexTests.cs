@@ -37,5 +37,19 @@ public class StatusIndexTests
 
         await Assertions.Expect(page.Locator("h1")).ToHaveTextAsync("System Status");
         await Assertions.Expect(page.Locator("[data-status-interval='5']")).ToHaveCountAsync(1);
+
+        // The live refresh rewrites the figures in place: a table without statistics must still read
+        // as unknown after it, and the error badge must stay hidden.
+        await page.RunAndWaitForResponseAsync(
+            () => page.Locator("[data-status-interval='1']").ClickAsync(),
+            refresh => refresh.Url.EndsWith("/data", StringComparison.OrdinalIgnoreCase)
+        );
+        await Assertions
+            .Expect(page.Locator("[data-status-count='InstitutionalHoldingCount']"))
+            .ToHaveTextAsync("Unknown");
+        await Assertions
+            .Expect(page.Locator("[data-status-total-errors]"))
+            .ToHaveTextAsync("Unknown total");
+        await Assertions.Expect(page.Locator("[data-status-unseen-errors]")).ToBeHiddenAsync();
     }
 }

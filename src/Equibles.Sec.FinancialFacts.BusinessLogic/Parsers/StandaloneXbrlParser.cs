@@ -246,8 +246,8 @@ public class StandaloneXbrlParser
             !contextElement.Descendants(XName.Get("segment", XbrliNamespace)).Any()
             && !contextElement.Descendants(XName.Get("scenario", XbrliNamespace)).Any();
         var scheme = (string)identifier?.Attribute("scheme");
-        var cik =
-            unqualified && scheme == "http://www.sec.gov/CIK" ? identifier?.Value.Trim() : null;
+        var filerCik = scheme == "http://www.sec.gov/CIK" ? identifier?.Value.Trim() : null;
+        var cik = unqualified ? filerCik : null;
         // A European report states the same unqualified identity under the ISO 17442 scheme.
         var lei =
             unqualified && scheme == "http://standards.iso.org/iso/17442"
@@ -257,8 +257,9 @@ public class StandaloneXbrlParser
         {
             cik = null;
             lei = null;
+            filerCik = null;
         }
-        contexts[id] = new ParsedContext(isInstant, start, end, dimensions, cik, lei);
+        contexts[id] = new ParsedContext(isInstant, start, end, dimensions, cik, lei, filerCik);
     }
 
     private static bool TryParsePeriod(
@@ -579,6 +580,7 @@ public class StandaloneXbrlParser
             Dimensions = context.Dimensions,
             ConsolidatedCik = context.ConsolidatedCik,
             ConsolidatedLei = context.ConsolidatedLei,
+            FilerCik = context.FilerCik,
             Decimals = decimals,
         };
         return true;

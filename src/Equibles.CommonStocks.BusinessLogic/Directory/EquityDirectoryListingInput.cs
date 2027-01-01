@@ -22,6 +22,11 @@ public class EquityDirectoryListingInput
     // the company's national registration number; the listing joins it, and any identifier naming another issuer
     // refuses the row.
     public Guid? ProvenIssuerId { get; set; }
+
+    // When a venue keeps its company key across a reorganization onto a successor issuer, the issuer expected to hold
+    // SourceIssuerIdentifier before this write; under the directory lock only that source key moves if the former
+    // issuer has no active listing anywhere and every other identifier names ProvenSecurityId's issuer.
+    public Guid? ExpectedFormerIssuerId { get; set; }
     public string IssuerName { get; set; }
     public List<string> IssuerNameAliases { get; set; } = [];
 

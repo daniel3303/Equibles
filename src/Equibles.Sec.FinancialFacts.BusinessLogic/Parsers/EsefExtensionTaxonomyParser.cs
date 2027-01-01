@@ -6,12 +6,12 @@ using Equibles.Sec.FinancialFacts.BusinessLogic.Models;
 namespace Equibles.Sec.FinancialFacts.BusinessLogic.Parsers;
 
 /// <summary>
-/// Reads the filer's own taxonomy files of an ESEF report package (its schemas, label, definition and calculation
+/// Reads the filer's own taxonomy files of an ESEF report package (its schemas, label, definition, presentation and calculation
 /// linkbases), keyed by their path inside the package. A locator resolves through the package schemas' element ids, an absolute
 /// extension address through the package catalog first; an IFRS locator resolves by the IFRS taxonomy's element id
 /// convention (<c>ifrs-full_</c> and the name), since the IFRS schema itself is never in the package.
 /// </summary>
-public static class EsefExtensionTaxonomyParser
+public static partial class EsefExtensionTaxonomyParser
 {
     public const string WiderNarrowerArcrole =
         "http://www.esma.europa.eu/xbrl/esef/arcrole/wider-narrower";
@@ -36,14 +36,41 @@ public static class EsefExtensionTaxonomyParser
                 || file.Key.EndsWith(".xml", StringComparison.OrdinalIgnoreCase)
             )
             .Select(file => (Path: Normalize(file.Key), Document: Load(file.Value)))
-            .Where(file => file.Path != null && file.Document?.Root != null)
             .ToList();
+        // An unreadable file may hold the arcs that prohibit or complete the ones read, so it leaves the order of
+        // the lines unproven. The labels, anchors and calculations of the other files stand on their own.
+        var unreadable = documents.RemoveAll(file =>
+            file.Path == null || file.Document?.Root == null
+        );
         var elements = Elements(documents);
         var rewrites = CatalogRewrites(documents);
         var resolve = (string linkbase, string href) => Resolve(linkbase, href, elements, rewrites);
+        var labels = Labels(documents, resolve);
+        // Extension facts retain only a local name and prefix. Two schema namespaces
+        // declaring that name cannot safely identify one of the filer's facts.
+        var ambiguous = elements
+            .Values.Distinct()
+            .GroupBy(concept => concept.Name)
+            .Where(group => group.Count() > 1)
+            .Select(group => group.Key)
+            .ToHashSet();
         return new EsefExtensionTaxonomy
         {
-            Labels = Labels(documents, resolve),
+            Labels = labels
+                .Where(item => !item.Key.Concept.IsIfrs && item.Key.Role == StandardLabelRole)
+                .Select(item => new EsefConceptLabel
+                {
+                    Namespace = item.Key.Concept.Namespace,
+                    Name = item.Key.Concept.Name,
+                    Label = item.Value,
+                })
+                .ToList(),
+            IncomeLines =
+                unreadable > 0
+                    ? []
+                    : IncomeLines(documents, resolve, labels)
+                        .Where(line => line.Namespace == null || !ambiguous.Contains(line.Name))
+                        .ToList(),
             Anchors = Anchors(documents, resolve),
             Calculations = Calculations(documents, resolve),
         };
@@ -213,29 +240,22 @@ public static class EsefExtensionTaxonomyParser
         };
     }
 
-    private static List<EsefConceptLabel> Labels(
+    private static Dictionary<(Concept Concept, string Role), string> Labels(
         List<(string Path, XDocument Document)> documents,
         Func<string, string, Concept> resolve
     )
     {
-        var candidates = new List<(Concept Concept, string Language, string Text)>();
+        var candidates = new List<(Concept Concept, string Role, string Language, string Text)>();
         foreach (var (path, linkbase) in documents)
         {
             foreach (var link in linkbase.Root.Descendants(Link + "labelLink"))
             {
                 var locators = Locators(link, path, resolve);
                 var resources = link.Elements(Link + "label")
-                    .Where(label =>
-                        ((string)label.Attribute(XLink + "role") ?? StandardLabelRole)
-                        == StandardLabelRole
-                    )
                     .ToLookup(label => (string)label.Attribute(XLink + "label") ?? "");
                 foreach (var arc in link.Elements(Link + "labelArc"))
                 {
-                    foreach (
-                        var concept in locators[(string)arc.Attribute(XLink + "from") ?? ""]
-                            .Where(concept => !concept.IsIfrs)
-                    )
+                    foreach (var concept in locators[(string)arc.Attribute(XLink + "from") ?? ""])
                     {
                         foreach (var label in resources[(string)arc.Attribute(XLink + "to") ?? ""])
                         {
@@ -244,6 +264,8 @@ public static class EsefExtensionTaxonomyParser
                                 candidates.Add(
                                     (
                                         concept,
+                                        (string)label.Attribute(XLink + "role")
+                                            ?? StandardLabelRole,
                                         (string)label.Attribute(XNamespace.Xml + "lang") ?? "",
                                         text
                                     )
@@ -254,21 +276,17 @@ public static class EsefExtensionTaxonomyParser
             }
         }
         return candidates
-            .GroupBy(candidate => candidate.Concept)
-            .Select(group =>
-                group
-                    .OrderByDescending(candidate =>
-                        candidate.Language.StartsWith("en", StringComparison.OrdinalIgnoreCase)
-                    )
-                    .First()
-            )
-            .Select(candidate => new EsefConceptLabel
-            {
-                Namespace = candidate.Concept.Namespace,
-                Name = candidate.Concept.Name,
-                Label = candidate.Text,
-            })
-            .ToList();
+            .GroupBy(candidate => (candidate.Concept, candidate.Role))
+            .ToDictionary(
+                group => group.Key,
+                group =>
+                    group
+                        .OrderByDescending(candidate =>
+                            candidate.Language.StartsWith("en", StringComparison.OrdinalIgnoreCase)
+                        )
+                        .First()
+                        .Text
+            );
     }
 
     private static ILookup<string, Concept> Locators(

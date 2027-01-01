@@ -193,6 +193,7 @@ public class HoldingsScraperWorker : BaseScraperWorker
                 ],
             },
             new(HoldingsStepNames.Form13FNotices, token => SyncForm13FNotices(fileNames, token)),
+            new(HoldingsStepNames.Form13FSubmissions, SyncForm13FSubmissions),
             // The newest data set the notice sync read bounds the days left to fill.
             new(HoldingsStepNames.ConfidentialGap, FillConfidentialFilingGap)
             {
@@ -868,6 +869,22 @@ public class HoldingsScraperWorker : BaseScraperWorker
         return await scope
             .ServiceProvider.GetRequiredService<HoldingsArchiveCoverageService>()
             .CurrentUntil(cancellationToken);
+    }
+
+    // The whole history is under 60 archives, so three cycles read it.
+    internal const int Form13FSubmissionDataSetsPerCycle = 20;
+    private static readonly TimeSpan Form13FSubmissionDataSetPause = TimeSpan.FromSeconds(10);
+
+    private async Task SyncForm13FSubmissions(CancellationToken cancellationToken)
+    {
+        await using var scope = ScopeFactory.CreateAsyncScope();
+        await scope
+            .ServiceProvider.GetRequiredService<Form13FSubmissionSyncService>()
+            .SyncMissing(
+                Form13FSubmissionDataSetsPerCycle,
+                Form13FSubmissionDataSetPause,
+                cancellationToken
+            );
     }
 
     internal const int ConfidentialFilingsPerCycle = 500;

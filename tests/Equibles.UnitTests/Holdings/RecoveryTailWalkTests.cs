@@ -230,6 +230,465 @@ public class RecoveryTailWalkTests
         result.ClosedWithoutRows.Should().BeEmpty("nothing closes while its later tail failed");
     }
 
+    [Fact]
+    public async Task SameBookIsReapplied_WhileUnrelatedBooksAreSkipped()
+    {
+        var q1 = new DateOnly(2026, 3, 31);
+        var q2 = new DateOnly(2026, 6, 30);
+        var q3 = new DateOnly(2026, 9, 30);
+        var walk = new DatedWalk(
+            ("q1-orig", q1, ImportedFor(q1)),
+            ("q2-stored", q2, ImportedFor(q2)),
+            ("q1-amend", q1, ImportedFor(q1)),
+            ("q3-stored", q3, ImportedFor(q3))
+        );
+
+        var result = await walk.Run(
+            pending: ["q1-orig"],
+            processed: ["q2-stored", "q1-amend", "q3-stored"]
+        );
+
+        walk.Attempted.Should().Equal(["q1-orig", "q1-amend"]);
+        result.Skipped.Should().Be(2);
+        result.Resolvable.Should().Equal(["q1-orig"]);
+        result.Complete.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task VacatedDate_DirtiesTheVacatedBook_WhileOtherBooksStaySkipped()
+    {
+        var q1 = new DateOnly(2026, 3, 31);
+        var q2 = new DateOnly(2026, 6, 30);
+        var q3 = new DateOnly(2026, 9, 30);
+        var walk = new DatedWalk(
+            ("moved-to-q2", q2, ImportedFor(q2, q1)),
+            ("q1-amend", q1, ImportedFor(q1)),
+            ("q3-stored", q3, ImportedFor(q3))
+        );
+
+        var result = await walk.Run(pending: ["moved-to-q2"], processed: ["q1-amend", "q3-stored"]);
+
+        walk.Attempted.Should().Equal(["moved-to-q2", "q1-amend"]);
+        result.Skipped.Should().Be(1);
+        result.Complete.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task UnknownDateEntry_FailsSafeAndRunsWhenAnyBookIsDirty()
+    {
+        var q1 = new DateOnly(2026, 3, 31);
+        var q3 = new DateOnly(2026, 9, 30);
+        var walk = new DatedWalk(
+            ("q1-orig", q1, ImportedFor(q1)),
+            ("undated-stored", null, ImportedFor(q3)),
+            ("q3-stored", q3, ImportedFor(q3))
+        );
+
+        var result = await walk.Run(
+            pending: ["q1-orig"],
+            processed: ["undated-stored", "q3-stored"]
+        );
+
+        walk.Attempted.Should()
+            .Equal(
+                ["q1-orig", "undated-stored", "q3-stored"],
+                "undated-stored runs fail-safe and its write then dirties q3"
+            );
+        result.Skipped.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task UnknownDateEntry_SkipsOtherKnownBookWhenUndatedEntryTouchesNothing()
+    {
+        var q1 = new DateOnly(2026, 3, 31);
+        var q3 = new DateOnly(2026, 9, 30);
+        var walk = new DatedWalk(
+            ("q1-orig", q1, ImportedFor(q1)),
+            ("undated-stored", null, new EntryImport(EntryImportOutcome.Imported, true)),
+            ("q3-stored", q3, ImportedFor(q3))
+        );
+
+        var result = await walk.Run(
+            pending: ["q1-orig"],
+            processed: ["undated-stored", "q3-stored"]
+        );
+
+        walk.Attempted.Should().Equal(["q1-orig", "undated-stored"]);
+        result.Skipped.Should().Be(1);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task NonSettledAttemptThatMayHaveWritten_ReplaysEveryLaterBook(bool failed)
+    {
+        var outcome = failed ? EntryImportOutcome.Failed : EntryImportOutcome.Incomplete;
+        var q1 = new DateOnly(2026, 3, 31);
+        var q2 = new DateOnly(2026, 6, 30);
+        var q3 = new DateOnly(2026, 9, 30);
+        var walk = new DatedWalk(
+            ("partial-q1", q1, new EntryImport(outcome, false, AffectedDates: [q1])),
+            ("q2-stored", q2, ImportedFor(q2)),
+            ("q3-stored", q3, ImportedFor(q3))
+        );
+
+        var result = await walk.Run(pending: ["partial-q1"], processed: ["q2-stored", "q3-stored"]);
+
+        walk.Attempted.Should().Equal(["partial-q1", "q2-stored", "q3-stored"]);
+        result.Skipped.Should().Be(0);
+        result.Resolvable.Should().BeEmpty();
+        result.Complete.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task NewlyStoredPendingQuarter_DirtiesImmediateNeighbourWithoutCascading()
+    {
+        var q1 = new DateOnly(2026, 3, 31);
+        var q2 = new DateOnly(2026, 6, 30);
+        var q3 = new DateOnly(2026, 9, 30);
+        var walk = new DatedWalk(
+            ("q1-new", q1, ImportedFor(q1)),
+            ("q2-stored", q2, ImportedFor(q2)),
+            ("q3-stored", q3, ImportedFor(q3))
+        );
+
+        var result = await walk.Run(
+            pending: ["q1-new"],
+            processed: ["q2-stored", "q3-stored"],
+            unstoredBeforeWalk: ["q1-new"]
+        );
+
+        walk.Attempted.Should()
+            .Equal(
+                ["q1-new", "q2-stored"],
+                "q2 sits within NeighbourWindowDays of newly stored q1, while q3 must not cascade"
+            );
+        result.Skipped.Should().Be(1);
+        result.Resolvable.Should().Equal(["q1-new"]);
+        result.Complete.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task AlreadyStoredPendingQuarter_DoesNotDirtyNextQuarter()
+    {
+        var q1 = new DateOnly(2026, 3, 31);
+        var q2 = new DateOnly(2026, 6, 30);
+        var walk = new DatedWalk(
+            ("q1-replay", q1, ImportedFor(q1)),
+            ("q2-stored", q2, ImportedFor(q2))
+        );
+
+        var result = await walk.Run(
+            pending: ["q1-replay"],
+            processed: ["q2-stored"],
+            unstoredBeforeWalk: []
+        );
+
+        walk.Attempted.Should().Equal(["q1-replay"]);
+        result.Skipped.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task PerBookResolution_ResolvesUnrelatedBook_WhileBlockingSameBookAndUndatedFailures()
+    {
+        var q1 = new DateOnly(2026, 3, 31);
+        var q2 = new DateOnly(2026, 6, 30);
+        var walk = new DatedWalk(
+            ("q1-ok", q1, ImportedFor(q1)),
+            ("q2-ok", q2, ImportedFor(q2)),
+            ("q2-broken", q2, new EntryImport(EntryImportOutcome.Failed, true, AffectedDates: [q2]))
+        );
+
+        var result = await walk.Run(pending: ["q1-ok", "q2-ok", "q2-broken"], processed: []);
+
+        result.Resolvable.Should().Equal(["q1-ok"]);
+        result.Complete.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task PerBookResolution_UndatedLaterFailureBlocksEveryEarlierBook()
+    {
+        var q1 = new DateOnly(2026, 3, 31);
+        var walk = new DatedWalk(
+            ("q1-ok", q1, ImportedFor(q1)),
+            ("undated-broken", null, new EntryImport(EntryImportOutcome.Failed, true))
+        );
+
+        var result = await walk.Run(pending: ["q1-ok", "undated-broken"], processed: []);
+
+        result.Resolvable.Should().BeEmpty();
+        result.Complete.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task SkippedOutsideHistoryWindow_SettlesUnblocksEarlierRows_AndKeepsImportedCountAccurate()
+    {
+        var old = new DateOnly(2019, 12, 31);
+        var q1 = new DateOnly(2026, 3, 31);
+        var q2 = new DateOnly(2026, 6, 30);
+        var walk = new DatedWalk(
+            ("q1-ok", q1, ImportedFor(q1)),
+            (
+                "old-skipped",
+                old,
+                new EntryImport(
+                    EntryImportOutcome.Skipped,
+                    true,
+                    HoldingsImportFailureReason.OutsideHistoryWindow,
+                    [old]
+                )
+            ),
+            ("q2-stored", q2, ImportedFor(q2))
+        );
+
+        var result = await walk.Run(pending: ["q1-ok", "old-skipped"], processed: ["q2-stored"]);
+
+        walk.Attempted.Should().Equal(["q1-ok", "old-skipped"]);
+        walk.Recorded.Should().Equal(["q1-ok", "old-skipped"]);
+        result.Skipped.Should().Be(1);
+        result.Imported.Should().Be(1, "Skipped rows settle without inflating the Imported count");
+        result.Complete.Should().BeTrue();
+        result.Resolvable.Should().Equal(["q1-ok", "old-skipped"]);
+        result
+            .ClosedWithoutRows.Should()
+            .BeEquivalentTo(
+                new Dictionary<string, HoldingsImportFailureReason>
+                {
+                    ["old-skipped"] = HoldingsImportFailureReason.OutsideHistoryWindow,
+                }
+            );
+    }
+
+    [Fact]
+    public async Task ConfirmedZeroPositionOriginal_DoesNotDirtyNeighbourQuarter()
+    {
+        var q1 = new DateOnly(2026, 3, 31);
+        var q2 = new DateOnly(2026, 6, 30);
+        var walk = new DatedWalk(
+            ("q1-zero-orig", q1, ZeroPositionOriginalFor(q1)),
+            ("q2-stored", q2, ImportedFor(q2))
+        );
+
+        var result = await walk.Run(
+            pending: ["q1-zero-orig"],
+            processed: ["q2-stored"],
+            unstoredBeforeWalk: ["q1-zero-orig"]
+        );
+
+        walk.Attempted.Should()
+            .Equal(
+                ["q1-zero-orig"],
+                "a confirmed zero-position original wrote no positions and cannot supply a split-basis neighbour"
+            );
+        result.Skipped.Should().Be(1);
+        result.Resolvable.Should().Equal(["q1-zero-orig"]);
+        result.Complete.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task InterruptedWalkAfterQ2OriginalOverwritesQ2Amendment_PersistsQ2AmendmentForResume()
+    {
+        var q1 = new DateOnly(2026, 3, 31);
+        var q2 = new DateOnly(2026, 6, 30);
+        var q3 = new DateOnly(2026, 9, 30);
+        var persistedBeforeQ2Orig = new List<string>();
+        var walk = new DatedWalk(
+            ("q1-new", q1, ImportedFor(q1)),
+            ("q2-orig", q2, ImportedFor(q2)),
+            ("q2-amend", q2, ImportedFor(q2)),
+            ("q3-stored", q3, ImportedFor(q3))
+        )
+        {
+            CancelAt = "q2-amend",
+        };
+        walk.OnBeforeImport = acc =>
+        {
+            if (acc == "q2-orig")
+                persistedBeforeQ2Orig.AddRange(walk.EnqueuedReplays);
+        };
+
+        var run = () =>
+            walk.Run(
+                pending: ["q1-new"],
+                processed: ["q2-orig", "q2-amend", "q3-stored"],
+                unstoredBeforeWalk: ["q1-new"],
+                trackEnqueue: true
+            );
+
+        await run.Should().ThrowAsync<OperationCanceledException>();
+        persistedBeforeQ2Orig
+            .Should()
+            .Contain("q2-amend", "q2-amend must be durably persisted before q2-orig overwrites it");
+        walk.EnqueuedReplays.Should().NotContain("q3-stored");
+
+        // On resume, q1-new is already stored (no longer in unstoredBeforeWalk), yet q2-amend
+        // runs because it was persisted as a pending replay obligation before the interruption.
+        var resumed = new DatedWalk(
+            ("q1-new", q1, ImportedFor(q1)),
+            ("q2-orig", q2, ImportedFor(q2)),
+            ("q2-amend", q2, ImportedFor(q2)),
+            ("q3-stored", q3, ImportedFor(q3))
+        );
+        var resumedResult = await resumed.Run(
+            pending: ["q1-new", .. walk.EnqueuedReplays],
+            processed: ["q2-orig", "q2-amend", "q3-stored"],
+            unstoredBeforeWalk: [],
+            trackEnqueue: true
+        );
+
+        resumed.Attempted.Should().Equal(["q1-new", "q2-orig", "q2-amend"]);
+        resumedResult.Skipped.Should().Be(1);
+        resumedResult.Complete.Should().BeTrue();
+        resumedResult.Resolvable.Should().Contain(["q1-new", "q2-orig", "q2-amend"]);
+    }
+
+    [Fact]
+    public async Task InterruptedWalkAtVacatedDateFiling_PersistsVacatedBookLaterFilingsBeforeImport()
+    {
+        var q1 = new DateOnly(2026, 3, 31);
+        var q2 = new DateOnly(2026, 6, 30);
+        var q3 = new DateOnly(2026, 9, 30);
+        var persistedBeforeMove = new List<string>();
+        var walk = new DatedWalk(
+            ("moved-to-q2", q2, ImportedFor(q2, q1)),
+            ("q1-amend", q1, ImportedFor(q1)),
+            ("q3-stored", q3, ImportedFor(q3))
+        )
+        {
+            CancelAt = "moved-to-q2",
+        };
+        walk.OnBeforeImport = acc =>
+        {
+            if (acc == "moved-to-q2")
+                persistedBeforeMove.AddRange(walk.EnqueuedReplays);
+        };
+        var storedDates = new Dictionary<string, IReadOnlySet<DateOnly>>(
+            StringComparer.OrdinalIgnoreCase
+        )
+        {
+            ["moved-to-q2"] = new HashSet<DateOnly> { q1 },
+        };
+
+        var run = () =>
+            walk.Run(
+                pending: ["moved-to-q2"],
+                processed: ["q1-amend", "q3-stored"],
+                storedDates: storedDates,
+                trackEnqueue: true
+            );
+
+        await run.Should().ThrowAsync<OperationCanceledException>();
+        persistedBeforeMove
+            .Should()
+            .Equal(
+                ["q1-amend"],
+                "later processed filings on the vacated book must be persisted before import can delete old rows"
+            );
+    }
+
+    [Fact]
+    public async Task UninterruptedWalkWithEnqueuedReplay_ReportsEnqueuedResolvableSeparatelyFromOriginalPending()
+    {
+        var q1 = new DateOnly(2026, 3, 31);
+        var q2 = new DateOnly(2026, 6, 30);
+        var walk = new DatedWalk(
+            ("q1-new", q1, ImportedFor(q1)),
+            ("q2-orig", q2, ImportedFor(q2)),
+            ("q2-amend", q2, ImportedFor(q2))
+        );
+
+        var result = await walk.Run(
+            pending: ["q1-new"],
+            processed: ["q2-orig", "q2-amend"],
+            unstoredBeforeWalk: ["q1-new"],
+            trackEnqueue: true
+        );
+
+        result.Complete.Should().BeTrue();
+        result.Resolvable.Should().Equal(["q1-new"]);
+        result.EnqueuedResolvable.Keys.Should().BeEquivalentTo(["q2-orig", "q2-amend"]);
+    }
+
+    private static EntryImport ImportedFor(params DateOnly[] affectedDates) =>
+        new(
+            EntryImportOutcome.Imported,
+            false,
+            AffectedDates: affectedDates,
+            StoredPositions: true
+        );
+
+    private static EntryImport ZeroPositionOriginalFor(DateOnly reportDate) =>
+        new(
+            EntryImportOutcome.Imported,
+            false,
+            HoldingsImportFailureReason.NoTrackedPositions,
+            [reportDate],
+            StoredPositions: false
+        );
+
+    private sealed class DatedWalk(
+        params (string Accession, DateOnly? ReportDate, EntryImport Result)[] steps
+    )
+    {
+        public List<string> Attempted { get; } = [];
+        public List<string> Recorded { get; } = [];
+        public List<string> EnqueuedReplays { get; } = [];
+        public string CancelAt { get; set; }
+        public Action<string> OnBeforeImport { get; set; }
+
+        public Task<RecoveryReplayResult> Run(
+            string[] pending,
+            string[] processed,
+            IReadOnlyDictionary<string, IReadOnlySet<DateOnly>> storedDates = null,
+            string[] unstoredBeforeWalk = null,
+            bool trackEnqueue = false
+        )
+        {
+            var entries = steps
+                .Select(
+                    (step, index) =>
+                        new EdgarDailyIndexEntry
+                        {
+                            Cik = "1",
+                            AccessionNumber = step.Accession,
+                            DateFiled = new DateOnly(2026, 1, 1).AddDays(index),
+                            ReportDate = step.ReportDate,
+                            FormType = "13F-HR",
+                        }
+                )
+                .ToList();
+            var results = steps.ToDictionary(step => step.Accession, step => step.Result);
+            return WalkRecoveryTail(
+                entries,
+                pending.ToHashSet(StringComparer.OrdinalIgnoreCase),
+                processed.ToHashSet(StringComparer.OrdinalIgnoreCase),
+                entry =>
+                {
+                    OnBeforeImport?.Invoke(entry.AccessionNumber);
+                    Attempted.Add(entry.AccessionNumber);
+                    if (entry.AccessionNumber == CancelAt)
+                        throw new OperationCanceledException();
+                    return Task.FromResult(results[entry.AccessionNumber]);
+                },
+                accessions =>
+                {
+                    Recorded.AddRange(accessions);
+                    return Task.CompletedTask;
+                },
+                CancellationToken.None,
+                storedDates,
+                unstoredBeforeWalk?.ToHashSet(StringComparer.OrdinalIgnoreCase),
+                trackEnqueue
+                    ? toPersist =>
+                    {
+                        EnqueuedReplays.AddRange(toPersist.Select(e => e.AccessionNumber));
+                        return Task.CompletedTask;
+                    }
+                    : null
+            );
+        }
+    }
+
     private sealed class Walk(params (string Accession, EntryImport Result)[] steps)
     {
         public List<string> Attempted { get; } = [];

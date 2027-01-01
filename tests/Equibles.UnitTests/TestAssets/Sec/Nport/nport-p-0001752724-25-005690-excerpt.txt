@@ -1,0 +1,1180 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<edgarSubmission xmlns="http://www.sec.gov/edgar/nport" xmlns:com="http://www.sec.gov/edgar/common" xmlns:ncom="http://www.sec.gov/edgar/nportcommon" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://www.sec.gov/edgar/nport eis_NPORT_Filer.xsd">
+  <headerData>
+    <submissionType>NPORT-P/A</submissionType>
+  </headerData>
+  <formData>
+    <genInfo>
+      <regName>Fidelity Greenwood Street Trust</regName>
+      <regFileNumber>811-23762</regFileNumber>
+      <regCik>0001898391</regCik>
+      <regLei>549300467DYGTZIRI308</regLei>
+      <regStreet1>245 Summer Street</regStreet1>
+      <regCity>Boston</regCity>
+      <regStateConditional regCountry="US" regState="US-MA"/>
+      <regZipOrPostalCode>02210</regZipOrPostalCode>
+      <regPhone>1-800-FIDELITY</regPhone>
+      <seriesName>Fidelity Macro Opportunities Fund</seriesName>
+      <seriesId>S000075413</seriesId>
+      <seriesLei>549300FXLI6ODEVW8T34</seriesLei>
+      <repPdEnd>2025-01-31</repPdEnd>
+      <repPdDate>2024-10-31</repPdDate>
+      <isFinalFiling>N</isFinalFiling>
+    </genInfo>
+    <fundInfo>
+      <totAssets>11702150.10</totAssets>
+      <totLiabs>1217970.94</totLiabs>
+      <netAssets>10484179.16</netAssets>
+    </fundInfo>
+    <invstOrSecs>
+      <invstOrSec>
+        <name>CHICAGO BOARD OPTIONS EXCHANGE</name>
+        <lei>N/A</lei>
+        <title>iShares 7-10 Year Treasury Bond ETF CALL 100 11/15/2024</title>
+        <cusip>N/A</cusip>
+        <identifiers>
+          <ticker value="IEF11C100"/>
+        </identifiers>
+        <balance>18.00000000</balance>
+        <units>NC</units>
+        <curCd>USD</curCd>
+        <valUSD>108.00000000</valUSD>
+        <pctVal>0.001030123563</pctVal>
+        <payoffProfile>N/A</payoffProfile>
+        <assetCat>DE</assetCat>
+        <issuerCat>CORP</issuerCat>
+        <invCountry>US</invCountry>
+        <isRestrictedSec>N</isRestrictedSec>
+
+        <fairValLevel>1</fairValLevel>
+        <derivativeInfo>
+          <optionSwaptionWarrantDeriv derivCat="OPT">
+            <counterparties>
+              <counterpartyName>CHICAGO BOARD OPTIONS EXCHANGE</counterpartyName>
+              <counterpartyLei>N/A</counterpartyLei>
+            </counterparties>
+            <putOrCall>Call</putOrCall>
+            <writtenOrPur>Purchased</writtenOrPur>
+            <descRefInstrmnt>
+              <otherRefInst>
+                <issuerName>ISHARES TR</issuerName>
+                <issueTitle>iShares 7-10 Year Treasury Bond ETF</issueTitle>
+                <identifiers>
+                  <cusip value="464287440"/>
+                </identifiers>
+              </otherRefInst>
+            </descRefInstrmnt>
+            <shareNo>100.00000000</shareNo>
+            <exercisePrice>100.00000000</exercisePrice>
+            <exercisePriceCurCd>USD</exercisePriceCurCd>
+            <expDt>2024-11-15</expDt>
+            <delta>XXXX</delta>
+            <unrealizedAppr>-1336.08000000</unrealizedAppr>
+          </optionSwaptionWarrantDeriv>
+        </derivativeInfo>
+        <securityLending>
+          <isCashCollateral>N</isCashCollateral>
+          <isNonCashCollateral>N</isNonCashCollateral>
+          <isLoanByFund>N</isLoanByFund>
+        </securityLending>
+      </invstOrSec>
+      <invstOrSec>
+        <name>INTERCONTINENTAL EXCHANGE</name>
+        <lei>N/A</lei>
+        <title>ICE CDX CXPHY543 12/20/29</title>
+        <cusip>N/A</cusip>
+        <identifiers>
+          <other otherDesc="Bloomberg" value="COSPXG06L5"/>
+        </identifiers>
+        <balance>-2680000.00000000</balance>
+        <units>NC</units>
+        <curCd>USD</curCd>
+        <valUSD>1297.47000000</valUSD>
+        <pctVal>0.012375503892</pctVal>
+        <payoffProfile>N/A</payoffProfile>
+        <assetCat>DCR</assetCat>
+        <issuerCat>CORP</issuerCat>
+        <invCountry>US</invCountry>
+        <isRestrictedSec>N</isRestrictedSec>
+
+        <fairValLevel>2</fairValLevel>
+        <derivativeInfo>
+          <swapDeriv derivCat="SWP">
+            <counterparties>
+              <counterpartyName>INTERCONTINENTAL EXCHANGE</counterpartyName>
+              <counterpartyLei>N/A</counterpartyLei>
+            </counterparties>
+            <descRefInstrmnt>
+              <indexBasketInfo>
+                <indexName>CDX NA HY SERIES 43 5YR</indexName>
+                <indexIdentifier>CXPHY543</indexIdentifier>
+              </indexBasketInfo>
+            </descRefInstrmnt>
+            <swapFlag>Y</swapFlag>
+            <fixedRecDesc amount="0.00000000" curCd="USD" fixedOrFloating="Fixed" fixedRt="0.05000000"/>
+            <fixedPmntDesc amount="0.00000000" curCd="USD" fixedOrFloating="Fixed" fixedRt="0.00000000"/>
+            <terminationDt>2029-12-20</terminationDt>
+            <upfrontPmnt>0.00000000</upfrontPmnt>
+            <pmntCurCd>USD</pmntCurCd>
+            <upfrontRcpt>0.00000000</upfrontRcpt>
+            <rcptCurCd>USD</rcptCurCd>
+            <notionalAmt>-2881038.67000000</notionalAmt>
+            <curCd>USD</curCd>
+            <unrealizedAppr>1297.47000000</unrealizedAppr>
+          </swapDeriv>
+        </derivativeInfo>
+        <securityLending>
+          <isCashCollateral>N</isCashCollateral>
+          <isNonCashCollateral>N</isNonCashCollateral>
+          <isLoanByFund>N</isLoanByFund>
+        </securityLending>
+      </invstOrSec>
+      <invstOrSec>
+        <name>UST BILLS</name>
+        <lei>254900HROIFWPRGM1V77</lei>
+        <title>UST BILLS 0% 11/07/2024</title>
+        <cusip>912797LC9</cusip>
+        <identifiers>
+          <isin value="US912797LC97"/>
+        </identifiers>
+        <balance>50000.00000000</balance>
+        <units>PA</units>
+        <curCd>USD</curCd>
+        <valUSD>49961.18000000</valUSD>
+        <pctVal>0.476538785130</pctVal>
+        <payoffProfile>Long</payoffProfile>
+        <assetCat>DBT</assetCat>
+        <issuerCat>UST</issuerCat>
+        <invCountry>US</invCountry>
+        <isRestrictedSec>N</isRestrictedSec>
+
+        <fairValLevel>2</fairValLevel>
+        <debtSec>
+          <maturityDt>2024-11-07</maturityDt>
+          <couponKind>Fixed</couponKind>
+          <annualizedRt>0.00000000</annualizedRt>
+          <isDefault>N</isDefault>
+          <areIntrstPmntsInArrs>N</areIntrstPmntsInArrs>
+          <isPaidKind>N</isPaidKind>
+        </debtSec>
+        <securityLending>
+          <isCashCollateral>N</isCashCollateral>
+          <isNonCashCollateral>N</isNonCashCollateral>
+          <isLoanByFund>N</isLoanByFund>
+        </securityLending>
+      </invstOrSec>
+      <invstOrSec>
+        <name>VANGUARD WORLD FDS</name>
+        <lei>N/A</lei>
+        <title>Vanguard World Fund: Vanguard Health Care Index Fund; ETF Class Shares</title>
+        <cusip>92204A504</cusip>
+        <identifiers>
+          <isin value="US92204A5048"/>
+        </identifiers>
+        <balance>872.00000000</balance>
+        <units>NS</units>
+        <curCd>USD</curCd>
+        <valUSD>235160.96000000</valUSD>
+        <pctVal>2.243007835054</pctVal>
+        <payoffProfile>Long</payoffProfile>
+        <assetCat>EC</assetCat>
+        <issuerCat>RF</issuerCat>
+        <invCountry>US</invCountry>
+        <isRestrictedSec>N</isRestrictedSec>
+
+        <fairValLevel>1</fairValLevel>
+        <securityLending>
+          <isCashCollateral>N</isCashCollateral>
+          <isNonCashCollateral>N</isNonCashCollateral>
+          <isLoanByFund>N</isLoanByFund>
+        </securityLending>
+      </invstOrSec>
+      <invstOrSec>
+        <name>CHICAGO BOARD OF TRADE</name>
+        <lei>549300EX04Q2QBFQTQ27</lei>
+        <title>US 5YR NOTE (CBT) FUT DEC24 FVZ4</title>
+        <cusip>N/A</cusip>
+        <identifiers>
+          <ticker value="FVZ4"/>
+        </identifiers>
+        <balance>74.00000000</balance>
+        <units>NC</units>
+        <curCd>USD</curCd>
+        <valUSD>-194955.59000000</valUSD>
+        <pctVal>-1.85952173293</pctVal>
+        <payoffProfile>N/A</payoffProfile>
+        <assetCat>DIR</assetCat>
+        <issuerCat>CORP</issuerCat>
+        <invCountry>US</invCountry>
+        <isRestrictedSec>N</isRestrictedSec>
+
+        <fairValLevel>1</fairValLevel>
+        <derivativeInfo>
+          <futrDeriv derivCat="FUT">
+            <counterparties>
+              <counterpartyName>CHICAGO BOARD OF TRADE</counterpartyName>
+              <counterpartyLei>549300EX04Q2QBFQTQ27</counterpartyLei>
+            </counterparties>
+            <payOffProf>Long</payOffProf>
+            <descRefInstrmnt>
+              <otherRefInst>
+                <issuerName>UST NOTES</issuerName>
+                <issueTitle>UST NOTES 0% 06/30/2040</issueTitle>
+                <identifiers>
+                  <other otherDesc="Internal" value="9128279K0"/>
+                </identifiers>
+              </otherRefInst>
+            </descRefInstrmnt>
+            <expDate>2024-12-31</expDate>
+            <notionalAmt>8130299.34000000</notionalAmt>
+            <curCd>USD</curCd>
+            <unrealizedAppr>-194955.59000000</unrealizedAppr>
+          </futrDeriv>
+        </derivativeInfo>
+        <securityLending>
+          <isCashCollateral>N</isCashCollateral>
+          <isNonCashCollateral>N</isNonCashCollateral>
+          <isLoanByFund>N</isLoanByFund>
+        </securityLending>
+      </invstOrSec>
+      <invstOrSec>
+        <name>UST BILLS</name>
+        <lei>254900HROIFWPRGM1V77</lei>
+        <title>UST BILLS 0% 01/23/2025</title>
+        <cusip>912797JR9</cusip>
+        <identifiers>
+          <isin value="US912797JR94"/>
+        </identifiers>
+        <balance>210000.00000000</balance>
+        <units>PA</units>
+        <curCd>USD</curCd>
+        <valUSD>207852.43000000</valUSD>
+        <pctVal>1.982534129071</pctVal>
+        <payoffProfile>Long</payoffProfile>
+        <assetCat>DBT</assetCat>
+        <issuerCat>UST</issuerCat>
+        <invCountry>US</invCountry>
+        <isRestrictedSec>N</isRestrictedSec>
+
+        <fairValLevel>2</fairValLevel>
+        <debtSec>
+          <maturityDt>2025-01-23</maturityDt>
+          <couponKind>Fixed</couponKind>
+          <annualizedRt>0.00000000</annualizedRt>
+          <isDefault>N</isDefault>
+          <areIntrstPmntsInArrs>N</areIntrstPmntsInArrs>
+          <isPaidKind>N</isPaidKind>
+        </debtSec>
+        <securityLending>
+          <isCashCollateral>N</isCashCollateral>
+          <isNonCashCollateral>N</isNonCashCollateral>
+          <isLoanByFund>N</isLoanByFund>
+        </securityLending>
+      </invstOrSec>
+      <invstOrSec>
+        <name>SPDR GOLD TR</name>
+        <lei>N/A</lei>
+        <title>SPDR Gold Shares</title>
+        <cusip>78463V107</cusip>
+        <identifiers>
+          <isin value="US78463V1070"/>
+        </identifiers>
+        <balance>3326.00000000</balance>
+        <units>NS</units>
+        <curCd>USD</curCd>
+        <valUSD>843174.26000000</valUSD>
+        <pctVal>8.042348829910</pctVal>
+        <payoffProfile>Long</payoffProfile>
+        <assetCat>EC</assetCat>
+        <issuerCat>CORP</issuerCat>
+        <invCountry>US</invCountry>
+        <isRestrictedSec>N</isRestrictedSec>
+
+        <fairValLevel>1</fairValLevel>
+        <securityLending>
+          <isCashCollateral>N</isCashCollateral>
+          <isNonCashCollateral>N</isNonCashCollateral>
+          <isLoanByFund>N</isLoanByFund>
+        </securityLending>
+      </invstOrSec>
+      <invstOrSec>
+        <name>CHICAGO BOARD OF TRADE</name>
+        <lei>549300EX04Q2QBFQTQ27</lei>
+        <title>US 2YR NOTE (CBT) FUT DEC24 TUZ4</title>
+        <cusip>N/A</cusip>
+        <identifiers>
+          <ticker value="TUZ4"/>
+        </identifiers>
+        <balance>70.00000000</balance>
+        <units>NC</units>
+        <curCd>USD</curCd>
+        <valUSD>-135628.07000000</valUSD>
+        <pctVal>-1.29364510020</pctVal>
+        <payoffProfile>N/A</payoffProfile>
+        <assetCat>DIR</assetCat>
+        <issuerCat>CORP</issuerCat>
+        <invCountry>US</invCountry>
+        <isRestrictedSec>N</isRestrictedSec>
+
+        <fairValLevel>1</fairValLevel>
+        <derivativeInfo>
+          <futrDeriv derivCat="FUT">
+            <counterparties>
+              <counterpartyName>CHICAGO BOARD OF TRADE</counterpartyName>
+              <counterpartyLei>549300EX04Q2QBFQTQ27</counterpartyLei>
+            </counterparties>
+            <payOffProf>Long</payOffProf>
+            <descRefInstrmnt>
+              <otherRefInst>
+                <issuerName>UST NOTES</issuerName>
+                <issueTitle>UST NOTES 0% 06/30/2040</issueTitle>
+                <identifiers>
+                  <other otherDesc="Internal" value="9128279L8"/>
+                </identifiers>
+              </otherRefInst>
+            </descRefInstrmnt>
+            <expDate>2024-12-31</expDate>
+            <notionalAmt>14551799.95000000</notionalAmt>
+            <curCd>USD</curCd>
+            <unrealizedAppr>-135628.07000000</unrealizedAppr>
+          </futrDeriv>
+        </derivativeInfo>
+        <securityLending>
+          <isCashCollateral>N</isCashCollateral>
+          <isNonCashCollateral>N</isNonCashCollateral>
+          <isLoanByFund>N</isLoanByFund>
+        </securityLending>
+      </invstOrSec>
+      <invstOrSec>
+        <name>BNP PARIBAS</name>
+        <lei>R0MUWSFPU8MPRO8K5P83</lei>
+        <title>BNPI SWAP CDS 12/20/29 ITALY B</title>
+        <cusip>N/A</cusip>
+        <identifiers>
+          <other otherDesc="Bloomberg" value="COSP19003K"/>
+        </identifiers>
+        <balance>450000.00000000</balance>
+        <units>NC</units>
+        <curCd>USD</curCd>
+        <valUSD>-9175.23000000</valUSD>
+        <pctVal>-0.08751500580</pctVal>
+        <payoffProfile>N/A</payoffProfile>
+        <assetCat>DCR</assetCat>
+        <issuerCat>CORP</issuerCat>
+        <invCountry>FR</invCountry>
+        <isRestrictedSec>N</isRestrictedSec>
+
+        <fairValLevel>2</fairValLevel>
+        <derivativeInfo>
+          <swapDeriv derivCat="SWP">
+            <counterparties>
+              <counterpartyName>BNP PARIBAS</counterpartyName>
+              <counterpartyLei>R0MUWSFPU8MPRO8K5P83</counterpartyLei>
+            </counterparties>
+            <descRefInstrmnt>
+              <otherRefInst>
+                <issuerName>ITALY REPUBLIC OF</issuerName>
+                <issueTitle>ITALY REPUBLIC OF 2.375% 10/17/2024</issueTitle>
+                <identifiers>
+                  <cusip value="465410BX5"/>
+                </identifiers>
+              </otherRefInst>
+            </descRefInstrmnt>
+            <swapFlag>Y</swapFlag>
+            <fixedRecDesc amount="0.00000000" curCd="USD" fixedOrFloating="Fixed" fixedRt="0.00000000"/>
+            <fixedPmntDesc amount="0.00000000" curCd="USD" fixedOrFloating="Fixed" fixedRt="0.01000000"/>
+            <terminationDt>2029-12-20</terminationDt>
+            <upfrontPmnt>0.00000000</upfrontPmnt>
+            <pmntCurCd>USD</pmntCurCd>
+            <upfrontRcpt>7639.25000000</upfrontRcpt>
+            <rcptCurCd>USD</rcptCurCd>
+            <notionalAmt>450000.00000000</notionalAmt>
+            <curCd>USD</curCd>
+            <unrealizedAppr>-1535.98000000</unrealizedAppr>
+          </swapDeriv>
+        </derivativeInfo>
+        <securityLending>
+          <isCashCollateral>N</isCashCollateral>
+          <isNonCashCollateral>N</isNonCashCollateral>
+          <isLoanByFund>N</isLoanByFund>
+        </securityLending>
+      </invstOrSec>
+      <invstOrSec>
+        <name>CHICAGO MERCANTILE EXCH INC</name>
+        <lei>SNZ2OJLFK8MNNCLQOF39</lei>
+        <title>SP500 MIC EMIN FUTDEC24 HWAZ4</title>
+        <cusip>N/A</cusip>
+        <identifiers>
+          <ticker value="HWAZ4"/>
+        </identifiers>
+        <balance>-12.00000000</balance>
+        <units>NC</units>
+        <curCd>USD</curCd>
+        <valUSD>-2901.60000000</valUSD>
+        <pctVal>-0.02767598641</pctVal>
+        <payoffProfile>N/A</payoffProfile>
+        <assetCat>DE</assetCat>
+        <issuerCat>CORP</issuerCat>
+        <invCountry>US</invCountry>
+        <isRestrictedSec>N</isRestrictedSec>
+
+        <fairValLevel>1</fairValLevel>
+        <derivativeInfo>
+          <futrDeriv derivCat="FUT">
+            <counterparties>
+              <counterpartyName>CHICAGO MERCANTILE EXCH INC</counterpartyName>
+              <counterpartyLei>SNZ2OJLFK8MNNCLQOF39</counterpartyLei>
+            </counterparties>
+            <payOffProf>Short</payOffProf>
+            <descRefInstrmnt>
+              <indexBasketInfo>
+                <indexName>S and P 500 INDX</indexName>
+                <indexIdentifier>783786106</indexIdentifier>
+              </indexBasketInfo>
+            </descRefInstrmnt>
+            <expDate>2024-12-20</expDate>
+            <notionalAmt>-341408.40000000</notionalAmt>
+            <curCd>USD</curCd>
+            <unrealizedAppr>-2901.60000000</unrealizedAppr>
+          </futrDeriv>
+        </derivativeInfo>
+        <securityLending>
+          <isCashCollateral>N</isCashCollateral>
+          <isNonCashCollateral>N</isNonCashCollateral>
+          <isLoanByFund>N</isLoanByFund>
+        </securityLending>
+      </invstOrSec>
+      <invstOrSec>
+        <name>CHICAGO BOARD OPTIONS EXCHANGE</name>
+        <lei>N/A</lei>
+        <title>iShares MSCI China ETF CALL 55 02/21/2025</title>
+        <cusip>N/A</cusip>
+        <identifiers>
+          <ticker value="MCHI2C55"/>
+        </identifiers>
+        <balance>200.00000000</balance>
+        <units>NC</units>
+        <curCd>USD</curCd>
+        <valUSD>29500.00000000</valUSD>
+        <pctVal>0.281376343820</pctVal>
+        <payoffProfile>N/A</payoffProfile>
+        <assetCat>DE</assetCat>
+        <issuerCat>CORP</issuerCat>
+        <invCountry>US</invCountry>
+        <isRestrictedSec>N</isRestrictedSec>
+
+        <fairValLevel>1</fairValLevel>
+        <derivativeInfo>
+          <optionSwaptionWarrantDeriv derivCat="OPT">
+            <counterparties>
+              <counterpartyName>CHICAGO BOARD OPTIONS EXCHANGE</counterpartyName>
+              <counterpartyLei>N/A</counterpartyLei>
+            </counterparties>
+            <putOrCall>Call</putOrCall>
+            <writtenOrPur>Purchased</writtenOrPur>
+            <descRefInstrmnt>
+              <otherRefInst>
+                <issuerName>ISHARES TR</issuerName>
+                <issueTitle>iShares MSCI China ETF</issueTitle>
+                <identifiers>
+                  <cusip value="46429B671"/>
+                </identifiers>
+              </otherRefInst>
+            </descRefInstrmnt>
+            <shareNo>100.00000000</shareNo>
+            <exercisePrice>55.00000000</exercisePrice>
+            <exercisePriceCurCd>USD</exercisePriceCurCd>
+            <expDt>2025-02-21</expDt>
+            <delta>XXXX</delta>
+            <unrealizedAppr>-22135.64000000</unrealizedAppr>
+          </optionSwaptionWarrantDeriv>
+        </derivativeInfo>
+        <securityLending>
+          <isCashCollateral>N</isCashCollateral>
+          <isNonCashCollateral>N</isNonCashCollateral>
+          <isLoanByFund>N</isLoanByFund>
+        </securityLending>
+      </invstOrSec>
+      <invstOrSec>
+        <name>CHICAGO BOARD OF TRADE</name>
+        <lei>549300EX04Q2QBFQTQ27</lei>
+        <title>US ULTRA BOND CBT FUT DEC24 WNZ4</title>
+        <cusip>N/A</cusip>
+        <identifiers>
+          <ticker value="WNZ4"/>
+        </identifiers>
+        <balance>-27.00000000</balance>
+        <units>NC</units>
+        <curCd>USD</curCd>
+        <valUSD>227698.63000000</valUSD>
+        <pctVal>2.171830779740</pctVal>
+        <payoffProfile>N/A</payoffProfile>
+        <assetCat>DIR</assetCat>
+        <issuerCat>CORP</issuerCat>
+        <invCountry>US</invCountry>
+        <isRestrictedSec>N</isRestrictedSec>
+
+        <fairValLevel>1</fairValLevel>
+        <derivativeInfo>
+          <futrDeriv derivCat="FUT">
+            <counterparties>
+              <counterpartyName>CHICAGO BOARD OF TRADE</counterpartyName>
+              <counterpartyLei>549300EX04Q2QBFQTQ27</counterpartyLei>
+            </counterparties>
+            <payOffProf>Short</payOffProf>
+            <descRefInstrmnt>
+              <otherRefInst>
+                <issuerName>UNITED STATES TREASURY BOND</issuerName>
+                <issueTitle>UNITED STATES TREASURY BOND 0% 06/30/2040</issueTitle>
+                <identifiers>
+                  <other otherDesc="Internal" value="912995BD8"/>
+                </identifiers>
+              </otherRefInst>
+            </descRefInstrmnt>
+            <expDate>2024-12-19</expDate>
+            <notionalAmt>-3619573.63000000</notionalAmt>
+            <curCd>USD</curCd>
+            <unrealizedAppr>227698.63000000</unrealizedAppr>
+          </futrDeriv>
+        </derivativeInfo>
+        <securityLending>
+          <isCashCollateral>N</isCashCollateral>
+          <isNonCashCollateral>N</isNonCashCollateral>
+          <isLoanByFund>N</isLoanByFund>
+        </securityLending>
+      </invstOrSec>
+      <invstOrSec>
+        <name>BANK OF AMERICA, N.A.</name>
+        <lei>B4TYDEB6GKMZO031MB27</lei>
+        <title>FX Forward: BRL/USD settle 2025-01-03</title>
+        <cusip>N/A</cusip>
+        <identifiers>
+          <other otherDesc="Internal FX transaction ID" value="30949"/>
+        </identifiers>
+        <balance>1.00000000</balance>
+        <units>NC</units>
+        <curCd>N/A</curCd>
+        <valUSD>-10122.94000000</valUSD>
+        <pctVal>-0.09655443545</pctVal>
+        <payoffProfile>N/A</payoffProfile>
+        <assetCat>DFE</assetCat>
+        <issuerCat>CORP</issuerCat>
+        <invCountry>US</invCountry>
+        <isRestrictedSec>N</isRestrictedSec>
+
+        <fairValLevel>2</fairValLevel>
+        <derivativeInfo>
+          <fwdDeriv derivCat="FWD">
+            <counterparties>
+              <counterpartyName>BANK OF AMERICA, N.A.</counterpartyName>
+              <counterpartyLei>B4TYDEB6GKMZO031MB27</counterpartyLei>
+            </counterparties>
+            <amtCurSold>387695.35000000</amtCurSold>
+            <curSold>USD</curSold>
+            <amtCurPur>2198000.00000000</amtCurPur>
+            <curPur>BRL</curPur>
+            <settlementDt>2025-01-03</settlementDt>
+            <unrealizedAppr>-10122.94000000</unrealizedAppr>
+          </fwdDeriv>
+        </derivativeInfo>
+        <securityLending>
+          <isCashCollateral>N</isCashCollateral>
+          <isNonCashCollateral>N</isNonCashCollateral>
+          <isLoanByFund>N</isLoanByFund>
+        </securityLending>
+      </invstOrSec>
+      <invstOrSec>
+        <name>EUREX DEUTSCHLAND</name>
+        <lei>N/A</lei>
+        <title>EURO-SCHATZ FUT DEC24 DUZ4</title>
+        <cusip>N/A</cusip>
+        <identifiers>
+          <isin value="DE000F0Q7BW2"/>
+        </identifiers>
+        <balance>44.00000000</balance>
+        <units>NC</units>
+        <currencyConditional curCd="EUR" exchangeRt="0.91932889"/>
+        <valUSD>-12720.16000000</valUSD>
+        <pctVal>-0.12132719029</pctVal>
+        <payoffProfile>N/A</payoffProfile>
+        <assetCat>DIR</assetCat>
+        <issuerCat>CORP</issuerCat>
+        <invCountry>DE</invCountry>
+        <isRestrictedSec>N</isRestrictedSec>
+
+        <fairValLevel>1</fairValLevel>
+        <derivativeInfo>
+          <futrDeriv derivCat="FUT">
+            <counterparties>
+              <counterpartyName>EUREX DEUTSCHLAND</counterpartyName>
+              <counterpartyLei>N/A</counterpartyLei>
+            </counterparties>
+            <payOffProf>Long</payOffProf>
+            <descRefInstrmnt>
+              <otherRefInst>
+                <issuerName>GERMANY FEDERAL REPUBLIC OF</issuerName>
+                <issueTitle>EURO-SCHATZ FUT UNDERLYING GENERIC IV FOR FUTURES TRADING</issueTitle>
+                <identifiers>
+                  <other otherDesc="Internal" value="093992HT5"/>
+                </identifiers>
+              </otherRefInst>
+            </descRefInstrmnt>
+            <expDate>2024-12-06</expDate>
+            <notionalAmt>5143572.12000000</notionalAmt>
+            <curCd>EUR</curCd>
+            <unrealizedAppr>-12720.16000000</unrealizedAppr>
+          </futrDeriv>
+        </derivativeInfo>
+        <securityLending>
+          <isCashCollateral>N</isCashCollateral>
+          <isNonCashCollateral>N</isNonCashCollateral>
+          <isLoanByFund>N</isLoanByFund>
+        </securityLending>
+      </invstOrSec>
+      <invstOrSec>
+        <name>ISHARES TR</name>
+        <lei>549300G3FWQPUM47D181</lei>
+        <title>iShares MSCI EAFE ETF</title>
+        <cusip>464287465</cusip>
+        <identifiers>
+          <isin value="US4642874659"/>
+        </identifiers>
+        <balance>5146.00000000</balance>
+        <units>NS</units>
+        <curCd>USD</curCd>
+        <valUSD>407666.12000000</valUSD>
+        <pctVal>3.888393299833</pctVal>
+        <payoffProfile>Long</payoffProfile>
+        <assetCat>EC</assetCat>
+        <issuerCat>RF</issuerCat>
+        <invCountry>US</invCountry>
+        <isRestrictedSec>N</isRestrictedSec>
+
+        <fairValLevel>1</fairValLevel>
+        <securityLending>
+          <isCashCollateral>N</isCashCollateral>
+          <isNonCashCollateral>N</isNonCashCollateral>
+          <isLoanByFund>N</isLoanByFund>
+        </securityLending>
+      </invstOrSec>
+      <invstOrSec>
+        <name>HSBC BANK USA NA</name>
+        <lei>1IE8VN30JCEQV1H4R804</lei>
+        <title>FX Forward: GBP/USD settle 2024-12-18</title>
+        <cusip>N/A</cusip>
+        <identifiers>
+          <other otherDesc="Internal FX transaction ID" value="30967"/>
+        </identifiers>
+        <balance>1.00000000</balance>
+        <units>NC</units>
+        <curCd>N/A</curCd>
+        <valUSD>-11798.75000000</valUSD>
+        <pctVal>-0.11253861480</pctVal>
+        <payoffProfile>N/A</payoffProfile>
+        <assetCat>DFE</assetCat>
+        <issuerCat>CORP</issuerCat>
+        <invCountry>US</invCountry>
+        <isRestrictedSec>N</isRestrictedSec>
+
+        <fairValLevel>2</fairValLevel>
+        <derivativeInfo>
+          <fwdDeriv derivCat="FWD">
+            <counterparties>
+              <counterpartyName>HSBC BANK USA NA</counterpartyName>
+              <counterpartyLei>1IE8VN30JCEQV1H4R804</counterpartyLei>
+            </counterparties>
+            <amtCurSold>559766.99000000</amtCurSold>
+            <curSold>USD</curSold>
+            <amtCurPur>425000.00000000</amtCurPur>
+            <curPur>GBP</curPur>
+            <settlementDt>2024-12-18</settlementDt>
+            <unrealizedAppr>-11798.75000000</unrealizedAppr>
+          </fwdDeriv>
+        </derivativeInfo>
+        <securityLending>
+          <isCashCollateral>N</isCashCollateral>
+          <isNonCashCollateral>N</isNonCashCollateral>
+          <isLoanByFund>N</isLoanByFund>
+        </securityLending>
+      </invstOrSec>
+      <invstOrSec>
+        <name>BANK OF AMERICA, N.A.</name>
+        <lei>B4TYDEB6GKMZO031MB27</lei>
+        <title>FX Forward: KRW/USD settle 2024-12-18</title>
+        <cusip>N/A</cusip>
+        <identifiers>
+          <other otherDesc="Internal FX transaction ID" value="30955"/>
+        </identifiers>
+        <balance>1.00000000</balance>
+        <units>NC</units>
+        <curCd>N/A</curCd>
+        <valUSD>-7200.64000000</valUSD>
+        <pctVal>-0.06868100869</pctVal>
+        <payoffProfile>N/A</payoffProfile>
+        <assetCat>DFE</assetCat>
+        <issuerCat>CORP</issuerCat>
+        <invCountry>US</invCountry>
+        <isRestrictedSec>N</isRestrictedSec>
+
+        <fairValLevel>2</fairValLevel>
+        <derivativeInfo>
+          <fwdDeriv derivCat="FWD">
+            <counterparties>
+              <counterpartyName>BANK OF AMERICA, N.A.</counterpartyName>
+              <counterpartyLei>B4TYDEB6GKMZO031MB27</counterpartyLei>
+            </counterparties>
+            <amtCurSold>218480.43000000</amtCurSold>
+            <curSold>USD</curSold>
+            <amtCurPur>290000000.00000000</amtCurPur>
+            <curPur>KRW</curPur>
+            <settlementDt>2024-12-18</settlementDt>
+            <unrealizedAppr>-7200.64000000</unrealizedAppr>
+          </fwdDeriv>
+        </derivativeInfo>
+        <securityLending>
+          <isCashCollateral>N</isCashCollateral>
+          <isNonCashCollateral>N</isNonCashCollateral>
+          <isLoanByFund>N</isLoanByFund>
+        </securityLending>
+      </invstOrSec>
+      <invstOrSec>
+        <name>Fidelity Revere Street Trust</name>
+        <lei>549300BDV45LJNXBZC55</lei>
+        <title>Fidelity Cash Central Fund</title>
+        <cusip>31635A105</cusip>
+        <identifiers>
+          <isin value="US31635A1051"/>
+        </identifiers>
+        <balance>7815965.85100000</balance>
+        <units>NS</units>
+        <curCd>USD</curCd>
+        <valUSD>7817529.04000000</valUSD>
+        <pctVal>74.56500810121</pctVal>
+        <payoffProfile>Long</payoffProfile>
+        <assetCat>STIV</assetCat>
+        <issuerCat>RF</issuerCat>
+        <invCountry>US</invCountry>
+        <isRestrictedSec>N</isRestrictedSec>
+
+        <fairValLevel>1</fairValLevel>
+        <securityLending>
+          <isCashCollateral>N</isCashCollateral>
+          <isNonCashCollateral>N</isNonCashCollateral>
+          <isLoanByFund>N</isLoanByFund>
+        </securityLending>
+      </invstOrSec>
+      <invstOrSec>
+        <name>VANGUARD WORLD FDS</name>
+        <lei>N/A</lei>
+        <title>Vanguard World Fund: Vanguard Consumer Staples Index Fund; ETF Shares</title>
+        <cusip>92204A207</cusip>
+        <identifiers>
+          <isin value="US92204A2078"/>
+        </identifiers>
+        <balance>1122.00000000</balance>
+        <units>NS</units>
+        <curCd>USD</curCd>
+        <valUSD>237920.10000000</valUSD>
+        <pctVal>2.269325012183</pctVal>
+        <payoffProfile>Long</payoffProfile>
+        <assetCat>EC</assetCat>
+        <issuerCat>RF</issuerCat>
+        <invCountry>US</invCountry>
+        <isRestrictedSec>N</isRestrictedSec>
+
+        <fairValLevel>1</fairValLevel>
+        <securityLending>
+          <isCashCollateral>N</isCashCollateral>
+          <isNonCashCollateral>N</isNonCashCollateral>
+          <isLoanByFund>N</isLoanByFund>
+        </securityLending>
+      </invstOrSec>
+      <invstOrSec>
+        <name>CHICAGO BOARD OPTIONS EXCHANGE</name>
+        <lei>N/A</lei>
+        <title>iShares MSCI China ETF CALL 51 11/15/2024</title>
+        <cusip>N/A</cusip>
+        <identifiers>
+          <ticker value="MCHI11C51"/>
+        </identifiers>
+        <balance>100.00000000</balance>
+        <units>NC</units>
+        <curCd>USD</curCd>
+        <valUSD>10500.00000000</valUSD>
+        <pctVal>0.100150902037</pctVal>
+        <payoffProfile>N/A</payoffProfile>
+        <assetCat>DE</assetCat>
+        <issuerCat>CORP</issuerCat>
+        <invCountry>US</invCountry>
+        <isRestrictedSec>N</isRestrictedSec>
+
+        <fairValLevel>1</fairValLevel>
+        <derivativeInfo>
+          <optionSwaptionWarrantDeriv derivCat="OPT">
+            <counterparties>
+              <counterpartyName>CHICAGO BOARD OPTIONS EXCHANGE</counterpartyName>
+              <counterpartyLei>N/A</counterpartyLei>
+            </counterparties>
+            <putOrCall>Call</putOrCall>
+            <writtenOrPur>Purchased</writtenOrPur>
+            <descRefInstrmnt>
+              <otherRefInst>
+                <issuerName>ISHARES TR</issuerName>
+                <issueTitle>iShares MSCI China ETF</issueTitle>
+                <identifiers>
+                  <cusip value="46429B671"/>
+                </identifiers>
+              </otherRefInst>
+            </descRefInstrmnt>
+            <shareNo>100.00000000</shareNo>
+            <exercisePrice>51.00000000</exercisePrice>
+            <exercisePriceCurCd>USD</exercisePriceCurCd>
+            <expDt>2024-11-15</expDt>
+            <delta>XXXX</delta>
+            <unrealizedAppr>-7722.69000000</unrealizedAppr>
+          </optionSwaptionWarrantDeriv>
+        </derivativeInfo>
+        <securityLending>
+          <isCashCollateral>N</isCashCollateral>
+          <isNonCashCollateral>N</isNonCashCollateral>
+          <isLoanByFund>N</isLoanByFund>
+        </securityLending>
+      </invstOrSec>
+      <invstOrSec>
+        <name>UST BILLS</name>
+        <lei>254900HROIFWPRGM1V77</lei>
+        <title>UST BILLS 0% 11/14/2024</title>
+        <cusip>912797LD7</cusip>
+        <identifiers>
+          <isin value="US912797LD70"/>
+        </identifiers>
+        <balance>130000.00000000</balance>
+        <units>PA</units>
+        <curCd>USD</curCd>
+        <valUSD>129782.34000000</valUSD>
+        <pctVal>1.237887468531</pctVal>
+        <payoffProfile>Long</payoffProfile>
+        <assetCat>DBT</assetCat>
+        <issuerCat>UST</issuerCat>
+        <invCountry>US</invCountry>
+        <isRestrictedSec>N</isRestrictedSec>
+
+        <fairValLevel>2</fairValLevel>
+        <debtSec>
+          <maturityDt>2024-11-14</maturityDt>
+          <couponKind>Fixed</couponKind>
+          <annualizedRt>0.00000000</annualizedRt>
+          <isDefault>N</isDefault>
+          <areIntrstPmntsInArrs>N</areIntrstPmntsInArrs>
+          <isPaidKind>N</isPaidKind>
+        </debtSec>
+        <securityLending>
+          <isCashCollateral>N</isCashCollateral>
+          <isNonCashCollateral>N</isNonCashCollateral>
+          <isLoanByFund>N</isLoanByFund>
+        </securityLending>
+      </invstOrSec>
+      <invstOrSec>
+        <name>HSBC BANK USA NA</name>
+        <lei>1IE8VN30JCEQV1H4R804</lei>
+        <title>FX Forward: JPY/USD settle 2024-12-18</title>
+        <cusip>N/A</cusip>
+        <identifiers>
+          <other otherDesc="Internal FX transaction ID" value="30964"/>
+        </identifiers>
+        <balance>1.00000000</balance>
+        <units>NC</units>
+        <curCd>N/A</curCd>
+        <valUSD>-72689.00000000</valUSD>
+        <pctVal>-0.69332084935</pctVal>
+        <payoffProfile>N/A</payoffProfile>
+        <assetCat>DFE</assetCat>
+        <issuerCat>CORP</issuerCat>
+        <invCountry>US</invCountry>
+        <isRestrictedSec>N</isRestrictedSec>
+
+        <fairValLevel>2</fairValLevel>
+        <derivativeInfo>
+          <fwdDeriv derivCat="FWD">
+            <counterparties>
+              <counterpartyName>HSBC BANK USA NA</counterpartyName>
+              <counterpartyLei>1IE8VN30JCEQV1H4R804</counterpartyLei>
+            </counterparties>
+            <amtCurSold>1151945.58000000</amtCurSold>
+            <curSold>USD</curSold>
+            <amtCurPur>163000000.00000000</amtCurPur>
+            <curPur>JPY</curPur>
+            <settlementDt>2024-12-18</settlementDt>
+            <unrealizedAppr>-72689.00000000</unrealizedAppr>
+          </fwdDeriv>
+        </derivativeInfo>
+        <securityLending>
+          <isCashCollateral>N</isCashCollateral>
+          <isNonCashCollateral>N</isNonCashCollateral>
+          <isLoanByFund>N</isLoanByFund>
+        </securityLending>
+      </invstOrSec>
+      <invstOrSec>
+        <name>SINGAPORE EXCHANGE DERIVATIVES CLEARING LTD</name>
+        <lei>N/A</lei>
+        <title>10YR MINI JGB FUT DEC24 BJZ4</title>
+        <cusip>N/A</cusip>
+        <identifiers>
+          <isin value="SGXDB1326865"/>
+        </identifiers>
+        <balance>-30.00000000</balance>
+        <units>NC</units>
+        <currencyConditional curCd="JPY" exchangeRt="151.94000000"/>
+        <valUSD>-3458.18000000</valUSD>
+        <pctVal>-0.03298474727</pctVal>
+        <payoffProfile>N/A</payoffProfile>
+        <assetCat>DIR</assetCat>
+        <issuerCat>CORP</issuerCat>
+        <invCountry>SG</invCountry>
+        <isRestrictedSec>N</isRestrictedSec>
+
+        <fairValLevel>1</fairValLevel>
+        <derivativeInfo>
+          <futrDeriv derivCat="FUT">
+            <counterparties>
+              <counterpartyName>SINGAPORE EXCHANGE DERIVATIVES CLEARING LTD</counterpartyName>
+              <counterpartyLei>N/A</counterpartyLei>
+            </counterparties>
+            <payOffProf>Short</payOffProf>
+            <descRefInstrmnt>
+              <otherRefInst>
+                <issuerName>JAPAN GOVERNMENT OF</issuerName>
+                <issueTitle>JPN 10Y BOND FUT UNDERLYING GENERIC IV FOR FUTURES TRADING</issueTitle>
+                <identifiers>
+                  <other otherDesc="Internal" value="473999MK3"/>
+                </identifiers>
+              </otherRefInst>
+            </descRefInstrmnt>
+            <expDate>2024-12-12</expDate>
+            <notionalAmt>-2887547.76000000</notionalAmt>
+            <curCd>JPY</curCd>
+            <unrealizedAppr>-3458.18000000</unrealizedAppr>
+          </futrDeriv>
+        </derivativeInfo>
+        <securityLending>
+          <isCashCollateral>N</isCashCollateral>
+          <isNonCashCollateral>N</isNonCashCollateral>
+          <isLoanByFund>N</isLoanByFund>
+        </securityLending>
+      </invstOrSec>
+      <invstOrSec>
+        <name>UST BILLS</name>
+        <lei>254900HROIFWPRGM1V77</lei>
+        <title>UST BILLS 0% 12/26/2024</title>
+        <cusip>912796ZV4</cusip>
+        <identifiers>
+          <isin value="US912796ZV40"/>
+        </identifiers>
+        <balance>30000.00000000</balance>
+        <units>PA</units>
+        <curCd>USD</curCd>
+        <valUSD>29790.59000000</valUSD>
+        <pctVal>0.284148043879</pctVal>
+        <payoffProfile>Long</payoffProfile>
+        <assetCat>DBT</assetCat>
+        <issuerCat>UST</issuerCat>
+        <invCountry>US</invCountry>
+        <isRestrictedSec>N</isRestrictedSec>
+
+        <fairValLevel>2</fairValLevel>
+        <debtSec>
+          <maturityDt>2024-12-26</maturityDt>
+          <couponKind>Fixed</couponKind>
+          <annualizedRt>0.00000000</annualizedRt>
+          <isDefault>N</isDefault>
+          <areIntrstPmntsInArrs>N</areIntrstPmntsInArrs>
+          <isPaidKind>N</isPaidKind>
+        </debtSec>
+        <securityLending>
+          <isCashCollateral>N</isCashCollateral>
+          <isNonCashCollateral>N</isNonCashCollateral>
+          <isLoanByFund>N</isLoanByFund>
+        </securityLending>
+      </invstOrSec>
+      <invstOrSec>
+        <name>BARCLAYS BANK PLC</name>
+        <lei>G5GSEF7VJP5I7OUK5573</lei>
+        <title>BPLC SWAP CDS 12/20/29 ITALY B</title>
+        <cusip>N/A</cusip>
+        <identifiers>
+          <other otherDesc="Bloomberg" value="COSP9H001A"/>
+        </identifiers>
+        <balance>650000.00000000</balance>
+        <units>NC</units>
+        <curCd>USD</curCd>
+        <valUSD>-13253.11000000</valUSD>
+        <pctVal>-0.12641056393</pctVal>
+        <payoffProfile>N/A</payoffProfile>
+        <assetCat>DCR</assetCat>
+        <issuerCat>CORP</issuerCat>
+        <invCountry>GB</invCountry>
+        <isRestrictedSec>N</isRestrictedSec>
+
+        <fairValLevel>2</fairValLevel>
+        <derivativeInfo>
+          <swapDeriv derivCat="SWP">
+            <counterparties>
+              <counterpartyName>BARCLAYS BANK PLC</counterpartyName>
+              <counterpartyLei>G5GSEF7VJP5I7OUK5573</counterpartyLei>
+            </counterparties>
+            <descRefInstrmnt>
+              <otherRefInst>
+                <issuerName>ITALY REPUBLIC OF</issuerName>
+                <issueTitle>ITALY REPUBLIC OF 2.375% 10/17/2024</issueTitle>
+                <identifiers>
+                  <cusip value="465410BX5"/>
+                </identifiers>
+              </otherRefInst>
+            </descRefInstrmnt>
+            <swapFlag>Y</swapFlag>
+            <fixedRecDesc amount="0.00000000" curCd="USD" fixedOrFloating="Fixed" fixedRt="0.00000000"/>
+            <fixedPmntDesc amount="0.00000000" curCd="USD" fixedOrFloating="Fixed" fixedRt="0.01000000"/>
+            <terminationDt>2029-12-20</terminationDt>
+            <upfrontPmnt>0.00000000</upfrontPmnt>
+            <pmntCurCd>USD</pmntCurCd>
+            <upfrontRcpt>11035.24000000</upfrontRcpt>
+            <rcptCurCd>USD</rcptCurCd>
+            <notionalAmt>650000.00000000</notionalAmt>
+            <curCd>USD</curCd>
+            <unrealizedAppr>-2217.87000000</unrealizedAppr>
+          </swapDeriv>
+        </derivativeInfo>
+        <securityLending>
+          <isCashCollateral>N</isCashCollateral>
+          <isNonCashCollateral>N</isNonCashCollateral>
+          <isLoanByFund>N</isLoanByFund>
+        </securityLending>
+      </invstOrSec>
+      <invstOrSec>
+        <name>ISHARES TR</name>
+        <lei>549300G3FWQPUM47D181</lei>
+        <title>iShares Russell 2000 ETF</title>
+        <cusip>464287655</cusip>
+        <identifiers>
+          <isin value="US4642876555"/>
+        </identifiers>
+        <balance>2768.00000000</balance>
+        <units>NS</units>
+        <curCd>USD</curCd>
+        <valUSD>602759.68000000</valUSD>
+        <pctVal>5.749231015621</pctVal>
+        <payoffProfile>Long</payoffProfile>
+        <assetCat>EC</assetCat>
+        <issuerCat>RF</issuerCat>
+        <invCountry>US</invCountry>
+        <isRestrictedSec>N</isRestrictedSec>
+
+        <fairValLevel>1</fairValLevel>
+        <securityLending>
+          <isCashCollateral>N</isCashCollateral>
+          <isNonCashCollateral>N</isNonCashCollateral>
+          <isLoanByFund>N</isLoanByFund>
+        </securityLending>
+      </invstOrSec>
+      <invstOrSec>
+        <name>CHICAGO BOARD OPTIONS EXCHANGE</name>
+        <lei>N/A</lei>
+        <title>IEF FLEX OPTIONS C98 11/15/24</title>
+        <cusip>N/A</cusip>
+        <identifiers>
+          <other otherDesc="Internal" value="KPC378000"/>
+        </identifiers>
+        <balance>-10.00000000</balance>
+        <units>NC</units>
+        <curCd>USD</curCd>
+        <valUSD>-104.48000000</valUSD>
+        <pctVal>-0.00099654916</pctVal>
+        <payoffProfile>N/A</payoffProfile>
+        <assetCat>DE</assetCat>
+        <issuerCat>CORP</issuerCat>
+        <invCountry>US</invCountry>
+        <isRestrictedSec>N</isRestrictedSec>
+
+        <fairValLevel>2</fairValLevel>
+        <derivativeInfo>
+          <optionSwaptionWarrantDeriv derivCat="OPT">
+            <counterparties>
+              <counterpartyName>CHICAGO BOARD OPTIONS EXCHANGE</counterpartyName>
+              <counterpartyLei>N/A</counterpartyLei>
+            </counterparties>
+            <putOrCall>Call</putOrCall>
+            <writtenOrPur>Written</writtenOrPur>
+            <descRefInstrmnt>
+              <otherRefInst>
+                <issuerName>ISHARES TR</issuerName>
+                <issueTitle>iShares 7-10 Year Treasury Bond ETF</issueTitle>
+                <identifiers>
+                  <cusip value="464287440"/>
+                </identifiers>
+              </otherRefInst>
+            </descRefInstrmnt>
+            <shareNo>100.00000000</shareNo>
+            <exercisePrice>98.00000000</exercisePrice>
+            <exercisePriceCurCd>USD</exercisePriceCurCd>
+            <expDt>2024-11-15</expDt>
+            <delta>XXXX</delta>
+            <unrealizedAppr>1393.20000000</unrealizedAppr>
+          </optionSwaptionWarrantDeriv>
+        </derivativeInfo>
+        <securityLending>
+          <isCashCollateral>N</isCashCollateral>
+          <isNonCashCollateral>N</isNonCashCollateral>
+          <isLoanByFund>N</isLoanByFund>
+        </securityLending>
+      </invstOrSec>
+      <invstOrSec>
+        <name>NEW YORK MERCANTILE EXCHANGE</name>
+        <lei>5493008GFNDTXFPHWI47</lei>
+        <title>WTI CRUDE FUTURE JAN25 CLF5</title>
+        <cusip>N/A</cusip>
+        <identifiers>
+          <ticker value="CLF5"/>
+        </identifiers>
+        <balance>3.00000000</balance>
+        <units>NC</units>
+        <curCd>USD</curCd>
+        <valUSD>-1927.26000000</valUSD>
+        <pctVal>-0.01838255499</pctVal>
+        <payoffProfile>N/A</payoffProfile>
+        <assetCat>DCO</assetCat>
+        <issuerCat>CORP</issuerCat>
+        <invCountry>US</invCountry>
+        <isRestrictedSec>N</isRestrictedSec>
+
+        <fairValLevel>1</fairValLevel>
+        <derivativeInfo>
+          <futrDeriv derivCat="FUT">
+            <counterparties>
+              <counterpartyName>NEW YORK MERCANTILE EXCHANGE</counterpartyName>
+              <counterpartyLei>5493008GFNDTXFPHWI47</counterpartyLei>
+            </counterparties>
+            <payOffProf>Long</payOffProf>
+            <descRefInstrmnt>
+              <otherRefInst>
+                <issuerName>WTI CRUDE</issuerName>
+                <issueTitle>WTI CRUDE</issueTitle>
+                <identifiers>
+                  <other otherDesc="Internal" value="18B99H229"/>
+                </identifiers>
+              </otherRefInst>
+            </descRefInstrmnt>
+            <expDate>2024-12-19</expDate>
+            <notionalAmt>208357.26000000</notionalAmt>
+            <curCd>USD</curCd>
+            <unrealizedAppr>-1927.26000000</unrealizedAppr>
+          </futrDeriv>
+        </derivativeInfo>
+        <securityLending>
+          <isCashCollateral>N</isCashCollateral>
+          <isNonCashCollateral>N</isNonCashCollateral>
+          <isLoanByFund>N</isLoanByFund>
+        </securityLending>
+      </invstOrSec>
+    </invstOrSecs>
+  </formData>
+</edgarSubmission>

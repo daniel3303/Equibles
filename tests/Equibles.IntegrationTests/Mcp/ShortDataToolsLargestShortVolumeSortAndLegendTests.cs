@@ -6,9 +6,11 @@ using Equibles.Finra.Data.Models;
 using Equibles.Finra.Mcp.Tools;
 using Equibles.Finra.Repositories;
 using Equibles.IntegrationTests.Helpers;
+using Equibles.Mcp.Contracts;
 using Equibles.Prices.Repositories;
 using Equibles.Sec.Repositories;
 using Microsoft.Extensions.Caching.Memory;
+using NSubstitute;
 using Xunit;
 
 namespace Equibles.IntegrationTests.Mcp;
@@ -22,7 +24,7 @@ namespace Equibles.IntegrationTests.Mcp;
 [Collection(ParadeDbCollection.Name)]
 public class ShortDataToolsLargestShortVolumeSortAndLegendTests : ParadeDbMcpTestBase
 {
-    private ShortDataTools Sut() =>
+    private ShortDataTools Sut(IListedProductNameSource productNames = null) =>
         new(
             new DailyShortVolumeRepository(DbContext),
             new ShortInterestRepository(DbContext),
@@ -40,7 +42,8 @@ public class ShortDataToolsLargestShortVolumeSortAndLegendTests : ParadeDbMcpTes
             new MemoryCache(new MemoryCacheOptions()),
             estimateSources: [],
             ErrorManager,
-            NullLogger<ShortDataTools>()
+            NullLogger<ShortDataTools>(),
+            productNameSource: productNames
         );
 
     public ShortDataToolsLargestShortVolumeSortAndLegendTests(ParadeDbFixture fixture)
@@ -92,6 +95,70 @@ public class ShortDataToolsLargestShortVolumeSortAndLegendTests : ParadeDbMcpTes
         var result = await Sut().GetLargestShortVolume();
 
         result.Should().Contain("| RGBP | Regen BioPharma Inc |");
+    }
+
+    private EquityIssuer AddFund(string ticker)
+    {
+        EquityIssuer fund = AddStock(ticker, "Shared Fund Trust");
+        Equibles.TestSupport.EquityIssuerSeed.SetReferenceTickers(fund, [ticker]);
+        return fund;
+    }
+
+    // A fund's issuer is the trust of many funds, so a row without a verified product name shows none.
+    [Fact]
+    public async Task LargestShortVolume_ReferenceLines_CarryTheVerifiedProductNameOrNone()
+    {
+        var named = AddFund("FUND");
+        var blank = AddFund("BLNK");
+        var unverified = AddFund("UNVR");
+        var nextPage = AddFund("NEXT");
+        AddVolume(AddStock("RGBP", "Regen BioPharma Inc"), 5_000_000, 8_000_000);
+        AddVolume(named, 4_000_000, 8_000_000);
+        AddVolume(blank, 3_000_000, 8_000_000);
+        AddVolume(unverified, 2_000_000, 8_000_000);
+        AddVolume(nextPage, 1_000_000, 8_000_000);
+        await DbContext.SaveChangesAsync();
+        var asked = new List<IReadOnlyCollection<Guid>>();
+        var source = Substitute.For<IListedProductNameSource>();
+        source
+            .ResolveExchangeTraded(
+                Arg.Do<IReadOnlyCollection<Guid>>(asked.Add),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(
+                new Dictionary<Guid, string>
+                {
+                    [named.Presentation.Listing.Id] = "Growth | Income ETF",
+                    [blank.Presentation.Listing.Id] = " ",
+                }
+            );
+
+        var result = await Sut(source).GetLargestShortVolume(maxResults: 4);
+
+        result.Should().Contain("| RGBP | Regen BioPharma Inc |");
+        result.Should().Contain("| FUND | Growth \\| Income ETF |");
+        result.Should().Contain("| BLNK | - |");
+        result.Should().Contain("| UNVR | - |");
+        result.Should().NotContain("Shared Fund Trust");
+        asked
+            .Should()
+            .ContainSingle()
+            .Which.Should()
+            .BeEquivalentTo(
+                new[] { named, blank, unverified }.Select(fund => fund.Presentation.Listing.Id)
+            );
+    }
+
+    [Fact]
+    public async Task LargestShortVolume_WithoutAProductNameSource_ReferenceLinesShowNoName()
+    {
+        AddVolume(AddFund("FUND"), 4_000_000, 8_000_000);
+        await DbContext.SaveChangesAsync();
+
+        var result = await Sut().GetLargestShortVolume();
+
+        result.Should().Contain("| FUND | - |");
+        result.Should().NotContain("Shared Fund Trust");
     }
 
     [Fact]

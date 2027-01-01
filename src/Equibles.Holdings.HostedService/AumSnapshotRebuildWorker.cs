@@ -221,7 +221,7 @@ public class AumSnapshotRebuildWorker : BackgroundService
         var snapshotQuarters = await dbContext
             .Set<AumQuarterlySnapshot>()
             .CountAsync(cancellationToken);
-        // RebuildQuarter also materialises stock, exact-listing and holder activity, so a
+        // RebuildQuarter also materialises stock, exact-listing, ranking and holder activity, so a
         // quarter isn't fully covered until every snapshot family exists for it. Otherwise a
         // newly-added snapshot
         // table would never backfill once AUM is complete.
@@ -241,21 +241,28 @@ public class AumSnapshotRebuildWorker : BackgroundService
             .Select(s => s.ReportDate)
             .Distinct()
             .CountAsync(cancellationToken);
+        // A stamp, not the rows: a quarter can rank nothing. One of notices alone holds no position.
+        var rankingQuarters = await dbContext
+            .Set<AumQuarterlySnapshot>()
+            .Where(s => s.RankedAt != null && s.PositionCount > 0)
+            .CountAsync(cancellationToken);
         if (
             snapshotQuarters >= form13FQuarters
             && activityQuarters >= form13FQuarters
             && holderQuarters >= form13FQuarters
             && listingQuarters >= form13FQuarters
+            && rankingQuarters >= form13FQuarters
         )
         {
             return;
         }
 
         _logger.LogInformation(
-            "Holdings snapshot coverage incomplete (AUM {Snapshots}, activity {Activity}, listing {ListingQuarters}, holder {HolderQuarters} of {Form13FQuarters} 13F quarters) — running backfill with {Timeout}s command timeout",
+            "Holdings snapshot coverage incomplete (AUM {Snapshots}, activity {Activity}, listing {ListingQuarters}, ranking {RankingQuarters}, holder {HolderQuarters} of {Form13FQuarters} 13F quarters) — running backfill with {Timeout}s command timeout",
             snapshotQuarters,
             activityQuarters,
             listingQuarters,
+            rankingQuarters,
             holderQuarters,
             form13FQuarters,
             BackfillCommandTimeout.TotalSeconds

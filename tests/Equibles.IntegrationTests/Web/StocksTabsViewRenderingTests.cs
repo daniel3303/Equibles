@@ -315,5 +315,110 @@ public class StocksTabsViewRenderingTests
         html.Should().Contain("Microsoft Corp", "the tab lists the holding");
         html.Should().Contain("594918104", "the tab lists the holding CUSIP");
         html.Should().Contain("Fund Holdings", "the section tab is labelled");
+        html.Should().NotContain("Debt terms", "no listed position states any");
+        html.Should().Contain("terms have not been read for any of the rows shown");
+    }
+
+    [Fact]
+    public async Task GetStocksFundHoldings_WithAStatedDebtSection_RendersItsEncodedTerms()
+    {
+        await _fixture.ResetAndSeedAsync(async db =>
+        {
+            EquityIssuer stock = Equibles.TestSupport.EquityIssuerSeed.Create(
+                Cik: "0000320193",
+                Ticker: Ticker,
+                Name: "Apple Inc."
+            );
+            db.Add(stock);
+            db.Add(
+                new NportFiling
+                {
+                    EquityIssuerId = stock.Id,
+                    AccessionNumber = "0000036405-25-000003",
+                    FilingDate = new DateOnly(2025, 1, 31),
+                    ReportPeriodDate = new DateOnly(2024, 12, 31),
+                    ReportPeriodEnd = new DateOnly(2025, 12, 31),
+                    Holdings =
+                    [
+                        new NportHolding
+                        {
+                            Name = "Filed loan",
+                            ValueUsd = 2m,
+                            DebtSectionStated = true,
+                            DebtCouponKind = "<b>x</b>",
+                            DebtAnnualizedRate = 0.750m,
+                            DebtInDefault = true,
+                        },
+                        new NportHolding
+                        {
+                            Name = "Plain share",
+                            ValueUsd = 1m,
+                            DebtSectionStated = false,
+                        },
+                    ],
+                }
+            );
+            await Task.CompletedTask;
+        });
+
+        var html = await _fixture.Client.GetStringAsync($"/stocks/{Ticker}/fund-holdings");
+
+        html.Should().Contain("Debt terms</th>");
+        html.Should()
+            .Contain(
+                "maturity unknown, coupon &lt;b&gt;x&lt;/b&gt;, annualized rate 0.75%, default Y, arrears unknown, in kind unknown"
+            );
+        html.Should().Contain("no debt section");
+        html.Should().NotContain("have not been read");
+    }
+
+    [Fact]
+    public async Task GetStocksFundHoldings_ReadAndUnreadRowsTogether_SaysWhichIsWhich()
+    {
+        await _fixture.ResetAndSeedAsync(async db =>
+        {
+            EquityIssuer stock = Equibles.TestSupport.EquityIssuerSeed.Create(
+                Cik: "0000320193",
+                Ticker: Ticker,
+                Name: "Apple Inc."
+            );
+            db.Add(stock);
+            db.Add(
+                new NportFiling
+                {
+                    EquityIssuerId = stock.Id,
+                    AccessionNumber = "0000036405-25-000004",
+                    FilingDate = new DateOnly(2025, 1, 31),
+                    ReportPeriodDate = new DateOnly(2024, 12, 31),
+                    ReportPeriodEnd = new DateOnly(2025, 12, 31),
+                    Holdings =
+                    [
+                        new NportHolding
+                        {
+                            Name = "Plain share",
+                            ValueUsd = 2m,
+                            DebtSectionStated = false,
+                        },
+                        new NportHolding { Name = "Older row", ValueUsd = 1m },
+                    ],
+                }
+            );
+            await Task.CompletedTask;
+        });
+
+        var html = await _fixture.Client.GetStringAsync($"/stocks/{Ticker}/fund-holdings");
+
+        html.Should().Contain("Debt terms</th>");
+        var rows = html.Split("<tr>");
+        rows.Should()
+            .ContainSingle(row => row.Contains("Plain share"))
+            .Which.Should()
+            .Contain("no debt section</td>")
+            .And.NotContain("not read</td>");
+        rows.Should()
+            .ContainSingle(row => row.Contains("Older row"))
+            .Which.Should()
+            .Contain("not read</td>");
+        html.Should().Contain("not been read for 1 of the 2 rows shown");
     }
 }

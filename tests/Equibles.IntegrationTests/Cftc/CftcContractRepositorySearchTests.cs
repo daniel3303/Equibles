@@ -189,4 +189,72 @@ public class CftcContractRepositorySearchTests : ParadeDbMcpTestBase
 
         results.Select(c => c.MarketCode).Should().Contain("088691");
     }
+
+    // A family word is also the standard contract's alias, so the family has to win here or the
+    // micro contract disappears from the search.
+    [Theory]
+    [InlineData("bitcoin", "133741", "133742")]
+    [InlineData("BTC", "133741", "133742")]
+    [InlineData("ethereum", "146021", "146022")]
+    [InlineData("eth", "146021", "146022")]
+    [InlineData("crypto", "133741", "133742", "146021", "146022")]
+    [InlineData("micro bitcoin", "133742")]
+    public async Task Search_CryptoWord_ReturnsStandardAndMicroContracts(
+        string query,
+        params string[] expectedCodes
+    )
+    {
+        await SeedCryptoContracts();
+
+        await using var verify = Fixture.CreateDbContext();
+        var results = await new CftcContractRepository(verify)
+            .Search(query)
+            .AsNoTracking()
+            .ToListAsync();
+
+        results.Select(c => c.MarketCode).Should().BeEquivalentTo(expectedCodes);
+    }
+
+    [Theory]
+    [InlineData("bitcoin", "133741")]
+    [InlineData("micro bitcoin", "133742")]
+    [InlineData("ethereum", "146021")]
+    [InlineData("micro ether", "146022")]
+    public async Task GetByMarketCode_CryptoWord_ResolvesOneContract(
+        string marketCode,
+        string expectedCode
+    )
+    {
+        await SeedCryptoContracts();
+
+        await using var verify = Fixture.CreateDbContext();
+        var results = await new CftcContractRepository(verify)
+            .GetByMarketCode(marketCode)
+            .AsNoTracking()
+            .ToListAsync();
+
+        results.Should().ContainSingle().Which.MarketCode.Should().Be(expectedCode);
+    }
+
+    private async Task SeedCryptoContracts()
+    {
+        (string Code, string Name, CftcContractCategory Category)[] contracts =
+        [
+            ("133741", "Bitcoin (CME)", CftcContractCategory.Crypto),
+            ("133742", "Micro Bitcoin (CME)", CftcContractCategory.Crypto),
+            ("146021", "Ether Cash Settled (CME)", CftcContractCategory.Crypto),
+            ("146022", "Micro Ether (CME)", CftcContractCategory.Crypto),
+            ("088691", "Gold (COMEX)", CftcContractCategory.Metals),
+        ];
+        DbContext.AddRange(
+            contracts.Select(c => new CftcContract
+            {
+                MarketCode = c.Code,
+                MarketName = c.Name,
+                Category = c.Category,
+            })
+        );
+        await DbContext.SaveChangesAsync();
+        DbContext.ChangeTracker.Clear();
+    }
 }

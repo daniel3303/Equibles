@@ -11,7 +11,10 @@ services:
   # renders investor-relations sites that answer plain requests with bot challenges.
   # Keep its CDP endpoint internal: this container receives no secrets or volume mounts.
   cloakbrowser:
-    image: cloakhq/cloakbrowser:0.3.31@sha256:61dee1b490ee8f74b040bc02c3d5384c7f64420b87ccaa26a33f213d07df3f73
+    # Pin the digest of the multi-platform index, never of one platform's image: that one overrides
+    # platform selection, so ARM64 hosts get the AMD64 image and the worker never starts (#4771).
+    # `docker buildx imagetools inspect <image>@<digest>` must list linux/amd64 and linux/arm64.
+    image: cloakhq/cloakbrowser:0.3.31@sha256:440907001735f4e2764e614e1b40c40bc0317d34b83c0315897dea443cbe5fcc
     command: ["cloakserve", "--idle-timeout=300"]
     expose:
       - "9222"

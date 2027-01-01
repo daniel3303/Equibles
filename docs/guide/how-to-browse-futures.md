@@ -16,7 +16,8 @@ Use the Futures section of the web portal to view CFTC Commitments of Traders (C
    | **Equity Indices** | S&P 500, Nasdaq, Dow futures |
    | **Interest Rates** | Treasury notes and bonds, eurodollar |
    | **Currencies** | Euro, yen, pound, and other FX futures |
-   | **Other** | Contracts that don't fit the categories above |
+   | **Other** | Contracts that don't fit the other categories |
+   | **Crypto** | Bitcoin, Micro Bitcoin, Ether, Micro Ether |
 
 3. Each row shows the contract code, market name, the latest commercial net and non-commercial net positions, and the report date. Click any contract to open its detail page.
 

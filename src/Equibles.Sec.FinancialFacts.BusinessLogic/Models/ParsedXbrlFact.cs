@@ -16,6 +16,12 @@ public class ParsedXbrlFact
     public string ConsolidatedLei { get; init; }
 
     /// <summary>
+    /// The SEC CIK the fact's context names, dimensioned or not. A combined filing names the filer's there for every
+    /// registrant's facts.
+    /// </summary>
+    public string FilerCik { get; init; }
+
+    /// <summary>
     /// QName prefix of the concept's element (e.g. <c>us-gaap</c>,
     /// <c>dei</c>, <c>srt</c>, <c>ifrs-full</c>, <c>aapl</c>). Preserved
     /// verbatim from the source so filer-extension namespaces survive.
@@ -99,6 +105,19 @@ public class ParsedXbrlFact
 
     /// <summary>The unit the page prints a per-share figure <c>PerShareScale</c> judges in; none for every other fact.</summary>
     public PrintedPerShareUnit PrintedUnit { get; init; }
+
+    /// <summary>
+    /// The ISO codes the page's print of a per-share figure can mean (<c>PrintedPerShareUnitReader</c>). Read only
+    /// for a figure whose unit is not the report's money currency; empty for every other fact and where the page
+    /// prints none.
+    /// </summary>
+    public IReadOnlyCollection<string> PrintedCurrencies { get; set; } = [];
+
+    /// <summary>
+    /// True when that print counts in a hundredth of the currency (12p, 40 cents), whatever <see cref="FiledScale"/>
+    /// already made of it.
+    /// </summary>
+    public bool PrintsMinorUnit { get; set; }
 
     /// <summary>
     /// What an earlier read made of a text whose decimal separator its declared format does not have (<c>1,16</c>
