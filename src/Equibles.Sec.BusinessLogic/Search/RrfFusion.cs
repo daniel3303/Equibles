@@ -13,6 +13,12 @@ public static class RrfFusion
     public static List<Guid> Fuse(IEnumerable<IReadOnlyList<Guid>> rankedLists, int k = DefaultK) =>
         Fuse(rankedLists, k, out _);
 
+    // Different ranks can add up to the same score and still differ in the last bit. Unequal sums lie at
+    // least ten times further apart than this, even in pools of 500.
+    private const double TieTolerance = 1e-12;
+
+    internal static bool Ties(double one, double other) => Math.Abs(one - other) < TieTolerance;
+
     // Keep the actual scores for callers that need to distinguish a tie from adjacent ranks.
     internal static List<Guid> Fuse(
         IEnumerable<IReadOnlyList<Guid>> rankedLists,

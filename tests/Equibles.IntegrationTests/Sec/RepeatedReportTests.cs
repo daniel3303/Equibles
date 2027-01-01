@@ -283,15 +283,36 @@ public partial class RepeatedReportTests : ParadeDbMcpTestBase
         (await Marks()).Should().BeEmpty();
     }
 
-    // Nine stored reports have no text; that they share it says nothing.
-    [Fact]
-    public async Task Save_EmptyTexts_AreNeverOneReport()
+    // Nine stored reports have no text; that they share it says nothing. Neither does white space,
+    // of any kind or length: two reports whose pages gave no words are not known to be one.
+    [Theory]
+    [InlineData("", 1)]
+    [InlineData("\n", 1)]
+    [InlineData(" \t\r\n\n", 1)]
+    [InlineData("\u00a0\u2003\u3000\n", 1)]
+    [InlineData("\u3000", 100_000)]
+    public async Task Save_TextsWithoutAWord_AreNeverOneReport(string blank, int times)
     {
+        var text = string.Concat(Enumerable.Repeat(blank, times));
         await SeedCompany();
-        await Save("", First);
-        await Save("", Later);
+        await Save(text, First);
+        await Save(text, Later);
+        await Mark();
 
         (await Marks()).Should().BeEmpty();
+        (await Listed()).Should().HaveCount(2);
+    }
+
+    [Fact]
+    public async Task Save_WordsAfterLongWhiteSpace_StillProveOneReport()
+    {
+        var space = new string('\u3000', 100_000);
+        await SeedCompany();
+        var first = await Save(space + Text, First);
+        var copy = await Save(space + Text, Later);
+        await Save(space + Corrected, Later.AddDays(1));
+
+        (await Marks()).Should().BeEquivalentTo([(copy, first)]);
     }
 
     [Fact]
@@ -1036,7 +1057,8 @@ public partial class RepeatedReportTests : ParadeDbMcpTestBase
             NullLogger<HybridChunkSearcher>()
         );
 
-        foreach (var symbol in new[] { "XAMS:ADYEN", "ADYEY" })
+        var listingId = _company.Presentation.Listing.Id.ToString();
+        foreach (var symbol in new[] { "XAMS:ADYEN", "ADYEY", listingId })
         {
             (await searcher.Search("annual report revenue", 10, symbol))
                 .Select(chunk => chunk.DocumentId)

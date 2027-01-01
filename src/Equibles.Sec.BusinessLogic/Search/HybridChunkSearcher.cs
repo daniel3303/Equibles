@@ -1052,7 +1052,7 @@ public partial class HybridChunkSearcher
                 !string.IsNullOrEmpty(best.Content)
                 && best.StartLineNumber == hit.StartLineNumber
                 && best.Content == hit.Content;
-            if (samePassage || (scores != null && scores[best.Id] == scores[hit.Id]))
+            if (samePassage || (scores != null && RrfFusion.Ties(scores[best.Id], scores[hit.Id])))
                 winners[group] = hit;
         }
 

@@ -1,4 +1,3 @@
-using System.Security.Cryptography;
 using Equibles.Media.BusinessLogic;
 using Equibles.Media.Repositories;
 using Equibles.Sec.Data.Models;
@@ -11,12 +10,11 @@ namespace Equibles.Sec.HostedService.Services;
 
 /// <summary>
 /// Finds the stored copies of one European report and records which one stands for the others
-/// (<see cref="RepeatedReport"/>). A new link requires equal texts at a common readable version.
+/// (<see cref="RepeatedReport"/>). A new link requires equal texts, not blank, at a common readable version.
 /// A link retained across a rewrite still records the original comparison.
 /// </summary>
 public class RepeatedReportMarker
 {
-    private static readonly byte[] EmptyDigest = SHA256.HashData(Array.Empty<byte>());
     private readonly RepeatedReportRepository _repeatedReports;
     private readonly FileRepository _files;
     private readonly IFileManager _fileManager;
@@ -365,8 +363,8 @@ public class RepeatedReportMarker
         return digests;
     }
 
-    // Null when the text cannot be read: an unreadable older copy must not refuse the document being saved,
-    // and the next pass compares it again.
+    // Null when the text is blank or cannot be read: an unreadable older copy must not refuse the document
+    // being saved, and the next pass compares it again.
     internal async Task<string> ReadDigest(Guid contentId, CancellationToken cancellationToken)
     {
         var file = await _files
@@ -381,8 +379,7 @@ public class RepeatedReportMarker
         try
         {
             await using var text = await _fileManager.OpenRead(file);
-            var digest = await SHA256.HashDataAsync(text, cancellationToken);
-            return digest.AsSpan().SequenceEqual(EmptyDigest) ? null : Convert.ToHexString(digest);
+            return await EsefReportContent.Digest(text, cancellationToken);
         }
         catch (Exception exception) when (exception is IOException or InvalidDataException)
         {

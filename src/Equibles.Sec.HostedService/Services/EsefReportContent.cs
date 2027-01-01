@@ -1,3 +1,5 @@
+using System.Buffers;
+using System.Security.Cryptography;
 using System.Text;
 using Equibles.Core.Documents;
 using Equibles.Sec.BusinessLogic;
@@ -12,19 +14,41 @@ public static class EsefReportContent
 {
     // Most reports start with printable ASCII. Stop at the first non-space without
     // materializing a second, potentially very large, copy of the text.
-    internal static bool IsBlank(ReadOnlySpan<byte> content)
+    internal static bool IsBlank(ReadOnlySpan<byte> content) => SkipWhiteSpace(content).IsEmpty;
+
+    private static ReadOnlySpan<byte> SkipWhiteSpace(ReadOnlySpan<byte> content)
     {
-        while (!content.IsEmpty)
-        {
-            if (
-                Rune.DecodeFromUtf8(content, out var rune, out var length)
-                    != System.Buffers.OperationStatus.Done
-                || !Rune.IsWhiteSpace(rune)
-            )
-                return false;
+        while (
+            Rune.DecodeFromUtf8(content, out var rune, out var length) == OperationStatus.Done
+            && Rune.IsWhiteSpace(rune)
+        )
             content = content[length..];
+        return content;
+    }
+
+    /// <summary>
+    /// The SHA-256 of a UTF-8 text, or null when it is blank: that two reports share such a text says
+    /// nothing about them.
+    /// </summary>
+    internal static async Task<string> Digest(Stream text, CancellationToken cancellationToken)
+    {
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        var buffer = new byte[64 * 1024];
+        var blank = true;
+        // The bytes of a character that the end of the last read cut in two.
+        var cut = 0;
+        int read;
+        while ((read = await text.ReadAsync(buffer.AsMemory(cut), cancellationToken)) > 0)
+        {
+            hash.AppendData(buffer, cut, read);
+            if (!blank)
+                continue;
+            var rest = SkipWhiteSpace(buffer.AsSpan(0, cut + read));
+            blank = Rune.DecodeFromUtf8(rest, out _, out _) == OperationStatus.NeedMoreData;
+            cut = blank ? rest.Length : 0;
+            rest[..cut].CopyTo(buffer);
         }
-        return true;
+        return blank && cut == 0 ? null : Convert.ToHexString(hash.GetHashAndReset());
     }
 
     private const string Marker = "data:";

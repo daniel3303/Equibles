@@ -135,10 +135,10 @@ internal sealed class RepeatedReportReplay(
                     || assignment[id] == copy.DocumentId
                     || assignment[copy.DocumentId] == id
                 )
+                && !digests.ContainsKey(copy.ContentId)
             )
         )
-            if (!digests.ContainsKey(peer.ContentId))
-                digests[peer.ContentId] = await marker.ReadDigest(peer.ContentId, token);
+            digests[peer.ContentId] = await marker.ReadDigest(peer.ContentId, token);
 
         await using var publish = await reports.CreateTransaction(
             IsolationLevel.ReadCommitted,

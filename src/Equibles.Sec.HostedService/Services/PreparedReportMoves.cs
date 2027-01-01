@@ -113,7 +113,7 @@ public sealed class PreparedReportMoves
 
         await writeMetadata(cancellationToken);
         if (
-            _repository.GetCurrentTransaction() != transaction
+            !ReferenceEquals(_repository.GetCurrentTransaction(), transaction)
             || !(await ReadCopies(cancellationToken)).SequenceEqual(_after)
         )
             throw Changed();

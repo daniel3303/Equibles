@@ -156,6 +156,30 @@ public class HybridChunkSearcherRepeatedReportTests
         Assert.Single(repo.Lookups);
     }
 
+    // 1/66 + 1/99 and 1/72 + 1/88 are both 5/198, but the first sum is one bit larger.
+    [Fact]
+    public async Task EqualFusedScoresOfOtherRanksAreATieDespiteRounding()
+    {
+        var copy = Hit(Copy, "keyword disclosure");
+        var main = Hit(Main, "semantic disclosure");
+
+        var results = await Searcher(new Pool(Ranked(5, 11)), Ranked(38, 27))
+            .Search("earnings", 100);
+
+        Assert.Contains(main, results);
+        Assert.DoesNotContain(copy, results);
+
+        List<Chunk> Ranked(int copyAt, int mainAt) =>
+            Enumerable
+                .Range(0, 40)
+                .Select(rank =>
+                    rank == copyAt ? copy
+                    : rank == mainAt ? main
+                    : Hit(Guid.NewGuid(), $"report {copyAt} {rank}", ticker: $"T{copyAt}{rank}")
+                )
+                .ToList();
+    }
+
     [Fact]
     public async Task ExcludedOrWrongFormVectorHitsCannotChooseTheSource()
     {
