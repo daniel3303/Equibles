@@ -116,11 +116,6 @@ public static class BankTopLineFacts
                 NetInterestIncome,
                 NoninterestIncome,
                 InterestExpense,
-                [
-                    .. ProvisionLines
-                        .Where(line => line.Tag == BankProvisionLines.AfterProvisionTag)
-                        .Select(line => line.Fact),
-                ],
                 Proof,
                 Judge(concepts, asOriginallyReported),
                 concepts,

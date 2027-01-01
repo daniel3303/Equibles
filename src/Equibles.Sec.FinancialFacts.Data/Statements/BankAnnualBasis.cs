@@ -157,19 +157,6 @@ internal sealed class BankAnnualBasis(
     }
 
     /// <summary>
-    /// Whether the total is, to the unit, its own report's interest line after the loan-loss provision plus its
-    /// noninterest income, as First Horizon's totals are until 2019. A year without a provision is a net total too.
-    /// </summary>
-    /// <param name="after">The lines after the provision.</param>
-    internal bool IsAfterProvision(FinancialFact filed, ILookup<Column, FinancialFact> after)
-    {
-        var column = new Column(filed);
-        return after[column].Any()
-            && Single(after[column], filed) + Single(_other[column], filed) == filed.Value
-            && IsOneDocument([filed, .. after[column], .. _other[column]]);
-    }
-
-    /// <summary>
     /// Whether the report states the year's interest expense at zero, so that revenue before it and after it are one
     /// amount. The total has to be that amount: the sum itself, or what the two lines or the named net total make.
     /// </summary>

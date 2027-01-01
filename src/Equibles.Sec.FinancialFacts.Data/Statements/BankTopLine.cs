@@ -346,7 +346,6 @@ public static class BankTopLine
         );
 
     /// <summary>What the filings prove of each annual total a reading shows (<see cref="BankAnnualMeasures"/>).</summary>
-    /// <param name="afterProvision">The filings' interest lines after the loan-loss provision, of that date too.</param>
     /// <param name="revenue">The revenue alias's rows as filed, of the same knowledge date as the lines.</param>
     /// <param name="shown">The rows the reading shows.</param>
     /// <param name="concepts">The tag of each revenue concept.</param>
@@ -356,7 +355,6 @@ public static class BankTopLine
         IReadOnlyCollection<FinancialFact> interest,
         IReadOnlyCollection<FinancialFact> noninterest,
         IReadOnlyCollection<FinancialFact> expense,
-        IReadOnlyCollection<FinancialFact> afterProvision,
         BankSumProof proof,
         BankRevenueCandidates candidates,
         IReadOnlyDictionary<Guid, FinancialConceptAliases.ConceptRef> concepts,
@@ -366,7 +364,6 @@ public static class BankTopLine
     ) =>
         new(
             new BankAnnualBasis(interest, noninterest, expense),
-            afterProvision,
             annual => proof.StatedAnnualBasis(annual, concepts),
             annual => IsNetOfInterest(concepts?.GetValueOrDefault(annual.FinancialConceptId)),
             revenue,

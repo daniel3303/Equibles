@@ -20,7 +20,6 @@ public sealed class BankAnnualMeasures
     private readonly Func<FinancialFact, BankRevenueBasis?> _stated;
     private readonly Func<FinancialFact, bool> _namesNet;
     private readonly ILookup<Column, FinancialFact> _named;
-    private readonly ILookup<Column, FinancialFact> _after;
     private readonly List<FinancialFact> _filed;
     private readonly bool _asOriginallyReported;
     private readonly Dictionary<FinancialFact, BankRevenueBasis?> _read = new(
@@ -28,7 +27,6 @@ public sealed class BankAnnualMeasures
     );
     private readonly Lazy<HashSet<(Guid Issuer, string Unit)>> _mixed;
 
-    /// <param name="afterProvision">The filings' interest lines after the loan-loss provision.</param>
     /// <param name="stated">The measure of a total whose filing tags gross interest as net.</param>
     /// <param name="namesNet">Whether a total's tag names revenue net of interest expense.</param>
     /// <param name="tagged">Every filed total of the revenue alias. Only its own report's are read beside a figure.</param>
@@ -36,7 +34,6 @@ public sealed class BankAnnualMeasures
     /// <param name="shown">The rows the reading shows.</param>
     internal BankAnnualMeasures(
         BankAnnualBasis basis,
-        IReadOnlyCollection<FinancialFact> afterProvision,
         Func<FinancialFact, BankRevenueBasis?> stated,
         Func<FinancialFact, bool> namesNet,
         IReadOnlyCollection<FinancialFact> tagged,
@@ -51,7 +48,6 @@ public sealed class BankAnnualMeasures
         _named = tagged
             .Where(f => FiledBankRevenue.IsFiled(f) && namesNet(f))
             .ToLookup(f => new Column(f));
-        _after = afterProvision.Where(FiledBankRevenue.IsFiled).ToLookup(f => new Column(f));
         _filed = [.. revenue.Select(BankAnnualBasis.FiledTotal).OfType<FinancialFact>()];
         _asOriginallyReported = asOriginallyReported;
         _mixed = new(() =>
@@ -88,13 +84,6 @@ public sealed class BankAnnualMeasures
         annual != null && _basis.HasNoInterestExpense(annual, _named);
 
     /// <summary>
-    /// Whether the total's own report proves it to be after the loan-loss provision as well as after interest expense.
-    /// Such totals compare with each other. <see cref="BasisOf"/> names the measure only where there was no provision.
-    /// </summary>
-    public bool IsAfterProvision(FinancialFact annual) =>
-        BankAnnualBasis.FiledTotal(annual) is { } filed && _basis.IsAfterProvision(filed, _after);
-
-    /// <summary>
     /// Whether the total's own report states every line and they add up to neither measure. QCR's 137,502,624 for 2016
     /// stands beside lines that make 137,504,610 before interest expense, so no earlier report speaks for it either.
     /// </summary>
@@ -124,8 +113,6 @@ public sealed class BankAnnualMeasures
     public BankMeasureComparison Compare(IReadOnlyCollection<FinancialFact> annuals)
     {
         annuals = [.. annuals.Where(f => !IsEither(f))];
-        if (annuals.All(IsAfterProvision))
-            return BankMeasureComparison.Same;
         var bases = annuals.Select(BasisOf).ToList();
         var proven = bases.OfType<BankRevenueBasis>().Distinct().Count();
         if (proven > 1)
