@@ -1,3 +1,4 @@
+using System.Data;
 using System.Data.Common;
 using System.Text;
 using Equibles.CommonStocks.BusinessLogic;
@@ -778,6 +779,126 @@ public class FinancialFactsImportYearEndRecoveryTests : IAsyncLifetime
                 .OnlyContain(fact => fact.FiscalYear == fact.PeriodEnd.Year);
         }
         (await Facts(stock)).Select(Labelled).Should().BeEquivalentTo(expected);
+    }
+
+    // A scraper reads a company with no year end, the import fills December in from the reports, and only then does the
+    // scraper record what its source states. The company is read by that source, whichever month it names and with no
+    // day left over from the reports, and the scraper's other changes are saved with it.
+    [Theory]
+    [InlineData(6, 30, false)]
+    [InlineData(6, null, false)]
+    [InlineData(6, null, true)]
+    [InlineData(12, 31, false)]
+    [InlineData(12, null, false)]
+    [InlineData(12, null, true)]
+    public async Task SetFiscalYearEnd_CompanyReadBeforeTheRecovery_RecordsWhatTheSourceStates(
+        int month,
+        int? day,
+        bool inTheCallersTransaction
+    )
+    {
+        var stock = await Seed();
+        await using var context = _fixture.CreateDbContext();
+        var repository = new EquityIssuerRepository(context);
+        var stale = await repository.GetByIds([stock.Id]).SingleAsync();
+        await Import(stock, Recorded(LabelledRight));
+        var filled = await StoredIssuer(stock);
+        (filled.FiscalYearEndMonth, filled.FiscalYearEndDay).Should().Be((12, 31));
+        filled.FiscalYearEndFromReports.Should().BeTrue();
+        stale.FiscalYearEndMonth.Should().BeNull();
+        stale.Sic = "4911";
+
+        await using (
+            var transaction = inTheCallersTransaction
+                ? await repository.CreateTransaction(IsolationLevel.ReadCommitted)
+                : null
+        )
+        {
+            await new EquityIdentityManager(repository, Substitute.For<IBus>()).SetFiscalYearEnd(
+                stale,
+                month,
+                day
+            );
+            repository.GetCurrentTransaction().Should().BeSameAs(transaction);
+            if (transaction != null)
+                await transaction.CommitAsync();
+        }
+
+        var stored = await StoredIssuer(stock);
+        foreach (var issuer in new[] { stored, stale })
+        {
+            (issuer.FiscalYearEndMonth, issuer.FiscalYearEndDay).Should().Be((month, day));
+            issuer.FiscalYearEndFromReports.Should().BeFalse();
+            issuer.FiscalYearEndMonthBeforeChange.Should().Be(12);
+        }
+        if (month == 12)
+            stored.FiscalYearEndMonthChangedAt.Should().Be(filled.FiscalYearEndMonthChangedAt);
+        else
+            stored
+                .FiscalYearEndMonthChangedAt.Should()
+                .BeAfter(filled.FiscalYearEndMonthChangedAt.Value);
+        stored.Sic.Should().Be("4911");
+        stored.FilingFiscalYearLabelOffset.Should().Be(0, "the import settled it since the read");
+    }
+
+    // The caller's own transaction decides: undone, the year end read from the reports is back.
+    [Fact]
+    public async Task SetFiscalYearEnd_TheCallerRollsBack_LeavesTheRecoveredYearEnd()
+    {
+        var stock = await Seed();
+        await using var context = _fixture.CreateDbContext();
+        var repository = new EquityIssuerRepository(context);
+        var stale = await repository.GetByIds([stock.Id]).SingleAsync();
+        await Import(stock, Recorded(LabelledRight));
+        var filled = await StoredIssuer(stock);
+
+        await using (
+            var transaction = await repository.CreateTransaction(IsolationLevel.ReadCommitted)
+        )
+        {
+            await new EquityIdentityManager(repository, Substitute.For<IBus>()).SetFiscalYearEnd(
+                stale,
+                6,
+                30
+            );
+            await transaction.RollbackAsync();
+        }
+
+        var stored = await StoredIssuer(stock);
+        (stored.FiscalYearEndMonth, stored.FiscalYearEndDay).Should().Be((12, 31));
+        stored.FiscalYearEndMonthChangedAt.Should().Be(filled.FiscalYearEndMonthChangedAt);
+        stored.FiscalYearEndFromReports.Should().BeTrue();
+    }
+
+    // Another source recorded the same year end since the read: there is no change to stamp.
+    [Fact]
+    public async Task SetFiscalYearEnd_RecordedAlikeSinceTheRead_StampsNothing()
+    {
+        var stock = await Seed();
+        await using var context = _fixture.CreateDbContext();
+        var repository = new EquityIssuerRepository(context);
+        var stale = await repository.GetByIds([stock.Id]).SingleAsync();
+        await using (var other = _fixture.CreateDbContext())
+            await other
+                .Set<EquityIssuer>()
+                .ExecuteUpdateAsync(set =>
+                    set.SetProperty(issuer => issuer.FiscalYearEndMonth, 6)
+                        .SetProperty(issuer => issuer.FiscalYearEndDay, 30)
+                );
+
+        await new EquityIdentityManager(repository, Substitute.For<IBus>()).SetFiscalYearEnd(
+            stale,
+            6,
+            30
+        );
+
+        repository.HasActiveTransaction().Should().BeFalse();
+        foreach (var issuer in new[] { await StoredIssuer(stock), stale })
+        {
+            (issuer.FiscalYearEndMonth, issuer.FiscalYearEndDay).Should().Be((6, 30));
+            issuer.FiscalYearEndMonthChangedAt.Should().BeNull();
+            issuer.FiscalYearEndMonthBeforeChange.Should().BeNull();
+        }
     }
 
     // The filing-XBRL lane reads the captured report again after the import that holds a comparative of it back,

@@ -1585,7 +1585,8 @@ public partial class EquityIdentityManager
     /// stored in its recorded form (<see cref="FiscalCalendar.RecordedYearEnd"/>). A
     /// no-op change persists nothing; a change of an already recorded month is stamped, since
     /// everything labelled under the old month has to be labelled again. A year end that was read
-    /// from the annual reports is a recorded one from here on, whatever date is stated. Saves directly via the
+    /// from the annual reports is a recorded one from here on, whatever date is stated, one read from them since
+    /// <paramref name="commonStock"/> was loaded included. Saves directly via the
     /// repository — like <see cref="SetCusip"/>, this mutates non-key fields and must not
     /// re-run the full ticker/CIK uniqueness validation.
     /// </summary>
@@ -1613,17 +1614,20 @@ public partial class EquityIdentityManager
         }
 
         (month, day) = FiscalCalendar.RecordedYearEnd(month, day);
-        // The same year end is news where the stored one was only read from the annual reports.
-        var fromReports = commonStock.FiscalYearEndFromReports;
-        if (
-            !fromReports
-            && commonStock.FiscalYearEndMonth == month
-            && commonStock.FiscalYearEndDay == day
-        )
+        if (IsRecorded())
         {
             return;
         }
 
+        await using var transaction = await _commonStockRepository.BeginFiscalYearEndWrite(
+            commonStock
+        );
+        if (IsRecorded())
+        {
+            return;
+        }
+
+        var fromReports = commonStock.FiscalYearEndFromReports;
         if (commonStock.FiscalYearEndMonth is { } recorded)
         {
             // An early-January year end reads as December, so a move between the two changes
@@ -1645,6 +1649,16 @@ public partial class EquityIdentityManager
         commonStock.FiscalYearEndMonth = month;
         commonStock.FiscalYearEndDay = day;
         await _commonStockRepository.SaveChanges();
+        if (transaction != null)
+        {
+            await transaction.CommitAsync();
+        }
+
+        // The same year end is news where the stored one was only read from the annual reports.
+        bool IsRecorded() =>
+            !commonStock.FiscalYearEndFromReports
+            && commonStock.FiscalYearEndMonth == month
+            && commonStock.FiscalYearEndDay == day;
     }
 
     /// <summary>
