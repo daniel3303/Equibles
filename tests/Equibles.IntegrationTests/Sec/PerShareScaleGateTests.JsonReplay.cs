@@ -664,6 +664,7 @@ public partial class PerShareScaleGateTests
                     stop.Cancel();
                     stop.Token.ThrowIfCancellationRequested();
                 }
+                // Another process replaces the file and has read the new one by the time this read ends.
                 await using var replacement = Fixture.CreateDbContext();
                 await replacement
                     .Set<Document>()
@@ -673,6 +674,8 @@ public partial class PerShareScaleGateTests
                             .SetProperty(d => d.XbrlContentId, json.ContentId)
                             // Not inline: a parked inline report is due again on its own account.
                             .SetProperty(d => d.XbrlType, XbrlType.StandaloneXbrl)
+                            .SetProperty(d => d.XbrlFactsVersion, 29)
+                            .SetProperty(d => d.XbrlFactsAttempts, 0)
                     );
                 return ((File)call[0]).FileContent.Bytes;
             });
@@ -686,9 +689,20 @@ public partial class PerShareScaleGateTests
 
         await files.Received(1).GetContent(Arg.Any<File>());
         await DbContext.Entry(json).ReloadAsync();
-        json.XbrlFactsVersion.Should().Be(XbrlFactExtractionService.FirstMinorUnitReplayVersion);
-        json.XbrlFactsAttemptVersion.Should().Be(XbrlFactExtractionService.MinorUnitReplayVersion);
-        json.XbrlFactsAttempts.Should().Be(Document.MaxXbrlFactsAttempts);
+        // A cancelled read gives back what it took. A replaced file keeps what its new capture was stored with.
+        (json.XbrlFactsVersion, json.XbrlFactsAttempts)
+            .Should()
+            .Be(
+                cancel
+                    ? (
+                        XbrlFactExtractionService.FirstMinorUnitReplayVersion,
+                        Document.MaxXbrlFactsAttempts
+                    )
+                    : (29, 0)
+            );
+        if (cancel)
+            json.XbrlFactsAttemptVersion.Should()
+                .Be(XbrlFactExtractionService.MinorUnitReplayVersion);
         (await Stored(json)).Should().Equal((2025, 60m));
         (await JsonDue()).Should().Equal(cancel ? [json.Id] : []);
     }

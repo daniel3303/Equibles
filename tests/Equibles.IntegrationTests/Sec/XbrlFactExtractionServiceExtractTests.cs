@@ -786,15 +786,19 @@ public class XbrlFactExtractionServiceExtractTests : ParadeDbMcpTestBase
             .Set<Document>()
             .Where(d => d.Id == saved.Id)
             .ExecuteUpdateAsync(setters =>
-                setters.SetProperty(d => d.XbrlContentId, saved.ContentId)
+                setters
+                    .SetProperty(d => d.XbrlContentId, saved.ContentId)
+                    .SetProperty(d => d.XbrlFactsVersion, 0)
+                    .SetProperty(d => d.XbrlFactsAttempts, 0)
             );
         saved.XbrlFactsAttempts++;
         (await ExtractionAttempt.TrySave(DbContext, saved, CancellationToken.None))
             .Should()
             .BeFalse();
         var current = await other.Set<Document>().SingleAsync(d => d.Id == saved.Id);
-        current.XbrlFactsAttempts.Should().Be(attempts);
-        current.XbrlCalendarEvidenceFingerprint.Should().Be("current");
+        // The new capture keeps its full budget. The claim had already recorded the newer calendar, which is the company's.
+        current.XbrlFactsAttempts.Should().Be(0);
+        current.XbrlCalendarEvidenceFingerprint.Should().Be("late");
     }
 
     private async Task<Document> SeedEuropeanReport(bool json, bool proof)

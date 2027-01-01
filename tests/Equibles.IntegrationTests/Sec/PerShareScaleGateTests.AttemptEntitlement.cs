@@ -10,6 +10,7 @@ using Equibles.Sec.FinancialFacts.HostedService.Services;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using NSubstitute;
 using Xunit;
 using File = Equibles.Media.Data.Models.File;
@@ -427,32 +428,143 @@ public partial class PerShareScaleGateTests
         filing.XbrlCalendarEvidenceFingerprint.Should().Be("known");
     }
 
-    // A recapture that loaded the filing before the claim sees no count to reset. The late result of the old capture
-    // must not leave its own on the new one.
-    [Fact]
-    public async Task TrySave_RecaptureLoadedBeforeTheClaim_LeavesItsFullBudget()
+    // While the first process still reads, the filing is replaced or sent back with a full budget, and a second process
+    // spends one attempt of that. The row then shows the count and stamp the first claim left, but they are the second
+    // one's: neither the first one's late result nor its cancellation may take them back.
+    [Theory]
+    [InlineData("recapture", false)]
+    [InlineData("recapture", true)]
+    [InlineData("sent back", false)]
+    [InlineData("sent back", true)]
+    public async Task TakingBack_AnAttemptSpentAfterAReset_LeavesIt(string reset, bool cancelled)
     {
         var filing = await SeedQuarterly(shared: false, title: false);
-        await SetAttempts(filing, 26, 0, 26);
-        await using var capture = Fixture.CreateDbContext();
-        var recaptured = await capture.Set<Document>().SingleAsync(d => d.Id == filing.Id);
-        await using var context = Fixture.CreateDbContext();
+        var version = XbrlFactExtractionService.CurrentVersion;
+        await SetAttempts(filing, 26, 0, version);
+        await using var first = Fixture.CreateDbContext();
+        var read = await Begun(first, filing);
+        (await ExtractionAttempt.TryClaim(first, read, CancellationToken.None)).Should().BeTrue();
+        await using var other = Fixture.CreateDbContext();
+        var capture = StoredFile("recaptured", [0x20]);
+        if (reset == "recapture")
+        {
+            other.Add(capture);
+            await other.SaveChangesAsync();
+        }
+        var stored = other.Set<Document>().Where(d => d.Id == filing.Id);
+        await (
+            reset == "recapture"
+                ? stored.ExecuteUpdateAsync(set =>
+                    set.SetProperty(d => d.XbrlContentId, capture.Id)
+                        .SetProperty(d => d.XbrlFactsVersion, 0)
+                        .SetProperty(d => d.XbrlFactsAttempts, 0)
+                )
+                : stored.ExecuteUpdateAsync(set =>
+                    set.SetProperty(d => d.XbrlFactsVersion, 7)
+                        .SetProperty(d => d.XbrlFactsAttempts, 0)
+                )
+        );
+        await using var second = Fixture.CreateDbContext();
+        var readAgain = await Begun(second, filing);
+        (await ExtractionAttempt.TryClaim(second, readAgain, CancellationToken.None))
+            .Should()
+            .BeTrue();
+        XbrlFactExtractionService.FailAttempt(readAgain, new TimeoutException());
+        (await ExtractionAttempt.TrySave(second, readAgain, CancellationToken.None))
+            .Should()
+            .BeTrue();
+        var spent = (reset == "recapture" ? 0 : 7, 1, version);
+        (await Attempts(filing)).Should().Be(spent);
+
+        if (cancelled)
+            await ExtractionAttempt.Release(first, read);
+        else
+        {
+            XbrlFactExtractionService.FailAttempt(read, new TimeoutException());
+            (await ExtractionAttempt.TrySave(first, read, CancellationToken.None))
+                .Should()
+                .BeFalse();
+        }
+
+        (await Attempts(filing)).Should().Be(spent);
+    }
+
+    // The save is cancelled in the middle, and the statement that gives the attempt back then times out. The caller has
+    // to see its own cancellation; the failed clean-up is only logged, with the filing it concerns.
+    [Fact]
+    public async Task TrySave_CancelledAndTheTakeBackTimesOut_TheCallerGetsTheCancellation()
+    {
+        var filing = await SeedQuarterly(shared: false, title: false);
+        var version = XbrlFactExtractionService.CurrentVersion;
+        await SetAttempts(filing, 0, 0, version);
+        using var stop = new CancellationTokenSource();
+        var store = new FailingUpdates();
+        var logs = new CapturedLogs();
+        await using var context = Fixture.CreateDbContext(options =>
+            options.AddInterceptors(store).UseLoggerFactory(logs)
+        );
         var document = await Begun(context, filing);
         (await ExtractionAttempt.TryClaim(context, document, CancellationToken.None))
             .Should()
             .BeTrue();
-        recaptured.XbrlContentId = filing.ContentId;
-        recaptured.XbrlFactsVersion = 0;
-        recaptured.XbrlFactsAttempts = 0;
-        await capture.SaveChangesAsync();
-        (await Attempts(filing)).Attempts.Should().Be(1);
+        XbrlFactExtractionService.FailAttempt(document, new TimeoutException());
+        store.Next.Enqueue(() =>
+        {
+            stop.Cancel();
+            return new OperationCanceledException(stop.Token);
+        });
+        store.Next.Enqueue(() => new TimeoutException("The store no longer answers."));
 
-        document.XbrlFactsVersion = XbrlFactExtractionService.CurrentVersion;
-        (await ExtractionAttempt.TrySave(context, document, CancellationToken.None))
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            ExtractionAttempt.TrySave(context, document, stop.Token)
+        );
+
+        store.Next.Should().BeEmpty();
+        logs.Warnings.Should().ContainSingle().Which.Should().Contain(filing.Id.ToString());
+        (await Attempts(filing)).Should().Be((0, 1, version));
+    }
+
+    // The same after a read was cancelled, and after a save the store refused: neither outcome turns into the timeout.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task TakingBack_TimesOut_IsLoggedAndChangesNoOutcome(bool released)
+    {
+        var filing = await SeedQuarterly(shared: false, title: false);
+        var version = XbrlFactExtractionService.CurrentVersion;
+        await SetAttempts(filing, 0, 0, version);
+        var store = new FailingUpdates();
+        var logs = new CapturedLogs();
+        await using var context = Fixture.CreateDbContext(options =>
+            options.AddInterceptors(store).UseLoggerFactory(logs)
+        );
+        var document = await Begun(context, filing);
+        (await ExtractionAttempt.TryClaim(context, document, CancellationToken.None))
             .Should()
-            .BeFalse();
+            .BeTrue();
+        if (!released)
+        {
+            await using var other = Fixture.CreateDbContext();
+            await other
+                .Set<Document>()
+                .Where(d => d.Id == filing.Id)
+                .ExecuteUpdateAsync(set =>
+                    set.SetProperty(d => d.ReportingDate, filing.ReportingDate.AddDays(1))
+                );
+            store.Next.Enqueue(() => null);
+        }
+        store.Next.Enqueue(() => new TimeoutException("The store no longer answers."));
 
-        (await Attempts(filing)).Should().Be((0, 0, 26));
+        if (released)
+            await ExtractionAttempt.Release(context, document);
+        else
+            (await ExtractionAttempt.TrySave(context, document, CancellationToken.None))
+                .Should()
+                .BeFalse();
+
+        store.Next.Should().BeEmpty();
+        logs.Warnings.Should().ContainSingle().Which.Should().Contain(filing.Id.ToString());
+        (await Attempts(filing)).Should().Be((0, 1, version));
     }
 
     [Fact]
@@ -760,5 +872,52 @@ public partial class PerShareScaleGateTests
                 ? throw new TimeoutException("The lookup took too long.")
                 : ValueTask.FromResult(result);
         }
+    }
+
+    // Fails the next updates of a context as told, in order; null lets one through.
+    private sealed class FailingUpdates : DbCommandInterceptor
+    {
+        public Queue<Func<Exception>> Next { get; } = new();
+
+        public override ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(
+            DbCommand command,
+            CommandEventData eventData,
+            InterceptionResult<int> result,
+            CancellationToken cancellationToken = default
+        ) =>
+            Next.TryDequeue(out var failure) && failure() is { } exception
+                ? throw exception
+                : ValueTask.FromResult(result);
+    }
+
+    private sealed class CapturedLogs : ILoggerFactory, ILogger
+    {
+        public List<string> Warnings { get; } = [];
+
+        // EF Core logs the failed commands themselves under categories of its own.
+        public ILogger CreateLogger(string categoryName) =>
+            categoryName == typeof(ExtractionAttempt).FullName
+                ? this
+                : Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance;
+
+        public void Log<TState>(
+            LogLevel logLevel,
+            EventId eventId,
+            TState state,
+            Exception exception,
+            Func<TState, Exception, string> formatter
+        )
+        {
+            if (logLevel == LogLevel.Warning)
+                Warnings.Add(formatter(state, exception));
+        }
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public IDisposable BeginScope<TState>(TState state) => null;
+
+        public void AddProvider(ILoggerProvider provider) { }
+
+        public void Dispose() { }
     }
 }

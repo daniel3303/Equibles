@@ -66,6 +66,19 @@ public class DocumentRepository : BaseRepository<Document>
         );
     }
 
+    /// <summary>
+    /// Has the document's facts read from a new capture with a full budget. Both fields are written even where the loaded
+    /// document already has those values: a reader may have counted an attempt at the old capture, or finished it, since.
+    /// </summary>
+    public void RestartFactExtraction(Document document)
+    {
+        var entry = DbContext.Entry(document);
+        document.XbrlFactsVersion = 0;
+        document.XbrlFactsAttempts = 0;
+        entry.Property(d => d.XbrlFactsVersion).IsModified = true;
+        entry.Property(d => d.XbrlFactsAttempts).IsModified = true;
+    }
+
     public IQueryable<Document> GetLiveDocuments() =>
         GetAll().ExcludeArchived(DbContext.Set<SecArchiveDocument>());
 

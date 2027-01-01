@@ -2,6 +2,8 @@ using System.Runtime.CompilerServices;
 using Equibles.Data;
 using Equibles.Sec.Data.Models;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.Extensions.Logging;
 
 namespace Equibles.Sec.FinancialFacts.HostedService.Services;
 
@@ -44,7 +46,7 @@ public static class ExtractionAttempt
             db.Entry(document).State = EntityState.Detached;
             return false;
         }
-        Claims.AddOrUpdate(document, new Claim(before, taken));
+        Claims.AddOrUpdate(document, new Claim(before, taken, document.XbrlContentId));
         return true;
     }
 
@@ -52,7 +54,7 @@ public static class ExtractionAttempt
     /// Saves only the attempt fields of a claimed document, on success, failure or deferral, and only while the store
     /// still has the capture that was read and the attempt fields the claim left. Returns false when a recapture, a
     /// correction or another process's attempt came first: what is stored then stays, and the claim's own count is
-    /// taken back unless the newer writer has already replaced it.
+    /// taken back only where it still stands. A cancelled save throws the cancellation, whatever becomes of the count.
     /// </summary>
     /// <remarks>
     /// Detaches the document, so a later save of the context cannot write the fields after all. Its loaded navigations
@@ -91,7 +93,8 @@ public static class ExtractionAttempt
 
     /// <summary>
     /// Ends a claim that came to no result, as when the caller is cancelled: the store gets back what it had before,
-    /// stamp included, unless another writer has changed it since. Runs to its end whatever was cancelled.
+    /// stamp included, unless another writer has changed it since. Runs to its end whatever was cancelled. When the
+    /// store fails, it logs that and returns, so it never hides why the read ended; the attempt then stays counted.
     /// </summary>
     public static async Task Release(EquiblesFinancialDbContext db, Document document)
     {
@@ -121,38 +124,41 @@ public static class ExtractionAttempt
         );
     }
 
-    // Another attempt or a reset changes the count, and then the claim is no longer there to take back. A recapture that
-    // loaded the document before the claim saw no count to reset, so it can leave the claim's on the new capture, which
-    // was never read at the earlier version either.
-    private static Task TakeBack(EquiblesFinancialDbContext db, Document document, Claim claim)
+    // Takes the count back only from the row exactly as the claim left it. A new capture starts its own budget and a
+    // correction lowers the version, and another process may have spent an attempt of either since: its count and stamp
+    // look like this claim's, while the capture or the version does not.
+    private static async Task TakeBack(
+        EquiblesFinancialDbContext db,
+        Document document,
+        Claim claim
+    )
     {
-        var (before, taken) = claim;
-        return db.Set<Document>()
-            .Where(row =>
-                row.Id == document.Id
-                && row.XbrlFactsAttempts == taken.Attempts
-                && row.XbrlFactsAttemptVersion == taken.AttemptVersion
-                && row.XbrlCalendarEvidenceFingerprint == taken.CalendarFingerprint
-            )
-            .ExecuteUpdateAsync(
-                setters =>
-                    setters
-                        .SetProperty(
-                            row => row.XbrlFactsVersion,
-                            row =>
-                                row.XbrlFactsVersion == taken.Version
-                                && row.XbrlContentId == document.XbrlContentId
-                                    ? before.Version
-                                    : row.XbrlFactsVersion
-                        )
-                        .SetProperty(row => row.XbrlFactsAttempts, before.Attempts)
-                        .SetProperty(row => row.XbrlFactsAttemptVersion, before.AttemptVersion)
-                        .SetProperty(
-                            row => row.XbrlCalendarEvidenceFingerprint,
-                            before.CalendarFingerprint
-                        ),
+        try
+        {
+            await Write(
+                db.Set<Document>()
+                    .Where(row =>
+                        row.Id == document.Id
+                        && row.XbrlContentId == claim.CaptureId
+                        && row.XbrlFactsVersion == claim.Taken.Version
+                        && row.XbrlFactsAttempts == claim.Taken.Attempts
+                        && row.XbrlFactsAttemptVersion == claim.Taken.AttemptVersion
+                        && row.XbrlCalendarEvidenceFingerprint == claim.Taken.CalendarFingerprint
+                    ),
+                claim.Before,
                 CancellationToken.None
             );
+        }
+        catch (Exception ex)
+        {
+            db.GetService<ILoggerFactory>()
+                .CreateLogger(typeof(ExtractionAttempt).FullName)
+                .LogWarning(
+                    ex,
+                    "Could not give back the attempt at document {DocumentId}; it stays counted.",
+                    document.Id
+                );
+        }
     }
 
     private static async Task<bool> Write(
@@ -212,7 +218,8 @@ public static class ExtractionAttempt
                     && row.XbrlCalendarEvidenceFingerprint == state.CalendarFingerprint
                 );
 
-    private sealed record Claim(State Before, State Taken);
+    // The capture is the stored file's id, which every recapture changes.
+    private sealed record Claim(State Before, State Taken, Guid? CaptureId);
 
     internal sealed record State(
         int Version,

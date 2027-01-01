@@ -76,6 +76,64 @@ public class RegistrationTypeRestampTests : ParadeDbMcpTestBase
         types[notReadInFull.Id].Should().Be(ListedSecurityType.Other);
     }
 
+    // A kind that outlived the proof of its "Common" goes, whatever became of the row. One that still has a ground stays:
+    // a proven row, also where a second security shares the symbol, or a row naming the shares in full.
+    [Theory]
+    [InlineData("no row", false)]
+    [InlineData("no proof", false)]
+    [InlineData("unread again", false)]
+    [InlineData("new capture", false)]
+    [InlineData("other security's row", false)]
+    [InlineData("units", false)]
+    [InlineData("proven", true)]
+    [InlineData("proven, shared symbol", true)]
+    [InlineData("whole title beside it", true)]
+    [InlineData("own whole title", true)]
+    public async Task Apply_CommonSharesFromABareTitle_StayOnlyWithAGround(string state, bool stays)
+    {
+        var issuer = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Cik: "7",
+            Ticker: "STALE",
+            SecondaryTickers: ["SIB"],
+            ListedSecurityType: ListedSecurityType.CommonShares,
+            ListedSecurityTitle: state == "own whole title" ? "Common Stock" : " COMMON"
+        );
+        var security = issuer.Presentation.Listing.Security;
+        var sibling = issuer.Securities.Single(other => other.Id != security.Id);
+        DbContext.Add(issuer);
+        if (state is not ("no row" or "own whole title"))
+        {
+            var row = SeedCommonCover(
+                issuer,
+                state == "other security's row" ? "SIB" : "STALE",
+                state == "unread again" ? 7 : BareCommonTitle.ReadInFullVersion
+            );
+            if (state is "no proof" or "whole title beside it")
+                row.FullTitleDocumentId = row.FullTitleXbrlContentId = null;
+            if (state == "new capture")
+                row.FullTitleXbrlContentId = Guid.NewGuid();
+            if (state == "units")
+                row.Title = "Common Units";
+            if (state == "whole title beside it")
+                row.Title = "Common Stock, no par value";
+            if (state == "proven, shared symbol")
+                sibling.Listings.Single().Ticker = "STA-LE";
+        }
+        await DbContext.SaveChangesAsync();
+
+        (await RegistrationTypeRestamp.Apply(DbContext)).Should().Be(stays ? 0 : 1);
+        (await RegistrationTypeRestamp.Apply(DbContext)).Should().Be(0);
+
+        var stored = await DbContext
+            .Set<EquitySecurity>()
+            .AsNoTracking()
+            .SingleAsync(row => row.Id == security.Id);
+        stored
+            .RegistrationType.Should()
+            .Be(stays ? ListedSecurityType.CommonShares : ListedSecurityType.Other);
+        stored.RegistrationTitle.Should().Be(security.RegistrationTitle);
+    }
+
     // One issuer's fully read "Common" proves the security that symbol is on, and no other: not a sibling
     // stamped by an older filing, one whose row was withdrawn, or one stamped under a symbol it left.
     [Fact]

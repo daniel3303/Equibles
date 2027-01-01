@@ -302,9 +302,9 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
 
         DbContext.Remove(row);
         await DbContext.SaveChangesAsync();
-        (await RegistrationTypeRestamp.Apply(DbContext)).Should().Be(0);
+        (await RegistrationTypeRestamp.Apply(DbContext)).Should().Be(1);
         await DbContext.Entry(sibling).ReloadAsync();
-        sibling.RegistrationType.Should().Be(ListedSecurityType.CommonShares);
+        sibling.RegistrationType.Should().Be(ListedSecurityType.Other);
 
         var read = await Reader().Read(_nvda, "NVDA", complete: true);
         read.Summary.Insiders.Shares.Should().Be(0);

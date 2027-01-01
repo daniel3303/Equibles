@@ -1988,8 +1988,18 @@ public class XbrlFactExtractionService
             cancellationToken
         );
         await dbContext.SaveChangesAsync(cancellationToken);
+        // The symbols whose "Common" this read takes away or replaces.
+        var withdrawnSymbols = withdrawn.Select(row => row.TradingSymbol).ToList();
         if (incoming.Count == 0)
+        {
+            await UnprovenCommonKind.TakeBack(
+                dbContext,
+                issuer.Id,
+                withdrawnSymbols,
+                cancellationToken
+            );
             return;
+        }
 
         var evidence = incoming.Keys.Select(symbol => new EquityIssuerTickerEvidence
         {
@@ -2039,6 +2049,8 @@ public class XbrlFactExtractionService
                 existingBySymbol[symbol] = row;
             }
 
+            if (BareCommonTitle.Is(row.Title) && !BareCommonTitle.Is(listing.Title))
+                withdrawnSymbols.Add(symbol);
             row.Title = listing.Title.TruncateToFit(ListingTitleMaxLength);
             var provesCommon = BareCommonTitle.Is(listing.Title) && document.XbrlContentId.HasValue;
             row.FullTitleDocumentId = provesCommon ? document.Id : null;
@@ -2070,10 +2082,18 @@ public class XbrlFactExtractionService
         }
 
         await dbContext.SaveChangesAsync(cancellationToken);
+        // After the stamp above, which goes by what this read proves.
+        await UnprovenCommonKind.TakeBack(
+            dbContext,
+            issuer.Id,
+            withdrawnSymbols,
+            cancellationToken
+        );
     }
 
     // Clears the proof of a title whose capture is gone, can no longer be read as a cover, or was refused on opening.
-    // BareCommonTitle.ReadInFull already passes over all but the last. The registration itself stays.
+    // BareCommonTitle.ReadInFull already passes over all but the last. The registration itself stays; the kind a
+    // security had from the proof goes with it.
     private async Task ClearSkippedTitleProof(
         Document document,
         Guid? refusedCapture,
@@ -2086,15 +2106,26 @@ public class XbrlFactExtractionService
                 return;
         await _coverWriteGuard.Write(
             document,
-            scope =>
-                Unproven(scope)
+            async scope =>
+            {
+                var symbols = await Unproven(scope)
+                    .Select(row => row.TradingSymbol)
+                    .ToListAsync(cancellationToken);
+                await Unproven(scope)
                     .ExecuteUpdateAsync(
                         setters =>
                             setters
                                 .SetProperty(row => row.FullTitleDocumentId, (Guid?)null)
                                 .SetProperty(row => row.FullTitleXbrlContentId, (Guid?)null),
                         cancellationToken
-                    ),
+                    );
+                await UnprovenCommonKind.TakeBack(
+                    scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>(),
+                    document.EquityIssuerId,
+                    symbols,
+                    cancellationToken
+                );
+            },
             cancellationToken
         );
 
@@ -2146,6 +2177,12 @@ public class XbrlFactExtractionService
                     cancellationToken
                 );
                 await dbContext.SaveChangesAsync(cancellationToken);
+                await UnprovenCommonKind.TakeBack(
+                    dbContext,
+                    document.EquityIssuerId,
+                    withdrawn.Select(row => row.TradingSymbol).ToList(),
+                    cancellationToken
+                );
             },
             cancellationToken
         );

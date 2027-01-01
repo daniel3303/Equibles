@@ -766,9 +766,9 @@ public class Schedule13DGCoverageServiceTests : IAsyncLifetime
             FiledDate = cover.ReportingDate,
             AccessionNumber = cover.AccessionNumber,
         };
+        // The stored kind is still that of the proof, as before the next re-stamp: it must not be enough here.
         db.AddRange(cover, row);
         await db.SaveChangesAsync();
-        (await RegistrationTypeRestamp.Apply(db)).Should().Be(0);
         ListForm(day, accession, "SC 13D", "1811074", "1504304");
         ServeSubmission(accession, "sc13d-text-bulldog.txt");
 
