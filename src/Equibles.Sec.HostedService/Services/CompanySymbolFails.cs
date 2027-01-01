@@ -79,15 +79,13 @@ internal sealed class CompanySymbolFails(
             var first = kept.Min(row => row.Record.SettlementDate);
             if (!(start.FailsSkippedFrom <= first))
                 start.FailsSkippedFrom = first;
-            foreach (var closed in kept.GroupBy(row => row.ClosedListingId, row => row.Record))
-            {
-                if (closed.Key is not { } closedListingId)
-                    continue;
+            var closed = kept.ToLookup(row => row.ClosedListingId, row => row.Record);
+            foreach (var closedListingId in closed.Select(rows => rows.Key).OfType<Guid>())
                 start.MovedRows += await Move(
                     listing,
                     closedListingId,
                     // As for any listing, the file's last record for a date is the balance of that date.
-                    closed
+                    closed[closedListingId]
                         .GroupBy(record => record.SettlementDate)
                         .ToDictionary(day => day.Key, day => day.Last()),
                     placed
@@ -95,7 +93,6 @@ internal sealed class CompanySymbolFails(
                         .ToLookup(row => row.Record.SettlementDate, row => row.Record),
                     cancellationToken
                 );
-            }
         }
         await dbContext.SaveChangesAsync(cancellationToken);
         if (transaction != null)
