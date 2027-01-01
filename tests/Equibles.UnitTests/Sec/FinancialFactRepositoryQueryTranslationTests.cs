@@ -280,18 +280,18 @@ public class FinancialFactRepositoryQueryTranslationTests
             where.Should().NotContain(" OR ");
         }
 
-        // Batch read uses `all.Any` for the expense-total probe, so @issuerIds appears only on
-        // outer `f` and the mistag candidate `c` — never repeated inside the `EXISTS` probe.
+        // Batch read uses `all.Any` for the first probe, so @issuerIds appears only on outer `f` and
+        // each of the two verdicts' candidate `c`, never repeated inside an `EXISTS` probe.
         var batchWhere = WhereClause(
             repository.GetConsolidatedByIssuerIds(issuerIds, [income]).ToQueryString()
         );
         System
             .Text.RegularExpressions.Regex.Matches(batchWhere, @"= ANY \(@issuerIds\)")
             .Count.Should()
-            .Be(2);
+            .Be(3);
 
-        // Cold/fallback path keeps the FinancialConcept subquery and repeats @issuerIds inside the
-        // consolidated expense-total probe.
+        // Cold/fallback path keeps the FinancialConcept subquery and repeats @issuerIds inside each
+        // verdict's consolidated first probe.
         var coldWhere = WhereClause(
             new FinancialFactRepository(ctx)
                 .GetConsolidatedByIssuerIds(issuerIds, [income])
@@ -301,7 +301,7 @@ public class FinancialFactRepositoryQueryTranslationTests
         System
             .Text.RegularExpressions.Regex.Matches(coldWhere, @"= ANY \(@issuerIds\)")
             .Count.Should()
-            .Be(3);
+            .Be(5);
     }
 
     [Fact]
@@ -373,7 +373,7 @@ public class FinancialFactRepositoryQueryTranslationTests
             .Ids(
                 consolidated,
                 facts,
-                new OperatingIncomeMistagConceptIds([Guid.NewGuid()], [], [], [])
+                new OperatingIncomeMistagConceptIds { IncomeIds = [Guid.NewGuid()] }
             )
             .ToQueryString();
 

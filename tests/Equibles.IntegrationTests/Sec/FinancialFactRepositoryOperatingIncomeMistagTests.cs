@@ -12,7 +12,8 @@ using Xunit;
 namespace Equibles.IntegrationTests.Sec;
 
 /// <summary>
-/// An operating income a filing tagged with its own expense total (OperatingIncomeMistag), on real
+/// An operating income a filing tagged with its own expense total, or with its result before
+/// depreciation and amortization (OperatingIncomeMistag), on real
 /// Postgres so the gate's SQL is what runs. Figures are the filers' own, in thousands.
 /// </summary>
 [Collection(ParadeDbCollection.Name)]
@@ -109,6 +110,264 @@ public class FinancialFactRepositoryOperatingIncomeMistagTests(ParadeDbFixture f
 
         incomes.Should().HaveCount(2);
     }
+
+    // Rogers' 40-F for 2025 tags its adjusted EBITDA as the operating income. FY2024 reconciles to
+    // the profit before tax once the depreciation is deducted; FY2025 misses by a 69M gain under
+    // Rogers' own tag, and the tag is the same one line.
+    [Fact]
+    public async Task Consolidated_RogersOperatingIncomeTaggedWithItsEbitda_IsRefusedInEveryColumn()
+    {
+        var seed = await Seed("RCI");
+        Rogers2025(seed, Rogers2026);
+        Rogers2024(seed, Rogers2026);
+        await SaveAsync();
+
+        (await Incomes(seed.Issuer)).Should().BeEmpty();
+    }
+
+    // Without a column that reconciles there is no proof, and an operating income another filing
+    // states for the year is judged on that filing alone.
+    [Fact]
+    public async Task Consolidated_RogersColumnThatNothingReconciles_IsKept()
+    {
+        var seed = await Seed("RCI");
+        Rogers2025(seed, Rogers2026);
+        Rogers2024(seed, "0000733099-25-000006");
+        await SaveAsync();
+
+        (await Incomes(seed.Issuer)).Should().BeEquivalentTo([(Rogers2026, 2025, 9_820_000_000m)]);
+    }
+
+    // PharmaNutra states its costs by nature, in five lines beside other income, and tags the
+    // result before depreciation. FY2024 also holds an impairment no standard line states.
+    [Fact]
+    public async Task Consolidated_EbitdaOfCostsByNature_IsRefused()
+    {
+        var seed = await Seed("PHN");
+        PharmaNutra(seed, 2025, 34_212, pretax: 30_189);
+        seed.Ifrs(
+            PharmaNutraReport,
+            2024,
+            ("Revenue", 115_498),
+            ("OtherIncome", 1_413),
+            ("RawMaterialsAndConsumablesUsed", 4_965),
+            ("ChangesInInventoriesOfFinishedGoodsAndWorkInProgress", 1_415),
+            ("ServicesExpense", 69_166),
+            ("EmployeeBenefitsExpense", 8_036),
+            ("OtherExpenseByNature", 2_288),
+            ("ProfitLossFromOperatingActivities", 31_041),
+            ("AdjustmentsForDepreciationAndAmortisationExpense", 3_928),
+            ("FinanceCosts", 1_622),
+            ("FinanceIncome", 1_410),
+            ("ProfitLossBeforeTax", 27_161)
+        );
+        await SaveAsync();
+
+        (await Incomes(seed.Issuer)).Should().BeEmpty();
+    }
+
+    // The same statement with the depreciation above the operating profit, as IFRS has it.
+    [Fact]
+    public async Task Consolidated_CostsByNatureWithDepreciationAboveTheProfit_KeepsIt()
+    {
+        var seed = await Seed("PHN");
+        PharmaNutra(seed, 2025, 30_312, pretax: 30_189);
+        await SaveAsync();
+
+        (await Incomes(seed.Issuer)).Should().ContainSingle();
+    }
+
+    // B Communications' cost of sales holds its depreciation: revenue less it is the operating
+    // profit, and the profit reaches the profit before tax without the charge (USD column, 2017).
+    [Fact]
+    public async Task Consolidated_DepreciationInsideCostOfSales_KeepsIt()
+    {
+        var seed = await Seed("BCOM");
+        seed.Ifrs(
+            "0001213900-18-006381",
+            2017,
+            ("Revenue", 2_823_000),
+            ("CostOfSales", 2_360_000),
+            ("ProfitLossFromOperatingActivities", 463_000),
+            ("DepreciationAndAmortisationExpense", 611_000),
+            ("FinanceCosts", 169_000),
+            ("FinanceIncome", 20_000),
+            ("OtherOperatingIncomeExpense", -43_000),
+            ("ProfitLossBeforeTax", 313_000)
+        );
+        await SaveAsync();
+
+        (await Incomes(seed.Issuer)).Should().ContainSingle();
+    }
+
+    // Nutrien's total expenses by nature hold its depreciation.
+    [Fact]
+    public async Task Consolidated_DepreciationInsideTotalExpensesByNature_KeepsIt()
+    {
+        var seed = await Seed("NTR");
+        foreach (
+            var (year, revenue, expenses, income, charge, finance, other, pretax) in new[]
+            {
+                (2022, 37_884, 27_075, 10_809, 2_012, 563, -204, 10_246),
+                (2023, 29_056, 26_311, 2_745, 2_169, 793, -548, 1_952),
+            }
+        )
+            seed.Ifrs(
+                "0001193125-24-055096",
+                year,
+                ("RevenueFromContractsWithCustomers", revenue * 1_000m),
+                ("ExpenseByNature", expenses * 1_000m),
+                ("ProfitLossFromOperatingActivities", income * 1_000m),
+                ("DepreciationAndAmortisationExpense", charge * 1_000m),
+                ("AdjustmentsForDepreciationAndAmortisationExpense", charge * 1_000m),
+                ("FinanceCosts", finance * 1_000m),
+                ("OtherOperatingIncomeExpense", other * 1_000m),
+                ("ProfitLossBeforeTax", pretax * 1_000m)
+            );
+        await SaveAsync();
+
+        (await Incomes(seed.Issuer)).Should().HaveCount(2);
+    }
+
+    // Revenue less costs equals the figure in the first column and not in the second, so the line
+    // is not that difference, whatever the first column's other lines add up to.
+    [Fact]
+    public async Task Consolidated_RevenueLessCostsInOneColumnOnly_KeepsIt()
+    {
+        var seed = await Seed("ONE-COLUMN");
+        Rogers2024(seed, "one-column");
+        seed.Ifrs(
+            "one-column",
+            2023,
+            ("RevenueFromContractsWithCustomers", 19_308_000),
+            ("CostOfSales", 10_727_000),
+            ("ProfitLossFromOperatingActivities", 4_460_000)
+        );
+        await SaveAsync();
+
+        (await Incomes(seed.Issuer)).Should().HaveCount(2);
+    }
+
+    // A profit that reaches the profit before tax without the charge in any column is after it.
+    [Fact]
+    public async Task Consolidated_AnotherColumnReconcilesWithoutTheCharge_KeepsIt()
+    {
+        var seed = await Seed("AFTER-CHARGE");
+        Rogers2024(seed, "after-charge");
+        seed.Ifrs(
+            "after-charge",
+            2023,
+            ("ProfitLossFromOperatingActivities", 4_460_000),
+            ("FinanceCosts", 2_047_000),
+            ("ProfitLossBeforeTax", 2_413_000)
+        );
+        await SaveAsync();
+
+        (await Incomes(seed.Issuer)).Should().HaveCount(2);
+    }
+
+    // A bank or an insurer states no operating cost line, so nothing shows what its figure is,
+    // even where it stands above a depreciation line.
+    [Fact]
+    public async Task Consolidated_BankWithoutOperatingCosts_KeepsIt()
+    {
+        var seed = await Seed("BANK");
+        seed.Ifrs(
+            "bank",
+            2024,
+            ("Revenue", 5_000),
+            ("ProfitLossFromOperatingActivities", 2_000),
+            ("DepreciationAndAmortisationExpense", 300),
+            ("ProfitLossBeforeTax", 1_700)
+        );
+        await SaveAsync();
+
+        (await Incomes(seed.Issuer)).Should().ContainSingle();
+    }
+
+    // The charge has to be the consolidated one, in the figure's own unit, filing and issuer.
+    [Theory]
+    [InlineData("segment", "USD", Rogers2026, false)]
+    [InlineData("", "EUR", Rogers2026, false)]
+    [InlineData("", "USD", "another-filing", false)]
+    [InlineData("", "USD", Rogers2026, true)]
+    public async Task Consolidated_ChargeOfAnotherScope_ProvesNothing(
+        string dimension,
+        string unit,
+        string accession,
+        bool anotherIssuer
+    )
+    {
+        var seed = await Seed("RCI");
+        var other = new EquityIssuer { Name = "Other" };
+        DbContext.Add(other);
+        Rogers2024(seed, Rogers2026, charge: false);
+        seed.IfrsFact(
+            accession,
+            2024,
+            "DepreciationAndAmortisationExpense",
+            4_616_000,
+            dimension,
+            unit,
+            anotherIssuer ? other.Id : null
+        );
+        await SaveAsync();
+
+        (await Incomes(seed.Issuer)).Should().ContainSingle();
+    }
+
+    private const string Rogers2026 = "0000733099-26-000009";
+    private const string PharmaNutraReport = "pharmanutra-2025";
+
+    private static void Rogers2025(Seeder seed, string accession) =>
+        seed.Ifrs(
+            accession,
+            2025,
+            ("RevenueFromContractsWithCustomers", 21_712_000),
+            ("CostOfSales", 11_892_000),
+            ("ProfitLossFromOperatingActivities", 9_820_000),
+            ("DepreciationAndAmortisationExpense", 4_802_000),
+            ("AdjustmentsForDepreciationAndAmortisationExpense", 4_802_000),
+            ("ExpenseOfRestructuringActivities", 439_000),
+            ("FinanceCosts", 2_043_000),
+            ("OtherOperatingIncomeExpense", 5_021_000),
+            ("ProfitLossBeforeTax", 7_626_000)
+        );
+
+    private static void Rogers2024(Seeder seed, string accession, bool charge = true)
+    {
+        seed.Ifrs(
+            accession,
+            2024,
+            ("RevenueFromContractsWithCustomers", 20_604_000),
+            ("CostOfSales", 10_987_000),
+            ("ProfitLossFromOperatingActivities", 9_617_000),
+            ("ExpenseOfRestructuringActivities", 406_000),
+            ("FinanceCosts", 2_295_000),
+            ("OtherOperatingIncomeExpense", 6_000),
+            ("ProfitLossBeforeTax", 2_306_000)
+        );
+        if (charge)
+            seed.Ifrs(accession, 2024, ("DepreciationAndAmortisationExpense", 4_616_000));
+    }
+
+    private static void PharmaNutra(Seeder seed, int year, decimal income, decimal pretax) =>
+        seed.Ifrs(
+            PharmaNutraReport,
+            year,
+            ("Revenue", 131_687),
+            ("OtherIncome", 2_281),
+            ("RawMaterialsAndConsumablesUsed", 6_240),
+            ("ChangesInInventoriesOfFinishedGoodsAndWorkInProgress", -1_841),
+            ("ServicesExpense", 84_407),
+            ("EmployeeBenefitsExpense", 9_268),
+            ("OtherExpenseByNature", 1_682),
+            ("ProfitLossFromOperatingActivities", income),
+            ("AdjustmentsForDepreciationAndAmortisationExpense", 3_900),
+            ("FinanceCosts", 1_088),
+            ("FinanceIncome", 965),
+            ("ProfitLossBeforeTax", pretax)
+        );
 
     [Fact]
     public async Task WarmCatalogAndFallback_MatchOnMultiIssuerBatchWithCrossIssuerCollisions()
@@ -358,7 +617,7 @@ public class FinancialFactRepositoryOperatingIncomeMistagTests(ParadeDbFixture f
         var cold = new FinancialFactRepository(DbContext);
         var warm = new FinancialFactRepository(DbContext, catalog);
 
-        // Even with a fresh, complete 18/18 catalog snapshot, an active EF transaction must
+        // Even with a fresh, complete catalog snapshot, an active EF transaction must
         // bypass the catalog and use SQL concept subqueries.
         warm.GetOperatingIncomeMistagIds(seed.Issuer.Id)
             .ToQueryString()
@@ -391,7 +650,7 @@ public class FinancialFactRepositoryOperatingIncomeMistagTests(ParadeDbFixture f
         await SaveAsync();
 
         // Warm the catalog while only US-GAAP concepts exist: snapshot is fresh, but incomplete
-        // across the 18 standard alias pairs so TryResolveConceptIds must return false.
+        // across the standard pairs so TryResolveConceptIds must return false.
         using var catalog = await WarmCatalogAsync();
         catalog.TryGetSnapshot(out var snapshot).Should().BeTrue();
         OperatingIncomeMistag
@@ -469,8 +728,8 @@ public class FinancialFactRepositoryOperatingIncomeMistagTests(ParadeDbFixture f
         var warm = new FinancialFactRepository(DbContext, catalog);
         var warmStatement = new StatementFactRepository(DbContext, catalog);
         var line = await new FinancialConceptRepository(DbContext).Resolve(
-            [FactTaxonomy.UsGaap],
-            ["OperatingIncomeLoss"]
+            [FactTaxonomy.UsGaap, FactTaxonomy.IfrsFull],
+            ["OperatingIncomeLoss", "ProfitLossFromOperatingActivities"]
         );
         // Confirm the seeded test DB exercises the warm uuid[] path rather than silently falling back.
         warm.GetConsolidatedByIssuerId(issuer.Id, line)
@@ -541,7 +800,10 @@ public class FinancialFactRepositoryOperatingIncomeMistagTests(ParadeDbFixture f
     private static async Task<List<(string, int, decimal)>> Incomes(IQueryable<FinancialFact> facts)
     {
         var rows = await facts
-            .Where(f => f.FinancialConcept.Tag == "OperatingIncomeLoss")
+            .Where(f =>
+                f.FinancialConcept.Tag == "OperatingIncomeLoss"
+                || f.FinancialConcept.Tag == "ProfitLossFromOperatingActivities"
+            )
             .Select(f => new
             {
                 f.AccessionNumber,
@@ -571,7 +833,7 @@ public class FinancialFactRepositoryOperatingIncomeMistagTests(ParadeDbFixture f
         return concepts;
     }
 
-    // The fixture resets the database before each test, so every test adds all 18 standard mistag
+    // The fixture resets the database before each test, so every test adds every standard mistag
     // concepts to exercise the warm catalog path alongside the cold SQL fallback.
     private async Task<Seeder> Seed(string name)
     {
@@ -645,6 +907,26 @@ public class FinancialFactRepositoryOperatingIncomeMistagTests(ParadeDbFixture f
             );
         }
 
+        public void Ifrs(
+            string accession,
+            int year,
+            params (string Tag, decimal Thousands)[] figures
+        )
+        {
+            foreach (var (tag, thousands) in figures)
+                IfrsFact(accession, year, tag, thousands);
+        }
+
+        public void IfrsFact(
+            string accession,
+            int year,
+            string tag,
+            decimal thousands,
+            string dimension = "",
+            string unit = "USD",
+            Guid? issuerId = null
+        ) => Add(FactTaxonomy.IfrsFull, tag, accession, year, thousands, dimension, unit, issuerId);
+
         public void CustomFact(
             string accession,
             string tag,
@@ -684,7 +966,9 @@ public class FinancialFactRepositoryOperatingIncomeMistagTests(ParadeDbFixture f
             string accession,
             int year,
             decimal? thousands,
-            string dimension = ""
+            string dimension = "",
+            string unit = "USD",
+            Guid? issuerId = null
         )
         {
             if (thousands is not { } value)
@@ -692,9 +976,9 @@ public class FinancialFactRepositoryOperatingIncomeMistagTests(ParadeDbFixture f
             context.Add(
                 new FinancialFact
                 {
-                    EquityIssuerId = issuer.Id,
+                    EquityIssuerId = issuerId ?? issuer.Id,
                     FinancialConceptId = concepts[(taxonomy, tag)].Id,
-                    Unit = "USD",
+                    Unit = unit,
                     Value = value * 1_000,
                     PeriodType = FactPeriodType.Duration,
                     PeriodStart = new DateOnly(year, 1, 1),
