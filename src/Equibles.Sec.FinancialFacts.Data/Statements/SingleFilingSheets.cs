@@ -8,7 +8,8 @@ namespace Equibles.Sec.FinancialFacts.Data.Statements;
 /// filing that restates some lines leaves a sheet that no longer balances: Microsoft's annual report of August 2018
 /// restates only the equity of 30 June 2016 (83,090M, beside assets of 193,468M and liabilities of 121,471M filed a year
 /// before). Such a date reads the newest filing that states assets, liabilities and equity and balances. Any other date
-/// is left as it is: the lines shown balance, one filing states them together, or no filing balances.
+/// is left as it is: the lines shown balance, one filing states them together, a newer whole sheet only looks mixed beside
+/// an older equity, or no filing balances.
 /// </summary>
 /// <remarks>
 /// The cost is accepted: the later figure of a line restated alone is not shown for that date. Only balance sheet lines
@@ -354,19 +355,25 @@ public sealed class SingleFilingSheets
             || equity is not { WholeEquity: { } shownEquity }
         )
             return null;
+        // The filings that state the assets and liabilities shown beside an equity of their own.
+        var whole = filings.FindAll(filing =>
+            filing.Assets == shownAssets
+            && filing.Liabilities == shownLiabilities
+            && filing.WholeEquity != null
+        );
         // A later filing can repeat one line of a sheet another filing states whole, so the figures decide, not only the
-        // filings they are read from: a merged company's whole sheet never gives way to its predecessor's.
+        // filings they are read from.
         if (
-            filings.Exists(filing =>
-                filing.Assets == shownAssets
-                && filing.Liabilities == shownLiabilities
-                && (
-                    equity.OwnersEquity != null
-                        ? filing.OwnersEquity == equity.OwnersEquity
-                        : filing.TotalEquity == equity.TotalEquity
-                )
+            whole.Exists(filing =>
+                equity.OwnersEquity != null
+                    ? filing.OwnersEquity == equity.OwnersEquity
+                    : filing.TotalEquity == equity.TotalEquity
             )
         )
+            return null;
+        // Nor is a whole sheet mixed because an older filing's owners' equity is shown before its total: only an equity
+        // filed after it restates it. The older filing can be another company's, a shell the filer was merged into.
+        if (whole.Exists(filing => filings.IndexOf(filing) < filings.IndexOf(equity)))
             return null;
         return ShownBalances(filings, shownAssets, shownLiabilities, equity, shownEquity)
             ? null
@@ -469,19 +476,19 @@ public sealed class SingleFilingSheets
 
         // With every adjustment the filing states. One that adds up only while an adjustment is ignored proves nothing:
         // it can hold that amount in another line or belong to another basis.
-        public bool Balances() =>
-            this
-                is {
-                    Assets: { } assets and > 0,
-                    Liabilities: { } liabilities,
-                    WholeEquity: { } equity
-                }
-            && (
-                AddsUp(assets, liabilities + equity + TemporaryEquity)
-                || TemporaryEquity != 0m
-                    && (TemporaryEquity == equity || TemporaryEquity == OwnersEquity)
-                    && AddsUp(assets, liabilities + equity)
-            );
+        public bool Balances()
+        {
+            if (Assets is not { } assets || assets <= 0m)
+                return false;
+            if (Liabilities is not { } liabilities || WholeEquity is not { } equity)
+                return false;
+            var claims = liabilities + equity;
+            if (AddsUp(assets, claims + TemporaryEquity))
+                return true;
+            // One amount tagged as equity and as temporary equity is stated once.
+            var isTheEquity = TemporaryEquity == equity || TemporaryEquity == OwnersEquity;
+            return isTheEquity && AddsUp(assets, claims);
+        }
 
         public static Filing Of(IGrouping<string, StatedSheetTotal> totals)
         {

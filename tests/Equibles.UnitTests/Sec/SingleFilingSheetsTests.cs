@@ -296,6 +296,82 @@ public class SingleFilingSheetsTests
             .. Filing("0000950170-24-059573", "2024-05-14", ("StockholdersEquity", -76.825m)),
         ]);
 
+    // As filed for 31 December 2014: a shell's amended report states 5,289 dollars of assets and a deficit, and every
+    // report since states the merged company's 3,319M, 2,813M and a total equity of 212M. The shell's owners' equity is
+    // shown, as the line prefers that concept, yet nothing restates the newer sheet.
+    [Fact]
+    public void Read_RecordedWholeSheetBesideAnOlderOwnersEquity_NeverGoesBackToTheShell() =>
+        Unchanged([
+            .. Filing(
+                "0001104659-15-048517",
+                "2015-06-29",
+                ("Assets", 0.005289m),
+                ("Liabilities", 0.014m),
+                ("StockholdersEquity", -0.008711m)
+            ),
+            .. Filing(
+                "0001104659-15-060023",
+                "2015-08-14",
+                ("Assets", 3_319.458m),
+                ("Liabilities", 2_812.760m),
+                (TotalEquity, 212.265m)
+            ),
+            .. Filing(
+                "0001558370-16-004397",
+                "2016-03-25",
+                ("Assets", 3_319.458m),
+                ("Liabilities", 2_812.760m),
+                (TotalEquity, 212.265m)
+            ),
+        ]);
+
+    // As filed for 30 June 2018: the newest whole sheet states 16.9M of assets beside 742.8M of liabilities and adds up to
+    // nothing, and still no older sheet takes its place.
+    [Fact]
+    public void Read_RecordedWholeSheetThatDoesNotAddUp_KeepsItsPlace() =>
+        Unchanged([
+            .. Filing(
+                "0001628280-18-010354",
+                "2018-08-02",
+                ("Assets", 724.707m),
+                ("Liabilities", 729.728m),
+                ("StockholdersEquity", -7.945m),
+                (TotalEquity, -5.021m),
+                ("MinorityInterest", 2.924m)
+            ),
+            .. Filing(
+                "0001628280-19-010459",
+                "2019-08-08",
+                ("Assets", 735.022m),
+                ("Liabilities", 740.583m),
+                (TotalEquity, -5.605m)
+            ),
+            .. Filing(
+                "0001628280-20-007086",
+                "2020-05-08",
+                ("Assets", 16.893m),
+                ("Liabilities", 742.846m),
+                (TotalEquity, -3.008m)
+            ),
+        ]);
+
+    // The same whole sheet with its owners' equity, or its total, restated by a later filing: that line is what no longer
+    // fits, however large the sheets before it were.
+    [Theory]
+    [InlineData("StockholdersEquity")]
+    [InlineData(TotalEquity)]
+    public void Read_AnEquityRestatedAfterTheWholeSheet_ReadsTheWholeSheet(string equity)
+    {
+        List<FinancialFact> facts =
+        [
+            .. Filing("2016-07-28", ("Assets", 1), ("Liabilities", 2), (equity, -1)),
+            .. Filing("2017-08-02", ("Assets", 100), ("Liabilities", 50), (equity, 50)),
+            .. Filing("2018-08-03", (equity, 80)),
+        ];
+
+        Sheets(facts).AccessionFor(facts[0]).Should().Be("2017-08-02");
+    }
+
     // A filing whose own temporary equity or noncontrolling interest does not fit proves no sheet.
     [Theory]
     [InlineData(OwnersTemporary)]
