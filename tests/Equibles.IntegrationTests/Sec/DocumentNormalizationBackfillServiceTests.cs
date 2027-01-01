@@ -20,6 +20,7 @@ namespace Equibles.IntegrationTests.Sec;
 
 public class DocumentNormalizationBackfillServiceTests : IDisposable
 {
+    private readonly string _databaseName = Guid.NewGuid().ToString();
     private readonly EquiblesFinancialDbContext _dbContext;
     private readonly ISecEdgarClient _secEdgarClient = Substitute.For<ISecEdgarClient>();
     private readonly IFileManager _fileManager = Substitute.For<IFileManager>();
@@ -30,18 +31,7 @@ public class DocumentNormalizationBackfillServiceTests : IDisposable
 
     public DocumentNormalizationBackfillServiceTests()
     {
-        var options = new DbContextOptionsBuilder<EquiblesFinancialDbContext>()
-            .UseInMemoryDatabase(Guid.NewGuid().ToString())
-            .Options;
-        _dbContext = new EquiblesFinancialDbContext(
-            options,
-            new IModuleConfiguration[]
-            {
-                new CommonStocksModuleConfiguration(),
-                new MediaModuleConfiguration(),
-                new SecTestModuleConfiguration(),
-            }
-        );
+        _dbContext = CreateDbContext();
         _dbContext.Database.EnsureCreated();
 
         _company = new EquityIssuer
@@ -53,6 +43,19 @@ public class DocumentNormalizationBackfillServiceTests : IDisposable
         _dbContext.Add(_company);
         _dbContext.SaveChanges();
     }
+
+    private EquiblesFinancialDbContext CreateDbContext() =>
+        new(
+            new DbContextOptionsBuilder<EquiblesFinancialDbContext>()
+                .UseInMemoryDatabase(_databaseName)
+                .Options,
+            new IModuleConfiguration[]
+            {
+                new CommonStocksModuleConfiguration(),
+                new MediaModuleConfiguration(),
+                new SecTestModuleConfiguration(),
+            }
+        );
 
     public void Dispose() => _dbContext.Dispose();
 
@@ -156,8 +159,105 @@ public class DocumentNormalizationBackfillServiceTests : IDisposable
             .Be(new DateTime(2026, 2, 25, 21, 12, 34, DateTimeKind.Utc));
     }
 
+    // Text that stays keeps its chunks, so no later chunking would find the funds' parts.
     [Fact]
-    public async Task Backfill_FailedRebuild_StoresNoAcceptanceTime()
+    public async Task Backfill_RebuiltTextThatStaysIdentical_StoresTheFundsAndTheirParts()
+    {
+        var document = SeedDocument(normalizedContentVersion: Document.FirstContentBuilderVersion);
+        _secEdgarClient
+            .GetDocumentContent(
+                document.AccessionNumber,
+                _company.Cik,
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(FundSubmission);
+        var stored = new SecDocumentHtmlToMarkdownConverter().Convert(
+            new SecDocumentHtmlNormalizer().Normalize(FundSubmission)
+        );
+        _fileManager
+            .GetContent(Arg.Is<Equibles.Media.Data.Models.File>(f => f.Id == document.ContentId))
+            .Returns(Encoding.UTF8.GetBytes(stored));
+
+        var result = await BuildSut().Backfill(batchSize: 1);
+
+        result.Unchanged.Should().Be(1);
+        _dbContext.ChangeTracker.Clear();
+        (await _dbContext.Set<DocumentFundSeries>().ToListAsync())
+            .Select(fund => (fund.DocumentId, fund.SeriesId, fund.Name))
+            .Should()
+            .BeEquivalentTo([
+                (document.Id, "S000000001", "Growth Fund"),
+                (document.Id, "S000000002", "Value Fund"),
+            ]);
+        var sections = await _dbContext
+            .Set<DocumentFundSection>()
+            .OrderBy(section => section.StartPosition)
+            .ToListAsync();
+        sections
+            .Select(section =>
+                (
+                    section.SeriesId,
+                    stored[section.StartPosition..section.EndPosition].Contains("Alpha")
+                )
+            )
+            .Should()
+            .Equal(("S000000001", true), ("S000000002", false));
+    }
+
+    [Fact]
+    public async Task Backfill_UnchangedTextReplacedAfterComparison_RefusesStaleSections()
+    {
+        var document = SeedDocument(normalizedContentVersion: Document.FirstContentBuilderVersion);
+        _secEdgarClient
+            .GetDocumentContent(
+                document.AccessionNumber,
+                _company.Cik,
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(FundSubmission);
+        var stored = new SecDocumentHtmlToMarkdownConverter().Convert(
+            new SecDocumentHtmlNormalizer().Normalize(FundSubmission)
+        );
+        Guid replacementContentId = Guid.Empty;
+        _fileManager
+            .GetContent(Arg.Is<Equibles.Media.Data.Models.File>(f => f.Id == document.ContentId))
+            .Returns(_ =>
+            {
+                using var concurrent = CreateDbContext();
+                var replacement = new Equibles.Media.Data.Models.File
+                {
+                    Name = "replaced",
+                    Size = 24,
+                    Extension = "txt",
+                    ContentType = "text/plain",
+                    FileContent = new Equibles.Media.Data.Models.FileContent
+                    {
+                        Bytes = "Value Fund\n\nGamma body."u8.ToArray(),
+                    },
+                };
+                concurrent.Add(replacement);
+                var current = concurrent.Set<Document>().Single(d => d.Id == document.Id);
+                current.Content = replacement;
+                concurrent.SaveChanges();
+                replacementContentId = replacement.Id;
+                return Encoding.UTF8.GetBytes(stored);
+            });
+
+        var result = await BuildSut().Backfill(batchSize: 1);
+
+        result.Failed.Should().Be(1);
+        result.Unchanged.Should().Be(0);
+        _dbContext.ChangeTracker.Clear();
+        var saved = await _dbContext.Set<Document>().SingleAsync(d => d.Id == document.Id);
+        saved.ContentId.Should().Be(replacementContentId);
+        saved.NormalizedContentVersion.Should().Be(Document.FirstContentBuilderVersion);
+        document.NormalizedContentAttempts.Should().Be(1);
+        (await _dbContext.Set<DocumentFundSection>().AnyAsync()).Should().BeFalse();
+        (await _dbContext.Set<DocumentFundSeries>().AnyAsync()).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task Backfill_FailedRebuild_StoresNothingFromTheHeader()
     {
         var document = SeedDocument(normalizedContentVersion: 0);
         _secEdgarClient
@@ -166,11 +266,12 @@ public class DocumentNormalizationBackfillServiceTests : IDisposable
                 _company.Cik,
                 Arg.Any<CancellationToken>()
             )
-            .Returns(AcceptanceHeader + "   ");
+            .Returns(FundHeader + "   ");
 
         var result = await BuildSut().Backfill(batchSize: 1);
 
         result.Failed.Should().Be(1);
+        (await _dbContext.Set<DocumentFundSeries>().AnyAsync()).Should().BeFalse();
         _dbContext.ChangeTracker.Clear();
         (await _dbContext.Set<Document>().SingleAsync(d => d.Id == document.Id))
             .AcceptedAt.Should()
@@ -1123,17 +1224,30 @@ public class DocumentNormalizationBackfillServiceTests : IDisposable
                 .ReplaceContent(default, default, default);
     }
 
-    // An original whose envelope is past the limit cannot be proven again, so the envelope proven
-    // and stored at import is read instead, and the report reaches the current generation.
+    // The figures copy of such a report has lost its layout, so its text is read from the original.
     [Fact]
-    public async Task Backfill_RetainedOriginalPastTheEnvelopeLimit_ReadsTheEnvelopeStoredAtImport()
+    public async Task Backfill_RetainedOriginalPastTheEnvelopeLimit_ReadsItsTextFromTheOriginal()
     {
         var document = SeedEsef();
         document.NormalizedContentVersion = 1;
-        var prose = new StringBuilder("<html xmlns=\"http://www.w3.org/1999/xhtml\"><body>");
-        while (prose.Length <= EsefReportEnvelope.MaximumEnvelopeBytes)
-            prose.Append("<p class=\"").Append('a', 200).Append("\">Unproven original</p>");
-        var original = Encoding.UTF8.GetBytes(prose.Append("</body></html>").ToString());
+        _company.LegalEntityIdentifier = "969500N6BAT2PU986341";
+        document.ReportingForDate = new DateOnly(2026, 4, 30);
+        document.ReportingDate = new DateOnly(2026, 8, 31);
+        // Each word placed by its own class, id and style, as these reports print them: past the
+        // conversion limit too, so the text is written by the streaming reader.
+        const string word =
+            "<span class=\"t v0 s1 m0 x0 h1 y1\" id=\"id_aaaaaaaaaaaaaaaaaaaa\" style=\"left:87px;bottom:166px;transform:matrix(0.25,0,0,0.25,0,0)\"></span>";
+        var layout = new StringBuilder(
+            "<p>Printed paragraph</p><p style=\"display: none\">Not printed</p><div>"
+        );
+        while (layout.Length <= EsefReportEnvelope.MaximumEnvelopeBytes)
+            layout.Append(word);
+        var annual = System.IO.File.ReadAllText(
+            Path.Combine(AppContext.BaseDirectory, "TestAssets/Esef/dila-tff-2026.xhtml")
+        );
+        var original = Encoding.UTF8.GetBytes(
+            annual.Replace("</body>", layout.Append("</div></body>").ToString())
+        );
         var compressed = GzipCompressor.Compress(original);
         var file = new Equibles.Media.Data.Models.File
         {
@@ -1149,12 +1263,6 @@ public class DocumentNormalizationBackfillServiceTests : IDisposable
         _dbContext.Add(file);
         _dbContext.SaveChanges();
         _fileManager.OpenRead(file).Returns(_ => new MemoryStream(compressed, writable: false));
-        _fileManager
-            .OpenRead(document.XbrlContent)
-            .Returns(_ => new MemoryStream(
-                document.XbrlContent.FileContent.Bytes,
-                writable: false
-            ));
 
         var result = await BuildSut().Backfill(1);
 
@@ -1168,7 +1276,8 @@ public class DocumentNormalizationBackfillServiceTests : IDisposable
             .ReplaceContent(
                 document,
                 Arg.Is<byte[]>(bytes =>
-                    Encoding.UTF8.GetString(bytes).Contains("Retained annual report")
+                    Encoding.UTF8.GetString(bytes).Contains("Printed paragraph")
+                    && !Encoding.UTF8.GetString(bytes).Contains("Not printed")
                 ),
                 Arg.Any<CancellationToken>()
             );
@@ -1277,4 +1386,34 @@ public class DocumentNormalizationBackfillServiceTests : IDisposable
         </TEXT>
         </DOCUMENT>
         """;
+
+    private const string FundHeader = """
+        <SEC-HEADER>
+        <ACCEPTANCE-DATETIME>20260225161234
+        <SERIES>
+        <SERIES-ID>S000000001
+        <SERIES-NAME>Growth Fund
+        </SERIES>
+        <SERIES>
+        <SERIES-ID>S000000002
+        <SERIES-NAME>Value Fund
+        </SERIES>
+        </SEC-HEADER>
+
+        """;
+
+    private const string FundSubmission =
+        FundHeader
+        + """
+            <DOCUMENT>
+            <TYPE>10-K
+            <FILENAME>funds.htm
+            <TEXT>
+            <html><body>
+            <p>Growth Fund</p><p>Alpha was the largest position.</p>
+            <p>Value Fund</p><p>Beta was the largest position.</p>
+            </body></html>
+            </TEXT>
+            </DOCUMENT>
+            """;
 }

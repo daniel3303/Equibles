@@ -6,6 +6,7 @@ using Equibles.Holdings.HostedService;
 using Equibles.Holdings.HostedService.Services;
 using Equibles.Holdings.Repositories;
 using Equibles.IntegrationTests.Helpers;
+using Equibles.TestSupport;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -40,13 +41,31 @@ public class HoldingsScraperWorkerDoWorkTests : ParadeDbMcpTestBase
         return configuration;
     }
 
+    private sealed class FastClockWorker(
+        ILogger<HoldingsScraperWorker> logger,
+        IServiceScopeFactory scopeFactory,
+        ErrorReporter errorReporter,
+        IOptions<WorkerOptions> workerOptions,
+        IConfiguration configuration
+    )
+        : HoldingsScraperWorker(
+            logger,
+            scopeFactory,
+            errorReporter,
+            workerOptions,
+            configuration,
+            new HoldingsRescanSignal()
+        )
+    {
+        protected override TimeProvider StepClock { get; } = new ManualTimeProvider();
+    }
+
     [Fact]
     public async Task DoWork_NoDataSetsInWindow_CompletesWithoutProcessingOrThrowing()
     {
-        // MinSyncDate far in the future → GetDataSetFileNames yields nothing,
-        // so the cycle backfills nothing, processes nothing, and falls through
-        // to RecalculatePendingValues (whose recalculator is intentionally not
-        // registered → its own catch swallows, proving the cycle is resilient).
+        // MinSyncDate far in the future → GetDataSetFileNames yields nothing, so the walk
+        // backfills and processes nothing. Most services are not registered, so their steps give
+        // up; the round still runs to its end.
         var scopeFactory = ServiceScopeSubstitute.Create(
             (typeof(ProcessedDataSetRepository), new ProcessedDataSetRepository(DbContext)),
             (typeof(InstitutionalHolderRepository), new InstitutionalHolderRepository(DbContext)),
@@ -66,13 +85,12 @@ public class HoldingsScraperWorkerDoWorkTests : ParadeDbMcpTestBase
             )
         );
 
-        var worker = new HoldingsScraperWorker(
+        var worker = new FastClockWorker(
             Substitute.For<ILogger<HoldingsScraperWorker>>(),
             scopeFactory,
             BuildErrorReporter(),
             Options.Create(new WorkerOptions { MinSyncDate = new DateTime(2099, 1, 1) }),
-            ConfigWithContactEmail(),
-            new HoldingsRescanSignal()
+            ConfigWithContactEmail()
         );
 
         var doWork = typeof(HoldingsScraperWorker).GetMethod(

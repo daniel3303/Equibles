@@ -32,6 +32,10 @@ public class SecModuleConfiguration : Equibles.Data.IFinancialModule
                 .HasForeignKey(row => row.EquityIssuerId)
                 .OnDelete(DeleteBehavior.Restrict);
             b.Property(e => e.DocumentType).HasConversion(docTypeConversion);
+            // Stored here because every supported server can create it from the model; the migration
+            // makes it virtual from PostgreSQL 18, which reads the same and rewrites no table.
+            b.Property(e => e.StatedReportingForDate)
+                .HasComputedColumnSql(Document.StatedPeriodSql, stored: true);
             b.HasIndex(e => new { e.CreationTime, e.Id })
                 .HasDatabaseName("IX_Document_PendingChunking")
                 .HasFilter("\"ChunkedAt\" IS NULL")
@@ -96,6 +100,19 @@ public class SecModuleConfiguration : Equibles.Data.IFinancialModule
                 .HasForeignKey(e => e.DocumentId)
                 .OnDelete(DeleteBehavior.Cascade);
         });
+
+        builder
+            .Entity<DocumentFundSeries>()
+            .HasOne(row => row.Document)
+            .WithMany(document => document.FundSeries)
+            .HasForeignKey(row => row.DocumentId)
+            .OnDelete(DeleteBehavior.Cascade);
+        builder
+            .Entity<DocumentFundSection>()
+            .HasOne(row => row.Document)
+            .WithMany(document => document.FundSections)
+            .HasForeignKey(row => row.DocumentId)
+            .OnDelete(DeleteBehavior.Cascade);
 
         builder.Entity<FilingTableLossCheck>(b =>
         {
@@ -202,6 +219,14 @@ public class SecModuleConfiguration : Equibles.Data.IFinancialModule
             .WithMany()
             .HasForeignKey(row => row.EquityIssuerId)
             .OnDelete(DeleteBehavior.Restrict);
+        // Exempt-offerings pagination sorts latest notices by FilingDate and Id;
+        // a partial index lets backward index-only scans serve pages and counts.
+        builder
+            .Entity<FormDFiling>()
+            .HasIndex(row => new { row.FilingDate, row.Id })
+            .HasDatabaseName("IX_FormDFiling_LatestNotice_FilingDate_Id")
+            .HasFilter("\"IsLatestNotice\"")
+            .IsCreatedConcurrently();
         builder.Entity<FormDRelatedPerson>();
         builder.Entity<CrowdfundingOffering>(b =>
         {
@@ -220,6 +245,11 @@ public class SecModuleConfiguration : Equibles.Data.IFinancialModule
             b.HasIndex(e => e.ClassTickers)
                 .HasDatabaseName("IX_FundSeries_ClassTickers_Gin")
                 .HasMethod("gin");
+            // Fund-owner reads join NportHolding on LatestNportFilingId and filter LatestReportPeriodDate >= floor;
+            // keeping both columns in a plain non-unique composite index lets those probes stay index-only
+            // without altering the existing unique constraint.
+            b.HasIndex(e => new { e.LatestNportFilingId, e.LatestReportPeriodDate })
+                .HasDatabaseName("IX_FundSeries_LatestFilingPeriod");
         });
         builder
             .Entity<NCenFiling>()
@@ -326,6 +356,16 @@ public class SecModuleConfiguration : Equibles.Data.IFinancialModule
                 .HasDatabaseName("IX_NportHolding_EquityIdentity")
                 .HasFilter("\"AssetCategory\" = 'EC' AND \"Isin\" IS NOT NULL")
                 .IsCreatedConcurrently();
+        });
+        builder.Entity<NportDerivative>(b =>
+        {
+            b.Property(row => row.Part).HasConversion<string>().HasMaxLength(16);
+            // A schedule is replaced with a set-based delete of its holdings, which only a
+            // database cascade follows.
+            b.HasOne(row => row.NportHolding)
+                .WithMany(holding => holding.Derivatives)
+                .HasForeignKey(row => row.NportHoldingId)
+                .OnDelete(DeleteBehavior.Cascade);
         });
         builder.Entity<ProcessedNportFiling>();
         builder

@@ -247,6 +247,37 @@ public class FinancialFactsToolsPresentedCashFlowTests : ParadeDbMcpTestBase
         result.Should().Contain("141,959,000").And.NotContain("62,400,000");
     }
 
+    // The same filing stored under a subsidiary too, which tags the same figures: FIX's statement says nothing about the
+    // subsidiary, whose own was not captured, so it keeps the total it tags.
+    [Fact]
+    public async Task CompareFinancialFact_IssuersSharingAFiling_AreEachReadFromTheirOwnStatement()
+    {
+        await SeedFix();
+        var subsidiary = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Id: Guid.NewGuid(),
+            Ticker: "SUBS",
+            Name: "SUBS"
+        );
+        DbContext.Set<EquityIssuer>().Add(subsidiary);
+        foreach (var fact in await DbContext.Set<FinancialFact>().ToListAsync())
+        {
+            var copy = fact.Restamped(fact.FiscalYear, fact.FiscalPeriod);
+            copy.EquityIssuerId = subsidiary.Id;
+            DbContext.Add(copy);
+        }
+        await DbContext.SaveChangesAsync();
+
+        var result = await FactsSut()
+            .CompareFinancialFact(
+                ["FIX", "SUBS"],
+                "depreciation-and-amortization",
+                fiscalYear: 2025,
+                fiscalPeriod: "FY"
+            );
+
+        result.Should().Contain("141,959,000").And.Contain("62,400,000");
+    }
+
     // The seed holds no concept of the alias, so only the stand-in can answer.
     [Fact]
     public async Task GetFinancialFact_CapitalImprovementsTheStatementPresentsAsCapex_ReadsThemLabelled()

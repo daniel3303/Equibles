@@ -111,11 +111,7 @@ public class AumSnapshotDrainWorker : BackgroundService
                 // A newly introduced snapshot family is empty until its first rebuild.
                 // Prioritize those quarters so public reads stop falling back to the
                 // holdings corpus before routine dirty generations are refreshed.
-                .OrderBy(s =>
-                    dbContext
-                        .Set<StockQuarterlyListingActivity>()
-                        .Any(a => a.ReportDate == s.ReportDate && !a.IsCombined)
-                )
+                .OrderBy(s => s.RankedAt != null)
                 .ThenBy(s => s.DirtyAt)
                 .ThenBy(s => s.ReportDate)
                 .Select(s => new DueRebuild

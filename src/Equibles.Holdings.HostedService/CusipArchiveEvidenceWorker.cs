@@ -38,19 +38,23 @@ public class CusipArchiveEvidenceWorker(
 
     protected override async Task DoWork(CancellationToken stoppingToken)
     {
-        await using var scope = ScopeFactory.CreateAsyncScope();
         var oldestArchive = workerOptions.Value.MinSyncDate ?? new DateTime(2020, 1, 1);
-        var backlog = await scope
-            .ServiceProvider.GetRequiredService<CusipArchiveEvidenceService>()
-            .Read(oldestArchive, stoppingToken);
-        if (backlog == null)
-            RequestRetrySoon();
-        else if (backlog.Value)
-            RequestImmediateContinuation();
-        await scope
+        await using (var reading = ScopeFactory.CreateAsyncScope())
+        {
+            var backlog = await reading
+                .ServiceProvider.GetRequiredService<CusipArchiveEvidenceService>()
+                .Read(oldestArchive, stoppingToken);
+            if (backlog == null)
+                RequestRetrySoon();
+            else if (backlog.Value)
+                RequestImmediateContinuation();
+        }
+        // Apart from the reads, so that its saves can never store what a failed one left behind.
+        await using var comparing = ScopeFactory.CreateAsyncScope();
+        await comparing
             .ServiceProvider.GetRequiredService<CusipHolderContinuityService>()
             .Refresh(oldestArchive, stoppingToken);
-        await scope
+        await comparing
             .ServiceProvider.GetRequiredService<LateCusipQuarterService>()
             .Refresh(stoppingToken);
     }

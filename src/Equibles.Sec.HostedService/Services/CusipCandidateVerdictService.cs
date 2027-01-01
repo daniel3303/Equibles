@@ -3,6 +3,8 @@ using Equibles.CommonStocks.BusinessLogic.CusipHandover;
 using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.Core.AutoWiring;
+using Equibles.CorporateActions.Data;
+using Equibles.CorporateActions.Data.Models;
 using Equibles.CorporateActions.Repositories;
 using Equibles.Data;
 using Equibles.Holdings.Repositories;
@@ -521,18 +523,20 @@ public class CusipCandidateVerdictService(
                 .GetAll()
                 .AsNoTracking()
                 .Where(split => issuers.Contains(split.EquityIssuerId))
-                .Select(split => new
-                {
-                    split.EquityIssuerId,
-                    split.EffectiveDate,
-                    split.Numerator,
-                    split.Denominator,
-                })
                 .ToListAsync(cancellationToken)
-        ).ToLookup(split => split.EquityIssuerId);
+        )
+            .GroupBy(split => split.EquityIssuerId)
+            .SelectMany(rows =>
+            {
+                var main = directory.Issuers[rows.Key].MainTicker;
+                return ShareCountSplitScope.ForListedSeries(rows, main, main);
+            })
+            // What the issuer's own counts contradict moved prices, and no holder's shares.
+            .Where(split => split.ShareCountEvidence != StockSplitShareCountEvidence.Contradicted)
+            .ToLookup(split => split.EquityIssuerId);
 
-        // A split counts anywhere between the quarter-ends around the change and those the holders are
-        // read at: a filer can still report the old number after it.
+        // A split of the main share counts anywhere between the quarter-ends around the change and those
+        // the holders are read at: a filer can still report the old number after it.
         CusipRatioExplanation? Explain(
             CusipHandoverCandidate candidate,
             CusipHolderContinuity row,
@@ -551,8 +555,8 @@ public class CusipCandidateVerdictService(
                     .Any(split =>
                         split.EffectiveDate > from
                         && split.EffectiveDate <= through
-                        && split.Denominator > 0
-                        && HolderRatio.Is(ratio, split.Numerator / split.Denominator)
+                        && SplitEvents.Ratio(split) is { } stated
+                        && HolderRatio.Is(ratio, stated)
                     )
             )
                 return CusipRatioExplanation.Split;

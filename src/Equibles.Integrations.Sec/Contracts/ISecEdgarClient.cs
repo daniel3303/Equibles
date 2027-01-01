@@ -40,7 +40,8 @@ public interface ISecEdgarClient
         string cik,
         string edgarForm = null,
         DateOnly? fromDate = null,
-        DateOnly? toDate = null
+        DateOnly? toDate = null,
+        CancellationToken cancellationToken = default
     );
     Task<string> GetDocumentContent(
         string accessionNumber,
@@ -54,7 +55,10 @@ public interface ISecEdgarClient
     /// (Company Facts API). Returns null when the company has no XBRL facts
     /// (404) or the payload cannot be parsed.
     /// </summary>
-    Task<CompanyFactsResponse> GetCompanyFacts(string cik);
+    Task<CompanyFactsResponse> GetCompanyFacts(
+        string cik,
+        CancellationToken cancellationToken = default
+    );
 
     /// <summary>
     /// Fetches a single artifact (e.g. an attached PDF) inside a filing by filename,

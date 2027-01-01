@@ -1,3 +1,5 @@
+using Equibles.CommonStocks.Data.Helpers;
+using Equibles.CommonStocks.Data.Models;
 using Equibles.CorporateActions.Data.Models;
 
 namespace Equibles.CorporateActions.Data;
@@ -44,6 +46,52 @@ public static class PriceSeriesSplitScope
                 .Select(group => group.Single())
                 .ToList();
     }
+
+    /// <summary>
+    /// The splits that can concern one exact US line, for the ticker-keyed reads of this class. A split of the company's
+    /// other listing under the same ticker never restates this line's rows. One that names only the ticker counts when
+    /// the line alone held it that day; on a day another listing could have held it too, it stays without its ticker, as
+    /// one of unknown attribution, which supplies no ratio and leaves the basis unresolved.
+    /// </summary>
+    public static List<StockSplit> OfLine(
+        IEnumerable<StockSplit> splits,
+        EquityListing line,
+        UsListingDays days
+    ) =>
+        splits
+            ?.Where(split => !IsAnotherLines(split, line, days))
+            .Select(split =>
+                NamesOnlyTheTicker(split, line) && !days.HoldsAlone(split.EffectiveDate)
+                    ? Unattributed(split)
+                    : split
+            )
+            .ToList()
+        ?? [];
+
+    private static bool IsAnotherLines(StockSplit split, EquityListing line, UsListingDays days) =>
+        NamesOnlyTheTicker(split, line)
+            ? !days.Holds(split.EffectiveDate)
+            : split.EquityListingId != null
+                && split.EquityListingId != line.Id
+                && split.Listing is { MarketCountryCode: "US" } other
+                && SameTicker(other.Ticker, line.Ticker);
+
+    private static bool NamesOnlyTheTicker(StockSplit split, EquityListing line) =>
+        split.EquityListingId == null && SameTicker(split.PriceSeriesTicker, line.Ticker);
+
+    private static StockSplit Unattributed(StockSplit split) =>
+        new()
+        {
+            Id = split.Id,
+            EquityIssuerId = split.EquityIssuerId,
+            EffectiveDate = split.EffectiveDate,
+            Numerator = split.Numerator,
+            Denominator = split.Denominator,
+            Source = split.Source,
+        };
+
+    private static bool SameTicker(string left, string right) =>
+        string.Equals(left, right, StringComparison.OrdinalIgnoreCase);
 
     public static List<StockSplit> ForListing(IEnumerable<StockSplit> splits, Guid listingId) =>
         splits?.Where(split => split.EquityListingId == listingId).ToList() ?? [];

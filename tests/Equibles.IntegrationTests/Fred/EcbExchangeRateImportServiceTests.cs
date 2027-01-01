@@ -454,6 +454,119 @@ public class EcbExchangeRateImportServiceTests : IDisposable
         (await _dbContext.Set<FredSeries>().CountAsync(CancellationToken.None)).Should().Be(0);
     }
 
+    // Active non-FX ECB series (FM, EST, YC, IRS — including rows whose older monthly ObservationEnd would otherwise
+    // drag the FX refresh window back years, and legacy rows without SourceKey) must remain active and untouched when
+    // the FX importer refreshes EXR rates.
+    [Fact]
+    public async Task Import_LeavesNonExchangeRateEcbSeriesActiveAndOutOfTheExchangeRateWindow()
+    {
+        var cancellationToken = CancellationToken.None;
+        var activePln = StoredRate("PLN", new DateOnly(2026, 12, 4));
+        activePln.Discontinued = false;
+        var legacyFxWithoutSourceKey = new FredSeries
+        {
+            SeriesId = "ECB-EXR.D.XEU.EUR.SP00.A",
+            Title = "European currency unit per euro",
+            Source = IndicatorSource.Ecb,
+            SourceKey = null,
+            CountryCode = "EZ",
+            ObservationEnd = new DateOnly(1998, 12, 31),
+        };
+        var depositFacility = new FredSeries
+        {
+            SeriesId = "ECB-FM.D.U2.EUR.4F.KR.DFR.LEV",
+            Title = "ECB Deposit Facility Rate",
+            Category = FredSeriesCategory.InterestRates,
+            Source = IndicatorSource.Ecb,
+            SourceKey = "FM.D.U2.EUR.4F.KR.DFR.LEV",
+            CountryCode = "EZ",
+            Frequency = "D",
+            Units = "Percent",
+            SeasonalAdjustment = "NSA",
+            ObservationStart = new DateOnly(2022, 7, 26),
+            ObservationEnd = new DateOnly(2022, 7, 28),
+            Discontinued = false,
+        };
+        var germanConvergenceYield = new FredSeries
+        {
+            SeriesId = "ECB-IRS.M.DE.L.L40.CI.0000.EUR.N.Z",
+            Title = "Germany 10-Year Government Bond Yield (Convergence)",
+            Category = FredSeriesCategory.InterestRates,
+            Source = IndicatorSource.Ecb,
+            SourceKey = "IRS.M.DE.L.L40.CI.0000.EUR.N.Z",
+            CountryCode = "DE",
+            Frequency = "M",
+            Units = "Percent",
+            SeasonalAdjustment = "NSA",
+            ObservationStart = new DateOnly(2020, 1, 1),
+            ObservationEnd = new DateOnly(2020, 1, 1),
+            Discontinued = false,
+        };
+        var legacyRateWithoutSourceKey = new FredSeries
+        {
+            SeriesId = "ECB-EST.B.EU000A2X2A25.WT",
+            Title = "Euro Short-Term Rate (€STR)",
+            Category = FredSeriesCategory.InterestRates,
+            Source = IndicatorSource.Ecb,
+            SourceKey = null,
+            CountryCode = "EZ",
+            Frequency = "D",
+            Units = "Percent",
+            ObservationEnd = new DateOnly(2021, 1, 4),
+            Discontinued = false,
+        };
+        _dbContext
+            .Set<FredSeries>()
+            .AddRange(
+                activePln,
+                legacyFxWithoutSourceKey,
+                depositFacility,
+                germanConvergenceYield,
+                legacyRateWithoutSourceKey
+            );
+        _dbContext
+            .Set<FredObservation>()
+            .AddRange(
+                new FredObservation
+                {
+                    FredSeriesId = depositFacility.Id,
+                    Date = new DateOnly(2022, 7, 28),
+                    Value = 0m,
+                },
+                new FredObservation
+                {
+                    FredSeriesId = germanConvergenceYield.Id,
+                    Date = new DateOnly(2020, 1, 1),
+                    Value = -0.25m,
+                }
+            );
+        await _dbContext.SaveChangesAsync(cancellationToken);
+
+        await _sut.Import(cancellationToken);
+
+        depositFacility.Discontinued.Should().BeFalse();
+        depositFacility.Category.Should().Be(FredSeriesCategory.InterestRates);
+        depositFacility.Units.Should().Be("Percent");
+        germanConvergenceYield.Discontinued.Should().BeFalse();
+        germanConvergenceYield.CountryCode.Should().Be("DE");
+        germanConvergenceYield.Frequency.Should().Be("M");
+        legacyRateWithoutSourceKey.Discontinued.Should().BeFalse();
+        legacyFxWithoutSourceKey.Discontinued.Should().BeTrue();
+        (await _observationRepo.GetBySeries(germanConvergenceYield).SingleAsync(cancellationToken))
+            .Value.Should()
+            .Be(-0.25m);
+
+        // The FX window start comes from PLN (2026-12-04 - 31 days = 2026-11-03), never from the 2020 IRS series.
+        _requested
+            .Should()
+            .ContainSingle(uri =>
+                uri.AbsolutePath.EndsWith("/D..EUR.SP00.A", StringComparison.Ordinal)
+                && uri.Query.Contains("startPeriod=", StringComparison.Ordinal)
+            )
+            .Which.Query.Should()
+            .Contain("startPeriod=2026-11-03");
+    }
+
     private sealed class AddressHandler(Func<Uri, string> body) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(

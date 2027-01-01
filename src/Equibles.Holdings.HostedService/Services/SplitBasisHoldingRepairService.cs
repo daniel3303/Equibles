@@ -10,6 +10,7 @@ using Equibles.Holdings.Data.Models;
 using Equibles.Holdings.HostedService.Models;
 using Equibles.Holdings.Repositories;
 using Equibles.Holdings.Repositories.Extensions;
+using Equibles.Worker.Steps;
 using Microsoft.EntityFrameworkCore;
 
 namespace Equibles.Holdings.HostedService.Services;
@@ -46,8 +47,8 @@ public class SplitBasisHoldingRepairService
 
     private const int SplitPageSize = 250;
 
-    // Splits whose candidates one statement reads. One read per split was about 12,000 round trips a sweep, and the
-    // sweep reruns at every worker start; a group stays small so reading past the batch cap costs little.
+    // Splits whose candidates one statement reads. One read per split was about 12,000 round trips a sweep; a group
+    // stays small so reading past the batch cap costs little.
     internal const int SplitsPerCandidateRead = 16;
 
     private readonly IServiceScopeFactory _scopeFactory;
@@ -143,17 +144,22 @@ public class SplitBasisHoldingRepairService
             });
     }
 
-    // The sweep restarts from the first split on every call: the worker restarts several times a
-    // day, so a frontier kept in memory between cycles never got past the first batch.
-    public async Task<int> Repair(CancellationToken cancellationToken)
+    public Task<int> Repair(CancellationToken cancellationToken) =>
+        Repair(WorkerStepRun.Unrecorded(), cancellationToken);
+
+    // A sweep takes many minutes, so it resumes after the last split whose batch is stored; a
+    // finished one saves no place and the next starts from the first split.
+    public async Task<int> Repair(WorkerStepRun run, CancellationToken cancellationToken)
     {
         await ReplayRoundingLosses(cancellationToken);
         var corrected = 0;
-        var frontier = Guid.Empty;
+        var frontier = Guid.TryParse(run.Place, out var saved) ? saved : Guid.Empty;
         do
         {
+            cancellationToken.ThrowIfCancellationRequested();
             (var batch, frontier) = await RepairBatch(frontier, cancellationToken);
             corrected += batch;
+            await run.SavePlace(frontier == Guid.Empty ? null : frontier.ToString());
         } while (frontier != Guid.Empty);
         return corrected;
     }

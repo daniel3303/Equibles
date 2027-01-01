@@ -51,7 +51,13 @@ public class CftcImportService : IImporter
 
         await EnsureContractsExist(curatedLookup, cancellationToken);
 
-        var startYear = await DetermineStartYear(cancellationToken);
+        // LatestReportDate stays null until every year of the walk succeeds: it is the only sign
+        // that a contract still needs its history, so stamping it after a partial walk would make
+        // the next cycle start at the latest year and leave the failed one missing for good.
+        var pendingBackfillIds = await LoadPendingBackfillIds(cancellationToken);
+        var allYearsSucceeded = true;
+
+        var startYear = await DetermineStartYear(pendingBackfillIds.Count > 0, cancellationToken);
         var endYear = DateTime.UtcNow.Year;
 
         _logger.LogInformation(
@@ -66,10 +72,11 @@ public class CftcImportService : IImporter
 
             try
             {
-                await ImportYear(year, curatedLookup, cancellationToken);
+                await ImportYear(year, curatedLookup, pendingBackfillIds, cancellationToken);
             }
             catch (HttpRequestException ex)
             {
+                allYearsSucceeded = false;
                 _logger.LogWarning(
                     ex,
                     "Failed to download CFTC COT report for year {Year}, skipping",
@@ -78,6 +85,7 @@ public class CftcImportService : IImporter
             }
             catch (Exception ex)
             {
+                allYearsSucceeded = false;
                 _logger.LogError(ex, "Error importing CFTC COT report for year {Year}", year);
                 await _errorReporter.Report(
                     ErrorSource.CftcScraper,
@@ -87,6 +95,20 @@ public class CftcImportService : IImporter
                 );
             }
         }
+
+        if (allYearsSucceeded && pendingBackfillIds.Count > 0)
+            await UpdateContractMetadata(new HashSet<Guid>(), cancellationToken);
+    }
+
+    private async Task<HashSet<Guid>> LoadPendingBackfillIds(CancellationToken cancellationToken)
+    {
+        using var scope = _scopeFactory.CreateScope();
+        var contractRepo = scope.ServiceProvider.GetRequiredService<CftcContractRepository>();
+        return await contractRepo
+            .GetAll()
+            .Where(c => c.LatestReportDate == null)
+            .Select(c => c.Id)
+            .ToHashSetAsync(cancellationToken);
     }
 
     private async Task EnsureContractsExist(
@@ -148,11 +170,13 @@ public class CftcImportService : IImporter
         await contractRepo.SaveChanges();
     }
 
-    private async Task<int> DetermineStartYear(CancellationToken cancellationToken)
+    private async Task<int> DetermineStartYear(
+        bool hasPendingBackfill,
+        CancellationToken cancellationToken
+    )
     {
         using var scope = _scopeFactory.CreateScope();
         var reportRepo = scope.ServiceProvider.GetRequiredService<CftcPositionReportRepository>();
-        var contractRepo = scope.ServiceProvider.GetRequiredService<CftcContractRepository>();
 
         var minDate =
             _workerOptions.MinSyncDate != null
@@ -167,21 +191,18 @@ public class CftcImportService : IImporter
         if (latestDate == default)
             return fullWalkYear;
 
-        // A contract with no reports at all — i.e. a code newly added to the curated
-        // registry — needs a full-history walk, or it would only ever accumulate data
-        // from the current year's file onward. Re-walking already-imported years is
-        // insert-free thanks to the (contract, date) existence check, and the walk
-        // stops recurring as soon as the new contract's data lands.
-        var hasEmptyContract = await contractRepo
-            .GetAll()
-            .AnyAsync(c => c.LatestReportDate == null, cancellationToken);
-
-        return hasEmptyContract ? fullWalkYear : latestDate.Year;
+        // A contract whose history was never fully walked — i.e. a code newly added to the
+        // curated registry — needs a full-history walk, or it would only ever accumulate
+        // data from the current year's file onward. Re-walking already-imported years is
+        // insert-free thanks to the (contract, date) existence check, and the walk stops
+        // recurring once every year succeeds and the contract holds a report.
+        return hasPendingBackfill ? fullWalkYear : latestDate.Year;
     }
 
     private async Task ImportYear(
         int year,
         Dictionary<string, CuratedContract> curatedLookup,
+        IReadOnlySet<Guid> pendingBackfillIds,
         CancellationToken cancellationToken
     )
     {
@@ -239,7 +260,7 @@ public class CftcImportService : IImporter
 
         if (totalInserted > 0)
         {
-            await UpdateContractMetadata(cancellationToken);
+            await UpdateContractMetadata(pendingBackfillIds, cancellationToken);
         }
 
         IEnumerable<CftcPositionReport> MapNewReports()
@@ -289,7 +310,10 @@ public class CftcImportService : IImporter
             .ToHashSet();
     }
 
-    private async Task UpdateContractMetadata(CancellationToken cancellationToken)
+    private async Task UpdateContractMetadata(
+        IReadOnlySet<Guid> deferredContractIds,
+        CancellationToken cancellationToken
+    )
     {
         using var scope = _scopeFactory.CreateScope();
         var contractRepo = scope.ServiceProvider.GetRequiredService<CftcContractRepository>();
@@ -299,7 +323,9 @@ public class CftcImportService : IImporter
         // actually hold reports come back, so there's nothing to skip.
         var latestByContract = (
             await reportRepo.GetLatestPerContract().ToListAsync(cancellationToken)
-        ).ToDictionary(r => r.CftcContractId, r => r.ReportDate);
+        )
+            .Where(r => !deferredContractIds.Contains(r.CftcContractId))
+            .ToDictionary(r => r.CftcContractId, r => r.ReportDate);
 
         if (latestByContract.Count == 0)
             return;

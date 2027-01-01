@@ -1,0 +1,216 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<edgarSubmission xmlns="http://www.sec.gov/edgar/nport" xmlns:com="http://www.sec.gov/edgar/common" xmlns:ncom="http://www.sec.gov/edgar/nportcommon" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://www.sec.gov/edgar/nport eis_NPORT_Filer.xsd">
+  <headerData>
+    <submissionType>NPORT-P</submissionType>
+  </headerData>
+  <formData>
+    <genInfo>
+      <regName>ADVISORS' INNER CIRCLE III</regName>
+      <regFileNumber>811-22920</regFileNumber>
+      <regCik>0001593547</regCik>
+      <regLei>549300TG800HOPJVWT31</regLei>
+      <regStreet1>ONE FREEDOM VALLEY DRIVE</regStreet1>
+      <regCity>OAKS</regCity>
+      <regStateConditional regCountry="US" regState="US-PA"/>
+      <regZipOrPostalCode>19456</regZipOrPostalCode>
+      <regPhone>8774463863</regPhone>
+      <seriesName>FS Multi-Strategy Alternatives Fund</seriesName>
+      <seriesId>S000075444</seriesId>
+      <seriesLei>549300E0668BUMX3FG88</seriesLei>
+      <repPdEnd>2026-12-31</repPdEnd>
+      <repPdDate>2026-09-30</repPdDate>
+      <isFinalFiling>N</isFinalFiling>
+    </genInfo>
+    <fundInfo>
+      <totAssets>8240458081.96</totAssets>
+      <totLiabs>6835988418.58</totLiabs>
+      <netAssets>1404469663.38</netAssets>
+    </fundInfo>
+    <invstOrSecs>
+      <invstOrSec>
+        <name>BNP</name>
+        <lei>74KKBLHM4AWY05GPNY79</lei>
+        <title>TRS on LADDER CAP FIN LLLP/CORP 5.5% 08/01/2030 TRS</title>
+        <cusip>TRS620625</cusip>
+        <identifiers>
+          <other otherDesc="All Others" value="TRS620625"/>
+        </identifiers>
+        <balance>1627000.00000000</balance>
+        <units>NC</units>
+        <curCd>USD</curCd>
+        <valUSD>-15880.28000000</valUSD>
+        <pctVal>-0.00113069583</pctVal>
+        <payoffProfile>N/A</payoffProfile>
+        <assetCat>DE</assetCat>
+        <issuerConditional desc="N/A" issuerCat="OTHER"/>
+        <invCountry>US</invCountry>
+
+        <isRestrictedSec>N</isRestrictedSec>
+
+        <fairValLevel>2</fairValLevel>
+        <derivativeInfo>
+          <swapDeriv derivCat="SWP">
+            <counterparties>
+              <counterpartyName>BNP Paribas</counterpartyName>
+              <counterpartyLei>74KKBLHM4AWY05GPNY79</counterpartyLei>
+            </counterparties>
+            <descRefInstrmnt>
+              <indexBasketInfo>
+                <indexName>RECV LADDER CAP  TRS BOND</indexName>
+                <indexIdentifier>BBG01VRM4FM0</indexIdentifier>
+                <narrativeDesc>N/A</narrativeDesc>
+                <components>
+                  <component>
+                    <othIndName>TRS on LADDER CAP FIN LLLP/CORP 5.5% 08/01/2030</othIndName>
+                    <identifiers>
+                      <isin value="US505742AS58"/>
+                    </identifiers>
+                    <othIndNotAmt>0.01000000</othIndNotAmt>
+                    <othIndCurCd>USD</othIndCurCd>
+                    <othIndValue>1582299.47660000</othIndValue>
+                    <othIndIssCurCd>USD</othIndIssCurCd>
+                  </component>
+                </components>
+              </indexBasketInfo>
+            </descRefInstrmnt>
+            <swapFlag>Y</swapFlag>
+            <otherRecDesc fixedOrFloating="Other">equity-performance leg</otherRecDesc>
+            <floatingPmntDesc curCd="USD" fixedOrFloating="Floating" floatingRtIndex="SOFRRATE" floatingRtSpread="0.00000000" pmntAmt="0.00000000">
+              <rtResetTenors>
+                <rtResetTenor rateTenor="Month" rateTenorUnit="3" resetDt="Month" resetDtUnit="3"/>
+              </rtResetTenors>
+            </floatingPmntDesc>
+            <terminationDt>2027-09-28</terminationDt>
+            <upfrontPmnt>0.00000000</upfrontPmnt>
+            <pmntCurCd>USD</pmntCurCd>
+            <upfrontRcpt>0.00000000</upfrontRcpt>
+            <rcptCurCd>USD</rcptCurCd>
+            <notionalAmt>-1598179.76000000</notionalAmt>
+            <curCd>USD</curCd>
+            <unrealizedAppr>-15880.28000000</unrealizedAppr>
+          </swapDeriv>
+        </derivativeInfo>
+        <securityLending>
+          <isCashCollateral>N</isCashCollateral>
+          <isNonCashCollateral>N</isNonCashCollateral>
+          <isLoanByFund>N</isLoanByFund>
+        </securityLending>
+      </invstOrSec>
+      <invstOrSec>
+        <name>BNP</name>
+        <lei>KD3XUN7C6T14HNAYLU02</lei>
+        <title>BNP Paribas FX Mean Reversion G10 Selection USD Index TRS</title>
+        <cusip>TFXMRGU03</cusip>
+        <identifiers>
+          <other otherDesc="All Others" value="TFXMRGU03"/>
+        </identifiers>
+        <balance>227073.00000000</balance>
+        <units>NC</units>
+        <curCd>USD</curCd>
+        <valUSD>63035.47000000</valUSD>
+        <pctVal>0.004488204454</pctVal>
+        <payoffProfile>N/A</payoffProfile>
+        <assetCat>DE</assetCat>
+        <issuerConditional desc="N/A" issuerCat="OTHER"/>
+        <invCountry>US</invCountry>
+
+        <isRestrictedSec>N</isRestrictedSec>
+
+        <fairValLevel>2</fairValLevel>
+        <derivativeInfo>
+          <swapDeriv derivCat="SWP">
+            <counterparties>
+              <counterpartyName>BNP Paribas</counterpartyName>
+              <counterpartyLei>74KKBLHM4AWY05GPNY79</counterpartyLei>
+            </counterparties>
+            <descRefInstrmnt>
+              <indexBasketInfo>
+                <indexName>BNP Paribas FX Mean Reversion G10 Selection USD Index</indexName>
+                <indexIdentifier>BPFXMRGU Index</indexIdentifier>
+                <narrativeDesc>N/A</narrativeDesc>
+                <components>
+                  <component>
+                    <othIndName>NOK USD 1 Month Forward</othIndName>
+                    <identifiers>
+                      <ticker value="NOK USD 1 Month Forward"/>
+                    </identifiers>
+                    <othIndNotAmt>0.01000000</othIndNotAmt>
+                    <othIndCurCd>USD</othIndCurCd>
+                    <othIndValue>-7634794.08243743</othIndValue>
+                    <othIndIssCurCd>USD</othIndIssCurCd>
+                  </component>
+                  <component>
+                    <othIndName>US Dollar Spot</othIndName>
+                    <identifiers>
+                      <ticker value="USD Currency"/>
+                    </identifiers>
+                    <othIndNotAmt>0.01000000</othIndNotAmt>
+                    <othIndCurCd>USD</othIndCurCd>
+                    <othIndValue>36332110.12832223</othIndValue>
+                    <othIndIssCurCd>USD</othIndIssCurCd>
+                  </component>
+                  <component>
+                    <othIndName>NZD USD 1 Month Forward</othIndName>
+                    <identifiers>
+                      <ticker value="NZD USD 1 Month Forward"/>
+                    </identifiers>
+                    <othIndNotAmt>0.01000000</othIndNotAmt>
+                    <othIndCurCd>USD</othIndCurCd>
+                    <othIndValue>12489037.35433076</othIndValue>
+                    <othIndIssCurCd>USD</othIndIssCurCd>
+                  </component>
+                  <component>
+                    <othIndName>CHF USD 1 Month Forward</othIndName>
+                    <identifiers>
+                      <ticker value="CHF USD 1 Month Forward"/>
+                    </identifiers>
+                    <othIndNotAmt>0.01000000</othIndNotAmt>
+                    <othIndCurCd>USD</othIndCurCd>
+                    <othIndValue>2905638.00718525</othIndValue>
+                    <othIndIssCurCd>USD</othIndIssCurCd>
+                  </component>
+                  <component>
+                    <othIndName>SEK USD 1 Month Forward</othIndName>
+                    <identifiers>
+                      <ticker value="SEK USD 1 Month Forward"/>
+                    </identifiers>
+                    <othIndNotAmt>0.01000000</othIndNotAmt>
+                    <othIndCurCd>USD</othIndCurCd>
+                    <othIndValue>3759558.81698666</othIndValue>
+                    <othIndIssCurCd>USD</othIndIssCurCd>
+                  </component>
+                  <component>
+                    <othIndName>AUD USD 1 Month Forward</othIndName>
+                    <identifiers>
+                      <ticker value="AUD USD 1 Month Forward"/>
+                    </identifiers>
+                    <othIndNotAmt>0.01000000</othIndNotAmt>
+                    <othIndCurCd>USD</othIndCurCd>
+                    <othIndValue>-8556113.42438747</othIndValue>
+                    <othIndIssCurCd>USD</othIndIssCurCd>
+                  </component>
+                </components>
+              </indexBasketInfo>
+            </descRefInstrmnt>
+            <swapFlag>Y</swapFlag>
+            <otherRecDesc fixedOrFloating="Other">equity-performance leg</otherRecDesc>
+            <fixedPmntDesc amount="0.00000000" curCd="USD" fixedOrFloating="Fixed" fixedRt="0.10000000"/>
+            <terminationDt>2026-09-18</terminationDt>
+            <upfrontPmnt>0.00000000</upfrontPmnt>
+            <pmntCurCd>USD</pmntCurCd>
+            <upfrontRcpt>0.00000000</upfrontRcpt>
+            <rcptCurCd>USD</rcptCurCd>
+            <notionalAmt>-39232401.33000000</notionalAmt>
+            <curCd>USD</curCd>
+            <unrealizedAppr>63035.47000000</unrealizedAppr>
+          </swapDeriv>
+        </derivativeInfo>
+        <securityLending>
+          <isCashCollateral>N</isCashCollateral>
+          <isNonCashCollateral>N</isNonCashCollateral>
+          <isLoanByFund>N</isLoanByFund>
+        </securityLending>
+      </invstOrSec>
+    </invstOrSecs>
+  </formData>
+</edgarSubmission>

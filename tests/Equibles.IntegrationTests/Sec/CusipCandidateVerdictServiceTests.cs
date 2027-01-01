@@ -1,7 +1,9 @@
 using Equibles.CommonStocks.BusinessLogic;
 using Equibles.CommonStocks.BusinessLogic.CusipHandover;
+using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
+using Equibles.CorporateActions.Data.Models;
 using Equibles.CorporateActions.Repositories;
 using Equibles.Errors.BusinessLogic;
 using Equibles.Holdings.Data.Models;
@@ -280,6 +282,51 @@ public class CusipCandidateVerdictServiceTests(ParadeDbFixture fixture) : IAsync
             Shares = 100,
         };
 
+    // No 8-K is known, so the share can have been cancelled: holders at one for ten prove it only when
+    // a split of this very share states that ratio.
+    [Theory]
+    [InlineData(true, null)]
+    [InlineData(true, StockSplitShareCountEvidence.Confirmed)]
+    [InlineData(false, StockSplitShareCountEvidence.Contradicted)]
+    public async Task Refresh_SplitOfTheMainListing_ExplainsTheRatioUnlessTheCountsContradictIt(
+        bool explains,
+        StockSplitShareCountEvidence? evidence
+    )
+    {
+        await HoldAtOneForTen();
+        await AddSplit("CO", evidence);
+
+        await Refresh();
+
+        await ShouldBeExplained(explains);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(StockSplitShareCountEvidence.Confirmed)]
+    public async Task Refresh_SplitOfAnotherListing_ExplainsNothing(
+        StockSplitShareCountEvidence? evidence
+    )
+    {
+        await HoldAtOneForTen();
+        await AddSplit("CO-B", evidence);
+
+        await Refresh();
+
+        await ShouldBeExplained(false);
+    }
+
+    [Fact]
+    public async Task Refresh_SplitOfNoKnownListing_ExplainsNothing()
+    {
+        await HoldAtOneForTen();
+        await AddSplit(null, null);
+
+        await Refresh();
+
+        await ShouldBeExplained(false);
+    }
+
     [Fact]
     public async Task Refresh_PairWasWithdrawn_IsNeverProven()
     {
@@ -303,6 +350,52 @@ public class CusipCandidateVerdictServiceTests(ParadeDbFixture fixture) : IAsync
         (verdict.Verdict, verdict.Reason)
             .Should()
             .Be((CusipHandoverOutcome.Refused, CusipHandoverReason.AnotherSecurity));
+    }
+
+    private async Task HoldAtOneForTen()
+    {
+        Answer(Filing("10-K", new(2022, 5, 1), ""));
+        await Change<CusipHolderContinuity>(row =>
+            (row.SameCount, row.AtRatio, row.Ratio) = (0, 6, "1/10")
+        );
+    }
+
+    private async Task AddSplit(string ticker, StockSplitShareCountEvidence? evidence)
+    {
+        await using var context = fixture.CreateDbContext();
+        var listing =
+            ticker == null
+                ? null
+                : UsEquityDirectory.GetOrAddListing(
+                    await context.Set<EquityIssuer>().SingleAsync(),
+                    ticker
+                );
+        context.Add(
+            new StockSplit
+            {
+                EquityIssuerId = _issuerId,
+                Listing = listing,
+                PriceSeriesTicker = ticker,
+                EffectiveDate = Last.AddDays(1),
+                Numerator = 1,
+                Denominator = 10,
+                ShareCountEvidence = evidence,
+            }
+        );
+        await context.SaveChangesAsync();
+    }
+
+    private async Task ShouldBeExplained(bool explained)
+    {
+        var verdict = await Verdict();
+        verdict.Bar.Should().Be(CusipHolderBar.CancelledShare);
+        (verdict.Reason, verdict.RatioExplainedBy)
+            .Should()
+            .Be(
+                explained
+                    ? (CusipHandoverReason.OwnershipFilings, CusipRatioExplanation.Split)
+                    : (CusipHandoverReason.RatioUnexplained, null)
+            );
     }
 
     private async Task Seed()

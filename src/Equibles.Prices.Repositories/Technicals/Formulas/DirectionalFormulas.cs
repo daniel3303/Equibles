@@ -3,7 +3,7 @@ namespace Equibles.Prices.Repositories.Technicals.Formulas;
 internal static class DirectionalFormulas
 {
     // Wilder's directional movement: +DM and −DM from each day's move beyond the previous high or low, the true
-    // range, all three smoothed from the second bar; +DI and −DI are the smoothed moves as a share of the smoothed
+    // range between traded prices, all three smoothed from the second bar; +DI and −DI are the smoothed moves as a share of the smoothed
     // range, and ADX smooths |+DI − −DI| / (+DI + −DI). A window with no range reads 0, not a division by zero.
     public static IReadOnlyList<IReadOnlyList<decimal?>> Adx(
         TechnicalIndicatorInput bars,
@@ -20,7 +20,7 @@ internal static class DirectionalFormulas
             var down = bars.Lows[i - 1] - bars.Lows[i];
             plusMove[i] = up > down && up > 0 ? up : 0;
             minusMove[i] = down > up && down > 0 ? down : 0;
-            range[i] = SeriesMath.TrueRange(bars, i);
+            range[i] = SeriesMath.TradedTrueRange(bars, i);
         }
 
         var plus = SeriesMath.Nulls(count);
@@ -98,7 +98,7 @@ internal static class DirectionalFormulas
     }
 
     // The vortex indicator: VI+ sums the distance from each day's high to the previous low, VI- from each low to the
-    // previous high, each over the period's summed true range; VI+ above VI- reads as an uptrend.
+    // previous high, each over the period's summed true range between traded prices; VI+ above VI- reads as an uptrend.
     public static IReadOnlyList<IReadOnlyList<decimal?>> Vortex(
         TechnicalIndicatorInput bars,
         int period
@@ -115,7 +115,7 @@ internal static class DirectionalFormulas
             {
                 up += Math.Abs(bars.Highs[j] - bars.Lows[j - 1]);
                 down += Math.Abs(bars.Lows[j] - bars.Highs[j - 1]);
-                range += SeriesMath.TrueRange(bars, j);
+                range += SeriesMath.TradedTrueRange(bars, j);
             }
             if (range == 0)
                 continue;

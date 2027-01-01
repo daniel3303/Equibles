@@ -1,9 +1,11 @@
+using Equibles.Data;
 using Equibles.Errors.Data;
 using Equibles.Errors.Data.Models;
 using Equibles.Errors.Repositories;
 using Equibles.IntegrationTests.Helpers;
 using Equibles.Messaging;
 using Equibles.Web.Filters;
+using Equibles.Web.Services;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Abstractions;
@@ -11,18 +13,20 @@ using Microsoft.AspNetCore.Mvc.Filters;
 using Microsoft.AspNetCore.Mvc.ModelBinding;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Equibles.IntegrationTests.Web;
 
 public class StatusBadgeFilterTests
 {
+    private readonly EquiblesFinancialDbContext _dbContext;
     private readonly ErrorRepository _errorRepository;
     private readonly ConfigurationBuilder _configBuilder;
 
     public StatusBadgeFilterTests()
     {
-        var context = TestDbContextFactory.Create(new ErrorsModuleConfiguration());
-        _errorRepository = new ErrorRepository(context);
+        _dbContext = TestDbContextFactory.Create(new ErrorsModuleConfiguration());
+        _errorRepository = new ErrorRepository(_dbContext);
         _configBuilder = new ConfigurationBuilder();
     }
 
@@ -34,7 +38,11 @@ public class StatusBadgeFilterTests
         }
 
         var configuration = _configBuilder.Build();
-        return new StatusBadgeFilter(_errorRepository, configuration);
+        return new StatusBadgeFilter(
+            _errorRepository,
+            configuration,
+            NullLogger<StatusBadgeFilter>.Instance
+        );
     }
 
     private static (
@@ -379,6 +387,42 @@ public class StatusBadgeFilterTests
 
         var controller = (Controller)executingContext.Controller;
         controller.ViewData["StatusBadgeCount"].Should().Be(4); // 2 errors + 2 warnings
+    }
+
+    [Fact]
+    public async Task OnActionExecutionAsync_MoreErrorsThanTheLimit_StopsCountingAtTheLimit()
+    {
+        await SeedErrors(unseenCount: StatusCountService.UnseenErrorLimit + 5);
+        var filter = CreateFilter(AllConfigPresent());
+        var (executingContext, nextCalled) = CreateActionContext();
+
+        await filter.OnActionExecutionAsync(
+            executingContext,
+            CreateNextDelegate(nextCalled, executingContext)
+        );
+
+        var controller = (Controller)executingContext.Controller;
+        controller.ViewData["StatusBadgeCount"].Should().Be(StatusCountService.UnseenErrorLimit);
+    }
+
+    // Every page runs this filter, so a database that does not answer must not take the page down.
+    [Fact]
+    public async Task OnActionExecutionAsync_ErrorCountFails_StillShowsWarningsAndCallsNext()
+    {
+        var config = AllConfigPresent();
+        config["McpApiKey"] = null;
+        var filter = CreateFilter(config);
+        _dbContext.Dispose();
+        var (executingContext, nextCalled) = CreateActionContext();
+
+        await filter.OnActionExecutionAsync(
+            executingContext,
+            CreateNextDelegate(nextCalled, executingContext)
+        );
+
+        var controller = (Controller)executingContext.Controller;
+        controller.ViewData["StatusBadgeCount"].Should().Be(1);
+        nextCalled[0].Should().BeTrue();
     }
 
     // ── next() delegation ──────────────────────────────────────────────

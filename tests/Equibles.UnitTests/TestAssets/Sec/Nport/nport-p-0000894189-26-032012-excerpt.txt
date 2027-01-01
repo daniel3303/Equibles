@@ -1,0 +1,186 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<edgarSubmission xmlns="http://www.sec.gov/edgar/nport" xmlns:com="http://www.sec.gov/edgar/common" xmlns:ncom="http://www.sec.gov/edgar/nportcommon" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <headerData>
+    <submissionType>NPORT-P</submissionType>
+  </headerData>
+  <formData>
+    <genInfo>
+      <regName>Ellington Credit Co</regName>
+      <regFileNumber>811-24071</regFileNumber>
+      <regCik>0001560672</regCik>
+      <regLei>549300KA3MR2ZCRGA787</regLei>
+      <regStreet1>53 Forest Avenue</regStreet1>
+      <regCity>Old Greenwich</regCity>
+      <regStateConditional regCountry="US" regState="US-CT"/>
+      <regZipOrPostalCode>06870</regZipOrPostalCode>
+      <regPhone>203-698-1200</regPhone>
+      <seriesName>Ellington Credit Co</seriesName>
+      <seriesLei>549300KA3MR2ZCRGA787</seriesLei>
+      <repPdEnd>2027-03-31</repPdEnd>
+      <repPdDate>2026-09-30</repPdDate>
+      <isFinalFiling>N</isFinalFiling>
+    </genInfo>
+    <fundInfo>
+      <totAssets>382419506.380000000000</totAssets>
+      <totLiabs>222884186.910000000000</totLiabs>
+      <netAssets>159535319.470000000000</netAssets>
+    </fundInfo>
+    <invstOrSecs>
+      <invstOrSec>
+        <name>ITRX.EUR.XOVR.38.10-20</name>
+        <lei>N/A</lei>
+        <title>ITRX.EUR.XOVR.38.10-20</title>
+        <cusip>N/A</cusip>
+        <identifiers>
+          <other otherDesc="USER DEFINED" value="ELN:ITRX.EUR.XOVER.38.10-20"/>
+        </identifiers>
+        <balance>1.000000000000</balance>
+        <units>NC</units>
+        <descOthUnits>Private Investment</descOthUnits>
+        <currencyConditional curCd="EUR" exchangeRt=".882503"/>
+        <valUSD>-632065.48</valUSD>
+        <pctVal>-0.3961915657</pctVal>
+        <payoffProfile>N/A</payoffProfile>
+        <assetCat>DCR</assetCat>
+        <issuerConditional desc="Derivative" issuerCat="OTHER"/>
+        <invCountry>US</invCountry>
+        <isRestrictedSec>N</isRestrictedSec>
+        <fairValLevel>2</fairValLevel>
+        <derivativeInfo>
+          <swapDeriv derivCat="SWP">
+            <counterparties>
+              <counterpartyName>JP Morgan</counterpartyName>
+              <counterpartyLei>ZBUT11V806EZRVTWT807</counterpartyLei>
+            </counterparties>
+            <swapFlag>Y</swapFlag>
+            <fixedRecDesc amount="0" curCd="EUR" fixedOrFloating="Fixed" fixedRt="0.000000000000"/>
+            <fixedPmntDesc amount="-13888.890000000000" curCd="EUR" fixedOrFloating="Fixed" fixedRt="5.000000000000"/>
+            <terminationDt>2027-12-20</terminationDt>
+            <upfrontPmnt>0.000000000000</upfrontPmnt>
+            <pmntCurCd>EUR</pmntCurCd>
+            <upfrontRcpt>932800.000000000000</upfrontRcpt>
+            <rcptCurCd>EUR</rcptCurCd>
+            <notionalAmt>10000000.000000000000</notionalAmt>
+            <curCd>EUR</curCd>
+            <unrealizedAppr>300734.52</unrealizedAppr>
+          </swapDeriv>
+        </derivativeInfo>
+        <securityLending>
+          <isCashCollateral>N</isCashCollateral>
+          <isNonCashCollateral>N</isNonCashCollateral>
+          <isLoanByFund>N</isLoanByFund>
+        </securityLending>
+      </invstOrSec>
+      <invstOrSec>
+        <name>Careismatic Brands Warrants</name>
+        <lei>N/A</lei>
+        <title>Careismatic Brands Warrants</title>
+        <cusip>N/A</cusip>
+        <identifiers>
+          <other otherDesc="USER DEFINED" value="ELN:CAREISMATIC_WARRANT"/>
+        </identifiers>
+        <balance>3363.000000000000</balance>
+        <units>NS</units>
+        <curCd>USD</curCd>
+        <valUSD>33.630000000000</valUSD>
+        <pctVal>0.0000210800</pctVal>
+        <payoffProfile>N/A</payoffProfile>
+        <assetCat>DE</assetCat>
+        <issuerConditional desc="Derivative" issuerCat="OTHER"/>
+        <invCountry>US</invCountry>
+        <isRestrictedSec>N</isRestrictedSec>
+        <fairValLevel>3</fairValLevel>
+        <derivativeInfo>
+          <optionSwaptionWarrantDeriv derivCat="WAR">
+            <counterparties>
+              <counterpartyName>None</counterpartyName>
+              <counterpartyLei>N/A</counterpartyLei>
+            </counterparties>
+            <putOrCall>Call</putOrCall>
+            <writtenOrPur>Purchased</writtenOrPur>
+            <descRefInstrmnt>
+              <otherRefInst>
+                <issuerName>Careismatic</issuerName>
+                <issueTitle>Careismatic</issueTitle>
+                <identifiers>
+                  <cusip value="N/A"/>
+                  <other otherDesc="User Defined" value="Careismatic"/>
+                </identifiers>
+              </otherRefInst>
+            </descRefInstrmnt>
+            <shareNo>1.000000000000</shareNo>
+            <exercisePrice>0.000000000000</exercisePrice>
+            <exercisePriceCurCd>USD</exercisePriceCurCd>
+            <expDt>2100-01-01</expDt>
+            <delta>XXXX</delta>
+            <unrealizedAppr>.000000000000</unrealizedAppr>
+          </optionSwaptionWarrantDeriv>
+        </derivativeInfo>
+        <securityLending>
+          <isCashCollateral>N</isCashCollateral>
+          <isNonCashCollateral>N</isNonCashCollateral>
+          <isLoanByFund>N</isLoanByFund>
+        </securityLending>
+      </invstOrSec>
+      <invstOrSec>
+        <name>BKLN.BCI-LDN.Swap</name>
+        <lei>N/A</lei>
+        <title>BKLN.BCI-LDN.Swap</title>
+        <cusip>N/A</cusip>
+        <identifiers>
+          <other otherDesc="USER DEFINED" value="ELN:BKLN.BCI-LDN.Swap"/>
+        </identifiers>
+        <balance>-1000000</balance>
+        <units>NC</units>
+        <curCd>USD</curCd>
+        <valUSD>46206.64</valUSD>
+        <pctVal>0.0289632667</pctVal>
+        <payoffProfile>N/A</payoffProfile>
+        <assetCat>DE</assetCat>
+        <issuerConditional desc="Derivative" issuerCat="OTHER"/>
+        <invCountry>US</invCountry>
+        <isRestrictedSec>N</isRestrictedSec>
+        <fairValLevel>2</fairValLevel>
+        <derivativeInfo>
+          <swapDeriv derivCat="SWP">
+            <counterparties>
+              <counterpartyName>Barclays Capital</counterpartyName>
+              <counterpartyLei>AC28XWWI3WIBK2824319</counterpartyLei>
+            </counterparties>
+            <descRefInstrmnt>
+              <otherRefInst>
+                <issuerName>Invesco Senior Loan ETF</issuerName>
+                <issueTitle>Invesco Senior Loan ETF</issueTitle>
+                <identifiers>
+                  <cusip value="46138G508"/>
+                  <isin value="US46138G5080"/>
+                  <ticker value="BKLN"/>
+                </identifiers>
+              </otherRefInst>
+            </descRefInstrmnt>
+            <swapFlag>Y</swapFlag>
+            <floatingRecDesc curCd="USD" fixedOrFloating="Floating" floatingRtIndex="OBFR01" floatingRtSpread="37.500000000000" pmntAmt="2206.640000000000">
+              <rtResetTenors>
+                <rtResetTenor rateTenor="Month" rateTenorUnit="1" resetDt="Month" resetDtUnit="1"/>
+              </rtResetTenors>
+            </floatingRecDesc>
+            <otherPmntDesc fixedOrFloating="Other">UNREALIZED GAIN/LOSS AND INCOME/EXPENSE FROM UNDERLYING</otherPmntDesc>
+            <terminationDt>2027-01-31</terminationDt>
+            <upfrontPmnt>0.000000000000</upfrontPmnt>
+            <pmntCurCd>USD</pmntCurCd>
+            <upfrontRcpt>0.000000000000</upfrontRcpt>
+            <rcptCurCd>USD</rcptCurCd>
+            <notionalAmt>-20474000.000000000000</notionalAmt>
+            <curCd>USD</curCd>
+            <unrealizedAppr>46206.64</unrealizedAppr>
+          </swapDeriv>
+        </derivativeInfo>
+        <securityLending>
+          <isCashCollateral>N</isCashCollateral>
+          <isNonCashCollateral>N</isNonCashCollateral>
+          <isLoanByFund>N</isLoanByFund>
+        </securityLending>
+      </invstOrSec>
+    </invstOrSecs>
+  </formData>
+</edgarSubmission>

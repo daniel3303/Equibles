@@ -278,6 +278,31 @@ public class NativeDocumentTickerScopeTests(ParadeDbFixture fixture) : ParadeDbM
         await AssertEveryArmSelects("SAME", currentChunk, coRegistrantChunk);
     }
 
+    // The ID of a line that left the ticker reads its own company's filings in every arm, never those of the company that
+    // lists the ticker now, whose passages carry the same ticker. An ID abroad or unknown selects nothing.
+    [Fact]
+    public async Task ListingId_SelectsItsOwnCompanysDocumentsInEverySearchArm()
+    {
+        var departed = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "SAME",
+            Name: "Departed issuer",
+            Active: false
+        );
+        var current = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "SAME",
+            Name: "Current issuer"
+        );
+        var departedChunk = AddDocument(departed);
+        var currentChunk = AddDocument(current);
+        await DbContext.SaveChangesAsync();
+        DbContext.ChangeTracker.Clear();
+
+        await AssertEveryArmSelects($"{departed.Presentation.Listing.Id}", departedChunk);
+        await AssertEveryArmSelects($"{current.Presentation.Listing.Id}", currentChunk);
+        await AssertEveryArmSelects($"{Guid.NewGuid()}");
+        await AssertEveryArmSelects("SAME", currentChunk);
+    }
+
     // With no company listing the ticker now, the one company that carried it still answers with its own filings.
     [Fact]
     public async Task RetiredTicker_SoleDepartedCompany_SelectsItsDocuments()

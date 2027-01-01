@@ -9,7 +9,7 @@ namespace Equibles.Sec.HostedService.Services;
 
 public static class EsefRetainedOriginal
 {
-    public static async Task<byte[]> ReadEnvelope(
+    public static async Task<string> ReadRetrievalMarkup(
         Document document,
         IFileManager files,
         CancellationToken cancellationToken = default
@@ -25,7 +25,7 @@ public static class EsefRetainedOriginal
             throw new InvalidDataException(
                 "Retained report does not match the stored issuer and annual period."
             );
-        return EsefReportEnvelope.ForRetrieval(source);
+        return EsefReportEnvelope.RetrievalMarkup(source);
     }
 
     public static async Task<byte[]> ReadSource(

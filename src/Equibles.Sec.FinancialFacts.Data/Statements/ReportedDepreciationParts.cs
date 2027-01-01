@@ -421,7 +421,7 @@ public static class ReportedDepreciationParts
             return null;
 
         var stating = Latest(parts.Select(id => facts[id]));
-        var sum = stating.Restamped(stating.FiscalYear, stating.FiscalPeriod);
+        var sum = stating.RestampedAsComputed(stating.FiscalYear, stating.FiscalPeriod);
         sum.FinancialConceptId = withImpairment
             ? DepreciationTotal.ImpairmentInclusiveSumConceptId
             : DepreciationTotal.ConceptId;

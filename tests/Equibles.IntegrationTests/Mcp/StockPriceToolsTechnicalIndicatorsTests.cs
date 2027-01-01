@@ -7,6 +7,7 @@ using Equibles.IntegrationTests.Helpers;
 using Equibles.Prices.Data.Models;
 using Equibles.Prices.Mcp.Tools;
 using Equibles.Prices.Repositories;
+using Microsoft.EntityFrameworkCore;
 using Xunit;
 
 namespace Equibles.IntegrationTests.Mcp;
@@ -240,10 +241,36 @@ public class StockPriceToolsTechnicalIndicatorsTests : ParadeDbMcpTestBase
         result.Should().Contain($"Values that reach back across the {Date(10)} split are left out");
     }
 
+    [Fact]
+    public async Task GetTechnicalIndicators_ADayStoredWithoutItsRange_LeavesOutTheValuesThatReadIt()
+    {
+        await Seed(20, i => 100m + i);
+        var day = await DbContext
+            .Set<EquityDailyStockPrice>()
+            .SingleAsync(price => price.Date == Start.AddDays(10));
+        (day.Open, day.High, day.Low) = (0m, 0m, 0m);
+        await DbContext.SaveChangesAsync();
+
+        var result = await Sut()
+            .GetTechnicalIndicators(
+                "AAPL",
+                "sma(3), donchian(3)",
+                startDate: Date(0),
+                endDate: Date(20)
+            );
+
+        result.Should().Contain($"| {Date(9)} | 109.00 | 108.00 | 107.00 | 108.00 | 109.00 |");
+        result.Should().Contain($"| {Date(10)} | 110.00 | 109.00 | — | — | — |");
+        result.Should().Contain($"| {Date(12)} | 112.00 | 111.00 | — | — | — |");
+        result.Should().Contain($"| {Date(13)} | 113.00 | 112.00 | 111.00 | 112.00 | 113.00 |");
+        result.Should().Contain("_DC leaves out values that read a day without a published open");
+    }
+
+    // The judgment covers the closes: nothing says that the volumes before the split count the shares after it.
     [Theory]
     [InlineData("AAPL")]
     [InlineData("XTKS:6758")]
-    public async Task GetTechnicalIndicators_ClosesJudgedToRunThroughTheSplit_KeepsValuesAcrossIt(
+    public async Task GetTechnicalIndicators_ClosesJudgedToRunThroughTheSplit_KeepsPricesAcrossItAndCutsVolumes(
         string symbol
     )
     {
@@ -269,10 +296,19 @@ public class StockPriceToolsTechnicalIndicatorsTests : ParadeDbMcpTestBase
         await DbContext.SaveChangesAsync();
 
         var result = await Sut()
-            .GetTechnicalIndicators(symbol, "sma(3)", startDate: Date(0), endDate: Date(20));
+            .GetTechnicalIndicators(
+                symbol,
+                "sma(3), rvol(3)",
+                startDate: Date(0),
+                endDate: Date(20)
+            );
 
-        result.Should().Contain($"| {Date(11)} | 100.00 | 100.00 |");
-        result.Should().NotContain("are left out");
+        // The relative volume of day 13 is the first whose three sessions before it all follow the split.
+        result.Should().Contain($"| {Date(11)} | 100.00 | 100.00 | — |");
+        result.Should().Contain($"| {Date(12)} | 100.00 | 100.00 | — |");
+        result.Should().NotContain($"| {Date(13)} | 100.00 | 100.00 | — |");
+        result.Should().Contain($"Values that read volume and reach back across the {Date(10)}");
+        result.Should().NotContain("Values that reach back across the");
     }
 
     [Fact]

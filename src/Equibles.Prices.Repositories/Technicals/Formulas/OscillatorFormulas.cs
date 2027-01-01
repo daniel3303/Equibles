@@ -83,8 +83,8 @@ internal static class OscillatorFormulas
         {
             var highest = SeriesMath.Highest(bars.Highs, i, period);
             var lowest = SeriesMath.Lowest(bars.Lows, i, period);
-            result[i] =
-                highest == lowest ? -50m : -100m * (highest - bars.Closes[i]) / (highest - lowest);
+            var close = SeriesMath.CloseWithin(bars, i, lowest, highest);
+            result[i] = highest == lowest ? -50m : -100m * (highest - close) / (highest - lowest);
         }
         return SeriesMath.Rounded(result);
     }
@@ -166,8 +166,9 @@ internal static class OscillatorFormulas
         var range = new decimal[count];
         for (var i = 1; i < count; i++)
         {
-            pressure[i] = bars.Closes[i] - Math.Min(bars.Lows[i], bars.Closes[i - 1]);
+            var floor = Math.Min(bars.Lows[i], bars.Closes[i - 1]);
             range[i] = SeriesMath.TrueRange(bars, i);
+            pressure[i] = SeriesMath.CloseWithin(bars, i, floor, floor + range[i]) - floor;
         }
         var result = SeriesMath.Nulls(count);
         for (var i = slowPeriod; i < count; i++)
@@ -277,7 +278,8 @@ internal static class OscillatorFormulas
         for (var i = 0; i < result.Length; i++)
         {
             var range = bars.Highs[i] - bars.Lows[i];
-            result[i] = range == 0 ? 0m : (bars.Closes[i] - bars.Opens[i]) / range;
+            var close = SeriesMath.CloseWithin(bars, i, bars.Lows[i], bars.Highs[i]);
+            result[i] = range == 0 ? 0m : (close - bars.Opens[i]) / range;
         }
         return SeriesMath.Rounded(result);
     }

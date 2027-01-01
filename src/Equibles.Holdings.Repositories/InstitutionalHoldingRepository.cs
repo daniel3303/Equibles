@@ -366,14 +366,27 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
             .Where(h => h.InstitutionalHolderId == holder.Id && h.ReportDate == reportDate);
     }
 
-    // Same holder/date filter as GetByHolder, with the CommonStock navigation eagerly loaded
-    // for callers that read stock fields (ticker/name) while projecting or rendering rows.
+    // Reference-only includes for UsEquityDirectory.MainLine so callers do not lazy-load
+    // presentation rows per issuer; Securities is omitted to keep a single SQL query.
+    private static IQueryable<InstitutionalHolding> WithIssuerPresentation(
+        IQueryable<InstitutionalHolding> query
+    ) =>
+        query
+            .Include(h => h.Issuer)
+                .ThenInclude(i => i.Presentation)
+                    .ThenInclude(p => p.Listing)
+            .Include(h => h.Issuer)
+                .ThenInclude(i => i.Presentation)
+                    .ThenInclude(p => p.PreviousListing);
+
+    // Same holder/date filter as GetByHolder, with the issuer and its presentation listings
+    // eagerly loaded for callers that read stock fields (ticker/name) while projecting or rendering rows.
     public IQueryable<InstitutionalHolding> GetByHolderWithStock(
         InstitutionalHolder holder,
         DateOnly reportDate
     )
     {
-        return GetByHolder(holder, reportDate).Include(h => h.Issuer);
+        return WithIssuerPresentation(GetByHolder(holder, reportDate));
     }
 
     // 13F-only holdings for one holder at a quarter end. A holder can file a Schedule 13D/G
@@ -388,14 +401,14 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
         return GetByHolder(holder, reportDate).Where(Is13F);
     }
 
-    // Same holder/date 13F-only filter as Get13FByHolder, with the CommonStock navigation
-    // eagerly loaded for callers that render stock fields (ticker/name) per position.
+    // Same holder/date 13F-only filter as Get13FByHolder, with the issuer and its presentation
+    // listings eagerly loaded for callers that render stock fields (ticker/name) per position.
     public IQueryable<InstitutionalHolding> Get13FByHolderWithStock(
         InstitutionalHolder holder,
         DateOnly reportDate
     )
     {
-        return Get13FByHolder(holder, reportDate).Include(h => h.Issuer);
+        return WithIssuerPresentation(Get13FByHolder(holder, reportDate));
     }
 
     // Get13FByHolderWithStock for several holders in one query, for callers that compare funds'
@@ -406,10 +419,13 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
     )
     {
         var holderIds = holders.Select(h => h.Id).ToList();
-        return GetAll()
-            .Where(h => holderIds.Contains(h.InstitutionalHolderId) && h.ReportDate == reportDate)
-            .Where(Is13F)
-            .Include(h => h.Issuer);
+        return WithIssuerPresentation(
+            GetAll()
+                .Where(h =>
+                    holderIds.Contains(h.InstitutionalHolderId) && h.ReportDate == reportDate
+                )
+                .Where(Is13F)
+        );
     }
 
     // Minimal per-security projection for portfolio-summary maths. Loading thousands of full
@@ -539,17 +555,20 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
     /// <summary>
     /// Each filer's latest Schedule 13D or 13G for the exact listed security, by event date, then
     /// filing date, then accession, with the filer's previous one as the prior position. A stock
-    /// carries at most a few hundred such rows, so they are ranked in memory.
+    /// carries at most a few hundred such rows, so they are ranked in memory. With <paramref name="days"/>, only
+    /// filings on days the listing alone held the ticker are ranked.
     /// </summary>
     public async Task<List<Schedule13DGPosition>> GetSchedule13DGByListing(
         EquityIssuer stock,
         string listedTicker,
-        CancellationToken cancellationToken = default
+        CancellationToken cancellationToken = default,
+        UsListingDays days = null
     )
     {
-        var rows = await GetSchedule13DGHistoryByListing(stock, listedTicker)
-            .AsNoTracking()
-            .ToListAsync(cancellationToken);
+        var history = GetSchedule13DGHistoryByListing(stock, listedTicker);
+        if (days != null)
+            history = days.OwnAlone(history, row => row.EventDate);
+        var rows = await history.AsNoTracking().ToListAsync(cancellationToken);
         return LatestWithPrior(rows, row => row.InstitutionalHolderId);
     }
 
@@ -2263,6 +2282,23 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
         )
             .GroupBy(split => split.EquityIssuerId)
             .ToDictionary(group => group.Key, group => (IReadOnlyList<StockSplit>)group.ToList());
+        // A symbol the issuer gave to another security keeps the carried positions of both, and a
+        // split moves only its own security's: those are read again with their CUSIPs.
+        var reused = await ReusedListingSymbols.Load(
+            DbContext,
+            splitsByStock
+                .Where(issuer =>
+                    issuer.Value.Any(split =>
+                        split.EffectiveDate > previous && split.EffectiveDate <= current
+                    )
+                )
+                .Select(issuer => issuer.Key)
+                .ToHashSet(),
+            cancellationToken
+        );
+        var carriedUnderReused = (
+            await LoadCarriedUnderReusedSymbols(current, previous, reused, cancellationToken)
+        ).ToLookup(row => (row.EquityIssuerId, row.PriceSeriesTicker));
         // Each source quarter's shares restated onto the current basis, the total and its
         // unmatched part alike.
         var currentLookup = currentRows
@@ -2276,20 +2312,63 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
                 group => (group.Key.EquityIssuerId, group.Key.PriceSeriesTicker),
                 group =>
                 {
-                    long Restate(long shares, DateOnly sourceReportDate) =>
-                        RestateShareCountBetween(
-                            shares,
-                            sourceReportDate,
-                            current,
-                            group.Key.PrimaryTicker,
-                            group.Key.PriceSeriesTicker,
-                            splitsByStock.GetValueOrDefault(group.Key.EquityIssuerId) ?? []
-                        );
+                    var (issuerId, ticker) = (
+                        group.Key.EquityIssuerId,
+                        group.Key.PriceSeriesTicker
+                    );
+                    var parts = reused.Contains(issuerId, ticker)
+                        ? group
+                            .Where(row => row.SourceReportDate == current)
+                            .Select(row => new CountedShares(
+                                current,
+                                null,
+                                row.Shares,
+                                row.UnmatchedShares
+                            ))
+                            .Concat(
+                                carriedUnderReused[(issuerId, ticker)]
+                                    .GroupBy(row =>
+                                        reused.SecurityOf(issuerId, ticker, row.Cusip, previous)
+                                    )
+                                    .Select(security => new CountedShares(
+                                        previous,
+                                        security.Key,
+                                        security.Sum(row => row.Shares),
+                                        security.Sum(row => row.UnmatchedShares)
+                                    ))
+                            )
+                        : group.Select(row => new CountedShares(
+                            row.SourceReportDate,
+                            null,
+                            row.Shares,
+                            row.UnmatchedShares
+                        ));
+                    var restated = parts
+                        .Select(part =>
+                        {
+                            var scoped = reused.ShareCountSplits(
+                                splitsByStock.GetValueOrDefault(issuerId) ?? [],
+                                issuerId,
+                                group.Key.PrimaryTicker,
+                                ticker,
+                                part.SecurityId
+                            );
+                            long Restate(long shares) =>
+                                RestateShareCountBetween(
+                                    shares,
+                                    part.SourceReportDate,
+                                    current,
+                                    scoped
+                                );
+                            return (
+                                Shares: Restate(part.Shares),
+                                Unmatched: Restate(part.UnmatchedShares)
+                            );
+                        })
+                        .ToList();
                     return (
-                        Shares: group.Sum(row => Restate(row.Shares, row.SourceReportDate)),
-                        Unmatched: group.Sum(row =>
-                            Restate(row.UnmatchedShares, row.SourceReportDate)
-                        )
+                        Shares: restated.Sum(part => part.Shares),
+                        Unmatched: restated.Sum(part => part.Unmatched)
                     );
                 }
             );
@@ -2312,19 +2391,87 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
             .ToList();
     }
 
-    private static long RestateShareCountBetween(
+    // The rows GetLiveListingShareActivity carries under a symbol more than one security has held,
+    // by filed CUSIP, which tells the securities apart.
+    private async Task<List<CarriedCusipShares>> LoadCarriedUnderReusedSymbols(
+        DateOnly current,
+        DateOnly previous,
+        ReusedListingSymbols reused,
+        CancellationToken cancellationToken
+    )
+    {
+        if (reused.Symbols.Count == 0)
+            return [];
+
+        var issuerIds = reused.Symbols.Select(symbol => symbol.EquityIssuerId).Distinct().ToList();
+        var tickers = reused.Symbols.Select(symbol => symbol.Ticker).Distinct().ToList();
+        var movedPredecessors = DbContext
+            .ComparableSuccessionsAcross(current, previous)
+            .Select(succession => succession.PredecessorHolderId);
+        return await GetCombinedQuarter(current, previous)
+            .Where(holding =>
+                holding.ReportDate == previous && issuerIds.Contains(holding.EquityIssuerId)
+            )
+            .AsActivityLegs()
+            .Join(
+                DbContext.Set<EquityIssuer>(),
+                holding => holding.EquityIssuerId,
+                stock => stock.Id,
+                (holding, stock) =>
+                    new
+                    {
+                        Holding = holding,
+                        Ticker = holding.ListedTicker ?? UsEquityDirectory.MainLine(stock).Ticker,
+                    }
+            )
+            .Where(row => tickers.Contains(row.Ticker))
+            .GroupBy(row => new
+            {
+                row.Holding.EquityIssuerId,
+                row.Ticker,
+                row.Holding.Cusip,
+            })
+            .Select(group => new CarriedCusipShares(
+                group.Key.EquityIssuerId,
+                group.Key.Ticker,
+                group.Key.Cusip,
+                group.Sum(row => row.Holding.Shares),
+                group.Sum(row =>
+                    movedPredecessors.Contains(row.Holding.InstitutionalHolderId)
+                        ? row.Holding.Shares
+                        : 0L
+                )
+            ))
+            .ToListAsync(cancellationToken);
+    }
+
+    // Shares of one split history: the security is named only where the symbol does not name it.
+    private readonly record struct CountedShares(
+        DateOnly SourceReportDate,
+        Guid? SecurityId,
+        long Shares,
+        long UnmatchedShares
+    );
+
+    private record CarriedCusipShares(
+        Guid EquityIssuerId,
+        string PriceSeriesTicker,
+        string Cusip,
+        long Shares,
+        long UnmatchedShares
+    );
+
+    // Splits already scoped to the counted security (ReusedListingSymbols.ShareCountSplits).
+    internal static long RestateShareCountBetween(
         long shares,
         DateOnly sourceReportDate,
         DateOnly targetReportDate,
-        string primaryTicker,
-        string priceSeriesTicker,
-        IReadOnlyList<StockSplit> splits
+        IReadOnlyList<StockSplit> scoped
     )
     {
-        if (sourceReportDate >= targetReportDate || splits.Count == 0)
+        if (sourceReportDate >= targetReportDate || scoped.Count == 0)
             return shares;
 
-        var scoped = ShareCountSplitScope.ForListedSeries(splits, primaryTicker, priceSeriesTicker);
         var sourceFactor = SplitAdjustment.ShareCountFactor(sourceReportDate, scoped);
         var targetFactor = SplitAdjustment.ShareCountFactor(targetReportDate, scoped);
         return targetFactor == 0m
@@ -2469,6 +2616,45 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
                     .Where(f => accessions.Contains(f.AccessionNumber))
                     .Select(f => f.AccessionNumber)
             );
+
+    /// <summary>
+    /// All stored 13F report dates for <paramref name="accessions"/> across holdings, filing
+    /// rollups, and recorded submissions in one query, tagging accessions that already hold stored
+    /// position rows or verified zero-position restatement rollups.
+    /// </summary>
+    public Task<List<Stored13FAccessionDate>> GetStored13FReportDates(
+        IReadOnlyCollection<string> accessions,
+        CancellationToken cancellationToken = default
+    )
+    {
+        if (accessions.Count == 0)
+            return Task.FromResult(new List<Stored13FAccessionDate>());
+        var accessionArray = accessions.ToArray();
+        return DbContext
+            .Database.SqlQuery<Stored13FAccessionDate>(
+                $"""
+                SELECT "AccessionNumber", "ReportDate", bool_or("HasStoredHoldings") AS "HasStoredHoldings"
+                FROM (
+                    SELECT "AccessionNumber", "ReportDate", TRUE AS "HasStoredHoldings"
+                    FROM "InstitutionalHolding"
+                    WHERE "FilingType" = {(int)FilingType.Form13F}
+                      AND "AccessionNumber" = ANY({accessionArray})
+                    UNION ALL
+                    SELECT "AccessionNumber", "ReportDate",
+                           COALESCE("IsAmendment" AND "PositionCount" = 0 AND "DeclaredTotalValue" = 0, FALSE) AS "HasStoredHoldings"
+                    FROM "InstitutionalFiling"
+                    WHERE "FilingType" = {(int)FilingType.Form13F}
+                      AND "AccessionNumber" = ANY({accessionArray})
+                    UNION ALL
+                    SELECT "AccessionNumber", "ReportDate", FALSE AS "HasStoredHoldings"
+                    FROM "Form13FSubmission"
+                    WHERE "AccessionNumber" = ANY({accessionArray})
+                ) AS stored
+                GROUP BY "AccessionNumber", "ReportDate"
+                """
+            )
+            .ToListAsync(cancellationToken);
+    }
 
     /// <summary>
     /// The stored 13F positions of the given accessions filed under one of the given CUSIPs.

@@ -54,7 +54,10 @@ public class NportHolding
     [MaxLength(8)]
     public string Currency { get; set; }
 
-    /// <summary>The holding's value in U.S. dollars.</summary>
+    /// <summary>
+    /// The holding's value in U.S. dollars. A derivative's is its fair value, for a swap or future
+    /// the unrealized gain or loss, never its exposure.
+    /// </summary>
     public decimal ValueUsd { get; set; }
 
     /// <summary>The holding's share of the fund's net assets, as a percentage (can be negative for shorts).</summary>
@@ -82,6 +85,48 @@ public class NportHolding
     /// stored before <see cref="NportFiling.CurrentParserVersion"/> 3 read it.
     /// </summary>
     public decimal? LendingCashCollateralValue { get; set; }
+
+    /// <summary>
+    /// Whether the report states a debt section for this holding (Item C.9). Null when the row was
+    /// stored before the parser looked, so nothing is known; false when it looked and the line has
+    /// none; true when the line has one, even if no term in it could be read. The section decides,
+    /// never the asset category: loans, notes and repurchase agreements carry it too.
+    /// </summary>
+    public bool? DebtSectionStated { get; set; }
+
+    /// <summary>The maturity date the report states (Item C.9.a); null when it gives no exact date.</summary>
+    public DateOnly? DebtMaturityDate { get; set; }
+
+    /// <summary>
+    /// The coupon kind as filed (Item C.9.b): "Fixed", "Floating", "Variable" or "None". "None" is
+    /// a stated kind, not a zero rate: reports file it beside a non-zero annualized rate.
+    /// </summary>
+    [MaxLength(16)]
+    public string DebtCouponKind { get; set; }
+
+    /// <summary>The annualized rate in percentage points exactly as filed (Item C.9.b): 5.25 is 5.25%.</summary>
+    public decimal? DebtAnnualizedRate { get; set; }
+
+    /// <summary>Whether the report states the holding is in default (Item C.9.c); null is unknown, never no.</summary>
+    public bool? DebtInDefault { get; set; }
+
+    /// <summary>
+    /// Whether the report states interest payments are in arrears or the issuer has legally
+    /// deferred coupon payments (Item C.9.d); null is unknown, never no.
+    /// </summary>
+    public bool? DebtInterestInArrears { get; set; }
+
+    /// <summary>
+    /// Whether the report states any portion of the interest is paid in kind (Item C.9.e); null is
+    /// unknown, never no.
+    /// </summary>
+    public bool? DebtInterestPaidInKind { get; set; }
+
+    /// <summary>
+    /// The derivative contract this holding is, in filing order; empty for any other holding and
+    /// on a derivative stored before the parser read the contract section.
+    /// </summary>
+    public virtual List<NportDerivative> Derivatives { get; set; } = [];
 
     /// <summary>
     /// Whether the report marks most of the holding's value as lending collateral. Such a row is
