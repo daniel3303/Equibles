@@ -71,6 +71,7 @@ public static class InsiderHoldings
             )
             .ToList();
         AssignJointBlocks(balances);
+        balances = InsiderNotedVehicles.Assign(balances);
 
         var groups = JoinReportsOfOneHolder(balances);
         // A block a 13F filer reports as its own, or holds, is left out under every other name too.

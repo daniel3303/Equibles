@@ -88,13 +88,24 @@ internal sealed partial class InsiderNoteText
         QuotedAlias().Replace((note ?? "").Replace("\"\"", "\""), " ");
 
     /// <summary>The words between two marks of punctuation.</summary>
-    public IEnumerable<string> Stretches()
+    public IEnumerable<string> Stretches() =>
+        Ranges().Select(range => Join(range.Start, range.Length));
+
+    public IEnumerable<(int Start, int Length)> Ranges()
     {
         var starts = _afterPunctuation.Order().Append(_words.Count).ToList();
-        return starts.Zip(starts.Skip(1), (from, to) => Join(from, to - from));
+        return starts.Zip(starts.Skip(1), (from, to) => (from, to - from));
     }
 
+    public override string ToString() => Join(0, _words.Count);
+
     public string Join(int start, int length) => string.Join(' ', _words.GetRange(start, length));
+
+    /// <summary>Whether the filer wrote this word in small letters.</summary>
+    public bool IsSmall(int word) => _inSmallLetters.Contains(word);
+
+    /// <summary>Whether punctuation stands before this word.</summary>
+    public bool IsAfterPunctuation(int word) => _afterPunctuation.Contains(word);
 
     /// <summary>Whether a name can begin at this word, not being the end of a longer one.</summary>
     public bool StartsName(int start) =>
@@ -130,7 +141,7 @@ internal sealed partial class InsiderNoteText
             .SelectMany(word =>
                 InsiderHolderNames
                     .SplitWords(word)
-                    .Select(part => (Word: part, Small: IsSmall(word)))
+                    .Select(part => (Word: part, Small: IsInSmallLetters(word)))
             )
             .ToList();
         return InsiderHolderNames
@@ -141,12 +152,13 @@ internal sealed partial class InsiderNoteText
 
     private static bool IsNumber(string word) => word.All(char.IsAsciiDigit);
 
-    private static bool IsSmall(string word) =>
+    private static bool IsInSmallLetters(string word) =>
         char.IsAsciiLetterLower(word[0]) && !word.Any(char.IsAsciiLetterUpper);
 
-    // A comma before a legal form is inside the name: "Fund II, L.P.".
+    // A comma before a legal form is inside the name, and so is an abbreviation's stop: "Fund II, L.P.
+    // is".
     [GeneratedRegex(
-        """[;:()\[\]"“”]|,(?!\d{3}\b)(?!\s*(?:L\.?L\.?[CP]|L\.?P|Inc|Ltd|Limited|Corp|Corporation|Co|PLC|S\.?A|N\.?V|B\.?V|AG|GmbH)\b)|\.(?=\s|$)|\|\|"""
+        """[;:()\[\]"“”]|,(?!\d{3}\b)(?!\s*(?:L\.?L\.?[CP]|L\.?P|Inc|Ltd|Limited|Corp|Corporation|Co|PLC|S\.?A|N\.?V|B\.?V|AG|GmbH)\b)|(?<!\b[A-Z])\.(?=\s|$)|\|\|"""
     )]
     private static partial Regex Punctuation();
 

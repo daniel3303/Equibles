@@ -176,7 +176,7 @@ internal static partial class InsiderHoldingNotes
 
     // Kinship and titles may stand between the verb and the name: "owned by the reporting person's
     // spouse, Jane Doe". Another holder may not.
-    private const string HeldByPhrase =
+    internal const string HeldByPhrase =
         @"\b(?:HELD|OWNED)(?: (?:DIRECTLY|INDIRECTLY|BENEFICIALLY|OF|RECORD|AND|SOLELY|IN|THE|NAME|FOR|ACCOUNT))*(?: BY| OF)(?: AND THROUGH)?(?: (?:THE|REPORTING|PERSONS?|S|HIS|HER|SPOUSE|WIFE|HUSBAND|MR|MRS|MS|DR|FATHER|MOTHER|SON|DAUGHTER|BROTHER|SISTER))* ";
 
     [GeneratedRegex(HeldByPhrase + "$")]

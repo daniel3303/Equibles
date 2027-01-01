@@ -17,7 +17,7 @@ namespace Equibles.InsiderTrading.Repositories.Holdings;
 internal static partial class InsiderHoldingAdvisers
 {
     // Stands for the filer and every short name the note gives it.
-    private const string Filer = "XFILERX";
+    private const string Filer = InsiderNoteSentences.Filer;
 
     /// <summary>
     /// The shares of the balance its notes put under 13F filers, on the balance's own share basis:
@@ -38,11 +38,8 @@ internal static partial class InsiderHoldingAdvisers
         )
             return 0;
 
-        var note = string.Join(" || ", balance.Notes).Replace("\"\"", "\"");
-        var sentences = Sentence()
-            .Split(note)
-            .Select(sentence => new InsiderNoteText(WithoutAliases(sentence)))
-            .ToList();
+        var note = string.Join(" || ", balance.Notes);
+        var sentences = InsiderNoteSentences.Split(note).Select(InsiderNoteSentences.Read).ToList();
         var filers = Filers(sentences, issuer, institutions);
         if (filers.Count == 0)
             return 0;
@@ -143,31 +140,8 @@ internal static partial class InsiderHoldingAdvisers
     private static Dictionary<string, string> Aliases(string note)
     {
         var aliases = new Dictionary<string, string>();
-        foreach (var sentence in Sentence().Split(note))
-        {
-            foreach (
-                var bracket in QuotedAlias()
-                    .Matches(sentence)
-                    .Concat(PlainAlias().Matches(sentence))
-            )
-            {
-                var quoted = Quoted().Matches(bracket.Value);
-                var given =
-                    quoted.Count > 0
-                        ? quoted.Select(match => match.Groups[1].Value)
-                        : [bracket.Groups["name"].Value];
-                var before = Join(new InsiderNoteText(WithoutAliases(sentence[..bracket.Index])));
-                var usable = given
-                    .Select(name => Join(new InsiderNoteText(name)))
-                    .Where(alias =>
-                        alias.Length > 0
-                        && alias.Count(letter => letter == ' ') < 8
-                        && alias is not ("REPORTING PERSON" or "REPORTING PERSONS")
-                    );
-                foreach (var alias in usable)
-                    aliases.TryAdd(alias, before);
-            }
-        }
+        foreach (var (name, before, _) in InsiderNoteSentences.ShortNames(note))
+            aliases.TryAdd(name, before.ToString());
         return aliases;
     }
 
@@ -219,7 +193,7 @@ internal static partial class InsiderHoldingAdvisers
         )
         {
             foreach (var managed in AndRoleOf().Split(match.Groups["managed"].Value))
-                yield return (Clause(managed), true);
+                yield return (InsiderNoteSentences.Clause(managed), true);
         }
         foreach (
             var match in ManagedByFiler()
@@ -237,8 +211,6 @@ internal static partial class InsiderHoldingAdvisers
         )
             yield return (match.Groups["managed"].Value.Trim(), false);
     }
-
-    private static string Clause(string words) => NextClause().Split($" {words}")[0].Trim();
 
     // The vehicles the row, or its notes, say hold the shares, with the short names they get.
     private static HashSet<string> Vehicles(
@@ -258,7 +230,7 @@ internal static partial class InsiderHoldingAdvisers
             foreach (var stretch in sentence.Stretches())
             {
                 foreach (Match match in HeldByVehicle().Matches(stretch + " "))
-                    vehicles.Add(Clause(match.Groups[1].Value));
+                    vehicles.Add(InsiderNoteSentences.Clause(match.Groups[1].Value));
                 var holds = VehicleHolds().Match(stretch);
                 if (holds.Success && !IsRelative(holds.Groups[1].Value))
                     vehicles.Add(holds.Groups[1].Value);
@@ -301,7 +273,7 @@ internal static partial class InsiderHoldingAdvisers
             .SelectMany(
                 (sentence, index) =>
                     CountHeldBy()
-                        .Matches(Join(sentence) + " ")
+                        .Matches(sentence + " ")
                         .Select(match => new StatedCount(
                             index,
                             match.Index,
@@ -342,11 +314,6 @@ internal static partial class InsiderHoldingAdvisers
         var own = InsiderShareTitles.Designation(title);
         return stated.Count == 0 || (own.Length > 0 && own.Split(' ').All(stated.Contains));
     }
-
-    private static string WithoutAliases(string text) =>
-        PlainAlias().Replace(InsiderNoteText.WithoutAliases(text), " ");
-
-    private static string Join(InsiderNoteText text) => text.Join(0, text.Words.Count);
 
     private sealed record Name(string Words, bool IsAlias)
     {
@@ -440,11 +407,6 @@ internal static partial class InsiderHoldingAdvisers
     )]
     private static partial Regex Pool();
 
-    [GeneratedRegex(
-        $@" (?:(?:THE |ITS )?(?:SOLE |ULTIMATE )*(?:GENERAL PARTNER|MANAGING MEMBER|MANAGER|SOLE MEMBER) OF|PURSUANT|IS|ARE|WAS|HAS|HAVE|MAY|WHICH|WHO|WHOM|WHOSE|DISCLAIMS?|EXERCISES?|POSSESS(?:ES)?|AS SUCH|MR|MS|DR|{Filer})\b"
-    )]
-    private static partial Regex NextClause();
-
     private const string Held =
         "(?: (?:DIRECTLY|INDIRECTLY|BENEFICIALLY|OF|RECORD|AND|SOLELY|IN|THE|NAME|FOR|ACCOUNT|ACCOUNTS))*";
 
@@ -471,22 +433,4 @@ internal static partial class InsiderHoldingAdvisers
         $@"(?<![A-Z0-9])([0-9]{{4,12}}|[1-9][0-9]{{0,2}}(?= (?:[A-Z][A-Z0-9]* ){{0,5}}?(?:SHARES|UNITS|STOCK)\b)) (?:(?![0-9]{{3,}} )[A-Z0-9]+ ){{0,14}}?(?:HELD|OWNED|HOLDINGS){Held}(?: BY| OF| IN| FOR)?(?: THE)? ((?:(?![0-9]{{3,}} )[A-Z0-9]+ ){{1,14}})"
     )]
     private static partial Regex CountHeldBy();
-
-    // A full stop ends a sentence unless it is an abbreviation's or stands inside a legal form.
-    [GeneratedRegex(
-        """(?:(?<=[a-z0-9)\]"”%])(?<!\bMr)(?<!\bMrs)(?<!\bMs)(?<!\bDr)(?<!\bInc)(?<!\bCorp)(?<!\bLtd)(?<!\bCo)(?<!\bNo)(?<!\bSt)(?<!\bJr)(?<!\bSr)\.\s+(?=["“(]?[A-Z]))|(?:\.\s+(?=["“(]?(?:The|Mr|Mrs|Ms|Dr|Each|By|As|In|This|These|Such|Accordingly|Consequently|Pursuant|Because|All|Neither|None|No|Voting|Shares|Securities|Represents|Consists|Includes|Reflects|Therefore|Any|Both|It|They|He|She)\b))|;|\|\|"""
-    )]
-    private static partial Regex Sentence();
-
-    [GeneratedRegex("""\s*\((?=[^()]*["“”])[^()]*\)""")]
-    private static partial Regex QuotedAlias();
-
-    // "(LKCM)" or "(the Funds)", unless the brackets stand inside a name: "Management (UK) Limited".
-    [GeneratedRegex(
-        @"\s*\((?:the )?(?<name>[A-Z][A-Za-z&.]{1,20}(?: [A-Z0-9][A-Za-z0-9&.]{0,15}){0,3})\)(?!\s*,?\s*(?:LLC|LLP|LP|L\.|Ltd|Limited|Inc|Corp|Co\b|Company|PLC|Pte|S\.|GmbH|AG|B\.))"
-    )]
-    private static partial Regex PlainAlias();
-
-    [GeneratedRegex("""["“”]+([^"“”]{1,60}?)["“”]+""")]
-    private static partial Regex Quoted();
 }
