@@ -402,42 +402,38 @@ public sealed class BankAnnualEvidenceTests : IDisposable
         measures.Compare(years[2023], years[2021]).Should().Be(BankMeasureComparison.Changed);
     }
 
-    // The lines after the switch are before interest expense and the ones before it are not. QCR's two newest totals are
-    // confirmed as neither.
-    public static TheoryData<string, string[], string[]> LabelledYears() =>
+    // First BanCorp's 2013 is before interest expense, the years on both sides are not. QCR's 2016 is confirmed as neither.
+    public static TheoryData<string, string[]> LabelledYears() =>
         new()
         {
             {
                 RecordedBankQuarters.FirstBanCorp,
-                ["2013 before interest expense"],
-                ["2012 after interest expense", "2014 after interest expense"]
+                [
+                    "2012 after interest expense",
+                    "2013 before interest expense",
+                    "2014 after interest expense",
+                ]
             },
-            { RecordedBankQuarters.Qcr, ["2016 unconfirmed"], [] },
+            { RecordedBankQuarters.Qcr, ["2016 unconfirmed"] },
             {
                 RecordedBankQuarters.RaymondJames,
-                ["2021 before interest expense", "2022 before interest expense"],
-                []
+                ["2021 before interest expense", "2022 before interest expense"]
             },
         };
 
     [Theory]
     [MemberData(nameof(LabelledYears))]
-    public async Task EachYearlyRow_CarriesItsOwnMeasure(
-        string recorded,
-        string[] labels,
-        string[] others
-    )
+    public async Task EachYearlyRow_CarriesItsOwnMeasure(string recorded, string[] labels)
     {
         await Seed(recorded);
 
-        var rows = (await Text())
+        (await Text())
             .Split('\n')
             .Where(line => line.Contains("| FY |"))
             .Select(line => line.Split('|', StringSplitOptions.TrimEntries))
             .Select(cells => $"{cells[3]} {cells[^2]}")
-            .ToList();
-
-        rows.Should().Contain(labels).And.Contain(others);
+            .Should()
+            .Contain(labels);
     }
 
     private static (BankAnnualMeasures Measures, FinancialFact Selected) Measures(

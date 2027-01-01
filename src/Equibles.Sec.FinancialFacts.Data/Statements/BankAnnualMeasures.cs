@@ -80,7 +80,8 @@ public sealed class BankAnnualMeasures
     /// Whether the year's report states no interest expense, so that its total is the one before it and the one after it
     /// alike. Such a year goes with any other.
     /// </summary>
-    public bool IsEither(FinancialFact annual) => _basis.HasNoInterestExpense(annual, _named);
+    public bool IsEither(FinancialFact annual) =>
+        annual != null && _basis.HasNoInterestExpense(annual, _named);
 
     /// <summary>
     /// Whether the total's own report states every line and they add up to neither measure. QCR's 137,502,624 for 2016
@@ -132,7 +133,7 @@ public sealed class BankAnnualMeasures
                 BankAnnualBasis.FiledTotal(annual) is { } filed
                 && _basis.IsAboveNamedNet(filed, _named)
                     ? BankRevenueBasis.BeforeInterest
-                    : null
+                    : (BankRevenueBasis?)null
             );
         // A tag that names net revenue cannot hold the amount before interest expense, whatever adds up.
         return basis == BankRevenueBasis.BeforeInterest && _namesNet(annual) ? null : basis;
