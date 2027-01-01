@@ -121,15 +121,17 @@ public static class BankFeeYears
     /// The facts without the fees <see cref="Replace"/> leaves, one by one, that their own filing shows inside its
     /// noninterest income. That a fee is no total says nothing of the total, so its period stays empty unless a filing
     /// proves the sum whole (<see cref="BankSumProof.CompleteSums"/>): the bank's other years can stand on a basis
-    /// nothing explains. A year that keeps a total of its own takes no sum.
+    /// nothing explains. A year that keeps a total of its own takes no sum, whatever tag the total is under.
     /// </summary>
     /// <param name="inside">The fees to leave out.</param>
+    /// <param name="isTotal">Whether a figure's own filing proves it a total on another basis than the sum.</param>
     /// <param name="complete">The sums proven whole that the reading may show.</param>
     /// <param name="left">The fees whose dates stay empty.</param>
     public static List<FinancialFact> WithoutFeesInside(
         List<FinancialFact> facts,
         IReadOnlyCollection<FinancialFact> inside,
         IReadOnlyDictionary<Guid, FinancialConceptAliases.ConceptRef> concepts,
+        Func<FinancialFact, bool> isTotal,
         IReadOnlyCollection<FinancialFact> complete,
         out List<FinancialFact> left
     )
@@ -137,7 +139,7 @@ public static class BankFeeYears
         var excluded = inside.ToHashSet<FinancialFact>(ReferenceEqualityComparer.Instance);
         var kept = facts.FindAll(f => !excluded.Contains(f));
         bool IsFee(FinancialFact f) =>
-            BankTopLine.IsFee(concepts.GetValueOrDefault(f.FinancialConceptId));
+            BankTopLine.IsFee(concepts.GetValueOrDefault(f.FinancialConceptId)) && !isTotal(f);
         var years = inside.Select(f => (f.EquityIssuerId, f.FiscalYear)).ToHashSet();
         years.ExceptWith(kept.Where(f => !IsFee(f)).Select(f => (f.EquityIssuerId, f.FiscalYear)));
         var sums = complete
@@ -159,6 +161,10 @@ public static class BankFeeYears
     /// A total another tag gives the same dates at another amount leaves the sum unproven too, under whatever fiscal year
     /// its filing stamps it. The original reading minds only one filed by the sum's own day.
     /// </para>
+    /// <para>
+    /// A report can date a quarter over another one. Of two that overlap, the one adjoining more of the quarters on record
+    /// stands; where both adjoin as many under one label, neither does (<see cref="Overlapped"/>).
+    /// </para>
     /// </summary>
     /// <param name="complete"><see cref="BankSumProof.CompleteSums"/>.</param>
     /// <param name="totals">The revenue the reading keeps that is no fee.</param>
@@ -175,9 +181,10 @@ public static class BankFeeYears
         complete = [.. complete.Where(sum => !IsContested(sum))];
         if (complete.Count == 0)
             return [];
+        var stated = BankTopLine.Sums(netInterestIncome, noninterestIncome);
+        var overlapped = Overlapped(complete, stated);
+        complete = [.. complete.Where(sum => !overlapped.Contains(RevenuePeriod.Of(sum)))];
         if (asOriginallyReported)
-        {
-            var stated = BankTopLine.Sums(netInterestIncome, noninterestIncome);
             return
             [
                 .. complete,
@@ -192,7 +199,6 @@ public static class BankFeeYears
                     )
                 ),
             ];
-        }
         return
         [
             .. complete
@@ -237,6 +243,51 @@ public static class BankFeeYears
                 && RevenuePeriod.Of(f).IsSamePeriodAs(RevenuePeriod.Of(newest))
                 && f.Value != part.Value
             );
+    }
+
+    // The quarters of sums proven whole that overlap a better placed one. First Savings' 10-K for 2018 dates the third
+    // quarter of 2016 from May to July, over the fourth. Its other reports state April to June, which adjoins the quarters
+    // before and after it.
+    private static HashSet<RevenuePeriod> Overlapped(
+        IReadOnlyCollection<FinancialFact> complete,
+        IReadOnlyCollection<FinancialFact> stated
+    )
+    {
+        var quarters = stated
+            .Select(sum => new BankSumEvidence.Column(sum))
+            .Where(column => column is { IsQuarter: true, IsPeriodic: true })
+            .Select(column => column.Period)
+            .ToHashSet();
+        var labels = stated.ToLookup(RevenuePeriod.Of, sum => (sum.FiscalYear, sum.FiscalPeriod));
+        return complete
+            .Select(RevenuePeriod.Of)
+            .Where(quarters.Contains)
+            .Where(own =>
+                quarters.Any(other =>
+                    Overlap(own, other)
+                    && (
+                        Neighbours(other) > Neighbours(own)
+                        || Neighbours(other) == Neighbours(own)
+                            && labels[own].Intersect(labels[other]).Any()
+                    )
+                )
+            )
+            .ToHashSet();
+
+        int Neighbours(RevenuePeriod quarter) =>
+            (quarters.Any(before => Adjoin(before, quarter)) ? 1 : 0)
+            + (quarters.Any(after => Adjoin(quarter, after)) ? 1 : 0);
+
+        static bool Adjoin(RevenuePeriod before, RevenuePeriod after) =>
+            (before.IssuerId, before.Unit) == (after.IssuerId, after.Unit)
+            && Math.Abs(after.Start.DayNumber - before.End.DayNumber - 1) <= 1;
+
+        // Reports can date adjoining quarters a day apart, which is no overlap.
+        static bool Overlap(RevenuePeriod own, RevenuePeriod other) =>
+            (own.IssuerId, own.Unit) == (other.IssuerId, other.Unit)
+            && !own.IsSamePeriodAs(other)
+            && own.Start.DayNumber < other.End.DayNumber
+            && other.Start.DayNumber < own.End.DayNumber;
     }
 
     private static RevenueFiling Filing(FinancialFact fact)

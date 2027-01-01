@@ -15,6 +15,9 @@ public sealed class WithheldBankRevenue
     private readonly List<FinancialFact> _zeros;
     private readonly BankRevenueCandidates _candidates;
 
+    /// <summary>The fiscal years whose own total is before interest expense: no net sum belongs to one.</summary>
+    public IReadOnlySet<int> YearsBeforeInterest { get; private init; } = new HashSet<int>();
+
     private WithheldBankRevenue(
         HashSet<FinancialFact> lines,
         List<FinancialFact> zeros,
@@ -86,7 +89,10 @@ public sealed class WithheldBankRevenue
             _lines.Concat(more).ToHashSet<FinancialFact>(ReferenceEqualityComparer.Instance),
             _zeros,
             _candidates
-        );
+        )
+        {
+            YearsBeforeInterest = YearsBeforeInterest,
+        };
 
     /// <summary>
     /// The same figures and the filed zeros left out as no revenue (<see cref="BankSumProof.WithholdsFiledZero"/>).
@@ -94,14 +100,21 @@ public sealed class WithheldBankRevenue
     /// (<see cref="KeepPlaces"/>).
     /// </summary>
     public WithheldBankRevenue AndFiledZeros(IEnumerable<FinancialFact> zeros) =>
-        new(_lines, [.. _zeros, .. zeros], _candidates);
+        new(_lines, [.. _zeros, .. zeros], _candidates)
+        {
+            YearsBeforeInterest = YearsBeforeInterest,
+        };
+
+    /// <summary>The same figures, for a reading that keeps these years before interest expense.</summary>
+    public WithheldBankRevenue Beside(IReadOnlySet<int> yearsBeforeInterest) =>
+        new(_lines, _zeros, _candidates) { YearsBeforeInterest = yearsBeforeInterest };
 
     /// <summary>
     /// The same figures, with every row a reader works out or restores later judged like the tags it started from
     /// (<see cref="BankRevenueCandidates.Withholds"/>).
     /// </summary>
     public WithheldBankRevenue JudgedBy(BankRevenueCandidates candidates) =>
-        new(_lines, _zeros, candidates);
+        new(_lines, _zeros, candidates) { YearsBeforeInterest = YearsBeforeInterest };
 
     /// <summary>The rows without one that cannot be the bank's revenue, or that comes from a figure that cannot.</summary>
     public List<FinancialFact> Standing(List<FinancialFact> rows) =>
@@ -126,10 +139,12 @@ public sealed class WithheldBankRevenue
 
     /// <summary>
     /// Whether a tag left out beside a refused sum was the only figure of the sum's exact dates. A proven sum then has to
-    /// be shown, also in a year that keeps other tags.
+    /// be shown, also in a year that keeps other tags, unless that year is before interest expense.
     /// </summary>
     public bool LeavesEmpty(FinancialFact sum, List<FinancialFact> facts) =>
-        _candidates != null && LeavesEmpty(sum, _lines, facts, _candidates.Proof);
+        _candidates != null
+        && !YearsBeforeInterest.Contains(sum.FiscalYear)
+        && LeavesEmpty(sum, _lines, facts, _candidates.Proof);
 
     internal static bool LeavesEmpty(
         FinancialFact sum,
@@ -230,7 +245,7 @@ public sealed class WithheldBankRevenue
         && quarter.PeriodEnd.DayNumber - quarter.PeriodStart.DayNumber
             >= FiscalPeriodSpanDays.MinQuarter;
 
-    /// <summary>A derived quarter cannot fill a withheld span, nor an older comparative take its label.</summary>
+    /// <summary>A derived quarter cannot fill a withheld span.</summary>
     public List<FinancialFact> Filter(List<FinancialFact> rows, List<FinancialFact> facts)
     {
         rows = Standing(rows);
@@ -241,43 +256,35 @@ public sealed class WithheldBankRevenue
             !quarters.Any(q =>
                 q.EquityIssuerId == row.EquityIssuerId
                 && q.Unit == row.Unit
-                && (
-                    (
-                        q.PeriodEnd == row.PeriodEnd
-                        && StatementQuarterDerivation.IsDerived(row)
-                        // A quarter whose tag or sum cannot stand can have a proof of its own.
-                        && _candidates?.ProvesRemainder(row) != true
-                    )
-                    || (
-                        q.FiscalYear == row.FiscalYear
-                        && q.FiscalPeriod == row.FiscalPeriod
-                        && q.PeriodStart > row.PeriodEnd
-                    )
-                )
+                && q.PeriodEnd == row.PeriodEnd
+                && StatementQuarterDerivation.IsDerived(row)
+                // A quarter whose tag or sum cannot stand can have a proof of its own.
+                && _candidates?.ProvesRemainder(row) != true
             )
         );
     }
 
     /// <summary>
-    /// The picked rows without one that takes the place of a filed zero that states no revenue: an older comparative
-    /// under its label, or its quarter worked out from longer figures. Leaving the zero out supports neither. For rows to
+    /// The picked rows without one that takes the place of a figure left out: an older comparative under its label, or,
+    /// for a filed zero, its quarter worked out from longer figures. Leaving a figure out supports neither. For rows to
     /// show or subtract, never for the versions a proof reads.
     /// </summary>
     /// <param name="facts">As <see cref="Quarters"/> takes them.</param>
     public List<FinancialFact> KeepPlaces(List<FinancialFact> rows, List<FinancialFact> facts)
     {
-        if (_zeros.Count == 0)
+        if (_lines.Count == 0 && _zeros.Count == 0)
             return rows;
-        List<FinancialFact> places = [.. _zeros, .. QuartersOf(_zeros, facts)];
+        List<FinancialFact> places = [.. All, .. Quarters(facts)];
+        List<FinancialFact> zeros = [.. _zeros, .. QuartersOf(_zeros, facts)];
         return rows.FindAll(row =>
-            row.FinancialConceptId == BankTopLine.ConceptId
-            || !BankFiledZeros.IsBehind(row, places)
-                && !(
-                    StatementQuarterDerivation.IsDerived(row)
-                    && places.Exists(zero =>
-                        zero.PeriodEnd == row.PeriodEnd && BankFiledZeros.HasLabelOf(zero, row)
-                    )
+            !BankFiledZeros.IsBehind(row, places)
+            && (
+                row.FinancialConceptId == BankTopLine.ConceptId
+                || !StatementQuarterDerivation.IsDerived(row)
+                || !zeros.Exists(zero =>
+                    zero.PeriodEnd == row.PeriodEnd && BankFiledZeros.HasLabelOf(zero, row)
                 )
+            )
         );
     }
 }

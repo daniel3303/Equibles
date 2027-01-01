@@ -207,26 +207,36 @@ public static class BankTopLine
     {
         // Every revenue read passes here, so a figure its own filing shows is a slice leaves first,
         // then a part its own filing proves is one gives its place to the total.
-        var candidates = (totals ?? RevenueTotals.None).Read(RevenueSlices.Without(revenue));
+        List<FinancialFact> Candidates(IReadOnlyCollection<FinancialFact> tagged) =>
+            (totals ?? RevenueTotals.None).Read(RevenueSlices.Without(tagged));
+        var candidates = Candidates(revenue);
         // A zero beside a positive sum of its own filing states no revenue, so it settles neither the basis, nor what
         // another tag's figures are, nor which years need a sum.
         List<FinancialFact> zeros =
             proof == null ? [] : candidates.FindAll(proof.WithholdsFiledZero);
         if (zeros.Count > 0)
             candidates = RevenueSlices.Without(candidates.FindAll(f => !zeros.Contains(f)));
-        // A note amount at a later period cannot decide the basis of the preceding years.
         withheld = [];
         if (proof != null)
         {
-            var excluded = new HashSet<FinancialFact>(
-                candidates.Where(proof.WithholdsReportedComponent),
-                ReferenceEqualityComparer.Instance
-            );
-            excluded.UnionWith(
-                candidates.Where(f => proof.WithholdsRevenue(f, concepts, asOriginallyReported))
-            );
-            withheld = candidates.FindAll(excluded.Contains);
-            candidates.RemoveAll(excluded.Contains);
+            // A note amount at a later period cannot decide the basis of the preceding years. Nor can a tag that cannot
+            // stand make a slice of another tag's figure, so the others are judged again without it.
+            bool CannotStand(FinancialFact f) =>
+                proof.WithholdsReportedComponent(f)
+                || proof.WithholdsRevenue(f, concepts, asOriginallyReported);
+            List<FinancialFact> tagged = [.. revenue.Where(f => !zeros.Contains(f))];
+            while (true)
+            {
+                var leaving = candidates
+                    .Where(CannotStand)
+                    .ToHashSet<FinancialFact>(ReferenceEqualityComparer.Instance);
+                withheld.AddRange(leaving);
+                candidates.RemoveAll(leaving.Contains);
+                // A copy that stands in another figure's place leaves the filed ones as they were.
+                if (tagged.RemoveAll(leaving.Contains) == 0)
+                    break;
+                candidates = Candidates(tagged);
+            }
         }
         withheld.AddRange(zeros);
         revenue = candidates;
