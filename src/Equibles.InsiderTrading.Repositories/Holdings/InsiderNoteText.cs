@@ -60,20 +60,8 @@ internal sealed partial class InsiderNoteText
 
     public InsiderNoteText(string text)
     {
-        foreach (var stretch in Punctuation().Split(text))
+        foreach (var words in Punctuation().Split(text).Select(Read))
         {
-            var written = stretch
-                .Split((char[])null, StringSplitOptions.RemoveEmptyEntries)
-                .SelectMany(word =>
-                    InsiderHolderNames
-                        .SplitWords(word)
-                        .Select(part => (Word: part, Small: IsSmall(word)))
-                )
-                .ToList();
-            var words = InsiderHolderNames
-                .ShortenLegalForms([.. written.Select(word => word.Word)])
-                .Select(word => (word.Word, written[word.Start].Small))
-                .ToList();
             // A leading "the" is dropped as it is from a registered name.
             if (_words.Count == 0 && words is [("THE", _), ..])
                 words.RemoveAt(0);
@@ -113,7 +101,9 @@ internal sealed partial class InsiderNoteText
         start == 0
         || _afterPunctuation.Contains(start)
         || _inSmallLetters.Contains(start - 1)
-        || BeforeName.Contains(_words[start - 1]);
+        || BeforeName.Contains(_words[start - 1])
+        // "On June 3, 2026 Fund II", but not "the Halligan 2026 New Hampshire Trust".
+        || (IsNumber(_words[start - 1]) && StartsName(start - 1));
 
     /// <summary>Whether a name that stops before this word is whole.</summary>
     public bool EndsName(int end) =>
@@ -131,6 +121,23 @@ internal sealed partial class InsiderNoteText
 
     /// <summary>Whether the words of a longer text that follow a name leave it whole.</summary>
     public static bool LeavesNameWhole(string next) => AfterAlias.Contains(next);
+
+    // The words of one stretch, each with whether the filer wrote it in small letters.
+    private static List<(string Word, bool Small)> Read(string stretch)
+    {
+        var written = stretch
+            .Split((char[])null, StringSplitOptions.RemoveEmptyEntries)
+            .SelectMany(word =>
+                InsiderHolderNames
+                    .SplitWords(word)
+                    .Select(part => (Word: part, Small: IsSmall(word)))
+            )
+            .ToList();
+        return InsiderHolderNames
+            .ShortenLegalForms([.. written.Select(word => word.Word)])
+            .Select(word => (word.Word, written[word.Start].Small))
+            .ToList();
+    }
 
     private static bool IsNumber(string word) => word.All(char.IsAsciiDigit);
 

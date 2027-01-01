@@ -52,9 +52,8 @@ internal static partial class InsiderHoldingAdvisers
         var vehicles = Vehicles(balance, sentences, aliases);
         var counts = StatedCounts(sentences);
         var attributed = new Dictionary<(int Sentence, int Place), long>();
-        foreach (var filer in filers)
+        foreach (var names in filers.Select(filer => NamesOf(filer, aliases)))
         {
-            var names = NamesOf(filer, aliases);
             var marked = sentences.Select(sentence => Mark(sentence, names)).ToList();
             if (
                 marked.Any(words =>
@@ -158,15 +157,15 @@ internal static partial class InsiderHoldingAdvisers
                         ? quoted.Select(match => match.Groups[1].Value)
                         : [bracket.Groups["name"].Value];
                 var before = Join(new InsiderNoteText(WithoutAliases(sentence[..bracket.Index])));
-                foreach (var alias in given.Select(name => Join(new InsiderNoteText(name))))
-                {
-                    if (
+                var usable = given
+                    .Select(name => Join(new InsiderNoteText(name)))
+                    .Where(alias =>
                         alias.Length > 0
                         && alias.Count(letter => letter == ' ') < 8
                         && alias is not ("REPORTING PERSON" or "REPORTING PERSONS")
-                    )
-                        aliases.TryAdd(alias, before);
-                }
+                    );
+                foreach (var alias in usable)
+                    aliases.TryAdd(alias, before);
             }
         }
         return aliases;
@@ -234,11 +233,9 @@ internal static partial class InsiderHoldingAdvisers
                 .Matches(words)
                 .Concat(DelegatesPower().Matches(words))
                 .Concat(PowerIsFilers().Matches(words))
+                .Where(match => !match.Value.Contains("DEEMED", StringComparison.Ordinal))
         )
-        {
-            if (!match.Value.Contains("DEEMED", StringComparison.Ordinal))
-                yield return (match.Groups["managed"].Value.Trim(), false);
-        }
+            yield return (match.Groups["managed"].Value.Trim(), false);
     }
 
     private static string Clause(string words) => NextClause().Split($" {words}")[0].Trim();

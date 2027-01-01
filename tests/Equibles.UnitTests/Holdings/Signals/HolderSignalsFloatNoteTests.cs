@@ -20,7 +20,7 @@ public class HolderSignalsFloatNoteTests
 
         text.Should()
             .Contain(
-                "No estimated free float for 2026-06-30: insiders may report the same shares more than once"
+                "No estimated free float for 2026-06-30: some insider holdings may be counted twice"
             );
     }
 

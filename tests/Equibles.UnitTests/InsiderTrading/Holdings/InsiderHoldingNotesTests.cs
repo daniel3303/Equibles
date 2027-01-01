@@ -32,6 +32,7 @@ public class InsiderHoldingNotesTests
         "12"
     )]
     // The name is the end of a longer one, or names who manages the holder.
+    [InlineData("The Jane Doe 2026 Alpha Fund LP directly holds 5,000 shares.", null)]
     [InlineData("SR One Capital Management, LLC directly holds 5,000 shares.", null)]
     [InlineData("A fund managed by Alpha Fund LP is the record holder of 5,000 shares.", null)]
     // The name goes on: the account is not the person.
