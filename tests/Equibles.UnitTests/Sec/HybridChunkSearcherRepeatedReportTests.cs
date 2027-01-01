@@ -180,6 +180,55 @@ public class HybridChunkSearcherRepeatedReportTests
                 .ToList();
     }
 
+    // The first vector ranking names a passage that was replaced before it was read. Only the ranking
+    // that could be read whole chooses the source, and by its scores: the main copy wins the tie.
+    [Fact]
+    public async Task PassagesReplacedMidSearchAreRankedAgainBeforeTheSourceIsChosen()
+    {
+        var copy = Hit(Copy, "keyword disclosure");
+        copy.Id = Guid.Parse("00000000-0000-0000-0000-000000000001");
+        var main = Hit(Main, "semantic disclosure");
+        main.Id = Guid.Parse("00000000-0000-0000-0000-000000000002");
+        var repo = new Pool([copy]);
+        var vectors = Vectors(
+            [main],
+            [
+                [Guid.NewGuid()],
+            ]
+        );
+
+        var results = await Searcher(repo, [main], vectors).Search("earnings", 5);
+
+        Assert.Same(main, Assert.Single(results));
+        Assert.Equal(2, vectors.Rankings);
+        Assert.Single(repo.Lookups);
+    }
+
+    [Fact]
+    public async Task PassagesReplacedMidSearchAfterATimeoutAreNotRankedAgain()
+    {
+        var copy = Hit(Copy, "first disclosure");
+        var main = Hit(Main, "second disclosure");
+        var repo = new Pool([]) { Cold = true };
+        var vectors = Vectors(
+            [],
+            [
+                [Guid.NewGuid(), copy.Id, main.Id],
+            ]
+        );
+
+        var outcome = await Searcher(repo, [copy, main], vectors).SearchDetailed("earnings", 5);
+
+        Assert.Same(copy, Assert.Single(outcome.Chunks));
+        Assert.True(outcome.Incomplete);
+        Assert.Equal(1, vectors.Rankings);
+    }
+
+    private static StubEmbeddingRepository Vectors(
+        List<Chunk> ranked,
+        List<List<Guid>> earlierRankings
+    ) => new(ranked.Select(chunk => chunk.Id).ToList(), earlierRankings: earlierRankings);
+
     [Fact]
     public async Task ExcludedOrWrongFormVectorHitsCannotChooseTheSource()
     {
@@ -227,7 +276,11 @@ public class HybridChunkSearcherRepeatedReportTests
         Assert.Empty(scoped.Lookups);
     }
 
-    private static HybridChunkSearcher Searcher(Pool repo, List<Chunk> vector = null)
+    private static HybridChunkSearcher Searcher(
+        Pool repo,
+        List<Chunk> vector = null,
+        StubEmbeddingRepository vectors = null
+    )
     {
         var client = Substitute.For<IEmbeddingClient>();
         client.IsEnabled.Returns(vector != null);
@@ -237,7 +290,7 @@ public class HybridChunkSearcherRepeatedReportTests
         repo.Vector = vector ?? [];
         return new HybridChunkSearcher(
             repo,
-            new StubEmbeddingRepository(repo.Vector.Select(c => c.Id).ToList()),
+            vectors ?? new StubEmbeddingRepository(repo.Vector.Select(c => c.Id).ToList()),
             client,
             Options.Create(new HybridSearchOptions { VectorSource = VectorSource.Table }),
             Options.Create(new EmbeddingConfig { ModelName = "test" }),

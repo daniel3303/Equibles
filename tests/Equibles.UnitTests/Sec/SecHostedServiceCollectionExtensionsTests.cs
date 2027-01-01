@@ -5,14 +5,17 @@ using Equibles.Media.BusinessLogic;
 using Equibles.Media.Repositories;
 using Equibles.Sec.BusinessLogic;
 using Equibles.Sec.HostedService;
+using Equibles.Sec.HostedService.Configuration;
 using Equibles.Sec.HostedService.Contracts;
 using Equibles.Sec.HostedService.Extensions;
 using Equibles.Sec.HostedService.Services;
 using Equibles.Sec.Repositories;
 using MassTransit;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Options;
 using NSubstitute;
 
 namespace Equibles.UnitTests.Sec;
@@ -34,6 +37,34 @@ public class SecHostedServiceCollectionExtensionsTests
             .Subject;
         sink.ImplementationType.Should().Be(typeof(SecTickerDirectoryCaptureRecorder));
         sink.Lifetime.Should().Be(ServiceLifetime.Singleton);
+    }
+
+    // Unbound, the pass would run at its default pace whatever a deployment sets.
+    [Fact]
+    public void AddSecWorker_ChunkReplaySection_SetsTheChunkReplay()
+    {
+        var services = new ServiceCollection();
+        services.AddSingleton<IConfiguration>(
+            new ConfigurationBuilder()
+                .AddInMemoryCollection(
+                    new Dictionary<string, string>
+                    {
+                        ["ChunkReplay:Enabled"] = "false",
+                        ["ChunkReplay:ChunksPerHour"] = "120",
+                        ["ChunkReplay:FormOrder:0"] = "10-K",
+                    }
+                )
+                .Build()
+        );
+
+        services.AddSecWorker();
+
+        using var provider = services.BuildServiceProvider();
+        var options = provider.GetRequiredService<IOptions<ChunkReplayOptions>>().Value;
+        options.Enabled.Should().BeFalse();
+        options.ChunksPerHour.Should().Be(120);
+        options.FormOrder.Should().Equal("10-K");
+        options.ReplaceOtherCuts.Should().BeFalse();
     }
 
     [Fact]

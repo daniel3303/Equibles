@@ -98,6 +98,38 @@ public partial class RepeatedReportTests
         (await Marks()).Should().BeEquivalentTo([(second, first)]);
     }
 
+    // Text that comes out the same keeps its new passages and their wait; changed text drops both.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Pass_ReportWhoseReplacedPassagesAwaitEmbeddings_WaitsOnlyForPassagesThatStay(
+        bool unchanged
+    )
+    {
+        await SeedCompany();
+        var current = Encoding.UTF8.GetString(
+            EsefReportContent.Build(
+                Inline,
+                new SecDocumentHtmlNormalizer(),
+                new SecDocumentHtmlToMarkdownConverter()
+            )
+        );
+        var first = await Save(unchanged ? current : current.Replace("1250", "1270"), First);
+        await Retain(first, Inline, 6);
+        await SetReplayed(first);
+        var second = await Save(current, Later);
+
+        await Pass();
+
+        var stored = await Stored(first);
+        (stored.ChunkReplayAwaitingEmbeddingAt != null).Should().Be(unchanged);
+        (stored.ChunkedAt != null).Should().Be(unchanged);
+        (await DbContext.Set<Chunk>().CountAsync(chunk => chunk.DocumentId == first))
+            .Should()
+            .Be(unchanged ? 1 : 0);
+        (await Marks()).Should().BeEquivalentTo([(second, first)]);
+    }
+
     [Theory]
     [InlineData(0)]
     [InlineData(8)]

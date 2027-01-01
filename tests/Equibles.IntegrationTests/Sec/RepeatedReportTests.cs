@@ -477,6 +477,40 @@ public partial class RepeatedReportTests : ParadeDbMcpTestBase
         (await Marks()).Should().BeEquivalentTo([(later, first)]);
     }
 
+    // The chunk replay marks the document after this writer loaded it, so only the row knows of it.
+    [Fact]
+    public async Task ReplaceContent_OfACopyWhoseReplacedPassagesAwaitEmbeddings_KeepsTheLinkAndEndsTheWait()
+    {
+        await SeedCompany();
+        var first = await Save(Text, First);
+        var later = await Save(Text, Later);
+        AddChunk(first, First, Text);
+        await DbContext.SaveChangesAsync();
+        DbContext.ChangeTracker.Clear();
+        var document = await new DocumentRepository(DbContext).GetWithContent(first);
+        await SetReplayed(first);
+
+        await Persistence().ReplaceContent(document, Encoding.UTF8.GetBytes(Text + "More\n"));
+
+        var stored = await Stored(first);
+        stored.ChunkReplayAwaitingEmbeddingAt.Should().BeNull();
+        stored.ChunkedAt.Should().BeNull();
+        (await DbContext.Set<Chunk>().AnyAsync(chunk => chunk.DocumentId == first))
+            .Should()
+            .BeFalse();
+        (await Marks()).Should().BeEquivalentTo([(later, first)]);
+    }
+
+    // As the chunk replay leaves a document whose passages it replaced.
+    private Task SetReplayed(Guid documentId) =>
+        SetDocument(
+            documentId,
+            set =>
+                set.SetProperty(d => d.ChunkedAt, DateTime.UtcNow)
+                    .SetProperty(d => d.ChunkerVersion, Document.CurrentChunkerVersion)
+                    .SetProperty(d => d.ChunkReplayAwaitingEmbeddingAt, DateTime.UtcNow)
+        );
+
     [Fact]
     public async Task ReplaceContent_BothTextsWrittenByANewerConverterAndDifferent_SeparatesTheReports()
     {

@@ -255,6 +255,122 @@ public class DocumentRepository : BaseRepository<Document>
         return documents.SingleOrDefault();
     }
 
+    /// <summary>
+    /// One form's chunked documents of one chunker version, newest filing first, apart from those
+    /// whose replay failed since <paramref name="retryFailedBefore"/>. Both keys are equalities, so
+    /// IX_Document_ChunkReplay gives the rows in this order without a sort.
+    /// </summary>
+    public IQueryable<Document> GetPendingChunkReplay(
+        DocumentType documentType,
+        int chunkerVersion,
+        DateTime retryFailedBefore
+    ) =>
+        GetAll()
+            .Where(d =>
+                d.ChunkedAt != null
+                && d.DocumentType == documentType
+                && d.ChunkerVersion == chunkerVersion
+                && (d.ChunkReplayFailedAt == null || d.ChunkReplayFailedAt < retryFailedBefore)
+            )
+            .OrderByDescending(d => d.ReportingDate)
+            .ThenBy(d => d.Id);
+
+    /// <summary>
+    /// Claims one chunked document for the current transaction while its text is still
+    /// <paramref name="contentId"/> and its chunks are an earlier chunker's; null otherwise, and
+    /// null while another writer holds it.
+    /// </summary>
+    public async Task<Document> GetForChunkReplay(
+        Guid documentId,
+        Guid contentId,
+        CancellationToken cancellationToken = default
+    )
+    {
+        var documents = await GetDbSet()
+            .FromSqlInterpolated(
+                $"""
+                SELECT d.*
+                FROM "Document" AS d
+                WHERE d."Id" = {documentId}
+                  AND d."ContentId" = {contentId}
+                  AND d."ChunkedAt" IS NOT NULL
+                  AND d."ChunkerVersion" < {Document.CurrentChunkerVersion}
+                FOR UPDATE OF d SKIP LOCKED
+                """
+            )
+            .Include(d => d.Issuer)
+                .ThenInclude(i => i.Presentation)
+                    .ThenInclude(p => p.Listing)
+            .AsSingleQuery()
+            .ToListAsync(cancellationToken);
+
+        return documents.SingleOrDefault();
+    }
+
+    /// <summary>
+    /// The replaced documents marked as awaiting embeddings, archive documents included.
+    /// </summary>
+    public IQueryable<Document> GetAwaitingChunkReplayEmbedding() =>
+        GetAll().Where(d => d.ChunkReplayAwaitingEmbeddingAt != null);
+
+    /// <summary>
+    /// Takes the mark off those of the given documents that wait for nothing any more: every chunk
+    /// has an embedding, no chunk is left, or the text waits to be chunked again. A document another
+    /// writer holds keeps its mark until the next call, so this never waits for, nor deadlocks with,
+    /// a writer that locks several documents.
+    /// </summary>
+    public Task<int> ClearSettledChunkReplayEmbedding(
+        List<Guid> documentIds,
+        CancellationToken cancellationToken = default
+    ) =>
+        DbContext.Database.ExecuteSqlInterpolatedAsync(
+            $"""
+            WITH settled AS MATERIALIZED (
+                SELECT d."Id"
+                FROM "Document" AS d
+                WHERE d."Id" = ANY({documentIds})
+                  AND d."ChunkReplayAwaitingEmbeddingAt" IS NOT NULL
+                  AND (
+                      d."ChunkedAt" IS NULL
+                      OR NOT EXISTS (
+                          SELECT 1
+                          FROM "Chunk" AS c
+                          WHERE c."DocumentId" = d."Id"
+                            AND NOT EXISTS (
+                                SELECT 1 FROM "Embedding" AS e WHERE e."ChunkId" = c."Id"
+                            )
+                      )
+                  )
+                FOR UPDATE OF d SKIP LOCKED
+            )
+            UPDATE "Document" AS d
+            SET "ChunkReplayAwaitingEmbeddingAt" = NULL
+            FROM settled AS s
+            WHERE d."Id" = s."Id"
+            """,
+            cancellationToken
+        );
+
+    /// <summary>
+    /// Records that replaying a document's chunks failed, and answers whether it had failed before.
+    /// </summary>
+    public async Task<bool> PersistChunkReplayFailure(
+        Guid documentId,
+        DateTime failedAt,
+        CancellationToken cancellationToken = default
+    )
+    {
+        var failedBefore = await GetAll()
+            .AnyAsync(d => d.Id == documentId && d.ChunkReplayFailedAt != null, cancellationToken);
+        await GetAll()
+            .Where(d => d.Id == documentId)
+            .ExecuteUpdateAsync(
+                s => s.SetProperty(x => x.ChunkReplayFailedAt, failedAt),
+                cancellationToken
+            );
+        return failedBefore;
+    }
+
     public IQueryable<Document> GetByXbrlStatus(XbrlCaptureStatus status)
     {
         return GetAll().Where(d => d.XbrlStatus == status);

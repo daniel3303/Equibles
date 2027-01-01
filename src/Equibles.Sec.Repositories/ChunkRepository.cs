@@ -68,6 +68,22 @@ public class ChunkRepository : BaseRepository<Chunk>
                     == archive
             );
 
+    /// <summary>
+    /// Locks a document's chunks for the current transaction and names them. One that another writer
+    /// holds, such as a removal that has not committed, is left out and never waited for.
+    /// </summary>
+    public Task<List<Guid>> LockByDocument(Guid documentId, CancellationToken cancellationToken) =>
+        DbContext
+            .Database.SqlQuery<Guid>(
+                $"""
+                SELECT c."Id" AS "Value"
+                FROM "Chunk" AS c
+                WHERE c."DocumentId" = {documentId}
+                FOR UPDATE OF c SKIP LOCKED
+                """
+            )
+            .ToListAsync(cancellationToken);
+
     // Keep document ownership out of both id reads so the chunk and embedding indexes suffice.
     // The caller rechecks ownership and missing embeddings when loading the selected rows.
     public IQueryable<Chunk> ChunksAfter(Guid? after) =>
