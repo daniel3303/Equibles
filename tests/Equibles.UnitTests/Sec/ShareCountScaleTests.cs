@@ -7,8 +7,8 @@ namespace Equibles.UnitTests.Sec;
 
 /// <summary>
 /// Share counts SEC filers tagged a thousand or a million times off, from the rows their filings left in the store on
-/// 1 January 2027, some with a made-up filing beside them. Two proofs of different kinds correct one, a single proof refuses it, and a right count beside a
-/// wrong filing stays as filed.
+/// 1 January 2027, some with a made-up filing beside them. Two proofs of different kinds correct one, a single proof
+/// refuses it, and a right count beside a wrong filing stays as filed.
 /// </summary>
 public class ShareCountScaleTests
 {
