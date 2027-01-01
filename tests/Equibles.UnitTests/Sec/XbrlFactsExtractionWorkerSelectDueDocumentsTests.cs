@@ -421,7 +421,10 @@ public class XbrlFactsExtractionWorkerSelectDueDocumentsTests
         );
 
         due.Should().Equal(copy);
-        XbrlFactExtractionService.BeginAttempt(copy, null, Entitlement(due, copy)).Should().BeTrue();
+        XbrlFactExtractionService
+            .BeginAttempt(copy, null, Entitlement(due, copy))
+            .Should()
+            .BeTrue();
         copy.XbrlFactsAttempts.Should().Be(0);
         copy.XbrlFactsVersion = XbrlFactExtractionService.CurrentVersion;
         due.Should().BeEmpty();
@@ -459,7 +462,10 @@ public class XbrlFactsExtractionWorkerSelectDueDocumentsTests
         );
 
         due.Should().Equal(copy, json);
-        XbrlFactExtractionService.BeginAttempt(copy, null, Entitlement(due, copy)).Should().BeTrue();
+        XbrlFactExtractionService
+            .BeginAttempt(copy, null, Entitlement(due, copy))
+            .Should()
+            .BeTrue();
         copy.XbrlFactsAttempts.Should().Be(0);
         copy.XbrlFactsVersion = XbrlFactExtractionService.CurrentVersion;
         due.Should().Equal(json);
@@ -717,11 +723,7 @@ public class XbrlFactsExtractionWorkerSelectDueDocumentsTests
             perShareCurrencyReplay: currencyDue ? [report.Id] : []
         );
 
-        var begins = XbrlFactExtractionService.BeginAttempt(
-            report,
-            null,
-            Entitlement(due, report)
-        );
+        var begins = XbrlFactExtractionService.BeginAttempt(report, null, Entitlement(due, report));
 
         // Without any left the report is not read, and keeps the stamp a later replay goes by.
         begins.Should().Be(expected < Document.MaxXbrlFactsAttempts);
@@ -877,10 +879,7 @@ public class XbrlFactsExtractionWorkerSelectDueDocumentsTests
 
         // A second delivery brings the answer of before the first one's stamp.
         report.XbrlFactsAttempts = Document.MaxXbrlFactsAttempts;
-        XbrlFactExtractionService
-            .BeginAttempt(report, null, entitlement)
-            .Should()
-            .BeFalse();
+        XbrlFactExtractionService.BeginAttempt(report, null, entitlement).Should().BeFalse();
         report.XbrlFactsAttempts.Should().Be(Document.MaxXbrlFactsAttempts);
     }
 

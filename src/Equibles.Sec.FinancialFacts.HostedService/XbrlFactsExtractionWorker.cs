@@ -339,8 +339,7 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
                         document,
                         fingerprint,
                         entitlements.Of(document.Id)
-                    )
-                    || !await ExtractionAttempt.TryClaim(db, document, stoppingToken)
+                    ) || !await ExtractionAttempt.TryClaim(db, document, stoppingToken)
                 )
                 {
                     held.Add(document.Id);
@@ -533,12 +532,7 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
             .ToListAsync(stoppingToken);
         if (waiting.Count == 0)
             return [];
-        var found = await FindEntitlements(
-            db,
-            waiting,
-            currencyScanned: false,
-            stoppingToken
-        );
+        var found = await FindEntitlements(db, waiting, currencyScanned: false, stoppingToken);
         return waiting.Where(id => found?.Of(id) != AttemptEntitlement.Due).ToList();
     }
 

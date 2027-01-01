@@ -511,7 +511,10 @@ public partial class PerShareScaleGateTests
     [InlineData("attempt", false)]
     [InlineData("reset", true)]
     [InlineData("reset", false)]
-    public async Task Replay_FilingChangedDuringTheRead_KeepsTheNewerState(string change, bool fails)
+    public async Task Replay_FilingChangedDuringTheRead_KeepsTheNewerState(
+        string change,
+        bool fails
+    )
     {
         var filing = await SeedQuarterly(shared: false, title: false);
         await SetAttempts(filing, 0, 1, XbrlFactExtractionService.CurrentVersion);
@@ -721,8 +724,7 @@ public partial class PerShareScaleGateTests
                     .Select(status => status.CalendarEvidenceFingerprint)
                     .SingleOrDefaultAsync(),
                 await Entitlements(context).Read(document.Id, CancellationToken.None)
-            )
-            || !await ExtractionAttempt.TryClaim(context, document, CancellationToken.None)
+            ) || !await ExtractionAttempt.TryClaim(context, document, CancellationToken.None)
         )
             return false;
         XbrlFactExtractionService.FailAttempt(document, new TimeoutException());

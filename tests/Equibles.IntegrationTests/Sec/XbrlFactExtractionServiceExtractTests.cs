@@ -677,7 +677,9 @@ public class XbrlFactExtractionServiceExtractTests : ParadeDbMcpTestBase
         document.XbrlCalendarEvidenceFingerprint = "before";
         await DbContext.SaveChangesAsync();
         XbrlFactExtractionService.BeginAttempt(document, "after", AttemptEntitlement.NotDue);
-        (await ExtractionAttempt.TryClaim(DbContext, document, CancellationToken.None)).Should().BeTrue();
+        (await ExtractionAttempt.TryClaim(DbContext, document, CancellationToken.None))
+            .Should()
+            .BeTrue();
 
         await using var other = Fixture.CreateDbContext();
         await using var correction = await other.Database.BeginTransactionAsync();
@@ -718,7 +720,9 @@ public class XbrlFactExtractionServiceExtractTests : ParadeDbMcpTestBase
         document.XbrlFactsVersion = XbrlFactExtractionService.CurrentVersion - 1;
         await DbContext.SaveChangesAsync();
         XbrlFactExtractionService.BeginAttempt(document, null, AttemptEntitlement.NotDue);
-        (await ExtractionAttempt.TryClaim(DbContext, document, CancellationToken.None)).Should().BeTrue();
+        (await ExtractionAttempt.TryClaim(DbContext, document, CancellationToken.None))
+            .Should()
+            .BeTrue();
         await using var reader = Fixture.CreateDbContext();
         await BuildSut(context: reader).Extract(document, CancellationToken.None);
         document.XbrlFactsVersion = XbrlFactExtractionService.CurrentVersion;
@@ -758,7 +762,9 @@ public class XbrlFactExtractionServiceExtractTests : ParadeDbMcpTestBase
     {
         var document = await SeedEuropeanReport(true, true);
         XbrlFactExtractionService.BeginAttempt(document, "current", AttemptEntitlement.NotDue);
-        (await ExtractionAttempt.TryClaim(DbContext, document, CancellationToken.None)).Should().BeTrue();
+        (await ExtractionAttempt.TryClaim(DbContext, document, CancellationToken.None))
+            .Should()
+            .BeTrue();
         document.XbrlFactsAttempts = attempts;
         (await ExtractionAttempt.TrySave(DbContext, document, CancellationToken.None))
             .Should()
@@ -773,7 +779,9 @@ public class XbrlFactExtractionServiceExtractTests : ParadeDbMcpTestBase
 
         await using var other = Fixture.CreateDbContext();
         XbrlFactExtractionService.BeginAttempt(saved, "late", AttemptEntitlement.NotDue);
-        (await ExtractionAttempt.TryClaim(DbContext, saved, CancellationToken.None)).Should().BeTrue();
+        (await ExtractionAttempt.TryClaim(DbContext, saved, CancellationToken.None))
+            .Should()
+            .BeTrue();
         await other
             .Set<Document>()
             .Where(d => d.Id == saved.Id)
