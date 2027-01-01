@@ -101,6 +101,30 @@ public static class BankTopLineFacts
         }
 
         /// <summary>
+        /// What the filings prove of each annual total a reading shows, for growth and for windows over several years
+        /// (<see cref="BankAnnualMeasures"/>). It loads nothing.
+        /// </summary>
+        /// <param name="revenue">The revenue alias's rows as filed, before any reading replaced one.</param>
+        /// <param name="shown">Every row the reading shows, before a cut by date or number of rows.</param>
+        public BankAnnualMeasures ReadAnnualMeasures(
+            IReadOnlyDictionary<Guid, FinancialConceptAliases.ConceptRef> concepts,
+            IReadOnlyCollection<FinancialFact> revenue,
+            IReadOnlyCollection<FinancialFact> shown,
+            bool asOriginallyReported = false
+        ) =>
+            BankTopLine.ReadAnnualMeasures(
+                NetInterestIncome,
+                NoninterestIncome,
+                InterestExpense,
+                Proof,
+                Judge(concepts, asOriginallyReported),
+                concepts,
+                revenue,
+                shown,
+                asOriginallyReported
+            );
+
+        /// <summary>
         /// The same parts with what the filings prove of them. A net interest figure that holds interest before
         /// interest expense leaves every reading: no sum, first filed or later, may count it.
         /// </summary>
@@ -377,6 +401,34 @@ public static class BankTopLineFacts
             ]);
             var left = contradicted.ToHashSet<FinancialFact>(ReferenceEqualityComparer.Instance);
             return ([.. facts.Where(f => !left.Contains(f)), .. proven], withheld);
+        }
+
+        /// <summary>
+        /// The facts with the sum of each year they leave empty although one annual report states both lines, beside
+        /// quarters under a revenue tag too. Call it after <see cref="Read(IReadOnlyCollection{FinancialFact}, IReadOnlyDictionary{Guid, int}, IReadOnlyDictionary{Guid, FinancialConceptAliases.ConceptRef}, RevenueTotals, bool)"/>
+        /// and <see cref="WithoutContradicted"/>, so that a disputed year stays empty, and before any quarter is worked
+        /// out. It adds no quarter, and the year proves nothing of the quarters' measure.
+        /// </summary>
+        /// <param name="priority">The reading's own; it takes the sum's rank.</param>
+        public List<FinancialFact> WithConfirmedYears(
+            List<FinancialFact> facts,
+            Dictionary<Guid, int> priority,
+            WithheldBankRevenue withheld,
+            bool asOriginallyReported = false
+        )
+        {
+            var years = BankTopLine.MissingYears(
+                facts,
+                withheld,
+                NetInterestIncome,
+                NoninterestIncome,
+                Confirm,
+                asOriginallyReported
+            );
+            if (years.Count == 0)
+                return facts;
+            priority.TryAdd(BankTopLine.ConceptId, int.MaxValue);
+            return [.. facts, .. years];
         }
 
         /// <summary>

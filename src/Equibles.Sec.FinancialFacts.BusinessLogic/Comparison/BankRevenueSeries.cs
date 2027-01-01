@@ -799,6 +799,7 @@ public static class BankRevenueSeries
         );
         if (!asOriginallyReported)
             (facts, withheld) = bank.WithoutContradicted(facts, withheld);
+        facts = bank.WithConfirmedYears(facts, priority, withheld, asOriginallyReported);
         return (facts, priority, withheld);
     }
 

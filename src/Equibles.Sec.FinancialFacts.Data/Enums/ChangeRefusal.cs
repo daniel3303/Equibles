@@ -32,4 +32,11 @@ public enum ChangeRefusal
 
     /// <summary>Annual bank revenue before interest expense is paired with revenue after interest expense.</summary>
     BankRevenueBasisChanged = 9,
+
+    /// <summary>
+    /// Nothing filed confirms that the two annual bank revenue figures are one measure, before or after interest expense:
+    /// a figure's own report contradicts both, or the bank's history holds both (<see cref="Statements.BankAnnualMeasures"/>).
+    /// It does not say that the measure changed.
+    /// </summary>
+    BankRevenueBasisUnconfirmed = 10,
 }
