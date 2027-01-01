@@ -70,7 +70,7 @@ public class InsiderFilingReprocessManagerWholeBatchTests : ParadeDbMcpTestBase
     }
 
     [Fact]
-    public async Task Run_AMarkerStandsForATradeNoPlanRestores_ReadsItsNotesAndStaysDue()
+    public async Task Run_AMarkerStandsForATradeNoPlanRestores_LeavesItUntouchedAndDue()
     {
         await Store(Row(FirstAccession, TransactionCode.IngestMarker), Cached(FirstAccession));
 
@@ -82,7 +82,7 @@ public class InsiderFilingReprocessManagerWholeBatchTests : ParadeDbMcpTestBase
         (await verify.Set<InsiderTransaction>().SingleAsync())
             .ParserVersion.Should()
             .BeLessThan(InsiderTransaction.CurrentParserVersion);
-        (await verify.Set<InsiderFiling>().SingleAsync()).HoldingNotes.Should().ContainKey("F1");
+        (await verify.Set<InsiderFiling>().SingleAsync()).HoldingNotes.Should().BeNull();
     }
 
     [Fact]

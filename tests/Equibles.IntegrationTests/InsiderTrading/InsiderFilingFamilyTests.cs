@@ -713,6 +713,69 @@ public class InsiderFilingFamilyTests(ParadeDbFixture fixture) : ParadeDbMcpTest
         rows.Should().NotContain(row => row.Id == unresolved.Id).And.HaveCount(16);
     }
 
+    // The three indirect sales of 0001628280-25-055938 (5, 8 and 5 December), as their document states
+    // them and read back from the database; then with the last balance missing, which is stored as 0.
+    [Theory]
+    [InlineData(2_048_273, 2_048_273)]
+    [InlineData(null, 2_123_273)]
+    public async Task FilingOrder_ReadsTheSameFromTheDatabaseAsFromTheDocument(
+        int? lastBalance,
+        long closing
+    )
+    {
+        await Ingest(DirectTrades);
+        Guid issuerId;
+        List<InsiderTransaction> parsed;
+        await using (var context = Fixture.CreateDbContext())
+        {
+            var stored = await context.Set<InsiderTransaction>().FirstAsync();
+            issuerId = stored.EquityIssuerId;
+            parsed = new (int Day, long Shares, long? After)[]
+            {
+                (5, 500_000, 2_153_272),
+                (8, 29_999, 2_123_273),
+                (5, 75_000, lastBalance),
+            }
+                .Select(
+                    (sale, order) =>
+                        new InsiderTransaction
+                        {
+                            InsiderOwnerId = stored.InsiderOwnerId,
+                            EquityIssuerId = issuerId,
+                            AccessionNumber = "0001628280-25-055938",
+                            TransactionOrder = order,
+                            FilingDate = new DateOnly(2025, 12, 8),
+                            TransactionDate = new DateOnly(2025, 12, sale.Day),
+                            TransactionCode = TransactionCode.Sale,
+                            AcquiredDisposed = AcquiredDisposed.Disposed,
+                            Shares = sale.Shares,
+                            FiledShares = sale.Shares,
+                            SharesOwnedAfter = sale.After ?? 0,
+                            FiledSharesAfter = sale.After,
+                            FiledTerms = "",
+                            OwnershipNature = OwnershipNature.Indirect,
+                            NatureOfOwnership = "See footnote",
+                            OwnershipNatureFootnoteIds = ["F1"],
+                            SecurityKind = InsiderSecurityKind.NonDerivative,
+                            SecurityTitle = "Common Stock",
+                            ParserVersion = InsiderTransaction.CurrentParserVersion,
+                        }
+                )
+                .ToList();
+            context.RemoveRange(context.Set<InsiderTransaction>());
+            context.AddRange(parsed);
+            await context.SaveChangesAsync();
+        }
+
+        var reloaded = await AllRows();
+        reloaded.Should().OnlyContain(row => row.FiledSharesAfter == null);
+        foreach (var rows in new[] { parsed, reloaded })
+        {
+            InsiderFilingOrder.Of(rows).FollowsForm.Should().Be(lastBalance != null);
+            InsiderOwnershipPositionCalculator.Build(rows, []).TotalShares.Should().Be(closing);
+        }
+    }
+
     private static bool IsHolding(InsiderTransaction row) =>
         row.TransactionCode == TransactionCode.Holding;
 
