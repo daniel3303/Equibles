@@ -885,34 +885,58 @@ public class FinancialFactsTools
                 // What the answer goes on to check, sum up and compare is the rows without the noted ones.
                 var shown = printed.Where(f => noted.Of(f) == null).ToList();
                 var shownNoted = printed.Where(f => noted.Of(f) != null).ToList();
-                // A quarter whose zero another form states is missing because of the filter, whatever its year measures.
-                bool IsCutByForm(FinancialFact f) =>
-                    formFilter != null
-                    && StatementTableForms.Filed(f.Form) != formFilter
-                    && bank.Proof.WithholdsFiledZero(f);
-                var emptyQuarters = OtherBasisNote(
-                    stock,
-                    (bank?.OnAnotherBasis(withheld, facts, picked) ?? []).Where(f =>
-                        InRequestedSpan(f)
-                        && !IsCutByForm(f)
-                        && (
-                            printed.Count == perPeriod.Count || f.PeriodEnd >= printed[^1].PeriodEnd
-                        )
-                        && !shownNoted.Exists(row => noted.Fills(f, row))
-                    )
-                );
-                // The fee is on record, so an answer without a figure must not say the line is not.
-                var partialRevenue = bank?.PartialOnly(withheld, facts, conceptsById, picked) ?? [];
-                // Nor is a tag nothing proves whole called a part.
-                var unprovenRevenue =
-                    bank?.UnprovenOnly(withheld, facts, conceptsById, picked) ?? [];
+                // A form filter cuts rows and changes no reason, so why a period is empty is read from the answer
+                // without it.
+                var (reasonFacts, reasonWithheld, reasonRows) = (facts, withheld, picked);
+                HashSet<(int, SecFiscalPeriod)> onForm = null;
+                if (bank != null && formFilter != null)
+                {
+                    if (!asOriginallyReported)
+                        (reasonFacts, reasonWithheld) = bank.WithoutContradicted(facts, withheld);
+                    reasonRows =
+                    [
+                        .. picked,
+                        .. PickRows(
+                            concept,
+                            reasonFacts,
+                            conceptPriority,
+                            hostNetIncome,
+                            revenueTotals,
+                            filedFacts,
+                            asOriginallyReported,
+                            null,
+                            new HashSet<FinancialFact>(ReferenceEqualityComparer.Instance),
+                            firstFiled,
+                            reasonWithheld,
+                            bank.Proof.Periods
+                        ),
+                    ];
+                    // A period none of whose figures is on the form is missing because of the filter.
+                    onForm = reasonWithheld
+                        .Quarters(reasonFacts)
+                        .Concat(reasonWithheld.Years)
+                        .Where(f => StatementTableForms.Filed(f.Form) == formFilter)
+                        .Select(f => (f.FiscalYear, f.FiscalPeriod))
+                        .ToHashSet();
+                }
                 bool IsAskedFor(FinancialFact f) =>
-                    (formFilter == null || StatementTableForms.Filed(f.Form) == formFilter)
-                    && InRequestedSpan(f);
+                    onForm?.Contains((f.FiscalYear, f.FiscalPeriod)) != false && InRequestedSpan(f);
                 bool IsLeftEmpty(FinancialFact f) =>
                     IsAskedFor(f)
                     && (printed.Count == perPeriod.Count || f.PeriodEnd >= printed[^1].PeriodEnd)
                     && !shownNoted.Exists(row => noted.Fills(f, row));
+                var emptyQuarters = OtherBasisNote(
+                    stock,
+                    (bank?.OnAnotherBasis(reasonWithheld, reasonFacts, reasonRows) ?? []).Where(
+                        IsLeftEmpty
+                    )
+                );
+                // The fee is on record, so an answer without a figure must not say the line is not.
+                var partialRevenue =
+                    bank?.PartialOnly(reasonWithheld, reasonFacts, conceptsById, reasonRows) ?? [];
+                // Nor is a tag nothing proves whole called a part.
+                var unprovenRevenue =
+                    bank?.UnprovenOnly(reasonWithheld, reasonFacts, conceptsById, reasonRows) ?? [];
                 var partialNote = WithheldRevenueNote(
                     stock,
                     partialRevenue.Where(IsLeftEmpty),

@@ -252,10 +252,20 @@ public static class BankTopLineFacts
             facts = withheld.Without(facts);
             if (inside.Count > 0)
             {
+                // A contract or real estate tag can also hold the whole revenue, as a filing's own lines prove.
+                bool IsBeforeInterest(FinancialFact f) =>
+                    BankTopLine.IsReportedBeforeInterest(
+                        f,
+                        NetInterestIncome,
+                        NoninterestIncome,
+                        InterestExpense
+                    )
+                    || Proof.StatedAnnualBasis(f, conceptsById) == BankRevenueBasis.BeforeInterest;
                 facts = BankFeeYears.WithoutFeesInside(
                     facts,
                     inside,
                     conceptsById,
+                    IsBeforeInterest,
                     Reading == null
                         ? []
                         : BankFeeYears.StandingVersions(
