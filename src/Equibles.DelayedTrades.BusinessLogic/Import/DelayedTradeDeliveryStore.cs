@@ -82,11 +82,8 @@ public sealed class DelayedTradeDeliveryStore(string root)
     )
     {
         var directory = VersionDirectory(marketCode, marker);
-        foreach (var key in sinkKeys)
-        {
-            var name = DelayedTradeSessionFileStore.Safe(key) + TakenSuffix;
-            File.WriteAllBytes(Path.Join(directory, name), []);
-        }
+        foreach (var key in sinkKeys.Select(DelayedTradeSessionFileStore.Safe))
+            File.WriteAllBytes(Path.Join(directory, key + TakenSuffix), []);
     }
 
     // The sessions with a kept file, oldest first.
