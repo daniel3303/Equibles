@@ -775,7 +775,8 @@ public class StockPriceToolsTests : ParadeDbMcpTestBase
             .Should()
             .Be(
                 "Stock 'FL' not found. US listing 'FL' (Foot Locker, Inc.) was delisted on 2025-09-08. "
-                    + "Outside the US 'FL' is listed as XTSX:FL (Frontier Lithium Inc.); pass MIC:TICKER if you meant that listing."
+                    + "Outside the US 'FL' is listed as XTSX:FL (Frontier Lithium Inc.); pass MIC:TICKER if you meant that listing. "
+                    + "No daily price history is stored for the delisted US listing 'FL'."
             );
 
         var latest = await Sut().GetLatestClosingPrices(["FL"]);
@@ -784,6 +785,63 @@ public class StockPriceToolsTests : ParadeDbMcpTestBase
             .Should()
             .Contain("FL → US listing 'FL' (Foot Locker, Inc.) was delisted on 2025-09-08");
         latest.Should().Contain("FL → XTSX:FL (Frontier Lithium Inc.)");
+    }
+
+    [Fact]
+    public async Task GetStockPrices_DelistedUsTickerWithStoredBars_DoesNotSayNoneAreStored()
+    {
+        var delisted = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "FL",
+            Name: "Foot Locker, Inc.",
+            Cik: "0000850209",
+            Active: false,
+            DelistedOn: new DateOnly(2025, 9, 8)
+        );
+        DbContext.Add(delisted);
+        DbContext.Add(PriceFor(delisted, new DateOnly(2025, 9, 5), close: 24m));
+        await DbContext.SaveChangesAsync();
+
+        (await Sut().GetStockPrices("FL"))
+            .Should()
+            .Be(
+                "Stock 'FL' not found. US listing 'FL' (Foot Locker, Inc.) was delisted on 2025-09-08. "
+                    + $"Daily price history is stored for the delisted US listing 'FL'. Read it by its listing ID, {delisted.Presentation.Listing.Id}."
+            );
+    }
+
+    // A range after a retired line's end is not a session still settling, and one before the end is missing data.
+    [Theory]
+    [InlineData("2025-04-01", "2025-04-30", false)]
+    [InlineData("2025-03-06", "2025-03-07", true)]
+    public async Task GetStockPrices_RangeAfterARetiredLinesHistory_NamesTheHistory(
+        string start,
+        string end,
+        bool missing
+    )
+    {
+        await SeedWithdrawnLondonLine(new DateOnly(2025, 3, 10));
+
+        var outcome = Equibles.Core.Contracts.AnswerOutcome.Begin();
+        (await Sut().GetStockPrices("XLON:ABCD", start, end))
+            .Should()
+            .EndWith(
+                $"No price data found for XLON:ABCD from {start} to {end}. This listing is retired, and its stored daily history runs from 2025-03-03 to 2025-03-04."
+            );
+        (outcome.Read().Item1 != null).Should().Be(missing);
+    }
+
+    [Fact]
+    public async Task GetStockPrices_RetiredLineWithoutAnyBar_SaysNoRangeHasPrices()
+    {
+        await SeedWithdrawnLondonLine(new DateOnly(2025, 3, 10));
+        DbContext.RemoveRange(DbContext.Set<EquityDailyStockPrice>());
+        await DbContext.SaveChangesAsync();
+
+        (await Sut().GetStockPrices("XLON:ABCD", "2025-03-01", "2025-03-31"))
+            .Should()
+            .EndWith(
+                "No daily price history is stored for XLON:ABCD, for this date range or any other."
+            );
     }
 
     // A former ticker of a company that still trades names its new ticker.

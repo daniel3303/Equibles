@@ -1,0 +1,133 @@
+<?xml version="1.0" encoding="UTF-8"?><edgarSubmission xmlns="http://www.sec.gov/edgar/nport" xmlns:com="http://www.sec.gov/edgar/common" xmlns:ncom="http://www.sec.gov/edgar/nportcommon" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <headerData>
+    <submissionType>NPORT-P</submissionType>
+  </headerData>
+  <formData>
+    <genInfo>
+      <regName>PFM Multi-Manager Series Trust</regName>
+      <regFileNumber>811-23282</regFileNumber>
+      <regCik>0001696729</regCik>
+      <regLei>549300DFOM6D3CO0F144</regLei>
+      <regStreet1>213 Market Street</regStreet1>
+      <regCity>Harrisburg</regCity>
+      <regStateConditional regCountry="US" regState="US-PA"/>
+      <regZipOrPostalCode>17101</regZipOrPostalCode>
+      <regPhone>1-800-527-5412</regPhone>
+      <seriesName>First American Multi-Manager Fixed-Income Fund</seriesName>
+      <seriesId>S000059562</seriesId>
+      <seriesLei>54930080QOBHRQ56QV35</seriesLei>
+      <repPdEnd>2026-09-30</repPdEnd>
+      <repPdDate>2026-09-30</repPdDate>
+      <isFinalFiling>N</isFinalFiling>
+    </genInfo>
+    <fundInfo>
+      <totAssets>1706062757.950000000000</totAssets>
+      <totLiabs>24297103.680000000000</totLiabs>
+      <netAssets>1681765654.270000000000</netAssets>
+    </fundInfo>
+    <invstOrSecs>
+      <invstOrSec>
+        <name>OVINTIV INC</name>
+        <lei>2549003MEX7YMKLGI239</lei>
+        <title>Ovintiv Inc</title>
+        <cusip>012873AK1</cusip>
+        <identifiers>
+          <isin value="US012873AK13"/>
+        </identifiers>
+        <balance>231000.000000000000</balance>
+        <units>PA</units>
+        <curCd>USD</curCd>
+        <valUSD>245774.800000000000</valUSD>
+        <pctVal>0.0146140932</pctVal>
+        <payoffProfile>Long</payoffProfile>
+        <assetCat>DBT</assetCat>
+        <issuerCat>CORP</issuerCat>
+        <invCountry>US</invCountry>
+        <isRestrictedSec>N</isRestrictedSec>
+
+        <fairValLevel>2</fairValLevel>
+        <debtSec>
+          <maturityDt>2031-11-01</maturityDt>
+          <couponKind>Fixed</couponKind>
+          <annualizedRt>7.375000000000</annualizedRt>
+          <isDefault>N</isDefault>
+          <areIntrstPmntsInArrs>N</areIntrstPmntsInArrs>
+          <isPaidKind>N</isPaidKind>
+        </debtSec>
+        <securityLending>
+          <isCashCollateral>N</isCashCollateral>
+          <isNonCashCollateral>N</isNonCashCollateral>
+          <isLoanByFund>N</isLoanByFund>
+        </securityLending>
+      </invstOrSec>
+      <invstOrSec>
+        <name>STRIPS</name>
+        <lei>254900HROIFWPRGM1V77</lei>
+        <title>United States Treasury Strip Coupon</title>
+        <cusip>912834LK2</cusip>
+        <identifiers>
+          <isin value="US912834LK27"/>
+        </identifiers>
+        <balance>80000.000000000000</balance>
+        <units>PA</units>
+        <curCd>USD</curCd>
+        <valUSD>32830.350000000000</valUSD>
+        <pctVal>0.0019521358</pctVal>
+        <payoffProfile>Long</payoffProfile>
+        <assetCat>DBT</assetCat>
+        <issuerCat>UST</issuerCat>
+        <invCountry>US</invCountry>
+        <isRestrictedSec>N</isRestrictedSec>
+
+        <fairValLevel>2</fairValLevel>
+        <debtSec>
+          <maturityDt>2042-05-15</maturityDt>
+          <couponKind>Fixed</couponKind>
+          <annualizedRt>.000000000000</annualizedRt>
+          <isDefault>N</isDefault>
+          <areIntrstPmntsInArrs>N</areIntrstPmntsInArrs>
+          <isPaidKind>N</isPaidKind>
+        </debtSec>
+        <securityLending>
+          <isCashCollateral>N</isCashCollateral>
+          <isNonCashCollateral>N</isNonCashCollateral>
+          <isLoanByFund>N</isLoanByFund>
+        </securityLending>
+      </invstOrSec>
+      <invstOrSec>
+        <name>KFW</name>
+        <lei>549300GDPG70E3MBBU98</lei>
+        <title>Kreditanstalt fuer Wiederaufbau</title>
+        <cusip>500769JG0</cusip>
+        <identifiers>
+          <isin value="US500769JG03"/>
+        </identifiers>
+        <balance>1000000.000000000000</balance>
+        <units>PA</units>
+        <curCd>USD</curCd>
+        <valUSD>846662.660000000000</valUSD>
+        <pctVal>0.0503436765</pctVal>
+        <payoffProfile>Long</payoffProfile>
+        <assetCat>DBT</assetCat>
+        <issuerCat>CORP</issuerCat>
+        <invCountry>DE</invCountry>
+        <isRestrictedSec>N</isRestrictedSec>
+
+        <fairValLevel>2</fairValLevel>
+        <debtSec>
+          <maturityDt>2030-09-30</maturityDt>
+          <couponKind>Fixed</couponKind>
+          <annualizedRt>.750000000000</annualizedRt>
+          <isDefault>N</isDefault>
+          <areIntrstPmntsInArrs>N</areIntrstPmntsInArrs>
+          <isPaidKind>N</isPaidKind>
+        </debtSec>
+        <securityLending>
+          <isCashCollateral>N</isCashCollateral>
+          <isNonCashCollateral>N</isNonCashCollateral>
+          <isLoanByFund>N</isLoanByFund>
+        </securityLending>
+      </invstOrSec>
+    </invstOrSecs>
+  </formData>
+</edgarSubmission>

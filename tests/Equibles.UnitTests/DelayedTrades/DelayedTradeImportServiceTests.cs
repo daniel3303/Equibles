@@ -34,6 +34,9 @@ public class DelayedTradeImportServiceTests
         private readonly EuronextDelayedTradeSource _inner = new(new HttpClient());
         public List<(string Location, DelayedTradeWindow Window)> Fetches { get; } = [];
         public int Parses { get; private set; }
+
+        // Runs before the file's second reading, the one the bars come from: the listings are loaded by then.
+        public Action BeforeTheBars { get; set; }
         public string SourceKey => EuronextDelayedTradeTerms.SourceKey;
         public DelayedTradeAttribution Attribution => EuronextDelayedTradeTerms.Attribution;
 
@@ -53,6 +56,8 @@ public class DelayedTradeImportServiceTests
         )
         {
             Parses++;
+            if (Parses == 2)
+                BeforeTheBars?.Invoke();
             return _inner.Parse(served, counters);
         }
     }
@@ -184,6 +189,147 @@ public class DelayedTradeImportServiceTests
         third.Partition.BarsInserted.Should().Be(0);
         using (var context = db.NewContext())
             context.Set<DelayedTradeImportPartition>().Should().ContainSingle();
+    }
+
+    // The feed answered both lines before the prints were read. Nothing is written, and the session is settled all the same:
+    // left unmarked, it would be fetched and refused again on every pass.
+    [Fact]
+    public async Task Settle_WhereTheFeedHoldsEverySessionAsTraded_KeepsItsBarsAndMarksTheSession()
+    {
+        var db = new DelayedTradeDbFixture();
+        var session = new DateOnly(2026, 9, 15);
+        var lines = new[]
+        {
+            db.ListingOf(db.SeedListing("PHR", "PTPTC0AM0009")),
+            db.ListingOf(db.SeedListing("EDP", "PTEDP0AM0009")),
+        };
+        db.SeedPrice(lines[0], session, close: 0.0892m, sourceTicker: "PHR", volume: 600_000);
+        db.SeedPrice(lines[1], session, close: 4.62m, sourceTicker: "EDP", volume: 1_400);
+        var service = Service(db);
+        var source = new FixtureSource(TradesFixture.Lisbon());
+
+        var settled = await service.SettleSession(
+            Lisbon,
+            source,
+            rederive: false,
+            SettleNow,
+            CancellationToken.None
+        );
+
+        settled.Outcome.Should().Be(DelayedTradeSettleOutcome.Imported);
+        settled.Partition.MatchedCount.Should().Be(2);
+        settled.Partition.BarsInserted.Should().Be(0);
+        settled.Partition.BarsOverwroteFeedBar.Should().Be(0);
+        lines
+            .Select(line => db.Prices(line.Id).Single())
+            .Select(row => (row.SourceTicker, row.Close, row.Volume))
+            .Should()
+            .Equal(("PHR", 0.0892m, 600_000L), ("EDP", 4.62m, 1_400L));
+        var again = await service.SettleSession(
+            Lisbon,
+            source,
+            rederive: false,
+            SettleNow.AddHours(1),
+            CancellationToken.None
+        );
+        again.Outcome.Should().Be(DelayedTradeSettleOutcome.AlreadyImported);
+    }
+
+    // EDP's own venue bar is stale, and its listing changes while the file is read, so the locked one is refused. The feed's
+    // PHR bar needs nothing, whether it is on the session's basis or left to the reconcile. Nothing is written, and the
+    // session has to stay open for the pass that finds EDP as it was.
+    [Theory]
+    [InlineData(0.0892)]
+    [InlineData(0.892)]
+    public async Task Settle_WhereABarIsSkippedBesideKeptOnes_StaysOpenUntilAllMatchedBarsSettle(
+        double feedClose
+    )
+    {
+        var db = new DelayedTradeDbFixture();
+        var (phr, edp) = SeedStaleVenueBar(db, (decimal)feedClose);
+        var service = Service(db);
+        var source = new FixtureSource(TradesFixture.Lisbon())
+        {
+            BeforeTheBars = () => SetActive(db, edp, false),
+        };
+
+        var first = await Settle(service, source, SettleNow);
+
+        first.Outcome.Should().Be(DelayedTradeSettleOutcome.Refused);
+        first.Partition.BarsSkippedIdentity.Should().Be(1);
+        using (var context = db.NewContext())
+            context.Set<DelayedTradeImportPartition>().Should().BeEmpty();
+        SetActive(db, edp, true);
+
+        var second = await Settle(service, source, SettleNow.AddHours(1));
+
+        var sameBasis = feedClose == 0.0892;
+        second
+            .Outcome.Should()
+            .Be(sameBasis ? DelayedTradeSettleOutcome.Imported : DelayedTradeSettleOutcome.Refused);
+        second.Partition.BarsRederived.Should().Be(1);
+        second.Partition.BarsSkippedBasis.Should().Be(sameBasis ? 0 : 1);
+        db.Prices(edp.Id).Single().Close.Should().Be(4.61m);
+        var kept = db.Prices(phr.Id).Single();
+        (kept.SourceTicker, kept.Close).Should().Be(("PHR", (decimal)feedClose));
+    }
+
+    [Fact]
+    public async Task Settle_WhereABarIsSkippedBesideAWrittenOne_RetriesWithoutForcingRederivation()
+    {
+        var db = new DelayedTradeDbFixture();
+        var (phr, edp) = SeedStaleVenueBar(db, feedClose: null);
+        var service = Service(db);
+        var source = new FixtureSource(TradesFixture.Lisbon())
+        {
+            BeforeTheBars = () => SetActive(db, edp, false),
+        };
+
+        var first = await Settle(service, source, SettleNow);
+
+        first.Outcome.Should().Be(DelayedTradeSettleOutcome.Refused);
+        first.Partition.BarsInserted.Should().Be(1);
+        first.Partition.BarsSkippedIdentity.Should().Be(1);
+        using (var context = db.NewContext())
+            context.Set<DelayedTradeImportPartition>().Should().BeEmpty();
+        var written = db.Prices(phr.Id).Single();
+        db.Prices(edp.Id).Single().Close.Should().Be(4.50m);
+        SetActive(db, edp, true);
+
+        var second = await Settle(service, source, SettleNow.AddHours(1));
+
+        second.Outcome.Should().Be(DelayedTradeSettleOutcome.Imported);
+        second.Partition.BarsInserted.Should().Be(0);
+        second.Partition.BarsRederived.Should().Be(1);
+        db.Prices(phr.Id).Single().Id.Should().Be(written.Id);
+        db.Prices(edp.Id).Single().Close.Should().Be(4.61m);
+    }
+
+    private static Task<DelayedTradeSettleResult> Settle(
+        DelayedTradeImportService service,
+        FixtureSource source,
+        DateTime now
+    ) => service.SettleSession(Lisbon, source, rederive: false, now, CancellationToken.None);
+
+    private static void SetActive(DelayedTradeDbFixture db, EquityListing listing, bool active)
+    {
+        using var context = db.NewContext();
+        context.Set<EquityListing>().Single(row => row.Id == listing.Id).Active = active;
+        context.SaveChanges();
+    }
+
+    private static (EquityListing Phr, EquityListing Edp) SeedStaleVenueBar(
+        DelayedTradeDbFixture db,
+        decimal? feedClose
+    )
+    {
+        var session = new DateOnly(2026, 9, 15);
+        var phr = db.ListingOf(db.SeedListing("PHR", "PTPTC0AM0009"));
+        var edp = db.ListingOf(db.SeedListing("EDP", "PTEDP0AM0009"));
+        if (feedClose is { } close)
+            db.SeedPrice(phr, session, close, sourceTicker: "PHR", volume: 600_000);
+        db.SeedPrice(edp, session, close: 4.50m, sourceTicker: "XLIS:PTEDP0AM0009");
+        return (phr, edp);
     }
 
     private sealed class RecordingSink(bool read = true, bool fail = false)

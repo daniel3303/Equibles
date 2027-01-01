@@ -94,6 +94,52 @@ public class StockPriceToolsAdjustedCloseTests : ParadeDbMcpTestBase
         result.Should().NotContain("Once pending actions reconcile");
     }
 
+    // The exchange's closing price lies above every price traded on the last day, so the row reads as an error unless the
+    // answer says which of the figures are trades.
+    [Theory]
+    [InlineData("daily")]
+    [InlineData("weekly")]
+    public async Task GetStockPrices_CloseOutsideTheTradedRange_SaysWhy(string interval)
+    {
+        EquityIssuer stock = await SeedPrices(adjustedOffset: 0m);
+        var last = DbContext
+            .Set<EquityDailyStockPrice>()
+            .OrderByDescending(price => price.Date)
+            .First();
+        (last.Close, last.AdjustedClose) = (101.5m, 101.5m);
+        await DbContext.SaveChangesAsync();
+
+        var result = await Sut()
+            .GetStockPrices(
+                stock.Presentation.Listing.Ticker,
+                startDate: "2025-01-06",
+                endDate: "2025-01-20",
+                interval: interval
+            );
+
+        result.Should().Contain("| 101.00 | 99.00 | 101.50 |");
+        result
+            .Should()
+            .Contain(
+                "Close lies outside High and Low on 2025-01-15: it is the published closing price"
+            );
+    }
+
+    [Fact]
+    public async Task GetStockPrices_EveryCloseInsideItsRange_SaysNothingOfIt()
+    {
+        EquityIssuer stock = await SeedPrices(adjustedOffset: 0m);
+
+        var result = await Sut()
+            .GetStockPrices(
+                stock.Presentation.Listing.Ticker,
+                startDate: "2025-01-06",
+                endDate: "2025-01-20"
+            );
+
+        result.Should().NotContain("lies outside High and Low");
+    }
+
     private async Task<EquityIssuer> SeedPrices(decimal adjustedOffset)
     {
         EquityIssuer stock = MakeStock();

@@ -20,6 +20,7 @@ public static class ServiceCollectionExtensions
         services.AddHostedService<ReportedStatementsParseWorker>();
         services.AddHostedService<SplitShareCountEvidenceWorker>();
         services.AddHostedService<ReleaseStatementsWorker>();
+        services.AddHostedService<PrintedMoneyScaleCheckWorker>();
         return services;
     }
 }

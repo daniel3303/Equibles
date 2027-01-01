@@ -24,6 +24,12 @@ public class EdgarDailyIndexEntry
     /// </summary>
     public DateOnly? StatedFilingDate { get; set; }
 
+    /// <summary>
+    /// Period of report when supplied by a caller such as SEC's submissions feed; null when parsed
+    /// from the daily index, which carries no report date.
+    /// </summary>
+    public DateOnly? ReportDate { get; set; }
+
     /// <summary>Accession number with dashes, e.g. <c>0000950123-26-006477</c>.</summary>
     public string AccessionNumber { get; set; }
 }

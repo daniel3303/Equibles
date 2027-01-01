@@ -67,6 +67,13 @@ public class StockSplit
     public DateTime? PerShareEvidenceTime { get; set; }
 
     /// <summary>
+    /// True when the issuer's own report gives the ratio to its depositary receipts alone and its figures are per
+    /// share, false when the ratio is of its shares or its figures are per receipt; null while nobody knows. A host
+    /// that reads the reports writes it, and a verdict measured on the issuer's figures outweighs it.
+    /// </summary>
+    public bool? DepositaryRatioOnly { get; set; }
+
+    /// <summary>
     /// Whether the listing's stored closes run through this split on one basis; null while nobody
     /// judged them as they are now. The database clears it, with its days and its time, when this split
     /// is revised or another split of the listing enters or leaves those days. A host that judges closes
@@ -102,6 +109,7 @@ public class StockSplit
         PerShareEvidence = null;
         PerShareEvidenceAsOf = null;
         PerShareEvidenceTime = null;
+        DepositaryRatioOnly = null;
         PriceHistoryEvidence = null;
         PriceHistoryEvidenceFrom = null;
         PriceHistoryEvidenceTo = null;

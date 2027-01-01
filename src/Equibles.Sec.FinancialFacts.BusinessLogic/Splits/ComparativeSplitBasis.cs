@@ -17,7 +17,7 @@ namespace Equibles.Sec.FinancialFacts.BusinessLogic.Splits;
 /// </remarks>
 public static class ComparativeSplitBasis
 {
-    public const int Version = 2;
+    public const int Version = 3;
 
     // At most 4,096 competing products per comparison. Never truncate a long history to fit.
     private const int MaximumEvents = 12;
@@ -141,6 +141,8 @@ public static class ComparativeSplitBasis
                 row.ShareCountEvidenceAsOf > day ? null : row.ShareCountEvidenceAsOf,
             PerShareEvidence = row.PerShareEvidenceAsOf <= day ? row.PerShareEvidence : null,
             PerShareEvidenceAsOf = row.PerShareEvidenceAsOf > day ? null : row.PerShareEvidenceAsOf,
+            // The issuer announces what a ratio is of by its effective day, and before that day it moves nothing.
+            DepositaryRatioOnly = row.DepositaryRatioOnly,
         };
 
     private static FactSplitRestatement Restate(

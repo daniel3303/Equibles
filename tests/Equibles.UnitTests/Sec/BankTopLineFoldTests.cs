@@ -114,6 +114,289 @@ public class BankTopLineFoldTests
             .ToDictionary(f => f.FiscalPeriod, f => f.Value / 1_000_000m);
     }
 
+    [Theory]
+    [InlineData(0, 0, true)]
+    [InlineData(1, 0, true)]
+    [InlineData(1, 1, false)]
+    [InlineData(100, 100, false)]
+    public void Read_AnnualOnlyTag_KeepsInterimsOnItsOwnBasis(
+        int excessThousands,
+        int expenseThousands,
+        bool supported
+    )
+    {
+        var annual = Year(Revenues, 4_331.201m + excessThousands / 1_000m);
+        var bank = new BankTopLineFacts.Components(
+            [Year(NetInterest, 1_005.501m), PriorFirst(NetInterest, 245.7m)],
+            [Year(Noninterest, 3_325.7m), PriorFirst(Noninterest, 794.8m)],
+            [Year(Guid.NewGuid(), expenseThousands / 1_000m)]
+        );
+        // A later year starts reporting only a revenue slice.
+        bank.NetInterestIncome.Add(Q1(NetInterest, 662m));
+        bank.NoninterestIncome.Add(Q1(Noninterest, 187m));
+        var (facts, priority, _) = bank.Read(
+            [annual, Q1(Revenues, 172m)],
+            RevenuePriority,
+            FeeConcepts,
+            RevenueTotals.None
+        );
+        var shown = FlowFactRows.Pick(facts, priority, false, null);
+        var total = shown.Single(f =>
+            f.FiscalYear == 2025 && f.FiscalPeriod == SecFiscalPeriod.FullYear
+        );
+        total.Value.Should().Be(supported ? 4_331_201_000m : annual.Value);
+        shown.Single(f => f.FiscalYear == 2026).Value.Should().Be(849_000_000m);
+        var prior = shown.SingleOrDefault(f =>
+            f.FiscalYear == 2025 && f.FiscalPeriod == SecFiscalPeriod.Q1
+        );
+        (prior?.Value).Should().Be(supported ? 1_040_500_000m : null);
+    }
+
+    [Fact]
+    public void Read_AnnualTotalIsTheSum_ANewerSliceLeavesTheYearsQuartersAlone()
+    {
+        // M&T Bank's first 10-K for 2011 starts the year on December 31, and only a later one tags revenue.
+        var annual = Year(Revenues, 3_972.668m);
+        var bank = new BankTopLineFacts.Components(
+            [Year(NetInterest, 2_389.756m), PriorFirst(NetInterest, 568.804m)],
+            [Year(Noninterest, 1_582.912m), PriorFirst(Noninterest, 314.42m)],
+            []
+        );
+        foreach (var part in new[] { bank.NetInterestIncome, bank.NoninterestIncome })
+        {
+            var first = Year(part[0].FinancialConceptId, part[0].Value / 1_000_000m);
+            first.AccessionNumber = Q2Filing;
+            first.PeriodStart = first.PeriodStart.AddDays(-1);
+            part.Add(first);
+        }
+        bank.NetInterestIncome.Add(Q1(NetInterest, 662m));
+        bank.NoninterestIncome.Add(Q1(Noninterest, 187m));
+
+        var (facts, priority, _) = bank.Read(
+            [annual, Q1(Revenues, 172m)],
+            RevenuePriority,
+            FeeConcepts,
+            RevenueTotals.None
+        );
+
+        FlowFactRows
+            .Pick(facts, priority, false, null)
+            .Single(f => f.FiscalYear == 2025 && f.FiscalPeriod == SecFiscalPeriod.Q1)
+            .Value.Should()
+            .Be(883_224_000m);
+    }
+
+    // Sums of a thousandth of the year are stated in another scale, whichever of the two is wrong.
+    [Theory]
+    [InlineData(0.01, 0.02, 0.015, 0.03, 0.02, 0.04, false)]
+    [InlineData(10_000, 15_000, 20_000, 30_000, 30_000, 45_000, false)]
+    [InlineData(10, 15, 20, 30, 30, 45, true)]
+    public void Read_AnnualProof_RefusesInterimsOnAnotherScale(
+        decimal q1Interest,
+        decimal q1Other,
+        decimal halfInterest,
+        decimal halfOther,
+        decimal nineInterest,
+        decimal nineOther,
+        bool supported
+    )
+    {
+        var bank = new BankTopLineFacts.Components(
+            [
+                Year(NetInterest, 40m),
+                Interim(NetInterest, q1Interest, 1),
+                Interim(NetInterest, halfInterest, 2),
+                Interim(NetInterest, nineInterest, 3),
+            ],
+            [
+                Year(Noninterest, 60m),
+                Interim(Noninterest, q1Other, 1),
+                Interim(Noninterest, halfOther, 2),
+                Interim(Noninterest, nineOther, 3),
+            ],
+            []
+        );
+
+        var shown = History(bank, Year(Revenues, 100m));
+
+        shown.Should().HaveCount(supported ? 5 : 1);
+        if (supported)
+            shown[SecFiscalPeriod.Q4].Should().Be(25m);
+    }
+
+    // 50,000,000 ends in zeros, but its own filing states the parts to the thousand.
+    [Theory]
+    [InlineData(50, false)]
+    [InlineData(50.4, true)]
+    [InlineData(50.401, true)]
+    [InlineData(50.402, false)]
+    public void Read_AnnualProof_AFiledTotalAgreesOnlyWithinItsPartsRounding(
+        decimal half,
+        bool supported
+    )
+    {
+        var bank = new BankTopLineFacts.Components(
+            [
+                Year(NetInterest, 80m),
+                Interim(NetInterest, 20m, 1),
+                Interim(NetInterest, 40.183m, 2),
+            ],
+            [Year(Noninterest, 20m), Interim(Noninterest, 5m, 1), Interim(Noninterest, 10.217m, 2)],
+            []
+        );
+
+        var shown = History(bank, Year(Revenues, 100m), Interim(Revenues, half, 2));
+
+        shown.ContainsKey(SecFiscalPeriod.Q1).Should().Be(supported);
+        if (!supported)
+            shown.Values.Should().NotContain(25.4m);
+    }
+
+    // A later annual report stamps the year it restates into its own.
+    [Theory]
+    [InlineData(100, true)]
+    [InlineData(90, false)]
+    public void Read_AnnualProof_ALaterReportUnderAnotherStampRestatesTheYear(
+        decimal later,
+        bool supported
+    )
+    {
+        var bank = new BankTopLineFacts.Components(
+            [
+                Year(NetInterest, 60m),
+                Interim(NetInterest, 15m, 1, quarter: true),
+                Interim(NetInterest, 15m, 2, quarter: true),
+                Interim(NetInterest, 15m, 3, quarter: true),
+            ],
+            [
+                Year(Noninterest, 40m),
+                Interim(Noninterest, 10m, 1, quarter: true),
+                Interim(Noninterest, 10m, 2, quarter: true),
+                Interim(Noninterest, 10m, 3, quarter: true),
+            ],
+            []
+        );
+        var restated = Year(ContractRevenue, later);
+        restated.FiscalYear = 2026;
+        restated.FiledDate = new DateOnly(2027, 2, 24);
+        restated.AccessionNumber = "0000109380-27-000040";
+
+        var shown = History(bank, Year(Revenues, 100m), restated);
+
+        shown.ContainsKey(SecFiscalPeriod.Q4).Should().Be(supported);
+        shown.ContainsKey(SecFiscalPeriod.Q1).Should().Be(supported);
+    }
+
+    // The fiscal year 2025 as the history shows it, in millions.
+    private static Dictionary<SecFiscalPeriod, decimal> History(
+        BankTopLineFacts.Components bank,
+        params FinancialFact[] revenue
+    )
+    {
+        var (facts, priority, withheld) = bank.Read(
+            revenue,
+            RevenuePriority,
+            new Dictionary<Guid, FinancialConceptAliases.ConceptRef>(),
+            RevenueTotals.None
+        );
+        return FlowFactRows
+            .PickWithDerivedQuarters(
+                facts,
+                priority,
+                true,
+                ComparableRevenueTotals.None,
+                revenue,
+                new HashSet<FinancialFact>(ReferenceEqualityComparer.Instance),
+                null,
+                withheld
+            )
+            .Where(f => f.FiscalYear == 2025)
+            .ToDictionary(f => f.FiscalPeriod, f => f.Value / 1_000_000m);
+    }
+
+    // The first quarters of 2025, year to date or each alone, from that quarter's own report.
+    private static FinancialFact Interim(
+        Guid concept,
+        decimal millions,
+        int quarters,
+        bool quarter = false
+    )
+    {
+        var end = new DateOnly(2025, quarters * 3, 1).AddMonths(1).AddDays(-1);
+        var fact = Fact(
+            concept,
+            millions,
+            $"0000109380-25-00000{quarters}",
+            quarters switch
+            {
+                1 => SecFiscalPeriod.Q1,
+                2 => SecFiscalPeriod.Q2,
+                _ => SecFiscalPeriod.Q3,
+            },
+            new DateOnly(2025, quarter ? quarters * 3 - 2 : 1, 1),
+            end,
+            end.AddDays(38)
+        );
+        fact.FiscalYear = 2025;
+        return fact;
+    }
+
+    private static FinancialFact PriorFirst(Guid concept, decimal millions)
+    {
+        var fact = Q1(concept, millions);
+        fact.PeriodStart = fact.PeriodStart.AddYears(-1);
+        fact.PeriodEnd = fact.PeriodEnd.AddYears(-1);
+        fact.FiledDate = fact.FiledDate.AddYears(-1);
+        fact.FiscalYear--;
+        return fact;
+    }
+
+    [Theory]
+    [InlineData("accession")]
+    [InlineData("date")]
+    [InlineData("span")]
+    [InlineData("conflict")]
+    [InlineData("currency")]
+    [InlineData("interim")]
+    public void Read_AnnualProofNeedsOneUncontestedFiling(string mismatch)
+    {
+        var annual = Year(Revenues, 4_331.2m);
+        var other = Year(Noninterest, 3_325.7m);
+        var bank = new BankTopLineFacts.Components(
+            [Year(NetInterest, 1_005.5m), PriorFirst(NetInterest, 245.7m)],
+            [other, PriorFirst(Noninterest, 794.8m)],
+            []
+        );
+        switch (mismatch)
+        {
+            case "accession":
+                other.AccessionNumber = Q2Filing;
+                break;
+            case "date":
+                other.FiledDate = other.FiledDate.AddDays(1);
+                break;
+            case "span":
+                other.PeriodEnd = other.PeriodEnd.AddDays(-1);
+                break;
+            case "conflict":
+                bank.NoninterestIncome.Add(Year(Noninterest, 3_300m));
+                break;
+            case "currency":
+                other.Unit = "CAD";
+                break;
+            case "interim":
+                var shifted = PriorFirst(NetInterest, 250m);
+                shifted.PeriodEnd = shifted.PeriodEnd.AddDays(-1);
+                var paired = PriorFirst(Noninterest, 794.8m);
+                paired.PeriodEnd = shifted.PeriodEnd;
+                bank.NetInterestIncome.Add(shifted);
+                bank.NoninterestIncome.Add(paired);
+                break;
+        }
+        var (facts, _, _) = bank.Read([annual], RevenuePriority, FeeConcepts, RevenueTotals.None);
+        facts.Should().Equal(annual);
+    }
+
     [Fact]
     public void WithheldFee_DoesNotReturnAsADerivedQuarterOrAnOlderComparative()
     {
@@ -464,6 +747,25 @@ public class BankTopLineFoldTests
                     [SecFiscalPeriod.FullYear] = 3_385m,
                 }
             );
+    }
+
+    // The sum declares the coarser of its parts' precisions, and none where a part declares none.
+    [Theory]
+    [InlineData(-6, -3, -6)]
+    [InlineData(-3, -5, -5)]
+    [InlineData(null, -3, null)]
+    [InlineData(-3, null, null)]
+    public void Fold_TheBankSum_IsAsRoundAsItsCoarserPart(int? interest, int? other, int? sum)
+    {
+        var (first, second) = (Q1(NetInterest, 662m), Q1(Noninterest, 187m));
+        (first.Decimals, second.Decimals) = (interest, other);
+
+        var (facts, _) = BankTopLine.Fold([], [first], [second], RevenuePriority);
+
+        facts
+            .Single(fact => fact.FinancialConceptId == BankTopLine.ConceptId)
+            .Decimals.Should()
+            .Be(sum);
     }
 
     // A filer with no bank lines still passes the fold, which drops the year its own filing shows is

@@ -1,13 +1,9 @@
 using Equibles.CommonStocks.Data.Models;
-using Equibles.CommonStocks.Repositories;
 using Equibles.Finra.Data.Models;
 using Equibles.Finra.HostedService.Services;
-using Equibles.Finra.Repositories;
 using Equibles.IntegrationTests.Helpers;
 using Equibles.TestSupport;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Logging;
-using NSubstitute;
 using Xunit;
 
 namespace Equibles.IntegrationTests.Finra;
@@ -16,17 +12,7 @@ namespace Equibles.IntegrationTests.Finra;
 public class ListingSymbolStartServiceTests(ParadeDbFixture fixture) : ParadeDbMcpTestBase(fixture)
 {
     private ListingSymbolStartService Service() =>
-        new(
-            new EquityListingRepository(DbContext),
-            new EquityIssuerTickerEvidenceRepository(DbContext),
-            new EquityListingSymbolStartRepository(DbContext),
-            new DailyShortVolumeRepository(DbContext),
-            new ShortInterestRepository(DbContext),
-            new OffExchangeVolumeRepository(DbContext),
-            new FinraImportPartitionRepository(DbContext),
-            TimeProvider.System,
-            Substitute.For<ILogger<ListingSymbolStartService>>()
-        );
+        FundSymbolSeed.SymbolStarts(DbContext, acts: false);
 
     private static IEnumerable<DateOnly> Weekdays(DateOnly start, DateOnly end)
     {
@@ -328,9 +314,11 @@ public class ListingSymbolStartServiceTests(ParadeDbFixture fixture) : ParadeDbM
         foreach (
             var (date, scope) in new[]
             {
-                (withdrawnDate, "listings:current"),
+                (withdrawnDate, FinraImportScope.WholeUniverseKey),
+                (withdrawnDate, "listing-filter:subset"),
                 (withdrawnDate, "all"),
-                (currentDate, "listings:current"),
+                (currentDate, FinraImportScope.WholeUniverseKey),
+                (currentDate, "listing-filter:subset"),
             }
         )
         {
@@ -343,12 +331,18 @@ public class ListingSymbolStartServiceTests(ParadeDbFixture fixture) : ParadeDbM
                 }
             );
         }
-        DbContext.Add(
+        DbContext.AddRange(
             new FinraImportPartition
             {
                 Dataset = OffExchangeVolumeImportService.Dataset,
                 PartitionDate = new DateOnly(2022, 1, 3),
-                ScopeKey = "listings:current",
+                ScopeKey = FinraImportScope.WholeUniverseKey,
+            },
+            new FinraImportPartition
+            {
+                Dataset = OffExchangeVolumeImportService.Dataset,
+                PartitionDate = new DateOnly(2022, 1, 3),
+                ScopeKey = "listing-filter:subset",
             }
         );
         DbContext.RemoveRange(
@@ -382,16 +376,41 @@ public class ListingSymbolStartServiceTests(ParadeDbFixture fixture) : ParadeDbM
         markers
             .Should()
             .BeEquivalentTo(
-                [(withdrawnDate, "all"), (currentDate, "listings:current")],
-                "the withdrawn dates' listing markers reopen; the retired scope and later dates stay"
+                [
+                    (withdrawnDate, FinraImportScope.WholeUniverseKey),
+                    (withdrawnDate, "all"),
+                    (currentDate, FinraImportScope.WholeUniverseKey),
+                    (currentDate, "listing-filter:subset"),
+                ],
+                "whole-universe markers stay intact while filtered markers on withdrawn dates reopen"
             );
-        (
-            await DbContext
-                .Set<FinraImportPartition>()
-                .AnyAsync(row => row.Dataset == OffExchangeVolumeImportService.Dataset)
-        )
+        var weeklyMarkers = await DbContext
+            .Set<FinraImportPartition>()
+            .AsNoTracking()
+            .Where(row => row.Dataset == OffExchangeVolumeImportService.Dataset)
+            .Select(row => row.ScopeKey)
+            .ToListAsync();
+        weeklyMarkers
             .Should()
-            .BeFalse("the withdrawn week's marker reopens too");
+            .Equal(
+                [FinraImportScope.WholeUniverseKey],
+                "whole-universe weekly marker stays while filtered weekly marker reopens"
+            );
+        var coverage = await DbContext
+            .Set<FinraListingCoverage>()
+            .AsNoTracking()
+            .Where(row => row.EquityListingId == listing.Id && row.SourceTicker == "SYMS")
+            .ToDictionaryAsync(row => row.Dataset);
+        coverage[ShortVolumeImportService.Dataset].OwedFrom.Should().Be(new DateOnly(2022, 1, 3));
+        coverage[ShortVolumeImportService.Dataset]
+            .OwedThrough.Should()
+            .Be(new DateOnly(2025, 6, 25));
+        coverage[OffExchangeVolumeImportService.Dataset]
+            .OwedFrom.Should()
+            .Be(new DateOnly(2021, 12, 28));
+        coverage[OffExchangeVolumeImportService.Dataset]
+            .OwedThrough.Should()
+            .Be(new DateOnly(2025, 6, 25));
     }
 
     [Fact]

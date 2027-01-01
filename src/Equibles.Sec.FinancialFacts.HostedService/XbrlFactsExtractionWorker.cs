@@ -66,6 +66,8 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
         await ScanPerShareScaleReplay(stoppingToken);
         await DrainDocuments(stoppingToken);
         await JudgeDueBalanceSheets(stoppingToken);
+        await ReplayCoverEvidence(stoppingToken);
+        await ExtractArchivedReports(stoppingToken);
     }
 
     // A release of a new balance-sheet evaluator leaves issuers judged by the older one; a restart must not wait
@@ -180,6 +182,60 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
                 "XBRL facts extraction cycle: balance sheets of {Issuers} issuer(s) judged again.",
                 judged
             );
+    }
+
+    // Last, so new filings and fact replays never wait for it. It goes by the evidence itself, never by
+    // XbrlFactsVersion, so it neither triggers nor hides another replay.
+    private async Task ReplayCoverEvidence(CancellationToken stoppingToken)
+    {
+        if (_options.CoverEvidenceReplayPerCycle <= 0)
+            return;
+        try
+        {
+            await new CoverEvidenceReplay(ScopeFactory, Logger, ErrorReporter, ErrorSource).Run(
+                _options.CoverEvidenceReplayPerCycle,
+                stoppingToken
+            );
+        }
+        catch (Exception ex)
+            when (ex is not OperationCanceledException || !stoppingToken.IsCancellationRequested)
+        {
+            Logger.LogWarning(ex, "Cover evidence replay stopped; will go on next cycle.");
+            await ErrorReporter.Report(
+                ErrorSource,
+                "XbrlFactsExtraction.CoverEvidenceReplay",
+                ex,
+                string.Empty
+            );
+        }
+    }
+
+    private async Task ExtractArchivedReports(CancellationToken stoppingToken)
+    {
+        if (_options.ArchivedReportsPerCycle <= 0)
+            return;
+        try
+        {
+            var liveDocumentWaits = await new ArchivedReportExtraction(
+                ScopeFactory,
+                Logger,
+                ErrorReporter,
+                ErrorSource
+            ).Run(_options.ArchivedReportsPerCycle, stoppingToken);
+            if (liveDocumentWaits)
+                RequestImmediateContinuation();
+        }
+        catch (Exception ex)
+            when (ex is not OperationCanceledException || !stoppingToken.IsCancellationRequested)
+        {
+            Logger.LogWarning(ex, "Archived report extraction stopped; will go on next cycle.");
+            await ErrorReporter.Report(
+                ErrorSource,
+                "XbrlFactsExtraction.ArchivedReports",
+                ex,
+                string.Empty
+            );
+        }
     }
 
     private async Task DrainDocuments(CancellationToken stoppingToken)

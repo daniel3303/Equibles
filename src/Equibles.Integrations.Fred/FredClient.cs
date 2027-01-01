@@ -204,15 +204,19 @@ public class FredClient : IFredClient
 
     public async Task<List<FredReleaseDateRecord>> GetReleaseDates(
         int releaseId,
-        DateOnly? realtimeStart = null
+        DateOnly? realtimeStart = null,
+        DateOnly? realtimeEnd = null,
+        bool includeDatesWithNoData = true
     )
     {
         _logger.LogDebug(
-            "Fetching FRED release dates for release {ReleaseId} from {RealtimeStart}",
+            "Fetching FRED release dates for release {ReleaseId} from {RealtimeStart} to {RealtimeEnd}",
             releaseId,
-            realtimeStart
+            realtimeStart,
+            realtimeEnd
         );
 
+        var includeNoData = includeDatesWithNoData ? "true" : "false";
         var allReleaseDates = new List<FredReleaseDateRecord>();
         var offset = 0;
 
@@ -229,7 +233,7 @@ public class FredClient : IFredClient
                 + $"?release_id={releaseId}"
                 + $"&api_key={_options.ApiKey}"
                 + $"&file_type=json"
-                + $"&include_release_dates_with_no_data=true"
+                + $"&include_release_dates_with_no_data={includeNoData}"
                 + $"&sort_order=asc"
                 + $"&limit={MaxReleaseDatesPerRequest}"
                 + $"&offset={offset}";
@@ -237,6 +241,11 @@ public class FredClient : IFredClient
             if (realtimeStart.HasValue)
             {
                 url += $"&realtime_start={realtimeStart.Value:yyyy-MM-dd}";
+            }
+
+            if (realtimeEnd.HasValue)
+            {
+                url += $"&realtime_end={realtimeEnd.Value:yyyy-MM-dd}";
             }
 
             var content = await SendWithRetry(url);

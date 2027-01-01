@@ -365,7 +365,66 @@ public class ListingSymbolResolutionExtensionsTests : IDisposable
 
         (await _repository.ResolveListing("XPAR:TAKEN")).Stock.Should().BeNull();
         (await _repository.ResolveListing("MTAH:ENI")).Stock.Should().BeNull();
-        (await _repository.ResolveListing("XPAR:DUP")).Error.Should().Contain("ambiguous");
+        (await _repository.ResolveListing("XPAR:DUP"))
+            .Error.Should()
+            .Be(
+                "Listing 'XPAR:DUP' is ambiguous. Pass the MIC:TICKER spelling of the one you mean: "
+                    + "ALXP:DUP (Growth duplicate); XMLI:DUP (Access duplicate)."
+            );
+        (await _repository.ResolveListing("ALXP:DUP")).Stock.Name.Should().Be("Growth duplicate");
+    }
+
+    // An unverified line's own spelling is refused, so it makes a symbol ambiguous but is never offered.
+    [Fact]
+    public async Task AmbiguousVenueSymbol_OffersOnlyVerifiedLines()
+    {
+        Venue("MIX", "ALXP", "FR", "Unverified line", EquityIdentityState.Legacy);
+        Venue("MIX", "XMLI", "FR", "Verified line");
+        Venue("RAW", "ALXP", "FR", "First unverified", EquityIdentityState.Legacy);
+        Venue("RAW", "XMLI", "FR", "Second unverified", EquityIdentityState.Legacy);
+        await _dbContext.SaveChangesAsync();
+
+        (await _repository.ResolveListing("XPAR:MIX"))
+            .Error.Should()
+            .Be(
+                "Listing 'XPAR:MIX' is ambiguous. Pass the MIC:TICKER spelling of the one you mean: "
+                    + "XMLI:MIX (Verified line)."
+            );
+        (await _repository.ResolveListing("XPAR:RAW"))
+            .Error.Should()
+            .Be("Listing 'XPAR:RAW' is ambiguous.");
+    }
+
+    // Several lines can keep one former ticker; each is offered under the ticker it trades by now.
+    [Fact]
+    public async Task AmbiguousVenueAlias_MoreThanFiveLines_NamesTheFirstFiveInOrder()
+    {
+        foreach (var index in Enumerable.Range(1, 6).Reverse())
+        {
+            var listing = Venue(
+                $"NOW{index}",
+                "XAMS",
+                "NL",
+                $"Renamed {index}"
+            ).Presentation.Listing;
+            listing.TickerAliases.Add(
+                new EquityListingTickerAlias
+                {
+                    Ticker = "OLDT",
+                    Listing = listing,
+                    EvidenceSource = "test",
+                }
+            );
+        }
+        await _dbContext.SaveChangesAsync();
+
+        (await _repository.ResolveListing("XAMS:OLDT"))
+            .Error.Should()
+            .Be(
+                "Listing 'XAMS:OLDT' is ambiguous. Pass the MIC:TICKER spelling of the one you mean: "
+                    + "XAMS:NOW1 (Renamed 1); XAMS:NOW2 (Renamed 2); XAMS:NOW3 (Renamed 3); "
+                    + "XAMS:NOW4 (Renamed 4); XAMS:NOW5 (Renamed 5), among others."
+            );
     }
 
     [Fact]

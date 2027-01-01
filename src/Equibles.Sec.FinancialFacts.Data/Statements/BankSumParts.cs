@@ -14,6 +14,14 @@ internal sealed record BankSumParts(
 )
 {
     /// <summary>
+    /// Whether the noninterest line was read off the filing's own statement (<see cref="BankStatedTotals"/>). Nothing is
+    /// worked out from such a sum.
+    /// </summary>
+    public bool IsStated { get; init; }
+
+    internal bool IsVerifiedNegative { get; init; }
+
+    /// <summary>
     /// Whether each line by itself confirms the nine months a sum is taken from its year by
     /// (<see cref="FilingVintage.ConfirmedNineMonths{T}"/>). Then only the addition is ours, and the sum's
     /// fourth quarter is that of the two lines added up. A bank that moved an amount from one line to the
@@ -58,7 +66,13 @@ internal sealed record BankSumParts(
     }
 
     private static bool IsSumOfOneFiling(FinancialFact sum) =>
-        sum.BankParts is { NetInterestIncome: { } interest, NoninterestIncome: { } other }
+        sum.BankParts
+            is {
+                IsStated: false,
+                IsVerifiedNegative: false,
+                NetInterestIncome: { } interest,
+                NoninterestIncome: { } other
+            }
         && interest.FinancialConceptId != other.FinancialConceptId
         && interest.Value + other.Value == sum.Value
         && IsStored(interest)

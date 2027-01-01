@@ -1,3 +1,4 @@
+using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CorporateActions.Data;
 using Equibles.CorporateActions.Data.Models;
@@ -32,6 +33,46 @@ public class PriceSeriesSplitScopeTests
         );
 
         result.Select(split => split.EffectiveDate).Should().Equal(SecondaryDate);
+    }
+
+    // A split that names only the ticker is the line's when it alone held the ticker that day.
+    [Fact]
+    public void OfLine_TakesATickerOnlySplitOnlyWhileTheLineHeldTheTicker()
+    {
+        var line = new EquityListing { Ticker = "BACK", MarketCountryCode = "US" };
+        var closed = new UsListingDays(null, new DateOnly(2009, 3, 2));
+        var current = new UsListingDays(new DateOnly(2020, 1, 2), null);
+        StockSplit[] splits =
+        [
+            new() { PriceSeriesTicker = "BACK", EffectiveDate = new DateOnly(2008, 6, 1) },
+            new() { PriceSeriesTicker = "BACK", EffectiveDate = new DateOnly(2015, 6, 1) },
+            new() { PriceSeriesTicker = "BACK", EffectiveDate = new DateOnly(2022, 6, 1) },
+            new() { PriceSeriesTicker = "OTHER", EffectiveDate = new DateOnly(2022, 6, 2) },
+        ];
+
+        PriceSeriesSplitScope
+            .OfLine(splits, line, closed with { Siblings = [current] })
+            .Should()
+            .Equal(splits[0], splits[3]);
+        PriceSeriesSplitScope
+            .OfLine(splits, line, current with { Siblings = [closed] })
+            .Should()
+            .Equal(splits[2], splits[3]);
+
+        // Beside a sibling of no known date nobody can say whose split it was: no ratio, and the basis stays unresolved.
+        var shared = PriceSeriesSplitScope.OfLine(
+            [splits[2]],
+            line,
+            current with
+            {
+                Siblings = [UsListingDays.Open],
+            }
+        );
+        PriceSeriesSplitScope.ForListing(shared, "BACK", "BACK").Should().BeEmpty();
+        PriceSeriesSplitScope
+            .HasUnresolvedBasis(shared, "BACK", new DateOnly(2021, 1, 4))
+            .Should()
+            .BeTrue();
     }
 
     private static StockSplit[] Splits() =>

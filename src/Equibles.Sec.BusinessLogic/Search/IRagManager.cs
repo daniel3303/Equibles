@@ -15,7 +15,8 @@ public interface IRagManager
         IReadOnlyCollection<string> excludeTickers = null,
         int maxResultsPerCompany = 0,
         bool broadenSparseResults = false,
-        SearchMatch match = SearchMatch.Ranked
+        SearchMatch match = SearchMatch.Ranked,
+        CancellationToken cancellationToken = default
     );
     public Task<List<Chunk>> SearchRelevantChunksByCompany(
         string query,
@@ -25,18 +26,21 @@ public interface IRagManager
         DateOnly? startDate = null,
         DateOnly? endDate = null,
         bool broadenSparseResults = false,
-        SearchMatch match = SearchMatch.Ranked
+        SearchMatch match = SearchMatch.Ranked,
+        CancellationToken cancellationToken = default
     );
     public Task<List<Chunk>> SearchRelevantChunksByDocumentType(
         string query,
         DocumentType documentType,
-        int maxResults = 5
+        int maxResults = 5,
+        CancellationToken cancellationToken = default
     );
     public Task<List<Chunk>> SearchRelevantChunksByDocument(
         string query,
         Guid documentId,
         int maxResults = 5,
-        bool broadenSparseResults = false
+        bool broadenSparseResults = false,
+        CancellationToken cancellationToken = default
     );
 
     // The Detailed variants also report whether a keyword pass ran out of budget, so a caller can
@@ -50,7 +54,8 @@ public interface IRagManager
         IReadOnlyCollection<string> excludeTickers = null,
         int maxResultsPerCompany = 0,
         bool broadenSparseResults = false,
-        SearchMatch match = SearchMatch.Ranked
+        SearchMatch match = SearchMatch.Ranked,
+        CancellationToken cancellationToken = default
     );
     public Task<ChunkSearchOutcome> SearchRelevantChunksByCompanyDetailed(
         string query,
@@ -60,7 +65,8 @@ public interface IRagManager
         DateOnly? startDate = null,
         DateOnly? endDate = null,
         bool broadenSparseResults = false,
-        SearchMatch match = SearchMatch.Ranked
+        SearchMatch match = SearchMatch.Ranked,
+        CancellationToken cancellationToken = default
     );
 
     // The company search for a ticker that is a share class of one fund: its registrant files one report
@@ -74,13 +80,29 @@ public interface IRagManager
         DateOnly? startDate = null,
         DateOnly? endDate = null,
         bool broadenSparseResults = false,
-        SearchMatch match = SearchMatch.Ranked
+        SearchMatch match = SearchMatch.Ranked,
+        CancellationToken cancellationToken = default
+    );
+
+    // Searches several resolved companies sequentially under one shared query embedding and budget,
+    // returning one outcome per target in caller order so every company gets an explicit answer.
+    public Task<List<CompanySearchResult>> SearchRelevantChunksByCompaniesDetailed(
+        string query,
+        IReadOnlyList<CompanySearchTarget> targets,
+        int maxResultsPerCompany,
+        IReadOnlyCollection<DocumentType> documentTypes = null,
+        DateOnly? startDate = null,
+        DateOnly? endDate = null,
+        bool broadenSparseResults = false,
+        SearchMatch match = SearchMatch.Ranked,
+        CancellationToken cancellationToken = default
     );
     public Task<ChunkSearchOutcome> SearchRelevantChunksByDocumentDetailed(
         string query,
         Guid documentId,
         int maxResults = 5,
-        bool broadenSparseResults = false
+        bool broadenSparseResults = false,
+        CancellationToken cancellationToken = default
     );
 
     // query places a length-limited excerpt around the words that matched; without it an excerpt
@@ -91,6 +113,19 @@ public interface IRagManager
         bool includeDocumentIds = false,
         int maxExcerptChars = 0,
         bool includeExcerptLinks = false,
-        string query = null
+        string query = null,
+        CancellationToken cancellationToken = default
+    );
+
+    // Same as BuildContext, reusing host document annotations fetched in one batch across several
+    // company blocks so multi-company answers do not invoke the annotator once per company.
+    public Task<string> BuildContext(
+        List<Chunk> chunks,
+        bool includeDocumentIds,
+        int maxExcerptChars,
+        bool includeExcerptLinks,
+        string query,
+        IReadOnlyDictionary<Guid, string> precomputedAnnotations,
+        CancellationToken cancellationToken = default
     );
 }

@@ -45,6 +45,28 @@ public static class UsEquityDirectory
             );
 
     /// <summary>
+    /// Whether the registrant's US lines can be separate funds, so one of them never stands for another. A series can leave
+    /// the market before its own listing ever acquires a reference flag, so SEC's issuer type or two US reference listings
+    /// establish it even when neither line in question carries one.
+    /// </summary>
+    [ExpandInQueries(nameof(IsFundRegistrantInQueries))]
+    public static bool IsFundRegistrant(EquityIssuer issuer) =>
+        string.Equals(issuer.EntityType, "investment", StringComparison.OrdinalIgnoreCase)
+        || issuer
+            .Securities.SelectMany(security => security.Listings)
+            .Where(listing => listing.MarketCountryCode == "US" && listing.IsReferenceListed)
+            .Skip(1)
+            .Any();
+
+    public static Expression<Func<EquityIssuer, bool>> IsFundRegistrantInQueries { get; } =
+        issuer =>
+            issuer.EntityType != null && issuer.EntityType.ToLower() == "investment"
+            || issuer
+                .Securities.SelectMany(security => security.Listings)
+                .Count(listing => listing.MarketCountryCode == "US" && listing.IsReferenceListed)
+                > 1;
+
+    /// <summary>
     /// The company's stored market cap where it is in dollars, or zero, which reads as unknown. A stored cap is a bare number
     /// in the currency of the presented listing, so a reader that means dollars asks here.
     /// </summary>

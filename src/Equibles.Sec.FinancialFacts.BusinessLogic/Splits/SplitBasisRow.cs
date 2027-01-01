@@ -13,7 +13,8 @@ public sealed record SplitBasisRow(
     StockSplitShareCountEvidence? ShareCountEvidence,
     DateOnly? ShareCountEvidenceAsOf,
     StockSplitPerShareEvidence? PerShareEvidence,
-    DateOnly? PerShareEvidenceAsOf
+    DateOnly? PerShareEvidenceAsOf,
+    bool? DepositaryRatioOnly = null
 )
 {
     internal (
@@ -36,6 +37,7 @@ public sealed record SplitBasisRow(
             row.ShareCountEvidence,
             row.ShareCountEvidenceAsOf,
             row.PerShareEvidence,
-            row.PerShareEvidenceAsOf
+            row.PerShareEvidenceAsOf,
+            row.DepositaryRatioOnly
         );
 }

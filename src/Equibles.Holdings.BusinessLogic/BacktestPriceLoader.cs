@@ -65,9 +65,12 @@ public class BacktestPriceLoader
         CancellationToken cancellationToken = default
     )
     {
+        static bool NeedsPrice(BacktestPosition position) =>
+            !position.IsOption && position.Value > 0;
+
         var requested = snapshots
             .SelectMany(snapshot => snapshot.Positions)
-            .Where(position => !position.IsOption && position.Value > 0)
+            .Where(NeedsPrice)
             .Select(position => new RequestedListing(position.CommonStockId, position.ListedTicker))
             .Distinct()
             .ToList();
@@ -124,7 +127,11 @@ public class BacktestPriceLoader
             .Select(mapping => new ListingReference(
                 mapping.Security.EquityIssuerId,
                 mapping.Ticker,
-                mapping.Id
+                mapping.Id,
+                mapping.EquitySecurityId,
+                mapping.Active,
+                mapping.DelistedOn,
+                mapping.WasReferenceListed
             ))
             .ToListAsync(cancellationToken);
         // A symbol two of the issuer's US listings carry names no single series, so it maps to
@@ -144,6 +151,14 @@ public class BacktestPriceLoader
             priceWindowFrom,
             to,
             splitsByIssuer,
+            cancellationToken
+        );
+        var endsByListing = await LoadVerifiedEnds(
+            listingByKey,
+            mappings.ToLookup(mapping => mapping.CommonStockId),
+            primaryTickers,
+            loaded,
+            to,
             cancellationToken
         );
         var closesByListing = new Dictionary<ListingKey, BacktestListingCloses>();
@@ -166,7 +181,8 @@ public class BacktestPriceLoader
             var closes = BacktestListingCloses.Create(
                 segments.ToList(),
                 to,
-                uncertifiedSplits[segments.Key]
+                uncertifiedSplits[segments.Key],
+                endsByListing.GetValueOrDefault(segments.Key)
             );
             if (closes != null)
                 closesByListing[segments.Key] = closes;
@@ -195,9 +211,9 @@ public class BacktestPriceLoader
             var buyDate = rebalanceDate > from ? rebalanceDate : from;
             foreach (var position in snapshot.Positions)
             {
+                position.ListingEnded = false;
                 position.Unpriced =
-                    !position.IsOption
-                    && position.Value > 0
+                    NeedsPrice(position)
                     && primaryTickers.TryGetValue(position.CommonStockId, out var primary)
                     && IsUnpriced(
                         new ListingKey(
@@ -207,6 +223,34 @@ public class BacktestPriceLoader
                         buyDate
                     );
             }
+            LeaveOutEnded(snapshot, buyDate);
+        }
+
+        // The close a listing ended on is carried forward to value what is held, never to buy it.
+        void LeaveOutEnded(BacktestQuarterSnapshot snapshot, DateOnly buyDate)
+        {
+            if (endsByListing.Count == 0)
+                return;
+            var ended = snapshot
+                .Positions.Where(NeedsPrice)
+                .Select(position => (Position: position, End: EndOf(position)))
+                .Where(row => row.End?.EndedOn < buyDate);
+            foreach (var (position, end) in ended)
+            {
+                position.Unpriced = true;
+                position.ListingEnded = end.RenamedTo == null;
+            }
+        }
+
+        BacktestListingEnd EndOf(BacktestPosition position)
+        {
+            if (!primaryTickers.TryGetValue(position.CommonStockId, out var primary))
+                return null;
+            var key = new ListingKey(
+                position.CommonStockId,
+                NormalizeTicker(position.ListedTicker ?? primary)
+            );
+            return endsByListing.GetValueOrDefault(key);
         }
 
         bool IsUnpriced(ListingKey key, DateOnly buyDate)
@@ -228,6 +272,7 @@ public class BacktestPriceLoader
             closesByListing,
             primaryTickers,
             benchmarkCloses,
+            LeaveOutEnded,
             out var unpriced
         );
         if (usableFrom == null)
@@ -384,6 +429,125 @@ public class BacktestPriceLoader
                     && price.Date <= to,
                 cancellationToken
             );
+    }
+
+    // The verified last trading day of each requested listing that has one. Keyed by the exact
+    // listing: a company renamed in place keeps its listing and trades on, and a ticker another
+    // company took over is another listing. Read on every run and never cached with the closes, so
+    // a newly recorded end counts at once.
+    private async Task<Dictionary<ListingKey, BacktestListingEnd>> LoadVerifiedEnds(
+        IReadOnlyDictionary<ListingKey, ListingReference> listingByKey,
+        ILookup<Guid, ListingReference> listingsByIssuer,
+        IReadOnlyDictionary<Guid, string> primaryTickers,
+        IReadOnlyCollection<LoadedListing> loaded,
+        DateOnly to,
+        CancellationToken cancellationToken
+    )
+    {
+        var issuerIds = listingByKey.Keys.Select(key => key.CommonStockId).Distinct().ToArray();
+        var evidence = await _stockRepository
+            .GetDelistedListings()
+            .Where(retired => issuerIds.Contains(retired.EquityIssuerId))
+            .Select(retired => new
+            {
+                retired.EquityIssuerId,
+                retired.ListedTicker,
+                retired.DelistedOn,
+            })
+            .ToListAsync(cancellationToken);
+        var evidencedOn = evidence
+            .GroupBy(retired => new ListingKey(
+                retired.EquityIssuerId,
+                NormalizeTicker(retired.ListedTicker)
+            ))
+            .ToDictionary(group => group.Key, group => group.Max(retired => retired.DelistedOn));
+        // The cache can hold trades after this window, read for a longer one. They refute nothing
+        // here, or the same window would answer differently depending on what ran before it.
+        var lastBars = loaded.ToDictionary(
+            listing => listing.EquityListingId,
+            listing => listing.Series.LastTradedBy(to)
+        );
+        var formerTickers = (
+            await _stockRepository
+                .GetTickerAliases()
+                .Where(alias => issuerIds.Contains(alias.EquityIssuerId))
+                .Select(alias => new { alias.EquityIssuerId, alias.Ticker })
+                .ToListAsync(cancellationToken)
+        )
+            .Select(alias => new ListingKey(alias.EquityIssuerId, NormalizeTicker(alias.Ticker)))
+            .ToHashSet();
+
+        var ends = new Dictionary<ListingKey, BacktestListingEnd>();
+        foreach (var (key, listing) in listingByKey)
+        {
+            var endedOn = VerifiedEnd(
+                listing.Active,
+                listing.DelistedOn,
+                evidencedOn.TryGetValue(key, out var retiredOn) ? retiredOn : null,
+                lastBars.GetValueOrDefault(listing.EquityListingId)
+            );
+            if (endedOn is { } day)
+                ends[key] = new BacktestListingEnd(
+                    key.ListedTicker,
+                    day,
+                    RenamedTo(
+                        listing,
+                        day,
+                        listingsByIssuer[key.CommonStockId],
+                        formerTickers.Contains(key)
+                            ? primaryTickers.GetValueOrDefault(key.CommonStockId)
+                            : null
+                    )
+                );
+        }
+        return ends;
+    }
+
+    // The ticker a retired line's company trades under when only the ticker changed: another line of
+    // the same security that outlived it, or the company's main line when a rename away from this
+    // ticker is on record. A product line is a security of its own and has no such successor. This
+    // only words the report; prices are never joined across the two lines.
+    private static string RenamedTo(
+        ListingReference ended,
+        DateOnly endedOn,
+        IEnumerable<ListingReference> issuerListings,
+        string mainTickerAfterRename
+    )
+    {
+        var outlived = issuerListings
+            .Where(line =>
+                line.EquityListingId != ended.EquityListingId
+                && (line.Active || line.DelistedOn > endedOn)
+            )
+            .OrderBy(line => line.ListedTicker, StringComparer.Ordinal)
+            .ToList();
+        var successor =
+            outlived.Find(line => line.EquitySecurityId == ended.EquitySecurityId)
+            ?? outlived.Find(line =>
+                mainTickerAfterRename != null
+                && !ended.WasReferenceListed
+                && !line.WasReferenceListed
+                && NormalizeTicker(line.ListedTicker) == NormalizeTicker(mainTickerAfterRename)
+            );
+        return successor?.ListedTicker;
+    }
+
+    /// <summary>
+    /// When a listing verifiably ended, or null. An inactive listing without a date states no end.
+    /// The retirement evidence is kept per ticker, so a listing that is active again can still
+    /// carry its earlier one: a later trade refutes it. Of two dates for an inactive listing the
+    /// later one counts, since the listing still traded up to it.
+    /// </summary>
+    internal static DateOnly? VerifiedEnd(
+        bool active,
+        DateOnly? delistedOn,
+        DateOnly? evidencedOn,
+        DateOnly? lastTradedOn
+    )
+    {
+        if (active)
+            return lastTradedOn > evidencedOn ? null : evidencedOn;
+        return delistedOn > evidencedOn ? delistedOn : evidencedOn ?? delistedOn;
     }
 
     // Every listing is read through the process-wide series cache. A miss, or a listing whose
@@ -636,6 +800,7 @@ public class BacktestPriceLoader
         IReadOnlyDictionary<ListingKey, BacktestListingCloses> closesByListing,
         IReadOnlyDictionary<Guid, string> primaryTickers,
         BacktestListingCloses benchmarkCloses,
+        Action<BacktestQuarterSnapshot, DateOnly> leaveOutEnded,
         out string unpriced
     )
     {
@@ -666,6 +831,9 @@ public class BacktestPriceLoader
             var start = active.RebalanceDate > candidate ? active.RebalanceDate : candidate;
             if (start > to)
                 return candidate;
+
+            // The first portfolio is bought on the start itself, which can move past a listing's end.
+            leaveOutEnded(active.Snapshot, start);
 
             var next = FirstUsableDate(benchmarkCloses, start);
             if (next == null)
@@ -789,7 +957,11 @@ public class BacktestPriceLoader
     private sealed record ListingReference(
         Guid CommonStockId,
         string ListedTicker,
-        Guid EquityListingId
+        Guid EquityListingId,
+        Guid EquitySecurityId,
+        bool Active,
+        DateOnly? DelistedOn,
+        bool WasReferenceListed
     );
 
     private readonly record struct LoadedListing(

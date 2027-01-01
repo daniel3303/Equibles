@@ -1,6 +1,7 @@
 using System.Globalization;
 using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
+using Equibles.CommonStocks.Repositories.Models;
 using Equibles.Core.AutoWiring;
 using Equibles.CorporateActions.Data;
 using Equibles.CorporateActions.Data.Models;
@@ -57,16 +58,19 @@ public class HolderMixReader
     /// The mix of the listing's last <paramref name="periods"/> calendar quarters ending at its
     /// newest 13F report date, each compared with the quarter before. An ETF series or sibling
     /// class reads its exact listing; a primary stock's open quarter reads as the combined view.
+    /// A <paramref name="line"/> named by its ID keeps to its own quarters.
     /// </summary>
     public async Task<HolderMixHistory> ReadRecent(
         EquityIssuer stock,
         string requestedTicker,
         int periods = DefaultPeriods,
-        CancellationToken cancellationToken = default
+        CancellationToken cancellationToken = default,
+        NamedUsLine line = null
     )
     {
         var listedTicker = SecondaryTickerPolicy.ResolveListedTicker(stock, requestedTicker);
         var exactListing = SecondaryTickerPolicy.RequiresExactListingScope(stock, listedTicker);
+        line = HoldingsLineScope.Bounding(line, listedTicker, exactListing);
         var reportDates = exactListing
             ? await _holdingRepository.Get13FReportDatesByListingSnapshotBacked(
                 stock,
@@ -77,6 +81,7 @@ public class HolderMixReader
                 stock,
                 cancellationToken
             );
+        reportDates = HoldingsLineScope.Dates(line, reportDates);
         if (reportDates.Count == 0)
             return new HolderMixHistory
             {
@@ -85,8 +90,11 @@ public class HolderMixReader
                 Unavailable = $"No institutional holdings data available for {requestedTicker}.",
             };
 
-        var eligibleDates = StockCombinedQuarterService
-            .UpToDelisting(stock, reportDates)
+        var eligibleDates = (
+            line == null
+                ? StockCombinedQuarterService.UpToDelisting(stock, reportDates)
+                : reportDates
+        )
             .OrderByDescending(date => date)
             .ToList();
         var newest = eligibleDates[0];
@@ -95,6 +103,7 @@ public class HolderMixReader
             dates.Count <= Math.Clamp(periods, 1, MaxPeriods)
             && HoldingsCorpusCoverage.PreviousQuarterEnd(dates[^1])
                 >= _corpusCoverage.CoverageStartDate
+            && line?.Days.HoldsAlone(HoldingsCorpusCoverage.PreviousQuarterEnd(dates[^1])) != false
         )
             dates.Add(HoldingsCorpusCoverage.PreviousQuarterEnd(dates[^1]));
         if (dates.Count < 2)
@@ -121,10 +130,13 @@ public class HolderMixReader
             && CombinedQuarterHelper.IsFilingWindowOpen(newest)
                 ? newest
                 : (DateOnly?)null;
-        var splits = await _stockSplitRepository
-            .GetEffectiveByStock(stock.Id, DateOnly.FromDateTime(DateTime.UtcNow))
-            .AsNoTracking()
-            .ToListAsync(cancellationToken);
+        var splits = HoldingsLineScope.Splits(
+            line,
+            await _stockSplitRepository
+                .GetEffectiveByStock(stock.Id, DateOnly.FromDateTime(DateTime.UtcNow))
+                .AsNoTracking()
+                .ToListAsync(cancellationToken)
+        );
         var quarters = await Read(
             stock,
             dates,

@@ -358,51 +358,130 @@ public class XbrlFactExtractionService
     /// <c>document.XbrlContent</c> (and its content bytes) to be loadable and
     /// <c>document.Issuer</c> to be set.
     /// </summary>
-    public async Task<int> Extract(Document document, CancellationToken cancellationToken)
+    public Task<int> Extract(Document document, CancellationToken cancellationToken) =>
+        Extract(document, archived: null, cancellationToken);
+
+    /// <summary>
+    /// <see cref="Extract(Document, CancellationToken)"/> for a report only the filing archive holds, which any other
+    /// document is refused as. It stores facts alone: a cover's symbols, file number and class evidence serve live
+    /// lanes. A fact is stored only when its own context names the filer the archive took the report from and historical
+    /// evidence places its period (<see cref="FiscalCalendarEvidenceReader.ReadForArchived"/>). Of the stored facts it
+    /// changes only those an earlier read of the same document wrote.
+    /// </summary>
+    internal async Task<int> ExtractArchived(Document document, CancellationToken cancellationToken)
+    {
+        var read = new ArchivedRead(await ArchivedFilerCik(document, cancellationToken));
+        int persisted;
+        try
+        {
+            persisted = await Extract(document, read, cancellationToken);
+        }
+        catch (FiscalCalendarEvidencePendingException)
+        {
+            await RemoveContradicted(document, read.Contradicted, cancellationToken);
+            throw;
+        }
+        await RemoveContradicted(document, read.Contradicted, cancellationToken);
+        return persisted;
+    }
+
+    // Asked of the store, so a live document can never take the archived path.
+    private async Task<string> ArchivedFilerCik(
+        Document document,
+        CancellationToken cancellationToken
+    )
+    {
+        using var scope = _scopeFactory.CreateScope();
+        var filerCik = await scope
+            .ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>()
+            .Set<SecArchiveDocument>()
+            .Where(archived =>
+                archived.DocumentId == document.Id
+                && archived.AccessionNumber == document.AccessionNumber
+                && archived.Document.EquityIssuerId == document.EquityIssuerId
+            )
+            .Select(archived => archived.FilerCik)
+            .SingleOrDefaultAsync(cancellationToken);
+        if (filerCik == null || !FilesForIssuer(filerCik, document.Issuer))
+            throw new InvalidOperationException(
+                "The document is not an archived report of its issuer."
+            );
+        return filerCik;
+    }
+
+    // Only what the evidence speaks against: a period merely without evidence, as when a file cannot be read, keeps
+    // what an earlier read proved.
+    private async Task RemoveContradicted(
+        Document document,
+        IReadOnlySet<FactKey> contradicted,
+        CancellationToken cancellationToken
+    )
+    {
+        if (contradicted.Count == 0)
+            return;
+        using var scope = _scopeFactory.CreateScope();
+        var dbContext = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
+        var facts = dbContext
+            .Set<FinancialFact>()
+            .Where(f =>
+                f.DocumentId == document.Id
+                && f.EquityIssuerId == document.EquityIssuerId
+                && f.AccessionNumber == document.AccessionNumber
+                && f.Source == FinancialFactSource.FilingXbrl
+                && dbContext.Set<SecArchiveDocument>().Any(a => a.DocumentId == f.DocumentId)
+            );
+        var stale = (await facts.AsNoTracking().ToListAsync(cancellationToken))
+            .Where(f => contradicted.Contains(FactKey.Of(f)))
+            .Select(f => f.Id)
+            .ToList();
+        foreach (var ids in stale.Chunk(_insertBatchSize))
+            await facts.Where(f => ids.Contains(f.Id)).ExecuteDeleteAsync(cancellationToken);
+    }
+
+    /// <summary>One read of an archived report: whose facts it may store, and the keys the evidence rules out.</summary>
+    private sealed class ArchivedRead(string filerCik)
+    {
+        public string FilerCik { get; } = filerCik;
+
+        public HashSet<FactKey> Contradicted { get; } = [];
+
+        // A combined filing states every registrant's figures under the filer's CIK and tells them apart by the legal
+        // entity alone, so a figure of one entity is no registrant's here. A context without an explicit member and
+        // without ConsolidatedCik is qualified in a way the parser does not keep.
+        public bool Owns(ParsedXbrlFact fact) =>
+            !fact.Dimensions.Any(d => IsLegalEntityAxis(d.Axis))
+            && (fact.Dimensions.Count == 0 ? fact.ConsolidatedCik : fact.FilerCik) is { } stated
+            && stated.TrimStart('0') == FilerCik.TrimStart('0');
+
+        private static bool IsLegalEntityAxis(string axis) =>
+            axis != null && axis[(axis.IndexOf(':') + 1)..] == "LegalEntityAxis";
+    }
+
+    private async Task<int> Extract(
+        Document document,
+        ArchivedRead archived,
+        CancellationToken cancellationToken
+    )
     {
         if (document.XbrlStatus != XbrlCaptureStatus.Captured || document.XbrlContent == null)
+        {
+            // A failed try, which leaves what is stored: the file may be back at the next one.
+            if (archived != null)
+                throw new InvalidOperationException("The archived report has no captured XBRL.");
+            await WithdrawCoverEvidence(document, cancellationToken);
             return 0;
+        }
         // The natural key requires an accession; documents without one are
         // legacy/paper rows the capture path never marks Captured anyway.
         if (string.IsNullOrEmpty(document.AccessionNumber))
             return 0;
-        if (document.XbrlUncompressedSize > MaxParseableEnvelopeBytes)
+        var envelope = await ReadEnvelope(document);
+        if (envelope == null)
         {
-            _logger.LogWarning(
-                "Skipping dimensional-fact extraction for document {DocumentId} ({Accession}): "
-                    + "envelope is {Size} bytes, above the {Limit}-byte parse ceiling.",
-                document.Id,
-                document.AccessionNumber,
-                document.XbrlUncompressedSize,
-                MaxParseableEnvelopeBytes
-            );
+            if (archived == null)
+                await WithdrawCoverEvidence(document, cancellationToken);
             return 0;
         }
-
-        var content = GzipCompressor.Decompress(
-            await _fileManager.GetContent(document.XbrlContent)
-        );
-
-        // XbrlUncompressedSize is nullable and populated at capture time, so a row that never
-        // recorded it (legacy/backfilled captures) slips past the pre-decompress check above.
-        // Re-check the actual decompressed length — the authoritative value that size approximates —
-        // before the parse materialises the envelope string (2x) and the DOM (many x) that OOM the
-        // worker on a nine-figure envelope. A skipped document completes its sweep normally, exactly
-        // as the size pre-check does.
-        if (content.LongLength > MaxParseableEnvelopeBytes)
-        {
-            _logger.LogWarning(
-                "Skipping dimensional-fact extraction for document {DocumentId} ({Accession}): "
-                    + "decompressed envelope is {Size} bytes, above the {Limit}-byte parse ceiling.",
-                document.Id,
-                document.AccessionNumber,
-                content.LongLength,
-                MaxParseableEnvelopeBytes
-            );
-            return 0;
-        }
-
-        var envelope = Encoding.UTF8.GetString(content);
 
         // Standalone (pre-inline) instances predate the 2019 cover-page
         // taxonomy, so only inline envelopes can carry 12(b) listings.
@@ -410,6 +489,8 @@ public class XbrlFactExtractionService
         List<UnreadableXbrlFigure> unreadable = [];
         if (document.XbrlType == XbrlType.StandaloneXbrl)
         {
+            if (archived == null)
+                await WithdrawCoverEvidence(document, cancellationToken);
             parsed = _standaloneParser.Parse(envelope);
         }
         else if (document.XbrlType == XbrlType.JsonXbrl)
@@ -438,14 +519,8 @@ public class XbrlFactExtractionService
                 (parsed, unreadable) = (result.Facts, result.UnreadableFigures);
                 // Before the numeric early-return: a filing whose numeric facts
                 // are all API-covered still states the 12(b) table.
-                await PersistCoverListings(
-                    document,
-                    result.CoverListings,
-                    result.CoverRegistrants,
-                    cancellationToken
-                );
-                await PersistRegistrantCover(document, result.RegistrantCovers, cancellationToken);
-                await PersistCoverNameChange(document, result.CoverNameChanges, cancellationToken);
+                if (archived == null)
+                    await PersistCover(document, result, cancellationToken);
             }
         }
         else
@@ -467,6 +542,8 @@ public class XbrlFactExtractionService
         }
 
         LogUnreadableFigures(document, unreadable);
+        if (archived != null)
+            parsed = parsed.Where(fact => archived.Owns(fact)).ToList();
 
         // Ask whether Company Facts covers the accession only when the filing has a consolidated
         // standard fact it could fill; most documents have none to offer.
@@ -481,7 +558,7 @@ public class XbrlFactExtractionService
             periodicTotals.Count > 0 && !await HasCompanyFactsCoverage(document, cancellationToken);
         // A covered filing stores none of its consolidated totals, but the rows Company Facts wrote
         // under its accession carry no precision of their own: they take the filing's.
-        if (!periodicFill)
+        if (!periodicFill && archived == null)
             await TakeCoveredTotalsPrecision(
                 document,
                 CollapseToNaturalKey(periodicTotals, unanimousOnly: true),
@@ -512,14 +589,21 @@ public class XbrlFactExtractionService
             .Distinct()
             .ToArray();
         var calendar =
-            _calendarReader == null
+            archived != null
+                ? await ArchivedCalendar(
+                    document,
+                    archived.FilerCik,
+                    incomingAnnualPeriods,
+                    cancellationToken
+                )
+            : _calendarReader == null
                 ? new HistoricalFiscalCalendar(
                     [],
                     [],
                     stock.FiscalYearEndMonth,
                     stock.FiscalYearEndDay
                 )
-                : await _calendarReader.Read(stock.Id, incomingAnnualPeriods, cancellationToken);
+            : await _calendarReader.Read(stock.Id, incomingAnnualPeriods, cancellationToken);
         // A calendar read can open other filings. Finish it before taking the issuer and
         // document locks, then keep both through withdrawals, dimensions and consolidated fills.
         await using var reportLock = esef
@@ -555,6 +639,8 @@ public class XbrlFactExtractionService
             if (calendar.RefusesCalendar(placedStart, placedEnd))
             {
                 deferredCalendarFacts++;
+                if (archived != null && calendar.IsContradicted(placedStart, placedEnd))
+                    RuleOut(archived, document, candidate, conceptIds);
                 continue;
             }
             if (!conceptIds.TryGetValue((candidate.Taxonomy, candidate.Tag), out var conceptId))
@@ -564,9 +650,17 @@ public class XbrlFactExtractionService
             var domesticFill =
                 consolidatedFill && DomesticPeriodicForms.Contains(document.DocumentType);
             // The calendar-quarter guess mislabels every non-December filer; a domestic fill
-            // states no fiscal period of its own, so an unresolved one is left to Company Facts.
-            if (domesticFill && calendar.Resolve(placedStart, placedEnd) == null)
+            // states no fiscal period of its own, so an unresolved one is left to Company Facts. For an archived report
+            // the guess would also call any year-long span a fiscal year, whatever month it ends in.
+            if (
+                (domesticFill || archived != null)
+                && calendar.Resolve(placedStart, placedEnd) == null
+            )
+            {
+                if (archived != null)
+                    RuleOut(archived, document, candidate, conceptIds);
                 continue;
+            }
             var fact = BuildFact(
                 document,
                 stock,
@@ -592,11 +686,16 @@ public class XbrlFactExtractionService
 
         // Sets land before the facts that name them: a fact is never stored without its pairs.
         await PersistDimensionSets(dimensionsByKey, cancellationToken);
-        await BatchPersister.Persist(facts, _insertBatchSize, items => FlushFacts(items, false));
+        await BatchPersister.Persist(
+            facts,
+            _insertBatchSize,
+            items => FlushFacts(items, false, esef, cancellationToken, archived: archived != null)
+        );
         // A fill is judged with the issuer's whole balance sheet before it is stored, and the issuer held until the
         // fills are written, so neither this lane nor the Company Facts import judges the other's half-written facts.
+        // An archived report's fills are held against the issuer's sheets too, but change nothing stored.
         await using var hold =
-            !esef && consolidatedFills.Count > 0
+            !esef && archived == null && consolidatedFills.Count > 0
                 ? await _refusalGate.Hold(stock.Id, cancellationToken)
                 : null;
         var hadFills = consolidatedFills.Count > 0;
@@ -612,12 +711,26 @@ public class XbrlFactExtractionService
                 storedPerShare,
                 cancellationToken
             );
-            var verdict = await _refusalGate.JudgeFills(
-                stock.Id,
-                consolidatedFills,
-                cancellationToken
+            var refused =
+                archived == null
+                    ? (
+                        await _refusalGate.JudgeFills(
+                            stock.Id,
+                            consolidatedFills,
+                            cancellationToken
+                        )
+                    ).Refused
+                    : await _refusalGate.RefusedOfArchived(
+                        stock.Id,
+                        consolidatedFills,
+                        cancellationToken
+                    );
+            archived?.Contradicted.UnionWith(
+                consolidatedFills.Select(FactKey.Of).Where(refused.Contains)
             );
-            consolidatedFills = consolidatedFills.Where(fact => !verdict.Refuses(fact)).ToList();
+            consolidatedFills = consolidatedFills
+                .Where(fact => !refused.Contains(FactKey.Of(fact)))
+                .ToList();
         }
         foreach (
             var group in consolidatedFills.GroupBy(fact =>
@@ -628,7 +741,15 @@ public class XbrlFactExtractionService
             await BatchPersister.Persist(
                 group.ToList(),
                 _insertBatchSize,
-                items => FlushFacts(items, true, refreshFiscalIdentity: group.Key)
+                items =>
+                    FlushFacts(
+                        items,
+                        true,
+                        esef,
+                        cancellationToken,
+                        refreshFiscalIdentity: group.Key,
+                        archived: archived != null
+                    )
             );
         }
 
@@ -662,12 +783,22 @@ public class XbrlFactExtractionService
             && await HasCompanyFactsCoverage(document, cancellationToken)
         )
         {
-            await WithdrawPeriodicFills(document, coverCounts: false, cancellationToken);
+            await WithdrawPeriodicFills(
+                document,
+                coverCounts: false,
+                archived != null,
+                cancellationToken
+            );
             withdrawnFills = consolidatedFills.Count - filledCovers;
         }
         if (filledCovers > 0 && await CompanyFactsStatesCoverCount(document, cancellationToken))
         {
-            await WithdrawPeriodicFills(document, coverCounts: true, cancellationToken);
+            await WithdrawPeriodicFills(
+                document,
+                coverCounts: true,
+                archived != null,
+                cancellationToken
+            );
             withdrawnFills += filledCovers;
         }
 
@@ -675,6 +806,147 @@ public class XbrlFactExtractionService
         if (deferredCalendarFacts > 0)
             throw new FiscalCalendarEvidencePendingException(persistedCount, deferredCalendarFacts);
         return persistedCount;
+    }
+
+    private static void RuleOut(
+        ArchivedRead archived,
+        Document document,
+        PersistableXbrlFact candidate,
+        Dictionary<(FactTaxonomy, string), Guid> conceptIds
+    )
+    {
+        if (conceptIds.TryGetValue((candidate.Taxonomy, candidate.Tag), out var conceptId))
+            archived.Contradicted.Add(
+                new FactKey(
+                    document.EquityIssuerId,
+                    conceptId,
+                    candidate.Fact.Unit,
+                    candidate.Fact.PeriodStart,
+                    candidate.Fact.PeriodEnd,
+                    document.AccessionNumber,
+                    candidate.DimensionsKey
+                )
+            );
+    }
+
+    private async Task PersistCover(
+        Document document,
+        InlineXbrlParseResult result,
+        CancellationToken cancellationToken
+    )
+    {
+        await PersistCoverListings(
+            document,
+            result.CoverListings,
+            result.CoverRegistrants,
+            cancellationToken
+        );
+        await PersistRegistrantCover(document, result.RegistrantCovers, cancellationToken);
+        await PersistCoverNameChange(document, result.CoverNameChanges, cancellationToken);
+        await PersistCoverEvidence(document, result, cancellationToken);
+    }
+
+    private Task<HistoricalFiscalCalendar> ArchivedCalendar(
+        Document document,
+        string filerCik,
+        IReadOnlyCollection<(DateOnly Start, DateOnly End)> incomingAnnualPeriods,
+        CancellationToken cancellationToken
+    ) =>
+        _calendarReader == null
+            ? throw new InvalidOperationException(
+                "An archived report needs the historical calendar reader."
+            )
+            : _calendarReader.ReadForArchived(
+                document,
+                filerCik,
+                incomingAnnualPeriods,
+                cancellationToken
+            );
+
+    // The captured envelope's text, or null when it is above the parse ceiling.
+    private async Task<string> ReadEnvelope(Document document)
+    {
+        if (document.XbrlUncompressedSize > MaxParseableEnvelopeBytes)
+        {
+            _logger.LogWarning(
+                "Skipping dimensional-fact extraction for document {DocumentId} ({Accession}): "
+                    + "envelope is {Size} bytes, above the {Limit}-byte parse ceiling.",
+                document.Id,
+                document.AccessionNumber,
+                document.XbrlUncompressedSize,
+                MaxParseableEnvelopeBytes
+            );
+            return null;
+        }
+
+        var content = GzipCompressor.Decompress(
+            await _fileManager.GetContent(document.XbrlContent)
+        );
+
+        // XbrlUncompressedSize is nullable and populated at capture time, so a row that never
+        // recorded it (legacy/backfilled captures) slips past the pre-decompress check above.
+        // Re-check the actual decompressed length — the authoritative value that size approximates —
+        // before the parse materialises the envelope string (2x) and the DOM (many x) that OOM the
+        // worker on a nine-figure envelope. A skipped document completes its sweep normally, exactly
+        // as the size pre-check does.
+        if (content.LongLength > MaxParseableEnvelopeBytes)
+        {
+            _logger.LogWarning(
+                "Skipping dimensional-fact extraction for document {DocumentId} ({Accession}): "
+                    + "decompressed envelope is {Size} bytes, above the {Limit}-byte parse ceiling.",
+                document.Id,
+                document.AccessionNumber,
+                content.LongLength,
+                MaxParseableEnvelopeBytes
+            );
+            return null;
+        }
+
+        return Encoding.UTF8.GetString(content);
+    }
+
+    /// <summary>
+    /// Reads a stored filing's cover again for its evidence alone (<see cref="IssuerCoverEvidence"/>): no fact, no
+    /// latest-symbol row and no version stamp of the document changes.
+    /// </summary>
+    internal async Task ReadCoverEvidence(Document document, CancellationToken cancellationToken)
+    {
+        var envelope = await ReadEnvelope(document);
+        if (envelope == null)
+        {
+            await WithdrawCoverEvidence(document, cancellationToken);
+            return;
+        }
+        await PersistCoverEvidence(
+            document,
+            _inlineParser.ParseEnvelope(envelope),
+            cancellationToken
+        );
+    }
+
+    internal async Task PersistCoverEvidence(
+        Document document,
+        InlineXbrlParseResult cover,
+        CancellationToken cancellationToken
+    )
+    {
+        using var scope = _scopeFactory.CreateScope();
+        var dbContext = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
+        await new CoverEvidenceWriter(dbContext).Write(document, cover, cancellationToken);
+    }
+
+    // A capture that cannot be read as a cover leaves nothing an earlier one of the filing stated.
+    private async Task WithdrawCoverEvidence(Document document, CancellationToken cancellationToken)
+    {
+        if (document.DocumentType?.IsEsef() == true)
+            return;
+        using var scope = _scopeFactory.CreateScope();
+        var dbContext = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
+        await new CoverEvidenceWriter(dbContext).WithdrawUnreadable(
+            document.Id,
+            document.XbrlContentId,
+            cancellationToken
+        );
     }
 
     private void LogUnreadableFigures(
@@ -830,8 +1102,6 @@ public class XbrlFactExtractionService
     // The unit is part of the natural key, so a figure lands beside the row an earlier read stored in the currency
     // this one decided against. That row goes only when this read built the figure, whichever instance won the
     // collapse, so a deferred or dropped figure keeps its old row, and never when this read states that unit too.
-    // It is found by document and European form, never by source: rows stored before facts carried one are labelled
-    // Company Facts.
     private async Task RemoveSupersededPerShare(
         Document document,
         List<ParsedXbrlFact> superseded,
@@ -842,14 +1112,10 @@ public class XbrlFactExtractionService
     {
         if (superseded.Count == 0)
             return;
-        var storedSlots = stored
-            .Select(f => (f.FinancialConceptId, f.PeriodStart, f.PeriodEnd, f.DimensionsKey))
-            .ToHashSet();
-        var statedKeys = stored
-            .Select(f =>
-                (f.FinancialConceptId, f.Unit, f.PeriodStart, f.PeriodEnd, f.DimensionsKey)
-            )
-            .ToHashSet();
+        var unitsBySlot = stored.ToLookup(
+            f => (f.FinancialConceptId, f.PeriodStart, f.PeriodEnd, f.DimensionsKey),
+            f => f.Unit
+        );
         var keys = superseded
             .Select(original =>
                 TryResolveConcept(original, out var taxonomy, out var tag)
@@ -863,13 +1129,7 @@ public class XbrlFactExtractionService
                     )
                     : default
             )
-            .Where(key =>
-                key.ConceptId != Guid.Empty
-                && storedSlots.Contains(
-                    (key.ConceptId, key.PeriodStart, key.PeriodEnd, key.DimensionsKey)
-                )
-                && !statedKeys.Contains(key)
-            )
+            .Where(key => key.ConceptId != Guid.Empty)
             .Distinct()
             .ToList();
         if (keys.Count == 0)
@@ -878,35 +1138,46 @@ public class XbrlFactExtractionService
         var dbContext = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
         foreach (var key in keys)
         {
-            // The ledger first: a refusal left behind could store the row again.
-            await dbContext
+            var units = unitsBySlot[
+                (key.ConceptId, key.PeriodStart, key.PeriodEnd, key.DimensionsKey)
+            ]
+                .Distinct()
+                .ToList();
+            if (units.Count == 0 || units.Contains(key.Unit))
+                continue;
+            var refusals = dbContext
                 .Set<FinancialFactRefusal>()
+                .Where(EsefXbrlOwnership.Refusal)
                 .Where(r =>
                     r.EquityIssuerId == document.EquityIssuerId
                     && r.FinancialConceptId == key.ConceptId
-                    && r.Unit == key.Unit
                     && r.PeriodStart == key.PeriodStart
                     && r.PeriodEnd == key.PeriodEnd
                     && r.AccessionNumber == document.AccessionNumber
                     && r.DocumentId == document.Id
                     && r.DimensionsKey == key.DimensionsKey
-                    && DocumentType.Esef.Contains(r.Form)
-                )
-                .ExecuteDeleteAsync(cancellationToken);
-            await dbContext
+                );
+            var facts = dbContext
                 .Set<FinancialFact>()
+                .Where(EsefXbrlOwnership.Fact)
                 .Where(f =>
                     f.EquityIssuerId == document.EquityIssuerId
                     && f.FinancialConceptId == key.ConceptId
-                    && f.Unit == key.Unit
                     && f.PeriodStart == key.PeriodStart
                     && f.PeriodEnd == key.PeriodEnd
                     && f.AccessionNumber == document.AccessionNumber
                     && f.DocumentId == document.Id
                     && f.DimensionsKey == key.DimensionsKey
-                    && DocumentType.Esef.Contains(f.Form)
-                )
-                .ExecuteDeleteAsync(cancellationToken);
+                );
+            // The replacement can be blocked by another source occupying the same key.
+            if (
+                !await facts.AnyAsync(f => units.Contains(f.Unit), cancellationToken)
+                && !await refusals.AnyAsync(r => units.Contains(r.Unit), cancellationToken)
+            )
+                continue;
+            // The ledger first: a refusal left behind could store the row again.
+            await refusals.Where(r => r.Unit == key.Unit).ExecuteDeleteAsync(cancellationToken);
+            await facts.Where(f => f.Unit == key.Unit).ExecuteDeleteAsync(cancellationToken);
         }
     }
 
@@ -965,13 +1236,17 @@ public class XbrlFactExtractionService
     private async Task WithdrawPeriodicFills(
         Document document,
         bool coverCounts,
+        bool archived,
         CancellationToken cancellationToken
     )
     {
         using var scope = _scopeFactory.CreateScope();
         var dbContext = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
-        await dbContext
-            .Set<FinancialFact>()
+        IQueryable<FinancialFact> facts = dbContext.Set<FinancialFact>();
+        // The accession can have a live copy's fills beside an archived report's own.
+        if (archived)
+            facts = facts.Where(f => f.DocumentId == document.Id);
+        await facts
             .Where(f =>
                 f.EquityIssuerId == document.EquityIssuerId
                 && f.AccessionNumber == document.AccessionNumber
@@ -2063,7 +2338,10 @@ public class XbrlFactExtractionService
     private async Task FlushFacts(
         List<FinancialFact> items,
         bool fillOnly,
-        bool refreshFiscalIdentity = true
+        bool esef,
+        CancellationToken cancellationToken,
+        bool refreshFiscalIdentity = true,
+        bool archived = false
     )
     {
         using var scope = _scopeFactory.CreateScope();
@@ -2072,18 +2350,38 @@ public class XbrlFactExtractionService
         var upsert = dbContext
             .Set<FinancialFact>()
             .UpsertRange(items)
-            // Must name the unique index's full column list (including
-            // DimensionsKey) or Postgres can't infer the ON CONFLICT target.
-            .On(f => new
-            {
-                f.EquityIssuerId,
-                f.FinancialConceptId,
-                f.Unit,
-                f.PeriodStart,
-                f.PeriodEnd,
-                f.AccessionNumber,
-                f.DimensionsKey,
-            });
+            .On(FinancialFactStorage.ConflictKey);
+        if (esef)
+        {
+            await FinancialFactStorage.PublishEsef(
+                upsert,
+                fillOnly,
+                refreshFiscalIdentity,
+                refreshStructuredRows: true,
+                cancellationToken
+            );
+            return;
+        }
+        if (archived)
+        {
+            // The accession's other rows are Company Facts' or a live copy's, labels included. Unlinked rows compare
+            // as unknown in SQL and so stay as they are too.
+            await upsert
+                .WhenMatched(
+                    (existing, incoming) =>
+                        new FinancialFact
+                        {
+                            FiscalYear = incoming.FiscalYear,
+                            FiscalPeriod = incoming.FiscalPeriod,
+                            Value = incoming.Value,
+                            Decimals = incoming.Decimals,
+                            FiledDate = incoming.FiledDate,
+                        }
+                )
+                .UpdateIf((existing, incoming) => existing.DocumentId == incoming.DocumentId)
+                .RunAsync(cancellationToken);
+            return;
+        }
         if (fillOnly && !refreshFiscalIdentity)
         {
             // Calendar fallback must not replace fiscal labels supplied by the SEC. A stored row

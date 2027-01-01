@@ -17,6 +17,34 @@ public class FinraScraperOptions : ScraperOptions
     public int ShortVolumeBackfillDatesPerCycle { get; set; } = 100;
 
     /// <summary>
+    /// Number of most recent trading sessions whose newly owed per-listing daily short-volume
+    /// history drains immediately on idle cycles without waiting for deep-history coalescing.
+    /// </summary>
+    public int OwedRecentSessions { get; set; } = 45;
+
+    /// <summary>
+    /// Days to coalesce older per-listing owed daily short-volume history before running a
+    /// combined deep sweep across all owed listings.
+    /// </summary>
+    public int OwedHistoryCoalesceDays { get; set; } = 7;
+
+    /// <summary>
+    /// When true (default), the worker also fills in the daily short volume of US listings that have
+    /// since been delisted, after the current imports are done.
+    /// </summary>
+    public bool RetiredShortVolumeBackfillEnabled { get; set; } = true;
+
+    /// <summary>Maximum past dates the retired-listing backfill reads per worker cycle, newest first.</summary>
+    public int RetiredShortVolumeBackfillDatesPerCycle { get; set; } = 50;
+
+    /// <summary>
+    /// The retired-listing backfill covers only listings delisted before this date. The date is fixed
+    /// because each past date is complete for an exact set of listings: a moving one would add every new
+    /// delisting to years of finished dates and have them all read again.
+    /// </summary>
+    public DateOnly RetiredShortVolumeDelistedBefore { get; set; } = new(2026, 11, 1);
+
+    /// <summary>
     /// When true (default), the worker minute-polls for the daily short-volume file during
     /// the post-close ET window on NYSE trading days so it syncs the moment FINRA publishes
     /// it, instead of waiting the full <see cref="ScraperOptions.SleepIntervalHours"/> cycle.

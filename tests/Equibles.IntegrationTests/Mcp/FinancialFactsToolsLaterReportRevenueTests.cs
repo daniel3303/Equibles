@@ -11,6 +11,7 @@ using Equibles.Sec.FinancialFacts.Data.Models;
 using Equibles.Sec.FinancialFacts.Data.Statements;
 using Equibles.Sec.FinancialFacts.Mcp.Tools;
 using Equibles.Sec.FinancialFacts.Repositories;
+using Equibles.Sec.Repositories;
 using File = Equibles.Media.Data.Models.File;
 
 namespace Equibles.IntegrationTests.Mcp;
@@ -110,6 +111,69 @@ public class FinancialFactsToolsLaterReportRevenueTests(ParadeDbFixture fixture)
             result.Should().Contain("| 2023 | Q4 | $30,000,000 (derived) | USD |");
     }
 
+    // A bank's 2023 report totals 100M, the sum of its two lines, and its quarters state the lines alone at 25M each.
+    // Where the next annual report presents 2023 at 90M, no reader may keep the fourth taken from the 100M. Stated under
+    // the tag alone, the 90M can be a part of revenue and replaces nothing.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ALaterReportPresentsTheYearOfABanksSumsAtAnotherFigure_EveryReaderDropsItsFourth(
+        bool withStatement
+    )
+    {
+        var issuer = AddIssuer();
+        var revenues = Concept("Revenues");
+        var contract = Concept(Contract);
+        var interest = Concept("InterestIncomeExpenseNet");
+        var other = Concept("NoninterestIncome");
+        (
+            SecFiscalPeriod Period,
+            string Start,
+            string End,
+            decimal Interest,
+            decimal Other
+        )[] rows =
+        [
+            (SecFiscalPeriod.Q1, "2023-01-01", "2023-03-31", 15m, 10m),
+            (SecFiscalPeriod.Q2, "2023-04-01", "2023-06-30", 15m, 10m),
+            (SecFiscalPeriod.Q3, "2023-07-01", "2023-09-30", 15m, 10m),
+            (SecFiscalPeriod.FullYear, "2023-01-01", "2023-12-31", 60m, 40m),
+        ];
+        foreach (var row in rows)
+        {
+            Add(issuer, interest, row.Interest, row.Period, 2023, row.Start, row.End);
+            Add(issuer, other, row.Other, row.Period, 2023, row.Start, row.End);
+        }
+        Add(issuer, revenues, 100m, SecFiscalPeriod.FullYear, 2023, "2023-01-01", "2023-12-31");
+        await DbContext.SaveChangesAsync();
+        (await Sut().GetFinancialFact("SOLD", "revenue"))
+            .Should()
+            .Contain("| 2023 | Q1 | $25,000,000 |")
+            .And.Contain("| 2023 | Q4 | $25,000,000 (derived) |");
+
+        Add(issuer, contract, 80m, SecFiscalPeriod.FullYear, 2024, "2024-01-01", "2024-12-31");
+        Add(issuer, contract, 90m, SecFiscalPeriod.FullYear, 2024, "2023-01-01", "2023-12-31");
+        if (withStatement)
+            AddStatement(issuer, 90m);
+        await DbContext.SaveChangesAsync();
+
+        var history = await Sut().GetFinancialFact("SOLD", "revenue");
+        var statement = await Statements().GetFinancialStatement("SOLD", "income", 2023, "Q4");
+        if (withStatement)
+        {
+            history.Should().Contain("| 2023 | FY | $90,000,000 |").And.NotContain("| 2023 | Q4 |");
+            statement.Should().NotContain("| Revenue |");
+        }
+        else
+        {
+            history
+                .Should()
+                .Contain("| 2023 | FY | $100,000,000 |")
+                .And.Contain("| 2023 | Q4 | $25,000,000 (derived) |");
+            statement.Should().Contain("| Revenue | $25,000,000 |");
+        }
+    }
+
     [Fact]
     public async Task CompareFinancialFact_ShowsTheFigureTheSeriesShows()
     {
@@ -147,6 +211,18 @@ public class FinancialFactsToolsLaterReportRevenueTests(ParadeDbFixture fixture)
             ErrorManager,
             NullLogger<FinancialFactsTools>(),
             annualFactsReader: host,
+            reportedStatementRepository: new ReportedFinancialStatementRepository(DbContext)
+        );
+
+    private FinancialStatementTools Statements() =>
+        new(
+            new StatementFactRepository(DbContext),
+            new FinancialConceptRepository(DbContext),
+            new EquityIssuerRepository(DbContext),
+            new StockSplitRepository(DbContext),
+            ErrorManager,
+            NullLogger<FinancialStatementTools>(),
+            new DocumentRepository(DbContext),
             reportedStatementRepository: new ReportedFinancialStatementRepository(DbContext)
         );
 

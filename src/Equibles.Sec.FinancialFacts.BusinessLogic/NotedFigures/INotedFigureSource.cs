@@ -21,4 +21,17 @@ public interface INotedFigureSource
         IReadOnlyCollection<FinancialConceptAliases.ConceptRef> concepts,
         CancellationToken cancellationToken
     );
+
+    /// <summary>
+    /// The same for one reading, which is what the tools call. A host whose choice of figures depends on later
+    /// filings must implement it for a statement read as of a past day: the tools leave out what was filed after
+    /// <see cref="NotedFigureReadContext.KnownOn"/>, but cannot bring back a figure the host already left out. The
+    /// default ignores the context.
+    /// </summary>
+    Task<IReadOnlyCollection<NotedFigure>> Read(
+        EquityIssuer issuer,
+        IReadOnlyCollection<FinancialConceptAliases.ConceptRef> concepts,
+        NotedFigureReadContext context,
+        CancellationToken cancellationToken
+    ) => Read(issuer, concepts, cancellationToken);
 }
