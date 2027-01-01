@@ -1002,7 +1002,7 @@ public class FinancialFactsTools
                                 // The filters asked for the original reading; what is on record is the current one.
                                 bank == null
                                     ? withheld
-                                    : withheld.JudgedBy(bank.Judge(conceptsById)),
+                                    : withheld.JudgedBy(bank.Judge(conceptsById, filedFacts)),
                                 bank?.Proof.Periods
                             )
                         );

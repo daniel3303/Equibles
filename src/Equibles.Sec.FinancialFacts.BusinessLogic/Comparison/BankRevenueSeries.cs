@@ -37,6 +37,9 @@ public static class BankRevenueSeries
     )
     {
         public static Rows None { get; } = new([], [], new HashSet<int>(), []);
+
+        /// <summary>What the reading leaves out, which also knows the totals it put under their own period.</summary>
+        public WithheldBankRevenue Withheld { get; init; } = WithheldBankRevenue.None;
     }
 
     /// <summary>Read the canonical revenue alias across an issuer's fiscal periods.</summary>
@@ -238,10 +241,15 @@ public static class BankRevenueSeries
             statements: statements,
             annual: annual
         );
+        // A total a later report states for a period that had only a line after the provision is under no tag of the
+        // period's own reports.
         return new Rows(
-            SumsOf(rows.Today),
+            rows.Today.FindAll(row =>
+                row.FinancialConceptId == BankTopLine.ConceptId || rows.Withheld.IsRehomed(row)
+            ),
             rows.WithFirstFiled.FindAll(row =>
                 row.FinancialConceptId == BankTopLine.ConceptId
+                || rows.Withheld.IsRehomed(row)
                 || row.AsFirstFiled && rows.ReplacedYears.Contains(row.FiscalYear)
             ),
             rows.ReplacedYears,
@@ -494,7 +502,7 @@ public static class BankRevenueSeries
             );
         }
         if (asOriginallyReported || firstFiled == null)
-            return new Rows(filled, filled, replacedYears, withheldYears);
+            return new Rows(filled, filled, replacedYears, withheldYears) { Withheld = withheld };
 
         var candidates = Select(firstFiled);
         if (restated.Count > 0)
@@ -510,7 +518,7 @@ public static class BankRevenueSeries
             firstFiled,
             BankStatedTotals.KeepingInputs(rows, filled)
         );
-        return new Rows(filled, overlay, replacedYears, withheldYears);
+        return new Rows(filled, overlay, replacedYears, withheldYears) { Withheld = withheld };
 
         List<FinancialFact> WithheldYears()
         {

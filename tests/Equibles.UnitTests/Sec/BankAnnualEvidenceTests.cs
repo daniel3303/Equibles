@@ -409,7 +409,7 @@ public sealed class BankAnnualEvidenceTests : IDisposable
     [InlineData(true)]
     public async Task FirstHorizon_TotalsAfterTheProvision_CompareWithEachOtherAlone(bool original)
     {
-        await Seed(RecordedBankQuarters.FirstHorizon);
+        await Seed(UnsettledProvision);
 
         var rows = await Years(original);
 
@@ -418,6 +418,42 @@ public sealed class BankAnnualEvidenceTests : IDisposable
         foreach (var year in new[] { 2016, 2017, 2022 })
             rows[year].FiveYearChangeRefusal.Should().BeNull();
         rows[2023].FiveYearChangeRefusal.Should().Be(ChangeRefusal.BankRevenueBasisUnconfirmed);
+    }
+
+    // The same reports with another provision than their lines make, so that the totals stay as tagged.
+    private static readonly string UnsettledProvision = RecordedBankQuarters.FirstHorizon.Replace(
+        "PROV2=",
+        "PROV2=9"
+    );
+
+    // As filed, each of those totals gives its place to the year's two lines, and every year is on one basis.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task FirstHorizon_ItsTotalsAfterTheProvision_ReadAsTheSumsOfTheSameReports(
+        bool original
+    )
+    {
+        await Seed(RecordedBankQuarters.FirstHorizon);
+
+        var rows = await Years(original);
+
+        rows.ToDictionary(row => row.Key, row => row.Value.Value / 1_000m)
+            .Should()
+            .BeEquivalentTo(
+                new Dictionary<int, decimal>
+                {
+                    [2011] = 1486843,
+                    [2012] = 1359996,
+                    [2016] = 1281525,
+                    [2017] = 1332533,
+                    [2018] = 1943105,
+                    [2022] = 3207000,
+                    [2023] = 3467000,
+                }
+            );
+        rows.Values.Should()
+            .OnlyContain(row => row.YearChangeRefusal == null && row.FiveYearChangeRefusal == null);
     }
 
     // One thousand off is no proof of any measure.
@@ -445,12 +481,16 @@ public sealed class BankAnnualEvidenceTests : IDisposable
             },
             { RecordedBankQuarters.Qcr, ["2016 unconfirmed"] },
             {
-                RecordedBankQuarters.FirstHorizon,
+                UnsettledProvision,
                 [
                     "2012 after interest expense and loan-loss provision",
                     "2017 after interest expense",
                     "2022 after interest expense",
                 ]
+            },
+            {
+                RecordedBankQuarters.FirstHorizon,
+                ["2012 after interest expense", "2018 after interest expense"]
             },
             {
                 RecordedBankQuarters.RaymondJames,

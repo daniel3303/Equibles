@@ -14,6 +14,7 @@ public sealed class WithheldBankRevenue
     private readonly HashSet<FinancialFact> _lines;
     private readonly List<FinancialFact> _zeros;
     private readonly BankRevenueCandidates _candidates;
+    private readonly HashSet<FinancialFact> _rehomed;
 
     /// <summary>The fiscal years whose own total is before interest expense: no net sum belongs to one.</summary>
     public IReadOnlySet<int> YearsBeforeInterest { get; private init; } = new HashSet<int>();
@@ -21,12 +22,14 @@ public sealed class WithheldBankRevenue
     private WithheldBankRevenue(
         HashSet<FinancialFact> lines,
         List<FinancialFact> zeros,
-        BankRevenueCandidates candidates = null
+        BankRevenueCandidates candidates = null,
+        HashSet<FinancialFact> rehomed = null
     )
     {
         _lines = lines;
         _zeros = zeros;
         _candidates = candidates;
+        _rehomed = rehomed ?? [];
     }
 
     /// <summary>Judge an issuer's revenue after the bank fold has supplied its totals.</summary>
@@ -88,7 +91,8 @@ public sealed class WithheldBankRevenue
         new(
             _lines.Concat(more).ToHashSet<FinancialFact>(ReferenceEqualityComparer.Instance),
             _zeros,
-            _candidates
+            _candidates,
+            _rehomed
         )
         {
             YearsBeforeInterest = YearsBeforeInterest,
@@ -100,21 +104,42 @@ public sealed class WithheldBankRevenue
     /// (<see cref="KeepPlaces"/>).
     /// </summary>
     public WithheldBankRevenue AndFiledZeros(IEnumerable<FinancialFact> zeros) =>
-        new(_lines, [.. _zeros, .. zeros], _candidates)
+        new(_lines, [.. _zeros, .. zeros], _candidates, _rehomed)
         {
             YearsBeforeInterest = YearsBeforeInterest,
         };
 
     /// <summary>The same figures, for a reading that keeps these years before interest expense.</summary>
     public WithheldBankRevenue Beside(IReadOnlySet<int> yearsBeforeInterest) =>
-        new(_lines, _zeros, _candidates) { YearsBeforeInterest = yearsBeforeInterest };
+        new(_lines, _zeros, _candidates, _rehomed) { YearsBeforeInterest = yearsBeforeInterest };
 
     /// <summary>
     /// The same figures, with every row a reader works out or restores later judged like the tags it started from
     /// (<see cref="BankRevenueCandidates.Withholds"/>).
     /// </summary>
     public WithheldBankRevenue JudgedBy(BankRevenueCandidates candidates) =>
-        new(_lines, _zeros, candidates) { YearsBeforeInterest = YearsBeforeInterest };
+        new(_lines, _zeros, candidates, _rehomed) { YearsBeforeInterest = YearsBeforeInterest };
+
+    /// <summary>
+    /// The same figures, with the totals a later report states for a period that had only a line after the provision, each
+    /// under the period's own stamp (<see cref="VacatedBankRevenue"/>).
+    /// </summary>
+    internal WithheldBankRevenue WithRehomed(IEnumerable<FinancialFact> rehomed) =>
+        new(
+            _lines,
+            _zeros,
+            _candidates,
+            rehomed.ToHashSet<FinancialFact>(ReferenceEqualityComparer.Instance)
+        )
+        {
+            YearsBeforeInterest = YearsBeforeInterest,
+        };
+
+    /// <summary>
+    /// Whether the row is such a total. The tags of the period's own reports cannot show it, so a reader of one period
+    /// takes it from the series.
+    /// </summary>
+    public bool IsRehomed(FinancialFact row) => _rehomed.Contains(row);
 
     /// <summary>The rows without one that cannot be the bank's revenue, or that comes from a figure that cannot.</summary>
     public List<FinancialFact> Standing(List<FinancialFact> rows) =>
@@ -138,26 +163,32 @@ public sealed class WithheldBankRevenue
     private IEnumerable<FinancialFact> All => _lines.Concat(_zeros);
 
     /// <summary>
-    /// Whether a tag left out beside a refused sum was the only figure of the sum's exact dates. A proven sum then has to
-    /// be shown, also in a year that keeps other tags, unless that year is before interest expense.
+    /// Whether a tag left out beside a refused sum, or as a line after the provision, was the only figure of the sum's
+    /// exact dates. A proven sum then has to be shown, also in a year that keeps other tags, unless that year is before
+    /// interest expense.
     /// </summary>
     public bool LeavesEmpty(FinancialFact sum, List<FinancialFact> facts) =>
         _candidates != null
         && !YearsBeforeInterest.Contains(sum.FiscalYear)
-        && LeavesEmpty(sum, _lines, facts, _candidates.Proof);
+        && LeavesEmpty(
+            sum,
+            _lines,
+            facts,
+            f => _candidates.Proof.RefusesRevenueOf(f) || _candidates.IsAfterProvision(f)
+        );
 
     internal static bool LeavesEmpty(
         FinancialFact sum,
         IEnumerable<FinancialFact> leftOut,
         List<FinancialFact> facts,
-        BankSumProof proof
+        Func<FinancialFact, bool> leavesTheSum
     )
     {
         var period = RevenuePeriod.Of(sum);
         return leftOut.Any(f =>
                 f.FinancialConceptId != BankTopLine.ConceptId
                 && RevenuePeriod.Of(f) == period
-                && proof.RefusesRevenueOf(f)
+                && leavesTheSum(f)
             ) && !facts.Exists(f => RevenuePeriod.Of(f) == period);
     }
 
@@ -267,7 +298,9 @@ public sealed class WithheldBankRevenue
                 q.PeriodEnd == row.PeriodEnd
                 && StatementQuarterDerivation.IsDerived(row)
                 // A quarter whose tag or sum cannot stand can have a proof of its own.
-                && _candidates?.ProvesRemainder(row) != true;
+                && _candidates?.ProvesRemainder(row) != true
+                // A line after the provision says nothing against figures worked out from standard totals.
+                && !(_candidates?.IsAfterProvision(q) == true && _candidates.IsStandard(row));
 
             bool TakesTheLabel(FinancialFact q) =>
                 q.FiscalYear == row.FiscalYear

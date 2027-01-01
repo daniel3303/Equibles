@@ -203,12 +203,67 @@ public static class BankTopLine
         BankSumProof proof,
         bool asOriginallyReported,
         out List<FinancialFact> withheld
+    ) =>
+        Fold(
+            revenue,
+            netInterestIncome,
+            noninterestIncome,
+            revenuePriority,
+            interestExpense,
+            totals,
+            concepts,
+            proof,
+            BankRevenueAfterProvision.None,
+            asOriginallyReported,
+            out withheld
+        );
+
+    /// <summary>
+    /// The same fold, which also leaves out the lines after the loan loss provision before it chooses a basis. What takes
+    /// their place is for <see cref="FillAfterProvision"/>.
+    /// </summary>
+    public static (List<FinancialFact> Facts, Dictionary<Guid, int> Priority) Fold(
+        IReadOnlyCollection<FinancialFact> revenue,
+        IReadOnlyCollection<FinancialFact> netInterestIncome,
+        IReadOnlyCollection<FinancialFact> noninterestIncome,
+        IReadOnlyDictionary<Guid, int> revenuePriority,
+        IReadOnlyCollection<FinancialFact> interestExpense,
+        RevenueTotals totals,
+        IReadOnlyDictionary<Guid, FinancialConceptAliases.ConceptRef> concepts,
+        BankSumProof proof,
+        BankRevenueAfterProvision afterProvisionRevenue,
+        bool asOriginallyReported,
+        out List<FinancialFact> withheld
     )
     {
+        // A line after the loan loss provision is no revenue, so it leaves before anything is measured against it. The
+        // proven total that stands in its place stays.
+        List<FinancialFact> afterProvision = [];
+        var totalsRead = totals ?? RevenueTotals.None;
+        List<FinancialFact> inTheirPlace = [];
+        if (!afterProvisionRevenue.IsEmpty)
+        {
+            var judged = new BankRevenueCandidates(
+                proof ?? BankSumProof.None,
+                netInterestIncome,
+                noninterestIncome,
+                concepts,
+                asOriginallyReported
+            )
+            {
+                AfterProvisionRevenue = afterProvisionRevenue,
+                Revenue = revenue,
+            };
+            afterProvision = [.. revenue.Where(judged.IsAfterProvision)];
+            inTheirPlace = totalsRead
+                .Read(afterProvision)
+                .FindAll(f => !judged.IsAfterProvision(f));
+            revenue = Except(revenue, afterProvision);
+        }
         // Every revenue read passes here, so a figure its own filing shows is a slice leaves first,
         // then a part its own filing proves is one gives its place to the total.
         List<FinancialFact> Candidates(IReadOnlyCollection<FinancialFact> tagged) =>
-            (totals ?? RevenueTotals.None).Read(RevenueSlices.Without(tagged));
+            [.. totalsRead.Read(RevenueSlices.Without(tagged)), .. inTheirPlace];
         var candidates = Candidates(revenue);
         // A zero beside a positive sum of its own filing states no revenue, so it settles neither the basis, nor what
         // another tag's figures are, nor which years need a sum.
@@ -239,6 +294,7 @@ public static class BankTopLine
             }
         }
         withheld.AddRange(zeros);
+        withheld.AddRange(afterProvision);
         revenue = candidates;
         if (proof != null)
             netInterestIncome = netInterestIncome.Where(f => !proof.HoldsGrossInterest(f)).ToList();
@@ -256,7 +312,7 @@ public static class BankTopLine
             concepts == null
                 ? null
                 : new BankFeeLines(concepts, netInterestIncome, noninterestIncome);
-        revenue = KeepComparableRevenue(revenue, sums, basis, fees);
+        revenue = KeepComparableRevenue(revenue, sums, basis, fees, afterProvision);
         priority[ConceptId] = int.MaxValue;
         // What only stands under a zero's label is no figure of that year.
         var settled =
@@ -288,6 +344,15 @@ public static class BankTopLine
         return (FillYears([.. revenue], settled, sums), priority);
     }
 
+    private static List<FinancialFact> Except(
+        IReadOnlyCollection<FinancialFact> facts,
+        List<FinancialFact> left
+    )
+    {
+        var excluded = left.ToHashSet<FinancialFact>(ReferenceEqualityComparer.Instance);
+        return [.. facts.Where(f => !excluded.Contains(f))];
+    }
+
     /// <summary>
     /// The bank sums other filings state for the exact dates of tags left out beside a refused one, where nothing else is
     /// left for them.
@@ -304,7 +369,48 @@ public static class BankTopLine
         !proof.JudgesRevenue || leftOut.Count == 0
             ? []
             : Sums(netInterestIncome, noninterestIncome)
-                .FindAll(sum => WithheldBankRevenue.LeavesEmpty(sum, leftOut, facts, proof));
+                .FindAll(sum =>
+                    WithheldBankRevenue.LeavesEmpty(sum, leftOut, facts, proof.RefusesRevenueOf)
+                );
+
+    /// <summary>
+    /// The reading with what the filings prove for the dates of the lines after the loan loss provision it left out: a
+    /// standard total under another tag or in a later report, else the sum of the two lines.
+    /// </summary>
+    /// <param name="facts">What the reading keeps.</param>
+    /// <param name="leftOut">Those lines (<see cref="BankRevenueCandidates.IsAfterProvision"/>).</param>
+    /// <param name="revenue">The revenue alias's rows as filed, of the same knowledge date as the lines.</param>
+    /// <param name="priority">The reading's own; it takes the sum's rank.</param>
+    /// <param name="confirm">A sum as the newest reports still state it, or null.</param>
+    public static (List<FinancialFact> Facts, WithheldBankRevenue Withheld) FillAfterProvision(
+        List<FinancialFact> facts,
+        IReadOnlyCollection<FinancialFact> leftOut,
+        WithheldBankRevenue withheld,
+        BankRevenueCandidates candidates,
+        IReadOnlyCollection<FinancialFact> revenue,
+        IReadOnlyCollection<FinancialFact> netInterestIncome,
+        IReadOnlyCollection<FinancialFact> noninterestIncome,
+        Dictionary<Guid, int> priority,
+        IReadOnlyDictionary<Guid, FinancialConceptAliases.ConceptRef> concepts,
+        Func<FinancialFact, FinancialFact> confirm,
+        bool asOriginallyReported
+    )
+    {
+        var vacated = new VacatedBankRevenue(
+            candidates,
+            revenue,
+            netInterestIncome,
+            noninterestIncome,
+            priority,
+            f => IsFee(concepts?.GetValueOrDefault(f.FinancialConceptId)),
+            confirm,
+            asOriginallyReported
+        );
+        var filled = vacated.Fill(facts, leftOut);
+        if (filled.Exists(f => f.FinancialConceptId == ConceptId))
+            priority[ConceptId] = int.MaxValue;
+        return (filled, withheld.WithRehomed(vacated.Rehomed));
+    }
 
     /// <summary>Whether the row is a periodic filing's explicit revenue before interest expense.</summary>
     public static bool IsReportedBeforeInterest(
@@ -472,11 +578,13 @@ public static class BankTopLine
 
     // An earlier net year and a subsequent own quarter on that basis establish one
     // series across a before-interest disclosure. A continuing gross series keeps its basis.
+    // Where the filer tagged the line after its provision, its two lines alone do not say that it reported net.
     private static IReadOnlyCollection<FinancialFact> KeepComparableRevenue(
         IReadOnlyCollection<FinancialFact> revenue,
         IReadOnlyCollection<FinancialFact> sums,
         BankAnnualBasis basis,
-        BankFeeLines fees
+        BankFeeLines fees,
+        IReadOnlyCollection<FinancialFact> afterProvision
     )
     {
         var beforeInterest = revenue.Where(basis.IsReportedBeforeInterest).ToList();
@@ -487,6 +595,7 @@ public static class BankTopLine
         var componentFees = revenue
             .Where(IsProvenFee)
             .ToHashSet(ReferenceEqualityComparer.Instance);
+        List<FinancialFact> tagged = [.. revenue, .. afterProvision];
         var annualSums = sums.Where(s =>
                 s.FiscalPeriod == SecFiscalPeriod.FullYear
                 && new BankSumEvidence.Column(s).IsYear
@@ -529,7 +638,7 @@ public static class BankTopLine
                 .Any(sum =>
                     RevenuePeriod.Of(sum) == RevenuePeriod.Of(gross)
                     && sum.FiledDate < gross.FiledDate
-                    && !revenue.Any(f =>
+                    && !tagged.Exists(f =>
                         RevenuePeriod.Of(f).IsSamePeriodAs(RevenuePeriod.Of(sum))
                         && f.FiledDate <= sum.FiledDate
                         && !componentFees.Contains(f)
@@ -550,7 +659,7 @@ public static class BankTopLine
                 .ThenByDescending(f => f.FiledDate)
                 .FirstOrDefault();
             return quarter != null
-                && !revenue.Any(f =>
+                && !tagged.Exists(f =>
                     RevenuePeriod.Of(f).IsSamePeriodAs(RevenuePeriod.Of(quarter))
                     && !componentFees.Contains(f)
                     && !FiledBankRevenue.SameWithinRounding(f.Value, quarter.Value)
