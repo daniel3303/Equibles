@@ -460,7 +460,8 @@ public sealed class BankAnnualEvidenceTests : IDisposable
         "REV=760 NII=700 NONII=100 IE=50 AFTER=660 PROV=40|" + AfterProvision;
 
     // No interest expense says nothing of the provision, and a missing interest expense line leaves a total after the
-    // provision what it is. Either way the two years are two measures.
+    // provision what it is. Either way the two years are two measures. The net year after them keeps the tagged totals: a
+    // history whose newest total is after the provision shows the sum of the two lines instead.
     [Theory]
     [InlineData(AfterYear, NoInterest)]
     [InlineData(NoInterest, AfterYear)]
@@ -476,11 +477,14 @@ public sealed class BankAnnualEvidenceTests : IDisposable
             $"""
             0000000001-22-000001 10-K 2022-03-05 2021-01-01 2021-12-31 2021 FY {earlier[0]}
             0000000001-23-000001 10-K 2023-03-05 2022-01-01 2022-12-31 2022 FY {later[0]}
+            0000000001-24-000001 10-K 2024-03-05 2023-01-01 2023-12-31 2023 FY REV=900 NII=780 NONII=120 IE=60 AFTER=770 PROV=10
             """
         );
 
         var rows = await Years();
 
+        $"REV={rows[2021].Value / 1_000m:0}".Should().Be(earlier[0].Split(' ')[0]);
+        $"REV={rows[2022].Value / 1_000m:0}".Should().Be(later[0].Split(' ')[0]);
         rows[2022].YearChangeRefusal.Should().Be(ChangeRefusal.BankRevenueBasisChanged);
         (rows[2021].RevenueMeasure ?? "").Should().Be(earlier[1]);
         (rows[2022].RevenueMeasure ?? "").Should().Be(later[1]);
