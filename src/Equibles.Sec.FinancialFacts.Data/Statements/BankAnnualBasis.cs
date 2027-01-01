@@ -166,15 +166,12 @@ internal sealed class BankAnnualBasis(
         if (isNet == isBeforeInterest)
             return null;
         List<FinancialFact> beside = [filed, .. named[column], .. interestIncome[column]];
-        var agrees =
-            IsOneDocument(beside)
-            && (!named[column].Any() || Line(named)?.IsWithinPrecisionOf(net) == true)
-            && (
-                !interestIncome[column].Any()
-                || expense != null
-                    && Line(interestIncome)?.IsWithinPrecisionOf(interest.Plus(expense)) == true
-            );
-        return !agrees ? null
+        var namedAgrees =
+            !named[column].Any() || Line(named)?.IsWithinPrecisionOf(net) == true;
+        var incomeAgrees =
+            !interestIncome[column].Any()
+            || Line(interestIncome)?.IsWithinPrecisionOf(interest.Plus(expense)) == true;
+        return !IsOneDocument(beside) || !namedAgrees || !incomeAgrees ? null
             : isNet ? BankRevenueBasis.Net
             : BankRevenueBasis.BeforeInterest;
 
