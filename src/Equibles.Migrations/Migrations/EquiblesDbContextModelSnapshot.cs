@@ -1452,6 +1452,70 @@ namespace Equibles.Migrations.Migrations
                     b.ToTable("IsinShareClassLookup");
                 });
 
+            modelBuilder.Entity("Equibles.CommonStocks.Data.Models.LateCusipSeries", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid");
+
+                    b.PrimitiveCollection<List<string>>("ChainCusips")
+                        .HasColumnType("text[]");
+
+                    b.PrimitiveCollection<List<DateOnly>>("ChainStartsOn")
+                        .HasColumnType("date[]");
+
+                    b.Property<string>("ChainStatus")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<DateTime>("CreationTime")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Cusip")
+                        .IsRequired()
+                        .HasMaxLength(9)
+                        .HasColumnType("character varying(9)");
+
+                    b.Property<long>("DecisionVersion")
+                        .HasColumnType("bigint");
+
+                    b.Property<Guid>("EquityIssuerId")
+                        .HasColumnType("uuid");
+
+                    b.Property<bool>("IsActive")
+                        .HasColumnType("boolean");
+
+                    b.Property<bool>("IsConverted")
+                        .HasColumnType("boolean");
+
+                    b.Property<DateOnly?>("LastSettledOn")
+                        .HasColumnType("date");
+
+                    b.Property<DateOnly?>("QuarterAfter")
+                        .HasColumnType("date");
+
+                    b.Property<DateOnly?>("QuarterBefore")
+                        .HasColumnType("date");
+
+                    b.Property<string>("SplitEvidence")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<DateOnly?>("StopsBefore")
+                        .HasColumnType("date");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Cusip")
+                        .IsUnique()
+                        .HasFilter("\"IsConverted\" AND \"IsActive\"");
+
+                    b.HasIndex("EquityIssuerId", "Cusip")
+                        .IsUnique();
+
+                    b.ToTable("LateCusipSeries");
+                });
+
             modelBuilder.Entity("Equibles.CommonStocks.Data.Models.SecListingEvidenceCheck", b =>
                 {
                     b.Property<string>("Cik")
@@ -9148,7 +9212,7 @@ namespace Equibles.Migrations.Migrations
 
             modelBuilder.Entity("Equibles.Sec.Data.Models.LateCusipQuarter", b =>
                 {
-                    b.Property<Guid>("CandidateId")
+                    b.Property<Guid>("SeriesId")
                         .HasColumnType("uuid");
 
                     b.Property<DateOnly>("ReportDate")
@@ -9259,7 +9323,7 @@ namespace Equibles.Migrations.Migrations
                         .HasMaxLength(16)
                         .HasColumnType("character varying(16)");
 
-                    b.HasKey("CandidateId", "ReportDate");
+                    b.HasKey("SeriesId", "ReportDate");
 
                     b.ToTable("LateCusipQuarter");
                 });
@@ -11897,6 +11961,17 @@ namespace Equibles.Migrations.Migrations
                     b.Navigation("SourceRecord");
                 });
 
+            modelBuilder.Entity("Equibles.CommonStocks.Data.Models.LateCusipSeries", b =>
+                {
+                    b.HasOne("Equibles.CommonStocks.Data.Models.EquityIssuer", "Issuer")
+                        .WithMany()
+                        .HasForeignKey("EquityIssuerId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Issuer");
+                });
+
             modelBuilder.Entity("Equibles.CommonStocks.Data.Models.Taxonomies.Industry", b =>
                 {
                     b.HasOne("Equibles.CommonStocks.Data.Models.Taxonomies.Sector", "Sector")
@@ -12800,13 +12875,13 @@ namespace Equibles.Migrations.Migrations
 
             modelBuilder.Entity("Equibles.Sec.Data.Models.LateCusipQuarter", b =>
                 {
-                    b.HasOne("Equibles.Sec.Data.Models.CusipHandoverCandidate", "Candidate")
+                    b.HasOne("Equibles.CommonStocks.Data.Models.LateCusipSeries", "Series")
                         .WithMany()
-                        .HasForeignKey("CandidateId")
+                        .HasForeignKey("SeriesId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
 
-                    b.Navigation("Candidate");
+                    b.Navigation("Series");
                 });
 
             modelBuilder.Entity("Equibles.Sec.Data.Models.NCenFiling", b =>
