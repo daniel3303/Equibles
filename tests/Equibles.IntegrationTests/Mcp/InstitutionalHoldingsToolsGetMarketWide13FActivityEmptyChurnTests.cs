@@ -17,7 +17,7 @@ namespace Equibles.IntegrationTests.Mcp;
 /// RenderMarketActivityMovers). The churn buckets (new-positions /
 /// sold-out-positions) flow through RenderMarketActivityChurn — a structurally
 /// distinct method with its own `rows.Count == 0` guard and its own empty-state
-/// message ("No stocks in this bucket this quarter"). A refactor that dropped
+/// message ("No stocks or ETFs in this bucket this quarter"). A refactor that dropped
 /// the guard would emit a bare markdown table header for new-positions when no
 /// filer initiated a position, confusing the MCP consumer with a dead table.
 /// </summary>
@@ -63,7 +63,7 @@ public class InstitutionalHoldingsToolsGetMarketWide13FActivityEmptyChurnTests :
 
         var output = await sut.GetMarketWide13FActivity(bucket: "new-positions");
 
-        output.Should().Contain("No stocks in this bucket this quarter");
+        output.Should().Contain("No stocks or ETFs in this bucket this quarter");
         output.Should().NotContain("| # | Ticker |");
     }
 

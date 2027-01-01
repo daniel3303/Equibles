@@ -12,7 +12,7 @@ This guide shows you how to use the 13F Conviction Heat Map to find the stocks i
 
 Use the **Report Date** dropdown to pick which quarter to analyze. It compares that quarter against the previous one. The dropdown also offers a combined view that aggregates the latest filings across institutions.
 
-Only stocks held by at least three filers appear, and the page shows the top 25 by conviction score.
+Only stocks and ETFs held by at least three filers appear, each ETF on its own and a company's share classes together, and the page shows the top 25 by conviction score.
 
 ## Read the chart
 

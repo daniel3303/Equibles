@@ -1,5 +1,6 @@
 using System.Reflection;
-using Equibles.Holdings.Data.Models;
+using Equibles.Holdings.BusinessLogic;
+using Equibles.Holdings.Repositories.Models;
 using Equibles.Web.Controllers;
 using Equibles.Web.ViewModels.Holdings;
 
@@ -16,31 +17,31 @@ public class HoldingsActivityControllerBuildHeatMapPointScoreTests
     [Fact]
     public void BuildHeatMapPoint_SingleQuarter_ScoresComponentsAndSumsThem()
     {
-        var controllerType = typeof(HoldingsActivityController);
-        var stockLabelType = controllerType.GetNestedType("StockLabel", BindingFlags.NonPublic);
-        var iDictType = typeof(IDictionary<,>).MakeGenericType(typeof(Guid), stockLabelType!);
-        var dictType = typeof(Dictionary<,>).MakeGenericType(typeof(Guid), stockLabelType!);
-        var stocks = Activator.CreateInstance(dictType);
-
-        var method = controllerType.GetMethod(
+        var method = typeof(HoldingsActivityController).GetMethod(
             "BuildHeatMapPoint",
-            BindingFlags.NonPublic | BindingFlags.Static,
-            binder: null,
-            types: [typeof(StockQuarterlyActivity), typeof(int), iDictType],
-            modifiers: null
+            BindingFlags.NonPublic | BindingFlags.Static
         );
 
-        var activity = new StockQuarterlyActivity
+        var activity = new MarketWideStockActivity
         {
-            EquityIssuerId = Guid.NewGuid(),
+            CommonStockId = Guid.NewGuid(),
             CurrentFilerCount = 100,
             PreviousFilerCount = 80,
-            NewFilerCount = 30,
-            SoldOutFilerCount = 10,
             CurrentValue = 1_000_000,
         };
 
-        var point = (HeatMapPoint)method!.Invoke(null, [activity, 1000, stocks]);
+        var churn = new MarketWideStockChurn
+        {
+            CommonStockId = activity.CommonStockId,
+            NewFilerCount = 30,
+            SoldOutFilerCount = 10,
+        };
+
+        var point = (HeatMapPoint)
+            method!.Invoke(
+                null,
+                [activity, churn, 1000, new Dictionary<RankedSecurity, RankedSecurityLabel>()]
+            );
 
         point.NetConvictionPct.Should().Be(20.0);
         point.RetentionPct.Should().Be(87.5);

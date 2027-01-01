@@ -849,6 +849,7 @@ public partial class FinancialFactsToolsBankStatedTotalsTests
                 ComparableRevenueTotals.None,
                 issuer.Id,
                 firstFiled: null,
+                yearsFromReports: issuer.FiscalYearsFromReports,
                 asOriginallyReported: original
             )
         )

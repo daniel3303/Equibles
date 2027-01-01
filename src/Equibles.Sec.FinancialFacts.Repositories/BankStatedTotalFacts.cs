@@ -34,7 +34,7 @@ public static class BankStatedTotalFacts
     )
     {
         // A fiscal year keeps one measure, so a year with any revenue of its own is left as it is. A fee the filing
-        // shows to be a part is no revenue.
+        // shows to be a part is no revenue, nor is a tag the reading leaves out beside a refused sum.
         var ownYears = revenue
             .Where(f =>
                 f.PeriodType == FactPeriodType.Duration
@@ -42,7 +42,7 @@ public static class BankStatedTotalFacts
                     proof.WithholdsRevenueComponent(
                         f,
                         conceptsById.GetValueOrDefault(f.FinancialConceptId)
-                    )
+                    ) || proof.WithholdsRevenue(f, conceptsById, asOriginallyReported)
                 )
             )
             .Select(f => (f.EquityIssuerId, f.FiscalYear))
