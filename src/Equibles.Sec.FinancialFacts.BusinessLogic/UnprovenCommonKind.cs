@@ -15,8 +15,8 @@ public static class UnprovenCommonKind
 {
     /// <summary>
     /// Checks every security stamped as common shares from that title: its kind stays while a registration under one of
-    /// its US symbols proves the title (<see cref="BareCommonTitle.ReadInFull"/>) or names common shares in full.
-    /// Returns how many lost it.
+    /// its US symbols proves the title (<see cref="BareCommonTitle.ReadInFull"/>) or names common shares in full. A symbol
+    /// its own listing had before counts too (<see cref="UsSecuritySymbol"/>). Returns how many lost it.
     /// </summary>
     public static async Task<int> TakeBack(DbContext dbContext, CancellationToken cancellationToken)
     {
@@ -71,22 +71,18 @@ public static class UnprovenCommonKind
         CancellationToken cancellationToken
     )
     {
-        var securityIds = stamped.Select(security => security.Id).ToList();
         var issuerIds = stamped.Select(security => security.EquityIssuerId).Distinct().ToList();
-        var symbolsBySecurity = (
-            await dbContext
-                .Set<EquityListing>()
-                .AsNoTracking()
-                .Where(listing =>
-                    listing.MarketCountryCode == "US"
-                    && securityIds.Contains(listing.EquitySecurityId)
-                )
-                .Select(listing => new { listing.EquitySecurityId, listing.Ticker })
-                .ToListAsync(cancellationToken)
-        ).ToLookup(
-            listing => listing.EquitySecurityId,
-            listing => TickerNormalizer.NormalizeIdentity(listing.Ticker)
+        var held = await UsSecuritySymbol.Load(dbContext, issuerIds, cancellationToken);
+        var holders = held.ToLookup(
+            symbol => (symbol.IssuerId, symbol.Symbol),
+            symbol => symbol.SecurityId
         );
+        // A registration under a symbol two securities had in turn could be either's, so it speaks for neither former
+        // holder.
+        var symbolsBySecurity = held.Where(symbol =>
+                !symbol.Former || holders[(symbol.IssuerId, symbol.Symbol)].Distinct().Count() == 1
+            )
+            .ToLookup(symbol => symbol.SecurityId, symbol => symbol.Symbol);
         var namedAsCommon = (
             await Registrations(dbContext, issuerIds).ToListAsync(cancellationToken)
         )
@@ -102,7 +98,7 @@ public static class UnprovenCommonKind
         var takenBack = 0;
         foreach (var security in stamped)
         {
-            var own = symbolsBySecurity[security.Id].Where(symbol => symbol != null).ToList();
+            var own = symbolsBySecurity[security.Id].ToList();
             if (
                 symbols != null && !own.Any(symbols.Contains)
                 || own.Any(symbol => namedAsCommon.Contains((security.EquityIssuerId, symbol)))

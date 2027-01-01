@@ -844,7 +844,8 @@ public class StockOwnershipReader
 
     // A second class of common stock, seen in the issuer's 12(b) registrations or its per-class
     // cover-page counts, means Forms 3 to 5 balances cannot be summed against one class. A title of just "Common" counts
-    // without proof too: it may be a class, and only its kind is open.
+    // without proof too: it may be a class, and only its kind is open until a cover of the main line states the whole title
+    // or the line stops trading.
     private async Task<bool> IsMultiClass(EquityIssuer stock, CancellationToken cancellationToken)
     {
         var registeredClasses = stock.Securities.Count(security =>

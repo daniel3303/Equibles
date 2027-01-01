@@ -23,10 +23,13 @@ using Equibles.Holdings.Repositories.Models;
 using Equibles.InsiderTrading.Data.Models;
 using Equibles.InsiderTrading.Repositories;
 using Equibles.IntegrationTests.Helpers;
+using Equibles.Media.BusinessLogic;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.BusinessLogic;
+using Equibles.Sec.FinancialFacts.BusinessLogic.Parsers;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
+using Equibles.Sec.FinancialFacts.HostedService.Services;
 using Equibles.Sec.FinancialFacts.Repositories;
 using Equibles.Sec.HostedService.Services;
 using Equibles.Sec.Repositories;
@@ -323,6 +326,107 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
         );
         inputs.SharesOutstanding[_nvda.Id].Basis.Should().Be(SharesOutstandingBasis.ClassSum);
         inputs.InsiderShares.Should().NotContainKey(_nvda.Id);
+    }
+
+    // A line titled only "Common" may be a class, so its issuer's insider shares stay unsummed. The cover that prints its
+    // whole title ends that: the sum returns unless the title names a second class of common shares.
+    [Theory]
+    [InlineData("Common Units", true)]
+    [InlineData("Class A Common Stock", false)]
+    public async Task PossibleClassTitledCommon_EndsWhenItsWholeTitleIsRead(
+        string title,
+        bool summed
+    )
+    {
+        AddCoverCount(DbContext);
+        Equibles.TestSupport.EquityIssuerSeed.SetSecondaryTickers(_nvda, ["NVDAB"]);
+        var main = _nvda.Presentation.Listing.Security;
+        main.RegistrationType = ListedSecurityType.Other;
+        main.RegistrationTitle = "Common";
+        var classB = _nvda.Securities.Single(security => security.Id != main.Id);
+        classB.RegistrationType = ListedSecurityType.CommonShares;
+        classB.RegistrationTitle = "Class B Common Stock";
+        classB.Listings.Single().Active = true;
+        DbContext.Add(classB);
+        await DbContext.SaveChangesAsync();
+        await AssertInsidersSummed(false);
+
+        await ReadCover("NVDA", title);
+
+        await DbContext.Entry(main).ReloadAsync();
+        main.RegistrationTitle.Should().Be(title);
+        await AssertInsidersSummed(summed);
+    }
+
+    private async Task AssertInsidersSummed(bool summed)
+    {
+        var read = await Reader().Read(_nvda, "NVDA", complete: true);
+        read.Summary.Insiders.Shares.Should().Be(summed ? 800_000 : 0);
+        if (summed)
+            read.Summary.InsidersNotSummedReason.Should().BeNull();
+        else
+            read.Summary.InsidersNotSummedReason.Should().Contain("more than one class");
+        var inputs = await StockHolderSignalsInputsLoader.LoadQuarter(
+            DbContext,
+            new SharesOutstandingAsOfReader(
+                new FinancialFactRepository(DbContext),
+                new FinancialConceptRepository(DbContext),
+                new StockSplitRepository(DbContext)
+            ),
+            Q2,
+            [],
+            false,
+            default
+        );
+        inputs
+            .SharesOutstanding[_nvda.Id]
+            .Basis.Should()
+            .Be(summed ? SharesOutstandingBasis.Consolidated : SharesOutstandingBasis.ClassSum);
+        inputs.InsiderShares.ContainsKey(_nvda.Id).Should().Be(summed);
+    }
+
+    // Reads a filing whose cover registers one security, as the sweep does.
+    private async Task ReadCover(string symbol, string title)
+    {
+        var filing = CoverFilingSeed.Create(_nvda.Id, "whole-title", 0);
+        filing.XbrlUncompressedSize = 1_000;
+        DbContext.Add(filing);
+        await DbContext.SaveChangesAsync();
+        var files = Substitute.For<IFileManager>();
+        files
+            .GetContent(Arg.Any<Equibles.Media.Data.Models.File>())
+            .Returns(
+                GzipCompressor.Compress(
+                    System.Text.Encoding.UTF8.GetBytes(
+                        $"""
+                        <html xmlns="http://www.w3.org/1999/xhtml" xmlns:ix="http://www.xbrl.org/2013/inlineXBRL"
+                            xmlns:dei="http://xbrl.sec.gov/dei/2025"><body>
+                        <ix:nonNumeric name="dei:Security12bTitle" contextRef="C">{title}</ix:nonNumeric>
+                        <ix:nonNumeric name="dei:TradingSymbol" contextRef="C">{symbol}</ix:nonNumeric>
+                        </body></html>
+                        """
+                    )
+                )
+            );
+        await new XbrlFactExtractionService(
+            ServiceScopeSubstitute.Create(
+                (typeof(EquiblesFinancialDbContext), DbContext),
+                (typeof(FinancialConceptRepository), new FinancialConceptRepository(DbContext)),
+                (typeof(EquityIssuerRepository), new EquityIssuerRepository(DbContext)),
+                (
+                    typeof(EquityIssuerTickerEvidenceRepository),
+                    new EquityIssuerTickerEvidenceRepository(DbContext)
+                ),
+                (
+                    typeof(IssuerSecurityRegistrationRepository),
+                    new IssuerSecurityRegistrationRepository(DbContext)
+                )
+            ),
+            new InlineXbrlParser(),
+            new StandaloneXbrlParser(),
+            files,
+            NullLogger<XbrlFactExtractionService>()
+        ).Extract(filing, CancellationToken.None);
     }
 
     private FinancialFact AddCoverCount(EquiblesFinancialDbContext write)
