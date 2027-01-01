@@ -137,6 +137,9 @@ internal sealed class TableCutPoints
             // A table inside it that does close is read to its own end.
             if (tag.Index >= end && open.Count == neverClosed)
                 break;
+            // A tag may itself run over the line break, and the table never ends inside one.
+            if (tag.Index + tag.Length > end)
+                end = LineAfter(tag.Index + tag.Length - 1);
             if (Opens(tag, "table"))
             {
                 if (_neverClosed.Contains(tag.Index))
@@ -163,12 +166,9 @@ internal sealed class TableCutPoints
                 open.Pop();
                 AddCut(open.Count * 2, tag.Index + tag.Length);
                 _depths.Add((tag.Index + tag.Length, open.Count));
-                end =
-                    open.Count == 0
-                        ? tag.Index + tag.Length
-                        : Math.Max(end, tag.Index + tag.Length);
                 if (open.Count == 0)
                 {
+                    end = tag.Index + tag.Length;
                     tag = tag.NextMatch();
                     break;
                 }

@@ -124,33 +124,55 @@ public static class ProductActivityQueries
         return new(rows, issuerIds, symbols, unresolved);
     }
 
-    // The US listings that rank on their own: every line the reference directory has listed as an
-    // exchange-traded product, retired ones included, and every line of an issuer whose main US
-    // line is one, since a fund trust has no company stock for a closed fund to rank with.
+    /// <summary>
+    /// The US listings that rank on their own: every line the reference directory has listed as an
+    /// exchange-traded product, retired ones included, and every line of an issuer whose main US
+    /// line is one, since a fund trust has no company stock for a closed fund to rank with.
+    /// </summary>
+    public static IQueryable<EquityListing> ProductListings(this DbContext dbContext) =>
+        from listing in dbContext.Set<EquityListing>()
+        join security in dbContext.Set<EquitySecurity>()
+            on listing.EquitySecurityId equals security.Id
+        where
+            listing.MarketCountryCode == "US"
+            && (
+                listing.IsReferenceListed
+                || listing.WasReferenceListed
+                || UsEquityDirectory.MainLine(security.Issuer).IsReferenceListed
+                || UsEquityDirectory.MainLine(security.Issuer).WasReferenceListed
+            )
+        select listing;
+
     private static Task<List<ProductListing>> LoadProductListings(
         this DbContext dbContext,
         CancellationToken cancellationToken
     ) =>
-        (
-            from listing in dbContext.Set<EquityListing>()
-            join security in dbContext.Set<EquitySecurity>()
-                on listing.EquitySecurityId equals security.Id
-            where
-                listing.MarketCountryCode == "US"
-                && (
-                    listing.IsReferenceListed
-                    || listing.WasReferenceListed
-                    || UsEquityDirectory.MainLine(security.Issuer).IsReferenceListed
-                    || UsEquityDirectory.MainLine(security.Issuer).WasReferenceListed
-                )
-            select new ProductListing(
+        dbContext
+            .ProductListings()
+            .Select(listing => new ProductListing(
                 listing.Id,
-                security.EquityIssuerId,
-                security.Id,
+                listing.Security.EquityIssuerId,
+                listing.EquitySecurityId,
                 listing.Ticker,
                 listing.Active
-            )
-        ).ToListAsync(cancellationToken);
+            ))
+            .ToListAsync(cancellationToken);
+
+    /// <summary>
+    /// The product symbols as <see cref="ProductActivitySet.Symbols"/> states them.
+    /// </summary>
+    internal static async Task<HashSet<(Guid EquityIssuerId, string Ticker)>> LoadProductSymbols(
+        this DbContext dbContext,
+        CancellationToken cancellationToken
+    ) =>
+        (
+            await dbContext
+                .ProductListings()
+                .Select(listing => new { listing.Security.EquityIssuerId, listing.Ticker })
+                .ToListAsync(cancellationToken)
+        )
+            .Select(symbol => (symbol.EquityIssuerId, symbol.Ticker))
+            .ToHashSet();
 
     private static string[] Keys(IEnumerable<(Guid EquityIssuerId, string Ticker)> symbols) =>
         symbols.Select(symbol => symbol.EquityIssuerId + symbol.Ticker).ToArray();

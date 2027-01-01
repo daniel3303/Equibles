@@ -56,7 +56,7 @@ public class InstitutionalHoldingsToolsResolveMarketActivityDatesNoPriorQuarterT
 
         var output = await sut.GetMostHeldStocks();
 
-        output.Should().Contain("Most-held 13F stocks as of 2024-12-31");
+        output.Should().Contain("Most-held 13F stocks and ETFs as of 2024-12-31");
         output.Should().Contain("AAPL");
         output.Should().Contain("No prior report quarter is available within complete coverage");
         output.Should().Contain("Delta columns are shown as —");

@@ -36,7 +36,7 @@ public class InstitutionalHoldingsToolsMarketActivityCacheTests : ParadeDbMcpTes
         DbContext.AddRange(
             MakeHolding(stock, holder, prior, shares: 100, value: 100_000),
             MakeHolding(stock, holder, current, shares: 200, value: 200_000),
-            new StockQuarterlyActivity
+            new StockQuarterlyRankingActivity
             {
                 EquityIssuerId = stock.Id,
                 ReportDate = current,
@@ -57,6 +57,13 @@ public class InstitutionalHoldingsToolsMarketActivityCacheTests : ParadeDbMcpTes
                 CurrentShares = 200,
                 PreviousShares = 100,
                 ComputedAt = computedAt,
+            },
+            new AumQuarterlySnapshot { ReportDate = prior, FilerCount = 1 },
+            new AumQuarterlySnapshot
+            {
+                ReportDate = current,
+                FilerCount = 1,
+                RankedAt = computedAt,
             }
         );
         await DbContext.SaveChangesAsync();
@@ -72,7 +79,7 @@ public class InstitutionalHoldingsToolsMarketActivityCacheTests : ParadeDbMcpTes
 
         await using (var update = Fixture.CreateDbContext())
         {
-            var snapshot = await update.Set<StockQuarterlyActivity>().FindAsync(stock.Id, current);
+            var snapshot = await update.Set<StockQuarterlyRankingActivity>().SingleAsync();
             snapshot.CurrentShares = 350;
             snapshot.ComputedAt = snapshot.ComputedAt.AddMinutes(1);
             var listing = await update.Set<StockQuarterlyListingActivity>().SingleAsync();
@@ -110,7 +117,7 @@ public class InstitutionalHoldingsToolsMarketActivityCacheTests : ParadeDbMcpTes
         DbContext.AddRange(
             MakeHolding(stock, holder, prior, shares: 100, value: 100_000),
             MakeHolding(stock, holder, current, shares: 200, value: 200_000),
-            new StockQuarterlyActivity
+            new StockQuarterlyRankingActivity
             {
                 EquityIssuerId = stock.Id,
                 ReportDate = current,
@@ -131,6 +138,13 @@ public class InstitutionalHoldingsToolsMarketActivityCacheTests : ParadeDbMcpTes
                 CurrentShares = 200,
                 PreviousShares = 100,
                 ComputedAt = computedAt,
+            },
+            new AumQuarterlySnapshot { ReportDate = prior, FilerCount = 1 },
+            new AumQuarterlySnapshot
+            {
+                ReportDate = current,
+                FilerCount = 1,
+                RankedAt = computedAt,
             }
         );
         await DbContext.SaveChangesAsync();
@@ -178,7 +192,7 @@ public class InstitutionalHoldingsToolsMarketActivityCacheTests : ParadeDbMcpTes
         DbContext.AddRange(
             MakeHolding(stock, holder, prior, shares: 100, value: 100_000),
             MakeHolding(stock, holder, current, shares: 200, value: 200_000),
-            new StockQuarterlyActivity
+            new StockQuarterlyRankingActivity
             {
                 EquityIssuerId = stock.Id,
                 ReportDate = current,
@@ -205,6 +219,7 @@ public class InstitutionalHoldingsToolsMarketActivityCacheTests : ParadeDbMcpTes
             {
                 ReportDate = current,
                 FilerCount = 1,
+                RankedAt = computedAt,
                 DirtyAt = DateTime.UtcNow,
             }
         );
@@ -232,9 +247,7 @@ public class InstitutionalHoldingsToolsMarketActivityCacheTests : ParadeDbMcpTes
         );
         afterLiveMutation.Should().Be(first, "dirty requests must not run the live aggregate");
 
-        var snapshot = await DbContext
-            .Set<StockQuarterlyActivity>()
-            .SingleAsync(row => row.ReportDate == current);
+        var snapshot = await DbContext.Set<StockQuarterlyRankingActivity>().SingleAsync();
         snapshot.CurrentShares = 350;
         snapshot.CurrentValue = 350_000;
         await DbContext.SaveChangesAsync();

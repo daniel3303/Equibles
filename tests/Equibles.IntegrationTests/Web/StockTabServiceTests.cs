@@ -134,6 +134,55 @@ public class StockTabServiceTests : IDisposable
             .Be(184_821_000m);
     }
 
+    [Theory]
+    [InlineData(false, 20_000_000)]
+    [InlineData(true, 17_284_000)]
+    public async Task LoadFinancialsTab_UsesTheIssuersFiscalYearSourceForBankRevenue(
+        bool yearsFromReports,
+        int expectedRevenue
+    )
+    {
+        var issuer = CreateStock();
+        issuer.FiscalYearEndMonth = 12;
+        issuer.FiscalYearEndDay = 31;
+        if (yearsFromReports)
+            issuer.FiscalYearEndMonthChangedAt = DateTime.UtcNow;
+        var rows = RecordedBankQuarters.Read(
+            RecordedBankQuarters.SplitFourthQuarterBesideNextYearsTotal
+        );
+        var concepts = rows.Select(row => row.Tag)
+            .Distinct()
+            .ToDictionary(
+                tag => tag,
+                tag => new FinancialConcept
+                {
+                    Taxonomy = FactTaxonomy.UsGaap,
+                    Tag = tag,
+                    Label = tag,
+                }
+            );
+        foreach (var (tag, fact) in rows)
+        {
+            fact.EquityIssuerId = issuer.Id;
+            fact.FinancialConcept = concepts[tag];
+            _dbContext.Add(fact);
+        }
+        await _dbContext.SaveChangesAsync();
+
+        var quarter = await _service.LoadFinancialsTab(
+            issuer,
+            FinancialStatementType.IncomeStatement,
+            2011,
+            SecFiscalPeriod.Q4
+        );
+
+        quarter
+            .Lines.Should()
+            .ContainSingle(line => line.Label == "Revenue")
+            .Which.Value.Should()
+            .Be(expectedRevenue);
+    }
+
     // ── Helpers ─────────────────────────────────────────────────────────
 
     private EquityIssuer CreateStock(

@@ -923,7 +923,8 @@ public class StockTabService
                         [stock.Id]
                     ),
                     stock.Id,
-                    firstFiled: null
+                    firstFiled: null,
+                    yearsFromReports: stock.FiscalYearsFromReports
                 );
         }
         // A foreign filer's owners' profit tagged with the opposite sign reads the sign its filing
@@ -999,8 +1000,23 @@ public class StockTabService
                 statementLines,
                 conceptIdByKey
             );
+            var cashFlowIds = OperatingCashFlowQuarterEvidence.ConceptIds(conceptIdByKey);
             facts = normalizedNetInterest.FilterDerived(
-                StatementQuarterDerivation.AppendDerived(facts, rejectNegativeConceptIds).ToList()
+                StatementQuarterDerivation
+                    .AppendDerived(
+                        facts,
+                        rejectNegativeConceptIds,
+                        cashFlowIds,
+                        await OperatingCashFlowQuarterFacts.NextYearWitnesses(
+                            _financialFactRepository,
+                            stock.Id,
+                            cashFlowIds,
+                            fiscalYear,
+                            fiscalPeriod,
+                            facts
+                        )
+                    )
+                    .ToList()
             );
         }
         if (balanceSheetDate == null)

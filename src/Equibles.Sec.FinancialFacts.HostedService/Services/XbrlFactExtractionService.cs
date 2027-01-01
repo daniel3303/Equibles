@@ -601,7 +601,8 @@ public class XbrlFactExtractionService
                     [],
                     [],
                     stock.FiscalYearEndMonth,
-                    stock.FiscalYearEndDay
+                    stock.FiscalYearEndDay,
+                    yearEndFromReports: stock.FiscalYearEndFromReports
                 )
             : await _calendarReader.Read(stock.Id, incomingAnnualPeriods, cancellationToken);
         // A calendar read can open other filings. Finish it before taking the issuer and
@@ -732,6 +733,9 @@ public class XbrlFactExtractionService
                 .Where(fact => !refused.Contains(FactKey.Of(fact)))
                 .ToList();
         }
+        // Where the annual reports place the company's years, the Company Facts import holds some comparatives
+        // at their filing's label, judged against every other filing. This one filing cannot judge them again.
+        var keepsCompanyFactsLabels = stock.FiscalYearEndFromReports || calendar.HasEras;
         foreach (
             var group in consolidatedFills.GroupBy(fact =>
                 calendar.Resolve(fact.PeriodStart, fact.PeriodEnd) != null
@@ -748,6 +752,7 @@ public class XbrlFactExtractionService
                         esef,
                         cancellationToken,
                         refreshFiscalIdentity: group.Key,
+                        keepsCompanyFactsLabels: keepsCompanyFactsLabels,
                         archived: archived != null
                     )
             );
@@ -2341,6 +2346,7 @@ public class XbrlFactExtractionService
         bool esef,
         CancellationToken cancellationToken,
         bool refreshFiscalIdentity = true,
+        bool keepsCompanyFactsLabels = false,
         bool archived = false
     )
     {
@@ -2392,6 +2398,31 @@ public class XbrlFactExtractionService
                     (existing, incoming) => new FinancialFact { Decimals = incoming.Decimals }
                 )
                 .UpdateIf(SameValueTakesPrecision)
+                .RunAsync();
+            return;
+        }
+        if (fillOnly && keepsCompanyFactsLabels)
+        {
+            // As below, but only a row this lane stored follows the resolver.
+            await upsert
+                .WhenMatched(
+                    (existing, incoming) =>
+                        new FinancialFact
+                        {
+                            FiscalYear =
+                                existing.Source == FinancialFactSource.CompanyFacts
+                                    ? existing.FiscalYear
+                                    : incoming.FiscalYear,
+                            FiscalPeriod =
+                                existing.Source == FinancialFactSource.CompanyFacts
+                                    ? existing.FiscalPeriod
+                                    : incoming.FiscalPeriod,
+                            Decimals =
+                                existing.Value == incoming.Value
+                                    ? incoming.Decimals
+                                    : existing.Decimals,
+                        }
+                )
                 .RunAsync();
             return;
         }
