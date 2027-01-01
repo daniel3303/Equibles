@@ -312,6 +312,7 @@ public class XbrlFactExtractionService
     private readonly ILogger<XbrlFactExtractionService> _logger;
     private readonly BalanceSheetRefusalGate _refusalGate;
     private readonly PerShareScaleGate _perShareScaleGate;
+    private readonly FiledShareGate _filedShareGate;
     private readonly UnreadableFigureGate _unreadableFigureGate;
 
     public XbrlFactExtractionService(
@@ -325,7 +326,8 @@ public class XbrlFactExtractionService
         BalanceSheetRefusalGate refusalGate = null,
         PerShareScaleGate perShareScaleGate = null,
         UnreadableFigureGate unreadableFigureGate = null,
-        EquiblesFinancialDbContext trackingContext = null
+        EquiblesFinancialDbContext trackingContext = null,
+        FiledShareGate filedShareGate = null
     )
     {
         _trackingContext = trackingContext;
@@ -336,6 +338,8 @@ public class XbrlFactExtractionService
         _perShareScaleGate =
             perShareScaleGate
             ?? new PerShareScaleGate(scopeFactory, NullLogger<PerShareScaleGate>.Instance);
+        _filedShareGate =
+            filedShareGate ?? new FiledShareGate(scopeFactory, NullLogger<FiledShareGate>.Instance);
         _refusalGate =
             refusalGate
             ?? new BalanceSheetRefusalGate(
@@ -694,9 +698,9 @@ public class XbrlFactExtractionService
         );
         // A fill is judged with the issuer's whole balance sheet before it is stored, and the issuer held until the
         // fills are written, so neither this lane nor the Company Facts import judges the other's half-written facts.
-        // An archived report's fills are held against the issuer's sheets too, but change nothing stored.
+        // An archived report's fills are held against the issuer's sheets too, but change nothing another report stored.
         await using var hold =
-            !esef && archived == null && consolidatedFills.Count > 0
+            !esef && consolidatedFills.Count > 0
                 ? await _refusalGate.Hold(stock.Id, cancellationToken)
                 : null;
         var hadFills = consolidatedFills.Count > 0;
@@ -732,6 +736,13 @@ public class XbrlFactExtractionService
             consolidatedFills = consolidatedFills
                 .Where(fact => !refused.Contains(FactKey.Of(fact)))
                 .ToList();
+            if (!esef)
+                consolidatedFills = await _filedShareGate.JudgeFills(
+                    stock.Id,
+                    consolidatedFills,
+                    archived == null ? null : document.Id,
+                    cancellationToken
+                );
         }
         // Where the annual reports place the company's years, the Company Facts import holds some comparatives
         // at their filing's label, judged against every other filing. This one filing cannot judge them again.

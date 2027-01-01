@@ -49,6 +49,7 @@ public class FinancialFactsImportService
     private readonly int _insertBatchSize;
     private readonly FinancialFactsImportAttempts _attempts;
     private readonly BalanceSheetRefusalGate _refusalGate;
+    private readonly FiledShareGate _filedShareGate;
 
     public FinancialFactsImportService(
         IServiceScopeFactory scopeFactory,
@@ -58,7 +59,8 @@ public class FinancialFactsImportService
         FiscalCalendarEvidenceReader calendarReader = null,
         IOptions<FinancialFactsPersistenceOptions> persistenceOptions = null,
         TimeProvider timeProvider = null,
-        BalanceSheetRefusalGate refusalGate = null
+        BalanceSheetRefusalGate refusalGate = null,
+        FiledShareGate filedShareGate = null
     )
     {
         _scopeFactory = scopeFactory;
@@ -69,6 +71,9 @@ public class FinancialFactsImportService
                 NullLogger<BalanceSheetRefusalGate>.Instance,
                 timeProvider
             );
+        _filedShareGate =
+            filedShareGate
+            ?? new FiledShareGate(scopeFactory, NullLogger<FiledShareGate>.Instance, timeProvider);
         _attempts = new FinancialFactsImportAttempts(
             scopeFactory,
             timeProvider ?? TimeProvider.System
@@ -251,9 +256,13 @@ public class FinancialFactsImportService
 
         if (parsed.Count == 0)
         {
-            // Nothing to import, but the stored balance sheets (filing-XBRL fills included) are still judged.
+            // Nothing to import, but the stored balance sheets and share figures (filing-XBRL fills included) are
+            // still judged.
             await using (await _refusalGate.Hold(stock.Id, cancellationToken))
+            {
                 await _refusalGate.JudgeFills(stock.Id, [], cancellationToken);
+                await _filedShareGate.JudgeStored(stock.Id, cancellationToken);
+            }
             await _attempts.Complete(
                 stock.Id,
                 attemptId,
@@ -279,6 +288,10 @@ public class FinancialFactsImportService
         )
         {
             await RefreshTransitionForms(stock, parsed, cancellationToken);
+            // Facts stored before the rule existed, and those a split recorded since then decides, are judged here: it
+            // costs one read of the issuer's share figures, where a raised importer version would replay every company.
+            await using (await _refusalGate.Hold(stock.Id, cancellationToken))
+                await _filedShareGate.JudgeStored(stock.Id, cancellationToken);
 
             // Nothing filed since the last successful sync — record the check
             // and skip the (expensive) re-upsert of the full history. Still re-source the share
@@ -798,7 +811,12 @@ public class FinancialFactsImportService
                 );
             }
 
-            facts = CollapseToNaturalKey(quality.Accepted.ToList());
+            facts = await _filedShareGate.JudgeImport(
+                stock.Id,
+                CollapseToNaturalKey(quality.Accepted.ToList()),
+                parsed.Select(fact => fact.Accession).ToHashSet(),
+                cancellationToken
+            );
             await BatchPersister.Persist(
                 facts,
                 _insertBatchSize,
