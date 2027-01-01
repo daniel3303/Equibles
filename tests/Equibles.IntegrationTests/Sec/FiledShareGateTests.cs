@@ -91,10 +91,11 @@ public class FiledShareGateTests(ParadeDbFixture fixture) : IAsyncLifetime
         await Import(issuer, Recorded("companyfacts-tmc-share-figures.json"));
 
         var earnings = (await Stored(issuer)).Where(figure => figure.Tag == Eps);
-        earnings.Should().HaveCount(10).And.OnlyContain(figure => figure.Value < 0);
-        var ledger = await Ledger(issuer);
-        ledger.Should().HaveCount(11).And.OnlyContain(row => row.Value > 0);
-        ledger.Should().ContainSingle(row => row.Rule == Withheld).Which.Value.Should().Be(0.05m);
+        earnings.Should().HaveCount(11).And.OnlyContain(figure => figure.Value < 0);
+        (await Ledger(issuer))
+            .Should()
+            .HaveCount(11)
+            .And.OnlyContain(row => row.Rule == Negated && row.Value > 0);
     }
 
     // What every issuer looks like the day the rule ships: as filed, with nothing new to import.

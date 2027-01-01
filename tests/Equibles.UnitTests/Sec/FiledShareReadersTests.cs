@@ -49,6 +49,56 @@ public class FiledShareReadersTests
         new CoverPageShareScale([cover, earlier], averages, []).Read(cover).Should().Be(expected);
     }
 
+    // A company that also files with the SEC: the European report's 2,290 is its annual report's 2.29 a thousand times
+    // over. Counts a thousand times apart read as a consolidation and leave the figure open.
+    [Theory]
+    [InlineData(50_000, PerShareScaleProof.None, 2_290)]
+    [InlineData(50_000_000, PerShareScaleProof.OtherFiling, 2.29)]
+    public void PerShareScale_IsProvenByTheSecFilingWithTheStoredCount(
+        long shares,
+        PerShareScaleProof proof,
+        double expected
+    )
+    {
+        var end = new DateOnly(2025, 12, 31);
+        var verdict = PerShareScale
+            .Judge(
+                [
+                    new PerShareScaleCandidate(
+                        PerShareScaleFault.FiledScale,
+                        "BasicEarningsLossPerShare",
+                        "EUR/shares",
+                        new DateOnly(2025, 1, 1),
+                        end,
+                        2_290m,
+                        3,
+                        new DateOnly(2026, 3, 31),
+                        50_000_000m,
+                        PerShareScaleProduct.Silent,
+                        [
+                            new PerShareScaleWitness(
+                                "0000000001-26-000001",
+                                new DateOnly(2026, 3, 31),
+                                end,
+                                2.29m,
+                                shares,
+                                IsTaggedReport: false
+                            ),
+                        ]
+                    ),
+                ],
+                []
+            )
+            .Should()
+            .ContainSingle()
+            .Subject;
+
+        verdict.Proof.Should().Be(proof);
+        (verdict.IsCorrected ? verdict.Corrected : verdict.Candidate.Value)
+            .Should()
+            .Be((decimal)expected);
+    }
+
     // Income over shares proves a continuing figure to be the whole year's, which a count in thousands never could.
     [Theory]
     [InlineData(50_000, false)]

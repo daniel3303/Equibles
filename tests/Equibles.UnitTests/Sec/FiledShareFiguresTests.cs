@@ -51,22 +51,19 @@ public class FiledShareFiguresTests
             ]);
     }
 
-    // Every year from 2020 to 2025 adds up. A loss of 0.0545 a share printed as 0.05 does not, within the tolerance.
+    // Every year from 2020 to 2025 adds up, and a quarter's loss of 0.0545 a share is the 0.05 it prints.
     [Fact]
-    public void Judge_Tmc_NegatesEveryYearsLossPerShare()
+    public void Judge_Tmc_NegatesEveryLossPerShare()
     {
         var facts = Recorded("companyfacts-tmc-share-figures.json");
 
         var verdicts = Judge(facts);
 
         var earnings = facts.Where(f => f.Unit == "USD/shares").ToList();
-        var quarter = earnings.Single(f => f.PeriodEnd == new DateOnly(2022, 6, 30));
         verdicts.Select(v => v.Fact).Should().BeEquivalentTo(earnings);
-        verdicts.Single(v => v.Fact == quarter).Corrected.Should().BeNull();
         verdicts
-            .Where(v => v.Fact != quarter)
             .Should()
-            .HaveCount(10)
+            .HaveCount(11)
             .And.OnlyContain(v =>
                 v.Rule == FiledShareRule.CorrectedLossPerShare && v.Corrected == -v.Filed
             );
@@ -231,6 +228,31 @@ public class FiledShareFiguresTests
             .ContainSingle()
             .Which.Rule.Should()
             .Be(FiledShareRule.UnprovenLossPerShare);
+
+    // At the decimals the figure is printed with, which Company Facts shortens: its 0.1 is 0.10.
+    [Theory]
+    [InlineData(0.05, 0.0545, true)]
+    [InlineData(0.05, 0.0551, false)]
+    [InlineData(0.01, 0.005, true)]
+    [InlineData(0.01, 0.004, false)]
+    [InlineData(0.012, 0.0124, true)]
+    [InlineData(0.012, 0.0127, false)]
+    [InlineData(0.1, 0.14, false)]
+    [InlineData(0.1, 0.1049, true)]
+    [InlineData(2, 2.05, true)]
+    [InlineData(2, 2.15, false)]
+    public void Judge_LossPerShareAsPrinted_ProvesTheSign(
+        double eps,
+        double computed,
+        bool proven
+    ) =>
+        Judge(Year(First, 2023, -100_000_000m * (decimal)computed, (decimal)eps, 100_000_000m))
+            .Should()
+            .ContainSingle()
+            .Which.Rule.Should()
+            .Be(
+                proven ? FiledShareRule.CorrectedLossPerShare : FiledShareRule.UnprovenLossPerShare
+            );
 
     // Loss per share and share count under each other's tags multiply to the loss as well.
     [Theory]

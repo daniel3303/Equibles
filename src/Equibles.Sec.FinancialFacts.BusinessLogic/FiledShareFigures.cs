@@ -38,6 +38,7 @@ public static partial class FiledShareFigures
     private const int AdjacentDays = 370;
 
     private const decimal EarningsTolerance = 0.05m;
+    private const int FewestDecimals = 2;
 
     private enum Kind
     {
@@ -360,7 +361,10 @@ public static partial class FiledShareFigures
             // The product is the same with the two tags swapped: Visium files 0.21 shares beside 777,893 a share.
             var isProven =
                 ratio is { } size
-                && Math.Abs(size - 1m) <= EarningsTolerance
+                && (
+                    Math.Abs(size - 1m) <= EarningsTolerance
+                    || RoundsTo(earnings.Value, profit.Fact.Value, count.Value)
+                )
                 && count > earnings.Value
                 && !period.Of(Kind.Preferred).Any()
                 && !period.Of(Kind.Discontinued).Any();
@@ -407,6 +411,27 @@ public static partial class FiledShareFigures
             )
             .Negated.Select(fact => fact.Unit)
             .ToHashSet(StringComparer.Ordinal);
+    }
+
+    // Whether the loss per share, printed as the filing prints it, is the tagged figure: 0.0545 is 0.05 to the cent.
+    private static bool RoundsTo(decimal earnings, decimal profit, decimal shares)
+    {
+        var perShare = Math.Abs((double)profit / (double)shares);
+        return perShare < 1e12
+            && Math.Round(
+                (decimal)perShare,
+                PrintedDecimals(earnings),
+                MidpointRounding.AwayFromZero
+            ) == earnings;
+    }
+
+    // Company Facts states 0.10 as 0.1, so a figure with fewer decimals than cents was printed in cents.
+    private static int PrintedDecimals(decimal earnings)
+    {
+        var decimals = (int)earnings.Scale;
+        while (decimals > FewestDecimals && earnings == Math.Round(earnings, decimals - 1))
+            decimals--;
+        return Math.Max(decimals, FewestDecimals);
     }
 
     // In double: a mistagged figure can leave the quotient outside what a decimal holds.
