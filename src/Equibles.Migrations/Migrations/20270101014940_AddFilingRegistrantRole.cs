@@ -1,4 +1,4 @@
-using Microsoft.EntityFrameworkCore.Migrations;
+﻿using Microsoft.EntityFrameworkCore.Migrations;
 
 #nullable disable
 
@@ -36,16 +36,16 @@ namespace Equibles.Migrations.Migrations
         protected override void Down(MigrationBuilder migrationBuilder)
         {
             migrationBuilder.DropColumn(
-                name: "FilesAsCoRegistrant",
-                table: "EquityIssuer");
-
-            migrationBuilder.DropColumn(
                 name: "RegistrantMember",
                 table: "IssuerCoverStatement");
 
             migrationBuilder.DropColumn(
                 name: "RegistrantRole",
                 table: "IssuerCoverStatement");
+
+            migrationBuilder.DropColumn(
+                name: "FilesAsCoRegistrant",
+                table: "EquityIssuer");
         }
     }
 }

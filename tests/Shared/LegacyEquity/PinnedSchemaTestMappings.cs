@@ -23,7 +23,7 @@ internal class PinnedSchemaTestMappings : IModuleConfiguration
     {
         builder.Entity<EquityIssuer>().Ignore(issuer => issuer.NameAliases);
 
-        // Added by 20261223151500_AddFilingRegistrantRole.
+        // Added by AddFilingRegistrantRole.
         builder.Entity<EquityIssuer>().Ignore(issuer => issuer.FilesAsCoRegistrant);
 
         // Added by 20261022224629_AddIssuerSecRegistrantProfile.

@@ -561,17 +561,23 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
         IReadOnlyCollection<Guid> perShareScaleReplay = null,
         IQueryable<Guid> jsonPerShareReplay = null,
         IReadOnlyCollection<Guid> perShareCurrencyReplay = null
-    ) =>
-        SelectDueDocuments(
-            documents.GetLiveDocuments().Where(d => d.XbrlStatus == XbrlCaptureStatus.Captured),
+    )
+    {
+        var live = documents.GetLiveDocuments();
+        return SelectDueDocuments(
+            live.Where(d => d.XbrlStatus == XbrlCaptureStatus.Captured),
             checkpoints,
             registrations,
             facts,
             perShareScaleReplay,
             jsonPerShareReplay,
-            perShareCurrencyReplay
+            perShareCurrencyReplay,
+            live
         );
+    }
 
+    // liveCopies is every live document, captured or not: the Company Facts import (CompanyFactsOwnership) waits for the
+    // cover of a filing another issuer stores in any state. Left out, documents has to hold them all.
     internal static IQueryable<Document> SelectDueDocuments(
         IQueryable<Document> documents,
         IQueryable<FinancialFactsSyncStatus> checkpoints,
@@ -579,9 +585,11 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
         IQueryable<FinancialFact> facts,
         IReadOnlyCollection<Guid> perShareScaleReplay = null,
         IQueryable<Guid> jsonPerShareReplay = null,
-        IReadOnlyCollection<Guid> perShareCurrencyReplay = null
+        IReadOnlyCollection<Guid> perShareCurrencyReplay = null,
+        IQueryable<Document> liveCopies = null
     )
     {
+        var copies = liveCopies ?? documents;
         var perShareScale = perShareScaleReplay?.ToList() ?? [];
         var perShareCurrency = perShareCurrencyReplay?.ToList() ?? [];
         var checkJson = jsonPerShareReplay != null;
@@ -639,7 +647,7 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
                     || d.DocumentType == DocumentType.TenK
                     || d.DocumentType == DocumentType.TenKa
                 )
-                && documents.Any(other =>
+                && copies.Any(other =>
                     other.AccessionNumber != null
                     && other.AccessionNumber == d.AccessionNumber
                     && other.EquityIssuerId != d.EquityIssuerId

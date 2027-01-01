@@ -162,6 +162,46 @@ public class CoRegistrantFiguresTests(ParadeDbFixture fixture) : IAsyncLifetime
         units.Should().Equal("EUR/shares", "EUR/shares");
     }
 
+    // The import waits for a shared filing's cover whether or not the other company's copy has an envelope, so the
+    // sweep has to read the copy that has one.
+    [Theory]
+    [InlineData(XbrlCaptureStatus.NotChecked, false)]
+    [InlineData(XbrlCaptureStatus.NotPresent, false)]
+    [InlineData(XbrlCaptureStatus.NotPresent, true)]
+    public async Task Sweep_OnlyOneCopyCaptured_ReadsItAndRemovesTheParentsFigures(
+        XbrlCaptureStatus otherStatus,
+        bool parentCaptured
+    )
+    {
+        var (parent, subsidiary) = await SeedCompanies();
+        var captured = await SeedCopy(parentCaptured ? parent : subsidiary);
+        var other = await SeedCopy(parentCaptured ? subsidiary : parent, status: otherStatus);
+        await SeedFact(
+            subsidiary,
+            parentCaptured ? other : captured,
+            FinancialFactSource.CompanyFacts,
+            ParentAssets
+        );
+        await Import(subsidiary, ParentFigures());
+        (await Assets(subsidiary)).Should().Equal((ParentAssets, FinancialFactSource.CompanyFacts));
+        await KeepCalendarOfLastRead(subsidiary);
+        var reads = new List<Guid>();
+
+        await Sweep(reads);
+        await Import(subsidiary, ParentFigures());
+        await Sweep(reads);
+
+        reads.Should().ContainSingle();
+        (await Assets(subsidiary))
+            .Should()
+            .Equal(
+                parentCaptured
+                    ? Array.Empty<(decimal, FinancialFactSource)>()
+                    : [(OwnAssets, FinancialFactSource.FilingXbrl)]
+            );
+        (await FilesAsCoRegistrant(subsidiary)).Should().BeTrue();
+    }
+
     [Fact]
     public async Task ExtractAndImport_Again_ChangeNothing()
     {
@@ -627,6 +667,22 @@ public class CoRegistrantFiguresTests(ParadeDbFixture fixture) : IAsyncLifetime
             );
     }
 
+    // A copy read since the import holds the calendar that import stored. Without it the calendar alone makes it due.
+    private async Task KeepCalendarOfLastRead(Guid issuerId)
+    {
+        await using var db = fixture.CreateDbContext();
+        var calendar = await db.Set<FinancialFactsSyncStatus>()
+            .Where(row => row.EquityIssuerId == issuerId)
+            .Select(row => row.CalendarEvidenceFingerprint)
+            .SingleAsync();
+        calendar.Should().NotBeNull();
+        await db.Set<Document>()
+            .Where(row => row.EquityIssuerId == issuerId)
+            .ExecuteUpdateAsync(setters =>
+                setters.SetProperty(row => row.XbrlCalendarEvidenceFingerprint, calendar)
+            );
+    }
+
     // A European report in euros that tags its earnings per share in dirhams, and the row an earlier read stored of it.
     private async Task<Guid> SeedEuropean(string lei, string storedUnit)
     {
@@ -752,9 +808,11 @@ public class CoRegistrantFiguresTests(ParadeDbFixture fixture) : IAsyncLifetime
     private async Task<Guid> SeedCopy(
         Guid issuerId,
         DateOnly? reportDate = null,
-        string accession = Accession
+        string accession = Accession,
+        XbrlCaptureStatus status = XbrlCaptureStatus.Captured
     )
     {
+        var captured = status == XbrlCaptureStatus.Captured;
         var envelope = await System.IO.File.ReadAllBytesAsync(
             Path.Combine("TestAssets", "Sec", "CombinedCovers", "cms-10q-2026-09-30.htm.gz")
         );
@@ -766,10 +824,10 @@ public class CoRegistrantFiguresTests(ParadeDbFixture fixture) : IAsyncLifetime
             ReportingDate = Filed,
             ReportingForDate = reportDate ?? ReportDate,
             AccessionNumber = accession,
-            XbrlStatus = XbrlCaptureStatus.Captured,
-            XbrlType = XbrlType.InlineIxbrl,
-            XbrlContent = Stored("xbrl-envelope", envelope),
-            XbrlFactsVersion = XbrlFactExtractionService.RegistrantReplayVersion - 1,
+            XbrlStatus = status,
+            XbrlType = captured ? XbrlType.InlineIxbrl : null,
+            XbrlContent = captured ? Stored("xbrl-envelope", envelope) : null,
+            XbrlFactsVersion = captured ? XbrlFactExtractionService.RegistrantReplayVersion - 1 : 0,
         };
         await using var db = fixture.CreateDbContext();
         db.Add(document);
