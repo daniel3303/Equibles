@@ -18,6 +18,10 @@ namespace Equibles.Sec.FinancialFacts.Data.Statements;
 /// </summary>
 public sealed class BankSumProof
 {
+    /// <summary>
+    /// The proof of facts that decide nothing. A bank whose filings add up to a sum has one of its own, however ordinary:
+    /// that sum decides what a zero under a revenue tag is.
+    /// </summary>
     public static readonly BankSumProof None = new([], [], new HashSet<Column>());
 
     // Fewer shared lines, or one quarter alone, can agree by chance.
@@ -86,6 +90,9 @@ public sealed class BankSumProof
     /// </summary>
     public BankPeriodEvidence Periods { get; private init; }
 
+    /// <summary>The filed zeros that state no revenue; null where no filing states a positive sum.</summary>
+    private BankFiledZeros Zeros { get; init; }
+
     /// <summary>
     /// One figure for each period of which no sum may be shown or worked out: a filing tags its net interest income
     /// wrong, and nothing filed proves the sum. It only marks the period.
@@ -120,11 +127,24 @@ public sealed class BankSumProof
         && FiledBankRevenue.IsFiled(selected)
         && _noninterest.IsIncompleteHeadline(selected);
 
+    /// <summary>
+    /// Whether a revenue alias candidate is a filed zero beside net interest income and noninterest income that its own
+    /// filing states, for the same dates, at a positive sum. Such a tag states no revenue. Unlike
+    /// <see cref="WithholdsReportedComponent"/> it needs no <see cref="ReportedComponentFactAnchor"/> in the filing.
+    /// It leaves before a basis is chosen or a quarter is worked out. That permits no other figure by itself, and a direct
+    /// read of the tag still shows it.
+    /// </summary>
+    public bool WithholdsFiledZero(FinancialFact selected) =>
+        selected != null && Zeros?.Contains(selected) == true;
+
     /// <summary>Whether the bank evidence excludes a candidate from the revenue alias.</summary>
     public bool WithholdsRevenueComponent(
         FinancialFact selected,
         FinancialConceptAliases.ConceptRef concept
-    ) => WithholdsReportedComponent(selected) || WithholdsFee(selected, concept);
+    ) =>
+        WithholdsReportedComponent(selected)
+        || WithholdsFiledZero(selected)
+        || WithholdsFee(selected, concept);
 
     /// <summary>
     /// Whether the figure is a sum no one filing states (<see cref="BankSplitQuarter"/>). It belongs to the issuer's
@@ -156,18 +176,19 @@ public sealed class BankSumProof
     /// <summary>Whether the inputs of a local revenue calculation can stand for their full filed lines.</summary>
     public bool AcceptsRevenueRemainder(FinancialFact fact)
     {
-        if (fact == null || _noninterest == null)
+        if (fact == null)
             return true;
         if (fact.WorkedOutFrom is { } sources && !sources.All(AcceptsInput))
             return false;
-        return fact.BankParts is not { } parts
+        return _noninterest == null
+            || fact.BankParts is not { } parts
             || AcceptsInterest(parts.NetInterestIncome)
                 && AcceptsNoninterest(parts.NoninterestIncome);
 
         bool AcceptsInput(FinancialFact source) =>
             source.WorkedOutFrom != null || source.BankParts != null
                 ? AcceptsRevenueRemainder(source)
-                : !_noninterest.IsIncompleteHeadline(source);
+                : _noninterest?.IsIncompleteHeadline(source) != true && !WithholdsFiledZero(source);
 
         bool AcceptsInterest(FinancialFact source) =>
             source.WorkedOutFrom is { } earlier
@@ -335,6 +356,7 @@ public sealed class BankSumProof
                         : [.. heldFilings.Where(filing => filing.FiledDate <= day)]
                 ).Periods
         );
+        var zeros = BankFiledZeros.Read(original, components);
         if (
             negative.Count == 0
             && proven.Count == 0
@@ -343,7 +365,9 @@ public sealed class BankSumProof
             && partial.Count == 0
             && components.IsEmpty
         )
-            return dated == null ? None : new([], [], new HashSet<Column>()) { Periods = dated };
+            return dated == null && zeros.IsEmpty
+                ? None
+                : new([], [], new HashSet<Column>()) { Periods = dated, Zeros = zeros };
         return new(
             [.. proven.Select(proof => Stated(evidence, proof.Column, proof.Total)), .. splits],
             refused,
@@ -357,6 +381,7 @@ public sealed class BankSumProof
         )
         {
             Periods = dated,
+            Zeros = zeros,
         };
     }
 

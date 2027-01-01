@@ -2229,6 +2229,9 @@ namespace Equibles.Migrations.Migrations
                     b.Property<decimal>("Denominator")
                         .HasColumnType("numeric");
 
+                    b.Property<bool?>("DepositaryRatioOnly")
+                        .HasColumnType("boolean");
+
                     b.Property<DateOnly>("EffectiveDate")
                         .HasColumnType("date");
 

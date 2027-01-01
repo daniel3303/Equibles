@@ -118,6 +118,17 @@ Two retry shapes appear across the clients; pick by upstream behaviour:
 - **Auth-refresh + retry** (FINRA) — on `401` / `403`, invalidate the cached token / cookie, refresh, retry once.
 - Distinct from the rate-limit retry because the failure mode is "session expired" rather than "too fast".
 
+### New filings during an EDGAR backoff
+
+`SecEdgarClient` retries a 5xx answer or a transport failure with doubling waits, over eight minutes for eight failures. While a departed filer's history pass waits this way, [`DocumentScraper`](../../src/Equibles.Sec.HostedService/DocumentScraper.cs) keeps reading new filings through `SecEdgarClient.RunDuringTransientBackoffs`.
+
+- `FreshFilingPreemption.RunFresh` runs on the waiting flow, at once and then every `DocumentScraper:RecentFeedPollSeconds` (10 when the setting is not positive). Nothing runs in parallel, and full passes never run there.
+- The waiting request keeps its attempts and its waits. It goes out late only when a fresh pass outlasts the wait.
+- The poll and the fresh passes wait out their own failures as usual, and never start a second poll.
+- A failed poll or fresh pass is logged and the request goes on. A host, cycle or caller stop ends both.
+- Rate-limit pauses (a 429, or the 403 threshold page), archive slices and every other caller wait as before.
+- When a fresh pass or poll ran during its download, a filing processor checks again that the filing is not stored yet.
+
 Anything mid-cycle that the upstream guarantees is transient (e.g. a partial JSON response) is converted into a structured error and reported via `ErrorReporter`, not retried into oblivion.
 
 ## Bookkeeping
@@ -215,7 +226,7 @@ The two SEC Financial Facts workers each keep their own ledger.
   - A co-registrant whose member does not state total assets and total liabilities and equity at the report date gets nothing from the filing; a warning names the filing.
   - Company Facts lists such a filing under one registrant's CIK, not always the filer's. The import refuses a filing the company is a co-registrant of, deletes rows an earlier import stored from it, and waits for a shared filing whose cover is not read yet. A company with no stored copy is settled by the filer's copy.
   - `EquityIssuer.FilesAsCoRegistrant` is true while the newest such report is another company's. Its lines then hold a share count and market cap only under a common-share 12(b) title of their own.
-  - Version 28 re-reads every shared 10-Q/10-K once (`XbrlFactExtractionService.RegistrantReplayVersion`) and removes the other companies' rows. Shared 20-F, 40-F and 6-K reports keep the earlier rules.
+  - Version 28 re-reads every captured copy of a shared 10-Q/10-K once (`XbrlFactExtractionService.RegistrantReplayVersion`), also where the other company's copy has no envelope, and removes the other companies' rows. Shared 20-F, 40-F and 6-K reports keep the earlier rules.
   - `Source` is reliable only for rows written after the column was added: older rows default to `CompanyFacts`, which the gate and the cleanup never misread because both consider only consolidated, non-extension rows on a 10-Q/10-K accession.
 - Each SEC cover the sweep reads also stores its 12(b) registrations and share counts as that filing states them (`IssuerCoverEvidence`, see [Modules](modules.md)).
   - Reports read before that existed are read again only when `XbrlFactsExtraction__CoverEvidenceReplayPerCycle` is above `0`, up to that many per cycle, after everything else the cycle does. Only 10-K, 10-Q, 20-F and 40-F reports and their amendments are read, and only of companies with a stored earnings-per-share fact on a share-class axis.

@@ -610,4 +610,29 @@ public class DelayedTradeScheduleTests
         due.Settle.Should().BeFalse("disk retry must not fetch PreviousSession from the venue");
         due.Recheck.Should().BeFalse();
     }
+
+    [Fact]
+    public void Plan_PendingGapWork_IsRetriedHourlyWithoutVenueSettle()
+    {
+        var state = new DelayedTradeMarketState
+        {
+            SettledThroughDate = new DateOnly(2026, 9, 14),
+            LastRecheckDate = new DateOnly(2026, 9, 15),
+            LastSettleAttemptUtc = new DateTime(2026, 9, 15, 7, 0, 0, DateTimeKind.Utc),
+            ClosingPollResolvedDate = new DateOnly(2026, 9, 15),
+            GapWorkPending = true,
+        };
+
+        Plan(Paris, ParisZone, new DateTime(2026, 9, 15, 7, 30, 0, DateTimeKind.Utc), state)
+            .RetryKeptFallback.Should()
+            .BeFalse();
+        var due = Plan(
+            Paris,
+            ParisZone,
+            new DateTime(2026, 9, 15, 8, 0, 0, DateTimeKind.Utc),
+            state
+        );
+        due.RetryKeptFallback.Should().BeTrue();
+        due.Settle.Should().BeFalse();
+    }
 }

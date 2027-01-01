@@ -53,6 +53,24 @@ public class EquityDailyStockPriceRepository : BaseRepository<EquityDailyStockPr
     public IQueryable<EquityDailyStockPrice> GetUnusableAdjustedCloses() =>
         GetAllSeries().Where(price => price.AdjustedClose <= 0m && price.Close > 0m);
 
+    /// <summary>One bar as last committed, locked until the caller's current transaction completes; null once it is gone.</summary>
+    public async Task<EquityDailyStockPrice> GetForUpdate(
+        Guid priceId,
+        CancellationToken cancellationToken = default
+    )
+    {
+        if (!DbContext.Database.IsRelational())
+            return await GetAllSeries()
+                .SingleOrDefaultAsync(price => price.Id == priceId, cancellationToken);
+        if (DbContext.Database.CurrentTransaction == null)
+            throw new InvalidOperationException("GetForUpdate requires an active transaction.");
+        return await GetDbSet()
+            .FromSqlInterpolated(
+                $"""SELECT * FROM "EquityDailyStockPrice" WHERE "Id" = {priceId} FOR UPDATE"""
+            )
+            .SingleOrDefaultAsync(cancellationToken);
+    }
+
     /// <summary>Read native histories by stable listing ID; the result preserves the existing price contract.</summary>
     public IQueryable<EquityDailyStockPrice> GetByListing(Guid listingId) =>
         GetAllSeries().Where(price => price.EquityListingId == listingId);
