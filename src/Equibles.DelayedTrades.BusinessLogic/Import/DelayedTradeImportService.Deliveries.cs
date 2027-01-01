@@ -146,8 +146,7 @@ public partial class DelayedTradeImportService
     private static bool NamesSameFile(
         DelayedTradeImportPartition marker,
         DelayedTradeImportPartition other
-    ) =>
-        marker.FileSha256 == other.FileSha256 && marker.UnreadFileCount == other.UnreadFileCount;
+    ) => marker.FileSha256 == other.FileSha256 && marker.UnreadFileCount == other.UnreadFileCount;
 
     // Keeps the exact file a marker is about to name, under the settle lock and before that marker is written. A disk
     // that refuses it never stops the settle, whose sinks are offered the session from memory; the failure is reported.

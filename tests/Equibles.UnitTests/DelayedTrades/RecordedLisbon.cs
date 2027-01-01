@@ -33,10 +33,8 @@ internal static class RecordedLisbon
             .Where(line => !line.Contains("SYNTH-", StringComparison.Ordinal))
             .Where(line => publishedBy == null || PublishedAt(line) <= publishedBy);
         var csv =
-            string.Join('\n', lines.Take(2).Concat(rows).Concat(extraRows)).Replace(
-                $"{Session:yyyy-MM-dd}",
-                $"{session ?? Session:yyyy-MM-dd}"
-            ) + "\n";
+            string.Join('\n', lines.Take(2).Concat(rows).Concat(extraRows))
+                .Replace($"{Session:yyyy-MM-dd}", $"{session ?? Session:yyyy-MM-dd}") + "\n";
         return TradesFixture.Served(TradesFixture.Zip(csv), window, fetchedAt);
     }
 

@@ -391,11 +391,7 @@ public class DelayedTradeSessionFileStoreTests : IDisposable
             File(1),
             isWhole: true,
             unreadCount: 0,
-            new Dictionary<string, DateTime>
-            {
-                [equitiesUrl] = At(15, 30),
-                [FundsUrl] = At(16, 25),
-            }
+            new Dictionary<string, DateTime> { [equitiesUrl] = At(15, 30), [FundsUrl] = At(16, 25) }
         );
 
         var prints = new Dictionary<string, DateTime> { [equitiesUrl] = At(15, 45) };

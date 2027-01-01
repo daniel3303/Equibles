@@ -411,7 +411,9 @@ public class DelayedTradeSinkDeliveryTests : IDisposable
         await lane.Tick(NextDay.AddHours(2));
 
         _sink.Offers.Should().HaveCount(offers);
-        Errors(db).Should().ContainSingle(error => error.Message.Contains("could not be read back"));
+        Errors(db)
+            .Should()
+            .ContainSingle(error => error.Message.Contains("could not be read back"));
         KeptDeliveries().Should().Be(0);
     }
 
@@ -432,7 +434,10 @@ public class DelayedTradeSinkDeliveryTests : IDisposable
     {
         var db = LisbonDatabase();
         Directory.CreateDirectory(_cacheRoot);
-        await File.WriteAllTextAsync(Path.Combine(_cacheRoot, "sink-deliveries"), "not a directory");
+        await File.WriteAllTextAsync(
+            Path.Combine(_cacheRoot, "sink-deliveries"),
+            "not a directory"
+        );
 
         await SettleDaily(Start(db), fallback: false);
 
