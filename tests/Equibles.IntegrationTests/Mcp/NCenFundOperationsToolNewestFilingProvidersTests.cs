@@ -31,6 +31,7 @@ public class NCenFundOperationsToolNewestFilingProvidersTests : IDisposable
             new NCenFilingRepository(_dbContext),
             new EquityIssuerRepository(_dbContext),
             new FundSeriesRepository(_dbContext),
+            NCenTestReader.Create(_dbContext),
             errorManager: null,
             NullLogger<NCenTools>.Instance
         );

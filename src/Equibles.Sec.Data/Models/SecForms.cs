@@ -16,6 +16,10 @@ public enum SecFormFamily
     Ownership,
     Offering,
     Fund,
+    Transition,
+
+    /// <summary>An issuer withdraws a class from its exchange or ends its registration or reporting.</summary>
+    Deregistration,
 }
 
 /// <summary>An SEC form the platform recognizes. Its EDGAR form string is the type's display name.</summary>
@@ -52,6 +56,45 @@ public static class SecForms
         new(DocumentType.TenKa, SecFormFamily.Periodic, DocumentType.TenK),
         new(DocumentType.TenQ, SecFormFamily.Periodic),
         new(DocumentType.TenQa, SecFormFamily.Periodic, DocumentType.TenQ),
+        // A transition report names the source of a fact without establishing a regular
+        // year or quarter. Company Facts carries it even when no document is requested.
+        new(DocumentType.TenKT, SecFormFamily.Transition, SyncedByDefault: false),
+        new(
+            DocumentType.TenKTa,
+            SecFormFamily.Transition,
+            DocumentType.TenKT,
+            SyncedByDefault: false
+        ),
+        new(DocumentType.TenQT, SecFormFamily.Transition, SyncedByDefault: false),
+        new(
+            DocumentType.TenQTa,
+            SecFormFamily.Transition,
+            DocumentType.TenQT,
+            SyncedByDefault: false
+        ),
+        // Retired report forms, for a caller that asks for old filings by form. No filer makes them any more, so
+        // syncing them would only add requests that find nothing.
+        new(DocumentType.TenK405, SecFormFamily.Periodic, SyncedByDefault: false),
+        new(
+            DocumentType.TenK405a,
+            SecFormFamily.Periodic,
+            DocumentType.TenK405,
+            SyncedByDefault: false
+        ),
+        new(DocumentType.TenKsb, SecFormFamily.Periodic, SyncedByDefault: false),
+        new(
+            DocumentType.TenKsba,
+            SecFormFamily.Periodic,
+            DocumentType.TenKsb,
+            SyncedByDefault: false
+        ),
+        new(DocumentType.TenQsb, SecFormFamily.Periodic, SyncedByDefault: false),
+        new(
+            DocumentType.TenQsba,
+            SecFormFamily.Periodic,
+            DocumentType.TenQsb,
+            SyncedByDefault: false
+        ),
         new(DocumentType.TwentyF, SecFormFamily.Periodic),
         new(DocumentType.TwentyFa, SecFormFamily.Periodic, DocumentType.TwentyF),
         new(DocumentType.FortyF, SecFormFamily.Periodic),
@@ -113,6 +156,35 @@ public static class SecForms
         new(DocumentType.LateTwentyF, SecFormFamily.LateFilingNotice),
         // An ARS is a PDF; the scraper stores it as the reader's original beside its extracted text.
         new(DocumentType.AnnualReportToHolders, SecFormFamily.AnnualReportToHolders),
+        // Read only where configuration asks for them, to complete a departed company's history.
+        new(DocumentType.Form25, SecFormFamily.Deregistration, SyncedByDefault: false),
+        new(
+            DocumentType.Form25A,
+            SecFormFamily.Deregistration,
+            DocumentType.Form25,
+            SyncedByDefault: false
+        ),
+        new(DocumentType.Form15Section12B, SecFormFamily.Deregistration, SyncedByDefault: false),
+        new(
+            DocumentType.Form15Section12Ba,
+            SecFormFamily.Deregistration,
+            DocumentType.Form15Section12B,
+            SyncedByDefault: false
+        ),
+        new(DocumentType.Form15Section12G, SecFormFamily.Deregistration, SyncedByDefault: false),
+        new(
+            DocumentType.Form15Section12Ga,
+            SecFormFamily.Deregistration,
+            DocumentType.Form15Section12G,
+            SyncedByDefault: false
+        ),
+        new(DocumentType.Form15Section15D, SecFormFamily.Deregistration, SyncedByDefault: false),
+        new(
+            DocumentType.Form15Section15Da,
+            SecFormFamily.Deregistration,
+            DocumentType.Form15Section15D,
+            SyncedByDefault: false
+        ),
         new(DocumentType.FormThree, SecFormFamily.Ownership),
         new(DocumentType.FormThreeA, SecFormFamily.Ownership, DocumentType.FormThree),
         new(DocumentType.FormFour, SecFormFamily.Ownership),

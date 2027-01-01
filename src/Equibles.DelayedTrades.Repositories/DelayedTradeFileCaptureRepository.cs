@@ -28,6 +28,77 @@ public class DelayedTradeFileCaptureRepository(EquiblesFinancialDbContext dbCont
                 cancellationToken
             );
 
+    // Distinct session dates intraday polls saw prints of in [fromDate, beforeDate), oldest first.
+    // Bounded by FetchedAtUtc >= fromDate - 1d so Postgres stays on the (MarketCode, FetchedAtUtc) index.
+    public async Task<IReadOnlyList<DateOnly>> GetSessionsSeenIntraday(
+        string marketCode,
+        DateOnly fromDate,
+        DateOnly beforeDate,
+        CancellationToken cancellationToken = default
+    )
+    {
+        var sinceUtc = fromDate.AddDays(-1).ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc);
+        return await GetByMarket(marketCode)
+            .Where(row =>
+                row.FetchedAtUtc >= sinceUtc
+                && row.Window == DelayedTradeWindow.CurrentSession
+                && row.Outcome == DelayedTradeFetchOutcome.Served
+                && row.SessionDate != null
+                && row.SessionDate >= fromDate
+                && row.SessionDate < beforeDate
+            )
+            .Select(row => row.SessionDate.Value)
+            .Distinct()
+            .OrderBy(date => date)
+            .ToListAsync(cancellationToken);
+    }
+
+    // Distinct URLs served in the CurrentSession window since fromDate - 1d, used to recognise fallback-sourced
+    // markers without hardcoding a single venue's URL shape.
+    public async Task<HashSet<string>> GetCurrentSessionUrls(
+        string marketCode,
+        DateOnly fromDate,
+        CancellationToken cancellationToken = default
+    )
+    {
+        var sinceUtc = fromDate.AddDays(-1).ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc);
+        var urls = await GetByMarket(marketCode)
+            .Where(row =>
+                row.FetchedAtUtc >= sinceUtc
+                && row.Window == DelayedTradeWindow.CurrentSession
+                && row.Outcome == DelayedTradeFetchOutcome.Served
+            )
+            .Select(row => row.SourceUrl)
+            .Distinct()
+            .ToListAsync(cancellationToken);
+        return urls.ToHashSet(StringComparer.Ordinal);
+    }
+
+    // The current-session files a source served with prints of the session, the evidence a stored reading is checked
+    // against. A session's files are fetched from a day before it at the earliest, which keeps the read on the
+    // market's fetch-time index.
+    public async Task<HashSet<(string SourceUrl, string Sha256)>> GetServedSessionFiles(
+        string marketCode,
+        string sourceKey,
+        string locationCode,
+        DateOnly sessionDate,
+        CancellationToken cancellationToken = default
+    )
+    {
+        var files = await PartCaptures(marketCode, sessionDate)
+            .Where(row =>
+                row.SourceKey == sourceKey
+                && row.LocationCode == locationCode
+                && row.Outcome == DelayedTradeFetchOutcome.Served
+                && row.Rows > 0
+                && row.Sha256 != null
+            )
+            .Select(row => new { row.SourceUrl, row.Sha256 })
+            .Distinct()
+            .ToListAsync(cancellationToken);
+        return files.Select(file => (file.SourceUrl, file.Sha256)).ToHashSet();
+    }
+
     // Whether the venue served this file of the window with prints of the session: a later answer that the file is
     // missing is then a failed read, never a session in which nothing traded.
     public Task<bool> HasServedFileOfSession(

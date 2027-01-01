@@ -99,7 +99,12 @@ public class StatusControllerDataTests : IDisposable
             Substitute.For<IFlashMessage>(),
             configuration,
             _dbContext,
-            dataCountService,
+            new StatusCountService(
+                _dbContext,
+                dataCountService,
+                errorRepository,
+                Substitute.For<ILogger<StatusCountService>>()
+            ),
             new ActivityFeedBroadcaster(),
             Microsoft.Extensions.Options.Options.Create(
                 new Equibles.Integrations.EquiblesApi.Configuration.EquiblesApiOptions
@@ -120,11 +125,11 @@ public class StatusControllerDataTests : IDisposable
         var result = await controller.Data();
 
         var json = result.Should().BeOfType<JsonResult>().Subject;
-        // The Json() body is an anonymous object — read DataCounts as a Dictionary<string,int>.
+        // The Json() body is an anonymous object — read DataCounts as a Dictionary<string,long?>.
         // Any rename of these keys silently breaks the operator dashboard.
         var bodyType = json.Value!.GetType();
         var dataCounts =
-            (IDictionary<string, int>)bodyType.GetProperty("DataCounts")!.GetValue(json.Value)!;
+            (IDictionary<string, long?>)bodyType.GetProperty("DataCounts")!.GetValue(json.Value)!;
         dataCounts.Should().ContainKey("StockCount");
         dataCounts.Should().ContainKey("DocumentCount");
         dataCounts.Should().ContainKey("CboeVixDailyCount");

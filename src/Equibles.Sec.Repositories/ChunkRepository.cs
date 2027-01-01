@@ -17,13 +17,17 @@ public class ChunkRepository : BaseRepository<Chunk>
     // happily runs the chunk search for minutes after the aggregator has
     // already returned Empty, pinning the Npgsql connection (issue #1026).
     private const int HybridSearchCommandTimeoutSeconds = 5;
-    private const int ScopedFallbackCommandTimeoutSeconds = 3;
+    private const int ScopedFallbackDeadlineSeconds = 3;
+    private const int ScopedFallbackCommandTimeoutSeconds = 5;
 
     // Bounds the length of search text, far above any real search: ranked text is read as query
     // syntax, and words past the bound are ignored rather than refused.
     public const int MaxSearchTextLength = 500;
 
     private readonly int _maximumCandidateCount = ChunkRankedScope.MaximumCandidateCount;
+    private readonly TimeSpan _scopedFallbackDeadline = TimeSpan.FromSeconds(
+        ScopedFallbackDeadlineSeconds
+    );
 
     public ChunkRepository(EquiblesFinancialDbContext dbContext)
         : base(dbContext) { }
@@ -35,6 +39,13 @@ public class ChunkRepository : BaseRepository<Chunk>
         _maximumCandidateCount = maximumCandidateCount;
     }
 
+    // A shorter fallback deadline lets unit tests exercise the linked timeout without waiting seconds.
+    internal ChunkRepository(EquiblesFinancialDbContext dbContext, TimeSpan scopedFallbackDeadline)
+        : base(dbContext)
+    {
+        _scopedFallbackDeadline = scopedFallbackDeadline;
+    }
+
     public IQueryable<Chunk> GetUnembeddedChunks(bool archive) =>
         GetAll()
             .Where(c =>
@@ -42,6 +53,22 @@ public class ChunkRepository : BaseRepository<Chunk>
                 && DbContext.Set<SecArchiveDocument>().Any(a => a.DocumentId == c.DocumentId)
                     == archive
             );
+
+    // Keep document ownership out of both id reads so the chunk and embedding indexes suffice.
+    // The caller rechecks ownership and missing embeddings when loading the selected rows.
+    public IQueryable<Chunk> ChunksAfter(Guid? after) =>
+        after is { } id
+            ? GetAll().Where(c => c.Id.CompareTo(id) > 0)
+            : GetAll().Where(c => c.Id.CompareTo(Guid.Empty) >= 0);
+
+    public IQueryable<Guid> MissingEmbeddingIds(Guid? after, Guid? through)
+    {
+        var range = ChunksAfter(after);
+        if (through is { } end)
+            range = range.Where(c => c.Id.CompareTo(end) <= 0);
+
+        return range.Where(c => !c.Embeddings.Any()).OrderBy(c => c.Id).Select(c => c.Id);
+    }
 
     // virtual: unit tests stub the search seam by subclassing (no BM25 index in a unit run).
     // commandTimeoutSeconds overrides the default statement budget for this one call — the
@@ -62,7 +89,38 @@ public class ChunkRepository : BaseRepository<Chunk>
         int? commandTimeoutSeconds = null,
         CancellationToken cancellationToken = default
     ) =>
+        HybridSearch(
+            fund: null,
+            searchText,
+            maxResults,
+            ticker,
+            excludeTickers,
+            documentId,
+            documentTypes,
+            startDate,
+            endDate,
+            conjunctive,
+            commandTimeoutSeconds,
+            cancellationToken
+        );
+
+    // The same search among the passages one fund's search may return; a null fund leaves it open.
+    public virtual Task<List<Chunk>> HybridSearch(
+        FundPassageScope fund,
+        string searchText,
+        int maxResults,
+        string ticker = null,
+        IReadOnlyCollection<string> excludeTickers = null,
+        Guid? documentId = null,
+        IReadOnlyCollection<DocumentType> documentTypes = null,
+        DateOnly? startDate = null,
+        DateOnly? endDate = null,
+        bool conjunctive = true,
+        int? commandTimeoutSeconds = null,
+        CancellationToken cancellationToken = default
+    ) =>
         SearchIndex(
+            fund,
             ParadeDbJsonQuery.Parse(
                 BoundSearchText(searchText),
                 lenient: true,
@@ -79,7 +137,7 @@ public class ChunkRepository : BaseRepository<Chunk>
             cancellationToken
         );
 
-    private static string BoundSearchText(string searchText)
+    internal static string BoundSearchText(string searchText)
     {
         if (searchText == null || searchText.Length <= MaxSearchTextLength)
             return searchText;
@@ -105,7 +163,35 @@ public class ChunkRepository : BaseRepository<Chunk>
         int? commandTimeoutSeconds = null,
         CancellationToken cancellationToken = default
     ) =>
+        PhraseSearch(
+            fund: null,
+            phrase,
+            maxResults,
+            ticker,
+            excludeTickers,
+            documentId,
+            documentTypes,
+            startDate,
+            endDate,
+            commandTimeoutSeconds,
+            cancellationToken
+        );
+
+    public virtual Task<List<Chunk>> PhraseSearch(
+        FundPassageScope fund,
+        string phrase,
+        int maxResults,
+        string ticker = null,
+        IReadOnlyCollection<string> excludeTickers = null,
+        Guid? documentId = null,
+        IReadOnlyCollection<DocumentType> documentTypes = null,
+        DateOnly? startDate = null,
+        DateOnly? endDate = null,
+        int? commandTimeoutSeconds = null,
+        CancellationToken cancellationToken = default
+    ) =>
         SearchIndex(
+            fund,
             PhraseClause(phrase),
             maxResults,
             ticker,
@@ -148,6 +234,7 @@ public class ChunkRepository : BaseRepository<Chunk>
         ParadeDbJsonQuery.Term(nameof(Chunk.Ticker), ticker.ToLowerInvariant());
 
     private async Task<List<Chunk>> SearchIndex(
+        FundPassageScope fund,
         ParadeDbJsonQuery textClause,
         int maxResults,
         string ticker,
@@ -170,14 +257,27 @@ public class ChunkRepository : BaseRepository<Chunk>
         // DocumentType (single-token enum values) is indexed lowercased; a term set is an
         // exact, untokenized match, so the filter value must be lowercased to line up with
         // the indexed token. Ticker takes TickerClause. DocumentId is a UUID and matches
-        // as-is. A venue symbol filters by its issuer's documents instead, as many as a US
+        // as-is. A symbol of one exact listing filters by its issuer's documents instead, as many as a US
         // filer's when the issuer also presents a US line, because their chunks carry
         // whichever presentation ticker they were cut under.
-        if (ticker != null && !DocumentTickerQueryExtensions.IsVenueSymbol(ticker))
+        if (ticker != null && !DocumentTickerQueryExtensions.ScopesByDocument(ticker))
             clauses.Add(TickerClause(ticker));
 
         if (documentId.HasValue)
             clauses.Add(ParadeDbJsonQuery.TermSet(nameof(Chunk.DocumentId), documentId.Value));
+
+        // A fund's own passages are few and known, so the index ranks those alone.
+        if (fund?.OwnChunkIds is { } ownChunkIds)
+        {
+            if (ownChunkIds.Count == 0)
+                return [];
+            clauses.Add(
+                ParadeDbJsonQuery.TermSet(
+                    nameof(Chunk.Id),
+                    ownChunkIds.Select(id => (object)id).ToArray()
+                )
+            );
+        }
 
         // Term sets filter without adding metadata relevance scores to the text ranking.
         if (documentTypes is { Count: > 0 })
@@ -201,16 +301,16 @@ public class ChunkRepository : BaseRepository<Chunk>
         deadline.CancelAfter(TimeSpan.FromSeconds(timeoutSeconds));
         try
         {
-            if (ticker != null && DocumentTickerQueryExtensions.IsVenueSymbol(ticker))
+            if (ticker != null && DocumentTickerQueryExtensions.ScopesByDocument(ticker))
             {
-                var venueDocuments = await DbContext
+                var listingDocuments = await DbContext
                     .Set<Document>()
                     .ForListingSymbol(ticker, DbContext)
                     .Select(document => (object)document.Id)
                     .ToArrayAsync(deadline.Token);
-                if (venueDocuments.Length == 0)
+                if (listingDocuments.Length == 0)
                     return [];
-                clauses.Add(ParadeDbJsonQuery.TermSet(nameof(Chunk.DocumentId), venueDocuments));
+                clauses.Add(ParadeDbJsonQuery.TermSet(nameof(Chunk.DocumentId), listingDocuments));
             }
             var dateFilter = ChunkDateScope.IndexFilter(startDate, endDate);
             if (dateFilter != null)
@@ -247,6 +347,7 @@ public class ChunkRepository : BaseRepository<Chunk>
                 DbContext,
                 query,
                 maxResults,
+                fund,
                 ticker,
                 startDate,
                 endDate,
@@ -297,7 +398,30 @@ public class ChunkRepository : BaseRepository<Chunk>
     // large filer's whole corpus. It is never used for an UNSCOPED search, because generating
     // tsvectors over the whole Chunk table would recreate the very unbounded work this degrade
     // exists to avoid - hence the refusal in BuildScopedFallbackQuery rather than a silent scan.
+    public virtual Task<List<Chunk>> HybridSearchScopedFallback(
+        string searchText,
+        int maxResults,
+        string ticker = null,
+        Guid? documentId = null,
+        IReadOnlyCollection<DocumentType> documentTypes = null,
+        DateOnly? startDate = null,
+        DateOnly? endDate = null,
+        CancellationToken cancellationToken = default
+    ) =>
+        HybridSearchScopedFallback(
+            fund: null,
+            searchText,
+            maxResults,
+            ticker,
+            documentId,
+            documentTypes,
+            startDate,
+            endDate,
+            cancellationToken
+        );
+
     public virtual async Task<List<Chunk>> HybridSearchScopedFallback(
+        FundPassageScope fund,
         string searchText,
         int maxResults,
         string ticker = null,
@@ -310,24 +434,57 @@ public class ChunkRepository : BaseRepository<Chunk>
     {
         var originalTimeout = DbContext.Database.GetCommandTimeout();
         DbContext.Database.SetCommandTimeout(ScopedFallbackCommandTimeoutSeconds);
+        var stopwatch = Stopwatch.StartNew();
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(_scopedFallbackDeadline);
         try
         {
-            return await BuildScopedFallbackQuery(
-                    searchText,
-                    maxResults,
-                    ticker,
-                    documentId,
-                    documentTypes,
-                    startDate,
-                    endDate
+            var query = BuildScopedFallbackQuery(
+                searchText,
+                maxResults,
+                ticker,
+                documentId,
+                documentTypes,
+                startDate,
+                endDate,
+                fund
+            );
+            return await ExecuteScopedFallbackQuery(query, deadline.Token);
+        }
+        catch (OperationCanceledException exception)
+            when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new ChunkSearchTimeoutException(
+                "Scoped full-text fallback search timed out.",
+                exception
+            );
+        }
+        catch (Exception exception)
+            when (exception is not OperationCanceledException
+                && !cancellationToken.IsCancellationRequested
+                && IsStatementTimeout(
+                    exception,
+                    stopwatch.Elapsed,
+                    ScopedFallbackCommandTimeoutSeconds
                 )
-                .ToListAsync(cancellationToken);
+            )
+        {
+            throw new ChunkSearchTimeoutException(
+                "Scoped full-text fallback search timed out.",
+                exception
+            );
         }
         finally
         {
             DbContext.Database.SetCommandTimeout(originalTimeout);
         }
     }
+
+    // virtual: unit tests stub query execution without a database to pin deadline/timeout translation.
+    protected virtual Task<List<Chunk>> ExecuteScopedFallbackQuery(
+        IQueryable<Chunk> query,
+        CancellationToken cancellationToken
+    ) => query.ToListAsync(cancellationToken);
 
     internal IQueryable<Chunk> BuildScopedFallbackQuery(
         string searchText,
@@ -336,7 +493,8 @@ public class ChunkRepository : BaseRepository<Chunk>
         Guid? documentId = null,
         IReadOnlyCollection<DocumentType> documentTypes = null,
         DateOnly? startDate = null,
-        DateOnly? endDate = null
+        DateOnly? endDate = null,
+        FundPassageScope fund = null
     )
     {
         // The scope is the whole safety argument for this query, so an unscoped call is refused
@@ -357,11 +515,15 @@ public class ChunkRepository : BaseRepository<Chunk>
         if (!string.IsNullOrWhiteSpace(ticker))
         {
             var normalizedTicker = ticker.ToUpperInvariant();
-            var documents = DbContext
-                .Set<Document>()
-                .ForListingSymbol(ticker, DbContext)
-                .Select(document => document.Id);
-            query = DocumentTickerQueryExtensions.IsVenueSymbol(ticker)
+            var scopedDocuments = DbContext.Set<Document>().ForListingSymbol(ticker, DbContext);
+            // Push the filing-date window into the document subquery so PostgreSQL narrows the
+            // DocumentId set before evaluating to_tsvector over chunks.
+            if (startDate is { } windowStart)
+                scopedDocuments = scopedDocuments.Where(d => d.ReportingDate >= windowStart);
+            if (endDate is { } windowEnd)
+                scopedDocuments = scopedDocuments.Where(d => d.ReportingDate <= windowEnd);
+            var documents = scopedDocuments.Select(document => document.Id);
+            query = DocumentTickerQueryExtensions.ScopesByDocument(ticker)
                 ? query.Where(c => documents.Contains(c.DocumentId))
                 : query.Where(c =>
                     c.Ticker == normalizedTicker && documents.Contains(c.DocumentId)
@@ -370,6 +532,9 @@ public class ChunkRepository : BaseRepository<Chunk>
 
         if (documentId.HasValue)
             query = query.Where(c => c.DocumentId == documentId.Value);
+
+        if (fund != null)
+            query = fund.Apply(query, DbContext);
 
         query = query.Where(c =>
             EF.Functions.ToTsVector("english", c.Content)
@@ -383,11 +548,15 @@ public class ChunkRepository : BaseRepository<Chunk>
         }
 
         // Match the primary search path's filing-date source of truth; the denormalized chunk
-        // date can trail a corrected parent document date.
-        if (startDate is { } windowStart)
-            query = query.Where(c => c.Document.ReportingDate >= windowStart);
-        if (endDate is { } windowEnd)
-            query = query.Where(c => c.Document.ReportingDate <= windowEnd);
+        // date can trail a corrected parent document date. Ticker-scoped queries already push
+        // these bounds into the document subquery above.
+        if (string.IsNullOrWhiteSpace(ticker))
+        {
+            if (startDate is { } windowStart)
+                query = query.Where(c => c.Document.ReportingDate >= windowStart);
+            if (endDate is { } windowEnd)
+                query = query.Where(c => c.Document.ReportingDate <= windowEnd);
+        }
 
         return query
             .OrderByDescending(c => c.Document.ReportingDate)

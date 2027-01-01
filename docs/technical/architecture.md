@@ -63,7 +63,7 @@ Data (entities) → Repositories (IQueryable) → Managers (write paths) → Con
 
 - Single migrations assembly: [`src/Equibles.Migrations`](../../src/Equibles.Migrations).
 - Every host passes `migrationsAssembly: typeof(Equibles.Migrations.DesignTimeDbContextFactory).Assembly` when calling `AddEquiblesFinancialDbContext`.
-- Migrations apply on host startup via `await dbContext.Database.MigrateAsync()` with a 1-hour command timeout for index rebuilds.
+- Migrations apply before anything reads the database: in the compose `migrate` service, or at the Web host's start where there is none. See [Migrations → Applying migrations](migrations.md#applying-migrations).
 - The Npgsql provider is configured with `UseVector()` (pgvector), `UseParadeDb()` (BM25 / `pg_search`), `UseQuerySplittingBehavior(SplitQuery)`, and lazy-loading proxies.
 
 ## Smart enums

@@ -73,7 +73,10 @@ public class FinancialFactsToolsBuildComparisonRowsNotFoundSkipTests
             "BuildComparisonRows",
             BindingFlags.NonPublic | BindingFlags.Static
         );
-        var result = method!.Invoke(null, [requested, stockByTicker, bestByStock]);
+        var result = method!.Invoke(
+            null,
+            [requested, stockByTicker, bestByStock, new HashSet<Guid>()]
+        );
 
         var skipped = (List<string>)result.GetType().GetField("Item2").GetValue(result);
         var rows = (IList)result.GetType().GetField("Item1").GetValue(result);

@@ -1,7 +1,10 @@
+using System.Diagnostics;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.Holdings.Data.Models;
 using FluentAssertions;
+using Microsoft.EntityFrameworkCore;
 using Npgsql;
+using NpgsqlTypes;
 using Xunit;
 
 namespace Equibles.IntegrationTests.Helpers;
@@ -25,14 +28,68 @@ public class ParadeDbFixtureVisibilityTests(ParadeDbFixture fixture) : IAsyncLif
     }
 
     [Fact]
-    public async Task SettleForIndexOnlyReadsAsync_MarksSeededTablesAllVisible()
+    public async Task FlushEarlierCommitsAsync_CoversAsyncSeedCommit()
+    {
+        var inserted = await SeedHoldings();
+        await using var connection = new NpgsqlConnection(fixture.ConnectionString);
+        await connection.OpenAsync();
+
+        var flushed = await ParadeDbFixture.FlushEarlierCommitsAsync(connection);
+
+        flushed.Should().BeGreaterThanOrEqualTo(inserted);
+    }
+
+    [Fact]
+    public async Task SettleForIndexOnlyReadsAsync_FlushesAsyncSeedBeforeVacuum()
     {
         await SeedHoldings();
 
-        await fixture.SettleForIndexOnlyReadsAsync("InstitutionalHolding");
+        var statements = new List<string>();
+        using (var trace = new Activity("SettleForIndexOnlyReads").Start())
+        using (
+            var listener = new ActivityListener
+            {
+                ShouldListenTo = source => source.Name == "Npgsql",
+                Sample = (ref ActivityCreationOptions<ActivityContext> options) =>
+                    options.Parent == trace.Context
+                        ? ActivitySamplingResult.AllData
+                        : ActivitySamplingResult.None,
+                ActivityStopped = activity =>
+                {
+                    if (
+                        activity.Parent == trace
+                        && activity.GetTagItem("db.query.text") is string sql
+                    )
+                        statements.Add(sql);
+                },
+            }
+        )
+        {
+            ActivitySource.AddActivityListener(listener);
+            await fixture.SettleForIndexOnlyReadsAsync("InstitutionalHolding");
+        }
 
-        await using var connection = new NpgsqlConnection(fixture.ConnectionString);
+        statements
+            .SkipLast(1)
+            .Should()
+            .Equal(
+                "SET synchronous_commit = on;",
+                "SELECT pg_catalog.pg_logical_emit_message(false, 'test-settle', ''::text, true);",
+                "SELECT pg_catalog.pg_current_wal_flush_lsn();",
+                "VACUUM (FREEZE, DISABLE_PAGE_SKIPPING) \"InstitutionalHolding\";",
+                "ANALYZE \"InstitutionalHolding\";"
+            );
+        statements.Last().Should().Contain("relallvisible");
+
+        var settings = new NpgsqlConnectionStringBuilder(fixture.ConnectionString)
+        {
+            Pooling = false,
+        };
+        await using var connection = new NpgsqlConnection(settings.ConnectionString);
         await connection.OpenAsync();
+        await using var show = new NpgsqlCommand("SHOW synchronous_commit;", connection);
+        (await show.ExecuteScalarAsync()).Should().Be("off");
+
         await using var check = new NpgsqlCommand(
             """
             SELECT relpages > 0 AND relallvisible = relpages
@@ -110,7 +167,7 @@ public class ParadeDbFixtureVisibilityTests(ParadeDbFixture fixture) : IAsyncLif
         }
     }
 
-    private async Task SeedHoldings(bool includeFilings = false)
+    private async Task<NpgsqlLogSequenceNumber> SeedHoldings(bool includeFilings = false)
     {
         await using var context = fixture.CreateDbContext();
         EquityIssuer issuer = Equibles.TestSupport.EquityIssuerSeed.Create(
@@ -168,6 +225,15 @@ public class ParadeDbFixtureVisibilityTests(ParadeDbFixture fixture) : IAsyncLif
                     }
                 );
         }
+        await context.Database.OpenConnectionAsync();
+        await using var transaction = await context.Database.BeginTransactionAsync();
+        await context.Database.ExecuteSqlRawAsync("SET LOCAL synchronous_commit = off;");
         await context.SaveChangesAsync();
+        await transaction.CommitAsync();
+        await using var insert = new NpgsqlCommand(
+            "SELECT pg_catalog.pg_current_wal_insert_lsn();",
+            (NpgsqlConnection)context.Database.GetDbConnection()
+        );
+        return (NpgsqlLogSequenceNumber)await insert.ExecuteScalarAsync();
     }
 }

@@ -7,6 +7,7 @@ using Equibles.Holdings.Data.Models;
 using Equibles.Holdings.HostedService.Models;
 using Equibles.Holdings.HostedService.Services;
 using Equibles.IntegrationTests.Helpers;
+using Equibles.Worker.Steps;
 using FluentAssertions;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
@@ -372,6 +373,56 @@ public class SplitBasisHoldingRepairServiceTests : IAsyncLifetime
         var rows = await Reload();
         rows[lateCount.Id].Shares.Should().Be(542_974);
         rows[lateValue.Id].FiledValue.Should().Be(1_159_640_600);
+    }
+
+    [Fact]
+    public async Task Repair_StoppedBetweenBatches_ResumesAfterTheLastStoredBatch()
+    {
+        var (lateCount, _, _) = await SeedBroadcomQuarter(
+            splitId: Guid.Parse("ffffffff-ffff-ffff-ffff-ffffffffffff")
+        );
+        await SeedSplitsWithoutPositions(2);
+        SplitBasisHoldingRepairService Service() =>
+            new(
+                CreateScopeFactory(),
+                _priceProvider,
+                Substitute.For<ILogger<SplitBasisHoldingRepairService>>()
+            )
+            {
+                SplitsPerBatch = 1,
+            };
+        var places = new List<string>();
+        using var stop = new CancellationTokenSource();
+        var first = new WorkerStepRun(
+            null,
+            Guid.NewGuid(),
+            place =>
+            {
+                places.Add(place);
+                stop.Cancel();
+                return Task.CompletedTask;
+            }
+        );
+
+        await FluentActions
+            .Awaiting(() => Service().Repair(first, stop.Token))
+            .Should()
+            .ThrowAsync<OperationCanceledException>();
+        var resumed = new WorkerStepRun(
+            places.Single(),
+            Guid.NewGuid(),
+            place =>
+            {
+                places.Add(place);
+                return Task.CompletedTask;
+            }
+        );
+        var corrected = await Service().Repair(resumed, CancellationToken.None);
+
+        corrected.Should().Be(2);
+        places.Should().OnlyHaveUniqueItems("a stored batch is never read twice");
+        places[^1].Should().BeNull("a finished sweep starts the next one from the top");
+        (await Reload())[lateCount.Id].Shares.Should().Be(542_974);
     }
 
     // The sweep reruns at every worker start, and one candidate read per split was about 12,000 round trips. A group of

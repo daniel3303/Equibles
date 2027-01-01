@@ -1,17 +1,34 @@
+using System.Transactions;
 using Equibles.Data;
+using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.Data;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
 using Equibles.Sec.FinancialFacts.Data.Statements;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Equibles.Sec.FinancialFacts.Repositories;
 
 public class FinancialFactRepository : BaseRepository<FinancialFact>
 {
+    private readonly FinancialConceptCatalog _catalog;
+    private DateOnly? _knownOn;
+
+    internal FinancialConceptCatalog Catalog => _catalog;
+
     public FinancialFactRepository(EquiblesFinancialDbContext dbContext)
         : base(dbContext) { }
 
-    private DateOnly? _knownOn;
+    [ActivatorUtilitiesConstructor]
+    public FinancialFactRepository(
+        EquiblesFinancialDbContext dbContext,
+        FinancialConceptCatalog catalog = null
+    )
+        : base(dbContext)
+    {
+        _catalog = catalog;
+    }
 
     /// <summary>
     /// A copy of this repository whose every read holds only the facts filed on or before
@@ -61,6 +78,9 @@ public class FinancialFactRepository : BaseRepository<FinancialFact>
         var statements = DbContext.Set<ReportedFinancialStatement>().AsQueryable();
         return _knownOn is { } day ? statements.Where(s => s.FiledDate <= day) : statements;
     }
+
+    internal IQueryable<EsefTaxonomyRead> GetEsefTaxonomyReads() =>
+        DbContext.Set<EsefTaxonomyRead>();
 
     public IQueryable<FinancialFact> GetByIssuerId(Guid issuerId)
     {
@@ -117,8 +137,8 @@ public class FinancialFactRepository : BaseRepository<FinancialFact>
         return Withheld(GetByIssuerIds(issuerIds).Where(f => f.DimensionsKey == ""), lines);
     }
 
-    // The consolidated read gates: an IFRS cost of sales a by-nature statement states, and an
-    // operating income a filing tagged with its own expense total (OperatingIncomeMistag). Each
+    // The consolidated read gates check presentation of IFRS cost of sales, mis-tagged operating
+    // income and source evidence for balances reported to a regulator. Each
     // is a hashed subplan over the issuers' candidate rows. The operating-income verdict is asked
     // only of an operating-income row (a CASE, which Postgres evaluates lazily), so a batch
     // reading P/E never builds it (41 to 45 ms on prod, 44 ms ungated), and a 500-issuer batch
@@ -146,12 +166,34 @@ public class FinancialFactRepository : BaseRepository<FinancialFact>
         }
         if (Concerns(lines, OperatingIncomeMistag.CanRefuse))
         {
-            var incomeIds = OperatingIncomeMistag.IncomeConceptIds(GetConcepts());
-            var mistagged = OperatingIncomeMistag.Ids(consolidated, GetAll(), GetConcepts());
-            // A conditional, not `!A || B`: EF translates that to the OR the query translation test
-            // forbids, and only the CASE is pinned there.
+            // Keep `f.Id NOT IN (SubPlan)` behind a CASE (not `!A || B`, which EF translates to
+            // the OR the query translation test forbids) so outer `f` retains its Index Only Scan
+            // on IX_FinancialFact_IssuerConceptPeriod. When the catalog snapshot is warm, binding
+            // concrete uuid[] ids avoids the concept subqueries and lets the verdict probe `all`
+            // directly instead of repeating the batch issuer array filter.
+            if (TryGetOperatingIncomeMistagConceptIds(out var conceptIds))
+            {
+                var incomeIds = conceptIds.IncomeIds;
+                var mistagged = OperatingIncomeMistag.Ids(consolidated, GetAll(), conceptIds);
+                facts = facts.Where(f =>
+                    incomeIds.Contains(f.FinancialConceptId) ? !mistagged.Contains(f.Id) : true
+                );
+            }
+            else
+            {
+                var incomeIds = OperatingIncomeMistag.IncomeConceptIds(GetConcepts());
+                var mistagged = OperatingIncomeMistag.Ids(consolidated, GetAll(), GetConcepts());
+                facts = facts.Where(f =>
+                    incomeIds.Contains(f.FinancialConceptId) ? !mistagged.Contains(f.Id) : true
+                );
+            }
+        }
+        if (Concerns(lines, RegulatorBalances.IsReserved))
+        {
+            var reserved = RegulatorBalances.ConceptIds(GetConcepts());
+            var admitted = RegulatorBalances.AdmittedIds(consolidated, GetConcepts());
             facts = facts.Where(f =>
-                incomeIds.Contains(f.FinancialConceptId) ? !mistagged.Contains(f.Id) : true
+                reserved.Contains(f.FinancialConceptId) ? admitted.Contains(f.Id) : true
             );
         }
         return facts;
@@ -163,9 +205,18 @@ public class FinancialFactRepository : BaseRepository<FinancialFact>
         Func<FactTaxonomy, string, bool> canWithhold
     ) => lines is not { Count: > 0 } || lines.Any(line => canWithhold(line.Taxonomy, line.Tag));
 
-    private IQueryable<Guid> WithheldIds(IQueryable<FinancialFact> consolidated) =>
-        ByNatureCostOfSalesIds(consolidated)
-            .Concat(OperatingIncomeMistag.Ids(consolidated, GetAll(), GetConcepts()));
+    private IQueryable<Guid> WithheldIds(IQueryable<FinancialFact> consolidated)
+    {
+        var reserved = RegulatorBalances.ConceptIds(GetConcepts());
+        return ByNatureCostOfSalesIds(consolidated)
+            .Concat(OperatingIncomeMistagIds(consolidated))
+            .Concat(
+                consolidated
+                    .Where(f => reserved.Contains(f.FinancialConceptId))
+                    .Select(f => f.Id)
+                    .Except(RegulatorBalances.AdmittedIds(consolidated, GetConcepts()))
+            );
+    }
 
     // Sheet dating reads spans, not a cost line, so it skips the cost-of-sales gate and keeps
     // its index-friendly predicate.
@@ -190,7 +241,37 @@ public class FinancialFactRepository : BaseRepository<FinancialFact>
     /// </summary>
     public IQueryable<Guid> GetOperatingIncomeMistagIds(Guid issuerId)
     {
-        return OperatingIncomeMistag.Ids(ConsolidatedByIssuerId(issuerId), GetAll(), GetConcepts());
+        return OperatingIncomeMistagIds(ConsolidatedByIssuerId(issuerId));
+    }
+
+    private IQueryable<Guid> OperatingIncomeMistagIds(IQueryable<FinancialFact> consolidated) =>
+        TryGetOperatingIncomeMistagConceptIds(out var conceptIds)
+            ? OperatingIncomeMistag.Ids(consolidated, GetAll(), conceptIds)
+            : OperatingIncomeMistag.Ids(consolidated, GetAll(), GetConcepts());
+
+    private bool TryGetOperatingIncomeMistagConceptIds(
+        out OperatingIncomeMistagConceptIds conceptIds
+    )
+    {
+        if (
+            _catalog != null
+            && DbContext != null
+            && DbContext.Database.IsNpgsql()
+            && DbContext.Database.CurrentTransaction == null
+            && Transaction.Current == null
+            && _catalog.TryGetSnapshot(out var snapshot)
+            && OperatingIncomeMistag.TryResolveConceptIds(
+                snapshot,
+                static key => key.Id,
+                out conceptIds
+            )
+        )
+        {
+            return true;
+        }
+
+        conceptIds = default;
+        return false;
     }
 
     /// <summary>
@@ -255,8 +336,34 @@ public class FinancialFactRepository : BaseRepository<FinancialFact>
     private static bool IsCostOfSales(FactTaxonomy taxonomy, string tag) =>
         taxonomy == FactTaxonomy.IfrsFull && tag == IfrsCostOfSalesTag;
 
+    internal IQueryable<PublishedIncomeStatement.SourceFiling> GetSourceFilings(
+        IReadOnlyCollection<Guid> ids
+    ) =>
+        DbContext
+            .Set<Document>()
+            .AsNoTracking()
+            .Where(document => ids.Contains(document.Id))
+            .Select(document => new PublishedIncomeStatement.SourceFiling(
+                document.Id,
+                document.EquityIssuerId,
+                document.AccessionNumber,
+                document.DocumentType,
+                document.ReportingDate,
+                document.ReportingForDate
+            ));
+
     protected virtual IQueryable<FinancialConcept> GetConcepts() =>
         DbContext.Set<FinancialConcept>();
+
+    /// <summary>The stored us-gaap concepts of the tags, to name the lines of a read.</summary>
+    internal Task<List<ConceptKey>> ResolveUsGaap(
+        IReadOnlyCollection<string> tags,
+        CancellationToken cancellationToken
+    ) =>
+        GetConcepts()
+            .Where(c => c.Taxonomy == FactTaxonomy.UsGaap && tags.Contains(c.Tag))
+            .Select(c => new ConceptKey(c.Id, c.Taxonomy, c.Tag))
+            .ToListAsync(cancellationToken);
 
     private const string IfrsCostOfSalesTag = "CostOfSales";
 

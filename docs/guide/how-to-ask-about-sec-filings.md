@@ -22,7 +22,7 @@ The assistant searches that company's filings with the `SearchDocuments` tool an
 
 To work inside a single filing rather than across many:
 
-- "List Apple's recent SEC filings." — the assistant calls `ListFilings` and returns each filing's type, filing date, and reporting period.
+- "List Apple's recent SEC filings." — the assistant calls `ListFilings` and returns each filing's type, filing date, and reporting period. The period shows as "—" when the filing states none, as many registration statements and tender offers do.
 - "List recent 8-Ks across the market that report Item 2.02 results." — the assistant calls `ListFilings` without a ticker and filters by document type and exact SEC item number.
 - "Search that 10-K for what they say about supply-chain risk." — the assistant uses `SearchDocument` in semantic mode for relevant passages or exact mode for a literal word or phrase, then `ReadDocumentLines` to read a passage in full.
 

@@ -1,5 +1,6 @@
 using Equibles.Data;
 using Equibles.Sec.FinancialFacts.Data.Models;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Equibles.Sec.FinancialFacts.Repositories;
 
@@ -13,6 +14,13 @@ public class StatementFactRepository : FinancialFactRepository
 {
     public StatementFactRepository(EquiblesFinancialDbContext dbContext)
         : base(dbContext) { }
+
+    [ActivatorUtilitiesConstructor]
+    public StatementFactRepository(
+        EquiblesFinancialDbContext dbContext,
+        FinancialConceptCatalog catalog = null
+    )
+        : base(dbContext, catalog) { }
 
     public override IQueryable<FinancialFact> GetAll()
     {

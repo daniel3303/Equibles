@@ -46,18 +46,44 @@ public static class CommonEquityReferenceRules
             OnCollision = EquityReferenceCollision.KeepSurvivor,
             RecordRemaps = false,
         },
+        // The joined series can have another first price, so any start on it is found and confirmed again.
+        // The fold itself carries what a dropped duplicate still owed.
+        new("EquityListingFundSymbolStart")
+        {
+            OnCollision = EquityReferenceCollision.KeepSurvivor,
+            RecordRemaps = false,
+            SurvivorResets = ["ConfirmedAt"],
+        },
         new("EquityListingFormerSymbol")
         {
             OnCollision = EquityReferenceCollision.KeepSurvivor,
             RecordRemaps = false,
         },
+        // The fold unions any owed coverage range from a dropped duplicate onto the survivor first.
+        new("FinraListingCoverage")
+        {
+            OnCollision = EquityReferenceCollision.KeepSurvivor,
+            RecordRemaps = false,
+        },
         new("EquityIssuerPresentation") { OnCollision = EquityReferenceCollision.KeepSurvivor },
+        // A ranking row is derived from holdings; the next rebuild of its quarter sums both listings.
+        new("StockQuarterlyRankingActivity")
+        {
+            OnCollision = EquityReferenceCollision.KeepSurvivor,
+            RecordRemaps = false,
+        },
         // The owner trigger forbids re-pointing a recorded corporate action, so one follows by re-insertion
         // under the survivor listing; an action already recorded there for the same date stands.
         new("CashDividend")
         {
             OnCollision = EquityReferenceCollision.KeepSurvivor,
             Reinsert = true,
+            RecordRemaps = false,
+        },
+        // One source's refused statement of one day is the same refusal; the survivor's stands.
+        new("CashDividendRefusal")
+        {
+            OnCollision = EquityReferenceCollision.KeepSurvivor,
             RecordRemaps = false,
         },
         new("StockSplit")
@@ -73,6 +99,7 @@ public static class CommonEquityReferenceRules
                 "PerShareEvidence",
                 "PerShareEvidenceAsOf",
                 "PerShareEvidenceTime",
+                "DepositaryRatioOnly",
                 "PriceHistoryEvidence",
                 "PriceHistoryEvidenceFrom",
                 "PriceHistoryEvidenceTo",
@@ -93,13 +120,14 @@ public static class CommonEquityReferenceRules
     public static IReadOnlyList<EquityReferenceRule> All { get; } =
     [
         // Facts left after the withdrawn sources are a second governing source beside the survivor's own; the
-        // merge manager drops this rule when the survivor holds none, so the retired issuer's follow it.
-        new("FinancialFact") { RefuseAnyRow = true },
+        // merge manager lifts the refusal when the survivor holds none, so the retired issuer's follow it.
+        new("FinancialFact") { RefuseAnyRow = true, ReportFigures = true },
         // Issuer-scoped observations of another venue would join the survivor's price series.
         new("UnattributedDailyStockPrice") { RefuseAnyRow = true },
         // Listing-bound actions are re-inserted once their security belongs to the survivor; issuer-level
         // actions would join the survivor's share-count restatement, so they refuse.
         new("CashDividend") { Reinsert = true, RefuseRowsWithout = "EquityListingId" },
+        new("CashDividendRefusal"),
         // The filing verdicts were judged against the retired issuer's filings and the price-history verdict
         // against the listing as it was held then, so all three are judged again.
         new("StockSplit")
@@ -114,6 +142,7 @@ public static class CommonEquityReferenceRules
                 "PerShareEvidence",
                 "PerShareEvidenceAsOf",
                 "PerShareEvidenceTime",
+                "DepositaryRatioOnly",
                 "PriceHistoryEvidence",
                 "PriceHistoryEvidenceFrom",
                 "PriceHistoryEvidenceTo",
@@ -140,6 +169,10 @@ public static class CommonEquityReferenceRules
         new("HolderPositionCostBasis") { OnCollision = EquityReferenceCollision.KeepSurvivor },
         new("StockQuarterlyHolderSignals") { OnCollision = EquityReferenceCollision.KeepSurvivor },
         new("StockQuarterlyHolderOverlap") { OnCollision = EquityReferenceCollision.KeepSurvivor },
+        new("StockQuarterlyRankingActivity")
+        {
+            OnCollision = EquityReferenceCollision.KeepSurvivor,
+        },
         // A book carries the revision of its own issuer's positions, a count per issuer: moved, it could match the
         // survivor's count and be served, or exceed it, which the builder never overwrites.
         new("Stock13FQuarterSummary") { DropRetired = true },

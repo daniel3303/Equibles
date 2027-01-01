@@ -18,7 +18,7 @@ Ask about a time window, or about a specific release:
 
 The assistant calls the `GetEconomicCalendar` tool and replies with one row per release date, in chronological order. Each row shows the date, the release name (for example, "Employment Situation"), and the FRED series that release updates.
 
-If you don't give dates, the assistant defaults to the next 30 days. Mention a range ("between 2026-01-01 and 2026-03-31") to widen or shift the window — the calendar covers both upcoming scheduled dates and recent past ones. If the window goes past the last stored date of a High or Medium importance release, the answer names that release and the date.
+If you don't give dates, the assistant defaults to the next 30 days. Mention a range ("between 2026-01-01 and 2026-03-31") to widen or shift the window — the calendar covers both upcoming scheduled dates and recent past ones. If the window starts before the first stored date of a High or Medium importance release, or goes past its last one, the answer names that release and the date.
 
 The Federal Reserve's rate decisions appear as "FOMC Press Release" on the last day of each scheduled meeting. The Federal Reserve confirms each meeting only at the one before it, so the later ones are tentative. Meetings it schedules for something else, such as its strategy review, are left out.
 
