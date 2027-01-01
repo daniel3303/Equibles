@@ -132,10 +132,10 @@ public sealed class BankFiledZeroRevenueTests : IDisposable
             .Contain(shown);
     }
 
-    // The bank tags no other revenue for 2012, so the year reads its sums. The fees tagged for 2017 keep that year on
-    // their own basis, where the net sum of a quarter would not add up: the quarter without a figure stays empty.
+    // The bank tags no other revenue for 2012, so the year reads its sums. The fees tagged for 2017 are inside the
+    // noninterest income of their own report and settle nothing: that year reads the sums its reports prove.
     [Fact]
-    public async Task FirstSavings_ItsZeros_GiveWayOnlyWhereTheYearHasNoOtherFigure()
+    public async Task FirstSavings_ItsZeros_GiveWayToTheSumsOfTheSameReports()
     {
         await Seed(RecordedBankQuarters.FirstSavings);
 
@@ -150,12 +150,9 @@ public sealed class BankFiledZeroRevenueTests : IDisposable
                 "2012 FullYear 24741 2013-12-30",
             ])
             .And.NotContain(row => row.Contains(" 0 "));
-        rows.Where(row => row.StartsWith("2017")).Should().Equal("2017 FullYear 3222 2019-12-16");
-        (await Facts().GetFinancialFact("BANK", "revenue"))
+        rows.Where(row => row.StartsWith("2017"))
             .Should()
-            .Contain(
-                "No revenue is shown for FY2017 Q1: the year and this quarter are reported on different bases."
-            );
+            .Equal("2017 Q1 8864 2017-02-14", "2017 FullYear 38085 2019-12-16");
     }
 
     // The zeros of 2022 stand beside the comparatives that repeat 2021, the evidence for its fourth quarter. Leaving the
