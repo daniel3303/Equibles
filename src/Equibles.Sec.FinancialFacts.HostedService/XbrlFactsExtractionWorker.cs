@@ -97,6 +97,10 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
     {
         if (_perShareScaleReplay != null)
             return;
+        // What an earlier scan listed before it failed may be out of date by now. A stage this one does not complete must
+        // read as unknown (WithoutUnknownAllowance), not as that older answer.
+        _jsonPerShareReplay = null;
+        _perShareCurrencyReplay = null;
         try
         {
             await using var scope = ScopeFactory.CreateAsyncScope();
@@ -294,6 +298,9 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
                     json,
                     _perShareCurrencyReplay
                 );
+            // Null means the scan failed, not that it found nothing.
+            if (_perShareCurrencyReplay == null)
+                due = WithoutUnknownAllowance(due, checkpoints);
             var batch = await due.OrderByDescending(d => d.ReportingDate)
                 .Take(batchSize)
                 .ToListAsync(stoppingToken);
@@ -317,8 +324,6 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
                     stoppingToken
                 );
 
-            // The scan fills this list last. While it is missing, the currency list can be an earlier, failed scan's.
-            var scanned = _perShareScaleReplay != null;
             var extracted = 0;
             foreach (var document in batch)
             {
@@ -327,7 +332,7 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
                 XbrlFactExtractionService.BeginAttempt(
                     document,
                     fingerprint,
-                    currencySettled: scanned && !_perShareCurrencyReplay.Contains(document.Id)
+                    _perShareCurrencyReplay?.Contains(document.Id) == true
                 );
                 try
                 {
@@ -404,6 +409,38 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
         }
     }
 
+    // A report with some tries spent may be owed new ones by the currency replay. Read without knowing, it could spend
+    // its last one, and the stamp of that read would then hide what the replay owed it for good. So it waits, unchanged,
+    // for a scan that succeeds. One whose tries BeginAttempt renews anyway does not: a changed calendar (compared as
+    // there) or a version its last attempt came before (XbrlFactExtractionService.AllowanceVersion, spelled out for EF).
+    internal static IQueryable<Document> WithoutUnknownAllowance(
+        IQueryable<Document> due,
+        IQueryable<FinancialFactsSyncStatus> checkpoints
+    ) =>
+        due.Where(d =>
+            !(
+                (
+                    d.DocumentType == DocumentType.EsefAnnualReport
+                    || d.DocumentType == DocumentType.EsefReport
+                )
+                && d.XbrlFactsAttempts > 0
+                && d.XbrlFactsAttempts < Document.MaxXbrlFactsAttempts
+                && d.XbrlFactsVersion < XbrlFactExtractionService.PerShareCurrencyVersion
+                && d.XbrlFactsAttemptVersion < XbrlFactExtractionService.PerShareCurrencyVersion
+                && d.XbrlFactsAttemptVersion >= XbrlFactExtractionService.TargetedReplayFloor
+                && d.XbrlFactsAttemptVersion
+                    >= (
+                        d.XbrlType == XbrlType.JsonXbrl
+                            ? XbrlFactExtractionService.JsonPerShareReplayVersion
+                            : XbrlFactExtractionService.MinorUnitReplayVersion
+                    )
+                && checkpoints
+                    .Where(s => s.EquityIssuerId == d.EquityIssuerId)
+                    .Select(s => s.CalendarEvidenceFingerprint)
+                    .FirstOrDefault() == d.XbrlCalendarEvidenceFingerprint
+            )
+        );
+
     // Below TargetedReplayFloor everything reruns. Between the floor and CurrentVersion two kinds
     // rerun: 10-Q/10-K filings filed since TargetedReplayFiledSince or newer than their issuer's
     // Company Facts watermark (the documents a Company Facts gap can still affect), and standalone
@@ -473,6 +510,28 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
                 d.XbrlFactsVersion < XbrlFactExtractionService.CoRegistrantReplayVersion
                 && d.XbrlFactsAttempts < Document.MaxXbrlFactsAttempts
                 && d.AccessionNumber != null
+                && documents.Any(other =>
+                    other.AccessionNumber != null
+                    && other.AccessionNumber == d.AccessionNumber
+                    && other.EquityIssuerId != d.EquityIssuerId
+                )
+            )
+            // A periodic report several issuers store re-reads once so each keeps only its own figures, also where an
+            // earlier version gave up on it.
+            || (
+                d.XbrlFactsVersion < XbrlFactExtractionService.RegistrantReplayVersion
+                && (
+                    d.XbrlFactsAttempts < Document.MaxXbrlFactsAttempts
+                    || d.XbrlFactsAttemptVersion < XbrlFactExtractionService.RegistrantReplayVersion
+                )
+                && d.AccessionNumber != null
+                // XbrlFactExtractionService.DomesticPeriodicForms, spelled out for EF.
+                && (
+                    d.DocumentType == DocumentType.TenQ
+                    || d.DocumentType == DocumentType.TenQa
+                    || d.DocumentType == DocumentType.TenK
+                    || d.DocumentType == DocumentType.TenKa
+                )
                 && documents.Any(other =>
                     other.AccessionNumber != null
                     && other.AccessionNumber == d.AccessionNumber

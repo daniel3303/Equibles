@@ -53,6 +53,36 @@ public partial class PerShareScaleGateTests
         return json;
     }
 
+    [Fact]
+    public async Task Replay_JsonWithLedgerEvidence_StopsAtVersion25DespiteRegistrantReplay()
+    {
+        var json = await PreviousJsonRead();
+        var documents = new DocumentRepository(DbContext);
+        var lines = PerShareScaleReplay.JsonLines(DbContext, documents.GetLiveDocuments());
+        var due = XbrlFactsExtractionWorker
+            .SelectDueDocuments(
+                documents,
+                DbContext.Set<FinancialFactsSyncStatus>(),
+                DbContext.Set<IssuerSecurityRegistration>(),
+                DbContext.Set<FinancialFact>(),
+                jsonPerShareReplay: lines.Select(d => d.Id)
+            )
+            .Select(d => d.Id);
+
+        json.XbrlFactsVersion = 24;
+        await DbContext.SaveChangesAsync();
+        (await due.ToListAsync()).Should().Equal(json.Id);
+
+        json.XbrlFactsAttemptVersion = 25;
+        await DbContext.SaveChangesAsync();
+        (await due.ToListAsync()).Should().BeEmpty();
+
+        json.XbrlFactsVersion = 25;
+        json.XbrlFactsAttempts = 0;
+        await DbContext.SaveChangesAsync();
+        (await due.ToListAsync()).Should().BeEmpty();
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -140,23 +170,41 @@ public partial class PerShareScaleGateTests
         (await JsonDue()).Should().BeEmpty();
     }
 
-    // A later SEC cover reader cannot reopen a completed JSON read or replenish its failures.
+    // New tries come only from a replay that reaches the report: the refusal one takes a report left without any before
+    // version 26, the currency one a report whose stored rows leave its currency in doubt.
     [Theory]
-    [InlineData(25, 0, 0)]
-    [InlineData(24, Document.MaxXbrlFactsAttempts, 0)]
-    [InlineData(24, Document.MaxXbrlFactsAttempts - 1, 1)]
-    public async Task Replay_JsonAttemptedAtVersion25_KeepsItsRemainingAttempts(
-        int version,
+    [InlineData(24, Document.MaxXbrlFactsAttempts - 1, false, 1)]
+    [InlineData(25, Document.MaxXbrlFactsAttempts - 1, false, 1)]
+    [InlineData(26, Document.MaxXbrlFactsAttempts - 1, false, 1)]
+    [InlineData(27, Document.MaxXbrlFactsAttempts - 1, false, 1)]
+    [InlineData(26, Document.MaxXbrlFactsAttempts, false, 0)]
+    [InlineData(25, Document.MaxXbrlFactsAttempts, false, Document.MaxXbrlFactsAttempts)]
+    [InlineData(24, Document.MaxXbrlFactsAttempts - 1, true, Document.MaxXbrlFactsAttempts)]
+    [InlineData(26, Document.MaxXbrlFactsAttempts, true, Document.MaxXbrlFactsAttempts)]
+    [InlineData(27, Document.MaxXbrlFactsAttempts - 1, true, 1)]
+    [InlineData(27, Document.MaxXbrlFactsAttempts, true, 0)]
+    public async Task Replay_InlineAttemptedAtVersion24_KeepsItsRemainingAttempts(
+        int attemptVersion,
         int attempts,
-        int remaining
+        bool currencyInDoubt,
+        int reads
     )
     {
-        var json = await PreviousJsonRead();
-        await SettleCurrency(json, "EUR");
-        json.XbrlFactsVersion = version;
-        json.XbrlFactsAttemptVersion = 25;
-        json.XbrlFactsAttempts = attempts;
-        await DbContext.SaveChangesAsync();
+        var right = await Seed(2024, Right().Build(Lei));
+        await Stamp(right);
+        var larger = await Seed(2025, Scaled().Build(Lei));
+        larger.XbrlFactsVersion = 23;
+        larger.XbrlFactsAttemptVersion = attemptVersion;
+        larger.XbrlFactsAttempts = attempts;
+        await StoreConcept();
+        await Store(right, 2024, -0.0214m, FinancialFactSource.FilingXbrl, unit: "AUD/shares");
+        await Store(larger, 2024, -2.14m, FinancialFactSource.FilingXbrl, unit: "AUD/shares");
+        if (!currencyInDoubt)
+            await SettleCurrency(larger, "AUD");
+        (await CurrencyDue()).Contains(larger.Id).Should().Be(currencyInDoubt && reads > 0);
+        if (attempts < Document.MaxXbrlFactsAttempts)
+            (await Due()).Should().Equal(larger.Id);
+
         var files = Substitute.For<IFileManager>();
         files.GetContent(Arg.Any<File>()).Returns(new byte[] { 1, 2, 3 });
         await using var reader = Fixture.CreateDbContext();
@@ -164,21 +212,287 @@ public partial class PerShareScaleGateTests
         await Worker(reader, files).Run();
         await Worker(reader, files).Run();
 
-        await files.Received(remaining).GetContent(Arg.Any<File>());
+        await files.Received(reads).GetContent(Arg.Any<File>());
+        (await Due()).Should().BeEmpty();
+        (await ReadVersion(larger)).Should().Be(23);
+    }
+
+    [Theory]
+    [InlineData(25, 25, 0, false, 0)]
+    [InlineData(24, 25, Document.MaxXbrlFactsAttempts, false, 0)]
+    [InlineData(24, 25, Document.MaxXbrlFactsAttempts - 1, false, 1)]
+    [InlineData(24, 26, Document.MaxXbrlFactsAttempts - 1, false, 1)]
+    [InlineData(24, 27, Document.MaxXbrlFactsAttempts - 1, false, 1)]
+    [InlineData(25, 25, Document.MaxXbrlFactsAttempts, true, Document.MaxXbrlFactsAttempts)]
+    [InlineData(24, 25, Document.MaxXbrlFactsAttempts - 1, true, Document.MaxXbrlFactsAttempts)]
+    [InlineData(24, 26, Document.MaxXbrlFactsAttempts, true, Document.MaxXbrlFactsAttempts)]
+    [InlineData(24, 27, Document.MaxXbrlFactsAttempts - 1, true, 1)]
+    [InlineData(24, 27, Document.MaxXbrlFactsAttempts, true, 0)]
+    public async Task Replay_JsonAttemptedAtVersion25_KeepsItsRemainingAttempts(
+        int version,
+        int attemptVersion,
+        int attempts,
+        bool currencyInDoubt,
+        int reads
+    )
+    {
+        var json = await PreviousJsonRead();
+        json.XbrlFactsVersion = version;
+        json.XbrlFactsAttemptVersion = attemptVersion;
+        json.XbrlFactsAttempts = attempts;
+        await DbContext.SaveChangesAsync();
+        if (!currencyInDoubt)
+            await SettleCurrency(json, "EUR");
+        (await CurrencyDue()).Contains(json.Id).Should().Be(currencyInDoubt && reads > 0);
+        var files = Substitute.For<IFileManager>();
+        files.GetContent(Arg.Any<File>()).Returns(new byte[] { 1, 2, 3 });
+        await using var reader = Fixture.CreateDbContext();
+
+        await Worker(reader, files).Run();
+        await Worker(reader, files).Run();
+
+        await files.Received(reads).GetContent(Arg.Any<File>());
         (await JsonDue()).Should().BeEmpty();
         (await ReadVersion(json)).Should().Be(version);
+    }
+
+    // The disputed line has the report read while nobody knows whether the currency replay owes it new tries. One failure
+    // then would leave it none and stamp it past that replay, so it waits for the list; the filing behind it does not.
+    [Theory]
+    [InlineData(true, Document.MaxXbrlFactsAttempts)]
+    [InlineData(false, 1)]
+    public async Task Replay_CurrencyScanFails_PartlySpentReportWaitsForTheList(
+        bool currencyInDoubt,
+        int reads
+    )
+    {
+        var json = await PreviousJsonRead();
+        await SetAttempts(json, 24, Document.MaxXbrlFactsAttempts - 1, 25);
+        if (!currencyInDoubt)
+            await SettleCurrency(json, "EUR");
+        var behind = await SeedUnread(2022);
+        (await JsonDue()).Should().Equal(json.Id);
+        (await CurrencyDue()).Contains(json.Id).Should().Be(currencyInDoubt);
+        var scan = new ScanStages { Failing = ScanStage.Currency };
+        await using var sweep = Fixture.CreateDbContext(options => options.AddInterceptors(scan));
+        await using var reader = Fixture.CreateDbContext();
+        var failures = 0;
+        var worker = Worker(reader, FailingFor(json, () => failures++), sweep: sweep);
+
+        await worker.Run();
+
+        scan.Take().Should().Equal((ScanStage.Json, false), (ScanStage.Currency, true));
+        failures.Should().Be(0);
+        (await Attempts(json)).Should().Be((24, Document.MaxXbrlFactsAttempts - 1, 25));
+        (await ReadVersion(behind)).Should().Be(XbrlFactExtractionService.CurrentVersion);
+
+        scan.Failing = null;
+        await worker.Run();
+        await worker.Run();
+
+        failures.Should().Be(reads);
+        (await Attempts(json))
+            .Should()
+            .Be((24, Document.MaxXbrlFactsAttempts, XbrlFactExtractionService.CurrentVersion));
+    }
+
+    // Nothing the currency list could say changes the tries of these, so a failed scan does not hold them back: none
+    // spent yet, spent before the version that renews them, spent since the currency replay, or renewed by a calendar.
+    [Theory]
+    [InlineData(0, 25, false, Document.MaxXbrlFactsAttempts)]
+    [InlineData(Document.MaxXbrlFactsAttempts - 1, 24, false, Document.MaxXbrlFactsAttempts)]
+    [InlineData(Document.MaxXbrlFactsAttempts - 1, 27, false, 1)]
+    [InlineData(Document.MaxXbrlFactsAttempts - 1, 25, true, Document.MaxXbrlFactsAttempts)]
+    [InlineData(Document.MaxXbrlFactsAttempts, 25, false, 0)]
+    public async Task Replay_CurrencyScanFails_ReportWithKnownTriesIsStillRead(
+        int attempts,
+        int attemptVersion,
+        bool newCalendar,
+        int reads
+    )
+    {
+        var json = await PreviousJsonRead();
+        await SetAttempts(json, 24, attempts, attemptVersion);
+        if (newCalendar)
+        {
+            DbContext.Add(
+                new FinancialFactsSyncStatus
+                {
+                    EquityIssuerId = json.EquityIssuerId,
+                    CalendarEvidenceFingerprint = "new",
+                }
+            );
+            await DbContext.SaveChangesAsync();
+        }
+        var scan = new ScanStages { Failing = ScanStage.Currency };
+        await using var sweep = Fixture.CreateDbContext(options => options.AddInterceptors(scan));
+        await using var reader = Fixture.CreateDbContext();
+        var failures = 0;
+
+        await Worker(reader, FailingFor(json, () => failures++), sweep: sweep).Run();
+
+        scan.Take().Should().Equal((ScanStage.Json, false), (ScanStage.Currency, true));
+        failures.Should().Be(reads);
+    }
+
+    // The first scan gets past the currency list and fails after it. The report arrives later, so that list, empty or
+    // not, says nothing of it, and when the next scan cannot make a new one the report has to wait.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Replay_CurrencyListOfAnEarlierFailedScan_IsNotTakenForThisOne(
+        bool earlierListNamesAReport
+    )
+    {
+        var first = await SeedUnread(2022);
+        if (earlierListNamesAReport)
+        {
+            await StoreConcept();
+            await Store(first, 2022, 1.1m, FinancialFactSource.FilingXbrl, unit: "AED/shares");
+        }
+        (await CurrencyDue()).Should().HaveCount(earlierListNamesAReport ? 1 : 0);
+        var scan = new ScanStages { Failing = ScanStage.Scale };
+        await using var sweep = Fixture.CreateDbContext(options => options.AddInterceptors(scan));
+        await using var reader = Fixture.CreateDbContext();
+        var reads = new List<Guid?>();
+        var broken = new HashSet<Guid?>();
+        var worker = Worker(reader, RecordedFiles(reads, broken), sweep: sweep);
+
+        await worker.Run();
+
+        scan.Take()
+            .Should()
+            .Equal((ScanStage.Json, false), (ScanStage.Currency, false), (ScanStage.Scale, true));
+        (await ReadVersion(first)).Should().Be(XbrlFactExtractionService.CurrentVersion);
+
+        var json = await PreviousJsonRead();
+        await SetAttempts(json, 24, Document.MaxXbrlFactsAttempts - 1, 25);
+        var second = await SeedUnread(2021);
+        (await JsonDue()).Should().Equal(json.Id);
+        (await CurrencyDue()).Should().Equal(json.Id);
+        broken.Add(json.XbrlContentId);
+        reads.Clear();
+        scan.Failing = ScanStage.Currency;
+
+        await worker.Run();
+
+        scan.Take().Should().Equal((ScanStage.Json, false), (ScanStage.Currency, true));
+        reads.Should().Equal(second.XbrlContentId);
+        (await Attempts(json)).Should().Be((24, Document.MaxXbrlFactsAttempts - 1, 25));
+        (await ReadVersion(second)).Should().Be(XbrlFactExtractionService.CurrentVersion);
+
+        broken.Clear();
+        reads.Clear();
+        scan.Failing = null;
+
+        await worker.Run();
+
+        scan.Take()
+            .Should()
+            .Equal((ScanStage.Json, false), (ScanStage.Currency, false), (ScanStage.Scale, false));
+        reads.Should().Equal(json.XbrlContentId);
+        var version = XbrlFactExtractionService.CurrentVersion;
+        // The tries spent before are gone, which only the currency list grants.
+        (await Attempts(json))
+            .Should()
+            .Be((version, 0, version));
+
+        await worker.Run();
+
+        scan.Take().Should().BeEmpty();
+        reads.Should().HaveCount(1);
+    }
+
+    // The first cycle lists the report, then loses the database before it can read it. Without a new list the next cycle
+    // has no ground to read it on, and the filing behind it needs none.
+    [Fact]
+    public async Task Replay_JsonListOfAnEarlierFailedScan_IsNotTakenForThisOne()
+    {
+        var json = await PreviousJsonRead();
+        await SetAttempts(json, 24, 0, 25);
+        await SettleCurrency(json, "EUR");
+        var behind = await SeedUnread(2022);
+        (await JsonDue()).Should().Equal(json.Id);
+        (await CurrencyDue()).Should().BeEmpty();
+        var scan = new ScanStages { Failing = ScanStage.Scale, SelectionFails = true };
+        await using var sweep = Fixture.CreateDbContext(options => options.AddInterceptors(scan));
+        await using var reader = Fixture.CreateDbContext();
+        var reads = new List<Guid?>();
+        var worker = Worker(reader, RecordedFiles(reads, []), sweep: sweep);
+
+        await Assert.ThrowsAnyAsync<Exception>(() => worker.Run());
+
+        scan.Take()
+            .Should()
+            .Equal(
+                (ScanStage.Json, false),
+                (ScanStage.Currency, false),
+                (ScanStage.Scale, true),
+                (ScanStage.Selection, true)
+            );
+        reads.Should().BeEmpty();
+
+        scan.SelectionFails = false;
+        scan.Failing = ScanStage.Json;
+        await worker.Run();
+
+        scan.Take().Should().Equal((ScanStage.Json, true));
+        reads.Should().Equal(behind.XbrlContentId);
+        (await Attempts(json)).Should().Be((24, 0, 25));
+
+        reads.Clear();
+        scan.Failing = null;
+        await worker.Run();
+        await worker.Run();
+
+        reads.Should().Equal(json.XbrlContentId);
+        (await ReadVersion(json)).Should().Be(XbrlFactExtractionService.CurrentVersion);
+    }
+
+    // What this cycle's scan did list is read in this cycle, whatever stage fails after it.
+    [Theory]
+    [InlineData(ScanStage.Currency, false)]
+    [InlineData(ScanStage.Scale, true)]
+    public async Task Replay_LaterScanStageFails_ReadsWhatTheEarlierOnesListed(
+        ScanStage failing,
+        bool currencyRead
+    )
+    {
+        var json = await PreviousJsonRead();
+        await SetAttempts(json, 24, 0, 25);
+        await SettleCurrency(json, "EUR");
+        var currency = await Seed(
+            2022,
+            new EsefPerShareReport()
+                .Money("Revenue", 2022, "6")
+                .PerShare(Eps, 2022, "0,79")
+                .Build(Lei, "EUR", "AED")
+        );
+        await SetAttempts(currency, 26, 0, 26);
+        await Store(currency, 2022, 0.79m, FinancialFactSource.FilingXbrl, unit: "AED/shares");
+        (await JsonDue()).Should().Equal(json.Id);
+        (await CurrencyDue()).Should().Equal(currency.Id);
+        var scan = new ScanStages { Failing = failing };
+        await using var sweep = Fixture.CreateDbContext(options => options.AddInterceptors(scan));
+        await using var reader = Fixture.CreateDbContext();
+        var reads = new List<Guid?>();
+
+        await Worker(reader, RecordedFiles(reads, []), sweep: sweep).Run();
+
+        scan.Take().Last().Should().Be((failing, true));
+        reads
+            .Should()
+            .Equal(
+                currencyRead ? [json.XbrlContentId, currency.XbrlContentId] : [json.XbrlContentId]
+            );
+        (await ReadVersion(currency))
+            .Should()
+            .Be(currencyRead ? XbrlFactExtractionService.CurrentVersion : 26);
     }
 
     // Doubt about a stored currency gives a report new attempts once, in the read that settles currencies. Later cover
     // versions add none, whichever other replay still wants the report.
     [Theory]
-    [InlineData(
-        XbrlType.JsonXbrl,
-        24,
-        25,
-        Document.MaxXbrlFactsAttempts - 1,
-        Document.MaxXbrlFactsAttempts
-    )]
     [InlineData(
         XbrlType.JsonXbrl,
         24,
@@ -193,9 +507,7 @@ public partial class PerShareScaleGateTests
         Document.MaxXbrlFactsAttempts - 1,
         Document.MaxXbrlFactsAttempts
     )]
-    [InlineData(XbrlType.JsonXbrl, 24, 27, Document.MaxXbrlFactsAttempts - 1, 1)]
     [InlineData(XbrlType.JsonXbrl, 24, 28, Document.MaxXbrlFactsAttempts - 1, 1)]
-    [InlineData(XbrlType.JsonXbrl, 24, 27, Document.MaxXbrlFactsAttempts, 0)]
     [InlineData(
         XbrlType.InlineIxbrl,
         26,
@@ -221,52 +533,6 @@ public partial class PerShareScaleGateTests
         await DbContext.SaveChangesAsync();
 
         await FailUntilNothingIsDue(report, reads);
-    }
-
-    // The first scan lists no doubtful currency and then fails. The report comes later, and the second scan fails before
-    // it can look at it, so that empty list must not cost the report the attempts the currency replay owes it.
-    [Fact]
-    public async Task Replay_CurrencyListOfAFailedScan_DoesNotSettleALaterReport()
-    {
-        var scan = new FailingPerShareScan();
-        await using var sweep = Fixture.CreateDbContext(options => options.AddInterceptors(scan));
-        await using var reader = Fixture.CreateDbContext();
-        var files = Substitute.For<IFileManager>();
-        files.GetContent(Arg.Any<File>()).Returns(new byte[] { 1, 2, 3 });
-        var worker = Worker(reader, files, workerContext: sweep);
-        await worker.Run();
-        scan.Failures.Should().Be(1);
-        var json = await PreviousJsonRead();
-        json.XbrlFactsVersion = 24;
-        json.XbrlFactsAttemptVersion = 25;
-        json.XbrlFactsAttempts = Document.MaxXbrlFactsAttempts - 1;
-        await DbContext.SaveChangesAsync();
-
-        await worker.Run();
-        scan.Failures.Should().Be(2);
-        scan.Stopped = true;
-        await worker.Run();
-
-        await files.Received(Document.MaxXbrlFactsAttempts).GetContent(Arg.Any<File>());
-    }
-
-    private sealed class FailingPerShareScan : DbCommandInterceptor
-    {
-        public bool Stopped { get; set; }
-        public int Failures { get; private set; }
-
-        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
-            DbCommand command,
-            CommandEventData eventData,
-            InterceptionResult<DbDataReader> result,
-            CancellationToken cancellationToken = default
-        )
-        {
-            if (Stopped || !command.CommandText.Contains("___/shares"))
-                return ValueTask.FromResult(result);
-            Failures++;
-            throw new TimeoutException("The scan took too long.");
-        }
     }
 
     // A stored "Common" asks for a read but brings no attempts of its own.
@@ -385,6 +651,7 @@ public partial class PerShareScaleGateTests
     public async Task Replay_InterruptedJsonRead_DoesNotStampOrSpendAnAttempt(bool cancel)
     {
         var json = await PreviousJsonRead();
+        // Only the disputed line asks for a read.
         await SettleCurrency(json, "EUR");
         using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         var files = Substitute.For<IFileManager>();
@@ -573,10 +840,11 @@ public partial class PerShareScaleGateTests
         }
     }
 
-    // Money in the figures' own currency and rows older than any restatement leave the currency replay nothing to ask.
+    // Rows a test has just stored are recent and have no money beside them, which is what the currency replay looks for.
+    // Money in the figure's own currency and rows from before any restatement leave it nothing to ask.
     private async Task SettleCurrency(Document report, string currency)
     {
-        await StoreConcept("Revenue");
+        await StoreIfMissing("Revenue");
         await Store(report, 2025, 1m, FinancialFactSource.FilingXbrl, "Revenue", currency);
         await DbContext
             .Set<FinancialFact>()
@@ -588,11 +856,146 @@ public partial class PerShareScaleGateTests
             );
     }
 
+    private Task<List<Guid>> CurrencyDue() =>
+        PerShareCurrencyReplay.Due(
+            DbContext,
+            new DocumentRepository(DbContext).GetLiveDocuments(),
+            CancellationToken.None
+        );
+
     private Task<List<Guid>> JsonDue() =>
         PerShareScaleReplay
             .JsonLines(DbContext, new DocumentRepository(DbContext).GetLiveDocuments())
             .Select(d => d.Id)
             .ToListAsync();
+
+    private async Task SetAttempts(Document report, int version, int attempts, int attemptVersion)
+    {
+        report.XbrlFactsVersion = version;
+        report.XbrlFactsAttempts = attempts;
+        report.XbrlFactsAttemptVersion = attemptVersion;
+        await DbContext.SaveChangesAsync();
+    }
+
+    private async Task<(int Version, int Attempts, int AttemptVersion)> Attempts(Document report)
+    {
+        var row = await DbContext
+            .Set<Document>()
+            .AsNoTracking()
+            .SingleAsync(d => d.Id == report.Id);
+        return (row.XbrlFactsVersion, row.XbrlFactsAttempts, row.XbrlFactsAttemptVersion);
+    }
+
+    // A filing nothing has read yet, filed before every other one here, so it comes last.
+    private async Task<Document> SeedUnread(int year)
+    {
+        var report = await Seed(
+            year,
+            new EsefPerShareReport().PerShare(Eps, year, "1,10").Build(Lei)
+        );
+        report.XbrlFactsVersion = 0;
+        await DbContext.SaveChangesAsync();
+        return report;
+    }
+
+    private static IFileManager FailingFor(Document report, Action onRead)
+    {
+        var files = Substitute.For<IFileManager>();
+        files
+            .GetContent(Arg.Any<File>())
+            .Returns(call =>
+            {
+                var file = (File)call[0];
+                if (file.Id != report.XbrlContentId)
+                    return file.FileContent.Bytes;
+                onRead();
+                return [1, 2, 3];
+            });
+        return files;
+    }
+
+    private static IFileManager RecordedFiles(List<Guid?> reads, HashSet<Guid?> broken)
+    {
+        var files = Substitute.For<IFileManager>();
+        files
+            .GetContent(Arg.Any<File>())
+            .Returns(call =>
+            {
+                var file = (File)call[0];
+                reads.Add(file.Id);
+                return broken.Contains(file.Id) ? [1, 2, 3] : file.FileContent.Bytes;
+            });
+        return files;
+    }
+
+    public enum ScanStage
+    {
+        Json,
+        Currency,
+        Scale,
+
+        // Not part of the scan: the query that picks the documents to read after it.
+        Selection,
+    }
+
+    // Records the stages the worker's scan reaches, in order, and throws at the chosen one. Each is told by what only its
+    // query reads, so a failure never stands for another stage.
+    private sealed class ScanStages : DbCommandInterceptor
+    {
+        private readonly List<(ScanStage Stage, bool Threw)> _reached = [];
+
+        public ScanStage? Failing { get; set; }
+        public bool SelectionFails { get; set; }
+
+        /// <summary>The stages reached since the last call.</summary>
+        public List<(ScanStage Stage, bool Threw)> Take()
+        {
+            var reached = _reached.ToList();
+            _reached.Clear();
+            return reached;
+        }
+
+        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+            DbCommand command,
+            CommandEventData eventData,
+            InterceptionResult<DbDataReader> result,
+            CancellationToken cancellationToken = default
+        )
+        {
+            var stage = StageOf(command);
+            var fails = stage == ScanStage.Selection ? SelectionFails : stage == Failing;
+            // The selection runs once a batch, so only its failure is worth a place in the record.
+            if (stage != null && (fails || stage != ScanStage.Selection))
+                _reached.Add((stage.Value, fails));
+            if (stage != null && fails)
+                throw new TimeoutException($"The {stage} query took too long.");
+            return ValueTask.FromResult(result);
+        }
+
+        private static ScanStage? StageOf(DbCommand command)
+        {
+            var sql = command.CommandText;
+            if (sql.Contains("\"ReportingDate\" DESC"))
+                return ScanStage.Selection;
+            if (sql.Contains("\"FinancialFactRefusal\""))
+                return ScanStage.Json;
+            // The scale scan starts by selecting older JSON copies before reading its fact batches.
+            if (
+                sql.Contains("\"Document\"")
+                && sql.Contains("\"XbrlFactsVersion\"")
+                && command
+                    .Parameters.Cast<DbParameter>()
+                    .Any(parameter =>
+                        parameter.Value is int version
+                        && version == XbrlFactExtractionService.PerShareScaleReplayVersion
+                    )
+            )
+                return ScanStage.Scale;
+            return sql.Contains("___/shares") && sql.Contains("\"CreationTime\"")
+                ? ScanStage.Currency
+                : null;
+        }
+    }
 
     private static IFileManager StoredFiles()
     {
@@ -605,10 +1008,10 @@ public partial class PerShareScaleGateTests
         EquiblesFinancialDbContext reader,
         IFileManager files,
         int batchSize = 1,
-        EquiblesFinancialDbContext workerContext = null
+        EquiblesFinancialDbContext sweep = null
     )
     {
-        workerContext ??= DbContext;
+        sweep ??= DbContext;
         var scope = ServiceScopeSubstitute.Create(
             (typeof(EquiblesFinancialDbContext), reader),
             (typeof(FinancialConceptRepository), new FinancialConceptRepository(reader)),
@@ -621,12 +1024,12 @@ public partial class PerShareScaleGateTests
             new StandaloneXbrlParser(),
             files,
             NullLogger<XbrlFactExtractionService>(),
-            trackingContext: workerContext
+            trackingContext: sweep
         );
         return new ReplayWorker(
             ServiceScopeSubstitute.Create(
-                (typeof(EquiblesFinancialDbContext), workerContext),
-                (typeof(DocumentRepository), new DocumentRepository(workerContext)),
+                (typeof(EquiblesFinancialDbContext), sweep),
+                (typeof(DocumentRepository), new DocumentRepository(sweep)),
                 (typeof(XbrlFactExtractionService), service),
                 (typeof(BalanceSheetRefusalGate), gate)
             ),

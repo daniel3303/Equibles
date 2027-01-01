@@ -360,6 +360,158 @@ public class XbrlFactsExtractionWorkerSelectDueDocumentsTests
             .BeEmpty();
     }
 
+    // Every periodic report several issuers store re-reads once so each keeps its own figures, also one an earlier
+    // version gave up on; a filing stored once, a current report or a copy read at that version stays put.
+    [Theory]
+    [InlineData(XbrlFactExtractionService.RegistrantReplayVersion - 1, "TenQ", true, 0, true)]
+    [InlineData(
+        XbrlFactExtractionService.RegistrantReplayVersion - 1,
+        "TenKa",
+        true,
+        Document.MaxXbrlFactsAttempts,
+        true
+    )]
+    [InlineData(XbrlFactExtractionService.RegistrantReplayVersion - 1, "TenQ", false, 0, false)]
+    [InlineData(XbrlFactExtractionService.RegistrantReplayVersion - 1, "EightK", true, 0, false)]
+    [InlineData(XbrlFactExtractionService.RegistrantReplayVersion, "TenQ", true, 0, false)]
+    public void SelectDueDocuments_SharedPeriodicReport_IsReplayedForItsRegistrants(
+        int version,
+        string form,
+        bool storedByAnotherIssuer,
+        int attempts,
+        bool due
+    )
+    {
+        var copy = Filing(version, form, "2021-03-01");
+        copy.AccessionNumber = "0000827052-21-000015";
+        copy.XbrlFactsAttempts = attempts;
+        var other = Filing(XbrlFactExtractionService.CurrentVersion, form, "2021-03-01");
+        other.EquityIssuerId = Guid.NewGuid();
+        other.AccessionNumber = storedByAnotherIssuer ? copy.AccessionNumber : "another";
+
+        XbrlFactsExtractionWorker
+            .SelectDueDocuments(
+                new[] { copy, other }.AsQueryable(),
+                Array.Empty<FinancialFactsSyncStatus>().AsQueryable(),
+                Array.Empty<IssuerSecurityRegistration>().AsQueryable(),
+                NoCoverCounts
+            )
+            .Should()
+            .HaveCount(due ? 1 : 0);
+    }
+
+    [Fact]
+    public void SelectDueDocuments_AfterPolishReplay_ReopensOnlyTheSharedFilingOnce()
+    {
+        var copy = Filing(24, "TenK", "2021-03-01");
+        copy.XbrlFactsAttempts = Document.MaxXbrlFactsAttempts;
+        copy.XbrlFactsAttemptVersion = 24;
+        var other = Filing(XbrlFactExtractionService.CurrentVersion, "TenK", "2021-03-01");
+        other.EquityIssuerId = Guid.NewGuid();
+        var european = Filing(24, "EsefAnnualReport", "2026-09-30");
+        european.XbrlType = XbrlType.InlineIxbrl;
+        european.AccessionNumber = "european";
+
+        var due = XbrlFactsExtractionWorker.SelectDueDocuments(
+            new[] { copy, other, european }.AsQueryable(),
+            Array.Empty<FinancialFactsSyncStatus>().AsQueryable(),
+            Array.Empty<IssuerSecurityRegistration>().AsQueryable(),
+            NoCoverCounts,
+            [european.Id]
+        );
+
+        due.Should().Equal(copy);
+        XbrlFactExtractionService.BeginAttempt(copy, copy.XbrlCalendarEvidenceFingerprint);
+        copy.XbrlFactsAttempts.Should().Be(0);
+        copy.XbrlFactsVersion = XbrlFactExtractionService.CurrentVersion;
+        due.Should().BeEmpty();
+    }
+
+    // The versions in between replay European reports alone, so tries a shared filing spent at one of them do not count.
+    [Theory]
+    [InlineData(XbrlFactExtractionService.JsonPerShareReplayVersion)]
+    [InlineData(XbrlFactExtractionService.EsefRefusalReplayVersion)]
+    [InlineData(XbrlFactExtractionService.PerShareCurrencyVersion)]
+    public void SelectDueDocuments_AfterEuropeanReplays_ReopensOnlyTheSharedCopyExhaustedBefore(
+        int exhaustedAt
+    )
+    {
+        var copy = Filing(25, "TenQ", "2026-10-27");
+        copy.AccessionNumber = "0000811156-26-000032";
+        copy.XbrlFactsAttempts = Document.MaxXbrlFactsAttempts;
+        copy.XbrlFactsAttemptVersion = exhaustedAt;
+        var stopped = Filing(25, "TenQ", "2026-10-27");
+        stopped.AccessionNumber = copy.AccessionNumber;
+        stopped.EquityIssuerId = Guid.NewGuid();
+        stopped.XbrlFactsAttempts = Document.MaxXbrlFactsAttempts;
+        stopped.XbrlFactsAttemptVersion = XbrlFactExtractionService.RegistrantReplayVersion;
+        var unshared = Filing(25, "TenK", "2026-03-01");
+        var json = Filing(24, "EsefAnnualReport", "2026-03-31");
+        json.AccessionNumber = "european";
+        json.XbrlType = XbrlType.JsonXbrl;
+
+        var due = XbrlFactsExtractionWorker.SelectDueDocuments(
+            new[] { copy, stopped, unshared, json }.AsQueryable(),
+            Checkpoints(),
+            Array.Empty<IssuerSecurityRegistration>().AsQueryable(),
+            NoCoverCounts,
+            jsonPerShareReplay: new[] { json.Id }.AsQueryable()
+        );
+
+        due.Should().Equal(copy, json);
+        XbrlFactExtractionService.BeginAttempt(copy, copy.XbrlCalendarEvidenceFingerprint);
+        copy.XbrlFactsAttempts.Should().Be(0);
+        copy.XbrlFactsVersion = XbrlFactExtractionService.CurrentVersion;
+        due.Should().Equal(json);
+    }
+
+    // The European replays and the shared-filing one side by side: no report is owed both the currency replay and the
+    // shared-filing one, and a report two European replays name, or a list names twice, is still selected once.
+    [Fact]
+    public void SelectDueDocuments_EuropeanAndSharedFilingReplaysTogether_SelectEachReportOnce()
+    {
+        Document Report(int version, string accession, int attempts, int attemptVersion)
+        {
+            var report = Filing(version, "EsefAnnualReport", "2026-03-31");
+            report.XbrlType = XbrlType.InlineIxbrl;
+            report.AccessionNumber = accession;
+            report.XbrlFactsAttempts = attempts;
+            report.XbrlFactsAttemptVersion = attemptVersion;
+            return report;
+        }
+        var shared = Filing(27, "TenQ", "2026-10-27");
+        shared.AccessionNumber = "shared";
+        shared.XbrlFactsAttempts = Document.MaxXbrlFactsAttempts;
+        shared.XbrlFactsAttemptVersion = 27;
+        var other = Filing(XbrlFactExtractionService.CurrentVersion, "TenQ", "2026-10-27");
+        other.AccessionNumber = shared.AccessionNumber;
+        other.EquityIssuerId = Guid.NewGuid();
+        var unshared = Filing(27, "TenQ", "2026-10-27");
+        var currency = Report(26, "currency", 0, 26);
+        var both = Report(23, "both", Document.MaxXbrlFactsAttempts, 25);
+        var unlisted = Report(26, "unlisted", 0, 26);
+        var read = Report(XbrlFactExtractionService.CurrentVersion, "read", 0, 28);
+        Guid[] listed = [currency.Id, both.Id, currency.Id, both.Id, read.Id];
+
+        var due = XbrlFactsExtractionWorker.SelectDueDocuments(
+            new[] { shared, other, unshared, currency, both, unlisted, read }.AsQueryable(),
+            Checkpoints(),
+            Array.Empty<IssuerSecurityRegistration>().AsQueryable(),
+            NoCoverCounts,
+            perShareScaleReplay: listed,
+            perShareCurrencyReplay: listed
+        );
+
+        due.Should().Equal(shared, currency, both);
+        foreach (var document in due.ToList())
+        {
+            XbrlFactExtractionService.BeginAttempt(document, null, listed.Contains(document.Id));
+            document.XbrlFactsAttempts.Should().Be(0);
+            document.XbrlFactsVersion = XbrlFactExtractionService.CurrentVersion;
+        }
+        due.Should().BeEmpty();
+    }
+
     // Recent inline Form 8-K / 8-K/A filings replay once for cover-page rename extraction; older
     // 8-Ks and other forms stay out of the bounded window.
     [Theory]
@@ -492,6 +644,122 @@ public class XbrlFactsExtractionWorkerSelectDueDocumentsTests
             )
             .Should()
             .Equal(document);
+    }
+
+    [Theory]
+    [InlineData(XbrlType.JsonXbrl, 24, 25)]
+    [InlineData(XbrlType.InlineIxbrl, 23, 24)]
+    public void BeginAttempt_CalendarChangedDuringReplay_RestartsTheReadWithFreshAttempts(
+        XbrlType type,
+        int version,
+        int attemptVersion
+    )
+    {
+        var report = Filing(version, "EsefAnnualReport", "2026-03-31");
+        report.XbrlType = type;
+        report.XbrlFactsAttemptVersion = attemptVersion;
+        report.XbrlFactsAttempts = Document.MaxXbrlFactsAttempts;
+        report.XbrlCalendarEvidenceFingerprint = "before";
+
+        XbrlFactExtractionService.BeginAttempt(report, "after");
+
+        report.XbrlFactsVersion.Should().Be(0);
+        report.XbrlFactsAttempts.Should().Be(0);
+        report.XbrlFactsAttemptVersion.Should().Be(XbrlFactExtractionService.CurrentVersion);
+        report.XbrlCalendarEvidenceFingerprint.Should().Be("after");
+    }
+
+    // A version that owes a European report nothing leaves it the tries it has: only the refusal replay, for an inline
+    // report without any, and the currency replay, for a report on its list, give new ones after version 25.
+    [Theory]
+    [InlineData(XbrlType.JsonXbrl, 24, 3, 25, false, 3)]
+    [InlineData(XbrlType.JsonXbrl, 24, 3, 27, false, 3)]
+    [InlineData(XbrlType.JsonXbrl, 24, Document.MaxXbrlFactsAttempts, 25, false, 5)]
+    [InlineData(XbrlType.JsonXbrl, 24, Document.MaxXbrlFactsAttempts, 25, true, 0)]
+    [InlineData(XbrlType.JsonXbrl, 24, 3, 26, true, 0)]
+    [InlineData(XbrlType.JsonXbrl, 24, 3, 27, true, 3)]
+    [InlineData(XbrlType.InlineIxbrl, 23, 3, 24, false, 3)]
+    [InlineData(XbrlType.InlineIxbrl, 23, 3, 26, false, 3)]
+    [InlineData(XbrlType.InlineIxbrl, 26, 3, 26, false, 3)]
+    [InlineData(XbrlType.InlineIxbrl, 26, 3, 26, true, 0)]
+    [InlineData(XbrlType.InlineIxbrl, 23, Document.MaxXbrlFactsAttempts, 25, false, 0)]
+    [InlineData(XbrlType.InlineIxbrl, 23, Document.MaxXbrlFactsAttempts, 26, false, 5)]
+    [InlineData(XbrlType.InlineIxbrl, 23, Document.MaxXbrlFactsAttempts, 26, true, 0)]
+    [InlineData(XbrlType.InlineIxbrl, 23, Document.MaxXbrlFactsAttempts, 27, true, 5)]
+    [InlineData(null, 23, 3, 26, false, 3)]
+    [InlineData(null, 23, Document.MaxXbrlFactsAttempts, 25, false, 0)]
+    public void BeginAttempt_EuropeanReport_OnlyAReplayThatReachesItGivesNewTries(
+        XbrlType? type,
+        int version,
+        int attempts,
+        int attemptVersion,
+        bool currencyDue,
+        int expected
+    )
+    {
+        var report = Filing(version, "EsefAnnualReport", "2026-03-31");
+        report.XbrlType = type;
+        report.XbrlFactsAttempts = attempts;
+        report.XbrlFactsAttemptVersion = attemptVersion;
+
+        XbrlFactExtractionService.BeginAttempt(report, null, currencyDue);
+
+        report.XbrlFactsAttempts.Should().Be(expected);
+        report.XbrlFactsAttemptVersion.Should().Be(XbrlFactExtractionService.CurrentVersion);
+        report.XbrlFactsVersion.Should().Be(version);
+    }
+
+    // Without the currency list only a European report with some tries spent before that replay waits. Each other row is
+    // a report whose tries are renewed, untouched or gone whatever the list says, or that the list never names.
+    [Theory]
+    [InlineData("EsefAnnualReport", XbrlType.JsonXbrl, 24, 4, 25, "known", true)]
+    [InlineData("EsefReport", XbrlType.JsonXbrl, 24, 1, 26, "known", true)]
+    [InlineData("EsefAnnualReport", XbrlType.InlineIxbrl, 23, 4, 24, "known", true)]
+    [InlineData("EsefAnnualReport", null, 23, 4, 26, "known", true)]
+    [InlineData("EsefAnnualReport", XbrlType.JsonXbrl, 24, 4, 25, null, false)]
+    [InlineData("EsefAnnualReport", XbrlType.JsonXbrl, 24, 4, 25, "changed", false)]
+    [InlineData("EsefAnnualReport", XbrlType.JsonXbrl, 23, 4, 24, "known", false)]
+    [InlineData("EsefAnnualReport", XbrlType.InlineIxbrl, 22, 4, 23, "known", false)]
+    [InlineData("EsefAnnualReport", XbrlType.JsonXbrl, 24, 0, 25, "known", false)]
+    [InlineData("EsefAnnualReport", XbrlType.InlineIxbrl, 23, 5, 25, "known", false)]
+    [InlineData("EsefAnnualReport", XbrlType.JsonXbrl, 24, 4, 27, "known", false)]
+    [InlineData("EsefAnnualReport", XbrlType.JsonXbrl, 27, 4, 26, "known", false)]
+    [InlineData("TenK", XbrlType.InlineIxbrl, 24, 4, 25, "known", false)]
+    [InlineData("TwentyF", XbrlType.InlineIxbrl, 18, 4, 25, "known", false)]
+    public void WithoutUnknownAllowance_OnlyAPartlySpentEuropeanReport_Waits(
+        string form,
+        XbrlType? type,
+        int version,
+        int attempts,
+        int attemptVersion,
+        string calendar,
+        bool waits
+    )
+    {
+        var document = Filing(version, form, "2026-03-31");
+        document.XbrlType = type;
+        document.XbrlFactsAttempts = attempts;
+        document.XbrlFactsAttemptVersion = attemptVersion;
+        document.XbrlCalendarEvidenceFingerprint = "known";
+        var checkpoint = new FinancialFactsSyncStatus
+        {
+            EquityIssuerId = IssuerId,
+            CalendarEvidenceFingerprint = calendar,
+        };
+
+        XbrlFactsExtractionWorker
+            .WithoutUnknownAllowance(
+                new[] { document }.AsQueryable(),
+                new[] { checkpoint }.AsQueryable()
+            )
+            .Any()
+            .Should()
+            .Be(!waits);
+
+        // What waits is exactly what a reading would not give new tries for unless the list says so.
+        XbrlFactExtractionService.BeginAttempt(document, calendar);
+        if (waits)
+            document.XbrlFactsAttempts.Should().Be(attempts);
     }
 
     [Fact]

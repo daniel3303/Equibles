@@ -136,6 +136,10 @@ public class XbrlFactExtractionService
     // earnings, on the report's own money (PerShareCurrency), and the row an earlier read stored in the currency it
     // does not take is removed whatever its source. The replay is the European reports whose stored rows leave that
     // currency in doubt (PerShareCurrencyReplay).
+    // Version 28: a filing several companies make together gives each its own figures (RegistrantOwnership): the
+    // filer keeps the untagged facts, a co-registrant only the ones under its own legal-entity member, and what an
+    // earlier read or Company Facts stored of another company's goes. The replay is every periodic report another
+    // issuer also stores (RegistrantReplayVersion).
     // Version 29: a cover title split over continuation fragments, or tagged at its first word only, is read to
     // its end, and a broken continuation chain withdraws its truncated title instead of keeping the first fragment.
     // The replay is every filing a stored 12(b) row titled just "Common" was read from (BareCommonTitle).
@@ -182,23 +186,17 @@ public class XbrlFactExtractionService
     public const int PrecisionReplayVersion = 19;
 
     /// <summary>
-    /// The newest version whose replay gives a document new attempts. A cover title is read with the attempts a filing
-    /// has left, so a version that only reads titles leaves this one alone.
+    /// A changed company calendar makes the document unread. A new replay for this kind of
+    /// document gives it fresh attempts, including after a stop for missing evidence.
     /// </summary>
-    internal const int NewAttemptsVersion = PerShareCurrencyVersion;
-
-    /// <summary>
-    /// A change to the company calendar makes the document unread. A new replay for this
-    /// kind of document gives it a fresh budget, including after a stop for missing evidence.
-    /// </summary>
-    /// <param name="currencySettled">
-    /// True only when a finished scan left the document out of <see cref="PerShareCurrencyReplay"/>. A caller that did
-    /// not scan cannot know, and must not cost the document the attempts that replay owes it.
+    /// <param name="perShareCurrencyDue">
+    /// Whether <see cref="PerShareCurrencyReplay"/> lists the document. Its stored rows decide that, so only a caller
+    /// that scanned them knows.
     /// </param>
     public static void BeginAttempt(
         Document document,
         string calendarFingerprint,
-        bool currencySettled = false
+        bool perShareCurrencyDue = false
     )
     {
         if (document.XbrlCalendarEvidenceFingerprint != calendarFingerprint)
@@ -207,18 +205,30 @@ public class XbrlFactExtractionService
             document.XbrlFactsVersion = 0;
         }
         document.XbrlCalendarEvidenceFingerprint = calendarFingerprint;
-        // A partly spent JSON replay keeps its count unless the currency replay reaches the report too.
-        var onlyJsonReplay =
-            currencySettled
-            && document.XbrlType == XbrlType.JsonXbrl
-            && document.DocumentType?.IsEsef() == true
-            && document.XbrlFactsVersion < JsonPerShareReplayVersion;
-        if (
-            document.XbrlFactsAttemptVersion
-            < (onlyJsonReplay ? JsonPerShareReplayVersion : NewAttemptsVersion)
-        )
+        if (document.XbrlFactsAttemptVersion < AllowanceVersion(document, perShareCurrencyDue))
             document.XbrlFactsAttempts = 0;
         document.XbrlFactsAttemptVersion = CurrentVersion;
+    }
+
+    // The newest version that owes the document fresh attempts. An unrelated SEC replay must not replenish what a
+    // European report has left, so a replay that reaches European reports is named here with whom it reaches. A newer
+    // full-corpus replay still applies to every report.
+    private static int AllowanceVersion(Document document, bool perShareCurrencyDue)
+    {
+        if (document.DocumentType?.IsEsef() != true)
+            return CurrentVersion;
+        var json = document.XbrlType == XbrlType.JsonXbrl;
+        var version = json ? JsonPerShareReplayVersion : MinorUnitReplayVersion;
+        // The refusal replay reaches only an inline report left without tries.
+        if (
+            !json
+            && document.XbrlFactsVersion < EsefRefusalReplayVersion
+            && document.XbrlFactsAttempts >= Document.MaxXbrlFactsAttempts
+        )
+            version = EsefRefusalReplayVersion;
+        if (perShareCurrencyDue && document.XbrlFactsVersion < PerShareCurrencyVersion)
+            version = PerShareCurrencyVersion;
+        return Math.Max(TargetedReplayFloor, version);
     }
 
     /// <summary>
@@ -243,6 +253,9 @@ public class XbrlFactExtractionService
 
     /// <summary>The version co-registrant copies of a combined filing were last re-read at.</summary>
     public const int CoRegistrantReplayVersion = 15;
+
+    /// <summary>The version the periodic reports several issuers store were last re-read at for whose figures they are.</summary>
+    public const int RegistrantReplayVersion = 28;
 
     /// <summary>The version every xBRL-JSON document was last re-read at.</summary>
     public const int JsonReplayVersion = 13;
@@ -337,6 +350,7 @@ public class XbrlFactExtractionService
     private readonly int _insertBatchSize;
     private readonly ILogger<XbrlFactExtractionService> _logger;
     private readonly BalanceSheetRefusalGate _refusalGate;
+    private readonly CoRegistrantFacts _coRegistrants;
     private readonly PerShareScaleGate _perShareScaleGate;
     private readonly UnreadableFigureGate _unreadableFigureGate;
     private readonly CoverWriteGuard _coverWriteGuard;
@@ -370,6 +384,7 @@ public class XbrlFactExtractionService
                 scopeFactory,
                 NullLogger<BalanceSheetRefusalGate>.Instance
             );
+        _coRegistrants = new CoRegistrantFacts(scopeFactory);
         _inlineParser = inlineParser;
         _standaloneParser = standaloneParser;
         _fileManager = fileManager;
@@ -531,12 +546,23 @@ public class XbrlFactExtractionService
         // Standalone (pre-inline) instances predate the 2019 cover-page
         // taxonomy, so only inline envelopes can carry 12(b) listings.
         List<ParsedXbrlFact> parsed;
+        var isPeriodic = DomesticPeriodicForms.Contains(document.DocumentType);
+        RegistrantClaim registrant = null;
         List<UnreadableXbrlFigure> unreadable = [];
         if (document.XbrlType == XbrlType.StandaloneXbrl)
         {
             if (archived == null)
                 await WithdrawCoverEvidence(document, null, cancellationToken);
             parsed = _standaloneParser.Parse(envelope);
+            if (archived == null && isPeriodic)
+            {
+                registrant = await _coRegistrants.Resolve(
+                    document,
+                    _standaloneParser.ParseRegistrants(envelope),
+                    cancellationToken
+                );
+                await PersistRegistrantCover(document, [], cancellationToken, registrant);
+            }
         }
         else if (document.XbrlType == XbrlType.JsonXbrl)
         {
@@ -565,7 +591,12 @@ public class XbrlFactExtractionService
                 // Before the numeric early-return: a filing whose numeric facts
                 // are all API-covered still states the 12(b) table.
                 if (archived == null)
-                    await PersistCover(document, result, cancellationToken);
+                    registrant = await PersistCover(
+                        document,
+                        result,
+                        isPeriodic,
+                        cancellationToken
+                    );
             }
         }
         else
@@ -591,18 +622,36 @@ public class XbrlFactExtractionService
         LogUnreadableFigures(document, unreadable);
         if (archived != null)
             parsed = parsed.Where(fact => archived.Owns(fact)).ToList();
+        else if (registrant?.Role == FilingRegistrantRole.Unresolved)
+        {
+            // Another issuer stores this filing and its cover does not say whose the untagged facts are, so what is
+            // stored stays as it is and nothing new is claimed for either.
+            _logger.LogWarning(
+                "Filing {Accession} is shared and its cover does not name issuer {IssuerId}'s part; its facts are left alone.",
+                document.AccessionNumber,
+                document.EquityIssuerId
+            );
+            return 0;
+        }
+        var isCoRegistrant = registrant?.Role == FilingRegistrantRole.CoRegistrant;
+        if (isCoRegistrant)
+            parsed = OwnFiguresOf(document, parsed, registrant);
 
         // Ask whether Company Facts covers the accession only when the filing has a consolidated
         // standard fact it could fill; most documents have none to offer.
-        List<PersistableXbrlFact> periodicTotals = DomesticPeriodicForms.Contains(
-            document.DocumentType
-        )
-            ? SelectPersistable(parsed, document, periodicFill: true)
-                .Where(c => c.Taxonomy != FactTaxonomy.Custom && c.DimensionsKey == "")
-                .ToList()
-            : [];
+        List<PersistableXbrlFact> periodicTotals =
+            isPeriodic && !isCoRegistrant
+                ? SelectPersistable(parsed, document, periodicFill: true)
+                    .Where(c => c.Taxonomy != FactTaxonomy.Custom && c.DimensionsKey == "")
+                    .ToList()
+                : [];
+        // Company Facts holds no figure of a co-registrant's own, so the filing is the only source of them.
         var periodicFill =
-            periodicTotals.Count > 0 && !await HasCompanyFactsCoverage(document, cancellationToken);
+            isCoRegistrant
+            || (
+                periodicTotals.Count > 0
+                && !await HasCompanyFactsCoverage(document, cancellationToken)
+            );
         // A covered filing stores none of its consolidated totals, but the rows Company Facts wrote
         // under its accession carry no precision of their own: they take the filing's.
         if (!periodicFill && archived == null)
@@ -619,11 +668,16 @@ public class XbrlFactExtractionService
         )
             coverCounts = [];
         var persistable = CollapseToNaturalKey([
-            .. SelectPersistable(parsed, document, periodicFill),
+            .. SelectPersistable(parsed, document, periodicFill, isCoRegistrant),
             .. coverCounts,
         ]);
         if (persistable.Count == 0 && (!esef || unreadable.Count == 0))
+        {
+            if (isCoRegistrant)
+                await using (await _refusalGate.Hold(document.EquityIssuerId, cancellationToken))
+                    await _coRegistrants.RemoveOthers(document, [], cancellationToken);
             return 0;
+        }
 
         var stock = document.Issuer;
         var incomingAnnualPeriods = parsed
@@ -733,18 +787,24 @@ public class XbrlFactExtractionService
 
         // Sets land before the facts that name them: a fact is never stored without its pairs.
         await PersistDimensionSets(dimensionsByKey, cancellationToken);
+        // A fill is judged with the issuer's whole balance sheet before it is stored, and the issuer held until the
+        // fills are written, so neither this lane nor the Company Facts import judges the other's half-written facts.
+        await using var hold =
+            !esef && archived == null && (consolidatedFills.Count > 0 || isCoRegistrant)
+                ? await _refusalGate.Hold(stock.Id, cancellationToken)
+                : null;
+        // The other companies' rows go first: one can hold the very key of a figure of its own.
+        if (isCoRegistrant)
+            await _coRegistrants.RemoveOthers(
+                document,
+                facts.Concat(consolidatedFills).ToList(),
+                cancellationToken
+            );
         await BatchPersister.Persist(
             facts,
             _insertBatchSize,
             items => FlushFacts(items, false, esef, cancellationToken, archived: archived != null)
         );
-        // A fill is judged with the issuer's whole balance sheet before it is stored, and the issuer held until the
-        // fills are written, so neither this lane nor the Company Facts import judges the other's half-written facts.
-        // An archived report's fills are held against the issuer's sheets too, but change nothing stored.
-        await using var hold =
-            !esef && archived == null && consolidatedFills.Count > 0
-                ? await _refusalGate.Hold(stock.Id, cancellationToken)
-                : null;
         var hadFills = consolidatedFills.Count > 0;
         var storedPerShare = hadFills
             ? await _perShareScaleGate.StoredFigures(document, cancellationToken)
@@ -826,6 +886,7 @@ public class XbrlFactExtractionService
         );
         if (
             periodicFill
+            && !isCoRegistrant
             && consolidatedFills.Count > filledCovers
             && await HasCompanyFactsCoverage(document, cancellationToken)
         )
@@ -838,7 +899,13 @@ public class XbrlFactExtractionService
             );
             withdrawnFills = consolidatedFills.Count - filledCovers;
         }
-        if (filledCovers > 0 && await CompanyFactsStatesCoverCount(document, cancellationToken))
+        // Company Facts can only state the filer's count under a co-registrant's accession, so that count never takes the
+        // place of the one it stated of its own.
+        if (
+            !isCoRegistrant
+            && filledCovers > 0
+            && await CompanyFactsStatesCoverCount(document, cancellationToken)
+        )
         {
             await WithdrawPeriodicFills(
                 document,
@@ -853,6 +920,28 @@ public class XbrlFactExtractionService
         if (deferredCalendarFacts > 0)
             throw new FiscalCalendarEvidencePendingException(persistedCount, deferredCalendarFacts);
         return persistedCount;
+    }
+
+    // A co-registrant whose member does not state both balance-sheet totals at the report date gets nothing from the
+    // filing: its statements are not there, or the cover was misread, and the two look the same.
+    private List<ParsedXbrlFact> OwnFiguresOf(
+        Document document,
+        List<ParsedXbrlFact> parsed,
+        RegistrantClaim registrant
+    )
+    {
+        var own = RegistrantOwnership.OwnFigures(parsed, registrant.Member, document.Issuer.Cik);
+        if (RegistrantOwnership.StatesBalanceSheet(own, document.ReportingForDate))
+            return own;
+        _logger.LogWarning(
+            "Issuer {IssuerId} shares filing {Accession} and its member {Member} states no balance sheet at {ReportDate}; "
+                + "nothing of the filing is stored for it.",
+            document.EquityIssuerId,
+            document.AccessionNumber,
+            registrant.Member ?? "(none)",
+            document.ReportingForDate
+        );
+        return [];
     }
 
     private static void RuleOut(
@@ -876,9 +965,10 @@ public class XbrlFactExtractionService
             );
     }
 
-    private async Task PersistCover(
+    private async Task<RegistrantClaim> PersistCover(
         Document document,
         InlineXbrlParseResult result,
+        bool isPeriodic,
         CancellationToken cancellationToken
     )
     {
@@ -888,9 +978,18 @@ public class XbrlFactExtractionService
             result.CoverRegistrants,
             cancellationToken
         );
-        await PersistRegistrantCover(document, result.RegistrantCovers, cancellationToken);
+        var registrant = isPeriodic
+            ? await _coRegistrants.Resolve(document, result.Registrants, cancellationToken)
+            : null;
+        await PersistRegistrantCover(
+            document,
+            result.RegistrantCovers,
+            cancellationToken,
+            registrant
+        );
         await PersistCoverNameChange(document, result.CoverNameChanges, cancellationToken);
         await PersistCoverEvidence(document, result, cancellationToken);
+        return registrant;
     }
 
     private Task<HistoricalFiscalCalendar> ArchivedCalendar(
@@ -1318,12 +1417,15 @@ public class XbrlFactExtractionService
     /// standard taxonomy with explicit dimensions, a filer-extension concept,
     /// or a source-identified consolidated context used only to fill absent API
     /// facts (foreign reports always, a 10-Q/10-K when <paramref name="periodicFill"/>).
-    /// Values must fit their columns.
+    /// Values must fit their columns. With <paramref name="ownFigures"/> the facts are a co-registrant's own
+    /// (<see cref="RegistrantOwnership.OwnFigures"/>), which Company Facts never states: every
+    /// undimensioned one is kept, the cover-page share count included.
     /// </summary>
     internal static List<PersistableXbrlFact> SelectPersistable(
         List<ParsedXbrlFact> parsed,
         Document document = null,
-        bool periodicFill = false
+        bool periodicFill = false,
+        bool ownFigures = false
     )
     {
         var selected = new List<PersistableXbrlFact>();
@@ -1334,7 +1436,11 @@ public class XbrlFactExtractionService
             if (
                 taxonomy != FactTaxonomy.Custom
                 && fact.Dimensions.Count == 0
-                && !CanFillConsolidated(fact, document, periodicFill)
+                && !(
+                    ownFigures
+                        ? IsStandardNamespace(fact.Namespace)
+                        : CanFillConsolidated(fact, document, periodicFill)
+                )
             )
                 continue;
             if (string.IsNullOrEmpty(fact.Unit) || fact.Unit.Length > UnitMaxLength)
@@ -1363,6 +1469,11 @@ public class XbrlFactExtractionService
         }
         return selected;
     }
+
+    // Prefix spelling alone is not authority to create a standard financial fact.
+    private static bool IsStandardNamespace(string namespaceUri) =>
+        Uri.TryCreate(namespaceUri, UriKind.Absolute, out var uri)
+        && uri.Host is "fasb.org" or "xbrl.sec.gov" or "xbrl.ifrs.org";
 
     private static bool CanFillConsolidated(
         ParsedXbrlFact fact,
@@ -2323,13 +2434,15 @@ public class XbrlFactExtractionService
     /// Records what a 10-Q/10-K cover states about its own registrant: the SEC file number and the
     /// shell-company flag, read only from the unqualified context of a CIK that files for the
     /// issuer. Those are the reports whose cover carries the shell-company check box; a filing that
-    /// states neither value leaves no row. Each filing keeps its own row, so a newer report never
-    /// erases what an older one said and readers choose the newest statement as of their date.
+    /// states neither value, and does not settle which registrant the issuer is, leaves no row. Each
+    /// filing keeps its own row, so a newer report never erases what an older one said and readers
+    /// choose the newest statement as of their date.
     /// </summary>
     internal async Task PersistRegistrantCover(
         Document document,
         List<ParsedRegistrantCover> covers,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        RegistrantClaim registrant = null
     )
     {
         if (!DomesticPeriodicForms.Contains(document.DocumentType))
@@ -2350,7 +2463,7 @@ public class XbrlFactExtractionService
                 ? fileNumbers[0]
                 : null;
         var isShellCompany = shellFlags.Count == 1 ? shellFlags[0] : null;
-        if (fileNumber == null && isShellCompany == null)
+        if (fileNumber == null && isShellCompany == null && registrant == null)
             return;
 
         using var scope = _scopeFactory.CreateScope();
@@ -2365,9 +2478,13 @@ public class XbrlFactExtractionService
                 FiledDate = document.ReportingDate,
                 FileNumber = fileNumber,
                 IsShellCompany = isShellCompany,
+                RegistrantRole = registrant?.Role ?? FilingRegistrantRole.NotEvaluated,
+                RegistrantMember = registrant?.Member,
             },
             cancellationToken
         );
+        if (registrant != null)
+            await _coRegistrants.Record(document, registrant, cancellationToken);
     }
 
     /// <summary>

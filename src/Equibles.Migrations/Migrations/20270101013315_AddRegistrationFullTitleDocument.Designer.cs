@@ -14,7 +14,7 @@ using Pgvector;
 namespace Equibles.Migrations.Migrations
 {
     [DbContext(typeof(EquiblesFinancialDbContext))]
-    [Migration("20261230033153_AddRegistrationFullTitleDocument")]
+    [Migration("20270101013315_AddRegistrationFullTitleDocument")]
     partial class AddRegistrationFullTitleDocument
     {
         /// <inheritdoc />
@@ -324,6 +324,9 @@ namespace Equibles.Migrations.Migrations
                     b.Property<string>("EntityType")
                         .HasMaxLength(32)
                         .HasColumnType("character varying(32)");
+
+                    b.Property<bool?>("FilesAsCoRegistrant")
+                        .HasColumnType("boolean");
 
                     b.Property<int?>("FilingFiscalYearLabelOffset")
                         .HasColumnType("integer");
@@ -668,6 +671,8 @@ namespace Equibles.Migrations.Migrations
                         .HasColumnType("character varying(32)");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("SourceDocumentId");
 
                     b.HasIndex("Ticker", "FiledDate");
 
@@ -2227,6 +2232,9 @@ namespace Equibles.Migrations.Migrations
                     b.Property<decimal>("Denominator")
                         .HasColumnType("numeric");
 
+                    b.Property<bool?>("DepositaryRatioOnly")
+                        .HasColumnType("boolean");
+
                     b.Property<DateOnly>("EffectiveDate")
                         .HasColumnType("date");
 
@@ -3265,6 +3273,9 @@ namespace Equibles.Migrations.Migrations
                         .HasMaxLength(80)
                         .HasColumnType("character varying(80)");
 
+                    b.Property<DateTime?>("FirstImportedAt")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<DateTime>("ImportedAt")
                         .HasColumnType("timestamp with time zone");
 
@@ -3273,6 +3284,46 @@ namespace Equibles.Migrations.Migrations
                     b.HasIndex("Dataset", "ScopeKey", "PartitionDate");
 
                     b.ToTable("FinraImportPartition");
+                });
+
+            modelBuilder.Entity("Equibles.Finra.Data.Models.FinraListingCoverage", b =>
+                {
+                    b.Property<string>("Dataset")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<Guid>("EquityListingId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("SourceTicker")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<DateTime?>("AbsentSince")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateOnly?>("LastConflictDate")
+                        .HasColumnType("date");
+
+                    b.Property<DateOnly?>("OwedFrom")
+                        .HasColumnType("date");
+
+                    b.Property<DateTime?>("OwedSince")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateOnly?>("OwedThrough")
+                        .HasColumnType("date");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Dataset", "EquityListingId", "SourceTicker");
+
+                    b.HasIndex("EquityListingId");
+
+                    b.HasIndex("Dataset", "OwedSince");
+
+                    b.ToTable("FinraListingCoverage");
                 });
 
             modelBuilder.Entity("Equibles.Finra.Data.Models.OffExchangeVolume", b =>
@@ -5421,6 +5472,11 @@ namespace Equibles.Migrations.Migrations
                     b.HasIndex("InstitutionalHolderId");
 
                     b.HasIndex("FilingDate", "AccessionNumber");
+
+                    b.HasIndex(new[] { "InstitutionalHolderId", "ReportDate" }, "IX_InstitutionalFiling_HolderQuarter13F")
+                        .HasDatabaseName("IX_InstitutionalFiling_HolderQuarter13F")
+                        .HasFilter("\"FilingType\" = 0")
+                        .HasAnnotation("Npgsql:CreatedConcurrently", true);
 
                     b.HasIndex(new[] { "ReportDate" }, "IX_InstitutionalFiling_Quarter13F")
                         .HasDatabaseName("IX_InstitutionalFiling_Quarter13F")
@@ -8736,6 +8792,11 @@ namespace Equibles.Migrations.Migrations
 
                     b.HasIndex("FilerCik", "FilingDate");
 
+                    b.HasIndex("FilingDate", "Id")
+                        .HasDatabaseName("IX_FormDFiling_LatestNotice_FilingDate_Id")
+                        .HasFilter("\"IsLatestNotice\"")
+                        .HasAnnotation("Npgsql:CreatedConcurrently", true);
+
                     b.HasIndex("IsLatestNotice", "FilingDate");
 
                     b.ToTable("FormDFiling");
@@ -8851,6 +8912,9 @@ namespace Equibles.Migrations.Migrations
 
                     b.HasIndex("Slug")
                         .IsUnique();
+
+                    b.HasIndex("LatestNportFilingId", "LatestReportPeriodDate")
+                        .HasDatabaseName("IX_FundSeries_LatestFilingPeriod");
 
                     b.HasIndex("RegistrantCik", "SeriesId");
 
@@ -10705,6 +10769,13 @@ namespace Equibles.Migrations.Migrations
                     b.Property<bool?>("IsShellCompany")
                         .HasColumnType("boolean");
 
+                    b.Property<string>("RegistrantMember")
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)");
+
+                    b.Property<int>("RegistrantRole")
+                        .HasColumnType("integer");
+
                     b.HasKey("Id");
 
                     b.HasIndex("DocumentId")
@@ -10923,6 +10994,10 @@ namespace Equibles.Migrations.Migrations
                         .IsRequired()
                         .HasMaxLength(64)
                         .HasColumnType("character varying(64)");
+
+                    b.Property<string>("Unit")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
 
                     b.Property<int>("Version")
                         .HasColumnType("integer");
@@ -11681,6 +11756,17 @@ namespace Equibles.Migrations.Migrations
                         .WithMany()
                         .HasForeignKey("SupersedesId")
                         .OnDelete(DeleteBehavior.Restrict);
+                });
+
+            modelBuilder.Entity("Equibles.Finra.Data.Models.FinraListingCoverage", b =>
+                {
+                    b.HasOne("Equibles.CommonStocks.Data.Models.EquityListing", "Listing")
+                        .WithMany()
+                        .HasForeignKey("EquityListingId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Listing");
                 });
 
             modelBuilder.Entity("Equibles.Finra.Data.Models.OffExchangeVolume", b =>
