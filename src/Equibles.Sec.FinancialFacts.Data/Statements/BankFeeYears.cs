@@ -211,7 +211,8 @@ public static class BankFeeYears
                         is var newest
                     && confirm(newest)?.Value == newest.Value
                     && Repeats(netInterestIncome, newest, newest.BankParts?.NetInterestIncome)
-                    && Repeats(noninterestIncome, newest, newest.BankParts?.NoninterestIncome)
+                    // The line above holds only where the sum carries its parts.
+                    && Repeats(noninterestIncome, newest, newest.BankParts.NoninterestIncome)
                 )
                 .SelectMany(versions => versions),
         ];
