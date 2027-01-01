@@ -59,6 +59,7 @@ public class StockCusipChangedConsumerMixedStateTests : IAsyncLifetime
         {
             var sut = new StockCusipChangedConsumer(
                 new HoldingsCusipRescanRepository(ctx),
+                new HoldingsReplayBatchRepository(ctx),
                 new EquityIssuerRepository(ctx),
                 new HoldingsRescanSignal(),
                 Substitute.For<ILogger<StockCusipChangedConsumer>>()

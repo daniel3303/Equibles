@@ -328,7 +328,8 @@ public class HoldingsScraperWorker : BaseScraperWorker
     }
 
     /// <summary>
-    /// Applies a rescan queued by <see cref="Consumers.StockCusipChangedConsumer"/>:
+    /// Applies the replay a closed <see cref="HoldingsReplayBatch"/> asked for, and none while a
+    /// batch is open, since its later conversions would miss the walk:
     /// clears the quarterly <see cref="Holdings.Data.Models.ProcessedDataSet"/> ledger (keeping the
     /// backfill guard so an empty table is not re-seeded as processed) and the open
     /// filing season's realtime <see cref="ProcessedFiling"/> rows. Runs at cycle
@@ -351,6 +352,8 @@ public class HoldingsScraperWorker : BaseScraperWorker
     {
         await using var scope = ScopeFactory.CreateAsyncScope();
         var dataSets = scope.ServiceProvider.GetRequiredService<ProcessedDataSetRepository>();
+        var batches = scope.ServiceProvider.GetRequiredService<HoldingsReplayBatchRepository>();
+        await ReportExpiredReplayBatches(batches, cancellationToken);
 
         await using var transaction = await dataSets.CreateTransaction(
             IsolationLevel.ReadCommitted,
@@ -361,6 +364,8 @@ public class HoldingsScraperWorker : BaseScraperWorker
             r.FileName == Holdings.Data.Models.ProcessedDataSet.RescanPendingFileName
         );
         if (pending == null)
+            return;
+        if (await batches.GetOpen(DateTime.UtcNow).AnyAsync(cancellationToken))
             return;
 
         var realRows = rows.Where(r =>
@@ -416,6 +421,7 @@ public class HoldingsScraperWorker : BaseScraperWorker
             .GetAll()
             .Where(f => f.CreationTime >= seasonStart)
             .ExecuteDeleteAsync(cancellationToken);
+        await batches.StartReplay(DateTime.UtcNow, cancellationToken);
 
         await transaction.CommitAsync(cancellationToken);
 
@@ -424,6 +430,39 @@ public class HoldingsScraperWorker : BaseScraperWorker
             realRows.Count,
             clearedFilings
         );
+    }
+
+    // The time limit alone releases what the batch held; this only says that it was not finished.
+    private async Task ReportExpiredReplayBatches(
+        HoldingsReplayBatchRepository batches,
+        CancellationToken cancellationToken
+    )
+    {
+        var overdue = await batches
+            .GetOverdue(DateTime.UtcNow)
+            .AsNoTracking()
+            .ToListAsync(cancellationToken);
+        foreach (var batch in overdue)
+        {
+            // The update decides who reports: two processes can find the same row.
+            if (await batches.Expire(batch.Id, DateTime.UtcNow, cancellationToken) == 0)
+                continue;
+            var message =
+                $"The batch \"{batch.Cause}\" was not closed by {batch.ExpiresAt:u}; "
+                + "no replay follows, and the rescan requests it held are scanned one by one";
+            Logger.LogError(
+                "Holdings replay batch {BatchId} expired: {Message}",
+                batch.Id,
+                message
+            );
+            await ErrorReporter.Report(
+                ErrorSource,
+                "Holdings.ReplayBatchExpired",
+                message,
+                null,
+                $"batch: {batch.Id}, started: {batch.StartedAt:u}, issuers: {batch.Issuers}, numbers: {batch.Numbers}"
+            );
+        }
     }
 
     internal async Task ApplyPendingRealtimeReplay(CancellationToken cancellationToken)
@@ -466,6 +505,16 @@ public class HoldingsScraperWorker : BaseScraperWorker
         foreach (var marker in pending)
             dataSets.Delete(marker);
         await dataSets.SaveChanges();
+        // Only a bulk import owes this marker; a rescan's own says nothing about the walk.
+        if (
+            pending.Any(marker =>
+                marker.FileName
+                == Holdings.Data.Models.ProcessedDataSet.RealtimeReplayPendingFileName
+            )
+        )
+            await scope
+                .ServiceProvider.GetRequiredService<HoldingsReplayBatchRepository>()
+                .EndReplay(DateTime.UtcNow, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
 
         scope.ServiceProvider.GetRequiredService<HoldingsRealtimeReplaySignal>().RequestReplay();

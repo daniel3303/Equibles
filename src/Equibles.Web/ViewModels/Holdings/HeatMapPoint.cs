@@ -3,6 +3,9 @@ namespace Equibles.Web.ViewModels.Holdings;
 public class HeatMapPoint
 {
     public Guid CommonStockId { get; set; }
+
+    // Set for an exchange-traded product, which ranks apart from its issuer's other rows.
+    public Guid? EquityListingId { get; set; }
     public string Ticker { get; set; }
     public string Name { get; set; }
     public int CurrentFilerCount { get; set; }

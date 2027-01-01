@@ -695,6 +695,14 @@ public static class FinancialConceptAliases
         return InstantAliases.Contains(Synonyms.GetValueOrDefault(key, key));
     }
 
+    /// <summary>
+    /// Whether <paramref name="concepts"/> is the list <see cref="TryResolveReported"/> gives for an alias <see cref="IsInstant"/> accepts.
+    /// </summary>
+    public static bool AreInstant(IReadOnlyList<ConceptRef> concepts) =>
+        InstantAliases.Any(alias =>
+            TryResolveReported(alias, out var instant) && ReferenceEquals(instant, concepts)
+        );
+
     public static bool TryResolve(string alias, out IReadOnlyList<ConceptRef> concepts)
     {
         var key = Normalize(alias);
