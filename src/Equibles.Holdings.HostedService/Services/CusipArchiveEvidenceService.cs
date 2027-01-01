@@ -68,6 +68,9 @@ public class CusipArchiveEvidenceService(
             }
             catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
             {
+                // The rollback leaves the progress tracked, and any later save would store it without
+                // the filings.
+                reads.ClearChangeTracker();
                 // The later archives wait for this one, as a number's progress is one day.
                 logger.LogError(
                     exception,

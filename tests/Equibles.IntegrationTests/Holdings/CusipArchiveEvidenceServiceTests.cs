@@ -1,4 +1,5 @@
 using System.IO.Compression;
+using Equibles.Data;
 using Equibles.Errors.BusinessLogic;
 using Equibles.Holdings.Data.Models;
 using Equibles.Holdings.HostedService.Services;
@@ -256,6 +257,20 @@ public class CusipArchiveEvidenceServiceTests(ParadeDbFixture fixture) : IAsyncL
     }
 
     [Fact]
+    public async Task Read_ProgressCannotBeSaved_LeavesNoneForALaterSave()
+    {
+        await using var context = fixture.CreateDbContext(options =>
+            options.AddInterceptors(new FailedArchiveProgressSave { At = 1 })
+        );
+
+        await Read(context);
+        await context.SaveChangesAsync();
+
+        (await Filings()).Should().BeEmpty();
+        (await context.Set<CusipArchiveRead>().CountAsync()).Should().Be(0);
+    }
+
+    [Fact]
     public async Task Read_NoOpenCandidate_AsksForNothing()
     {
         await using (var context = fixture.CreateDbContext())
@@ -352,7 +367,11 @@ public class CusipArchiveEvidenceServiceTests(ParadeDbFixture fixture) : IAsyncL
     private async Task<bool?> Read()
     {
         await using var context = fixture.CreateDbContext();
-        return await new CusipArchiveEvidenceService(
+        return await Read(context);
+    }
+
+    private Task<bool?> Read(EquiblesFinancialDbContext context) =>
+        new CusipArchiveEvidenceService(
             new CusipHandoverCandidateRepository(context),
             new CusipArchiveReadRepository(context),
             new CusipArchiveFilingRepository(context),
@@ -364,7 +383,6 @@ public class CusipArchiveEvidenceServiceTests(ParadeDbFixture fixture) : IAsyncL
             ),
             NullLogger<CusipArchiveEvidenceService>.Instance
         ).Read(Oldest, CancellationToken.None);
-    }
 
     private async Task<List<CusipArchiveFiling>> Filings()
     {
