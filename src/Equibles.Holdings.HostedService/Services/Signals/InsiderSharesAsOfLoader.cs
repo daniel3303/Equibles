@@ -11,7 +11,7 @@ namespace Equibles.Holdings.HostedService.Services.Signals;
 /// <summary>
 /// Insiders' shares in each issuer as of a quarter end, read the way GetInsiderOwnership reads a
 /// current position (<see cref="InsiderOwnershipPositionCalculator.Build"/>): each insider's newest
-/// Form 3, 4 or 5 on or before the date, its closing balance per vehicle, restated onto the
+/// Form 3, 4 or 5 on or before the date with its original or amendments, its closing balance per vehicle, restated onto the
 /// quarter's basis. An insider whose newest filing is older than <see cref="MaximumAgeMonths"/>
 /// has left the count, and an insider that files 13F books is an institution, not float.
 /// </summary>
@@ -75,10 +75,22 @@ internal static class InsiderSharesAsOfLoader
 
         var wanted = newest.Where(row => !institutionOwners.Contains(row.InsiderOwnerId)).ToList();
         var rows = new List<InsiderTransaction>();
-        // A filing's rows share its accession; a row without one stands alone.
+        // The rows of a filing and of the original or amendments beside it; a row without an
+        // accession stands alone.
+        var families = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
         foreach (var chunk in wanted.Where(row => row.AccessionNumber != null).Chunk(ChunkSize))
         {
-            var accessions = chunk.Select(row => row.AccessionNumber).Distinct().ToList();
+            var loaded = await InsiderFilingFamilies.Load(
+                dbContext.Set<InsiderTransaction>().AsNoTracking(),
+                chunk.Select(row => row.AccessionNumber).Distinct().ToList(),
+                cancellationToken
+            );
+            var accessions = loaded
+                .Values.SelectMany(family => family)
+                .Except(families.Values.SelectMany(family => family))
+                .ToList();
+            foreach (var (accession, family) in loaded)
+                families[accession] = family;
             rows.AddRange(
                 await LoadRows(
                     dbContext,
@@ -109,7 +121,13 @@ internal static class InsiderSharesAsOfLoader
         foreach (var (issuerId, ownerId, accession, id) in keys)
         {
             var filing = byOwner[(issuerId, ownerId)]
-                .Where(row => accession != null ? row.AccessionNumber == accession : row.Id == id)
+                .Where(row =>
+                    accession == null
+                        ? row.Id == id
+                        : row.AccessionNumber != null
+                            && families[accession].Contains(row.AccessionNumber)
+                            && !InsiderFilingFamilies.IsUnresolved(row, families[accession])
+                )
                 .ToList();
             if (filing.Count == 0)
                 continue;
@@ -158,6 +176,8 @@ internal static class InsiderSharesAsOfLoader
                 SecurityTitle = row.SecurityTitle,
                 AccessionNumber = row.AccessionNumber,
                 TransactionOrder = row.TransactionOrder,
+                IsAmendment = row.IsAmendment,
+                RepeatOfAccessionNumber = row.RepeatOfAccessionNumber,
                 SecurityKind = row.SecurityKind,
             })
             .ToListAsync(cancellationToken);
