@@ -7608,6 +7608,12 @@ namespace Equibles.Migrations.Migrations
                     b.Property<Guid>("Id")
                         .HasColumnType("uuid");
 
+                    b.PrimitiveCollection<List<string>>("ChainCusips")
+                        .HasColumnType("text[]");
+
+                    b.PrimitiveCollection<List<DateOnly>>("ChainStartsOn")
+                        .HasColumnType("date[]");
+
                     b.Property<DateOnly?>("ClosedOn")
                         .HasColumnType("date");
 
@@ -9138,6 +9144,124 @@ namespace Equibles.Migrations.Migrations
                     b.HasIndex("RegistrantCik", "SeriesId");
 
                     b.ToTable("FundSeries");
+                });
+
+            modelBuilder.Entity("Equibles.Sec.Data.Models.LateCusipQuarter", b =>
+                {
+                    b.Property<Guid>("CandidateId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateOnly>("ReportDate")
+                        .HasColumnType("date");
+
+                    b.Property<DateOnly>("ArchivesReadThrough")
+                        .HasColumnType("date");
+
+                    b.Property<DateTime>("ComputedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("FilersWithBoth")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("FitRows")
+                        .HasColumnType("integer");
+
+                    b.Property<decimal?>("GroupPrice")
+                        .HasPrecision(28, 6)
+                        .HasColumnType("numeric(28,6)");
+
+                    b.Property<int>("GroupSize")
+                        .HasColumnType("integer");
+
+                    b.Property<bool>("IsBreached")
+                        .HasColumnType("boolean");
+
+                    b.Property<bool>("IsClean")
+                        .HasColumnType("boolean");
+
+                    b.Property<bool>("IsFirstQuarter")
+                        .HasColumnType("boolean");
+
+                    b.Property<bool>("IsHeld")
+                        .HasColumnType("boolean");
+
+                    b.Property<bool>("IsTested")
+                        .HasColumnType("boolean");
+
+                    b.Property<int>("LateFilers")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("LiveCusip")
+                        .HasMaxLength(9)
+                        .HasColumnType("character varying(9)");
+
+                    b.Property<int>("LiveFilers")
+                        .HasColumnType("integer");
+
+                    b.Property<decimal?>("LivePrice")
+                        .HasPrecision(28, 6)
+                        .HasColumnType("numeric(28,6)");
+
+                    b.Property<int>("LivePriceFilers")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("NearestFitRows")
+                        .HasColumnType("integer");
+
+                    b.Property<decimal?>("NearestGroupPrice")
+                        .HasPrecision(28, 6)
+                        .HasColumnType("numeric(28,6)");
+
+                    b.Property<int>("NearestGroupSize")
+                        .HasColumnType("integer");
+
+                    b.Property<bool>("NearestIsBreached")
+                        .HasColumnType("boolean");
+
+                    b.Property<bool>("NearestIsClean")
+                        .HasColumnType("boolean");
+
+                    b.Property<bool>("NearestIsHeld")
+                        .HasColumnType("boolean");
+
+                    b.Property<bool>("NearestIsTested")
+                        .HasColumnType("boolean");
+
+                    b.Property<int>("NearestPricedRows")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("NearestStaleRows")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("PricedRows")
+                        .HasColumnType("integer");
+
+                    b.Property<bool>("ReadingsDiffer")
+                        .HasColumnType("boolean");
+
+                    b.Property<int>("RuleVersion")
+                        .HasColumnType("integer");
+
+                    b.Property<decimal?>("SplitFactor")
+                        .HasPrecision(28, 6)
+                        .HasColumnType("numeric(28,6)");
+
+                    b.Property<int>("StaleRows")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("UnitsConverted")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("UnitsUnclear")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("UntestedReason")
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.HasKey("CandidateId", "ReportDate");
+
+                    b.ToTable("LateCusipQuarter");
                 });
 
             modelBuilder.Entity("Equibles.Sec.Data.Models.NCenDataSetImport", b =>
@@ -12672,6 +12796,17 @@ namespace Equibles.Migrations.Migrations
                         .OnDelete(DeleteBehavior.Restrict);
 
                     b.Navigation("Issuer");
+                });
+
+            modelBuilder.Entity("Equibles.Sec.Data.Models.LateCusipQuarter", b =>
+                {
+                    b.HasOne("Equibles.Sec.Data.Models.CusipHandoverCandidate", "Candidate")
+                        .WithMany()
+                        .HasForeignKey("CandidateId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Candidate");
                 });
 
             modelBuilder.Entity("Equibles.Sec.Data.Models.NCenFiling", b =>
