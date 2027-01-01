@@ -768,9 +768,8 @@ public static class BankTopLineFacts
             )
             .Select(p => p.Key)
             .ToList();
-        foreach (var id in supported)
-            if (readings?.TryGetValue(id, out var reading) == true)
-                components[id] = components[id].With(reading);
+        foreach (var id in supported.Where(id => readings?.ContainsKey(id) == true))
+            components[id] = components[id].With(readings[id]);
         var unread = supported.FindAll(id => readings?.ContainsKey(id) != true);
         if (unread.Count != 0)
             foreach (

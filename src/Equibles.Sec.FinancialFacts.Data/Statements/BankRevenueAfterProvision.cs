@@ -179,15 +179,13 @@ public sealed class BankRevenueAfterProvision
         return proven.Any(line =>
             line.FiledDate <= fact.FiledDate
             && StatementQuarterDerivation.OneBasis(line, fact)
-            && OwnLines(line) is { } lines
+            && OwnLines(line) is { After: { } after } lines
             && Agrees(NetInterest, lines.Net)
             && Agrees(Noninterest, lines.Other)
-            && Agrees(AfterProvision, lines.After.Value)
+            && Agrees(AfterProvision, after)
             && (
                 !_evidence.States(column, Provision)
-                || _evidence
-                    .Facts(column, Provision)
-                    .Exists(f => f.Value == lines.Net - lines.After.Value)
+                || _evidence.Facts(column, Provision).Exists(f => f.Value == lines.Net - after)
             )
         );
 
