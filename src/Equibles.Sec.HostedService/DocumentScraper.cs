@@ -9,6 +9,7 @@ using Equibles.Core.Configuration;
 using Equibles.Core.Contracts;
 using Equibles.Errors.BusinessLogic;
 using Equibles.Errors.Data.Models;
+using Equibles.Integrations.Sec;
 using Equibles.Integrations.Sec.Contracts;
 using Equibles.Integrations.Sec.Models;
 using Equibles.Sec.BusinessLogic;
@@ -646,6 +647,7 @@ public class DocumentScraper : IDocumentScraper
         bool found;
         try
         {
+            using var freshFilings = ReadFreshFilingsDuringBackoffs();
             found = await ProcessCompanyDocumentsWithScope(company, result);
         }
         finally
@@ -663,6 +665,25 @@ public class DocumentScraper : IDocumentScraper
         FailedDepartedPasses.TryRemove(company.Id, out _);
         await StampFilingSyncState(company, startedAt);
         result.CompaniesProcessed++;
+    }
+
+    // One request EDGAR keeps answering with a 5xx waits over eight minutes, and this thread is the only
+    // one reading new filings. RunFresh alone, never DrainFullPasses, since a followed company's backlog can take
+    // hours, and a departed filer's request must not wait for it.
+    private IDisposable ReadFreshFilingsDuringBackoffs()
+    {
+        if (_preemption == null)
+            return null;
+        // Discovery takes any other setting as "always due", which would poll without a pause here.
+        var seconds =
+            _options.RecentFeedPollSeconds > 0
+                ? _options.RecentFeedPollSeconds
+                : new DocumentScraperOptions().RecentFeedPollSeconds;
+        return SecEdgarClient.RunDuringTransientBackoffs(
+            _preemption.RunFresh,
+            TimeSpan.FromSeconds(seconds),
+            _cycleCancellationToken
+        );
     }
 
     // Nothing outside its own passes reads a departed filer again, so a pass that missed something

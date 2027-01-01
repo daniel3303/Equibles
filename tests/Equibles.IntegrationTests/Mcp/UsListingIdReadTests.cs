@@ -220,6 +220,54 @@ public class UsListingIdReadTests(ParadeDbFixture fixture) : UsListingIdTestBase
             );
     }
 
+    // The fund rule runs inside the PostgreSQL queries that describe one former owner of a ticker and several.
+    [Theory]
+    [InlineData("Investment", 0)]
+    [InlineData(null, 2)]
+    public async Task TickerOfAClosedFund_IsNotSaidToBeItsRegistrantsMainFund(
+        string entityType,
+        int referenceCount
+    )
+    {
+        string[] references = ["ZQMAIN", "ZQNEXT"];
+        var trust = EquityIssuerSeed.Create(
+            Ticker: "ZQMAIN",
+            Name: "Example Fund Trust",
+            Cik: "4421",
+            EntityType: entityType,
+            SecondaryTickers: ["ZQNEXT"],
+            ReferenceTickers: [.. references[..referenceCount]]
+        );
+        var closed = UsEquityDirectory.GetOrAddListing(trust, "ZQSHUT");
+        closed.Active = false;
+        closed.DelistedOn = new DateOnly(2020, 6, 9);
+        DbContext.Add(trust);
+        await DbContext.SaveChangesAsync();
+        var repository = new EquityIssuerRepository(DbContext);
+
+        var alone = await repository.DescribeRetiredUsTicker("ZQSHUT");
+        DbContext.Add(
+            EquityIssuerSeed.Create(
+                Ticker: "ZQSHUT",
+                Active: false,
+                DelistedOn: new DateOnly(2004, 5, 6),
+                Name: "Departed Corp",
+                Cik: "4422"
+            )
+        );
+        await DbContext.SaveChangesAsync();
+        var contested = await repository.DescribeRetiredUsTicker("ZQSHUT");
+
+        alone
+            .Note.Should()
+            .Be("US listing 'ZQSHUT' (Example Fund Trust) was delisted on 2020-06-09.");
+        contested
+            .Note.Should()
+            .EndWith(
+                $"Example Fund Trust (ZQSHUT), delisted on 2020-06-09, listing ID {closed.Id}."
+            );
+    }
+
     [Fact]
     public async Task OffExchangeVolumeAndFails_ById_ReturnThatLinesRows()
     {

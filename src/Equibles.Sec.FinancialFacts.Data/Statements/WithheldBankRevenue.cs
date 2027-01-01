@@ -10,10 +10,15 @@ namespace Equibles.Sec.FinancialFacts.Data.Statements;
 /// </summary>
 public sealed class WithheldBankRevenue
 {
-    public static readonly WithheldBankRevenue None = new([]);
+    public static readonly WithheldBankRevenue None = new([], []);
     private readonly HashSet<FinancialFact> _lines;
+    private readonly List<FinancialFact> _zeros;
 
-    private WithheldBankRevenue(HashSet<FinancialFact> lines) => _lines = lines;
+    private WithheldBankRevenue(HashSet<FinancialFact> lines, List<FinancialFact> zeros)
+    {
+        _lines = lines;
+        _zeros = zeros;
+    }
 
     /// <summary>Judge an issuer's revenue after the bank fold has supplied its totals.</summary>
     public static WithheldBankRevenue Of(
@@ -66,27 +71,45 @@ public sealed class WithheldBankRevenue
                     withheld.UnionWith(span.Where(lines.IsLine));
             }
         }
-        return withheld.Count == 0 ? None : new(withheld);
+        return withheld.Count == 0 ? None : new(withheld, []);
     }
 
     /// <summary>The same figures and more, with the same refusals for each.</summary>
     public WithheldBankRevenue And(IEnumerable<FinancialFact> more) =>
-        new(_lines.Concat(more).ToHashSet<FinancialFact>(ReferenceEqualityComparer.Instance));
+        new(
+            _lines.Concat(more).ToHashSet<FinancialFact>(ReferenceEqualityComparer.Instance),
+            _zeros
+        );
+
+    /// <summary>
+    /// The same figures and the filed zeros left out as no revenue (<see cref="BankSumProof.WithholdsFiledZero"/>).
+    /// Unlike the others they contradict no figure of another period: they only keep their own place
+    /// (<see cref="KeepPlaces"/>).
+    /// </summary>
+    public WithheldBankRevenue AndFiledZeros(IEnumerable<FinancialFact> zeros) =>
+        new(_lines, [.. _zeros, .. zeros]);
 
     public List<FinancialFact> Without(List<FinancialFact> facts) =>
         _lines.Count == 0 ? facts : facts.FindAll(f => !_lines.Contains(f));
 
+    private IEnumerable<FinancialFact> All => _lines.Concat(_zeros);
+
     /// <summary>The withheld fiscal years.</summary>
     public IEnumerable<FinancialFact> Years =>
-        _lines.Where(f =>
+        All.Where(f =>
             f.FiscalPeriod == SecFiscalPeriod.FullYear
             && f.PeriodEnd.DayNumber - f.PeriodStart.DayNumber >= FiscalPeriodSpanDays.MinAnnual
         );
 
     /// <summary>The withheld quarters under their own labels, a fourth filed under its year among them.</summary>
     /// <param name="facts">What the series reads, whose years name the fourth quarters.</param>
-    public List<FinancialFact> Quarters(List<FinancialFact> facts) =>
-        _lines
+    public List<FinancialFact> Quarters(List<FinancialFact> facts) => QuartersOf(All, facts);
+
+    private static List<FinancialFact> QuartersOf(
+        IEnumerable<FinancialFact> lines,
+        List<FinancialFact> facts
+    ) =>
+        lines
             .Where(f =>
                 f.PeriodEnd.DayNumber - f.PeriodStart.DayNumber <= FiscalPeriodSpanDays.MaxQuarter
             )
@@ -160,7 +183,7 @@ public sealed class WithheldBankRevenue
     {
         if (_lines.Count == 0)
             return rows;
-        var quarters = Quarters(facts);
+        var quarters = QuartersOf(_lines, facts);
         return rows.FindAll(row =>
             !quarters.Any(q =>
                 q.EquityIssuerId == row.EquityIssuerId
@@ -174,6 +197,29 @@ public sealed class WithheldBankRevenue
                     )
                 )
             )
+        );
+    }
+
+    /// <summary>
+    /// The picked rows without one that takes the place of a filed zero that states no revenue: an older comparative
+    /// under its label, or its quarter worked out from longer figures. Leaving the zero out supports neither. For rows to
+    /// show or subtract, never for the versions a proof reads.
+    /// </summary>
+    /// <param name="facts">As <see cref="Quarters"/> takes them.</param>
+    public List<FinancialFact> KeepPlaces(List<FinancialFact> rows, List<FinancialFact> facts)
+    {
+        if (_zeros.Count == 0)
+            return rows;
+        List<FinancialFact> places = [.. _zeros, .. QuartersOf(_zeros, facts)];
+        return rows.FindAll(row =>
+            row.FinancialConceptId == BankTopLine.ConceptId
+            || !BankFiledZeros.IsBehind(row, places)
+                && !(
+                    StatementQuarterDerivation.IsDerived(row)
+                    && places.Exists(zero =>
+                        zero.PeriodEnd == row.PeriodEnd && BankFiledZeros.HasLabelOf(zero, row)
+                    )
+                )
         );
     }
 }

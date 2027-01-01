@@ -209,11 +209,7 @@ public class CongressTools
                         ?? SecondaryTickerPolicy.ResolveListedTicker(stock, ticker);
                 }
 
-                var query = _tradeRepository
-                    .GetByMember(member)
-                    .Where(t => t.TransactionDate >= start && t.TransactionDate <= end);
-                if (typeFilter != null)
-                    query = query.Where(t => t.TransactionType == typeFilter);
+                var query = _tradeRepository.GetByMember(member);
                 if (retired?.Days is { } days)
                     query = CongressionalTradeRepository.OfLine(
                         query,
@@ -222,16 +218,12 @@ public class CongressTools
                         days
                     );
                 else if (stock != null)
-                    query = query.Where(t =>
-                        t.EquityIssuerId == stock.Id
-                        && (
-                            t.FiledTicker == listedTicker
-                            || (
-                                t.FiledTicker == ""
-                                && listedTicker == UsEquityDirectory.MainLine(stock).Ticker
-                            )
-                        )
-                    );
+                    query = _tradeRepository
+                        .GetByListing(stock, listedTicker)
+                        .Where(t => t.CongressMemberId == member.Id);
+                query = query.Where(t => t.TransactionDate >= start && t.TransactionDate <= end);
+                if (typeFilter != null)
+                    query = query.Where(t => t.TransactionType == typeFilter);
 
                 maxResults = McpLimit.Clamp(maxResults);
                 offset = McpLimit.ClampOffset(offset);
@@ -247,6 +239,11 @@ public class CongressTools
                     return retired.Lead(
                         $"No results at offset {offset} - only {totalCount} trades match; lower offset."
                     );
+
+                var spellings = await UsListingSpellings.Load(
+                    _commonStockRepository,
+                    trades.Select(t => t.EquityIssuerId)
+                );
 
                 // One set-based lookup for the whole page: the party comes from the term that
                 // covered each transaction date, so a mid-career switch splits the rows.
@@ -271,10 +268,10 @@ public class CongressTools
                     {
                         var type = t.TransactionType.NameForHumans();
                         var amount = FormatAmountRange(t);
-                        var filedTicker = string.IsNullOrWhiteSpace(t.FiledTicker)
+                        var symbol = string.IsNullOrWhiteSpace(t.FiledTicker)
                             ? UsEquityDirectory.MainLine(t.Issuer)?.Ticker
-                            : t.FiledTicker;
-                        return $"| {t.TransactionDate:yyyy-MM-dd} | {t.FilingDate:yyyy-MM-dd} | {filedTicker} | {type} | {amount} | {EscapeCell(t.AssetName)} | {EscapeCell(HouseAssetTypeCodes.Display(t.AssetType))} | {FormatOwner(t.OwnerType)} | {EscapeCell(t.Subholding)} | {EscapeCell(partyByTrade.GetValueOrDefault(t.Id))} |";
+                            : spellings.Of(t.EquityIssuerId, t.FiledTicker);
+                        return $"| {t.TransactionDate:yyyy-MM-dd} | {t.FilingDate:yyyy-MM-dd} | {symbol} | {type} | {amount} | {EscapeCell(t.AssetName)} | {EscapeCell(HouseAssetTypeCodes.Display(t.AssetType))} | {FormatOwner(t.OwnerType)} | {EscapeCell(t.Subholding)} | {EscapeCell(partyByTrade.GetValueOrDefault(t.Id))} |";
                     }
                 );
                 var note = McpOutput.PagedTruncationNote(trades.Count, totalCount, offset);

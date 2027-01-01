@@ -711,7 +711,7 @@ public class BankPeriodFourthQuarterTests
             YearApart.Replace("2010-12-31 2011-12-31", "2011-01-01 2011-12-31")
         );
 
-        BankSumProof.Of(facts).Should().BeSameAs(BankSumProof.None);
+        BankSumProof.Of(facts).Periods.Should().BeNull();
         BankSumProof.Of(RecordedBankQuarters.Read(YearApart)).Periods.Should().NotBeNull();
     }
 
