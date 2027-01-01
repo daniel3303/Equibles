@@ -406,7 +406,8 @@ public class FinancialStatementTools
                             ? _reportedStatementRepository?.GetAll()
                             : null,
                         annual,
-                        row => statementPeriods.Contains((row.FiscalYear, row.FiscalPeriod))
+                        row => statementPeriods.Contains((row.FiscalYear, row.FiscalPeriod)),
+                        yearsFromReports: stock.FiscalYearsFromReports
                     );
                 }
 

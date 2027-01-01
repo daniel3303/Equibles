@@ -923,7 +923,8 @@ public class StockTabService
                         [stock.Id]
                     ),
                     stock.Id,
-                    firstFiled: null
+                    firstFiled: null,
+                    yearsFromReports: stock.FiscalYearsFromReports
                 );
         }
         // A foreign filer's owners' profit tagged with the opposite sign reads the sign its filing

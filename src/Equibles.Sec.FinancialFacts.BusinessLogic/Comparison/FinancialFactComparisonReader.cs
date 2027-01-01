@@ -137,6 +137,7 @@ public class FinancialFactComparisonReader
             return null;
 
         var stockIds = stocks.Select(s => s.Id).ToList();
+        var yearsFromReports = stocks.ToDictionary(s => s.Id, s => s.FiscalYearsFromReports);
         // The revenue alias also loads a bank's net interest and noninterest income,
         // which stand in for a missing or partial revenue line (BankTopLine).
         var bankComponentIds = foldsRevenue
@@ -669,7 +670,8 @@ public class FinancialFactComparisonReader
                     _revenueTotalsOptIn,
                     beforeInterest,
                     year,
-                    period
+                    period,
+                    yearsFromReports
                 );
                 // Where the filings refuse the sum, what each filing proves of its own revenue tag decides, and the
                 // series has judged them all. The fold above cannot: it added the refused tag up.
@@ -689,7 +691,8 @@ public class FinancialFactComparisonReader
                     _revenueTotalsOptIn,
                     refused,
                     year,
-                    period
+                    period,
+                    yearsFromReports
                 );
                 foreach (var stockId in banks)
                 {
@@ -753,7 +756,8 @@ public class FinancialFactComparisonReader
                             _revenueTotalsOptIn,
                             stockId,
                             year,
-                            period
+                            period,
+                            yearsFromReports[stockId]
                         );
                     if (confirmed != null)
                         best[stockId] = confirmed;
@@ -796,7 +800,8 @@ public class FinancialFactComparisonReader
                         _revenueTotalsOptIn,
                         signedIssuers,
                         year,
-                        period
+                        period,
+                        yearsFromReports
                     )
                 )
                     if (BankSumProof.IsVerifiedNegativeRevenue(row))

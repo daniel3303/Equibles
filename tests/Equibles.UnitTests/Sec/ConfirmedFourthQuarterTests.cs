@@ -72,7 +72,8 @@ public class ConfirmedFourthQuarterTests
                 totals ?? ComparableRevenueTotals.None,
                 facts,
                 derived,
-                FirstFiledReleaseChecks.NoStore
+                FirstFiledReleaseChecks.NoStore,
+                yearsFromReports: false
             )
             .SingleOrDefault(f => f.FiscalYear == year && f.FiscalPeriod == SecFiscalPeriod.Q4);
 
@@ -909,6 +910,94 @@ public class ConfirmedFourthQuarterTests
                 break;
         }
         Statement(facts).Value.Should().Be(change == "zero third" ? 28_250_000m : 14_447_000m);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Series_AFirstFiledCandidateCannotEvictTheEligibleOrdinaryQuarter(
+        bool comparativeOnly
+    )
+    {
+        // The recorded Xponential amounts from the same-figure release case. One tag holds
+        // throughout, while the other moves and moves back. The newer Q3 repeats the same value.
+        const string quarters = """
+            2023-01-01 2023-03-31 76155000 Q1 2023-05-05 q1
+            2023-04-01 2023-06-30 76155000 Q2 2023-08-04 q2
+            2023-07-01 2023-09-30 76155000 Q3 2023-11-03 q3
+            """;
+        const string original = "2023-01-01 2023-12-31 318660000 FullYear 2024-03-04 annual";
+        const string current = "2023-01-01 2023-12-31 318660000 FullYear 2026-03-13 current";
+        var stable = Guid.NewGuid();
+        var facts = Parse(quarters + "\n" + original + "\n" + current);
+        foreach (var fact in facts)
+            fact.FinancialConceptId = stable;
+        facts.AddRange(Parse(quarters + "\n" + original + "\n" + current));
+        facts.AddRange(Parse("2023-01-01 2023-12-31 317660000 FullYear 2025-03-14 revised"));
+        facts.AddRange(
+            Parse("2023-07-01 2023-09-30 76155000 Q3 2024-02-01 repeat", fiscalYear: 2024)
+        );
+
+        if (comparativeOnly)
+        {
+            // The common filing shows a later year in another currency. It establishes that the USD
+            // year is a comparative without making that later amount a USD first-filed witness.
+            var otherCurrency = Parse(
+                """
+                2023-02-01 2024-01-31 440000000 FullYear 2024-03-04 annual
+                2024-01-01 2024-12-31 440000000 FullYear 2025-03-14 revised
+                2025-01-01 2025-12-31 440000000 FullYear 2026-03-13 current
+                """
+            );
+            foreach (var fact in otherCurrency)
+            {
+                fact.FiscalYear = fact.PeriodEnd.Year;
+                fact.Unit = "EUR";
+            }
+            facts.AddRange(otherCurrency);
+        }
+
+        var priority = new Dictionary<Guid, int> { [_concept] = 0, [stable] = 1 };
+        var checks = new FirstFiledReleaseChecks([
+            new ReleaseStatedRevenue
+            {
+                EquityIssuerId = _issuer,
+                PeriodEnd = new DateOnly(2023, 12, 31),
+                Unit = "USD",
+                Year = 318_660_000m,
+                Quarter = 90_195_000m,
+            },
+        ]);
+        List<FinancialFact> Read(bool fromReports, FirstFiledReleaseChecks firstFiled) =>
+            FlowFactRows.PickWithDerivedQuarters(
+                facts,
+                priority,
+                true,
+                ComparableRevenueTotals.None,
+                facts,
+                new(ReferenceEqualityComparer.Instance),
+                firstFiled,
+                yearsFromReports: fromReports
+            );
+        static FinancialFact Fourth(List<FinancialFact> rows) =>
+            rows.Should()
+                .ContainSingle(row =>
+                    row.FiscalYear == 2023 && row.FiscalPeriod == SecFiscalPeriod.Q4
+                )
+                .Which;
+
+        var baseline = Fourth(Read(true, null));
+        baseline.Value.Should().Be(90_195_000m);
+        baseline.WorkedOutFrom[^1].FiscalYear.Should().Be(2023);
+        baseline.AsFirstFiled.Should().BeFalse();
+        var unflagged = Fourth(Read(false, checks));
+        unflagged.Value.Should().Be(baseline.Value);
+        unflagged.AsFirstFiled.Should().BeTrue();
+        unflagged.WorkedOutFrom[^1].FiscalYear.Should().Be(2024);
+        unflagged.WorkedOutFrom[^1].AccessionNumber.Should().Be("repeat");
+        var flagged = Fourth(Read(true, checks));
+        flagged.Value.Should().Be(baseline.Value);
+        flagged.AsFirstFiled.Should().Be(!comparativeOnly);
     }
 
     [Fact]
