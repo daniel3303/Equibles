@@ -105,14 +105,16 @@ public class InsiderCurrentPositionRowsTests(ParadeDbFixture fixture) : IAsyncLi
         var commands = capture
             .Commands.Where(c => c.Text.Contains("\"InsiderTransaction\""))
             .ToList();
-        commands.Should().HaveCount(2);
+        commands
+            .Should()
+            .HaveCount(3, "the newest days, the families of those filings, their rows");
         var newestDays = await Explain(commands[0]);
         newestDays.Should().NotContain("WindowAgg", newestDays);
         JoinConditions(newestDays)
             .Should()
             .NotBeEmpty(newestDays)
             .And.OnlyContain(condition => condition.Contains("\"TransactionDate\""), newestDays);
-        var filingRows = await Explain(commands[1]);
+        var filingRows = await Explain(commands[2]);
         Scans(filingRows).Should().Be(1, filingRows);
     }
 

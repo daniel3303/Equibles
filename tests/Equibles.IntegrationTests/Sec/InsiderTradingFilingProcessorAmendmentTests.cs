@@ -493,18 +493,13 @@ public class InsiderTradingFilingProcessorAmendmentTests
             .BeFalse("both amended sections leave the original with no current rows");
 
         var rows = CurrentRows(txRepo);
-        rows.Should().HaveCount(2);
-        rows.Should()
-            .ContainSingle(t =>
-                t.AccessionNumber == AmendmentAccession
-                && t.TransactionCode == TransactionCode.Holding
-            );
-        rows.Should()
-            .ContainSingle(t =>
-                t.AccessionNumber == transactionAmendment.AccessionNumber
-                && t.TransactionCode != TransactionCode.Holding
-            );
-        rows.Should().OnlyContain(t => t.SupersededAccessionNumber == OriginalAccession);
+        // The later amendment's trade states the direct balance after it, which ends the holding of
+        // the same holder that the earlier amendment had restated.
+        var trade = rows.Should().ContainSingle().Subject;
+        trade.AccessionNumber.Should().Be(transactionAmendment.AccessionNumber);
+        trade.SharesOwnedAfter.Should().Be(5000);
+        trade.SupersededAccessionNumber.Should().Be(OriginalAccession);
+        AssertCurrentMarker(txRepo, AmendmentAccession);
         AssertCurrentMarker(txRepo, OriginalAccession);
     }
 
@@ -1080,12 +1075,13 @@ public class InsiderTradingFilingProcessorAmendmentTests
             .Returns(BuildOwnershipXml(550, OriginalFilingDate, "5/A"));
         (await processor.Process(MakeFormFiveAmendment(), company)).Should().BeTrue();
 
-        var transactions = txRepo.GetAll().OrderBy(t => t.AccessionNumber).ToList();
+        var transactions = CurrentRows(txRepo).OrderBy(t => t.AccessionNumber).ToList();
         transactions.Should().HaveCount(2);
         transactions
             .Select(t => t.AccessionNumber)
             .Should()
             .Equal(AmendmentAccession, FormFiveAmendmentAccession);
+        AssertCurrentMarker(txRepo, olderFormFiveAmendment.AccessionNumber);
     }
 
     [Fact]
@@ -1146,7 +1142,7 @@ public class InsiderTradingFilingProcessorAmendmentTests
             .Returns(BuildOwnershipXml(550, OriginalFilingDate, "5/A"));
         (await processor.Process(MakeFormFiveAmendment(), company)).Should().BeTrue();
 
-        txRepo.GetByAccessionNumber(olderAmendment.AccessionNumber).Should().BeEmpty();
+        AssertCurrentMarker(txRepo, olderAmendment.AccessionNumber);
         txRepo
             .GetByAccessionNumber(FormFiveAmendmentAccession)
             .Single()

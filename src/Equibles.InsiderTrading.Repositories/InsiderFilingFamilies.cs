@@ -26,8 +26,12 @@ public static class InsiderFilingFamilies
         if (families.Count == 0)
             return families;
         var wanted = families.Keys.ToList();
-        var amendments = await transactions
-            .Where(row => wanted.Contains(row.AccessionNumber) && row.IsAmendment)
+        // One read answers most filings: those that amend nothing and that nothing amends.
+        var rows = await transactions
+            .Where(row =>
+                (wanted.Contains(row.AccessionNumber) && row.IsAmendment)
+                || wanted.Contains(row.SupersededAccessionNumber)
+            )
             .Select(row => new
             {
                 row.AccessionNumber,
@@ -39,22 +43,34 @@ public static class InsiderFilingFamilies
             })
             .Distinct()
             .ToListAsync(cancellationToken);
+        var amendments = rows.Where(row => families.ContainsKey(row.AccessionNumber)).ToList();
 
         var originals = families.Keys.ToDictionary(accession => accession, accession => accession);
         foreach (var row in amendments.Where(row => row.SupersededAccessionNumber != null))
             originals[row.AccessionNumber] = row.SupersededAccessionNumber;
-        var roots = originals.Values.Distinct().ToList();
-        var claims = (
-            await transactions
-                .Where(row => roots.Contains(row.SupersededAccessionNumber))
+        var claims = rows.Where(row => row.SupersededAccessionNumber != null)
+            .Select(row => (row.AccessionNumber, Original: row.SupersededAccessionNumber))
+            .ToList();
+        var unread = originals
+            .Values.Where(root => !families.ContainsKey(root))
+            .Distinct()
+            .ToList();
+        if (unread.Count > 0)
+        {
+            var others = await transactions
+                .Where(row => unread.Contains(row.SupersededAccessionNumber))
                 .Select(row => new { row.AccessionNumber, row.SupersededAccessionNumber })
                 .Distinct()
-                .ToListAsync(cancellationToken)
-        ).ToLookup(row => row.SupersededAccessionNumber, row => row.AccessionNumber);
+                .ToListAsync(cancellationToken);
+            claims.AddRange(
+                others.Select(row => (row.AccessionNumber, row.SupersededAccessionNumber))
+            );
+        }
+        var claimants = claims.ToLookup(claim => claim.Original, claim => claim.AccessionNumber);
         foreach (var (accession, original) in originals)
         {
             families[accession].Add(original);
-            families[accession].UnionWith(claims[original]);
+            families[accession].UnionWith(claimants[original]);
         }
 
         var unclaimed = amendments

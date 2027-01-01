@@ -137,7 +137,10 @@ public class InsiderFilingReprocessManager
         try
         {
             await ReprocessRowlessFilingForms(result, onProgress, cancellationToken);
-            var ownersWithAmendments = await LoadOwnersWithAmendments(cancellationToken);
+            // A cancelled run ends here as it does between batches: what it committed is its result.
+            if (cancellationToken.IsCancellationRequested)
+                return result;
+            var ownersWithAmendments = await LoadOwnersWithAmendments(CancellationToken.None);
 
             // No DB cursor: a reprocessed filing's rows advance to the current version and
             // drop out of the filter, so each pass takes the next batch of unprocessed

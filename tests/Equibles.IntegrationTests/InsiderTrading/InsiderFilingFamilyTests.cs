@@ -1,4 +1,4 @@
-using System.Text;
+using System.Xml.Linq;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.CorporateActions.Repositories;
@@ -37,6 +37,10 @@ public class InsiderFilingFamilyTests(ParadeDbFixture fixture) : ParadeDbMcpTest
     private const string SalesAmended = "0000899140-26-001169";
     private const string Exercise = "0001610717-26-000316";
     private const string ExerciseAmended = "0001610717-26-000402";
+
+    // Seven trusts' 1,152,070, of which two equal lines "By Family Trust" read as one balance.
+    private const long TrustShares = 1_152_070 - 265_769;
+
     private const string ZonedSale = "0001477932-26-005466";
     private const string ZonedAmendment = "0001477932-26-005514";
     private const string ZonedTradesAndHoldings = "0001477932-26-005516";
@@ -227,9 +231,15 @@ public class InsiderFilingFamilyTests(ParadeDbFixture fixture) : ParadeDbMcpTest
         await Ingest(right);
         await Ingest(
             amendment,
+            // One of its five trades is of another day and amount than any the other original reports.
             xml =>
-                xml.Replace("<value>75084</value>", "<value>75085</value>")
-                    .Replace("<value>15520172</value>", "<value>15520171</value>")
+            {
+                var root = XElement.Parse(xml);
+                var trade = root.Descendants("nonDerivativeTransaction").First();
+                trade.Element("transactionDate").Element("value").Value = "2026-08-21";
+                trade.Descendants("transactionShares").Single().Element("value").Value = "125001";
+                return root.ToString();
+            }
         );
 
         (await Rows(amendment)).Should().OnlyContain(row => row.SupersededAccessionNumber == named);
@@ -438,7 +448,7 @@ public class InsiderFilingFamilyTests(ParadeDbFixture fixture) : ParadeDbMcpTest
         var position = (await calculator.GetCurrentPositions(issuer, [])).Should().ContainSingle();
         position.Which.DirectShares.Should().Be(110_496);
         position.Which.SharesInDoubt.Should().Be(20_836);
-        position.Which.IndirectShares.Should().Be(1_152_070, "the amendment names no trust");
+        position.Which.IndirectShares.Should().Be(TrustShares, "the amendment names no trust");
         (await calculator.GetPreviousPositions(issuer, [position.Which], []))
             .Should()
             .BeEmpty("the original is part of the current position, not the one before it");
@@ -451,7 +461,7 @@ public class InsiderFilingFamilyTests(ParadeDbFixture fixture) : ParadeDbMcpTest
             new Dictionary<Guid, List<Equibles.CorporateActions.Data.Models.StockSplit>>(),
             CancellationToken.None
         );
-        shares[issuer.Id].Shares.Should().Be(110_496 + 1_152_070);
+        shares[issuer.Id].Shares.Should().Be(110_496 + TrustShares);
     }
 
     [Fact]

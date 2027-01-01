@@ -39,10 +39,11 @@ public class InsiderFamilyBalancesTests
     public void OriginalRowsOfTheSameDayAfterTheAmendedTrade_CloseTheHolding()
     {
         // The amended exercise files 131,332; the original's seven sales of that day end at 110,496.
-        // The seven trusts only the original lists stay.
+        // The trusts only the original lists stay; its two equal lines "By Family Trust" read as one
+        // balance, as they do in a filing read alone.
         Read("0001610717-26-000316", "0001610717-26-000402")
             .Should()
-            .Be((110_496, 1_152_070, 20_836));
+            .Be((110_496, 1_152_070 - 265_769, 20_836));
     }
 
     [Fact]
