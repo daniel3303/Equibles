@@ -8,6 +8,7 @@ using Equibles.IntegrationTests.Helpers;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
+using Equibles.Sec.FinancialFacts.Data.Statements;
 using Equibles.Sec.FinancialFacts.Repositories;
 using Equibles.Sec.HostedService.Services;
 using Equibles.Sec.Repositories;
@@ -136,7 +137,7 @@ public class EsefTaxonomyAnchorServiceTests : ParadeDbMcpTestBase
             .BeFalse();
         (await DbContext.Set<EsefTaxonomyRead>().SingleAsync(row => row.DocumentId == document.Id))
             .Version.Should()
-            .Be(2);
+            .Be(EsefTaxonomyAnchorService.Version);
     }
 
     // The readers name the report types to skip the documents that cannot hold arcs, so an arc under a type they do not
@@ -184,7 +185,144 @@ public class EsefTaxonomyAnchorServiceTests : ParadeDbMcpTestBase
             .BeEquivalentTo(new[] { -1m, 1m });
         (await DbContext.Set<EsefTaxonomyRead>().SingleAsync(row => row.DocumentId == document.Id))
             .Version.Should()
-            .Be(2);
+            .Be(EsefTaxonomyAnchorService.Version);
+    }
+
+    [Fact]
+    public async Task Import_PackageWithAProfitOrLossPresentation_StoresItsOrderAndLabels()
+    {
+        var (_, capex) = await Seed();
+        var profit = new FinancialConcept { Taxonomy = FactTaxonomy.IfrsFull, Tag = "ProfitLoss" };
+        DbContext.Add(profit);
+        await DbContext.SaveChangesAsync();
+
+        await Service(new FilingsHost(Package(PresentationLinkbase)))
+            .Import(CancellationToken.None);
+
+        DbContext.ChangeTracker.Clear();
+        var read = await DbContext.Set<EsefTaxonomyRead>().SingleAsync();
+        read.Version.Should().Be(EsefTaxonomyAnchorService.Version);
+        var presentation = EsefIncomePresentation.Read(read.IncomePresentation);
+        presentation.Rows.Select(row => row.ConceptId).Should().Equal(capex.Id, profit.Id);
+        presentation.Rows[0].Label.Should().NotBeNullOrWhiteSpace();
+    }
+
+    [Fact]
+    public async Task Import_VersionTwoReplay_RetainsExistingCalculationsAndAdvancesOnce()
+    {
+        await Seed();
+        var handler = new FilingsHost(Package());
+        await Service(handler).Import(CancellationToken.None);
+        var ids = await DbContext
+            .Set<FinancialConceptCalculation>()
+            .Select(arc => arc.Id)
+            .ToListAsync();
+        (await DbContext.Set<EsefTaxonomyRead>().SingleAsync()).Version = 2;
+        await DbContext.SaveChangesAsync();
+        DbContext.ChangeTracker.Clear();
+        var initial = handler.Requests;
+
+        await Service(handler).Import(CancellationToken.None);
+        var replayed = handler.Requests;
+        replayed.Should().BeGreaterThan(initial);
+        await Service(handler).Import(CancellationToken.None);
+
+        handler.Requests.Should().Be(replayed);
+        DbContext.ChangeTracker.Clear();
+        (await DbContext.Set<FinancialConceptCalculation>().Select(arc => arc.Id).ToListAsync())
+            .Should()
+            .BeEquivalentTo(ids);
+        var read = await DbContext.Set<EsefTaxonomyRead>().SingleAsync();
+        read.Version.Should().Be(EsefTaxonomyAnchorService.Version);
+        read.IncomePresentation.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task Import_FailedPresentationReplay_KeepsPriorEvidenceAndBacksOff()
+    {
+        await Seed();
+        await Service().Import(CancellationToken.None);
+        var read = await DbContext.Set<EsefTaxonomyRead>().SingleAsync();
+        read.Version = 2;
+        await DbContext.SaveChangesAsync();
+        DbContext.ChangeTracker.Clear();
+        var host = new FilingsHost(Package(), brokenIndex: true);
+
+        await Service(host).Import(CancellationToken.None);
+        var requests = host.Requests;
+        await Service(host).Import(CancellationToken.None);
+
+        host.Requests.Should().Be(requests);
+        DbContext.ChangeTracker.Clear();
+        read = await DbContext.Set<EsefTaxonomyRead>().SingleAsync();
+        read.Version.Should().Be(2);
+        read.Attempts.Should().Be(1);
+        read.NextAttemptAt.Should().BeAfter(DateTime.UtcNow);
+        (await DbContext.Set<FinancialConceptCalculation>().CountAsync()).Should().Be(2);
+        (await DbContext.Set<FinancialConceptAnchor>().CountAsync()).Should().BePositive();
+    }
+
+    // A replay never holds back a new report, and takes a bounded share of a cycle.
+    [Fact]
+    public async Task Import_MoreReplaysThanACycleTakes_ReadsTheNewReportFirstAndLeavesTheRest()
+    {
+        var (added, capex) = await Seed();
+        var replays = Enumerable
+            .Range(0, EsefTaxonomyAnchorService.ReplayBatchSize + 1)
+            .Select(index => new Document
+            {
+                EquityIssuerId = added.EquityIssuerId,
+                ContentId = added.ContentId,
+                DocumentType = added.DocumentType,
+                // Newer than the new report, so only its priority puts that one in the cycle.
+                ReportingDate = added.ReportingDate.AddDays(1),
+                ReportingForDate = added.ReportingForDate,
+                AccessionNumber = $"esef-replay-{index}",
+                SourceUrl = $"https://filings.xbrl.org/{Lei}/{index}.json",
+                XbrlType = added.XbrlType,
+            })
+            .ToList();
+        foreach (var document in replays)
+        {
+            DbContext.Add(document);
+            DbContext.Add(new EsefTaxonomyRead { Document = document, Version = 2 });
+            DbContext.Add(
+                new FinancialFact
+                {
+                    EquityIssuerId = added.EquityIssuerId,
+                    FinancialConceptId = capex.Id,
+                    Document = document,
+                    Unit = "EUR",
+                    PeriodType = FactPeriodType.Duration,
+                    PeriodStart = new(2025, 1, 1),
+                    PeriodEnd = new(2025, 12, 31),
+                    FiscalYear = 2025,
+                    FiscalPeriod = SecFiscalPeriod.FullYear,
+                    Value = 1m,
+                    Form = document.DocumentType,
+                    FiledDate = document.ReportingDate,
+                    AccessionNumber = document.AccessionNumber,
+                    DimensionsKey = "",
+                }
+            );
+        }
+        await DbContext.SaveChangesAsync();
+        DbContext.ChangeTracker.Clear();
+
+        await Service().Import(CancellationToken.None);
+
+        DbContext.ChangeTracker.Clear();
+        var reads = await DbContext.Set<EsefTaxonomyRead>().ToListAsync();
+        reads
+            .Single(read => read.DocumentId == added.Id)
+            .Version.Should()
+            .Be(EsefTaxonomyAnchorService.Version);
+        // The index lists no package for the replayed addresses, so each one tried is charged.
+        reads
+            .Count(read => read.Attempts == 1)
+            .Should()
+            .Be(EsefTaxonomyAnchorService.ReplayBatchSize);
+        reads.Count(read => read is { Version: 2, Attempts: 0 }).Should().Be(1);
     }
 
     // A read report is not read again at the same version, so a cycle makes no further requests.
@@ -320,7 +458,7 @@ public class EsefTaxonomyAnchorServiceTests : ParadeDbMcpTestBase
         );
     }
 
-    private static byte[] Package()
+    private static byte[] Package(string presentationLinkbase = null)
     {
         var root = Path.Combine(
             AppContext.BaseDirectory,
@@ -352,6 +490,15 @@ public class EsefTaxonomyAnchorServiceTests : ParadeDbMcpTestBase
                 )
                 .Open();
             calculation.Write(Encoding.UTF8.GetBytes(CalculationLinkbase));
+            calculation.Dispose();
+            if (presentationLinkbase != null)
+            {
+                using var presentation = zip.CreateEntry(
+                        "Legrand-2025-12-31-1-FR/www.legrandgroup.com/Legrand-income_pre.xml"
+                    )
+                    .Open();
+                presentation.Write(Encoding.UTF8.GetBytes(presentationLinkbase));
+            }
         }
         return output.ToArray();
     }
@@ -368,6 +515,20 @@ public class EsefTaxonomyAnchorServiceTests : ParadeDbMcpTestBase
             <link:calculationArc xlink:type="arc" xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:from="investing" xlink:to="intangibles" weight="1"/>
             <link:calculationArc xlink:type="arc" xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:from="profit" xlink:to="reserves" weight="1"/>
           </link:calculationLink>
+        </link:linkbase>
+        """;
+
+    private const string PresentationLinkbase = """
+        <link:linkbase xmlns:link="http://www.xbrl.org/2003/linkbase" xmlns:xlink="http://www.w3.org/1999/xlink">
+          <link:presentationLink xlink:type="extended" xlink:role="http://www.legrandgroup.com/role/Income">
+            <link:loc xlink:type="locator" xlink:label="root" xlink:href="https://xbrl.ifrs.org/taxonomy/2024-03-27/full_ifrs/full_ifrs-cor_2024-03-27.xsd#ifrs-full_IncomeStatementAbstract"/>
+            <link:loc xlink:type="locator" xlink:label="section" xlink:href="https://xbrl.ifrs.org/taxonomy/2024-03-27/full_ifrs/full_ifrs-cor_2024-03-27.xsd#ifrs-full_ProfitLossAbstract"/>
+            <link:loc xlink:type="locator" xlink:label="profit" xlink:href="https://xbrl.ifrs.org/taxonomy/2024-03-27/full_ifrs/full_ifrs-cor_2024-03-27.xsd#ifrs-full_ProfitLoss"/>
+            <link:loc xlink:type="locator" xlink:label="capex" xlink:href="Legrand-2025-12-31.xsd#Legrand_AcquisitionActifsImmobilises"/>
+            <link:presentationArc xlink:type="arc" xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:from="root" xlink:to="section" order="1"/>
+            <link:presentationArc xlink:type="arc" xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:from="section" xlink:to="capex" order="1"/>
+            <link:presentationArc xlink:type="arc" xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:from="section" xlink:to="profit" order="2"/>
+          </link:presentationLink>
         </link:linkbase>
         """;
 

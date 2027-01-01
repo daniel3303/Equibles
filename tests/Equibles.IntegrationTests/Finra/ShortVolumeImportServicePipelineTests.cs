@@ -73,7 +73,9 @@ public class ShortVolumeImportServicePipelineTests : ParadeDbMcpTestBase
         var scopeFactory = ServiceScopeSubstitute.Create(
             (typeof(EquityIssuerRepository), new EquityIssuerRepository(DbContext)),
             (typeof(EquityListingRepository), new EquityListingRepository(DbContext)),
-            (typeof(DailyShortVolumeRepository), new DailyShortVolumeRepository(DbContext))
+            (typeof(DailyShortVolumeRepository), new DailyShortVolumeRepository(DbContext)),
+            (typeof(FinraImportPartitionRepository), new FinraImportPartitionRepository(DbContext)),
+            (typeof(FinraListingCoverageRepository), new FinraListingCoverageRepository(DbContext))
         );
         return new ShortVolumeImportService(
             scopeFactory,
@@ -299,17 +301,7 @@ public class ShortVolumeImportServicePipelineTests : ParadeDbMcpTestBase
         await BuildService(finraClient).Import(CancellationToken.None);
         DbContext.ChangeTracker.Clear();
 
-        await new ListingSymbolStartService(
-            new EquityListingRepository(DbContext),
-            new EquityIssuerTickerEvidenceRepository(DbContext),
-            new EquityListingSymbolStartRepository(DbContext),
-            new DailyShortVolumeRepository(DbContext),
-            new ShortInterestRepository(DbContext),
-            new OffExchangeVolumeRepository(DbContext),
-            new FinraImportPartitionRepository(DbContext),
-            TimeProvider.System,
-            Substitute.For<ILogger<ListingSymbolStartService>>()
-        ).Refresh(CancellationToken.None);
+        await FundSymbolSeed.SymbolStarts(DbContext, acts: false).Refresh(CancellationToken.None);
         DbContext.ChangeTracker.Clear();
         await BuildService(finraClient).Import(CancellationToken.None);
 

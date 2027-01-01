@@ -39,7 +39,6 @@ public class FiledDividendEvidence : IFiledDividendEvidence
     // Totals paid to the entity's owners, read only undimensioned: a class member could be a preference share.
     private static readonly HashSet<(FactTaxonomy, string)> OwnerTotals =
     [
-        (FactTaxonomy.IfrsFull, "DividendsPaid"),
         (FactTaxonomy.IfrsFull, "DividendsPaidClassifiedAsFinancingActivities"),
         (
             FactTaxonomy.IfrsFull,
@@ -47,6 +46,13 @@ public class FiledDividendEvidence : IFiledDividendEvidence
         ),
         (FactTaxonomy.IfrsFull, "DividendsRecognisedAsDistributionsToOwnersOfParent"),
     ];
+
+    // The dividends of the IFRS statement of changes in equity, which can all be a subsidiary's to its minorities.
+    // Alone, consolidated or in one column of that statement, they prove neither a common dividend nor its absence.
+    private static readonly (FactTaxonomy, string) EveryOwnersTotal = (
+        FactTaxonomy.IfrsFull,
+        "DividendsPaid"
+    );
 
     private static readonly (FactTaxonomy, string) AllClassesTotal = (
         FactTaxonomy.UsGaap,
@@ -66,6 +72,7 @@ public class FiledDividendEvidence : IFiledDividendEvidence
         .Concat(OwnerTotals)
         .Concat(PreferredConcepts)
         .Append(AllClassesTotal)
+        .Append(EveryOwnersTotal)
         .Select(concept => concept.Item2)
         .Distinct()
         .ToList();
@@ -142,7 +149,11 @@ public class FiledDividendEvidence : IFiledDividendEvidence
             concepts.Overlaps(CommonShareConcepts)
             || consolidated.Overlaps(OwnerTotals)
             || consolidated.Contains(AllClassesTotal) && !concepts.Overlaps(PreferredConcepts);
-        return common ? FiledDividends.CommonDividendsFiled : FiledDividends.NoneFiled;
+        if (common)
+            return FiledDividends.CommonDividendsFiled;
+        return concepts.Contains(EveryOwnersTotal)
+            ? FiledDividends.Unknown
+            : FiledDividends.NoneFiled;
     }
 
     // Registration rows store the identity-normalized symbol, one row per issuer and symbol.

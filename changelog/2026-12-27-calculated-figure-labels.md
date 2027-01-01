@@ -1,0 +1,4 @@
+### Added
+
+- Let a host mark a stored figure as one it calculated. A host that registers an `IFactCalculationReader`, or sets `Calculation` on an `AnnualFact` or `Calculations` on a `NetIncomeReading`, has `GetFinancialStatement`, `GetFinancialFact` and `CompareFinancialFact` show the figure as calculated, with a note and its filing, instead of as reported. A quarter or half-year worked out from such a figure keeps its label and says so where every figure it comes from traces to a filing or carries the host's calculation. A host without any of these reads the same answers as before.
+- Let a host withhold chosen net income figures from peer comparisons with `NetIncomeReading.WithheldFromComparison`. `Derived` holds only the quarters a host worked out from longer periods, as its documentation says.

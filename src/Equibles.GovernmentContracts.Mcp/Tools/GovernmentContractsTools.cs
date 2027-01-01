@@ -53,7 +53,7 @@ public class GovernmentContractsTools
     )]
     public Task<string> GetGovernmentContracts(
         [Description(
-            "Stock ticker (LMT, RTX, BA), or MIC:TICKER for a Canadian listing (XTSE:CAE)"
+            "Stock ticker (LMT, RTX, BA), MIC:TICKER for a Canadian listing (XTSE:CAE), or a US listing's ID"
         )]
             string ticker,
         [Description("First award action date, YYYY-MM-DD (default 1 year ago)")]
@@ -163,7 +163,8 @@ public class GovernmentContractsTools
                 );
             },
             "GetGovernmentContracts",
-            $"ticker: {ticker}, agency: {agency}, sortBy: {sortBy}, offset: {offset}, country: {country}"
+            $"ticker: {ticker}, agency: {agency}, sortBy: {sortBy}, offset: {offset}, country: {country}",
+            lead: ListingIdLead.For(_commonStockRepository, ticker)
         );
     }
 

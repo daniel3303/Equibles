@@ -20,10 +20,7 @@ public partial class SecEdgarClient : ISecFullTextSearchClient
         CancellationToken cancellationToken = default
     )
     {
-        using var stopOrCaller = CancellationTokenSource.CreateLinkedTokenSource(
-            cancellationToken,
-            _hostStopping
-        );
+        using var stopOrCaller = LinkShutdownToken(cancellationToken);
         var body = await SendSearch(BuildSearchUrl(query, offset), stopOrCaller.Token);
         try
         {
@@ -51,8 +48,12 @@ public partial class SecEdgarClient : ISecFullTextSearchClient
     // a search that refuses or fails.
     private async Task<string> SendSearch(string url, CancellationToken cancellationToken)
     {
+        var waitStarted = System.Diagnostics.Stopwatch.GetTimestamp();
         await _rateLimiter.WaitAsync(urgent: false, cancellationToken);
-        using var response = await _httpClient.GetAsync(url, cancellationToken);
+        using var response = await _httpClient.SendAsync(
+            SecRequestTiming.Get(url, waitStarted),
+            cancellationToken
+        );
         var body = await ReadDecodedBody(response, cancellationToken);
         if (response.StatusCode is HttpStatusCode.Forbidden or HttpStatusCode.TooManyRequests)
         {

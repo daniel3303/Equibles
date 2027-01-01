@@ -22,8 +22,16 @@ public interface IFredClient
         DateOnly? endDate = null
     );
     Task<FredReleaseRecord> GetSeriesRelease(string seriesId);
+
+    /// <summary>
+    /// Reads a release's dates between <paramref name="realtimeStart"/> and
+    /// <paramref name="realtimeEnd"/>. <paramref name="includeDatesWithNoData"/> adds the
+    /// scheduled days without data, upcoming ones included; false returns realized dates only.
+    /// </summary>
     Task<List<FredReleaseDateRecord>> GetReleaseDates(
         int releaseId,
-        DateOnly? realtimeStart = null
+        DateOnly? realtimeStart = null,
+        DateOnly? realtimeEnd = null,
+        bool includeDatesWithNoData = true
     );
 }

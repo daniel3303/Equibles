@@ -123,7 +123,7 @@ public class EmbeddingRepository : BaseRepository<Embedding>
             if (_eachReportOnce && fund == null && !documentId.HasValue)
                 listed = listed.EachReportOnce(DbContext);
             var documents = listed.Select(document => document.Id);
-            query = DocumentTickerQueryExtensions.IsVenueSymbol(ticker)
+            query = DocumentTickerQueryExtensions.ScopesByDocument(ticker)
                 ? query.Where(e => documents.Contains(e.Chunk.DocumentId))
                 : query.Where(e =>
                     e.Chunk.Ticker == normalizedTicker && documents.Contains(e.Chunk.DocumentId)

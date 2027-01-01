@@ -276,6 +276,9 @@ public static class FinancialConceptAliases
             I("CurrentFinancialAssetsAtFairValueThroughOtherComprehensiveIncome"),
         ],
         ["current-financial-assets-amortised-cost"] = [I("CurrentFinancialAssetsAtAmortisedCost")],
+        // The tags with no due date or combined with notes, loans or other receivables stand in only where a balance
+        // sheet presents them as this line (AnchoredStandIns.AccountsReceivable, CombinedReceivables): beside the tags
+        // here they often hold a note's figure.
         ["accounts-receivable"] =
         [
             G("AccountsReceivableNetCurrent"),
@@ -475,8 +478,12 @@ public static class FinancialConceptAliases
         [
             G("PaymentsOfDividends"),
             G("PaymentsOfDividendsCommonStock"),
+            // IFRS's DividendsPaid is left out: it is the statement of changes in equity's dividends, declared rather
+            // than paid and to every owner. The total leads because a filer can tag a mere part of its dividends as
+            // the parent's (Equinor, 2025: 269M of 4,791M); where a filing's own parts add up to its total, the
+            // parent's line reads the period instead (AnchoredStandIns.ParentsDividends).
             I("DividendsPaidClassifiedAsFinancingActivities"),
-            I("DividendsPaid"),
+            I("DividendsPaidToEquityHoldersOfParentClassifiedAsFinancingActivities"),
         ],
         ["debt-issued"] =
         [

@@ -3,11 +3,12 @@ using System.Data.Common;
 using System.IO.Compression;
 using System.Net.Sockets;
 using Equibles.Core.AutoWiring;
-using Equibles.Data;
 using Equibles.Data.Extensions;
 using Equibles.Messaging.Extensions;
 using Equibles.Search.Extensions;
+using Equibles.Sec.FinancialFacts.Repositories.Extensions;
 using Equibles.Web.Authentication;
+using Equibles.Web.DatabaseMigrations;
 using Equibles.Web.Extensions;
 using Equibles.Web.FlashMessage;
 using Microsoft.AspNetCore.Authentication;
@@ -15,7 +16,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.ResponseCompression;
 using Microsoft.AspNetCore.Rewrite;
-using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
 using Npgsql;
 using Serilog;
 using Serilog.Events;
@@ -24,14 +25,29 @@ namespace Equibles.Web;
 
 public partial class Program
 {
-    public static async Task Main(string[] args)
+    public const string MigrateArgument = "--migrate";
+
+    public static async Task<int> Main(string[] args)
     {
-        var builder = WebApplication.CreateBuilder(args);
+        var migrateOnly = args.Contains(MigrateArgument);
+        var builder = WebApplication.CreateBuilder(
+            args.Where(arg => arg != MigrateArgument).ToArray()
+        );
+        // The hosts log warnings and worse by default, which would hide a long migration's progress.
+        if (migrateOnly && string.IsNullOrEmpty(builder.Configuration["MinimumLogLevel"]))
+            builder.Configuration["MinimumLogLevel"] = nameof(LogEventLevel.Information);
         ConfigureServices(builder);
         var app = builder.Build();
-        await ApplyMigrationsAsync(app);
+        if (migrateOnly)
+            return await MigrateAndExit(app);
+
+        if (MigrationOptions(app).ApplyOnStartup)
+            await ApplyMigrationsAsync(app);
+        else if (!await DatabaseIsCurrent(app))
+            return 1;
         ConfigurePipeline(app);
         await app.RunAsync();
+        return 0;
     }
 
     public static void ConfigureServices(WebApplicationBuilder builder)
@@ -57,7 +73,11 @@ public partial class Program
             modules => modules.AddAllModules(),
             migrationsAssembly: typeof(Equibles.Migrations.DesignTimeDbContextFactory).Assembly
         );
+        builder.Services.Configure<DatabaseMigrationOptions>(
+            builder.Configuration.GetSection(DatabaseMigrationOptions.SectionName)
+        );
         builder.Services.AddAllRepositories();
+        builder.Services.AddFinancialConceptCatalog();
         // Discovers every ISearchProvider in loaded Equibles.* assemblies (mirrors
         // AddAllRepositories) so new modules join global search with no host change.
         builder.Services.AddEquiblesSearch();
@@ -186,40 +206,54 @@ public partial class Program
         });
     }
 
-    public static async Task ApplyMigrationsAsync(WebApplication app)
-    {
-        // Extended timeout for index rebuilds.
-        using var scope = app.Services.CreateScope();
-        var dbContext = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
-        var logger = scope.ServiceProvider.GetRequiredService<ILogger<Program>>();
-        dbContext.Database.SetCommandTimeout(TimeSpan.FromHours(1));
-
-        // ParadeDB's init script briefly accepts connections on the Unix
-        // socket while the TCP listener is still down, which can release us
-        // a few seconds before Postgres is reachable. Retry transient
-        // connection failures; non-connection errors fail fast.
-        await RetryOnTransientConnectionFailure(
-            async () =>
-            {
-                var problem = await FindSearchExtensionAheadOfImage(
-                    dbContext.Database.GetDbConnection()
-                );
-                if (problem != null)
-                {
-                    logger.LogCritical("{Problem}", problem);
-                    throw new InvalidOperationException(problem);
-                }
-                await dbContext.Database.MigrateAsync();
-            },
-            logger,
-            maxAttempts: 30,
-            delay: TimeSpan.FromSeconds(2)
+    /// <summary>Migrates the database at the start of a host that then serves it.</summary>
+    public static Task ApplyMigrationsAsync(WebApplication app) =>
+        new DatabaseMigrator(app.Services, app.Logger).Migrate(
+            MigrationOptions(app).ResolveCommandTimeoutSeconds(migrateOnly: false)
         );
 
-        // A column the migrations just added has no planner statistics yet, and this runs before
-        // the application serves a read that filters on it.
-        await dbContext.MeasureNewColumns(logger);
+    // The Compose file's migrate service. The exit code is all its dependents see: zero starts
+    // them, anything else fails the deployment and leaves them stopped.
+    private static async Task<int> MigrateAndExit(WebApplication app)
+    {
+        await using (app)
+        {
+            try
+            {
+                await new DatabaseMigrator(app.Services, app.Logger).Migrate(
+                    MigrationOptions(app).ResolveCommandTimeoutSeconds(migrateOnly: true)
+                );
+                app.Logger.LogInformation("The database is up to date.");
+                return 0;
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                app.Logger.LogCritical(ex, "The database was not migrated: {Reason}", ex.Message);
+                return 1;
+            }
+        }
     }
+
+    // For a host whose migrations another process applies: serving a schema that is behind this
+    // build would fail on every read of a new column.
+    private static async Task<bool> DatabaseIsCurrent(WebApplication app)
+    {
+        var pending = await new DatabaseMigrator(app.Services, app.Logger).FindPending();
+        if (pending.Count == 0)
+            return true;
+        app.Logger.LogCritical(
+            "The database is {Count} migration(s) behind this build, and this host is set not to apply "
+                + "them (DatabaseMigrations__ApplyOnStartup=false). Run "
+                + "`docker compose up -d --build`, which runs the migrate service before the web service. "
+                + "Pending: {Migrations}.",
+            pending.Count,
+            string.Join(", ", pending)
+        );
+        return false;
+    }
+
+    private static DatabaseMigrationOptions MigrationOptions(WebApplication app) =>
+        app.Services.GetRequiredService<IOptions<DatabaseMigrationOptions>>().Value;
 
     // pg_search ships no downgrade scripts, so a database whose extension is newer than the
     // image's fails ALTER EXTENSION ... UPDATE with an error that names no remedy.

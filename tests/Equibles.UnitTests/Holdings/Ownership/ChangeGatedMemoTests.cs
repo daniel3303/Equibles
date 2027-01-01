@@ -1,4 +1,5 @@
 using Equibles.Holdings.BusinessLogic.Ownership;
+using Equibles.Holdings.Data.Models;
 using Microsoft.Extensions.Caching.Memory;
 
 namespace Equibles.UnitTests.Holdings.Ownership;
@@ -41,5 +42,34 @@ public class ChangeGatedMemoTests
         await ChangeGatedMemo.Get(_cache, "key", null, Compute);
 
         _computed.Should().Be(2);
+    }
+
+    [Fact]
+    public void TriggerGeneration_MatchesRequestedPrefixIndependently()
+    {
+        var digests = new Dictionary<string, long>
+        {
+            [HolderListChangeKeys.PositionTriggerGeneration + "10:1"] = 1,
+            [HolderListChangeKeys.QuarterFilersTriggerGeneration + "20:2"] = 1,
+        };
+
+        ChangeGatedMemo
+            .TriggerGeneration(digests)
+            .Should()
+            .Be(HolderListChangeKeys.PositionTriggerGeneration + "10:1");
+        ChangeGatedMemo
+            .TriggerGeneration(digests, HolderListChangeKeys.QuarterFilersTriggerGeneration)
+            .Should()
+            .Be(HolderListChangeKeys.QuarterFilersTriggerGeneration + "20:2");
+        ChangeGatedMemo
+            .TriggerGeneration(
+                new Dictionary<string, long>
+                {
+                    [HolderListChangeKeys.PositionTriggerGeneration + "10:1"] = 1,
+                },
+                HolderListChangeKeys.QuarterFilersTriggerGeneration
+            )
+            .Should()
+            .BeNull();
     }
 }

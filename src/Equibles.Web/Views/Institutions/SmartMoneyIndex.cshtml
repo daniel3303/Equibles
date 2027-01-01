@@ -48,6 +48,9 @@
         </p>
 
         @if (hasPoints) {
+            @if (Model.Backtest.UnresolvedExits != null) {
+                <p class="text-sm mb-4" data-testid="smart-money-unresolved-exits">@Model.Backtest.UnresolvedExits.Note</p>
+            }
             <!-- Summary cards: index vs benchmark, identical layout for visual comparison. -->
             <div class="grid grid-cols-1 lg:grid-cols-2 gap-4 mb-6">
                 @{

@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Globalization;
+using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Repositories;
 using Equibles.CommonStocks.Repositories.Extensions;
 using Equibles.Errors.BusinessLogic;
@@ -44,7 +45,7 @@ public class FormDTools
         "Get recent exempt securities offerings (Regulation D private placements) of a listed company from SEC Form D notices: issuer, date of first sale, total offering amount (a dollar figure or \"Indefinite\"), amounts sold and remaining, minimum investment, number of investors, claimed exemptions, whether it is an amendment (D/A), and SEC accession number. D/A amendments RESTATE the same offering: group rows by first-sale date and offering amount and use only the latest notice of each chain, or capital raised is counted several times over."
     )]
     public Task<string> GetFormDOfferings(
-        [Description("Stock ticker, e.g. AAPL")] string ticker,
+        [Description("Stock ticker, e.g. AAPL, or a US listing's ID")] string ticker,
         [Description("Notices to return (default 50; clamped to 1-500)")] int maxResults = 50,
         [Description("Earliest filing date, YYYY-MM-DD")] string fromDate = null,
         [Description("Latest filing date, YYYY-MM-DD")] string toDate = null,
@@ -55,9 +56,10 @@ public class FormDTools
             async () =>
             {
                 var (stock, stockError) =
-                    await _commonStockRepository.ResolveByTickerIncludingDelisted(ticker);
+                    await _commonStockRepository.ResolveCompanyHistoryIncludingDelisted(ticker);
                 if (stockError != null)
                     return stockError;
+                ticker = UsListingId.Printed(ticker, UsEquityDirectory.MainLine(stock).Ticker);
 
                 var query = _formDRepository.GetByIssuerId((stock).Id);
 
@@ -132,7 +134,8 @@ public class FormDTools
                 return result.ToString();
             },
             "GetFormDOfferings",
-            $"ticker: {ticker}, fromDate: {fromDate}, toDate: {toDate}, offset: {offset}"
+            $"ticker: {ticker}, fromDate: {fromDate}, toDate: {toDate}, offset: {offset}",
+            lead: ListingIdLead.For(_commonStockRepository, ticker)
         );
     }
 

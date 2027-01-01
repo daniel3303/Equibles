@@ -8,4 +8,20 @@ namespace Equibles.Sec.FinancialFacts.Data.Statements;
 public sealed record FourthQuarterReading(
     FinancialFact Witness,
     FirstFiledYear<FiledFactVersion> FirstFiled = null
-);
+)
+{
+    /// <summary>
+    /// Where later filings prove the shown quarters, the repeated total to subtract and date the
+    /// calculation by. Null for the ordinary and first-filed readings.
+    /// </summary>
+    public FinancialFact ConfirmedNineMonths { get; init; }
+
+    /// <summary>
+    /// What proves a bank's quarter where its dates are a day apart (<see cref="FourthQuarterProof.ReadBankPeriods"/>).
+    /// Null for every other reading.
+    /// </summary>
+    public BankPeriodMatch BankPeriods { get; init; }
+
+    /// <summary>With <see cref="BankPeriods"/>, the year and then each figure to take from it.</summary>
+    public IReadOnlyList<FinancialFact> Sources { get; init; }
+}

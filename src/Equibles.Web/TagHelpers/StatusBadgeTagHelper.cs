@@ -1,3 +1,4 @@
+using Equibles.Web.Services;
 using Microsoft.AspNetCore.Mvc.Rendering;
 using Microsoft.AspNetCore.Mvc.ViewFeatures;
 using Microsoft.AspNetCore.Razor.TagHelpers;
@@ -19,10 +20,14 @@ public class StatusBadgeTagHelper : TagHelper
             return;
         }
 
+        // StatusBadgeFilter stops counting errors at the limit, so past it only "more than" is known.
+        var cap = StatusCountService.UnseenErrorLimit - 1;
+        var text = count > cap ? $"{cap}+" : count.ToString();
+
         output.TagName = "span";
         output.TagMode = TagMode.StartTagAndEndTag;
         output.Attributes.SetAttribute("class", "badge badge-warning badge-xs");
-        output.Attributes.SetAttribute("aria-label", $"{count} status alerts");
-        output.Content.SetContent(count.ToString());
+        output.Attributes.SetAttribute("aria-label", $"{text} status alerts");
+        output.Content.SetContent(text);
     }
 }

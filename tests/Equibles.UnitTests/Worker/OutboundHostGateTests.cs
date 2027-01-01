@@ -193,4 +193,101 @@ public class OutboundHostGateTests
         gate.RecordRateLimited("not a url");
         gate.IsCoolingDown("not a url").Should().BeFalse();
     }
+
+    [Fact]
+    public async Task WaitForTurn_RateLimitedDuringThrottleDelay_ThrowsCoolingDown()
+    {
+        var gate = Gate(minIntervalMs: 200, cooldownMinutes: 180);
+        await gate.WaitForTurn("https://ir.acme.com/events", CancellationToken.None);
+
+        var secondTurn = gate.WaitForTurn("https://www.acme.com/news", CancellationToken.None);
+        secondTurn.IsCompleted.Should().BeFalse();
+
+        gate.RecordRateLimited("https://ir.acme.com/events");
+
+        var act = () => secondTurn;
+        await act.Should().ThrowAsync<HostCoolingDownException>();
+    }
+
+    [Fact]
+    public async Task WaitForTurn_ParkedDuringThrottleDelay_ThrowsCoolingDownWithoutAdvancingLastRequest()
+    {
+        var gate = Gate(minIntervalMs: 800, cooldownMinutes: 180);
+        await gate.WaitForTurn("https://ir.acme.com/events", CancellationToken.None);
+
+        var secondTurn = gate.WaitForTurn("https://www.acme.com/news", CancellationToken.None);
+        secondTurn.IsCompleted.Should().BeFalse();
+
+        var parkUntil = DateTimeOffset.UtcNow.AddMilliseconds(1200);
+        gate.ParkUntil("https://ir.acme.com/events", parkUntil);
+
+        var act = () => secondTurn;
+        (await act.Should().ThrowAsync<HostCoolingDownException>())
+            .Which.Until.Should()
+            .Be(parkUntil);
+
+        var remaining = parkUntil - DateTimeOffset.UtcNow;
+        if (remaining > TimeSpan.Zero)
+            await Task.Delay(remaining + TimeSpan.FromMilliseconds(20));
+
+        // If the refused second turn had advanced LastRequest, WaitForTurn would sleep again.
+        var thirdTurn = gate.WaitForTurn("https://www.acme.com/after", CancellationToken.None);
+        thirdTurn.IsCompletedSuccessfully.Should().BeTrue();
+        await thirdTurn;
+    }
+
+    [Fact]
+    public async Task ConcurrentExtendAndCooldownChecks_PreserveMonotonicCooldown()
+    {
+        var gate = Gate(minIntervalMs: 0, cooldownMinutes: 1);
+        var baseUntil = DateTimeOffset.UtcNow.AddMinutes(10);
+        var maxUntil = baseUntil.AddSeconds(500);
+        gate.ParkUntil("https://acme.com/", baseUntil);
+
+        using var cts = new CancellationTokenSource();
+
+        var writers = Enumerable
+            .Range(0, 4)
+            .Select(worker =>
+                Task.Run(() =>
+                {
+                    for (var step = 1; step <= 500; step++)
+                    {
+                        gate.ParkUntil("https://ir.acme.com/events", baseUntil.AddSeconds(step));
+                        gate.ParkUntil("https://www.acme.com/news", baseUntil.AddSeconds(-30));
+                        if (step % 25 == worker)
+                            gate.RecordRateLimited("https://acme.com/");
+                    }
+                })
+            )
+            .ToArray();
+
+        var readers = Enumerable
+            .Range(0, 4)
+            .Select(_ =>
+                Task.Run(async () =>
+                {
+                    var lastSeen = baseUntil;
+                    while (!cts.IsCancellationRequested)
+                    {
+                        gate.IsCoolingDown("https://acme.com/").Should().BeTrue();
+
+                        var ex = await Assert.ThrowsAsync<HostCoolingDownException>(() =>
+                            gate.WaitForTurn("https://www.acme.com/", CancellationToken.None)
+                        );
+                        ex.Until.Offset.Should().Be(TimeSpan.Zero);
+                        ex.Until.Should().BeOnOrAfter(lastSeen);
+                        ex.Until.Should().BeOnOrBefore(maxUntil);
+                        lastSeen = ex.Until;
+                    }
+                })
+            )
+            .ToArray();
+
+        await Task.WhenAll(writers);
+        cts.Cancel();
+        await Task.WhenAll(readers);
+
+        (await CooldownEnd(gate, "https://acme.com/")).Should().Be(maxUntil);
+    }
 }
