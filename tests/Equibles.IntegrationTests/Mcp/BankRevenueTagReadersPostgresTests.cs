@@ -146,6 +146,14 @@ public class BankRevenueTagReadersPostgresTests(ParadeDbFixture fixture)
             "SOUND",
             "0000000002-11-000001 10-K 2011-02-18 2010-01-01 2010-12-31 2010 FY NII=400 NONII=100 IE=50 AFTER=390 PROV2=10 REV=500"
         );
+        // The next report repeats the year, and the year's own lines already show its interest to be net.
+        Seed(
+            "REPEATED",
+            """
+            0000000004-11-000001 10-K 2011-02-18 2010-01-01 2010-12-31 2010 FY NII=400 NONII=100 IE=50 AFTER=390 PROV2=10 REV=500
+            0000000004-12-000001 10-K 2012-02-18 2010-01-01 2010-12-31 2011 FY NII=400 NONII=100 IE=50 AFTER=390 PROV2=10 REV=500
+            """
+        );
         // The tag names net revenue, and the line after the provision shows the interest to be net.
         Seed(
             "NAMED",
@@ -158,6 +166,7 @@ public class BankRevenueTagReadersPostgresTests(ParadeDbFixture fixture)
 
         var company = await Compare("PLAIN");
         (await Compare("SOUND")).Should().Be(company);
+        (await Compare("REPEATED")).Should().Be(company);
         (await Compare("NAMED")).Should().Be(company);
         (await Compare("BANK")).Should().BeGreaterThan(company);
 
