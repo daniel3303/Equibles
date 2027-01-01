@@ -126,8 +126,18 @@ public static class FlowFactRows
             .ToList();
         withQuarters = withheld.Filter(withQuarters, facts);
         derived.UnionWith(withQuarters.Where(f => !filed.Contains(f)));
-        var picked = withheld.Filter(
-            Pick(withQuarters, conceptPriority, false, null, yearsFromReports, reportYearEvidence),
+        var picked = withheld.KeepPlaces(
+            withheld.Filter(
+                Pick(
+                    withQuarters,
+                    conceptPriority,
+                    false,
+                    null,
+                    yearsFromReports,
+                    reportYearEvidence
+                ),
+                facts
+            ),
             facts
         );
         var shown = new HashSet<FinancialFact>(picked, ReferenceEqualityComparer.Instance);
@@ -146,7 +156,7 @@ public static class FlowFactRows
             bankPeriods: bankPeriods,
             keeping: keeping
         );
-        withFourth = withheld.Filter(withFourth, facts);
+        withFourth = withheld.KeepPlaces(withheld.Filter(withFourth, facts), facts);
         if (keeping != null)
             withFourth.RemoveAll(LateYearFourthQuarter.Withheld(withFourth, keeping).Contains);
         derived.UnionWith(withFourth.Where(f => !shown.Contains(f)));

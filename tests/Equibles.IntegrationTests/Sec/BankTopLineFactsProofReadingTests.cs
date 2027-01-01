@@ -57,6 +57,15 @@ public class BankTopLineFactsProofReadingTests(ParadeDbFixture fixture)
         await base.DisposeAsync();
     }
 
+    // The content of a proof that decides no figure, whichever object carries it.
+    private static void ProvesNothing(BankSumProof proof)
+    {
+        proof.Sums.Should().BeEmpty();
+        proof.Refused.Should().BeEmpty();
+        proof.UnsupportedComponentQuarters.Should().BeEmpty();
+        proof.Periods.Should().BeNull();
+    }
+
     [Fact]
     public async Task LoadProofReadings_AnOrdinaryBank_HandsOutItsProvisionLinesAsStored()
     {
@@ -65,7 +74,8 @@ public class BankTopLineFactsProofReadingTests(ParadeDbFixture fixture)
 
         var reading = (await BankTopLineFacts.LoadProofReadings(Facts, [bank.Id]))[bank.Id];
 
-        reading.Proof.Should().BeSameAs(BankSumProof.None);
+        // An ordinary bank whose filings add up to a sum has a proof of its own, which proves and withholds nothing.
+        ProvesNothing(reading.Proof);
         reading
             .ProvisionLines.Select(line => (line.Tag, line.Fact.AccessionNumber, line.Fact.Value))
             .Should()
@@ -105,7 +115,7 @@ public class BankTopLineFactsProofReadingTests(ParadeDbFixture fixture)
             .BeEquivalentTo([(Tag("AFTER"), 140_356_000m), (Tag("PROV2"), 6_087_000m)]);
         foreach (var (id, reading) in readings)
             reading.ProvisionLines.Should().OnlyContain(line => line.Fact.EquityIssuerId == id);
-        proofs[bank.Id].Should().BeSameAs(BankSumProof.None);
+        ProvesNothing(proofs[bank.Id]);
         proofs[proven.Id].Sums.Should().NotBeEmpty();
         proofs[proven.Id]
             .Sums.Select(Stated)

@@ -112,10 +112,25 @@ public sealed class DelayedTradeSessionFileStore(string root)
     // Drops kept session directories older than oldestKeptDay and returns the pruned session dates, oldest first.
     public IReadOnlyList<DateOnly> Prune(string marketCode, DateOnly oldestKeptDay)
     {
+        var expired = ExpiredDirectories(marketCode, oldestKeptDay);
+        foreach (var (_, directory) in expired)
+            Directory.Delete(directory, recursive: true);
+        return expired.Select(entry => entry.Day).ToList();
+    }
+
+    // The session dates Prune would drop, oldest first.
+    public IReadOnlyList<DateOnly> Expired(string marketCode, DateOnly oldestKeptDay) =>
+        ExpiredDirectories(marketCode, oldestKeptDay).Select(entry => entry.Day).ToList();
+
+    private List<(DateOnly Day, string Directory)> ExpiredDirectories(
+        string marketCode,
+        DateOnly oldestKeptDay
+    )
+    {
         var market = Path.Combine(root, SubtreeName, Safe(marketCode));
         if (!Directory.Exists(market))
             return [];
-        var pruned = new List<DateOnly>();
+        var expired = new List<(DateOnly Day, string Directory)>();
         foreach (var directory in Directory.EnumerateDirectories(market))
         {
             var name = Path.GetFileName(directory);
@@ -130,11 +145,9 @@ public sealed class DelayedTradeSessionFileStore(string root)
                 || day >= oldestKeptDay
             )
                 continue;
-            Directory.Delete(directory, recursive: true);
-            pruned.Add(day);
+            expired.Add((day, directory));
         }
-        pruned.Sort();
-        return pruned;
+        return expired.OrderBy(entry => entry.Day).ToList();
     }
 
     private static KeptDelayedTradeSession ReadDirectory(string directory, DateOnly sessionDate)

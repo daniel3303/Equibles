@@ -113,6 +113,9 @@ public partial class SecEdgarClient
                 "A slice needs at least one listing request per CIK",
                 nameof(options)
             );
+        // A slice takes neither the work nor the stop of a backoff scope around it. The change ends with
+        // this method.
+        AmbientBackoffWork.Value = null;
         using var linked = LinkShutdownToken(cancellationToken);
         var token = linked.Token;
         token.ThrowIfCancellationRequested();

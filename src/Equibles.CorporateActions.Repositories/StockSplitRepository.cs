@@ -91,6 +91,21 @@ public class StockSplitRepository : BaseRepository<StockSplit>
                 cancellationToken
             );
 
+    /// <summary>
+    /// Records what the issuer's report gives the ratio to, under the same guard as <see cref="SetShareCountEvidence"/>.
+    /// </summary>
+    public Task<int> SetDepositaryRatioOnly(
+        StockSplit judged,
+        bool? depositaryRatioOnly,
+        CancellationToken cancellationToken
+    ) =>
+        StillAsJudged(judged)
+            .ExecuteUpdateAsync(
+                setters =>
+                    setters.SetProperty(split => split.DepositaryRatioOnly, depositaryRatioOnly),
+                cancellationToken
+            );
+
     private IQueryable<StockSplit> StillAsJudged(StockSplit judged) =>
         base.GetAll()
             .Where(split =>

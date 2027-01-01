@@ -30,6 +30,17 @@ public partial class DelayedTradeImportService
 
         public bool IsWhole => !_uncovered.Contains(true);
 
+        // Whether every file was served and holds the session: only then does a line none of them prints stand for a line
+        // that did not trade. A missing file reads as a window without trades for the session, but proves no absence.
+        public bool ProvesAbsence(DateOnly sessionDate) =>
+            IsWhole
+            && File.Companions.Select(
+                    (companion, index) =>
+                        companion.Outcome == DelayedTradeFetchOutcome.Served
+                        && _heldSessions[index] == sessionDate
+                )
+                .All(holds => holds);
+
         public int UncoveredCount => _uncovered.Count(uncovered => uncovered);
 
         public IReadOnlyList<DelayedTradeUnreadFile> Unread =>

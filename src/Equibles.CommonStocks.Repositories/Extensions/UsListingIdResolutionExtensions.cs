@@ -103,7 +103,8 @@ public static class UsListingIdResolutionExtensions
 
     /// <summary>
     /// <paramref name="reply"/>, about a ticker several departed companies had, followed by the lines to choose from. One
-    /// whose company trades under another US ticker now is named by that ticker.
+    /// whose company trades under another US ticker now is named by that ticker, except a fund whose main line is another
+    /// security: that is a sibling fund, not its successor.
     /// </summary>
     public static async Task<string> NameFormerLines(
         this EquityIssuerRepository repository,
@@ -130,6 +131,11 @@ public static class UsListingIdResolutionExtensions
                     .MainLine(listing.Security.Issuer)
                     .MarketCountryCode == "US"
                 && UsEquityDirectory.MainLine(listing.Security.Issuer).Active
+                && (
+                    UsEquityDirectory.MainLine(listing.Security.Issuer).EquitySecurityId
+                        == listing.EquitySecurityId
+                    || !UsEquityDirectory.IsFundRegistrant(listing.Security.Issuer)
+                )
                     ? UsEquityDirectory.MainLine(listing.Security.Issuer).Ticker
                     : null,
             })
