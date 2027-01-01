@@ -9,9 +9,12 @@ public sealed class DelayedTradeMarketState
     public DateOnly? SettledThroughDate { get; set; }
     public DateOnly? LastRecheckDate { get; set; }
 
-    // Local weekday on which the post-completion closing poll is already satisfied (whole snapshot kept,
-    // NoSession returned, or CURRENT_TRADING_DAY served another session).
+    // Local weekday whose closing polls are over: the final refresh kept a whole file or brought nothing newer often
+    // enough, nothing traded that day, or the day's last chance passed.
     public DateOnly? ClosingPollResolvedDate { get; set; }
+
+    // How many final refreshes of a day brought nothing newer than the whole file already kept.
+    public (DateOnly Day, int Count) FruitlessRefreshes { get; set; }
 
     // Sessions seen intraday in the lookback window that do not yet have a SettledBars marker.
     public HashSet<DateOnly> OwedSessions { get; } = [];
@@ -43,4 +46,8 @@ public sealed class DelayedTradeMarketState
     // A gap's acknowledgement, provisional fill or removal failed; it is retried every SettlePollMinutes from the
     // database alone.
     public bool GapWorkPending { get; set; }
+
+    // A settled session's kept file is still owed to a session sink; it is offered again every SettlePollMinutes.
+    public bool DeliveriesPending { get; set; }
+    public DateTime? LastDeliveryAttemptUtc { get; set; }
 }

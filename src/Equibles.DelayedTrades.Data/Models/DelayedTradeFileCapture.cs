@@ -4,7 +4,7 @@ using Microsoft.EntityFrameworkCore;
 
 namespace Equibles.DelayedTrades.Data.Models;
 
-// The evidence ledger of every fetch: which file, from where, under which terms, with which hash. Raw files are not kept.
+// The fetch ledger records provenance. A closing file can survive on disk even when its ledger write failed.
 [Index(nameof(FetchedAtUtc))]
 [Index(nameof(MarketCode), nameof(FetchedAtUtc))]
 public class DelayedTradeFileCapture

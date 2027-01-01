@@ -48,10 +48,10 @@ public class DelayedTradeScraperOptions
     /// <summary>Polls in which a part fails while the part after it reads, before the intraday read gives the part up; the settle still reads the session whole or not at all.</summary>
     public int MaxPartAttempts { get; set; } = 3;
 
-    /// <summary>Where the parts read intraday are kept until their session settles; the system temp directory when unset.</summary>
+    /// <summary>Where the parts read intraday are kept until their session settles, closing-session files until they expire and settled files until every session sink took them; the system temp directory when unset. Only a directory that outlives the process's container lets a restart recover from it.</summary>
     public string PartCacheDirectory { get; set; }
 
-    /// <summary>How many days closing-session files are kept on disk and owed sessions are looked back over.</summary>
+    /// <summary>How many days closing-session files, and settled files a session sink still lacks, are kept on disk and owed sessions are looked back over.</summary>
     public int ClosingSessionRetentionDays { get; set; } = 10;
 
     /// <summary>Cadence of the session-results repair of a market whose catalog entry names a session-results source.</summary>

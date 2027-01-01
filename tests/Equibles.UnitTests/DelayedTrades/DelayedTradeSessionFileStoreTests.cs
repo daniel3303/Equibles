@@ -360,4 +360,84 @@ public class DelayedTradeSessionFileStoreTests : IDisposable
             kept.File.Content.Should().Equal([10, 20, 30, 40]);
         }
     }
+
+    private const string FundsUrl =
+        "https://marketdata.euronext.com/data-reporting-service/trades-file/download/ETFS_FUNDS/CURRENT_TRADING_DAY/AMS";
+
+    [Theory]
+    [InlineData(16, 25, true)] // the same prints again
+    [InlineData(17, 0, true)] // a later funds print
+    [InlineData(12, 0, false)] // the funds file is an older copy, the equities file is not
+    [InlineData(null, 0, false)] // the funds file is gone, and nothing marked the session partial
+    public void Keep_NeverReplacesAWholeSnapshotWithAnOlderCopyOfIt(
+        int? fundsHour,
+        int fundsMinute,
+        bool expected
+    )
+    {
+        var store = new DelayedTradeSessionFileStore(_root);
+        var day = new DateOnly(2026, 12, 8);
+        DateTime At(int hour, int minute) =>
+            day.ToDateTime(new TimeOnly(hour, minute), DateTimeKind.Utc);
+        DelayedTradeFile File(byte seed, bool funds = true) =>
+            ServedFile([seed]) with
+            {
+                Companions = funds ? [ServedFile([seed, seed], url: FundsUrl)] : [],
+            };
+        var equitiesUrl = ServedFile([1]).SourceUrl;
+        store.Keep(
+            "euronext-amsterdam",
+            day,
+            File(1),
+            isWhole: true,
+            unreadCount: 0,
+            new Dictionary<string, DateTime>
+            {
+                [equitiesUrl] = At(15, 30),
+                [FundsUrl] = At(16, 25),
+            }
+        );
+
+        var prints = new Dictionary<string, DateTime> { [equitiesUrl] = At(15, 45) };
+        if (fundsHour != null)
+            prints[FundsUrl] = At(fundsHour.Value, fundsMinute);
+        store
+            .Keep(
+                "euronext-amsterdam",
+                day,
+                File(2, funds: fundsHour != null),
+                isWhole: true,
+                unreadCount: 0,
+                prints
+            )
+            .Should()
+            .Be(expected);
+
+        store
+            .Read("euronext-amsterdam", day)
+            .File.Content.Should()
+            .Equal(expected ? (byte)2 : (byte)1);
+    }
+
+    [Fact]
+    public void Keep_RefreshedManyTimes_HoldsTwoCopiesAtMost()
+    {
+        var store = new DelayedTradeSessionFileStore(_root);
+        var day = new DateOnly(2026, 12, 8);
+        for (byte version = 1; version <= 5; version++)
+            store.Keep(
+                "euronext-amsterdam",
+                day,
+                ServedFile([version]),
+                isWhole: true,
+                unreadCount: 0
+            );
+
+        store.Read("euronext-amsterdam", day).File.Content.Should().Equal((byte)5);
+        Directory
+            .GetFiles(_root, "*", SearchOption.AllDirectories)
+            .Where(path => Path.GetFileName(path).Length == 64)
+            .Should()
+            .HaveCount(2);
+    }
 }
