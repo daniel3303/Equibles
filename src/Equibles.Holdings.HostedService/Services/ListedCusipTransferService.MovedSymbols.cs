@@ -628,6 +628,16 @@ public partial class ListedCusipTransferService
                 );
         if (released != 1)
             return false;
+        if (number.HeldAs == HeldAs.RetiredNumber)
+        {
+            var cusip = number.Cusip.ToUpperInvariant();
+            await EquityIdentityManager.AdvanceLateSeries(
+                dbContext,
+                series => series.EquityIssuerId == number.EquityIssuerId && series.Cusip == cusip,
+                ends: true,
+                cancellationToken
+            );
+        }
         return await dbContext.Database.ExecuteSqlInterpolatedAsync(
                 $"""
                 INSERT INTO "EquityListingCusipEvidence"

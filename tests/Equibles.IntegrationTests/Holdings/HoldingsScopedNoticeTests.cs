@@ -375,6 +375,7 @@ public class HoldingsScopedNoticeTests(ParadeDbFixture fixture) : IAsyncLifetime
         );
         await new StockCusipChangedConsumer(
             new HoldingsCusipRescanRepository(db),
+            new HoldingsReplayBatchRepository(db),
             new EquityIssuerRepository(db),
             new HoldingsRescanSignal(),
             Substitute.For<ILogger<StockCusipChangedConsumer>>()
@@ -388,6 +389,7 @@ public class HoldingsScopedNoticeTests(ParadeDbFixture fixture) : IAsyncLifetime
         await using var db = fixture.CreateDbContext();
         await new HoldingsCusipRescanService(
             new HoldingsCusipRescanRepository(db),
+            new HoldingsReplayBatchRepository(db),
             new ProcessedDataSetRepository(db),
             new RealtimeSweepStateRepository(db),
             new HoldingsDataSetClient(edgar, Substitute.For<ILogger<HoldingsDataSetClient>>()),
@@ -434,6 +436,7 @@ public class HoldingsScopedNoticeTests(ParadeDbFixture fixture) : IAsyncLifetime
         await using var services = new ServiceCollection()
             .AddScoped(_ => fixture.CreateDbContext())
             .AddScoped<ProcessedDataSetRepository>()
+            .AddScoped<HoldingsReplayBatchRepository>()
             .AddScoped<ProcessedFilingRepository>()
             .AddScoped<RealtimeSweepStateRepository>()
             .AddSingleton<HoldingsRealtimeReplaySignal>()

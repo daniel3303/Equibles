@@ -7,7 +7,8 @@ using Microsoft.Extensions.Configuration;
 namespace Equibles.Sec.HostedService;
 
 /// <summary>
-/// Lists the numbers no record holds and searches SEC for the ownership filings that name them. It
+/// Lists the numbers no record holds, searches SEC for the ownership filings that name them, and
+/// judges them on the stored evidence. It
 /// has a worker of its own because the fails scraper runs once a day and skips the cycle after a
 /// restart; here each start goes on where the last one stopped.
 /// </summary>
@@ -48,5 +49,8 @@ public class CusipEvidenceWorker(
         await scope
             .ServiceProvider.GetRequiredService<CusipSubjectSearchService>()
             .Read(stoppingToken);
+        await scope
+            .ServiceProvider.GetRequiredService<CusipCandidateVerdictService>()
+            .Refresh(stoppingToken);
     }
 }
