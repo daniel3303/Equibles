@@ -567,13 +567,18 @@ public class DelayedTradeSinkDeliveryTests : IDisposable
         _sink.Offers.Clear();
         _sink.Stored.Clear();
 
-        var other = served == "a later equities file" ? LaterEquities(Marked()) : Marked() with
-        {
-            Companions =
-            [
-                TradesFixture.FundsFailing(new HttpRequestException("403 Forbidden"))(Marked()),
-            ],
-        };
+        var other =
+            served == "a later equities file"
+                ? LaterEquities(Marked())
+                : Marked() with
+                {
+                    Companions =
+                    [
+                        TradesFixture.FundsFailing(
+                            new HttpRequestException("403 Forbidden")
+                        )(Marked()),
+                    ],
+                };
         (other.SessionSha256 == Marked().SessionSha256).Should().Be(!fundsServed);
         _venue.Previous = () => other;
         await Start(db, Amsterdam).Tick(at.AddHours(1));
