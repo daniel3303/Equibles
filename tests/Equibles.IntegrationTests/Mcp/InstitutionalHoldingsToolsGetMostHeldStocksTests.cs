@@ -59,7 +59,7 @@ public class InstitutionalHoldingsToolsGetMostHeldStocksTests : ParadeDbMcpTestB
 
         var output = await sut.GetMostHeldStocks();
 
-        output.Should().Contain("Most-held 13F stocks as of 2024-12-31");
+        output.Should().Contain("Most-held 13F stocks and ETFs as of 2024-12-31");
         output.Should().Contain("Sorted by: filers");
         output.Should().Contain("5 filers in the 13F universe");
         output
