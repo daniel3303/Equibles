@@ -31,13 +31,14 @@ public static class RegistrationTypeRestamp
                 security.RegistrationType,
             })
             .ToListAsync(cancellationToken);
-        var titledCommonInFull = await BareCommonTitle.SecuritiesTitledCommonInFull(
+        var titles = await UsLineTitle.LoadForSecurities(
             dbContext,
             stored
                 .Where(row => BareCommonTitle.Is(row.RegistrationTitle))
                 .Select(row => row.EquityIssuerId)
                 .Distinct()
                 .ToList(),
+            beforeStamp: false,
             cancellationToken
         );
 
@@ -46,10 +47,11 @@ public static class RegistrationTypeRestamp
             var classified = ListedSecurityClassifier.Classify(row.RegistrationTitle);
             if (classified == row.RegistrationType)
                 continue;
-            // Without proof the title names no kind, so what the security still has rests on something else.
+            // Without proof the title names no kind, so what the security still has rests on something else. The line it
+            // came from decides, as it does for a reader and for a kind taken back.
             if (
                 BareCommonTitle.Is(row.RegistrationTitle)
-                && !titledCommonInFull.Contains((row.EquityIssuerId, row.Id))
+                && StoredRegistrationTitle.Classify(titles.GetValueOrDefault(row.Id)) != classified
             )
                 continue;
             // Conditioned on the values just read, so a filing extracted meanwhile keeps its own stamp.

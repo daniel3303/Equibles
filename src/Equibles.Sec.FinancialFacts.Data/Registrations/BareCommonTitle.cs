@@ -105,29 +105,9 @@ public static class BareCommonTitle
     }
 
     /// <summary>
-    /// Restamping retains the filed kind even when the only matching line has stopped trading.
-    /// </summary>
-    public static async Task<
-        HashSet<(Guid IssuerId, Guid SecurityId)>
-    > SecuritiesTitledCommonInFull(
-        DbContext dbContext,
-        IReadOnlyCollection<Guid> issuerIds,
-        CancellationToken cancellationToken
-    )
-    {
-        var matches = await MatchSecurities(dbContext, issuerIds, cancellationToken);
-        return matches
-            .Where(pair =>
-                pair.Value is BareCommonTitleMatch.Active or BareCommonTitleMatch.NoActiveMatch
-            )
-            .Select(pair => pair.Key)
-            .ToHashSet();
-    }
-
-    /// <summary>
-    /// A new match needs a live US line carrying the proven symbol itself. Retired lines still
-    /// count against uniqueness, and an active alias cannot establish a different symbol. A proof under a symbol the
-    /// security's own listing had before (<see cref="UsSecuritySymbol"/>) stands, as one under a retired line does.
+    /// A new match needs a live US line carrying the proven symbol itself. A proof under a symbol the security's own
+    /// listing had before, or that a retired line still has, stands without one. A symbol another security of the issuer
+    /// has or had proves neither (<see cref="UsSecuritySymbol.Shared"/>).
     /// </summary>
     public static async Task<
         Dictionary<(Guid IssuerId, Guid SecurityId), BareCommonTitleMatch>
@@ -135,57 +115,78 @@ public static class BareCommonTitle
         DbContext dbContext,
         IReadOnlyCollection<Guid> issuerIds,
         CancellationToken cancellationToken
+    ) => (await LoadProofs(dbContext, issuerIds, beforeStamp: false, cancellationToken)).Matches;
+
+    /// <summary>
+    /// What the proven rows of these issuers establish: the match of each security, and the rows that stand for the one
+    /// security that ever had their symbol.
+    /// </summary>
+    /// <param name="beforeStamp">
+    /// Goes by the proof a row records alone. The filing being read is stamped only after the write that asks.
+    /// </param>
+    internal static async Task<BareCommonTitleProofs> LoadProofs(
+        DbContext dbContext,
+        IReadOnlyCollection<Guid> issuerIds,
+        bool beforeStamp,
+        CancellationToken cancellationToken
     )
     {
+        var proofs = new BareCommonTitleProofs([], []);
         if (issuerIds.Count == 0)
-            return [];
+            return proofs;
 
-        var rows = (
-            await ReadInFull(
-                    dbContext
-                        .Set<IssuerSecurityRegistration>()
-                        .AsNoTracking()
-                        .Where(row => issuerIds.Contains(row.EquityIssuerId)),
-                    dbContext
-                )
-                .Select(row => new { row.EquityIssuerId, row.TradingSymbol })
-                .ToListAsync(cancellationToken)
-        )
-            .Select(row =>
-                (row.EquityIssuerId, Symbol: TickerNormalizer.NormalizeIdentity(row.TradingSymbol))
+        var filed = dbContext
+            .Set<IssuerSecurityRegistration>()
+            .AsNoTracking()
+            .Where(row => issuerIds.Contains(row.EquityIssuerId));
+        var proven = beforeStamp
+            ? filed.Where(row =>
+                row.Title.Trim().ToLower() == "common"
+                && row.FullTitleDocumentId != null
+                && row.FullTitleXbrlContentId != null
             )
-            .Where(row => row.Symbol != null)
-            .ToHashSet();
+            : ReadInFull(filed, dbContext);
+        var rows = (
+            await proven
+                .Select(row => new
+                {
+                    row.Id,
+                    row.EquityIssuerId,
+                    row.TradingSymbol,
+                })
+                .ToListAsync(cancellationToken)
+        ).ToLookup(
+            row =>
+                (row.EquityIssuerId, Symbol: TickerNormalizer.NormalizeIdentity(row.TradingSymbol)),
+            row => row.Id
+        );
         if (rows.Count == 0)
-            return [];
+            return proofs;
 
-        var provenIssuers = rows.Select(row => row.EquityIssuerId).Distinct().ToList();
-        var matches = new Dictionary<(Guid, Guid), BareCommonTitleMatch>();
+        var provenIssuers = rows.Select(row => row.Key.EquityIssuerId).Distinct().ToList();
         var symbols = await UsSecuritySymbol.Load(dbContext, provenIssuers, cancellationToken);
-        foreach (
-            var symbol in symbols
-                .GroupBy(held => (held.IssuerId, held.Symbol))
-                .Where(group => rows.Contains(group.Key))
-        )
+        var shared = UsSecuritySymbol.Shared(symbols);
+        foreach (var held in symbols.Where(held => rows.Contains((held.IssuerId, held.Symbol))))
         {
-            var securities = symbol.GroupBy(held => held.SecurityId).ToList();
-            var current = securities.Count(security => security.Any(held => !held.Former));
-            foreach (var security in securities)
-            {
-                // Under a symbol it left, a security keeps its proof only if no other one ever had that symbol.
-                var carriers = security.All(held => held.Former) ? securities.Count : current;
-                var match =
-                    carriers > 1 ? BareCommonTitleMatch.SiblingVeto
-                    : security.Any(held => held.Active) ? BareCommonTitleMatch.Active
-                    : BareCommonTitleMatch.NoActiveMatch;
-                var key = (symbol.Key.IssuerId, security.Key);
-                if (match > matches.GetValueOrDefault(key))
-                    matches[key] = match;
-            }
+            var isShared = shared.Contains((held.IssuerId, held.Symbol));
+            var match =
+                isShared ? BareCommonTitleMatch.SiblingVeto
+                : held.Active ? BareCommonTitleMatch.Active
+                : BareCommonTitleMatch.NoActiveMatch;
+            var key = (held.IssuerId, held.SecurityId);
+            if (match > proofs.Matches.GetValueOrDefault(key))
+                proofs.Matches[key] = match;
+            if (!isShared)
+                proofs.UnsharedRows.UnionWith(rows[(held.IssuerId, held.Symbol)]);
         }
-        return matches;
+        return proofs;
     }
 }
+
+internal sealed record BareCommonTitleProofs(
+    Dictionary<(Guid IssuerId, Guid SecurityId), BareCommonTitleMatch> Matches,
+    HashSet<Guid> UnsharedRows
+);
 
 /// <summary>
 /// Ordered by the strongest evidence for one security across all its proven symbols.

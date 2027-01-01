@@ -77,7 +77,7 @@ public class RegistrationTypeRestampTests : ParadeDbMcpTestBase
     }
 
     // A kind that outlived the proof of its "Common" goes, whatever became of the row. One that still has a ground stays:
-    // a proven row, also where a second security shares the symbol, or a row naming the shares in full.
+    // a proven row under a symbol no other security shares, or a row naming the shares in full.
     [Theory]
     [InlineData("no row", false)]
     [InlineData("no proof", false)]
@@ -86,7 +86,7 @@ public class RegistrationTypeRestampTests : ParadeDbMcpTestBase
     [InlineData("other security's row", false)]
     [InlineData("units", false)]
     [InlineData("proven", true)]
-    [InlineData("proven, shared symbol", true)]
+    [InlineData("proven, shared symbol", false)]
     [InlineData("whole title beside it", true)]
     [InlineData("own whole title", true)]
     public async Task Apply_CommonSharesFromABareTitle_StayOnlyWithAGround(string state, bool stays)
@@ -244,6 +244,218 @@ public class RegistrationTypeRestampTests : ParadeDbMcpTestBase
                 : state == "never read in full" ? BareCommonTitleMatch.MissingProof
                 : BareCommonTitleMatch.SiblingVeto
             );
+    }
+
+    // A registration names a symbol, not a security, so a symbol two securities of the issuer have or had proves neither,
+    // whichever had it first and whether it still trades. Another issuer's line, a foreign one and a security's own return
+    // to a symbol share nothing.
+    [Theory]
+    [InlineData("taken over", false, false, BareCommonTitleMatch.SiblingVeto)]
+    [InlineData("taken over, both moved on", false, false, BareCommonTitleMatch.SiblingVeto)]
+    [InlineData("taken over, own second symbol", true, false, BareCommonTitleMatch.Active)]
+    [InlineData("also on a retired line", false, false, BareCommonTitleMatch.SiblingVeto)]
+    [InlineData("other spelling", false, false, BareCommonTitleMatch.SiblingVeto)]
+    [InlineData("left and taken again", true, false, BareCommonTitleMatch.NoActiveMatch)]
+    [InlineData("another issuer's", true, false, BareCommonTitleMatch.Active)]
+    [InlineData("foreign", true, false, BareCommonTitleMatch.Active)]
+    public async Task Apply_SymbolOfTwoSecurities_ProvesNeither(
+        string state,
+        bool firstIsCommon,
+        bool secondIsCommon,
+        BareCommonTitleMatch firstMatch
+    )
+    {
+        var issuer = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Cik: "9",
+            Ticker: "SHARED",
+            SecondaryTickers: ["SECOND"]
+        );
+        foreach (var security in issuer.Securities)
+        {
+            security.RegistrationType = ListedSecurityType.CommonShares;
+            security.RegistrationTitle = "Common";
+        }
+        var first = issuer.Presentation.Listing;
+        var second = issuer
+            .Securities.Single(security => security.Id != first.EquitySecurityId)
+            .Listings.Single();
+        DbContext.Add(issuer);
+        SeedCommonCover(issuer, "SHARED", BareCommonTitle.ReadInFullVersion);
+        await DbContext.SaveChangesAsync();
+        async Task Rename(EquityListing listing, string ticker)
+        {
+            listing.Ticker = ticker;
+            await DbContext.SaveChangesAsync();
+        }
+
+        if (state.StartsWith("taken over"))
+        {
+            await Rename(first, "FIRST");
+            await Rename(second, "SHARED");
+        }
+        if (state == "taken over, both moved on")
+            await Rename(second, "SECOND");
+        if (state == "taken over, own second symbol")
+            SeedCommonCover(issuer, "FIRST", BareCommonTitle.ReadInFullVersion);
+        if (state == "also on a retired line")
+        {
+            second.Active = false;
+            await Rename(second, "SHA-RED");
+        }
+        if (state == "other spelling")
+            await Rename(second, "SHA.RED");
+        if (state == "left and taken again")
+            foreach (var ticker in new[] { "FIRST", "SHARED", "FIRST", "SHARED", "FIRST" })
+                await Rename(first, ticker);
+        if (state == "another issuer's")
+        {
+            var other = Equibles.TestSupport.EquityIssuerSeed.Create(Cik: "10", Ticker: "OTHER");
+            DbContext.Add(other);
+            await DbContext.SaveChangesAsync();
+            await Rename(other.Presentation.Listing, "SHA-RED");
+        }
+        if (state == "foreign")
+        {
+            second.MarketCountryCode = "CA";
+            second.MarketIdentifierCode = "XTSE";
+            await Rename(second, "SHARED");
+        }
+        await DbContext.SaveChangesAsync();
+
+        await RegistrationTypeRestamp.Apply(DbContext);
+        (await RegistrationTypeRestamp.Apply(DbContext)).Should().Be(0);
+
+        var kinds = await DbContext
+            .Set<EquitySecurity>()
+            .AsNoTracking()
+            .Where(security => security.EquityIssuerId == issuer.Id)
+            .ToDictionaryAsync(
+                security => security.Id,
+                security => security.RegistrationType == ListedSecurityType.CommonShares
+            );
+        kinds[first.EquitySecurityId].Should().Be(firstIsCommon);
+        kinds[second.EquitySecurityId].Should().Be(secondIsCommon);
+        var matches = await BareCommonTitle.MatchSecurities(DbContext, [issuer.Id], default);
+        matches[(issuer.Id, first.EquitySecurityId)].Should().Be(firstMatch);
+        matches
+            .GetValueOrDefault((issuer.Id, second.EquitySecurityId))
+            .Should()
+            .Be(
+                firstIsCommon && state != "taken over, own second symbol"
+                    ? BareCommonTitleMatch.MissingProof
+                    : BareCommonTitleMatch.SiblingVeto
+            );
+    }
+
+    // The security holds a proof under a symbol its line left, or through another trading line. The row under the symbol its
+    // main line has now is the newer statement all the same: its own full read decides, and gives the kind back.
+    [Theory]
+    [InlineData("former symbol", "Common", false)]
+    [InlineData("former symbol", "Common Units", false)]
+    [InlineData("former symbol", "Common Stock", true)]
+    [InlineData("second line", "Common", false)]
+    public async Task Apply_CurrentRowBesideAProofElsewhere_DecidesAlone(
+        string proof,
+        string title,
+        bool common
+    )
+    {
+        var issuer = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Cik: "14",
+            Ticker: "PROVEN",
+            ListedSecurityType: ListedSecurityType.CommonShares,
+            ListedSecurityTitle: "Common"
+        );
+        var main = issuer.Presentation.Listing;
+        DbContext.Add(issuer);
+        SeedCommonCover(issuer, "PROVEN", BareCommonTitle.ReadInFullVersion);
+        await DbContext.SaveChangesAsync();
+        main.Ticker = "NOW";
+        if (proof == "second line")
+            DbContext.Add(
+                new EquityListing
+                {
+                    EquitySecurityId = main.EquitySecurityId,
+                    MarketCountryCode = "US",
+                    Ticker = "PROVEN",
+                    Active = true,
+                }
+            );
+        var row = SeedCommonCover(issuer, "NOW", BareCommonTitle.ReadInFullVersion - 1);
+        row.Title = title;
+        await DbContext.SaveChangesAsync();
+
+        (await RegistrationTypeRestamp.Apply(DbContext)).Should().Be(common ? 0 : 1);
+        (await RegistrationTypeRestamp.Apply(DbContext)).Should().Be(0);
+        (await Kind())
+            .Should()
+            .Be(common ? ListedSecurityType.CommonShares : ListedSecurityType.Other);
+
+        if (title != "Common")
+            return;
+        await DbContext
+            .Set<Equibles.Sec.Data.Models.Document>()
+            .ExecuteUpdateAsync(set =>
+                set.SetProperty(
+                    filing => filing.XbrlFactsVersion,
+                    BareCommonTitle.ReadInFullVersion
+                )
+            );
+        (await RegistrationTypeRestamp.Apply(DbContext)).Should().Be(1);
+        (await Kind()).Should().Be(ListedSecurityType.CommonShares);
+        (await RegistrationTypeRestamp.Apply(DbContext)).Should().Be(0);
+
+        Task<ListedSecurityType> Kind() =>
+            DbContext
+                .Set<EquitySecurity>()
+                .Select(security => security.RegistrationType)
+                .SingleAsync();
+    }
+
+    // A company's second security is titled by no cover of its own. With one line, that line gave it its title; with two,
+    // nothing says which, so a proof under one of them is none for the security's kind.
+    [Theory]
+    [InlineData(false, ListedSecurityType.CommonShares)]
+    [InlineData(true, ListedSecurityType.Other)]
+    public async Task Apply_SecondSecurity_KeepsItsKindOnlyFromItsOneLine(
+        bool hasAnotherLine,
+        ListedSecurityType kind
+    )
+    {
+        var issuer = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Cik: "15",
+            Ticker: "MAIN",
+            SecondaryTickers: ["CLASSB"]
+        );
+        var second = issuer.Securities.Single(security =>
+            security.Id != issuer.Presentation.Listing.EquitySecurityId
+        );
+        second.RegistrationType = ListedSecurityType.CommonShares;
+        second.RegistrationTitle = "Common";
+        DbContext.Add(issuer);
+        if (hasAnotherLine)
+            DbContext.Add(
+                new EquityListing
+                {
+                    EquitySecurityId = second.Id,
+                    MarketCountryCode = "US",
+                    Ticker = "CLASSBOLD",
+                }
+            );
+        SeedCommonCover(issuer, "CLASSB", BareCommonTitle.ReadInFullVersion);
+        await DbContext.SaveChangesAsync();
+
+        await RegistrationTypeRestamp.Apply(DbContext);
+        (await RegistrationTypeRestamp.Apply(DbContext)).Should().Be(0);
+
+        (
+            await DbContext
+                .Set<EquitySecurity>()
+                .AsNoTracking()
+                .SingleAsync(security => security.Id == second.Id)
+        )
+            .RegistrationType.Should()
+            .Be(kind);
     }
 
     // Swap which alias is shared, so the result must be independent of listing order.

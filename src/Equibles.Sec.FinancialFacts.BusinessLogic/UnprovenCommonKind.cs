@@ -1,6 +1,5 @@
 using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
-using Equibles.Sec.FinancialFacts.Data.Models;
 using Equibles.Sec.FinancialFacts.Data.Registrations;
 using Microsoft.EntityFrameworkCore;
 
@@ -14,32 +13,24 @@ namespace Equibles.Sec.FinancialFacts.BusinessLogic;
 public static class UnprovenCommonKind
 {
     /// <summary>
-    /// Checks every security stamped as common shares from that title: its kind stays while a registration under one of
-    /// its US symbols proves the title (<see cref="BareCommonTitle.ReadInFull"/>) or names common shares in full. A symbol
-    /// its own listing had before counts too (<see cref="UsSecuritySymbol"/>). Returns how many lost it.
+    /// Checks every security stamped as common shares from that title. Its kind stays only while the title selected for
+    /// the line it came from (<see cref="UsLineTitle.LoadForSecurities"/>) names common shares, so the stored kind never
+    /// says more than a reader of that line is told. Returns how many lost it.
     /// </summary>
-    public static async Task<int> TakeBack(DbContext dbContext, CancellationToken cancellationToken)
-    {
-        var stamped = await Stamped(dbContext).ToListAsync(cancellationToken);
-        if (stamped.Count == 0)
-            return 0;
-        var issuerIds = stamped.Select(security => security.EquityIssuerId).Distinct().ToList();
-        var proven = await BareCommonTitle
-            .ReadInFull(Registrations(dbContext, issuerIds), dbContext)
-            .Select(row => row.Id)
-            .ToHashSetAsync(cancellationToken);
-        return await TakeBack(
+    public static async Task<int> TakeBack(
+        DbContext dbContext,
+        CancellationToken cancellationToken
+    ) =>
+        await TakeBack(
             dbContext,
-            stamped,
-            row => proven.Contains(row.Id),
-            symbols: null,
+            await Stamped(dbContext).ToListAsync(cancellationToken),
+            beforeStamp: false,
             cancellationToken
         );
-    }
 
     /// <summary>
     /// The same for one issuer in the write that took the registrations of <paramref name="symbols"/> or their proof
-    /// away. The filing being read is stamped only afterwards, so a proof recorded on another row counts here as it is.
+    /// away. Every symbol a security has or had brings it up for the check.
     /// </summary>
     public static async Task TakeBack(
         DbContext dbContext,
@@ -53,55 +44,40 @@ public static class UnprovenCommonKind
         var stamped = await Stamped(dbContext)
             .Where(security => security.EquityIssuerId == issuerId)
             .ToListAsync(cancellationToken);
-        if (stamped.Count > 0)
-            await TakeBack(
-                dbContext,
-                stamped,
-                row => row.FullTitleDocumentId != null && row.FullTitleXbrlContentId != null,
-                symbols.Select(TickerNormalizer.NormalizeIdentity).ToHashSet(),
-                cancellationToken
-            );
+        if (stamped.Count == 0)
+            return;
+        var touched = symbols.Select(TickerNormalizer.NormalizeIdentity).ToHashSet();
+        var holders = (await UsSecuritySymbol.Load(dbContext, [issuerId], cancellationToken))
+            .Where(held => touched.Contains(held.Symbol))
+            .Select(held => held.SecurityId)
+            .ToHashSet();
+        await TakeBack(
+            dbContext,
+            stamped.Where(security => holders.Contains(security.Id)).ToList(),
+            beforeStamp: true,
+            cancellationToken
+        );
     }
 
     private static async Task<int> TakeBack(
         DbContext dbContext,
         List<EquitySecurity> stamped,
-        Func<IssuerSecurityRegistration, bool> isProven,
-        HashSet<string> symbols,
+        bool beforeStamp,
         CancellationToken cancellationToken
     )
     {
-        var issuerIds = stamped.Select(security => security.EquityIssuerId).Distinct().ToList();
-        var held = await UsSecuritySymbol.Load(dbContext, issuerIds, cancellationToken);
-        var holders = held.ToLookup(
-            symbol => (symbol.IssuerId, symbol.Symbol),
-            symbol => symbol.SecurityId
+        var titles = await UsLineTitle.LoadForSecurities(
+            dbContext,
+            stamped.Select(security => security.EquityIssuerId).Distinct().ToList(),
+            beforeStamp,
+            cancellationToken
         );
-        // A registration under a symbol two securities had in turn could be either's, so it speaks for neither former
-        // holder.
-        var symbolsBySecurity = held.Where(symbol =>
-                !symbol.Former || holders[(symbol.IssuerId, symbol.Symbol)].Distinct().Count() == 1
-            )
-            .ToLookup(symbol => symbol.SecurityId, symbol => symbol.Symbol);
-        var namedAsCommon = (
-            await Registrations(dbContext, issuerIds).ToListAsync(cancellationToken)
-        )
-            .Where(row =>
-                StoredRegistrationTitle.Classify(row.Title, isProven(row))
-                == ListedSecurityType.CommonShares
-            )
-            .Select(row =>
-                (row.EquityIssuerId, Symbol: TickerNormalizer.NormalizeIdentity(row.TradingSymbol))
-            )
-            .ToHashSet();
-
         var takenBack = 0;
         foreach (var security in stamped)
         {
-            var own = symbolsBySecurity[security.Id].ToList();
             if (
-                symbols != null && !own.Any(symbols.Contains)
-                || own.Any(symbol => namedAsCommon.Contains((security.EquityIssuerId, symbol)))
+                StoredRegistrationTitle.Classify(titles.GetValueOrDefault(security.Id))
+                == ListedSecurityType.CommonShares
             )
                 continue;
             var unproven = StoredRegistrationTitle.Classify(
@@ -134,13 +110,4 @@ public static class UnprovenCommonKind
                 && security.RegistrationTitle != null
                 && security.RegistrationTitle.Trim().ToLower() == "common"
             );
-
-    private static IQueryable<IssuerSecurityRegistration> Registrations(
-        DbContext dbContext,
-        List<Guid> issuerIds
-    ) =>
-        dbContext
-            .Set<IssuerSecurityRegistration>()
-            .AsNoTracking()
-            .Where(row => issuerIds.Contains(row.EquityIssuerId));
 }
