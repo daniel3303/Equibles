@@ -160,23 +160,27 @@ public sealed class InsiderFamilyRepair
 
         var counted = change
             .Before.Where(row => row.IsCountedTrade)
-            .Select(row => (row.Code, Shares: -row.Shares, row.ReportedPrice))
+            .Select(row => (row.Code, Shares: -row.Shares, Price: row.ReportedPrice))
             .Concat(
                 after
                     .Select(InsiderStoredRow.Of)
                     .Where(row => row.IsCountedTrade)
-                    .Select(row => (row.Code, row.Shares, row.ReportedPrice))
+                    .Select(row => (row.Code, row.Shares, Price: row.ReportedPrice))
             )
             .Concat(
                 change.MarkedElsewhere.Select(row =>
-                    (row.TransactionCode, -row.Shares, row.ReportedPricePerShare)
+                    (
+                        Code: row.TransactionCode,
+                        Shares: -row.Shares,
+                        Price: row.ReportedPricePerShare
+                    )
                 )
             )
             .ToList();
         long Shares(TransactionCode code) =>
             counted.Where(row => row.Code == code).Sum(row => row.Shares);
         decimal Value(TransactionCode code) =>
-            counted.Where(row => row.Code == code).Sum(row => row.Shares * row.ReportedPrice);
+            counted.Where(row => row.Code == code).Sum(row => row.Shares * row.Price);
 
         var holdingsOnly = change
             .Members.Where(member =>
