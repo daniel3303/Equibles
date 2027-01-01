@@ -43,10 +43,9 @@ public class HoldingsActivityController : BaseController
     [HttpGet("~/holdings/activity")]
     public async Task<IActionResult> Activity(DateOnly? date, bool combined = false)
     {
-        var reportDates = await LoadAvailableReportDates();
-
-        var viewModel = new HoldingsActivityViewModel { AvailableDates = reportDates };
-        if (reportDates.Count == 0)
+        var viewModel = new HoldingsActivityViewModel();
+        await LoadRankingQuarters(viewModel, date);
+        if (viewModel.IsPendingSelected || viewModel.AvailableDates.Count == 0)
             return View(viewModel);
 
         ApplyDateSelection(viewModel, date, combined);
@@ -214,8 +213,6 @@ public class HoldingsActivityController : BaseController
         bool combined = false
     )
     {
-        var reportDates = await LoadAvailableReportDates();
-
         var normalizedSort = sort switch
         {
             HoldingsMostHeldViewModel.SortFilersDelta => HoldingsMostHeldViewModel.SortFilersDelta,
@@ -224,11 +221,11 @@ public class HoldingsActivityController : BaseController
         };
         var viewModel = new HoldingsMostHeldViewModel
         {
-            AvailableDates = reportDates,
             Sort = normalizedSort,
             Page = Pagination.ClampPage(page),
         };
-        if (reportDates.Count == 0)
+        await LoadRankingQuarters(viewModel, date);
+        if (viewModel.IsPendingSelected || viewModel.AvailableDates.Count == 0)
             return View(viewModel);
 
         ApplyDateSelection(viewModel, date, combined);
@@ -334,10 +331,9 @@ public class HoldingsActivityController : BaseController
     [HttpGet("~/holdings/conviction-heat-map")]
     public async Task<IActionResult> HeatMap(DateOnly? date, bool combined = false)
     {
-        var reportDates = await LoadAvailableReportDates();
-
-        var viewModel = new HoldingsHeatMapViewModel { AvailableDates = reportDates };
-        if (reportDates.Count < 2)
+        var viewModel = new HoldingsHeatMapViewModel();
+        await LoadRankingQuarters(viewModel, date);
+        if (viewModel.IsPendingSelected || viewModel.AvailableDates.Count < 2)
             return View(viewModel);
 
         ApplyDateSelection(viewModel, date, combined);
@@ -387,6 +383,15 @@ public class HoldingsActivityController : BaseController
     // silently degrades to quarter-vs-single-day.
     private Task<List<DateOnly>> LoadAvailableReportDates() =>
         _holdingRepository.Get13FAvailableReportDatesCached();
+
+    // The quarters the ranking pages offer: a new one joins them once the worker has ranked it.
+    private async Task LoadRankingQuarters(QuarterlySelectionViewModel viewModel, DateOnly? date)
+    {
+        var (dates, pending) = await _holdingRepository.Get13FRankingQuarters();
+        viewModel.AvailableDates = dates.ToList();
+        viewModel.PendingDate = pending;
+        viewModel.IsPendingSelected = pending != null && date == pending;
+    }
 
     private static void ApplyDateSelection(
         QuarterlySelectionViewModel viewModel,

@@ -146,6 +146,39 @@ public class HoldingsPerSecurityBoardsTests
         rows.Count(row => row[0] == "SoldOutPositions").Should().Be(8);
     }
 
+    // The first 13Fs of a new quarter are in and the worker has not ranked it: the pages show the
+    // newest ranked quarter, and one asked for the new quarter says that it is not computed yet.
+    [Fact]
+    public async Task Boards_NewQuarterNotRankedYet_ShowTheNewestRankedQuarter()
+    {
+        var open = DateOnly.FromDateTime(DateTime.UtcNow).AddDays(-20);
+        var recorded = new RecordedMostHeldQuarter(open.AddDays(-92), open);
+        await Seed(recorded);
+
+        var newest = await Page("/holdings/most-held");
+        var combined = await Page("/holdings/most-held?combined=true");
+        var csv = await _fixture.Client.GetAsync(
+            $"/holdings/export/activity?date={open:yyyy-MM-dd}"
+        );
+
+        foreach (var html in new[] { newest, combined })
+        {
+            html.Should().Contain($"value=\"{recorded.Previous:yyyy-MM-dd}\" selected");
+            html.Should()
+                .NotContain($"value=\"{open:yyyy-MM-dd}\"")
+                .And.NotContain("Current Combined");
+            Cells(html).Single(row => row[1] == "IVV")[3].Should().Be("5");
+        }
+        foreach (var page in new[] { "most-held", "activity", "conviction-heat-map" })
+        {
+            var named = await Page($"/holdings/{page}?date={open:yyyy-MM-dd}");
+            named.Should().Contain("is not computed yet");
+            Cells(named).Should().BeEmpty();
+        }
+        csv.StatusCode.Should().Be(HttpStatusCode.NotFound);
+        (await csv.Content.ReadAsStringAsync()).Should().Contain("is not computed yet");
+    }
+
     // A host with verified product names leads with them on the pages and in the CSV too.
     [Fact]
     public async Task Label_HostWithProductNames_NamesTheFundFromIt()

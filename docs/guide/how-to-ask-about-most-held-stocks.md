@@ -22,4 +22,6 @@ The assistant calls the `GetMostHeldStocks` tool. By default it ranks by the num
 
 A Markdown table of stocks and ETFs for the chosen quarter. Each row shows the number of 13F filers holding the security, the change in filer count versus the prior quarter, the total reported value and its change, and its share of the whole 13F universe — so you can see both how crowded it is and whether institutions are still piling in or backing out. A `-` in the company column is an ETF whose fund name is not on record. Only securities that trade today are listed, also for past quarters.
 
+Right after a quarter ends, its first filings take about an hour to appear in the ranking. Until then you get the quarter before it, with a note that says so.
+
 If the reply is empty or the change columns are blank, only one quarter of 13F data has been imported so far — let the worker keep running, then ask again once a second quarter is on file.

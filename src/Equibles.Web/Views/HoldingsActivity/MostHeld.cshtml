@@ -11,7 +11,11 @@
 <h1 class="text-2xl font-bold mb-1">Most-Held Stocks and ETFs</h1>
 <p class="text-sm text-base-content/60 mb-4">Each ETF ranks on its own, a company's share classes together, and a filer counts once per row.</p>
 
-@if (Model.AvailableDates.Count == 0) {
+<partial name="_PendingQuarter" model='("MostHeld", (Equibles.Web.ViewModels.Holdings.QuarterlySelectionViewModel)Model)' />
+
+@if (Model.IsPendingSelected) {
+    @* The note above is the whole answer. *@
+} else if (Model.AvailableDates.Count == 0) {
     <partial name="_EmptyStateCard" model='(IconName: "building-office", Heading: "No 13F data yet", Message: "Once at least one quarter of 13F filings has been ingested, the most-held ranking appears here.")' />
 } else {
     <!-- ReportDate + sort selector + universe size header. -->

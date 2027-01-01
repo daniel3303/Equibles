@@ -180,7 +180,12 @@ public class HoldingsExportController : BaseController
     {
         // 13F quarter ends only — a 13D/G event date as the default "quarter"
         // degrades the exported movers to quarter-vs-single-day.
-        var reportDates = await _holdingRepository.Get13FAvailableReportDatesCached();
+        var (dates, pending) = await _holdingRepository.Get13FRankingQuarters();
+        if (pending is { } unranked && date == unranked)
+            return NotFound(
+                $"The ranking for {CsvExportService.Format(unranked)} is not computed yet: the quarter's first 13Fs have only just arrived."
+            );
+        var reportDates = dates.ToList();
         if (reportDates.Count < 2)
             return NotFound();
 

@@ -2687,13 +2687,35 @@ public class InstitutionalHoldingsTools
         // compare a quarter-end portfolio against a single-day stake. Served from the
         // repository's process-wide cache — the live DISTINCT scan measures ~28s against a
         // 30s command timeout, so resolving off it cold timed out every first call.
-        var reportDates = await _holdingRepository.Get13FAvailableReportDatesCached();
+        var (reportDates, pending) = await _holdingRepository.Get13FRankingQuarters();
+        var pendingNote = pending is { } unranked
+            ? $"The ranking for {FormatDate(unranked)} is not computed yet: the quarter's first 13Fs have only just arrived."
+            : null;
         if (reportDates.Count == 0)
-            return (default, null, false, null, null, "No 13F holdings data available.");
+            return (
+                default,
+                null,
+                false,
+                null,
+                null,
+                pendingNote ?? "No 13F holdings data available."
+            );
+        var asked = TryParseReportDate(reportDate, out var parsed) ? parsed : (DateOnly?)null;
+        if (pendingNote != null && asked == pending)
+            return (
+                default,
+                null,
+                false,
+                null,
+                null,
+                $"{pendingNote} The newest quarter available is {FormatDate(reportDates[0])}."
+            );
 
         var (targetDate, note, error) = ResolveReportDateStrict(reportDate, reportDates);
         if (error != null)
             return (default, null, false, null, null, error);
+        if (pendingNote != null && (asked == null || asked > pending))
+            note = JoinNotes(note, $"Note: {pendingNote}");
 
         var targetIndex = IndexOfDate(reportDates, targetDate);
         if (targetIndex >= reportDates.Count - 1)

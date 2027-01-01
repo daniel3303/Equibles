@@ -233,6 +233,9 @@ public class InstitutionalHoldingsToolsGetMarketWide13FActivityTests : ParadeDbM
         DbContext.Add(MakeHolding(stock, carriedFiler, prior, shares: 50, value: 5_000));
         await DbContext.SaveChangesAsync();
         DbContext.ChangeTracker.Clear();
+        // The open window answers once the worker has ranked it.
+        await RecordedMostHeldQuarter.Rank(Fixture.CreateDbContext, prior);
+        await RecordedMostHeldQuarter.Rank(Fixture.CreateDbContext, current);
 
         await using var verify = Fixture.CreateDbContext();
         var output = await NewSut(verify)

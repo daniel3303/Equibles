@@ -2148,6 +2148,33 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
     }
 
     /// <summary>
+    /// The quarters a market-wide ranking answers for. A new quarter joins with its first import,
+    /// and the worker ranks it only after its cooldown, about an hour later: computing the open
+    /// window live meanwhile takes longer than a request lives, so until then the quarter is
+    /// <see cref="MarketRankingQuarters.Pending"/>. Closed quarters nobody ranked stay available,
+    /// since <see cref="GetMarketRanking"/> computes them.
+    /// </summary>
+    public async Task<MarketRankingQuarters> Get13FRankingQuarters(
+        CancellationToken cancellationToken = default
+    )
+    {
+        var dates = await Get13FAvailableReportDatesCached(cancellationToken);
+        if (dates.Count == 0 || !CombinedQuarterHelper.IsFilingWindowOpen(dates[0]))
+            return new MarketRankingQuarters(dates, null);
+        // Its first pass writes both lanes and this mark in one transaction.
+        var newest = dates[0];
+        var isRanked = await DbContext
+            .Set<AumQuarterlySnapshot>()
+            .AnyAsync(
+                quarter => quarter.ReportDate == newest && quarter.RankedAt != null,
+                cancellationToken
+            );
+        return isRanked
+            ? new MarketRankingQuarters(dates, null)
+            : new MarketRankingQuarters(dates.Skip(1).ToList(), newest);
+    }
+
+    /// <summary>
     /// The stored rows of one quarter's ranking, one per exchange-traded product and one for each
     /// issuer's other lines. Empty as well for a quarter not ranked yet; a market-wide surface
     /// reads <see cref="GetMarketRanking"/>.
@@ -2185,7 +2212,8 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
     /// per row. The stored rows answer for the quarter pair they compare; a quarter not ranked yet,
     /// an open window whose lane is empty and any other pair are computed live into the same rows,
     /// never taken from the issuer rows. It holds every security ranked at the time: who still
-    /// ranks is the caller's to check against the current directory.
+    /// ranks is the caller's to check against the current directory. A caller picks its quarters
+    /// from <see cref="Get13FRankingQuarters"/>.
     /// </summary>
     /// <param name="previous">Null when no earlier 13F quarter is on record.</param>
     public Task<MarketRanking> GetMarketRanking(

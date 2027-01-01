@@ -183,16 +183,12 @@ public class InstitutionalHoldingsToolsPerSecurityRankingTests : ParadeDbMcpTest
             );
     }
 
-    // Until the worker ranks a quarter the tools compute it, one security at a time and to the
-    // same figures: an answer never changes its unit with the state of the snapshots.
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task MarketTools_BeforeAndAfterTheQuarterIsRanked_AnswerAlike(bool open)
+    // Until the worker ranks a closed quarter the tools compute it, one security at a time and to
+    // the same figures: an answer never changes its unit with the state of the snapshots.
+    [Fact]
+    public async Task MarketTools_BeforeAndAfterTheQuarterIsRanked_AnswerAlike()
     {
-        var recorded = open
-            ? new RecordedMostHeldQuarter(OpenCurrent.AddDays(-92), OpenCurrent)
-            : new RecordedMostHeldQuarter();
+        var recorded = new RecordedMostHeldQuarter();
         await Seed(recorded);
         var computed = await AllAnswers();
 
@@ -200,25 +196,50 @@ public class InstitutionalHoldingsToolsPerSecurityRankingTests : ParadeDbMcpTest
 
         var stored = await AllAnswers();
         stored.Should().Equal(computed);
-        Rows(stored[0])
-            .Select(row => row[1])
-            .Should()
-            .Contain(["IVV", "VOO", "BKLC"])
-            .And.NotContain("AAXJ");
-        // Two filers of June have not filed for the open quarter, and the fund is carried for both.
-        Rows(stored[0]).Single(row => row[1] == "IVV")[3].Should().Be(open ? "11" : "9");
+        Rows(stored[0]).Single(row => row[1] == "IVV")[3].Should().Be("9");
+        Rows(stored[0]).Select(row => row[1]).Should().NotContain("AAXJ");
+    }
 
-        async Task<List<string>> AllAnswers()
+    // The first 13Fs of a new quarter are in, and the worker ranks it about an hour later. Computing
+    // the open window takes longer than a call lives, so the newest ranked quarter answers under its
+    // own date, and a request for the new one is told that it is not computed yet.
+    [Fact]
+    public async Task MarketTools_NewQuarterNotRankedYet_AnswerFromTheNewestRankedQuarter()
+    {
+        var recorded = new RecordedMostHeldQuarter(OpenCurrent.AddDays(-92), OpenCurrent);
+        await Seed(recorded);
+        await RecordedMostHeldQuarter.Rank(Fixture.CreateDbContext, recorded.Previous);
+        await Execute(db =>
+            db.Set<StockQuarterlyRankingActivity>()
+                .Where(row => row.IsCombined)
+                .ExecuteDeleteAsync()
+        );
+        var (current, previous) = ($"{OpenCurrent:yyyy-MM-dd}", $"{recorded.Previous:yyyy-MM-dd}");
+        await using var read = Fixture.CreateDbContext();
+        var sut = NewSut(read);
+
+        var newest = await sut.GetMostHeldStocks(maxResults: 100);
+        var later = await sut.GetMostHeldStocks(reportDate: $"{OpenCurrent.AddDays(9):yyyy-MM-dd}");
+        var named = await sut.GetMostHeldStocks(reportDate: current);
+        var namedBoard = await sut.GetMarketWide13FActivity("top-buys", reportDate: current);
+
+        newest.Should().Contain($"Most-held 13F stocks and ETFs as of {previous}");
+        newest.Should().Contain($"The ranking for {current} is not computed yet");
+        Rows(newest).Single(row => row[1] == "IVV")[3].Should().Be("5");
+        later.Should().Contain($"as of {previous}");
+        foreach (var answer in new[] { named, namedBoard })
         {
-            await using var read = Fixture.CreateDbContext();
-            var sut = NewSut(read);
-            var answers = new List<string>();
-            foreach (var sort in Sorts)
-                answers.Add(await sut.GetMostHeldStocks(sort: sort, maxResults: 100));
-            foreach (var board in Boards)
-                answers.Add(await sut.GetMarketWide13FActivity(board, maxResults: 100));
-            return answers;
+            answer.Should().StartWith($"The ranking for {current} is not computed yet");
+            answer.Should().Contain($"The newest quarter available is {previous}");
+            Rows(answer).Should().BeEmpty();
         }
+
+        await recorded.Rank(Fixture.CreateDbContext);
+        await using var ranked = Fixture.CreateDbContext();
+        var after = await NewSut(ranked).GetMostHeldStocks(maxResults: 100);
+        after.Should().Contain($"as of {current}").And.NotContain("not computed yet");
+        // Two filers of June have not filed for the open quarter, and the fund is carried for both.
+        Rows(after).Single(row => row[1] == "IVV")[3].Should().Be("11");
     }
 
     // The issuer rows of the quarter stay in place and must not be read instead.
@@ -257,6 +278,24 @@ public class InstitutionalHoldingsToolsPerSecurityRankingTests : ParadeDbMcpTest
         )
             .Should()
             .Be(1, "the fund ended before today keeps its stored row");
+    }
+
+    private async Task<List<string>> AllAnswers()
+    {
+        await using var read = Fixture.CreateDbContext();
+        var sut = NewSut(read);
+        var answers = new List<string>();
+        foreach (var sort in Sorts)
+            answers.Add(await sut.GetMostHeldStocks(sort: sort, maxResults: 100));
+        foreach (var board in Boards)
+            answers.Add(await sut.GetMarketWide13FActivity(board, maxResults: 100));
+        return answers;
+    }
+
+    private async Task Execute(Func<EquiblesFinancialDbContext, Task<int>> write)
+    {
+        await using var db = Fixture.CreateDbContext();
+        await write(db);
     }
 
     private static IEnumerable<string> Tied(

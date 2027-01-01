@@ -11,7 +11,11 @@
             Each bubble is a stock or an ETF, each ETF on its own. X = number of 13F filers, Y = conviction score, size = total institutional value.
         </page-header>
 
-    @if (Model.AvailableDates.Count < 2) {
+    <partial name="_PendingQuarter" model='("HeatMap", (Equibles.Web.ViewModels.Holdings.QuarterlySelectionViewModel)Model)' />
+
+    @if (Model.IsPendingSelected) {
+        @* The note above is the whole answer. *@
+    } else if (Model.AvailableDates.Count < 2) {
         <partial name="_EmptyStateCard" model='(IconName: "fire", Heading: "Not enough data", Message: "At least two quarters of 13F filings are required for the heat map.")' />
     } else {
         <div class="mb-4 text-sm">
