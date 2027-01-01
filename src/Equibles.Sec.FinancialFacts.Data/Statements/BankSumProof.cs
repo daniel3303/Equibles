@@ -568,7 +568,9 @@ public sealed class BankSumProof
                     .ToList(),
                 new Dictionary<Guid, int> { [BankTopLine.ConceptId] = 0 },
                 asOriginallyReported,
-                formFilter
+                formFilter,
+                // The proof requires each signed filing label to match its span.
+                yearsFromReports: false
             );
 
     /// <summary>Insert filed losses only after the normal selection and every derived row are complete.</summary>
@@ -578,25 +580,62 @@ public sealed class BankSumProof
         bool asOriginallyReported = false,
         Equibles.Sec.Data.Models.DocumentType formFilter = null,
         Func<FinancialFact, bool> inScope = null
+    ) =>
+        FillVerifiedNegativeRevenueForPeriods(
+            rows,
+            rows,
+            [],
+            concepts,
+            asOriginallyReported,
+            formFilter,
+            inScope,
+            eligible: null
+        ).Rows;
+
+    /// <summary>
+    /// Uses the displayed basis for conflicts and lets a verified loss displace a fee input
+    /// of a requested calculation. Only a loss in scope is added to the rows.
+    /// </summary>
+    public (
+        List<FinancialFact> Rows,
+        Func<FinancialFact, bool> KeepingInputs
+    ) FillVerifiedNegativeRevenueForPeriods(
+        List<FinancialFact> rows,
+        List<FinancialFact> displayed,
+        IEnumerable<FinancialFact> dependents,
+        IReadOnlyDictionary<Guid, FinancialConceptAliases.ConceptRef> concepts,
+        bool asOriginallyReported,
+        Equibles.Sec.Data.Models.DocumentType formFilter,
+        Func<FinancialFact, bool> inScope,
+        Func<FinancialFact, bool> eligible
     )
     {
         if (_negative.Count == 0)
-            return rows;
+            return (rows, _ => true);
 
         var signed = ReadVerifiedNegativeRevenue(asOriginallyReported, formFilter)
             .FindAll(total =>
-                inScope?.Invoke(total) != false
-                && !rows.Exists(row => CoversOrConflicts(total, row))
+                eligible?.Invoke(total) != false
+                && (
+                    inScope?.Invoke(total) != false
+                    || dependents.Any(row =>
+                        row.WorkedOutFrom?.Any(input => Replaces(total, input)) == true
+                    )
+                )
+                && !displayed.Exists(row => CoversOrConflicts(total, row))
             );
         if (signed.Count == 0)
-            return rows;
+            return (rows, _ => true);
 
-        bool Replaced(FinancialFact row) =>
-            signed.Exists(total =>
-                ReplacesFee(total, row, concepts.GetValueOrDefault(row.FinancialConceptId))
-            )
-            || row.WorkedOutFrom?.Any(Replaced) == true;
-        return [.. rows.Where(row => !Replaced(row)), .. signed];
+        // A first-filed calculation can use an earlier vintage of the same fee span.
+        bool Keeping(FinancialFact row) => !signed.Exists(total => Replaces(total, row));
+        bool Replaces(FinancialFact total, FinancialFact row) =>
+            ReplacesFee(total, row, concepts.GetValueOrDefault(row.FinancialConceptId))
+            || row.WorkedOutFrom?.Any(input => Replaces(total, input)) == true;
+        return (
+            [.. rows.Where(Keeping), .. signed.Where(total => inScope?.Invoke(total) != false)],
+            Keeping
+        );
 
         bool CoversOrConflicts(FinancialFact total, FinancialFact row)
         {

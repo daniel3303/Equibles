@@ -346,6 +346,7 @@ public sealed class BankFeeRevenueTests : IDisposable
             ComparableRevenueTotals.None,
             issuer.Id,
             firstFiled: null,
+            yearsFromReports: issuer.FiscalYearsFromReports,
             asOriginallyReported: original
         );
     }

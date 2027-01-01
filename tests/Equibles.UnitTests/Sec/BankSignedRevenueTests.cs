@@ -49,6 +49,16 @@ public class BankSignedRevenueTests
         proof.ReadVerifiedNegativeRevenue(formFilter: DocumentType.TenQ).Should().BeEmpty();
     }
 
+    [Fact]
+    public void Read_QuarterLengthFiscalYearLabel_DoesNotBecomeASignedFourthQuarter()
+    {
+        var facts = Column(Lines, "FY", "2024-10-01");
+        var proof = BankSumProof.Of(facts, [], [Receipt]);
+
+        proof.ReadVerifiedNegativeRevenue().Should().BeEmpty();
+        proof.ReadVerifiedNegativeRevenue(asOriginallyReported: true).Should().BeEmpty();
+    }
+
     [Theory]
     [InlineData(" TAX=-22612", "")]
     [InlineData(" TAX=-22612", " TAX=22612")]

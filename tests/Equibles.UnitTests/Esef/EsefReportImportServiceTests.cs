@@ -554,12 +554,17 @@ public class EsefReportImportServiceTests
             .Be(annual ? 12 : null);
     }
 
-    [Fact]
-    public async Task Import_LeavesARecordedFiscalYearEndAlone()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Import_LeavesARecordedFiscalYearEndAlone(bool previouslyChanged)
     {
         var issuer = Issuer("FR");
         issuer.FiscalYearEndMonth = 3;
         issuer.FiscalYearEndDay = 31;
+        var changedAt = new DateTime(2024, 5, 1, 0, 0, 0, DateTimeKind.Utc);
+        issuer.FiscalYearEndMonthChangedAt = previouslyChanged ? changedAt : null;
+        issuer.FiscalYearEndMonthBeforeChange = previouslyChanged ? 12 : null;
         var harness = await Harness.Create(issuer);
 
         await harness.Service.Import(CancellationToken.None);
@@ -568,6 +573,33 @@ public class EsefReportImportServiceTests
         var stored = await harness.Context.Set<EquityIssuer>().SingleAsync();
         stored.FiscalYearEndMonth.Should().Be(3);
         stored.FiscalYearEndDay.Should().Be(31);
+        stored.FiscalYearEndMonthChangedAt.Should().Be(previouslyChanged ? changedAt : null);
+        stored.FiscalYearEndMonthBeforeChange.Should().Be(previouslyChanged ? 12 : null);
+    }
+
+    [Theory]
+    [InlineData(12, 31)]
+    [InlineData(6, 30)]
+    public async Task Import_RecoveredFiscalYearEnd_RecordsTheReportDate(int month, int day)
+    {
+        var issuer = Issuer("FR");
+        issuer.FiscalYearEndMonth = month;
+        issuer.FiscalYearEndDay = day;
+        var recoveredAt = new DateTime(2024, 5, 1, 0, 0, 0, DateTimeKind.Utc);
+        issuer.FiscalYearEndMonthChangedAt = recoveredAt;
+        var harness = await Harness.Create(issuer);
+
+        await harness.Service.Import(CancellationToken.None);
+
+        harness.Context.ChangeTracker.Clear();
+        var stored = await harness.Context.Set<EquityIssuer>().SingleAsync();
+        (stored.FiscalYearEndMonth, stored.FiscalYearEndDay).Should().Be((12, 31));
+        stored.FiscalYearEndFromReports.Should().BeFalse();
+        stored.FiscalYearEndMonthBeforeChange.Should().Be(month);
+        if (month == 12)
+            stored.FiscalYearEndMonthChangedAt.Should().Be(recoveredAt);
+        else
+            stored.FiscalYearEndMonthChangedAt.Should().BeAfter(recoveredAt);
     }
 
     [Fact]

@@ -286,7 +286,8 @@ public partial class NormalizedNetInterestIncomeTests
             reading.Facts.FindAll(f => f.EquityIssuerId == IssuerA),
             priority,
             asOriginallyReported: false,
-            formFilter: null
+            formFilter: null,
+            yearsFromReports: false
         );
         latestA
             .OrderBy(f => f.FiscalPeriod)
@@ -301,7 +302,8 @@ public partial class NormalizedNetInterestIncomeTests
             reading.Facts.FindAll(f => f.EquityIssuerId == IssuerA),
             priority,
             asOriginallyReported: true,
-            formFilter: null
+            formFilter: null,
+            yearsFromReports: false
         );
         originalA
             .OrderBy(f => f.FiscalPeriod)
@@ -316,7 +318,8 @@ public partial class NormalizedNetInterestIncomeTests
             reading.Facts.FindAll(f => f.EquityIssuerId == IssuerB),
             priority,
             asOriginallyReported: false,
-            formFilter: null
+            formFilter: null,
+            yearsFromReports: false
         );
         fy2009.Should().ContainSingle();
         fy2009[0].Value.Should().Be(373_147_000m);
@@ -397,7 +400,8 @@ public partial class NormalizedNetInterestIncomeTests
             reading.Facts,
             priority,
             asOriginallyReported: false,
-            formFilter: null
+            formFilter: null,
+            yearsFromReports: false
         );
         latest.Should().ContainSingle();
         latest[0].Value.Should().Be(394_459_000m);
@@ -412,7 +416,8 @@ public partial class NormalizedNetInterestIncomeTests
             reading.Facts,
             priority,
             asOriginallyReported: true,
-            formFilter: null
+            formFilter: null,
+            yearsFromReports: false
         );
         original.Should().ContainSingle();
         original[0].Value.Should().Be(394_459_000m);
@@ -432,7 +437,8 @@ public partial class NormalizedNetInterestIncomeTests
             reading2011.Facts,
             priority,
             asOriginallyReported: false,
-            formFilter: null
+            formFilter: null,
+            yearsFromReports: false
         );
         latest2011.Should().ContainSingle();
         latest2011[0].FiledDate.Should().Be(new DateOnly(2010, 11, 16));
@@ -1055,7 +1061,8 @@ public partial class NormalizedNetInterestIncomeTests
             tenQ.Facts,
             new Dictionary<Guid, int> { [NiiId] = 0 },
             asOriginallyReported: false,
-            formFilter: DocumentType.TenQ
+            formFilter: DocumentType.TenQ,
+            yearsFromReports: false
         );
         pickedTenQ.Should().ContainSingle();
         pickedTenQ[0].Value.Should().Be(33_321_000m);
@@ -1112,7 +1119,8 @@ public partial class NormalizedNetInterestIncomeTests
             reading.Facts,
             priority,
             asOriginallyReported: true,
-            formFilter: null
+            formFilter: null,
+            yearsFromReports: false
         );
         original.Should().ContainSingle();
         original[0].Value.Should().Be(416_939_000m);
@@ -1123,7 +1131,8 @@ public partial class NormalizedNetInterestIncomeTests
             reading.Facts,
             priority,
             asOriginallyReported: false,
-            formFilter: null
+            formFilter: null,
+            yearsFromReports: false
         );
         latest.Should().ContainSingle();
         latest[0].Value.Should().Be(416_939_000m);
@@ -1173,7 +1182,8 @@ public partial class NormalizedNetInterestIncomeTests
             restatedReading.Facts,
             priority,
             asOriginallyReported: true,
-            formFilter: null
+            formFilter: null,
+            yearsFromReports: false
         );
         restatedOriginal.Should().ContainSingle();
         restatedOriginal[0].Value.Should().Be(103_715_000m);
@@ -1183,7 +1193,8 @@ public partial class NormalizedNetInterestIncomeTests
             restatedReading.Facts,
             priority,
             asOriginallyReported: false,
-            formFilter: null
+            formFilter: null,
+            yearsFromReports: false
         );
         restatedLatest.Should().ContainSingle();
         restatedLatest[0].Value.Should().Be(103_714_000m);
@@ -1307,7 +1318,8 @@ public partial class NormalizedNetInterestIncomeTests
             interveningReading.Facts,
             new Dictionary<Guid, int> { [NiiId] = 0 },
             asOriginallyReported: false,
-            formFilter: null
+            formFilter: null,
+            yearsFromReports: false
         );
         latest.Should().ContainSingle();
         latest[0].Value.Should().Be(80_000m);
