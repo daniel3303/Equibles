@@ -1,12 +1,17 @@
 using Equibles.Worker;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Time.Testing;
 
 namespace Equibles.UnitTests.Worker;
 
 public class OutboundHostGateTests
 {
-    private static OutboundHostGate Gate(int minIntervalMs = 0, int cooldownMinutes = 180) =>
+    private static OutboundHostGate Gate(
+        int minIntervalMs = 0,
+        int cooldownMinutes = 180,
+        TimeProvider timeProvider = null
+    ) =>
         new(
             Options.Create(
                 new OutboundHostGateOptions
@@ -15,7 +20,8 @@ public class OutboundHostGateTests
                     CooldownMinutes = cooldownMinutes,
                 }
             ),
-            NullLogger<OutboundHostGate>.Instance
+            NullLogger<OutboundHostGate>.Instance,
+            timeProvider ?? TimeProvider.System
         );
 
     [Fact]
@@ -197,43 +203,55 @@ public class OutboundHostGateTests
     [Fact]
     public async Task WaitForTurn_RateLimitedDuringThrottleDelay_ThrowsCoolingDown()
     {
-        var gate = Gate(minIntervalMs: 200, cooldownMinutes: 180);
+        var clock = new FakeTimeProvider();
+        var gate = Gate(minIntervalMs: 200, cooldownMinutes: 180, timeProvider: clock);
         await gate.WaitForTurn("https://ir.acme.com/events", CancellationToken.None);
 
         var secondTurn = gate.WaitForTurn("https://www.acme.com/news", CancellationToken.None);
         secondTurn.IsCompleted.Should().BeFalse();
 
         gate.RecordRateLimited("https://ir.acme.com/events");
+        var cooldownEnd = clock.GetUtcNow().AddMinutes(180);
+        clock.Advance(TimeSpan.FromMilliseconds(200));
 
-        var act = () => secondTurn;
-        await act.Should().ThrowAsync<HostCoolingDownException>();
+        (await RefusalOf(secondTurn)).Until.Should().Be(cooldownEnd);
     }
 
     [Fact]
     public async Task WaitForTurn_ParkedDuringThrottleDelay_ThrowsCoolingDownWithoutAdvancingLastRequest()
     {
-        var gate = Gate(minIntervalMs: 800, cooldownMinutes: 180);
+        var clock = new FakeTimeProvider();
+        var gate = Gate(minIntervalMs: 800, cooldownMinutes: 180, timeProvider: clock);
         await gate.WaitForTurn("https://ir.acme.com/events", CancellationToken.None);
 
         var secondTurn = gate.WaitForTurn("https://www.acme.com/news", CancellationToken.None);
         secondTurn.IsCompleted.Should().BeFalse();
 
-        var parkUntil = DateTimeOffset.UtcNow.AddMilliseconds(1200);
+        var parkUntil = clock.GetUtcNow().AddMilliseconds(1200);
         gate.ParkUntil("https://ir.acme.com/events", parkUntil);
 
-        var act = () => secondTurn;
-        (await act.Should().ThrowAsync<HostCoolingDownException>())
-            .Which.Until.Should()
-            .Be(parkUntil);
+        clock.Advance(TimeSpan.FromMilliseconds(799));
+        secondTurn.IsCompleted.Should().BeFalse();
+        clock.Advance(TimeSpan.FromMilliseconds(1));
 
-        var remaining = parkUntil - DateTimeOffset.UtcNow;
-        if (remaining > TimeSpan.Zero)
-            await Task.Delay(remaining + TimeSpan.FromMilliseconds(20));
+        (await RefusalOf(secondTurn)).Until.Should().Be(parkUntil);
 
-        // If the refused second turn had advanced LastRequest, WaitForTurn would sleep again.
+        clock.Advance(TimeSpan.FromMilliseconds(399));
+        gate.IsCoolingDown("https://www.acme.com/after").Should().BeTrue();
+        clock.Advance(TimeSpan.FromMilliseconds(1));
+        gate.IsCoolingDown("https://www.acme.com/after").Should().BeFalse();
+
+        // Only 400ms after the refusal: had the refused turn advanced LastRequest, this one would wait.
         var thirdTurn = gate.WaitForTurn("https://www.acme.com/after", CancellationToken.None);
         thirdTurn.IsCompletedSuccessfully.Should().BeTrue();
         await thirdTurn;
+    }
+
+    // Bounded in real time, so a turn that never ends fails the test instead of hanging the run.
+    private static async Task<HostCoolingDownException> RefusalOf(Task turn)
+    {
+        var act = () => turn.WaitAsync(TimeSpan.FromSeconds(10));
+        return (await act.Should().ThrowAsync<HostCoolingDownException>()).Which;
     }
 
     [Fact]
