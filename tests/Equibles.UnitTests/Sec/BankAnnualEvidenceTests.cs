@@ -372,6 +372,135 @@ public sealed class BankAnnualEvidenceTests : IDisposable
         measures.BasisOf(selected).Should().Be(expected);
     }
 
+    // 17,284,889 after the provision and 10,123,111 make the total exactly, and it is also within rounding of the net sum.
+    // The report proves the first, so its repeat cannot learn the second from it.
+    [Fact]
+    public void ARepeat_OfATotalAfterTheProvision_InheritsNoNetMeasure()
+    {
+        var (measures, revenue) = Measures(
+            """
+            0000000001-22-000001 10-K 2022-03-05 2021-01-01 2021-12-31 2021 FY REV=27408@-3 NII=17285@-3 NONII=10123.111@0 IE=5151@-3 AFTER=17284.889 PROV=0.111
+            0000000001-24-000001 10-K 2024-03-05 2021-01-01 2021-12-31 2021 FY REV=27408
+            0000000001-23-000001 10-K 2023-03-05 2022-01-01 2022-12-31 2022 FY REV=1600 NII=1200 NONII=400 IE=100
+            """,
+            out _
+        );
+
+        measures.BasisOf(revenue[0]).Should().Be(BankRevenueBasis.AfterProvision);
+        measures.BasisOf(revenue[1]).Should().BeNull();
+        measures
+            .Compare(revenue[2], revenue[1])
+            .Should()
+            .Be(BankMeasureComparison.Unconfirmed);
+    }
+
+    [Fact]
+    public void ARepeat_OfAYearWithoutInterestExpense_IsEitherMeasureToo()
+    {
+        var (measures, revenue) = Measures(
+            """
+            0000000001-22-000001 10-K 2022-03-05 2021-01-01 2021-12-31 2021 FY REV=1600 NII=1200 NONII=400 IE=0
+            0000000001-24-000001 10-K 2024-03-05 2021-01-01 2021-12-31 2021 FY REV=1600 NII=1200
+            """,
+            out _
+        );
+
+        measures.IsEither(revenue[1]).Should().BeTrue();
+    }
+
+    // Each line is within rounding of the lines beside it, and misses the total by three thousand through the measure:
+    // 22,435 and 10,123, or 27,407 and 5,151, make 32,558.
+    [Theory]
+    [InlineData("GROSS=22435@-3")]
+    [InlineData("NETREV=27407@-3")]
+    public void ALineThatMissesTheTotalThroughTheMeasure_ProvesNothing(string other)
+    {
+        var (measures, selected) = Measures(
+            "0000000001-24-000001 10-K 2024-03-05 2021-01-01 2021-12-31 2021 FY REV=32561@-3 NII=17285@-3 NONII=10123@-3 IE=5151@-3 "
+                + other
+        );
+
+        measures.BasisOf(selected).Should().BeNull();
+        measures.IsContradicted(selected).Should().BeTrue();
+    }
+
+    // The filed expense is zero, so the rounded total is the one before it and the one after it.
+    [Fact]
+    public void ARoundedYearWithoutInterestExpense_IsEitherMeasure()
+    {
+        var (measures, _) = Measures(
+            """
+            0000000001-22-000001 10-K 2022-03-05 2021-01-01 2021-12-31 2021 FY REV=27408@-3 NII=17285@-3 NONII=10123.111@0 IE=0@-3
+            0000000001-23-000001 10-K 2023-03-05 2022-01-01 2022-12-31 2022 FY REV=1700 NII=1200 NONII=400 IE=100
+            0000000001-24-000001 10-K 2024-03-05 2023-01-01 2023-12-31 2023 FY NETREV=1600 NII=1200 NONII=400 IE=100
+            """,
+            out var years
+        );
+
+        measures.IsEither(years[2021]).Should().BeTrue();
+        measures.Compare(years[2022], years[2021]).Should().Be(BankMeasureComparison.Same);
+        measures.Compare(years[2023], years[2021]).Should().Be(BankMeasureComparison.Same);
+    }
+
+    // What the precision check refuses is no reason for the contradiction check to let growth through.
+    [Theory]
+    // The finer of two precisions of one line allows 501 thousandths, and the net sum misses by 889.
+    [InlineData("REV=27409@-3 NII=17285@-3 NII=17285@0 NONII=10123.111@0 IE=5151", false)]
+    // An amount worked out from others has no precision of its own.
+    [InlineData("REV=1700223@-3 NII=1200111@-3 NONII=400111@-3 IE=99999@-3", true)]
+    public void AGapThePrecisionCheckRefuses_IsAContradiction(string lines, bool isComputed)
+    {
+        var measures = Measures(
+            $"""
+            0000000001-23-000001 10-K 2023-03-05 2021-01-01 2021-12-31 2021 FY {lines}
+            0000000001-24-000001 10-K 2024-03-05 2022-01-01 2022-12-31 2022 FY REV=1600 NII=1200 NONII=400
+            """,
+            out var years,
+            out _,
+            false,
+            recorded =>
+            {
+                var at = recorded.FindIndex(f => f.Tag == RecordedBankQuarters.Tags["NII"]);
+                var (tag, filed) = recorded[at];
+                var copy = filed.RestampedAsComputed(filed.FiscalYear, filed.FiscalPeriod);
+                copy.Decimals = filed.Decimals;
+                recorded[at] = (tag, isComputed ? copy : filed);
+            }
+        );
+
+        measures.BasisOf(years[2021]).Should().BeNull();
+        measures.IsContradicted(years[2021]).Should().BeTrue();
+        measures.Compare(years[2022], years[2021]).Should().Be(BankMeasureComparison.Unconfirmed);
+    }
+
+    // The total names no document, its lines are in one and its interest income in another.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Evidence_OfTwoDocuments_ProvesNothing(bool isSplit)
+    {
+        var (one, other) = (Guid.NewGuid(), Guid.NewGuid());
+        var measures = Measures(
+            "0000000001-24-000001 10-K 2024-03-05 2021-01-01 2021-12-31 2021 FY REV=32561@-3 NII=17285@-3 NONII=10123@-3 IE=5151@-3 GROSS=22437@-3",
+            out var years,
+            out _,
+            false,
+            recorded =>
+            {
+                foreach (
+                    var (tag, fact) in recorded.Where(f => f.Tag != RecordedBankQuarters.Tags["REV"])
+                )
+                    fact.DocumentId =
+                        isSplit && tag == RecordedBankQuarters.Tags["GROSS"] ? other : one;
+            }
+        );
+
+        measures
+            .BasisOf(years[2021])
+            .Should()
+            .Be(isSplit ? null : BankRevenueBasis.BeforeInterest);
+    }
+
     // Interest expense takes no part in the net sum, so its coarse precision explains nothing there.
     [Theory]
     [InlineData("IE=5000000@-6", true)]
@@ -779,7 +908,8 @@ public sealed class BankAnnualEvidenceTests : IDisposable
         string rows,
         out Dictionary<int, FinancialFact> years,
         out List<FinancialFact> revenue,
-        bool original
+        bool original,
+        Action<List<(string Tag, FinancialFact Fact)>> change = null
     )
     {
         var recorded = RecordedBankQuarters.Read(rows);
@@ -790,6 +920,7 @@ public sealed class BankAnnualEvidenceTests : IDisposable
         var issuer = Guid.NewGuid();
         foreach (var (tag, fact) in recorded)
             (fact.EquityIssuerId, fact.FinancialConceptId) = (issuer, ids[tag]);
+        change?.Invoke(recorded);
         List<FinancialFact> Of(string line) =>
             recorded
                 .Where(f => f.Tag == RecordedBankQuarters.Tags[line])
