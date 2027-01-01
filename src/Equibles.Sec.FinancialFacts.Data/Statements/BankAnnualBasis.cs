@@ -140,45 +140,116 @@ internal sealed class BankAnnualBasis(
         );
 
     /// <summary>
-    /// The measure the total is by the precision its report states: it may miss the lines of that measure by half a unit
-    /// of its own and half a unit of each of them. A total and three lines in thousands can be two thousand apart. An
-    /// amount without a stated precision, among those that take part, leaves only exact equality. Null where the total fits
-    /// neither measure or both, or where another line of the report says otherwise.
+    /// The measures the total is by the precision its report states: it may miss the lines of a measure by half a unit of
+    /// its own and half a unit of each of them. A total and three lines in thousands can be two thousand apart. An amount
+    /// without a stated precision, among those that take part, leaves only exact equality. Both where the filed interest
+    /// expense is zero, and none where the total fits neither or cannot be told from either, or where another line of the
+    /// report says otherwise.
     /// </summary>
     /// <param name="named">The totals filed under a tag that names net revenue.</param>
     /// <param name="interestIncome">The lines of interest income before interest expense.</param>
-    internal BankRevenueBasis? WithinStatedPrecision(
+    internal IReadOnlyList<BankRevenueBasis> WithinStatedPrecision(
         FinancialFact filed,
         ILookup<Column, FinancialFact> named,
         ILookup<Column, FinancialFact> interestIncome
     )
     {
         var column = new Column(filed);
-        if (!StatesOneSplit(filed))
-            return null;
-        var total = BankLineReading.Of(filed);
-        var interest = Line(_interest);
-        var expense = Line(_expense);
-        var net = interest?.Plus(Line(_other));
-        var isNet = total.IsWithinPrecisionOf(net);
-        var isBeforeInterest =
-            expense is { Value: > 0m } && total.IsWithinPrecisionOf(net?.Plus(expense));
-        if (isNet == isBeforeInterest)
-            return null;
-        List<FinancialFact> beside = [filed, .. named[column], .. interestIncome[column]];
-        var namedAgrees = !named[column].Any() || Line(named)?.IsWithinPrecisionOf(net) == true;
-        var incomeAgrees =
-            expense == null
-            || !interestIncome[column].Any()
-            || Line(interestIncome)?.IsWithinPrecisionOf(interest.Plus(expense)) == true;
-        return !IsOneDocument(beside) || !namedAgrees || !incomeAgrees ? null
-            : isNet ? BankRevenueBasis.Net
-            : BankRevenueBasis.BeforeInterest;
+        return StatesOneSplit(filed)
+            && IsOneDocument([
+                filed,
+                .. _interest[column],
+                .. _other[column],
+                .. _expense[column],
+                .. named[column],
+                .. interestIncome[column],
+            ])
+            && IsOneAmountOrNone(named)
+            && IsOneAmountOrNone(interestIncome)
+            ? Read(filed, named, interestIncome).Measures()
+            : [];
 
+        bool IsOneAmountOrNone(ILookup<Column, FinancialFact> lines) =>
+            !lines[column].Any() || Single(lines[column], filed) != null;
+    }
+
+    private StatedLines Read(
+        FinancialFact filed,
+        ILookup<Column, FinancialFact> named,
+        ILookup<Column, FinancialFact> interestIncome
+    )
+    {
+        var column = new Column(filed);
+        return new(
+            BankLineReading.Of(filed),
+            Line(_interest),
+            Line(_other),
+            Line(_expense),
+            Line(named),
+            Line(interestIncome)
+        );
+
+        // One precision a line: the finest stated, and none where a copy of it states none or was worked out.
         BankLineReading Line(ILookup<Column, FinancialFact> lines) =>
             Single(lines[column], filed) == null
                 ? null
                 : BankLineReading.Finest([.. lines[column]]);
+    }
+
+    /// <summary>A total with the lines its own report states around it, each with its stated precision, or null.</summary>
+    private sealed record StatedLines(
+        BankLineReading Total,
+        BankLineReading Interest,
+        BankLineReading Other,
+        BankLineReading Expense,
+        BankLineReading Named,
+        BankLineReading Income
+    )
+    {
+        private BankLineReading Net => Interest?.Plus(Other);
+
+        private BankLineReading BeforeInterest => Net?.Plus(Expense);
+
+        private bool FitsNet => Total.IsWithinPrecisionOf(Net);
+
+        private bool FitsBeforeInterest => Total.IsWithinPrecisionOf(BeforeInterest);
+
+        private bool HasNoExpense => Expense is { Value: 0m };
+
+        /// <summary>Whether an interest expense too small to see beside the rounding leaves both measures open.</summary>
+        public bool IsAmbiguous => FitsNet && FitsBeforeInterest && !HasNoExpense;
+
+        public bool IsExact =>
+            Total.Value == Net?.Value || Total.Value == BeforeInterest?.Value;
+
+        public IReadOnlyList<BankRevenueBasis> Measures()
+        {
+            var isNet = FitsNet && AgreesOnNet();
+            var isBeforeInterest = FitsBeforeInterest && AgreesOnBeforeInterest();
+            if (IsAmbiguous || !isNet && !isBeforeInterest)
+                return [];
+            if (HasNoExpense)
+                return [BankRevenueBasis.Net, BankRevenueBasis.BeforeInterest];
+            return isNet ? [BankRevenueBasis.Net] : [BankRevenueBasis.BeforeInterest];
+        }
+
+        private bool AgreesOnNet() =>
+            LinesAgree() && Allows(Named) && Allows(Income?.Less(Expense)?.Plus(Other));
+
+        private bool AgreesOnBeforeInterest() =>
+            LinesAgree() && Allows(Named?.Plus(Expense)) && Allows(Income?.Plus(Other));
+
+        // Another way to the same measure has to lead to the same total.
+        private bool Allows(BankLineReading route) =>
+            route == null || Total.IsWithinPrecisionOf(route);
+
+        private bool LinesAgree() =>
+            (Named == null || Named.IsWithinPrecisionOf(Net))
+            && (
+                Income == null
+                || Expense == null
+                || Income.IsWithinPrecisionOf(Interest.Plus(Expense))
+            );
     }
 
     /// <summary>
@@ -263,31 +334,23 @@ internal sealed class BankAnnualBasis(
 
     /// <summary>
     /// Whether the total's own column states both lines and the interest expense, one amount each, and they add up to
-    /// neither measure. Only a precision stated of every amount that takes part in a measure can explain a difference from
-    /// it, and interest expense takes no part in the net one.
+    /// neither measure. Only what <see cref="WithinStatedPrecision"/> accepts explains a difference, so no gap that it
+    /// refuses passes here. A total it cannot tell apart is no contradiction.
     /// </summary>
-    internal bool Contradicts(FinancialFact filed)
+    internal bool Contradicts(
+        FinancialFact filed,
+        ILookup<Column, FinancialFact> named,
+        ILookup<Column, FinancialFact> interestIncome
+    )
     {
-        var column = new Column(filed);
-        if (
-            Sum(filed) is not { } sum
-            || Single(_expense[column], filed) is not { } expense
-            || !StatesOneSplit(filed)
-        )
+        if (!StatesOneSplit(filed))
             return false;
-        var net = HalfUnit([filed]) + HalfUnit(_interest[column]) + HalfUnit(_other[column]);
-        var beforeInterest = net + HalfUnit(_expense[column]);
-        return Math.Abs(sum - filed.Value) > (net ?? 0m)
-            && Math.Abs(sum + expense - filed.Value) > (beforeInterest ?? 0m);
-    }
-
-    // The coarsest precision stated of one line; null where a copy of it states none.
-    private static decimal? HalfUnit(IEnumerable<FinancialFact> line)
-    {
-        var facts = line.ToList();
-        return facts.TrueForAll(f => f.Decimals != null)
-            ? CostSign.HalfUnit(facts[0].Value, facts.Min(f => f.Decimals))
-            : null;
+        var lines = Read(filed, named, interestIncome);
+        if (lines is { Interest: null } or { Other: null } or { Expense: null })
+            return false;
+        return !lines.IsExact
+            && !lines.IsAmbiguous
+            && WithinStatedPrecision(filed, named, interestIncome).Count == 0;
     }
 
     /// <summary>
