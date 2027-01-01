@@ -57,7 +57,7 @@ namespace Equibles.Migrations.Migrations
             migrationBuilder.CreateIndex(
                 name: "IX_FredForwardFigure_Identity",
                 table: "FredForwardFigure",
-                columns: new[] { "FredReleaseId", "FredSeriesId", "TargetPeriod", "ReleaseStage", "Kind", "SourceKey", "Measure", "PublishedOn", "EvidenceFingerprint" },
+                columns: new[] { "FredReleaseId", "FredSeriesId", "TargetPeriod", "ReleaseStage", "Kind", "SourceKey", "Measure", "PublishedOn", "EvidenceFingerprint", "Value", "Units", "MatchesSeriesMeasureAndUnits", "AnnouncementDate" },
                 unique: true)
                 .Annotation("Npgsql:NullsDistinct", false);
         }

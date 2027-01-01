@@ -73,7 +73,7 @@ internal sealed class FredForwardFigureWriter(IServiceScopeFactory scopeFactory)
                     }
             )
         {
-            // Concurrent readers of the same evidence may both reach the insert.
+            // Identical readings may reach the insert concurrently.
         }
     }
 }

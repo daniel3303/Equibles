@@ -107,6 +107,53 @@ public sealed class FredForwardFigureTests(ParadeDbFixture fixture) : IAsyncLife
     }
 
     [Theory]
+    [InlineData(nameof(ForwardFigureInput.Value))]
+    [InlineData(nameof(ForwardFigureInput.Units))]
+    [InlineData(nameof(ForwardFigureInput.MatchesSeriesMeasureAndUnits))]
+    public async Task Load_CorrectedPayloadWithTheSameEvidence_SelectsTheLaterRead(
+        string correctedField
+    )
+    {
+        await using var db = fixture.CreateDbContext();
+        var series = await SeedRelease(db);
+        var original = Figure(series);
+        var correction = original with { ReadAt = original.ReadAt.AddHours(1) };
+        correction = correctedField switch
+        {
+            nameof(ForwardFigureInput.Value) => correction with { Value = 1.5m },
+            nameof(ForwardFigureInput.Units) => correction with { Units = "Points" },
+            nameof(ForwardFigureInput.MatchesSeriesMeasureAndUnits) => correction with
+            {
+                MatchesSeriesMeasureAndUnits = false,
+            },
+            _ => throw new ArgumentOutOfRangeException(nameof(correctedField)),
+        };
+
+        await Write(original, correction, correction);
+
+        var stored = await db.Set<FredForwardFigure>().AsNoTracking().ToListAsync();
+        stored.Should().HaveCount(2);
+        var rows = await Load(db, series, Announcement);
+        rows[(series.FredReleaseId.Value, Announcement)]
+            .ForwardFigures.Should()
+            .ContainSingle()
+            .Which.Should()
+            .Be(
+                new ReleaseForwardFigure(
+                    series.SeriesId,
+                    correction.Kind,
+                    correction.Measure,
+                    correction.Value,
+                    correction.Units,
+                    correction.TargetPeriod,
+                    correction.ReleaseStage,
+                    correction.PublishedOn,
+                    correction.MatchesSeriesMeasureAndUnits
+                )
+            );
+    }
+
+    [Theory]
     [InlineData("US", 8, 4, 30, -1, false, false)]
     [InlineData("US", 8, 5, 0, -1, false, true)]
     [InlineData("US", 8, 5, 30, -1, false, true)]
@@ -185,6 +232,41 @@ public sealed class FredForwardFigureTests(ParadeDbFixture fixture) : IAsyncLife
         (await db.Set<FredForwardFigure>().SingleAsync())
             .AnnouncementDate.Should()
             .Be(Announcement);
+    }
+
+    [Theory]
+    [InlineData(3, 30, true)]
+    [InlineData(4, 0, false)]
+    public async Task Load_RematchedUnstatedDate_UsesTheNewReadTimeAndAnnouncementDate(
+        int utcHour,
+        int utcMinute,
+        bool shown
+    )
+    {
+        await using var db = fixture.CreateDbContext();
+        var series = await SeedRelease(db);
+        var original = Figure(series);
+        await Write(original);
+
+        var moved = Announcement.AddDays(2);
+        var date = await db.Set<FredReleaseDate>().SingleAsync();
+        date.Date = moved;
+        await db.SaveChangesAsync();
+
+        var rematch = original with
+        {
+            AnnouncementDate = moved,
+            ReadAt = new DateTimeOffset(2026, 3, 12, utcHour, utcMinute, 0, TimeSpan.Zero),
+        };
+        await Write(rematch);
+
+        var stored = await db.Set<FredForwardFigure>()
+            .AsNoTracking()
+            .ToDictionaryAsync(f => f.AnnouncementDate);
+        stored.Keys.Should().BeEquivalentTo(new[] { Announcement, moved });
+        stored[moved].Retrospective.Should().Be(!shown);
+        var rows = await Load(db, series, moved);
+        rows[(series.FredReleaseId.Value, moved)].ForwardFigures.Should().HaveCount(shown ? 1 : 0);
     }
 
     [Fact]

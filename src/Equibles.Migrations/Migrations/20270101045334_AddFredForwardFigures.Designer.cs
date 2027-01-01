@@ -3488,11 +3488,11 @@ namespace Equibles.Migrations.Migrations
 
                     b.HasIndex("FredSeriesId");
 
-                    b.HasIndex("FredReleaseId", "FredSeriesId", "TargetPeriod", "ReleaseStage", "Kind", "SourceKey", "Measure", "PublishedOn", "EvidenceFingerprint")
+                    b.HasIndex("FredReleaseId", "FredSeriesId", "TargetPeriod", "ReleaseStage", "Kind", "SourceKey", "Measure", "PublishedOn", "EvidenceFingerprint", "Value", "Units", "MatchesSeriesMeasureAndUnits", "AnnouncementDate")
                         .IsUnique()
                         .HasDatabaseName("IX_FredForwardFigure_Identity");
 
-                    NpgsqlIndexBuilderExtensions.AreNullsDistinct(b.HasIndex("FredReleaseId", "FredSeriesId", "TargetPeriod", "ReleaseStage", "Kind", "SourceKey", "Measure", "PublishedOn", "EvidenceFingerprint"), false);
+                    NpgsqlIndexBuilderExtensions.AreNullsDistinct(b.HasIndex("FredReleaseId", "FredSeriesId", "TargetPeriod", "ReleaseStage", "Kind", "SourceKey", "Measure", "PublishedOn", "EvidenceFingerprint", "Value", "Units", "MatchesSeriesMeasureAndUnits", "AnnouncementDate"), false);
 
                     b.ToTable("FredForwardFigure");
                 });

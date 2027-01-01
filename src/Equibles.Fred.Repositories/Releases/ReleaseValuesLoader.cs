@@ -200,6 +200,10 @@ public static class ReleaseValuesLoader
                     .ThenBy(f => f.EvidenceFingerprint, StringComparer.Ordinal)
                     .ThenBy(f => f.Figure.TargetPeriod)
                     .ThenBy(f => f.Figure.ReleaseStage, StringComparer.Ordinal)
+                    .ThenBy(f => f.AnnouncementDate)
+                    .ThenBy(f => f.Figure.Value)
+                    .ThenBy(f => f.Figure.Units, StringComparer.Ordinal)
+                    .ThenBy(f => f.Figure.MatchesSeriesMeasureAndUnits)
                     .DistinctBy(f =>
                         (f.Figure.SeriesId, f.Figure.Kind, f.SourceKey, f.Figure.Measure)
                     )

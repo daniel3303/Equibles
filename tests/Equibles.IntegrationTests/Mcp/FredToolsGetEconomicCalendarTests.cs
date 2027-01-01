@@ -632,8 +632,8 @@ public class FredToolsGetEconomicCalendarTests : ParadeDbMcpTestBase
         compact
             .Should()
             .Contain(
-                "| Past | - | - | - | Advance estimate 326.125 Index (level, published 2026-06-09); "
-                    + "Nowcast 0.3 % (month-over-month percent; different measure or units from the series, published 2026-06-09) |"
+                "| Past | - | - | - | CPIAUCSL Advance estimate 326.125 Index (level, published 2026-06-09); "
+                    + "CPIAUCSL Nowcast 0.3 % (month-over-month percent; different measure or units from the series, published 2026-06-09) |"
             );
         detailed
             .Should()

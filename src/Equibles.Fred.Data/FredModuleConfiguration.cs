@@ -27,6 +27,10 @@ public class FredModuleConfiguration : Equibles.Data.IFinancialModule
                 f.Measure,
                 f.PublishedOn,
                 f.EvidenceFingerprint,
+                f.Value,
+                f.Units,
+                f.MatchesSeriesMeasureAndUnits,
+                f.AnnouncementDate,
             })
             .HasDatabaseName(FredForwardFigure.IdentityIndex)
             .IsUnique()

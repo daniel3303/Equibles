@@ -501,7 +501,7 @@ public class FredTools
         ReadOnly = true
     )]
     [Description(
-        "Get the economic release calendar: publication dates of US and Canadian macro releases (next 30 days by default), each with its market, the series it updates, an importance tier (High = CPI, PPI, jobs, GDP, PCE, retail sales, rate decisions; Medium = other scheduled prints; Low = daily levels) and its headline series' actual and previous values with periods. Where available, it also shows forward figures with their kind, measure and publication date. Status: Upcoming, Released, Pending (its print is unavailable) or Past (a later release followed; GetEconomicIndicator reads its history). Actual and previous values include revisions. The FOMC Press Release is dated on the meeting's last day; meetings after the next are tentative. Over maxResults, lower tiers are left out first, and the answer says how many. It names any High or Medium release whose stored dates start or end inside the window."
+        "Get the economic release calendar: publication dates of US and Canadian macro releases (next 30 days by default), each with its market, the series it updates, an importance tier (High = CPI, PPI, jobs, GDP, PCE, retail sales, rate decisions; Medium = other scheduled prints; Low = daily levels) and its headline series' actual and previous values with periods. Where available, it also shows forward figures with their series, kind, measure and publication date. Status: Upcoming, Released, Pending (its print is unavailable) or Past (a later release followed; GetEconomicIndicator reads its history). Actual and previous values include revisions. The FOMC Press Release is dated on the meeting's last day; meetings after the next are tentative. Over maxResults, lower tiers are left out first, and the answer says how many. It names any High or Medium release whose stored dates start or end inside the window."
     )]
     public Task<string> GetEconomicCalendar(
         [Description("First day, YYYY-MM-DD (default today, UTC)")] string startDate = null,
@@ -751,7 +751,7 @@ public class FredTools
                         return $"| {e.Date:yyyy-MM-dd} | {e.CountryCode} | {e.ReleaseName} | {e.ReferencePeriod} | {e.Importance} | {string.Join(", ", e.Series)} "
                             + $"| {row.Status} | {SeriesWithUnits(headline)} "
                             + $"| {ValueWithPeriod(headline?.Actual, headline?.ActualDate)} | {ValueWithPeriod(headline?.Previous, headline?.PreviousDate)} "
-                            + $"| {MarkdownTable.EscapeCell(string.Join("; ", figures.Select(f => FormatForwardFigure(f, allSeries))), "-")} |";
+                            + $"| {MarkdownTable.EscapeCell(string.Join("; ", figures.Select(FormatForwardFigure)), "-")} |";
                     }
                 );
 
@@ -820,14 +820,13 @@ public class FredTools
         );
     }
 
-    private static string FormatForwardFigure(ReleaseForwardFigure figure, bool allSeries)
+    private static string FormatForwardFigure(ReleaseForwardFigure figure)
     {
-        var series = allSeries ? $"{figure.SeriesId} " : "";
         var stage = figure.ReleaseStage == null ? "" : $" · {figure.ReleaseStage}";
         var difference = figure.MatchesSeriesMeasureAndUnits
             ? ""
             : "; different measure or units from the series";
-        return $"{series}{figure.Kind.NameForHumans()}{stage} {McpFormat.Invariant(figure.Value, McpFormat.PlainDecimal)}"
+        return $"{figure.SeriesId} {figure.Kind.NameForHumans()}{stage} {McpFormat.Invariant(figure.Value, McpFormat.PlainDecimal)}"
             + $" {figure.Units} ({figure.Measure.NameForHumans()}{difference}, published {McpFormat.Invariant(figure.PublishedOn, "yyyy-MM-dd")})";
     }
 
