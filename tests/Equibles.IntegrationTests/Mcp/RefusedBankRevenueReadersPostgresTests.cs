@@ -96,6 +96,49 @@ public class RefusedBankRevenueReadersPostgresTests(ParadeDbFixture fixture)
             .Be(tagged * 1_000m);
     }
 
+    // The quarter's own report refuses its sum, and only the next 10-K states a whole figure for it, under its own
+    // year. A company whose reports place its years does not take that figure, as no filing but a quarterly report is on
+    // 2012. The comparison reads the refused quarter off the history, so it has to read the years as the history does.
+    [Theory]
+    [InlineData(true, null)]
+    [InlineData(false, "$136,000")]
+    public async Task Readers_ARefusedQuarterFiledWholeUnderTheNextYear_FollowTheCompanysYears(
+        bool yearsFromReports,
+        string shown
+    )
+    {
+        var bank = Seed(
+            "BANK",
+            """
+            0000000001-13-000002 10-Q 2013-05-08 2012-10-01 2012-12-31 2012 Q4 NII=130 NONII=26 IE=20 AFTER=105 PROV2=5 REV=140
+            0000000001-14-000001 10-K 2014-02-25 2012-10-01 2012-12-31 2013 FY NII=110 NONII=26 GROSS=130 IE=20 AFTER=105 PROV2=5 REV=136
+            0000000001-14-000001 10-K 2014-02-25 2012-01-01 2012-12-31 2012 FY NII=380 NONII=90 GROSS=460 IE=80 REV=470
+            0000000001-14-000001 10-K 2014-02-25 2013-01-01 2013-12-31 2013 FY NII=400 NONII=95 GROSS=480 IE=80 REV=495
+            """
+        );
+        bank.FilingFiscalYearLabelOffset = yearsFromReports ? 0 : null;
+        bank.FiscalYearsFromReports.Should().Be(yearsFromReports);
+        await Save();
+
+        var history = await Facts().GetFinancialFact("BANK", "revenue");
+        var compared = await Facts().CompareFinancialFact(["BANK"], "revenue", 2012, "Q4");
+
+        history.Should().Contain("| 2012 | FY | $470,000 |");
+        if (shown == null)
+        {
+            history.Should().NotContain("| 2012 | Q4 |");
+            compared
+                .Should()
+                .Contain("BANK (the filing does not confirm its tagged figure is total revenue)")
+                .And.NotContain("| BANK |");
+        }
+        else
+        {
+            history.Should().Contain($"| 2012 | Q4 | {shown} |");
+            compared.Should().Contain($"| BANK | BANK Bancorp | {shown} |");
+        }
+    }
+
     // The check loads evidence for a figure the bank's own two lines do not explain, never for one they do.
     [Fact]
     public async Task Compare_ABankWhoseTagIsItsOwnSum_CostsWhatAnyCompanyDoes()
