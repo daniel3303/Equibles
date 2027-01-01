@@ -1,92 +1,67 @@
-using Equibles.CommonStocks.Repositories;
 using Equibles.Core.AutoWiring;
 using Equibles.Holdings.BusinessLogic;
 using Equibles.Holdings.Repositories;
-using Equibles.Holdings.Repositories.Extensions;
 using Equibles.Holdings.Repositories.Models;
-using Microsoft.EntityFrameworkCore;
+using Equibles.Mcp.Contracts;
 
 namespace Equibles.Web.Services;
 
-// The quarter-over-quarter read behind the market-wide 13F boards and their CSV. Share counts are
-// restated one listed series at a time, so a split between the two quarters is not a trade.
+// The quarter-over-quarter read behind the market-wide 13F boards and their CSV: each
+// exchange-traded product on its own, a company's lines together, current listings only. Share
+// counts are restated one listed series at a time, so a split between the two quarters is not a
+// trade.
 [Service]
 public class MarketActivityLoader
 {
     private readonly InstitutionalHoldingRepository _holdingRepository;
-    private readonly EquityIssuerRepository _commonStockRepository;
+    private readonly RankedSecurityDirectory _rankedSecurities;
     private readonly MarketActivityShareRestater _shareRestater;
+
+    // Optional: a host with verified product names leads with them, as its MCP tools do.
+    private readonly IListedProductNameSource _productNameSource;
 
     public MarketActivityLoader(
         InstitutionalHoldingRepository holdingRepository,
-        EquityIssuerRepository commonStockRepository,
-        MarketActivityShareRestater shareRestater
+        RankedSecurityDirectory rankedSecurities,
+        MarketActivityShareRestater shareRestater,
+        IListedProductNameSource productNameSource = null
     )
     {
         _holdingRepository = holdingRepository;
-        _commonStockRepository = commonStockRepository;
+        _rankedSecurities = rankedSecurities;
         _shareRestater = shareRestater;
+        _productNameSource = productNameSource;
     }
 
-    public async Task<(
-        List<MarketWideStockActivity> Activity,
-        List<MarketWideStockChurn> Churn
-    )> Load(DateOnly selectedDate, DateOnly previousDate, bool combined)
-    {
-        var activity = await _holdingRepository.GetMarketActivitySnapshotBacked(
-            selectedDate,
-            previousDate,
-            combined
-        );
-
-        // The restater reads each stock's primary series from the current directory; a stock
-        // outside it keeps its as-filed counts.
-        var stockIds = activity.Select(row => row.CommonStockId).ToArray();
-        var listed = (
-            await _commonStockRepository
-                .GetCurrentUsDirectoryByIds(stockIds)
-                .Select(stock => stock.Id)
-                .ToListAsync()
-        ).ToHashSet();
-        await _shareRestater.RestateMarketActivity(
-            activity.Where(row => listed.Contains(row.CommonStockId)).ToList(),
-            selectedDate,
-            previousDate
-        );
-
-        return (activity, await LoadChurn(selectedDate, previousDate, combined));
-    }
-
-    // Snapshot first (the combined lane while the filing window is open), live aggregation only
-    // when the matching snapshot is empty.
-    private async Task<List<MarketWideStockChurn>> LoadChurn(
+    /// <summary>
+    /// The quarter's ranking against the one before, with only what trades today and its share
+    /// counts on today's split basis.
+    /// </summary>
+    /// <param name="previousDate">Null for the first quarter on record.</param>
+    public async Task<MarketRanking> Load(
         DateOnly selectedDate,
-        DateOnly previousDate,
+        DateOnly? previousDate,
         bool combined
     )
     {
-        var snapshot = combined
-            ? (
-                await _holdingRepository
-                    .GetStockActivitySnapshotsCombined(selectedDate)
-                    .AsNoTracking()
-                    .ToListAsync()
-            )
-                .Select(row => row.ToChurn())
-                .ToList()
-            : (
-                await _holdingRepository
-                    .GetStockActivitySnapshots(selectedDate)
-                    .AsNoTracking()
-                    .ToListAsync()
-            )
-                .Select(row => row.ToChurn())
-                .ToList();
-        if (snapshot.Count > 0)
-            return snapshot;
-
-        return await _holdingRepository
-            .GetQuarterlyNewSoldOutPositions(selectedDate, previousDate, combined)
-            .ToListAsync();
+        var ranking = await _rankedSecurities.Current(
+            await _holdingRepository.GetMarketRanking(selectedDate, previousDate, combined)
+        );
+        await _shareRestater.RestateMarketActivity(
+            ranking.Activity,
+            selectedDate,
+            previousDate ?? selectedDate
+        );
+        return ranking;
     }
+
+    public Task<IReadOnlyDictionary<RankedSecurity, RankedSecurityLabel>> Label(
+        IEnumerable<RankedSecurity> securities
+    ) =>
+        _rankedSecurities.Label(
+            securities,
+            _productNameSource == null
+                ? null
+                : listingIds => _productNameSource.ResolveExchangeTraded(listingIds)
+        );
 }

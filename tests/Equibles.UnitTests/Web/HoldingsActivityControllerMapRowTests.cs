@@ -1,4 +1,5 @@
 using System.Reflection;
+using Equibles.Holdings.BusinessLogic;
 using Equibles.Holdings.Repositories.Models;
 using Equibles.Web.Controllers;
 using Equibles.Web.ViewModels.Holdings;
@@ -52,9 +53,7 @@ public class HoldingsActivityControllerMapRowTests
     public void MapRow_DistinctActivityFields_RoutesEachToCorrespondingViewModelProperty()
     {
         var controllerType = typeof(HoldingsActivityController);
-        var stockLabelType = controllerType.GetNestedType("StockLabel", BindingFlags.NonPublic);
-        var dictType = typeof(Dictionary<,>).MakeGenericType(typeof(Guid), stockLabelType!);
-        var stocks = Activator.CreateInstance(dictType);
+        var labels = new Dictionary<RankedSecurity, RankedSecurityLabel>();
 
         var method = controllerType.GetMethod(
             "MapRow",
@@ -73,7 +72,7 @@ public class HoldingsActivityControllerMapRowTests
             PreviousFilerCount = 40,
         };
 
-        var row = (HoldingsActivityRow)method!.Invoke(null, [activity, stocks]);
+        var row = (HoldingsActivityRow)method!.Invoke(null, [activity, labels]);
 
         row.CommonStockId.Should().Be(stockId);
         row.DeltaShares.Should().Be(300L);

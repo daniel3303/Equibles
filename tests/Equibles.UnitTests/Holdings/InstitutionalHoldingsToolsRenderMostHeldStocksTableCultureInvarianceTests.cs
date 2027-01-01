@@ -1,6 +1,6 @@
 using System.Globalization;
 using System.Reflection;
-using Equibles.CommonStocks.Data.Models;
+using Equibles.Holdings.BusinessLogic;
 using Equibles.Holdings.Mcp.Tools;
 using Equibles.Holdings.Repositories.Models;
 
@@ -38,8 +38,8 @@ public class InstitutionalHoldingsToolsRenderMostHeldStocksTableCultureInvarianc
                 PreviousValue = 1_000_000_000L,
             },
         };
-        var stocks = new Dictionary<Guid, EquityIssuer>();
-        object[] args = [targetDate, previousDate, "filers", 1_234, true, rows, stocks];
+        var labels = new Dictionary<RankedSecurity, RankedSecurityLabel>();
+        object[] args = [targetDate, previousDate, "filers", 1_234, true, rows, labels];
 
         var original = CultureInfo.CurrentCulture;
         string invariantOutput;
