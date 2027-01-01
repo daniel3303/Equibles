@@ -134,6 +134,9 @@ public class CanadianIndicatorImportService : IImporter
             {
                 if (observation.Value == point.Value)
                     continue;
+                // CreationTime is when the period's value was first stored, which a blank period had none of.
+                if (observation.Value == null)
+                    observation.CreationTime = DateTime.UtcNow;
                 observation.Value = point.Value;
                 revised++;
                 continue;

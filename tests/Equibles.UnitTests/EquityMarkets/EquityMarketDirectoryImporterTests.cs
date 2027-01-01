@@ -104,7 +104,8 @@ public class EquityMarketDirectoryImporterTests
         DateTime? terminated = null,
         string authority = "FR",
         bool? issuerRequested = null,
-        string lei = Lei
+        string lei = Lei,
+        string currency = "EUR"
     )
     {
         using var context = NewContext(options);
@@ -117,7 +118,7 @@ public class EquityMarketDirectoryImporterTests
                 IssuerRequested = issuerRequested,
                 Lei = lei,
                 Cfi = cfi,
-                Currency = "EUR",
+                Currency = currency,
                 FullName = isin,
                 RelevantCompetentAuthority = authority,
                 RelevantTradingVenue = venue,
@@ -1611,6 +1612,135 @@ public class EquityMarketDirectoryImporterTests
                 ),
                 Arg.Any<CancellationToken>()
             );
+    }
+
+    // Euronext Milan, 2026-12-26. Each row links to itself, so the source defers to FIRDS for its home.
+    [Fact]
+    public async Task MilanSecondLine_AdmitsBgemAndRefusesEtlxAndAfterHours()
+    {
+        const string isin = "US88554D2053";
+        const string lei = "5493003HHDOCCW4OP744";
+        var milan = EquityMarketCatalog.TryGet("euronext-milan");
+        var options = NewDbOptions();
+        await SeedFullImport(options);
+        await SeedListing(options, isin, "FRAB", "DE", lei);
+        foreach (var mic in new[] { "BGEM", "ETLX" })
+            await SeedFirds(
+                options,
+                isin,
+                mic,
+                "FRAB",
+                authority: "DE",
+                issuerRequested: false,
+                lei: lei,
+                currency: "USD"
+            );
+        var harness = Build(
+            options,
+            "euronext",
+            milan.Code,
+            [Row(isin, "4DDD", "ETLX"), Row(isin, "1DDD", "BGEM"), Row(isin, "2DDD", "MTAH")]
+        );
+        harness
+            .Gleif.GetIssuerForIsin(isin, Arg.Any<CancellationToken>())
+            .Returns(Issuer(isin, lei));
+
+        var result = await harness.Importer.Import(milan, CancellationToken.None);
+
+        (result.Imported, result.SecondLines, result.Skipped).Should().Be((1, 1, 2));
+        var input = harness
+            .Identity.ReceivedCalls()
+            .SelectMany(call => call.GetArguments())
+            .OfType<EquityDirectoryListingInput>()
+            .Should()
+            .ContainSingle()
+            .Subject;
+        (input.MarketIdentifierCode, input.Ticker, input.TradingCurrency)
+            .Should()
+            .Be(("BGEM", "1DDD", "EUR"));
+        var evidence = JsonNode.Parse(input.PayloadJson)["Firds"];
+        evidence["Mic"].GetValue<string>().Should().Be("BGEM");
+        evidence["Currency"].GetValue<string>().Should().Be("USD");
+    }
+
+    [Fact]
+    public async Task SeveralRegisteredSecondLineSegments_UseEachSegmentsOwnRegisterEvidence()
+    {
+        const string isin = "US88554D2053";
+        const string lei = "5493003HHDOCCW4OP744";
+        var market = EquityMarketCatalog.TryGet("euronext-milan") with
+        {
+            SecondLineCodes = ["BGEM", "ETLX"],
+        };
+        var options = NewDbOptions();
+        await SeedFullImport(options);
+        await SeedListing(options, isin, "FRAB", "DE", lei);
+        foreach (var mic in new[] { "BGEM", "ETLX" })
+            await SeedFirds(
+                options,
+                isin,
+                mic,
+                "FRAB",
+                authority: "DE",
+                issuerRequested: false,
+                lei: lei,
+                currency: "USD"
+            );
+        var harness = Build(
+            options,
+            "euronext",
+            market.Code,
+            [Row(isin, "4DDD", "ETLX"), Row(isin, "1DDD", "BGEM"), Row(isin, "2DDD", "MTAH")]
+        );
+        harness
+            .Gleif.GetIssuerForIsin(isin, Arg.Any<CancellationToken>())
+            .Returns(Issuer(isin, lei));
+
+        var result = await harness.Importer.Import(market, CancellationToken.None);
+
+        (result.Imported, result.SecondLines, result.Skipped).Should().Be((2, 2, 1));
+        var inputs = harness
+            .Identity.ReceivedCalls()
+            .SelectMany(call => call.GetArguments())
+            .OfType<EquityDirectoryListingInput>()
+            .ToList();
+        inputs
+            .Select(input => (input.MarketIdentifierCode, input.Ticker, input.TradingCurrency))
+            .Should()
+            .BeEquivalentTo([("ETLX", "4DDD", "EUR"), ("BGEM", "1DDD", "EUR")]);
+        foreach (var input in inputs)
+        {
+            var evidence = JsonNode.Parse(input.PayloadJson)["Firds"];
+            evidence["Mic"].GetValue<string>().Should().Be(input.MarketIdentifierCode);
+            evidence["Currency"].GetValue<string>().Should().Be("USD");
+        }
+    }
+
+    [Fact]
+    public async Task MilanSecondLine_WithoutAPriceCurrency_NeverUsesTheRegisterDenomination()
+    {
+        const string isin = "SE0000379190";
+        var milan = EquityMarketCatalog.TryGet("euronext-milan");
+        var options = NewDbOptions();
+        await SeedFullImport(options);
+        await SeedListing(options, isin, "XSTO", "SE");
+        await SeedFirds(
+            options,
+            isin,
+            "BGEM",
+            "XSTO",
+            authority: "SE",
+            issuerRequested: false,
+            currency: "SEK"
+        );
+        var row = Row(isin, "1CAST", "BGEM");
+        row.ReportedCurrency = "";
+        var harness = Build(options, "euronext", milan.Code, [row]);
+
+        var result = await harness.Importer.Import(milan, CancellationToken.None);
+
+        (result.SecondLines, result.Skipped, result.Failed).Should().Be((0, 1, 0));
+        harness.Source.Resolved.Should().BeEmpty();
     }
 
     private const string OtherLei = "HWUPKR0MPOU8FGXBT394";
