@@ -26,6 +26,9 @@ internal sealed class InsiderHoldingBalance
     /// <summary>The share class its title states where the issuer has several; else empty.</summary>
     public string ShareClass { get; init; } = "";
 
+    /// <summary>The share class its title states, whether or not the issuer has several.</summary>
+    public string Designation { get; init; } = "";
+
     /// <summary>The holder the nature of ownership names; empty for a direct balance.</summary>
     public string Vehicle { get; init; } = "";
 

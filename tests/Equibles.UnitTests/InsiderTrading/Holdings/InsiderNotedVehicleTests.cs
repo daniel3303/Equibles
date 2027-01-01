@@ -195,6 +195,28 @@ public class InsiderNotedVehicleTests
     }
 
     [Theory]
+    [InlineData("Includes 5,000 Class B shares held by Alder LLC.", 17_000)]
+    [InlineData("The reporting person holds no shares of Class B stock through Alder LLC.", 17_000)]
+    [InlineData("The reporting person holds no shares through Alder LLC.", 17_000)]
+    [InlineData("The reporting person holds no shares of Class A stock through Alder LLC.", 5_000)]
+    public void Count_ALaterNoteIsOnAnotherClass_LeavesTheOmittedClassAlone(
+        string note,
+        long shares
+    )
+    {
+        var count = Count(
+            Filing(
+                "2026-05-01",
+                new() { ["F1"] = "The shares are held by Alder LLC." },
+                OfClass("A", Held(12_000, "F1"))
+            ),
+            Filing("2026-06-01", new() { ["F1"] = note }, OfClass("B", Held(5_000, "F1")))
+        );
+
+        count.Shares.Should().Be(shares);
+    }
+
+    [Theory]
     [InlineData("Includes 5,575 shares received from the termination of the Doe 2024 GRAT.")]
     [InlineData("Includes 5,575 shares distributed to her from the Doe 2024 GRAT.")]
     [InlineData("The reporting person indirectly owned no shares through the Doe 2024 GRAT.")]
@@ -268,6 +290,12 @@ public class InsiderNotedVehicleTests
         new TestFiling("100", "Doe Jane", DateOnly.Parse(filed), rows)
             .With(notes)
             .Build(DateOnly.Parse(filed).DayNumber % 1_000_000);
+
+    private static InsiderTransaction OfClass(string shareClass, InsiderTransaction row)
+    {
+        row.SecurityTitle = $"Class {shareClass} Common Stock";
+        return row;
+    }
 
     private static InsiderTransaction Held(long owned, string note)
     {

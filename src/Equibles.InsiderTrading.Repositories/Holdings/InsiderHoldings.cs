@@ -185,6 +185,7 @@ public static class InsiderHoldings
                         : Adjusted(InsiderPositionBalances.BalanceBefore(first), first, splits),
                 // With one class on record, a title that leaves it out means that class.
                 ShareClass = classes > 1 ? designation : "",
+                Designation = designation,
                 Vehicle = vehicle,
                 Notes = notes,
                 RowNotes =

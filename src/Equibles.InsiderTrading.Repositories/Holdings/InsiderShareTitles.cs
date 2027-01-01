@@ -28,6 +28,17 @@ public static partial class InsiderShareTitles
         return stated;
     }
 
+    /// <summary>
+    /// Whether words that speak of shares can mean those of this class: they state none, or this one.
+    /// </summary>
+    internal static bool MaySpeakOf(string words, string designation)
+    {
+        var stated = Designations(InsiderHolderNames.Words(words));
+        return stated.Count == 0
+            || designation.Length == 0
+            || designation.Split(' ').All(stated.Contains);
+    }
+
     public static bool IsCommon(string securityTitle)
     {
         var title = InsiderHolderNames.Words(securityTitle);

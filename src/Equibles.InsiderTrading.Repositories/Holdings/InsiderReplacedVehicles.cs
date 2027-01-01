@@ -156,16 +156,20 @@ internal sealed partial class InsiderReplacedVehicles
         var shares = omitted.Sum(balance => balance.Shares);
         return omitted.TrueForAll(balance => balance.IsNotedOnly && balance.NotedVehicle != null)
             && _reports
-                .Where(later => later.Filing > vehicle.Filing)
+                .Where(later =>
+                    later.Filing > vehicle.Filing && later.ShareClass == vehicle.ShareClass
+                )
                 .SelectMany(later => later.RowNotes)
-                .Any(note => InsiderVehicleMoves.Accounts(note, name, shares));
+                .Any(note => InsiderVehicleMoves.Accounts(note, name, vehicle.Designation, shares));
     }
 
     // A zero row that names no vehicle of its own tells of this one in its note, or a filing made
-    // later says that nothing is held through it.
+    // later says that nothing is held through it. Where the issuer has several classes, a note that
+    // is on no row of this class must state it.
     private bool SaysNoneIsHeld(InsiderHoldingBalance omitted, string vehicle) =>
         _reports.Any(later =>
             later.Filing > omitted.Filing
+            && later.ShareClass == omitted.ShareClass
             && later.IsNotedOnly
             && later.NotedVehicle == null
             && later.Shares == 0
@@ -174,9 +178,23 @@ internal sealed partial class InsiderReplacedVehicles
         )
         || _reports
             .Where(later => later.Closing.FilingDate > omitted.Closing.FilingDate)
-            .DistinctBy(later => later.Filing)
-            .SelectMany(later => later.FilingNotes)
-            .Any(note => InsiderVehicleMoves.SaysNoneIsHeld(note, vehicle));
+            .GroupBy(later => later.Filing)
+            .Any(filing =>
+                filing
+                    .First()
+                    .FilingNotes.Any(note =>
+                        InsiderVehicleMoves.SaysNoneIsHeld(
+                            note,
+                            vehicle,
+                            omitted.Designation,
+                            mustStateClass: omitted.ShareClass.Length > 0
+                                && !filing.Any(later =>
+                                    later.ShareClass == omitted.ShareClass
+                                    && later.RowNotes.Contains(note)
+                                )
+                        )
+                    )
+            );
 
     // The row may be the lane's vehicle: no name of the one conflicts with the other's, and no
     // earlier filing lists the two side by side.

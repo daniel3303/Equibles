@@ -15,17 +15,24 @@ internal static partial class InsiderVehicleMoves
     /// Doe Annuity Trust", "a terminating distribution from the Doe GRAT", or a balance that
     /// "includes 3,465,000 shares held by Fund II LP".
     /// </summary>
-    public static bool Accounts(string note, string vehicle, long balance)
+    public static bool Accounts(string note, string vehicle, string designation, long balance)
     {
         var text = InsiderVehicleNames.Plain(note);
         var sentences = InsiderHoldingAdvisers.Sentence().Split(text);
         return sentences.Any(sentence =>
-                CameOutOf(sentence, vehicle, balance) || Itemises(sentence, vehicle)
-            ) || NamesItsBalance(text, vehicle, balance);
+                CameOutOf(sentence, vehicle, designation, balance)
+                || Itemises(sentence, vehicle, designation)
+            ) || NamesItsBalance(text, vehicle, designation, balance);
     }
 
     /// <summary>"Indirectly owned no shares of common stock through Doe LLC".</summary>
-    public static bool SaysNoneIsHeld(string note, string vehicle)
+    /// <param name="mustStateClass">Whether words that state no share class say too little.</param>
+    public static bool SaysNoneIsHeld(
+        string note,
+        string vehicle,
+        string designation,
+        bool mustStateClass
+    )
     {
         var text = InsiderVehicleNames.Plain(note);
         return HoldsNone()
@@ -34,14 +41,16 @@ internal static partial class InsiderVehicleMoves
             {
                 // Every name behind the words counts, not only the nearest.
                 var clause = text[none.Index..Math.Min(text.Length, none.Index + none.Length + 90)];
-                return Through()
-                    .Matches(clause)
-                    .Any(through =>
-                        InsiderVehicleNames.BeginsWithExactly(
-                            text[(none.Index + through.Index + through.Length)..],
-                            vehicle
-                        )
-                    );
+                return (!mustStateClass || InsiderShareTitles.Designation(clause).Length > 0)
+                    && InsiderShareTitles.MaySpeakOf(clause, designation)
+                    && Through()
+                        .Matches(clause)
+                        .Any(through =>
+                            InsiderVehicleNames.BeginsWithExactly(
+                                text[(none.Index + through.Index + through.Length)..],
+                                vehicle
+                            )
+                        );
             });
     }
 
@@ -52,7 +61,12 @@ internal static partial class InsiderVehicleMoves
             StringComparison.Ordinal
         );
 
-    private static bool CameOutOf(string sentence, string vehicle, long balance) =>
+    private static bool CameOutOf(
+        string sentence,
+        string vehicle,
+        string designation,
+        long balance
+    ) =>
         OutOf()
             .Matches(sentence)
             .Any(source =>
@@ -65,6 +79,8 @@ internal static partial class InsiderVehicleMoves
                 )
                     return false;
                 var before = sentence[..source.Index];
+                if (!InsiderShareTitles.MaySpeakOf(before, designation))
+                    return false;
                 if (Ends().IsMatch(before))
                     return true;
                 var (written, shares) = InsiderVehicleNames.Counts(before).LastOrDefault();
@@ -74,20 +90,35 @@ internal static partial class InsiderVehicleMoves
             });
 
     // The vehicle has a count of its own inside another balance, whatever it is now.
-    private static bool Itemises(string sentence, string vehicle) =>
+    private static bool Itemises(string sentence, string vehicle, string designation) =>
         Item()
             .Matches(sentence)
             .Any(item =>
                 !LeavesOut().IsMatch(sentence[..item.Index])
+                && InsiderShareTitles.MaySpeakOf(item.Value, designation)
                 && !InsiderVehicleNames.IsYear(InsiderVehicleNames.ReadCount(item.Groups[1].Value))
                 && InsiderVehicleNames.NamesAlone(sentence[(item.Index + item.Length)..], vehicle)
             );
 
-    private static bool NamesItsBalance(string text, string vehicle, long balance) =>
+    private static bool NamesItsBalance(
+        string text,
+        string vehicle,
+        string designation,
+        long balance
+    ) =>
         InsiderVehicleNames
             .Counts(text)
             .Any(count =>
                 InsiderHoldings.Agrees(count.Shares, balance)
+                && InsiderShareTitles.MaySpeakOf(
+                    text[
+                        count.Written.Index..Math.Min(
+                            text.Length,
+                            count.Written.Index + count.Written.Length + 60
+                        )
+                    ],
+                    designation
+                )
                 && !LeavesOut()
                     .IsMatch(text[Math.Max(0, count.Written.Index - 60)..count.Written.Index])
             )
