@@ -239,15 +239,16 @@ public class ReusedCompanySymbolImportTests(ParadeDbFixture fixture) : ParadeDbM
             .HaveCount(3, "the sweep reads the file again");
     }
 
+    // A third company's number can be the active company's own, held by a duplicate of it not merged yet.
     [Fact]
-    public async Task Fails_AnotherCompanysNumberAfterTheStart_IsNotFiledUnderTheListing()
+    public async Task Fails_AfterTheStart_OnlyTheClosedCompanysNumberIsKeptFromTheListing()
     {
         await Seed();
         DbContext.Add(
             Equibles.TestSupport.EquityIssuerSeed.Create(
                 Cik: "0000980009",
                 Ticker: "OTHR",
-                Name: "Sample Third Co",
+                Name: "Sample New Co, twice",
                 Cusip: OtherCusip
             )
         );
@@ -258,16 +259,49 @@ public class ReusedCompanySymbolImportTests(ParadeDbFixture fixture) : ParadeDbM
             true,
             Line(OwnFirst, ActiveCusip, 9),
             Line(OwnFirst.AddDays(1), OtherCusip, 10),
-            Line(OwnFirst.AddDays(2), UnknownCusip, 11)
+            Line(OwnFirst.AddDays(2), UnknownCusip, 11),
+            Line(OwnFirst.AddDays(3), ClosedCusip, 12)
         );
 
         (await Rows(Table.FailToDeliver))
             .Should()
             .BeEquivalentTo([
                 (_active.Id, Ticker, OwnFirst, 9L),
+                (_active.Id, Ticker, OwnFirst.AddDays(1), 10L),
                 (_active.Id, Ticker, OwnFirst.AddDays(2), 11L),
+                (_closed.Id, Ticker, OwnFirst.AddDays(3), 12L),
             ]);
-        (await Start()).FailsSkippedFrom.Should().Be(OwnFirst.AddDays(1));
+        (await Start()).FailsSkippedFrom.Should().Be(OwnFirst.AddDays(3));
+    }
+
+    // The new company trades from the day before the closed one's last fail.
+    [Fact]
+    public async Task Fails_BeforeTheStart_KeepOnlyWhatIsProvenTheListingsOwn()
+    {
+        await Seed();
+        var startsOn = ClosedLast.AddDays(-1);
+        Price(DbContext, _active.Id, startsOn);
+        Row(DbContext, Table.FailToDeliver, _active.Id, ClosedLast, 8);
+        await Save();
+        await Refresh(acts: true, times: 2);
+        (await Start()).StartsOn.Should().Be(startsOn);
+
+        await ReadArchive(
+            true,
+            Line(startsOn.AddDays(-2), UnknownCusip, 6),
+            Line(startsOn.AddDays(-1), ActiveCusip, 7),
+            Line(startsOn, UnknownCusip, 5),
+            Line(ClosedLast, ClosedCusip, 8)
+        );
+
+        (await Rows(Table.FailToDeliver))
+            .Should()
+            .BeEquivalentTo([
+                (_active.Id, Ticker, startsOn.AddDays(-1), 7L),
+                (_active.Id, Ticker, startsOn, 5L),
+                (_closed.Id, Ticker, ClosedLast, 8L),
+            ]);
+        (await Start()).FailsSkippedFrom.Should().Be(startsOn.AddDays(-2));
     }
 
     [Fact]

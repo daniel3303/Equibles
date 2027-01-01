@@ -4,6 +4,7 @@ using Equibles.Core.Configuration;
 using Equibles.Data;
 using Equibles.Finra.HostedService.Services;
 using Equibles.Finra.Repositories;
+using Equibles.Prices.Data.Models;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.Repositories;
 using Microsoft.EntityFrameworkCore;
@@ -96,7 +97,23 @@ public static class CompanySymbolSeed
         string ticker = Ticker
     ) => FundSymbolSeed.Row(db, table, listingId, date, figure, ticker);
 
-    /// <summary>Every column of every row of every table but the two this rule keeps its own findings in.</summary>
+    public static void Price(EquiblesFinancialDbContext db, Guid listingId, DateOnly date) =>
+        db.Add(
+            new EquityDailyStockPrice
+            {
+                EquityListingId = listingId,
+                SourceTicker = Ticker,
+                Date = date,
+                Open = 10,
+                High = 10,
+                Low = 10,
+                Close = 10,
+                AdjustedClose = 10,
+                Volume = 100,
+            }
+        );
+
+    /// <summary>Every column of every row of every table but the three this rule keeps its own findings in.</summary>
     public static async Task<Dictionary<string, string>> EveryOtherTable(
         EquiblesFinancialDbContext db
     )
@@ -106,8 +123,8 @@ public static class CompanySymbolSeed
                 $"""
                 SELECT tablename::text AS "Value" FROM pg_tables
                 WHERE schemaname = 'public'
-                  AND tablename NOT IN
-                      ('EquityListingCompanySymbolStart', 'EquityListingCompanySymbolRows')
+                  AND tablename NOT IN ('EquityListingCompanySymbolStart',
+                                        'EquityListingCompanySymbolRows', 'CompanySymbolCheck')
                 ORDER BY tablename
                 """
             )
@@ -123,5 +140,29 @@ public static class CompanySymbolSeed
                 )
                 .SingleAsync();
         return contents;
+    }
+
+    /// <summary>
+    /// Every row this rule stores with the transaction that last wrote it, so a row written again with the
+    /// same values shows too.
+    /// </summary>
+    public static async Task<string> Findings(EquiblesFinancialDbContext db)
+    {
+        var findings = new List<string>();
+        foreach (
+            var table in new[]
+            {
+                "EquityListingCompanySymbolStart",
+                "EquityListingCompanySymbolRows",
+            }
+        )
+            findings.Add(
+                await db
+                    .Database.SqlQueryRaw<string>(
+                        $"SELECT coalesce(string_agg(t.xmin::text || ' ' || t::text, E'\n' ORDER BY t::text), '') AS \"Value\" FROM \"{table}\" AS t"
+                    )
+                    .SingleAsync()
+            );
+        return string.Join("\n--\n", findings);
     }
 }

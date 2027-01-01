@@ -248,6 +248,7 @@ public class CommonStocksModuleConfiguration : Equibles.Data.IFinancialModule
                 .HasForeignKey(row => row.ClosedEquityListingId)
                 .OnDelete(DeleteBehavior.SetNull);
         });
+        builder.Entity<CompanySymbolCheck>();
         builder
             .Entity<EquityListingFormerSymbol>()
             .HasOne(former => former.Listing)

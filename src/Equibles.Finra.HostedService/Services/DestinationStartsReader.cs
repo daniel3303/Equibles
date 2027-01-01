@@ -37,15 +37,8 @@ internal sealed class DestinationStartsReader(
                 row => row.EquityListingId == listingId && row.Ticker == ticker,
                 cancellationToken
             );
-        if (live?.FirstTradedOn != fundStart?.FirstTradedOn || fundStart is { ConfirmedAt: null })
+        if (IsUndecided(live?.FirstTradedOn, fundStart))
             return new DestinationStarts(IsUndecided: true);
-        // The symbol is the same, so the spans are too; a contradicted start refuses nothing.
-        var admitsFrom =
-            fundStart == null || FundSymbolStartRule.IsContradicted(fundStart.StartsOn, spans)
-                ? (DateOnly?)null
-                : fundStart.StartsOn;
-
-        var identity = TickerNormalizer.NormalizeIdentity(ticker);
         var recorded = (
             await dbContext
                 .Set<EquityListingSymbolStart>()
@@ -62,6 +55,95 @@ internal sealed class DestinationStartsReader(
             listingId,
             cancellationToken
         );
+        return Judge(ticker, live?.FirstTradedOn, fundStart, spans, recorded, derived);
+    }
+
+    /// <summary>
+    /// The same for many delisted listings at once. No cover page or stored row changes the start of a
+    /// listing that is retired, so neither is read.
+    /// </summary>
+    public async Task<Dictionary<Guid, DestinationStarts>> LoadClosed(
+        IReadOnlyDictionary<
+            Guid,
+            (string Ticker, IReadOnlyCollection<FailToDeliverCusipSpan> Spans)
+        > closed,
+        CancellationToken cancellationToken
+    )
+    {
+        if (closed.Count == 0)
+            return [];
+        var listingIds = closed.Keys.ToList();
+        var live = await ReusedSymbolClaims
+            .QueryFundFirstTradingDays(dbContext)
+            .Where(day => listingIds.Contains(day.EquityListingId))
+            .ToDictionaryAsync(
+                day => (day.EquityListingId, day.Ticker),
+                day => (DateOnly?)day.FirstTradedOn,
+                cancellationToken
+            );
+        var fundStarts = await dbContext
+            .Set<EquityListingFundSymbolStart>()
+            .AsNoTracking()
+            .Where(row => listingIds.Contains(row.EquityListingId))
+            .ToDictionaryAsync(row => (row.EquityListingId, row.Ticker), cancellationToken);
+        var recorded = (
+            await dbContext
+                .Set<EquityListingSymbolStart>()
+                .AsNoTracking()
+                .Where(row => listingIds.Contains(row.EquityListingId))
+                .ToListAsync(cancellationToken)
+        ).ToLookup(row => row.EquityListingId);
+
+        return closed.ToDictionary(
+            entry => entry.Key,
+            entry =>
+            {
+                var key = (entry.Key, entry.Value.Ticker);
+                var own = recorded[entry.Key]
+                    .ToDictionary(row => (row.EquityListingId, row.Ticker));
+                var supported = ListingSymbolStartDeriver.WhileRetired(
+                    own.Where(start =>
+                            start.Value.EvidenceSource == ListingSymbolStartService.EvidenceSource
+                        )
+                        .ToDictionary(),
+                    key.Key,
+                    key.Ticker
+                );
+                return Judge(
+                    entry.Value.Ticker,
+                    live.GetValueOrDefault(key),
+                    fundStarts.GetValueOrDefault(key),
+                    entry.Value.Spans,
+                    own,
+                    supported == null ? [] : new() { [key] = supported }
+                );
+            }
+        );
+    }
+
+    private static bool IsUndecided(
+        DateOnly? firstTradedOn,
+        EquityListingFundSymbolStart fundStart
+    ) => firstTradedOn != fundStart?.FirstTradedOn || fundStart is { ConfirmedAt: null };
+
+    private static DestinationStarts Judge(
+        string ticker,
+        DateOnly? firstTradedOn,
+        EquityListingFundSymbolStart fundStart,
+        IReadOnlyCollection<FailToDeliverCusipSpan> spans,
+        Dictionary<(Guid, string), EquityListingSymbolStart> recorded,
+        Dictionary<(Guid, string), ListingSymbolStartDeriver.DerivedStart> derived
+    )
+    {
+        if (IsUndecided(firstTradedOn, fundStart))
+            return new DestinationStarts(IsUndecided: true);
+        // The symbol is the same, so the spans are too; a contradicted start refuses nothing.
+        var admitsFrom =
+            fundStart == null || FundSymbolStartRule.IsContradicted(fundStart.StartsOn, spans)
+                ? (DateOnly?)null
+                : fundStart.StartsOn;
+
+        var identity = TickerNormalizer.NormalizeIdentity(ticker);
         DateOnly? undecidedBefore = null;
         foreach (
             var key in recorded

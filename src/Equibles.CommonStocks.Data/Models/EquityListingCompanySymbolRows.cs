@@ -27,6 +27,8 @@ public class EquityListingCompanySymbolRows
     public Guid? ClosedEquityListingId { get; set; }
     public virtual EquityListing ClosedListing { get; set; }
 
-    // The date of each row, in order.
-    public List<DateOnly> Dates { get; set; } = [];
+    // The first and the last date of the rows, and how many there are.
+    public DateOnly FirstOn { get; set; }
+    public DateOnly LastOn { get; set; }
+    public int RowCount { get; set; }
 }

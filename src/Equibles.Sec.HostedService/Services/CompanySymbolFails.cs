@@ -12,8 +12,8 @@ namespace Equibles.Sec.HostedService.Services;
 
 /// <summary>
 /// Files the fails of listings whose symbol a closed company used before them, each row by its own
-/// number: a proven closed company's under its closed listing, no other company's under the active one,
-/// and nothing under it from before its start.
+/// number: a proven closed company's under its closed listing, whenever it settled, and from before the
+/// active listing's start only what is proven to be its own.
 /// </summary>
 internal sealed class CompanySymbolFails(
     EquiblesFinancialDbContext dbContext,
@@ -63,10 +63,10 @@ internal sealed class CompanySymbolFails(
             var placed = group
                 .Select(row =>
                 {
-                    var (holder, closedListingId, _) = CusipOf(row.Record) is { } cusip
+                    var (holder, closed) = CusipOf(row.Record) is { } cusip
                         ? holders.Of(listing, cusip)
-                        : (SymbolNumberHolder.Nobody, null, null);
-                    return (row.Record, Holder: holder, ClosedListingId: closedListingId);
+                        : (SymbolNumberHolder.Nobody, null);
+                    return (row.Record, Holder: holder, ClosedListingId: closed?.ListingId);
                 })
                 .ToList();
             var kept = placed
@@ -106,16 +106,16 @@ internal sealed class CompanySymbolFails(
         return cusip is { Length: > 0 and <= MaxCusipLength } ? cusip : null;
     }
 
+    // From the start on, only proof that the number is the closed company's keeps a fail from the active
+    // listing: one of a third company can be its own, held by a duplicate of the company not merged yet.
     private static bool IsOwn(
         SymbolNumberHolder holder,
         DateOnly settledOn,
         EquityListingCompanySymbolStart start
     ) =>
         settledOn >= start.OwedBefore
-        && holder
-            is SymbolNumberHolder.Own
-                or SymbolNumberHolder.Shared
-                or SymbolNumberHolder.Nobody;
+            ? holder != SymbolNumberHolder.Closed
+            : holder == SymbolNumberHolder.Own;
 
     /// <summary>Stores the closed listing's rows and deletes the active listing's rows they replace.</summary>
     /// <param name="others">The file's records of the same symbol that are not this closed listing's.</param>

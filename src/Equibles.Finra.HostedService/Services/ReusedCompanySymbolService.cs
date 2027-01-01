@@ -60,6 +60,44 @@ public class ReusedCompanySymbolService
     }
 
     /// <summary>
+    /// Runs <see cref="Refresh"/> unless a check of this day was started already, by this worker or
+    /// another. A failed one is not repeated before the next day.
+    /// </summary>
+    /// <returns>The number of listings read, or null when nothing ran.</returns>
+    public async Task<int?> CheckDaily(CancellationToken cancellationToken)
+    {
+        var startedAt = _timeProvider.GetUtcNow().UtcDateTime;
+        var day = DateOnly.FromDateTime(startedAt);
+        var claimed = await _dbContext.Database.ExecuteSqlInterpolatedAsync(
+            $"""
+            INSERT INTO "CompanySymbolCheck" ("CheckedOn", "StartedAt", "Listings")
+            VALUES ({day}, {startedAt}, 0) ON CONFLICT ("CheckedOn") DO NOTHING
+            """,
+            cancellationToken
+        );
+        if (claimed == 0)
+            return null;
+        var listings = await Refresh(cancellationToken);
+        var finishedAt = _timeProvider.GetUtcNow().UtcDateTime;
+        await _dbContext
+            .Set<CompanySymbolCheck>()
+            .Where(check => check.CheckedOn == day)
+            .ExecuteUpdateAsync(
+                set =>
+                    set.SetProperty(check => check.Listings, listings)
+                        .SetProperty(check => check.FinishedAt, finishedAt),
+                cancellationToken
+            );
+        _logger.LogInformation(
+            "Reused company symbols ({Mode}): read {Listings} listings in {Seconds:F1} s",
+            _acts ? "acting" : "preview only",
+            listings,
+            (finishedAt - startedAt).TotalSeconds
+        );
+        return listings;
+    }
+
+    /// <summary>
     /// Derives every start again and stores, per listing, what becomes of the rows in question. With
     /// the setting on it also moves the proven short-volume, short-interest and weekly rows, and asks
     /// the fails import to read the archive again for the rest.
@@ -69,36 +107,24 @@ public class ReusedCompanySymbolService
     {
         // A symbol's numbers may be missing or cut short until then, and every start rests on them.
         if (!await FailsArchive.IsSettlementSweepComplete(_dbContext, cancellationToken))
-        {
-            _logger.LogInformation(
-                "Reused company symbols: waiting for the fails archive to be read through"
-            );
-            return await _dbContext
-                .Set<EquityListingCompanySymbolStart>()
-                .CountAsync(cancellationToken);
-        }
+            return 0;
 
         var symbols = await RefreshStarts(cancellationToken);
-        var totals = new Dictionary<(CompanySymbolDataset, CompanySymbolRowOutcome), int>();
-        foreach (var symbol in symbols)
+        var placed = (await Place(symbols, write: false, cancellationToken)).ToLookup(rows =>
+            rows.ListingId
+        );
+        await Store(symbols, placed, cancellationToken);
+        if (!_acts)
+            return symbols.Count;
+        foreach (
+            var symbol in symbols.Where(symbol =>
+                placed[symbol.Listing.EquityListingId].Any(rows => rows.Leaves && IsMovedHere(rows))
+            )
+        )
         {
             cancellationToken.ThrowIfCancellationRequested();
-            foreach (var rows in await Settle(symbol, cancellationToken))
-                totals[(rows.Dataset, rows.Outcome)] =
-                    totals.GetValueOrDefault((rows.Dataset, rows.Outcome)) + rows.Dates.Count;
+            await Act(symbol, cancellationToken);
         }
-        _logger.LogInformation(
-            "Reused company symbols ({Mode}): {Listings} listings, {Started} with a start; {Rows}",
-            _acts ? "done" : "would do",
-            symbols.Count,
-            symbols.Count(symbol => symbol.StartsOn != null),
-            string.Join(
-                ", ",
-                totals
-                    .OrderBy(entry => entry.Key)
-                    .Select(entry => $"{entry.Key.Item1} {entry.Key.Item2}: {entry.Value}")
-            )
-        );
         return symbols.Count;
     }
 
@@ -112,51 +138,40 @@ public class ReusedCompanySymbolService
         CancellationToken cancellationToken
     )
     {
-        var waiting = new HashSet<(Guid, string)>();
         if (!_acts || listings.Count == 0)
-            return waiting;
+            return new HashSet<(Guid, string)>();
         var asked = listings.ToHashSet();
         var symbols = (
             await ReusedCompanySymbols.Load(_dbContext, onlyListingId: null, cancellationToken)
         )
             .Where(symbol => asked.Contains(Key(symbol)))
             .ToList();
-        var archiveRead = await FailsArchive.IsSettlementSweepComplete(
-            _dbContext,
-            cancellationToken
-        );
-        foreach (var symbol in symbols)
-        {
-            if (!archiveRead)
-            {
-                waiting.Add(Key(symbol));
-                continue;
-            }
-            if (symbol.StartsOn == null)
-                continue;
-            var acting = await _dbContext
+        if (!await FailsArchive.IsSettlementSweepComplete(_dbContext, cancellationToken))
+            return symbols.Select(Key).ToHashSet();
+
+        var acting = (
+            await _dbContext
                 .Set<EquityListingCompanySymbolStart>()
-                .AnyAsync(
-                    start =>
-                        start.EquityListingId == symbol.Listing.EquityListingId
-                        && start.Ticker == symbol.Listing.ListedTicker
-                        && start.ConfirmedAt != null
-                        && start.OwedBefore == symbol.StartsOn,
-                    cancellationToken
-                );
-            if (
-                !acting
-                || (await Place(symbol, write: false, cancellationToken)).Any(rows =>
-                    IsMovedHere(rows.Dataset)
-                    && (
-                        rows.Leaves
-                        || rows.Outcome == CompanySymbolRowOutcome.ClosedListingUndecided
-                    )
-                )
+                .AsNoTracking()
+                .Where(start => start.ConfirmedAt != null && start.OwedBefore == start.StartsOn)
+                .ToListAsync(cancellationToken)
+        ).ToDictionary(start => (start.EquityListingId, start.Ticker), start => start.StartsOn);
+        var started = symbols.Where(symbol => symbol.StartsOn != null).ToList();
+        var settled = started
+            .Where(symbol => acting.GetValueOrDefault(Key(symbol)) == symbol.StartsOn)
+            .ToList();
+        var unmoved = (await Place(settled, write: false, cancellationToken))
+            .Where(rows =>
+                IsMovedHere(rows)
+                && (rows.Leaves || rows.Outcome == CompanySymbolRowOutcome.ClosedListingUndecided)
             )
-                waiting.Add(Key(symbol));
-        }
-        return waiting;
+            .Select(rows => rows.ListingId)
+            .ToHashSet();
+        return started
+            .Except(settled)
+            .Concat(settled.Where(symbol => unmoved.Contains(symbol.Listing.EquityListingId)))
+            .Select(Key)
+            .ToHashSet();
     }
 
     private static (Guid EquityListingId, string Ticker) Key(ReusedCompanySymbol symbol) =>
@@ -165,6 +180,8 @@ public class ReusedCompanySymbolService
     // The archive names the number of each fail, so the fails import moves those row by row instead.
     private static bool IsMovedHere(CompanySymbolDataset dataset) =>
         dataset != CompanySymbolDataset.FailsToDeliver;
+
+    private static bool IsMovedHere(PlacedSymbolRows rows) => IsMovedHere(rows.Dataset);
 
     // With the setting on, under the CUSIP identity lock besides the directory's: the fails import records
     // what it keeps from a listing under the same lock, so nothing is recorded on a start this refresh
@@ -185,12 +202,12 @@ public class ReusedCompanySymbolService
         var stored = await _dbContext
             .Set<EquityListingCompanySymbolStart>()
             .ToListAsync(cancellationToken);
+        var gone = new List<EquityListingCompanySymbolStart>();
         foreach (var start in stored)
         {
-            start.CheckedAt = now;
             if (!found.Remove((start.EquityListingId, start.Ticker), out var symbol))
             {
-                await Release(start, now, failsFloors, cancellationToken);
+                gone.Add(start);
                 continue;
             }
             Update(start, symbol, now);
@@ -201,13 +218,13 @@ public class ReusedCompanySymbolService
                 // read again once the setting is back on.
                 start.FailsReadCusips = [];
         }
+        await Release(gone, now, failsFloors, cancellationToken);
         foreach (var symbol in found.Values)
         {
             var start = new EquityListingCompanySymbolStart
             {
                 EquityListingId = symbol.Listing.EquityListingId,
                 Ticker = symbol.Listing.ListedTicker,
-                CheckedAt = now,
             };
             Update(start, symbol, now);
             // A start waits for a second refresh, and Update confirms one it finds unchanged.
@@ -242,15 +259,19 @@ public class ReusedCompanySymbolService
         }
         if (
             start.Unresolved != symbol.Unresolved
-            || start.HeldFrom != symbol.HeldFrom
+            || start.FirstOwnDay != symbol.FirstOwnDay
+            || start.QuestionedBefore != symbol.QuestionedBefore
             || !start.ProvenCusips.SequenceEqual(provenCusips)
         )
             start.RecordedAt = now;
         start.StartsOn = symbol.StartsOn;
         start.Unresolved = symbol.Unresolved;
         start.ClosedEquityListingId = symbol.ClosedListingId;
-        start.HeldFrom = symbol.HeldFrom;
-        start.ProvenCusips = provenCusips;
+        start.FirstOwnDay = symbol.FirstOwnDay;
+        start.QuestionedBefore = symbol.QuestionedBefore;
+        // A new list counts as a change even when it holds the same numbers.
+        if (!start.ProvenCusips.SequenceEqual(provenCusips))
+            start.ProvenCusips = provenCusips;
     }
 
     private static List<string> ProvenCusips(ReusedCompanySymbol symbol) =>
@@ -292,46 +313,60 @@ public class ReusedCompanySymbolService
             readFrom = start.OwedBefore;
         if (readFrom is { } first)
             LowerFailsFloor(failsFloors, start.Ticker, first);
-        start.FailsReadCusips = ProvenCusips(symbol);
+        if (!start.FailsReadCusips.SequenceEqual(start.ProvenCusips))
+            start.FailsReadCusips = [.. start.ProvenCusips];
         start.OwedBefore = startsOn;
     }
 
-    // A listing whose symbol is no longer a reused one. While the setting is off nothing may be reopened,
-    // so a start that owes dates stays until it can pay. One on a listing that retired waits unchanged:
-    // the imports map active listings only, so they could not file its dates again.
+    // The starts of listings whose symbol is no longer a reused one. While the setting is off nothing may
+    // be reopened, so one that owes dates stays until it can pay. One on a listing that retired waits
+    // unchanged: the imports map active listings only, so they could not file its dates again.
     private async Task Release(
-        EquityListingCompanySymbolStart start,
+        IReadOnlyCollection<EquityListingCompanySymbolStart> starts,
         DateTime now,
         Dictionary<string, DateTime> failsFloors,
         CancellationToken cancellationToken
     )
     {
-        var listed = await _dbContext
-            .Set<EquityListing>()
-            .AnyAsync(
-                listing =>
-                    listing.Id == start.EquityListingId
-                    && listing.Active
-                    && listing.DelistedOn == null,
-                cancellationToken
-            );
-        await RowsOf(start.EquityListingId, start.Ticker).ExecuteDeleteAsync(cancellationToken);
-        if (start.OwedBefore != null && !listed)
+        if (starts.Count == 0)
             return;
-        if (start.OwedBefore is { } owed)
+        var listingIds = starts.Select(start => start.EquityListingId).ToList();
+        var listed = (
+            await _dbContext
+                .Set<EquityListing>()
+                .Where(listing =>
+                    listingIds.Contains(listing.Id) && listing.Active && listing.DelistedOn == null
+                )
+                .Select(listing => listing.Id)
+                .ToListAsync(cancellationToken)
+        ).ToHashSet();
+        foreach (var start in starts)
         {
-            start.StartsOn = null;
-            if (!_acts)
+            await _dbContext
+                .Set<EquityListingCompanySymbolRows>()
+                .Where(rows =>
+                    rows.EquityListingId == start.EquityListingId && rows.Ticker == start.Ticker
+                )
+                .ExecuteDeleteAsync(cancellationToken);
+            if (start.OwedBefore is not { } owedBefore)
             {
-                if (start.Unresolved != CompanySymbolUnresolvedReason.NoLongerReused)
-                    start.RecordedAt = now;
-                start.Unresolved = CompanySymbolUnresolvedReason.NoLongerReused;
-                start.ConfirmedAt = null;
-                return;
+                _dbContext.Remove(start);
+                continue;
             }
-            await Reopen(start, owed, now, failsFloors, cancellationToken);
+            if (!listed.Contains(start.EquityListingId))
+                continue;
+            start.StartsOn = null;
+            if (_acts)
+            {
+                await Reopen(start, owedBefore, now, failsFloors, cancellationToken);
+                _dbContext.Remove(start);
+                continue;
+            }
+            if (start.Unresolved != CompanySymbolUnresolvedReason.NoLongerReused)
+                start.RecordedAt = now;
+            start.Unresolved = CompanySymbolUnresolvedReason.NoLongerReused;
+            start.ConfirmedAt = null;
         }
-        _dbContext.Remove(start);
     }
 
     // From the start's new value, or from the first date it kept from the listing when it is gone.
@@ -343,6 +378,8 @@ public class ReusedCompanySymbolService
         CancellationToken cancellationToken
     )
     {
+        // The limit a fund's start has too: dates the imports refused before the first one whose rows left
+        // the listing stay unread when the start goes. They never had a row, and no record names them.
         var from =
             start.StartsOn
             ?? start.WithdrawnFrom
@@ -388,32 +425,23 @@ public class ReusedCompanySymbolService
             floors[name] = floor;
     }
 
-    // One listing at a time, in a transaction that keeps the directory still. With the setting on, the
-    // CUSIP identity lock keeps the numbers still too, and the issuer rows the writers that hold only
-    // those, in the order every writer of several takes them; everything is then read again under them,
-    // and a listing whose closed companies changed meanwhile is only listed.
-    private async Task<IReadOnlyList<PlacedSymbolRows>> Settle(
-        ReusedCompanySymbol expected,
-        CancellationToken cancellationToken
-    )
+    // One listing at a time, in a transaction that keeps the directory still, its numbers with the CUSIP
+    // identity lock, and the writers that hold only the issuer rows, in the order every writer of several
+    // takes them. Everything is then read again, and a listing whose start or closed companies changed
+    // meanwhile waits for the next day.
+    private async Task Act(ReusedCompanySymbol expected, CancellationToken cancellationToken)
     {
         await using var transaction = await _issuers.BeginDirectoryIdentityHold(cancellationToken);
-        var symbol = expected;
-        var write = false;
-        if (_acts && expected.StartsOn != null)
-        {
-            await _issuers.BeginCusipIdentityWrite(cancellationToken);
-            var locked = IssuersOf(expected);
-            await _issuers.LockIssuersForNoKeyUpdate(locked, cancellationToken);
-            symbol = (
-                await ReusedCompanySymbols.Load(
-                    _dbContext,
-                    expected.Listing.EquityListingId,
-                    cancellationToken
-                )
-            ).SingleOrDefault(found => Key(found) == Key(expected));
-            write = symbol?.StartsOn != null && !IssuersOf(symbol).Except(locked).Any();
-        }
+        await _issuers.BeginCusipIdentityWrite(cancellationToken);
+        var locked = IssuersOf(expected);
+        await _issuers.LockIssuersForNoKeyUpdate(locked, cancellationToken);
+        var symbol = (
+            await ReusedCompanySymbols.Load(
+                _dbContext,
+                expected.Listing.EquityListingId,
+                cancellationToken
+            )
+        ).SingleOrDefault(found => Key(found) == Key(expected));
         var start = await _dbContext
             .Set<EquityListingCompanySymbolStart>()
             .SingleOrDefaultAsync(
@@ -422,29 +450,34 @@ public class ReusedCompanySymbolService
                     && row.Ticker == expected.Listing.ListedTicker,
                 cancellationToken
             );
-        if (symbol == null || start == null)
-            return [];
         // A row taken before its date is recorded as owed could not be returned.
-        write &= start.ConfirmedAt != null && start.OwedBefore == symbol.StartsOn;
+        if (
+            symbol?.StartsOn == null
+            || IssuersOf(symbol).Except(locked).Any()
+            || start?.ConfirmedAt == null
+            || start.StartsOn != symbol.StartsOn
+            || start.OwedBefore != symbol.StartsOn
+        )
+            return;
 
-        var placed = await Place(symbol, write, cancellationToken);
-        if (write)
-            Count(start, placed.Where(rows => rows.Leaves && IsMovedHere(rows.Dataset)).ToList());
+        var placed = await Place([symbol], write: true, cancellationToken);
+        Count(start, placed.Where(rows => rows.Leaves && IsMovedHere(rows)).ToList());
+        await _dbContext.SaveChangesAsync(cancellationToken);
         await Store(
-            symbol,
-            write ? placed.Where(rows => !rows.Leaves || !IsMovedHere(rows.Dataset)) : placed,
+            [symbol],
+            placed
+                .Where(rows => !rows.Leaves || !IsMovedHere(rows))
+                .ToLookup(rows => rows.ListingId),
             cancellationToken
         );
-        await _dbContext.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
         _dbContext.ChangeTracker.Clear();
-        return placed;
     }
 
     private static List<Guid> IssuersOf(ReusedCompanySymbol symbol) =>
         [
             symbol.Listing.EquityIssuerId,
-            .. symbol.Proven.Select(number => number.ClosedIssuerId).OfType<Guid>().Distinct(),
+            .. symbol.Proven.Select(number => number.Closed.EquityIssuerId).Distinct(),
         ];
 
     private static void Count(
@@ -455,8 +488,8 @@ public class ReusedCompanySymbolService
         if (taken.Count == 0)
             return;
         int Rows(CompanySymbolRowOutcome outcome) =>
-            taken.Where(rows => rows.Outcome == outcome).Sum(rows => rows.Dates.Count);
-        var first = taken.Min(rows => rows.Dates[0]);
+            taken.Where(rows => rows.Outcome == outcome).Sum(rows => rows.Count);
+        var first = taken.Min(rows => rows.FirstOn);
         if (!(start.WithdrawnFrom <= first))
             start.WithdrawnFrom = first;
         start.MovedRows += Rows(CompanySymbolRowOutcome.Moves);
@@ -464,88 +497,122 @@ public class ReusedCompanySymbolService
         start.ConflictingDuplicates += Rows(CompanySymbolRowOutcome.ConflictingDuplicate);
     }
 
+    // Each dataset reads the rows of every listing at once.
     private async Task<List<PlacedSymbolRows>> Place(
-        ReusedCompanySymbol symbol,
+        IReadOnlyCollection<ReusedCompanySymbol> symbols,
         bool write,
         CancellationToken cancellationToken
     )
     {
-        var spans = symbol
-            .Numbers.Select(number => new FailToDeliverCusipSpan
-            {
-                Cusip = number.Cusip,
-                FirstSettledOn = number.FirstSettledOn,
-                LastSettledOn = number.LastSettledOn,
-            })
-            .ToList();
-        var destinations = new Dictionary<Guid, DestinationStarts>();
-        if (symbol.StartsOn != null)
-            foreach (
-                var listingId in symbol
-                    .Proven.Select(number => number.ClosedListingId)
-                    .OfType<Guid>()
-                    .Distinct()
-            )
-                destinations[listingId] = await _destinations.Load(
-                    listingId,
-                    symbol.Listing.ListedTicker,
-                    spans,
-                    cancellationToken
-                );
-        var plan = new CompanySymbolRowPlan(symbol, destinations);
+        if (symbols.Count == 0)
+            return [];
+        var closed =
+            new Dictionary<
+                Guid,
+                (string Ticker, IReadOnlyCollection<FailToDeliverCusipSpan> Spans)
+            >();
+        foreach (var symbol in symbols.Where(symbol => symbol.StartsOn != null))
+        {
+            List<FailToDeliverCusipSpan> spans =
+            [
+                .. symbol.Numbers.Select(number => new FailToDeliverCusipSpan
+                {
+                    Cusip = number.Cusip,
+                    FirstSettledOn = number.FirstSettledOn,
+                    LastSettledOn = number.LastSettledOn,
+                }),
+            ];
+            foreach (var number in symbol.Proven)
+                closed[number.Closed.ListingId] = (symbol.Listing.ListedTicker, spans);
+        }
+        var starts = await _destinations.LoadClosed(closed, cancellationToken);
         // The fails import goes by each row's own number, whatever the closed listing's starts say.
-        var failsPlan = new CompanySymbolRowPlan(
-            symbol,
-            destinations.Keys.ToDictionary(listingId => listingId, _ => new DestinationStarts())
+        var admitting = starts.Keys.ToDictionary(
+            listingId => listingId,
+            _ => new DestinationStarts()
         );
         var placed = new List<PlacedSymbolRows>();
         foreach (var dataset in _datasets)
+        {
+            var moves = IsMovedHere(dataset.Dataset);
             placed.AddRange(
-                IsMovedHere(dataset.Dataset)
-                    ? await dataset.Place(plan, write, cancellationToken)
-                    : await dataset.Place(failsPlan, write: false, cancellationToken)
+                await dataset.Place(
+                    [
+                        .. symbols.Select(symbol => new CompanySymbolRowPlan(
+                            symbol,
+                            symbol.StartsOn == null ? NoDestinations
+                                : moves ? starts
+                                : admitting
+                        )),
+                    ],
+                    write && moves,
+                    cancellationToken
+                )
             );
+        }
         return placed;
     }
 
-    private IQueryable<EquityListingCompanySymbolRows> RowsOf(Guid listingId, string ticker) =>
-        _dbContext
-            .Set<EquityListingCompanySymbolRows>()
-            .Where(rows => rows.EquityListingId == listingId && rows.Ticker == ticker);
+    private static readonly Dictionary<Guid, DestinationStarts> NoDestinations = [];
 
-    // Written only when something changed, so a repeated refresh leaves the preview as it is.
+    // Writes only what differs, so a listing nothing changed for is not written again.
     private async Task Store(
-        ReusedCompanySymbol symbol,
-        IEnumerable<PlacedSymbolRows> placed,
+        IReadOnlyCollection<ReusedCompanySymbol> symbols,
+        ILookup<Guid, PlacedSymbolRows> placed,
         CancellationToken cancellationToken
     )
     {
-        var (listingId, ticker) = Key(symbol);
-        var stored = (await RowsOf(listingId, ticker).ToListAsync(cancellationToken)).ToLookup(
-            rows => (rows.Dataset, rows.Outcome, rows.ClosedEquityListingId)
-        );
-        var kept = new HashSet<Guid>();
-        foreach (var rows in placed)
+        var listingIds = symbols.Select(symbol => symbol.Listing.EquityListingId).ToList();
+        // A listing merged away since its start was stored took its preview along.
+        await using var transaction = await _issuers.BeginDirectoryIdentityHold(cancellationToken);
+        var held = (
+            await _dbContext
+                .Set<EquityListingCompanySymbolStart>()
+                .Where(start => listingIds.Contains(start.EquityListingId))
+                .Select(start => new { start.EquityListingId, start.Ticker })
+                .ToListAsync(cancellationToken)
+        )
+            .Select(start => (start.EquityListingId, start.Ticker))
+            .ToHashSet();
+        var stored = (
+            await _dbContext
+                .Set<EquityListingCompanySymbolRows>()
+                .Where(rows => listingIds.Contains(rows.EquityListingId))
+                .ToListAsync(cancellationToken)
+        ).ToLookup(rows => (rows.EquityListingId, rows.Ticker));
+        foreach (var key in symbols.Select(Key).Where(held.Contains))
         {
-            var same = stored[(rows.Dataset, rows.Outcome, rows.ClosedListingId)].FirstOrDefault();
-            if (same == null)
+            var kept = new HashSet<Guid>();
+            foreach (var found in placed[key.EquityListingId])
             {
-                same = new EquityListingCompanySymbolRows
+                var rows = stored[key]
+                    .FirstOrDefault(each =>
+                        each.Dataset == found.Dataset
+                        && each.Outcome == found.Outcome
+                        && each.ClosedEquityListingId == found.ClosedListingId
+                    );
+                if (rows == null)
                 {
-                    EquityListingId = listingId,
-                    Ticker = ticker,
-                    Dataset = rows.Dataset,
-                    Outcome = rows.Outcome,
-                    ClosedEquityListingId = rows.ClosedListingId,
-                };
-                _dbContext.Add(same);
+                    rows = new EquityListingCompanySymbolRows
+                    {
+                        EquityListingId = key.EquityListingId,
+                        Ticker = key.Ticker,
+                        Dataset = found.Dataset,
+                        Outcome = found.Outcome,
+                        ClosedEquityListingId = found.ClosedListingId,
+                    };
+                    _dbContext.Add(rows);
+                }
+                rows.FirstOn = found.FirstOn;
+                rows.LastOn = found.LastOn;
+                rows.RowCount = found.Count;
+                kept.Add(rows.Id);
             }
-            if (!same.Dates.SequenceEqual(rows.Dates))
-                same.Dates = [.. rows.Dates];
-            kept.Add(same.Id);
+            _dbContext.RemoveRange(stored[key].Where(rows => !kept.Contains(rows.Id)));
         }
-        _dbContext.RemoveRange(
-            stored.SelectMany(group => group).Where(rows => !kept.Contains(rows.Id))
-        );
+        await _dbContext.SaveChangesAsync(cancellationToken);
+        if (transaction != null)
+            await transaction.CommitAsync(cancellationToken);
+        _dbContext.ChangeTracker.Clear();
     }
 }

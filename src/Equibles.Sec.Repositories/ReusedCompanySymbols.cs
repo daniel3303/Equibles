@@ -76,6 +76,25 @@ public static class ReusedCompanySymbols
                 .Where(claim => issuerIds.Contains(claim.EquityIssuerId))
                 .ToListAsync(cancellationToken)
         ).ToLookup(claim => claim.EquityIssuerId, claim => claim.Cusip);
+        var listingIds = active.Select(listing => listing.EquityListingId).ToArray();
+        // Another module owns the prices, so they are read by name.
+        var firstPrices = await dbContext
+            .Database.SqlQuery<ListingFirstTradingDay>(
+                $"""
+                SELECT listing.id AS "EquityListingId", price."Date" AS "FirstTradedOn"
+                FROM unnest({listingIds}::uuid[]) AS listing(id)
+                CROSS JOIN LATERAL (
+                    SELECT p."Date" FROM "EquityDailyStockPrice" AS p
+                    WHERE p."EquityListingId" = listing.id
+                    ORDER BY p."Date" LIMIT 1
+                ) AS price
+                """
+            )
+            .ToDictionaryAsync(
+                day => day.EquityListingId,
+                day => (DateOnly?)day.FirstTradedOn,
+                cancellationToken
+            );
 
         return active.ConvertAll(listing =>
             CompanySymbolStartRule.Derive(
@@ -83,26 +102,25 @@ public static class ReusedCompanySymbols
                 spans[TickerNormalizer.ArchiveSymbol(listing.ListedTicker)]
                     .Select(span =>
                     {
-                        var (holder, closedListingId, closedIssuerId) = holders.Of(
-                            listing,
-                            span.Cusip
-                        );
+                        var (holder, closed) = holders.Of(listing, span.Cusip);
                         return new CompanySymbolNumber(
                             span.Cusip,
                             span.FirstSettledOn,
                             span.LastSettledOn,
                             holder,
-                            closedListingId,
-                            closedIssuerId
+                            closed
                         );
                     })
                     .ToList(),
-                activeCusips[listing.EquityIssuerId]
+                activeCusips[listing.EquityIssuerId],
+                firstPrices.GetValueOrDefault(listing.EquityListingId),
+                holders.LastDelistedOn(listing)
             )
         );
     }
 
     /// <summary>What says whose each of the numbers is, for listings with the given symbols.</summary>
+    /// <param name="cusips">In upper case, as every writer stores them, so that the indexes serve.</param>
     public static async Task<SymbolNumberHolders> LoadHolders(
         DbContext dbContext,
         IEnumerable<string> tickers,
@@ -123,7 +141,7 @@ public static class ReusedCompanySymbols
                 listing.Ticker,
                 listing.Security.EquityIssuerId,
                 listing.Id,
-                Delisted = listing.DelistedOn != null,
+                listing.DelistedOn,
             })
             .ToListAsync(cancellationToken);
         return new SymbolNumberHolders(
@@ -132,17 +150,15 @@ public static class ReusedCompanySymbols
                 claim => claim.EquityIssuerId,
                 StringComparer.Ordinal
             ),
-            spelled
-                .GroupBy(listing => listing.Ticker, StringComparer.Ordinal)
-                .ToDictionary(
-                    group => group.Key,
-                    group =>
-                        group.ToLookup(
-                            listing => listing.EquityIssuerId,
-                            listing => new SpelledListing(listing.Id, listing.Delisted)
-                        ),
-                    StringComparer.Ordinal
-                )
+            spelled.ToLookup(
+                listing => listing.Ticker,
+                listing => new SpelledListing(
+                    listing.Id,
+                    listing.EquityIssuerId,
+                    listing.DelistedOn
+                ),
+                StringComparer.Ordinal
+            )
         );
     }
 
@@ -157,7 +173,7 @@ public static class ReusedCompanySymbols
             .Where(security => security.Cusip != null)
             .Select(security => new CusipClaim
             {
-                Cusip = security.Cusip.ToUpper(),
+                Cusip = security.Cusip,
                 EquityIssuerId = security.EquityIssuerId,
             })
             .Concat(
@@ -165,7 +181,7 @@ public static class ReusedCompanySymbols
                     .Set<EquityIssuerCusipAlias>()
                     .Select(alias => new CusipClaim
                     {
-                        Cusip = alias.Cusip.ToUpper(),
+                        Cusip = alias.Cusip,
                         EquityIssuerId = alias.EquityIssuerId,
                     })
             )
@@ -174,7 +190,7 @@ public static class ReusedCompanySymbols
                     .Set<EquityListingCusipEvidence>()
                     .Select(evidence => new CusipClaim
                     {
-                        Cusip = evidence.Cusip.ToUpper(),
+                        Cusip = evidence.Cusip,
                         EquityIssuerId = evidence.EquityIssuerId,
                     })
             )
@@ -184,7 +200,7 @@ public static class ReusedCompanySymbols
                     .Where(retired => retired.Cusip != null)
                     .Select(retired => new CusipClaim
                     {
-                        Cusip = retired.Cusip.ToUpper(),
+                        Cusip = retired.Cusip,
                         EquityIssuerId = retired.EquityIssuerId,
                     })
             );

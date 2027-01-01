@@ -1,3 +1,4 @@
+using System.Data.Common;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.Finra.Data.Models;
 using Equibles.Finra.HostedService.Services;
@@ -5,6 +6,8 @@ using Equibles.IntegrationTests.Helpers;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.Repositories;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
+using NSubstitute;
 using Xunit;
 using static Equibles.IntegrationTests.Finra.CompanySymbolSeed;
 using Table = Equibles.IntegrationTests.Finra.FundSymbolSeed.Table;
@@ -74,9 +77,21 @@ public class ReusedCompanySymbolServiceTests(ParadeDbFixture fixture) : ParadeDb
             .AsNoTracking()
             .SingleOrDefaultAsync(row => row.EquityListingId == _active.Id);
 
-    private async Task<
-        List<(CompanySymbolRowOutcome Outcome, Guid? Closed, DateOnly Date)>
-    > Preview(Table table)
+    private sealed record Range(
+        CompanySymbolRowOutcome Outcome,
+        Guid? Closed,
+        DateOnly First,
+        DateOnly Last,
+        int Count
+    );
+
+    private static Range One(
+        CompanySymbolRowOutcome outcome,
+        DateOnly date,
+        EquityListing closed = null
+    ) => new(outcome, closed?.Id, date, date, 1);
+
+    private async Task<List<Range>> Preview(Table table)
     {
         var dataset = table switch
         {
@@ -85,15 +100,17 @@ public class ReusedCompanySymbolServiceTests(ParadeDbFixture fixture) : ParadeDb
             Table.OffExchangeVolume => CompanySymbolDataset.OffExchangeVolume,
             _ => CompanySymbolDataset.FailsToDeliver,
         };
-        var rows = await DbContext
+        return await DbContext
             .Set<EquityListingCompanySymbolRows>()
-            .AsNoTracking()
             .Where(row => row.EquityListingId == _active.Id && row.Dataset == dataset)
+            .Select(row => new Range(
+                row.Outcome,
+                row.ClosedEquityListingId,
+                row.FirstOn,
+                row.LastOn,
+                row.RowCount
+            ))
             .ToListAsync();
-        return rows.SelectMany(row =>
-                row.Dates.Select(date => (row.Outcome, row.ClosedEquityListingId, date))
-            )
-            .ToList();
     }
 
     private Task<List<(Guid Listing, string Ticker, DateOnly Date, long Figure)>> Rows(
@@ -131,7 +148,8 @@ public class ReusedCompanySymbolServiceTests(ParadeDbFixture fixture) : ParadeDb
         start.Unresolved.Should().BeNull();
         start.ClosedEquityListingId.Should().Be(_closed.Id);
         start.ProvenCusips.Should().Equal(ClosedCusip);
-        start.HeldFrom.Should().Be(HeldFrom);
+        start.FirstOwnDay.Should().Be(HeldFrom);
+        start.QuestionedBefore.Should().Be(StartsOn);
         start.ConfirmedAt.Should().NotBeNull();
         start.OwedBefore.Should().BeNull();
         start.WithdrawnFrom.Should().BeNull();
@@ -139,60 +157,116 @@ public class ReusedCompanySymbolServiceTests(ParadeDbFixture fixture) : ParadeDb
         foreach (var table in Enum.GetValues<Table>())
             (await Preview(table))
                 .Should()
-                .BeEquivalentTo(
-                    new (CompanySymbolRowOutcome, Guid?, DateOnly)[]
-                    {
-                        (CompanySymbolRowOutcome.Moves, _closed.Id, InSpan),
-                        (CompanySymbolRowOutcome.IdenticalDuplicate, _closed.Id, InSpan.AddDays(7)),
-                        (
-                            CompanySymbolRowOutcome.ConflictingDuplicate,
-                            _closed.Id,
-                            InSpan.AddDays(14)
-                        ),
-                        (CompanySymbolRowOutcome.NoNumber, null, BeforeSpan),
-                        (CompanySymbolRowOutcome.BetweenHolders, null, Between),
-                    }
-                );
+                .BeEquivalentTo([
+                    One(CompanySymbolRowOutcome.Moves, InSpan, _closed),
+                    One(CompanySymbolRowOutcome.IdenticalDuplicate, InSpan.AddDays(7), _closed),
+                    One(CompanySymbolRowOutcome.ConflictingDuplicate, InSpan.AddDays(14), _closed),
+                    One(CompanySymbolRowOutcome.NoNumber, BeforeSpan),
+                ]);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SettingOff_ARepeatedRun_WritesNothing(bool resolved)
+    {
+        await Seed(closedCusip: resolved ? ClosedCusip : "900000208");
+        foreach (var table in Enum.GetValues<Table>())
+            SeedOneRowOfEachKind(table);
+        await Save();
+        // The second run confirms a start the first one found.
+        await Run(acts: false, times: 2);
+        (await Start()).StartsOn.HasValue.Should().Be(resolved);
+        var before = await Findings(DbContext);
+
+        await Run(acts: false);
+
+        (await Findings(DbContext)).Should().Be(before);
+
+        Row(DbContext, Table.DailyShortVolume, _active.Id, InSpan.AddDays(1));
+        await Save();
+        await Run(acts: false);
+
+        (await Findings(DbContext)).Should().NotBe(before, "a new row is listed");
+    }
+
+    private sealed class CommandCounter : DbCommandInterceptor
+    {
+        public int Count { get; private set; }
+
+        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+            DbCommand command,
+            CommandEventData eventData,
+            InterceptionResult<DbDataReader> result,
+            CancellationToken cancellationToken = default
+        )
+        {
+            Count++;
+            return ValueTask.FromResult(result);
+        }
+
+        public override ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(
+            DbCommand command,
+            CommandEventData eventData,
+            InterceptionResult<int> result,
+            CancellationToken cancellationToken = default
+        )
+        {
+            Count++;
+            return ValueTask.FromResult(result);
+        }
+    }
+
+    private async Task<int> StatementsOfARun()
+    {
+        var counter = new CommandCounter();
+        await using var db = Fixture.CreateDbContext(builder => builder.AddInterceptors(counter));
+        await Service(db, acts: false).Refresh(CancellationToken.None);
+        return counter.Count;
     }
 
     [Fact]
-    public async Task SettingOff_ARepeatedRun_LeavesThePreviewAsItIs()
+    public async Task SettingOff_MoreListings_TakeNoMoreStatements()
     {
         await Seed();
         SeedOneRowOfEachKind(Table.DailyShortVolume);
         await Save();
         await Run(acts: false, times: 2);
-        var start = await Start();
-        var rows = await DbContext
-            .Set<EquityListingCompanySymbolRows>()
-            .AsNoTracking()
-            .OrderBy(row => row.Id)
-            .ToListAsync();
-
-        await Run(acts: false);
-
-        (await Start())
-            .Should()
-            .BeEquivalentTo(
-                start,
-                options =>
-                    options
-                        .Excluding(row => row.Listing)
-                        .Excluding(row => row.ClosedListing)
-                        .Excluding(row => row.CheckedAt)
+        var forOne = await StatementsOfARun();
+        for (var each = 0; each < 3; each++)
+        {
+            var ticker = "MORE" + (char)('A' + each);
+            var closed = Equibles.TestSupport.EquityIssuerSeed.Create(
+                Cik: "000098100" + each,
+                Ticker: ticker,
+                Name: "Sample Closed " + ticker,
+                Active: false,
+                DelistedOn: DelistedOn,
+                Cusip: $"20000{each}10{each}"
             );
-        (
-            await DbContext
-                .Set<EquityListingCompanySymbolRows>()
-                .AsNoTracking()
-                .OrderBy(row => row.Id)
-                .ToListAsync()
-        )
-            .Should()
-            .BeEquivalentTo(
-                rows,
-                options => options.Excluding(row => row.Listing).Excluding(row => row.ClosedListing)
+            var active = Equibles.TestSupport.EquityIssuerSeed.Create(
+                Cik: "000098200" + each,
+                Ticker: ticker,
+                Name: "Sample New " + ticker
             );
+            DbContext.AddRange(closed, active);
+            DbContext.Add(
+                new FailToDeliverCusipSpan
+                {
+                    Cusip = $"20000{each}10{each}",
+                    Symbol = ticker,
+                    FirstSettledOn = FirstSettledOn,
+                    LastSettledOn = LastSettledOn,
+                }
+            );
+            foreach (var table in Enum.GetValues<Table>())
+                Row(DbContext, table, active.Presentation.Listing.Id, InSpan, 7, ticker);
+        }
+        await Save();
+        await Run(acts: false, times: 2);
+        (await DbContext.Set<EquityListingCompanySymbolStart>().CountAsync()).Should().Be(4);
+
+        (await StatementsOfARun()).Should().Be(forOne);
     }
 
     [Theory]
@@ -228,15 +302,7 @@ public class ReusedCompanySymbolServiceTests(ParadeDbFixture fixture) : ParadeDb
         acted.MovedRows.Should().Be(1);
         acted.IdenticalDuplicates.Should().Be(1);
         acted.ConflictingDuplicates.Should().Be(1);
-        (await Preview(table))
-            .Should()
-            .BeEquivalentTo(
-                new (CompanySymbolRowOutcome, Guid?, DateOnly)[]
-                {
-                    (CompanySymbolRowOutcome.NoNumber, null, BeforeSpan),
-                    (CompanySymbolRowOutcome.BetweenHolders, null, Between),
-                }
-            );
+        (await Preview(table)).Should().Equal(One(CompanySymbolRowOutcome.NoNumber, BeforeSpan));
 
         var after = await EveryOtherTable(DbContext);
         await Run(acts: true);
@@ -246,30 +312,91 @@ public class ReusedCompanySymbolServiceTests(ParadeDbFixture fixture) : ParadeDb
             .Should()
             .BeEquivalentTo(
                 acted,
-                options =>
-                    options
-                        .Excluding(row => row.Listing)
-                        .Excluding(row => row.ClosedListing)
-                        .Excluding(row => row.CheckedAt)
+                options => options.Excluding(row => row.Listing).Excluding(row => row.ClosedListing)
             );
     }
 
-    // The recorded delisting date finds the closed listing and says nothing about its last row.
+    // Delisted on 31 January; its number fails on until 31 May; the new company trades from 1 March and
+    // first fails on 1 July, or never. Every date below is a Monday.
     [Theory]
-    [InlineData(1)]
-    [InlineData(120)]
-    public async Task OldNumberSettlesOnAfterTheDelisting_ItsLastDayStillMoves(int daysAfter)
+    [InlineData(Table.DailyShortVolume, true)]
+    [InlineData(Table.DailyShortVolume, false)]
+    [InlineData(Table.ShortInterest, true)]
+    [InlineData(Table.ShortInterest, false)]
+    [InlineData(Table.OffExchangeVolume, true)]
+    [InlineData(Table.OffExchangeVolume, false)]
+    public async Task OldNumberFailsOnWhileTheNewCompanyTrades_ItsOwnRowsNeverMove(
+        Table table,
+        bool ownNumberSettled
+    )
     {
-        await Seed(delistedOn: LastSettledOn.AddDays(-daysAfter));
-        Row(DbContext, Table.DailyShortVolume, _active.Id, LastSettledOn, 7);
+        _active = ActiveCompany(DbContext);
+        _closed = ClosedCompany(DbContext, new(2021, 1, 31));
+        Settled(DbContext, ClosedCusip, FirstSettledOn, new(2021, 5, 31));
+        if (ownNumberSettled)
+            Settled(DbContext, ActiveCusip, new(2021, 7, 1), new(2024, 5, 1));
+        Price(DbContext, _active.Id, new(2021, 3, 1));
+        Price(DbContext, _active.Id, new(2021, 3, 2));
+        FundSymbolSeed.ArchiveRead(DbContext);
+        DateOnly proven = new(2021, 1, 25);
+        DateOnly unresolved = new(2021, 2, 8);
+        DateOnly[] own = [new(2021, 3, 1), new(2021, 4, 12), new(2021, 5, 24), new(2021, 6, 7)];
+        foreach (var date in own.Concat([proven, unresolved]))
+            Row(DbContext, table, _active.Id, date, 7);
         await Save();
 
+        await Run(acts: false);
+        var preview = await Preview(table);
         await Run(acts: true, times: 2);
 
-        (await Start()).StartsOn.Should().Be(LastSettledOn.AddDays(1));
-        (await Rows(Table.DailyShortVolume))
+        preview
             .Should()
-            .Equal((_closed.Id, Ticker, LastSettledOn, 7L));
+            .BeEquivalentTo([
+                One(CompanySymbolRowOutcome.Moves, proven, _closed),
+                One(CompanySymbolRowOutcome.AfterDelisting, unresolved),
+            ]);
+        var start = await Start();
+        start.StartsOn.Should().Be(new DateOnly(2021, 3, 1));
+        start.FirstOwnDay.Should().Be(new DateOnly(2021, 3, 1));
+        (await Rows(table))
+            .Should()
+            .BeEquivalentTo([
+                (_closed.Id, Ticker, proven, 7L),
+                (_active.Id, Ticker, unresolved, 7L),
+                .. own.Select(date => (_active.Id, Ticker, date, 7L)),
+            ]);
+        (await Preview(table))
+            .Should()
+            .Equal(One(CompanySymbolRowOutcome.AfterDelisting, unresolved));
+    }
+
+    [Fact]
+    public async Task TheNewCompanyTradedBeforeTheDelisting_IsListedAndUntouched()
+    {
+        await Seed();
+        Price(DbContext, _active.Id, DelistedOn);
+
+        await NothingMoves(CompanySymbolUnresolvedReason.Overlap);
+
+        (await Start()).FirstOwnDay.Should().Be(DelistedOn);
+    }
+
+    // The price feed can reach back later: what it shows then counts.
+    [Fact]
+    public async Task AnEarlierPriceArrives_MovesTheStartOrLiftsIt()
+    {
+        await Seed();
+        await Run(acts: true, times: 2);
+        (await Start()).OwedBefore.Should().Be(StartsOn);
+
+        Price(DbContext, _active.Id, DelistedOn);
+        await Save();
+        await Run(acts: true);
+
+        var start = await Start();
+        start.StartsOn.Should().BeNull();
+        start.Unresolved.Should().Be(CompanySymbolUnresolvedReason.Overlap);
+        start.OwedBefore.Should().BeNull();
     }
 
     // Each case ends without a start, so neither the check nor an enabled pass may touch a row.
@@ -298,7 +425,7 @@ public class ReusedCompanySymbolServiceTests(ParadeDbFixture fixture) : ParadeDb
 
         (await Preview(Table.FailToDeliver))
             .Should()
-            .Equal((CompanySymbolRowOutcome.NoStart, null, InSpan));
+            .Equal(One(CompanySymbolRowOutcome.NoStart, InSpan));
     }
 
     [Fact]
@@ -315,7 +442,7 @@ public class ReusedCompanySymbolServiceTests(ParadeDbFixture fixture) : ParadeDb
         foreach (var table in Enum.GetValues<Table>())
             (await Preview(table))
                 .Should()
-                .Equal((CompanySymbolRowOutcome.UnknownNumber, null, InSpan));
+                .Equal(One(CompanySymbolRowOutcome.UnknownNumber, InSpan));
     }
 
     [Fact]
@@ -410,9 +537,7 @@ public class ReusedCompanySymbolServiceTests(ParadeDbFixture fixture) : ParadeDb
                 (_active.Id, Ticker, InSpan, 7L),
                 (_closed.Id, Ticker, InSpan.AddDays(7), 8L),
             ]);
-        (await Preview(table))
-            .Should()
-            .Equal((CompanySymbolRowOutcome.SeveralNumbers, null, InSpan));
+        (await Preview(table)).Should().Equal(One(CompanySymbolRowOutcome.SeveralNumbers, InSpan));
     }
 
     [Theory]
@@ -491,7 +616,7 @@ public class ReusedCompanySymbolServiceTests(ParadeDbFixture fixture) : ParadeDb
             .BeEquivalentTo([(_closed.Id, Ticker, whole, 7L), (_active.Id, Ticker, cut, 8L)]);
         (await Preview(Table.OffExchangeVolume))
             .Should()
-            .Equal((CompanySymbolRowOutcome.PartOfWeek, null, cut));
+            .Equal(One(CompanySymbolRowOutcome.PartOfWeek, cut));
     }
 
     [Fact]
@@ -515,7 +640,7 @@ public class ReusedCompanySymbolServiceTests(ParadeDbFixture fixture) : ParadeDb
         (await Rows(Table.ShortInterest)).Should().Equal((_active.Id, Ticker, InSpan, 7L));
         (await Preview(Table.ShortInterest))
             .Should()
-            .Equal((CompanySymbolRowOutcome.OtherWriter, null, InSpan));
+            .Equal(One(CompanySymbolRowOutcome.OtherWriter, InSpan));
     }
 
     [Theory]
@@ -743,5 +868,74 @@ public class ReusedCompanySymbolServiceTests(ParadeDbFixture fixture) : ParadeDb
         before.Ran.Should().BeTrue();
         heldBack.Should().BeTrue("the proof of a move holds until the move commits");
         (await Rows(Table.DailyShortVolume)).Should().Equal((_closed.Id, Ticker, InSpan, 7L));
+    }
+
+    // The second pass starts while the first is moving the rows, and has to wait for it to commit.
+    [Fact]
+    public async Task TwoPassesAtOnce_MoveTheRowsOnce()
+    {
+        await Seed();
+        SeedOneRowOfEachKind(Table.DailyShortVolume);
+        await Save();
+        await Run(acts: true);
+        var second = Task.CompletedTask;
+        var heldBack = false;
+        var before = new FundImports.BeforeCommand(
+            sql => sql.StartsWith("UPDATE \"DailyShortVolume\""),
+            async () =>
+            {
+                second = Task.Run(() => Run(acts: true));
+                heldBack = await FundImports.IsHeldBack(Fixture, second);
+            }
+        );
+
+        await using (var db = Fixture.CreateDbContext(builder => builder.AddInterceptors(before)))
+            await Service(db, acts: true).Refresh(CancellationToken.None);
+        await second;
+
+        before.Ran.Should().BeTrue();
+        heldBack.Should().BeTrue();
+        var start = await Start();
+        start.MovedRows.Should().Be(1);
+        start.IdenticalDuplicates.Should().Be(1);
+        start.ConflictingDuplicates.Should().Be(1);
+        (await Rows(Table.DailyShortVolume))
+            .Where(row => row.Listing == _closed.Id)
+            .Should()
+            .BeEquivalentTo([
+                (_closed.Id, Ticker, InSpan, 7L),
+                (_closed.Id, Ticker, InSpan.AddDays(7), 8L),
+                (_closed.Id, Ticker, InSpan.AddDays(14), 90L),
+            ]);
+    }
+
+    [Fact]
+    public async Task CheckDaily_RunsOnceADayAcrossWorkersAndRecordsIt()
+    {
+        await Seed();
+        var now = new DateTimeOffset(2025, 3, 12, 9, 0, 0, TimeSpan.Zero);
+        async Task<int?> Check(DateTimeOffset at)
+        {
+            var clock = Substitute.For<TimeProvider>();
+            clock.GetUtcNow().Returns(at);
+            await using var db = Fixture.CreateDbContext();
+            return await Service(db, acts: false, clock).CheckDaily(CancellationToken.None);
+        }
+
+        var both = await Task.WhenAll(Check(now), Check(now));
+
+        both.Should().BeEquivalentTo(new int?[] { 1, null });
+        (await Check(now.AddHours(14))).Should().BeNull();
+        (await Check(now.AddHours(15))).Should().Be(1);
+        var checks = await DbContext
+            .Set<CompanySymbolCheck>()
+            .AsNoTracking()
+            .OrderBy(check => check.CheckedOn)
+            .ToListAsync();
+        checks
+            .Select(check => check.CheckedOn)
+            .Should()
+            .Equal(new DateOnly(2025, 3, 12), new DateOnly(2025, 3, 13));
+        checks.Should().OnlyContain(check => check.Listings == 1 && check.FinishedAt != null);
     }
 }

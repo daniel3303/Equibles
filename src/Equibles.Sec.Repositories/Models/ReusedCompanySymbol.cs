@@ -9,8 +9,10 @@ namespace Equibles.Sec.Repositories.Models;
 /// <param name="StartsOn">The first date the symbol can name the active listing, or null.</param>
 /// <param name="Unresolved">Why there is no start, or null when there is one.</param>
 /// <param name="ClosedListingId">The closed listing whose proven number settled last.</param>
-/// <param name="HeldFrom">
-/// The first settled day, from the start on, of a number that can be the active listing's.
+/// <param name="FirstOwnDay">The first day known to be the active listing's own, or null.</param>
+/// <param name="QuestionedBefore">
+/// The first day whose rows are not in question: the start, or without one the day after both the closed
+/// listing's last and the last settlement of a number from its time.
 /// </param>
 public sealed record ReusedCompanySymbol(
     EquityListingReference Listing,
@@ -18,23 +20,11 @@ public sealed record ReusedCompanySymbol(
     DateOnly? StartsOn,
     CompanySymbolUnresolvedReason? Unresolved,
     Guid? ClosedListingId,
-    DateOnly? HeldFrom
+    DateOnly? FirstOwnDay,
+    DateOnly QuestionedBefore
 )
 {
     /// <summary>The numbers proven to be a closed company's.</summary>
     public IEnumerable<CompanySymbolNumber> Proven =>
-        Numbers.Where(number => number.Holder == SymbolNumberHolder.Closed);
-
-    /// <summary>
-    /// The first day whose rows are not in question, or null when every day's are: once a number that
-    /// can be the active listing's settled, or, without a start, after the last number that is not.
-    /// </summary>
-    public DateOnly? QuestionedBefore =>
-        StartsOn != null
-            ? HeldFrom
-            : Numbers
-                .Where(number => number.Holder != SymbolNumberHolder.Own)
-                .Max(number => (DateOnly?)number.LastSettledOn)
-                ?.AddDays(1)
-                ?? DateOnly.MinValue;
+        Numbers.Where(number => number.Closed != null);
 }

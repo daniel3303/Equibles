@@ -13,6 +13,20 @@ namespace Equibles.Migrations.Migrations
         protected override void Up(MigrationBuilder migrationBuilder)
         {
             migrationBuilder.CreateTable(
+                name: "CompanySymbolCheck",
+                columns: table => new
+                {
+                    CheckedOn = table.Column<DateOnly>(type: "date", nullable: false),
+                    StartedAt = table.Column<DateTime>(type: "timestamp with time zone", nullable: false),
+                    FinishedAt = table.Column<DateTime>(type: "timestamp with time zone", nullable: true),
+                    Listings = table.Column<int>(type: "integer", nullable: false)
+                },
+                constraints: table =>
+                {
+                    table.PrimaryKey("PK_CompanySymbolCheck", x => x.CheckedOn);
+                });
+
+            migrationBuilder.CreateTable(
                 name: "EquityListingCompanySymbolRows",
                 columns: table => new
                 {
@@ -22,7 +36,9 @@ namespace Equibles.Migrations.Migrations
                     Dataset = table.Column<string>(type: "character varying(32)", maxLength: 32, nullable: false),
                     Outcome = table.Column<string>(type: "character varying(32)", maxLength: 32, nullable: false),
                     ClosedEquityListingId = table.Column<Guid>(type: "uuid", nullable: true),
-                    Dates = table.Column<List<DateOnly>>(type: "date[]", nullable: true)
+                    FirstOn = table.Column<DateOnly>(type: "date", nullable: false),
+                    LastOn = table.Column<DateOnly>(type: "date", nullable: false),
+                    RowCount = table.Column<int>(type: "integer", nullable: false)
                 },
                 constraints: table =>
                 {
@@ -51,8 +67,8 @@ namespace Equibles.Migrations.Migrations
                     Unresolved = table.Column<string>(type: "character varying(32)", maxLength: 32, nullable: true),
                     ClosedEquityListingId = table.Column<Guid>(type: "uuid", nullable: true),
                     ProvenCusips = table.Column<List<string>>(type: "text[]", nullable: true),
-                    HeldFrom = table.Column<DateOnly>(type: "date", nullable: true),
-                    CheckedAt = table.Column<DateTime>(type: "timestamp with time zone", nullable: false),
+                    FirstOwnDay = table.Column<DateOnly>(type: "date", nullable: true),
+                    QuestionedBefore = table.Column<DateOnly>(type: "date", nullable: false),
                     RecordedAt = table.Column<DateTime>(type: "timestamp with time zone", nullable: false),
                     ConfirmedAt = table.Column<DateTime>(type: "timestamp with time zone", nullable: true),
                     OwedBefore = table.Column<DateOnly>(type: "date", nullable: true),
@@ -99,6 +115,9 @@ namespace Equibles.Migrations.Migrations
         /// <inheritdoc />
         protected override void Down(MigrationBuilder migrationBuilder)
         {
+            migrationBuilder.DropTable(
+                name: "CompanySymbolCheck");
+
             migrationBuilder.DropTable(
                 name: "EquityListingCompanySymbolRows");
 

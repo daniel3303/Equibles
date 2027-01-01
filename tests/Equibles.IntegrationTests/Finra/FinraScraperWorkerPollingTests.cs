@@ -41,6 +41,7 @@ public class FinraScraperWorkerPollingTests : IDisposable
     private readonly EquiblesFinancialDbContext _dbContext;
     private readonly IFinraClient _finraClient;
     private readonly EquityIssuerRepository _stockRepo;
+    private IServiceScopeFactory _workerScopes;
 
     public FinraScraperWorkerPollingTests()
     {
@@ -245,7 +246,35 @@ public class FinraScraperWorkerPollingTests : IDisposable
             (typeof(ShortInterestRepository), new ShortInterestRepository(_dbContext))
         );
 
+        _workerScopes = workerScopeFactory;
         return new TestableFinraScraperWorker(workerScopeFactory, errorReporter, finraOptions, now);
+    }
+
+    // How often the worker asked for the service that reads every reused company symbol.
+    private int CompanySymbolChecks()
+    {
+        using var scope = _workerScopes.CreateScope();
+        return scope
+            .ServiceProvider.ReceivedCalls()
+            .Count(call =>
+                call.GetArguments().FirstOrDefault() as Type == typeof(ReusedCompanySymbolService)
+            );
+    }
+
+    [Fact]
+    public async Task DoWork_CompanySymbolCheck_RunsOnceADayAndNeverWhilePolling()
+    {
+        await SeedStock();
+
+        await BuildWorker(InWindowTradingDay()).RunCycle(CancellationToken.None);
+
+        CompanySymbolChecks().Should().Be(0, "a file is still awaited");
+
+        var worker = BuildWorker(Et(2025, 3, 12, 10, 0));
+        await worker.RunCycle(CancellationToken.None);
+        await worker.RunCycle(CancellationToken.None);
+
+        CompanySymbolChecks().Should().Be(1);
     }
 
     [Fact]

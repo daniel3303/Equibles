@@ -6,7 +6,8 @@ namespace Equibles.CommonStocks.Data.Models;
 /// <summary>
 /// An active listing, not a fund's, whose exact symbol a delisted listing of another company used too,
 /// and the first date the symbol can name the active one. It rests on the numbers the fails archive
-/// pairs with the symbol, never on the recorded delisting date.
+/// pairs with the symbol and on the active listing's own first day. Written only when a daily check finds
+/// something else than the one before; <see cref="CompanySymbolCheck"/> says when one last ran.
 /// <see cref="EquityListingFundSymbolStart"/> is the same for a fund's listing.
 /// </summary>
 [PrimaryKey(nameof(EquityListingId), nameof(Ticker))]
@@ -18,8 +19,8 @@ public class EquityListingCompanySymbolStart
     [Required, MaxLength(32)]
     public string Ticker { get; set; }
 
-    // The day after the last settled day of a closed company's last proven number. Null when nothing
-    // proves one, and Unresolved then says why.
+    // The day after a closed company's last proven number last settled, or FirstOwnDay when that is
+    // earlier. Null when nothing proves one, and Unresolved then says why.
     public DateOnly? StartsOn { get; set; }
 
     public CompanySymbolUnresolvedReason? Unresolved { get; set; }
@@ -31,12 +32,16 @@ public class EquityListingCompanySymbolStart
     // The numbers proven to be closed companies', in order.
     public List<string> ProvenCusips { get; set; } = [];
 
-    // The first settled day, from the start on, of a number that can be the active listing's. Null when
-    // the archive has none: then only the directory says that the symbol changed hands.
-    public DateOnly? HeldFrom { get; set; }
+    // The active listing's first stored price, or the first settlement of a number proven its own,
+    // whichever is earlier. Null when neither is stored: then only the directory says that the symbol
+    // changed hands.
+    public DateOnly? FirstOwnDay { get; set; }
 
-    // When a refresh last looked, and when it last found something else than the one before.
-    public DateTime CheckedAt { get; set; } = DateTime.UtcNow;
+    // The stored rows dated before this day are in question, and listed with their outcome. It is the
+    // start when there is one.
+    public DateOnly QuestionedBefore { get; set; }
+
+    // When a check last found something else than the one before.
     public DateTime RecordedAt { get; set; } = DateTime.UtcNow;
 
     // Null until a later refresh found the same start; nothing acts on it before.

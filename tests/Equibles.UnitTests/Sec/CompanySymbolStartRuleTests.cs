@@ -10,11 +10,17 @@ public class CompanySymbolStartRuleTests
     private const string ActiveCusip = "900000109";
 
     private static readonly Guid Active = Guid.NewGuid();
-    private static readonly Guid Closed = Guid.NewGuid();
-    private static readonly Guid OtherClosed = Guid.NewGuid();
-    private static readonly Guid ClosedListing = Guid.NewGuid();
-    private static readonly Guid OtherClosedListing = Guid.NewGuid();
     private static readonly EquityListingReference Listing = new(Guid.NewGuid(), Active, Ticker);
+    private static readonly ClosedSymbolHolder Closed = new(
+        Guid.NewGuid(),
+        Guid.NewGuid(),
+        new(2020, 6, 30)
+    );
+    private static readonly ClosedSymbolHolder OtherClosed = new(
+        Guid.NewGuid(),
+        Guid.NewGuid(),
+        new(2018, 2, 1)
+    );
 
     private static readonly CompanySymbolNumber Old = Proven(
         "100000108",
@@ -22,8 +28,12 @@ public class CompanySymbolStartRuleTests
         new(2020, 6, 30)
     );
 
-    private static CompanySymbolNumber Proven(string cusip, DateOnly first, DateOnly last) =>
-        new(cusip, first, last, SymbolNumberHolder.Closed, ClosedListing, Closed);
+    private static CompanySymbolNumber Proven(
+        string cusip,
+        DateOnly first,
+        DateOnly last,
+        ClosedSymbolHolder closed = null
+    ) => new(cusip, first, last, SymbolNumberHolder.Closed, closed ?? Closed);
 
     private static CompanySymbolNumber Number(
         SymbolNumberHolder holder,
@@ -33,91 +43,120 @@ public class CompanySymbolStartRuleTests
     ) => new(cusip, first, last, holder);
 
     private static ReusedCompanySymbol Derive(params CompanySymbolNumber[] numbers) =>
-        CompanySymbolStartRule.Derive(Listing, numbers, [ActiveCusip]);
+        DeriveTraded(null, numbers);
 
-    private static ILookup<Guid, SpelledListing> Spelled(
-        params (Guid Issuer, Guid Listing, bool Delisted)[] listings
-    ) => listings.ToLookup(row => row.Issuer, row => new SpelledListing(row.Listing, row.Delisted));
+    private static ReusedCompanySymbol DeriveTraded(
+        DateOnly? firstTradedOn,
+        params CompanySymbolNumber[] numbers
+    ) =>
+        CompanySymbolStartRule.Derive(
+            Listing,
+            numbers,
+            [ActiveCusip],
+            firstTradedOn,
+            Closed.DelistedOn
+        );
+
+    private static SpelledListing Listed(ClosedSymbolHolder holder, bool delisted = true) =>
+        new(holder.ListingId, holder.EquityIssuerId, delisted ? holder.DelistedOn : null);
 
     [Fact]
     public void HolderOf_OneOtherCompanyWithOneDelistedListing_IsItsClosedListing()
     {
-        var (holder, listing, issuer) = CompanySymbolStartRule.HolderOf(
+        var (holder, closed) = CompanySymbolStartRule.HolderOf(
             Active,
-            [Closed, Closed],
-            Spelled((Closed, ClosedListing, true))
+            [Closed.EquityIssuerId, Closed.EquityIssuerId],
+            [Listed(Closed), new(Listing.EquityListingId, Active, null)]
         );
 
         holder.Should().Be(SymbolNumberHolder.Closed);
-        listing.Should().Be(ClosedListing);
-        issuer.Should().Be(Closed);
+        closed.Should().Be(Closed);
     }
 
     [Fact]
     public void HolderOf_AnythingElse_ProvesNoClosedListing()
     {
-        SymbolNumberHolder Of(
-            Guid[] issuers,
-            params (Guid Issuer, Guid Listing, bool Delisted)[] listings
-        )
+        SymbolNumberHolder Of(Guid[] issuers, params SpelledListing[] listings)
         {
-            var (holder, listing, issuer) = CompanySymbolStartRule.HolderOf(
-                Active,
-                issuers,
-                Spelled(listings)
-            );
-            listing.Should().BeNull();
-            issuer.Should().BeNull();
+            var (holder, closed) = CompanySymbolStartRule.HolderOf(Active, issuers, listings);
+            closed.Should().BeNull();
             return holder;
         }
 
+        var issuer = Closed.EquityIssuerId;
         Of([]).Should().Be(SymbolNumberHolder.Nobody);
         Of([Active]).Should().Be(SymbolNumberHolder.Own);
-        Of([Active, Closed], (Closed, ClosedListing, true)).Should().Be(SymbolNumberHolder.Shared);
-        Of([Closed, OtherClosed], (Closed, ClosedListing, true))
+        Of([Active, issuer], Listed(Closed)).Should().Be(SymbolNumberHolder.Shared);
+        Of([issuer, OtherClosed.EquityIssuerId], Listed(Closed))
             .Should()
             .Be(SymbolNumberHolder.Others);
-        Of([Closed], (Closed, ClosedListing, false)).Should().Be(SymbolNumberHolder.Others);
-        Of([Closed]).Should().Be(SymbolNumberHolder.Others);
-        Of([Closed], (Closed, ClosedListing, true), (Closed, OtherClosedListing, true))
+        Of([issuer], Listed(Closed, delisted: false)).Should().Be(SymbolNumberHolder.Others);
+        Of([issuer]).Should().Be(SymbolNumberHolder.Others);
+        Of([issuer], Listed(Closed), new(Guid.NewGuid(), issuer, new DateOnly(2018, 1, 5)))
             .Should()
             .Be(SymbolNumberHolder.SeveralListings);
     }
 
     [Fact]
-    public void Derive_ProvenNumber_StartsTheDayAfterItLastSettled()
+    public void Derive_NothingKnownOfTheActiveListing_StartsTheDayAfterTheLastSettlement()
     {
-        var symbol = Derive(
-            Proven("100000207", new(2018, 1, 10), new(2018, 6, 20)),
-            Old,
-            Number(SymbolNumberHolder.Own, ActiveCusip, new(2022, 2, 1), new(2024, 5, 1))
-        );
+        var symbol = Derive(Proven("100000207", new(2018, 1, 10), new(2018, 6, 20)), Old);
 
         symbol.StartsOn.Should().Be(new DateOnly(2020, 7, 1));
         symbol.Unresolved.Should().BeNull();
-        symbol.ClosedListingId.Should().Be(ClosedListing);
-        symbol.HeldFrom.Should().Be(new DateOnly(2022, 2, 1));
-        symbol.QuestionedBefore.Should().Be(new DateOnly(2022, 2, 1));
+        symbol.ClosedListingId.Should().Be(Closed.ListingId);
+        symbol.FirstOwnDay.Should().BeNull("only the directory says the symbol changed hands");
+        symbol.QuestionedBefore.Should().Be(new DateOnly(2020, 7, 1));
     }
 
-    [Fact]
-    public void Derive_NoLaterNumber_LeavesEveryDayInQuestion()
+    // The closed listing's last day is 30 June 2020 and its number fails on until 30 October.
+    [Theory]
+    [InlineData("2020-08-03", null, "2020-08-03")]
+    [InlineData(null, "2020-08-03", "2020-08-03")]
+    [InlineData("2020-08-03", "2020-09-01", "2020-08-03")]
+    [InlineData("2020-09-01", "2020-08-03", "2020-08-03")]
+    [InlineData("2021-01-04", "2021-02-01", "2020-10-31")]
+    public void Derive_TheActiveListingsFirstOwnDay_StartsItWhenEarlier(
+        string firstTradedOn,
+        string firstSettledOn,
+        string startsOn
+    )
     {
-        var symbol = Derive(Old);
+        DateOnly? Day(string day) => day == null ? null : DateOnly.Parse(day);
+        var late = Proven("100000108", new(2019, 3, 1), new(2020, 10, 30));
+        var symbol = Day(firstSettledOn) is { } settled
+            ? DeriveTraded(
+                Day(firstTradedOn),
+                late,
+                Number(SymbolNumberHolder.Own, ActiveCusip, settled, new(2024, 5, 1))
+            )
+            : DeriveTraded(Day(firstTradedOn), late);
 
-        symbol.StartsOn.Should().Be(new DateOnly(2020, 7, 1));
-        symbol.HeldFrom.Should().BeNull();
-        symbol.QuestionedBefore.Should().BeNull();
+        symbol.StartsOn.Should().Be(DateOnly.Parse(startsOn));
+        symbol.QuestionedBefore.Should().Be(DateOnly.Parse(startsOn));
+    }
+
+    [Theory]
+    [InlineData("2020-06-30", true)]
+    [InlineData("2019-01-02", true)]
+    [InlineData("2020-07-01", false)]
+    public void Derive_FirstOwnDayNotAfterTheDelisting_HasNoStart(string firstOwn, bool overlaps)
+    {
+        var symbol = DeriveTraded(DateOnly.Parse(firstOwn), Old);
+
+        symbol.StartsOn.HasValue.Should().Be(!overlaps);
+        symbol.Unresolved.Should().Be(overlaps ? CompanySymbolUnresolvedReason.Overlap : null);
+        symbol.FirstOwnDay.Should().Be(DateOnly.Parse(firstOwn));
     }
 
     [Fact]
-    public void Derive_NoNumber_HasNoStartAndNoRowInQuestion()
+    public void Derive_NoNumber_QuestionsTheRowsUpToTheDelisting()
     {
         var symbol = Derive();
 
         symbol.StartsOn.Should().BeNull();
         symbol.Unresolved.Should().Be(CompanySymbolUnresolvedReason.NoNumber);
-        symbol.QuestionedBefore.Should().Be(DateOnly.MinValue);
+        symbol.QuestionedBefore.Should().Be(new DateOnly(2020, 7, 1));
     }
 
     [Theory]
@@ -134,13 +173,14 @@ public class CompanySymbolStartRuleTests
     )
     {
         var symbol = Derive(
-            Number(holder, "100000108", new(2019, 3, 1), new(2020, 6, 30)),
-            Number(SymbolNumberHolder.Own, ActiveCusip, new(2022, 2, 1), new(2024, 5, 1))
+            Number(holder, "100000108", new(2019, 3, 1), new(2020, 9, 30)),
+            // First settled long after the delisting, so it puts no row in question.
+            Number(SymbolNumberHolder.Nobody, "500000502", new(2022, 2, 1), new(2024, 5, 1))
         );
 
         symbol.StartsOn.Should().BeNull();
         symbol.Unresolved.Should().Be(reason);
-        symbol.QuestionedBefore.Should().Be(new DateOnly(2020, 7, 1));
+        symbol.QuestionedBefore.Should().Be(new DateOnly(2020, 10, 1));
     }
 
     [Theory]
@@ -193,10 +233,14 @@ public class CompanySymbolStartRuleTests
         symbol.Unresolved.Should().Be(CompanySymbolUnresolvedReason.SameIssuer);
     }
 
-    private static void Goes(ReusedCompanySymbol symbol, Guid closed, params DateOnly[] days)
+    private static void Goes(
+        ReusedCompanySymbol symbol,
+        ClosedSymbolHolder expected,
+        params DateOnly[] days
+    )
     {
-        var (closedListingId, unresolved) = CompanySymbolStartRule.Place(symbol, days);
-        closedListingId.Should().Be(closed);
+        var (closed, unresolved) = CompanySymbolStartRule.Place(symbol, days, namesNumber: false);
+        closed.Should().Be(expected);
         unresolved.Should().BeNull();
     }
 
@@ -206,9 +250,36 @@ public class CompanySymbolStartRuleTests
         params DateOnly[] days
     )
     {
-        var (closedListingId, unresolved) = CompanySymbolStartRule.Place(symbol, days);
-        closedListingId.Should().BeNull();
+        var (closed, unresolved) = CompanySymbolStartRule.Place(symbol, days, namesNumber: false);
+        closed.Should().BeNull();
         unresolved.Should().Be(reason);
+    }
+
+    // The review's case: delisted in June, the number fails until October, the active one trades in August.
+    [Fact]
+    public void Place_ADayAfterTheDelisting_IsProvenOnlyForARowThatNamesItsNumber()
+    {
+        var symbol = DeriveTraded(
+            new DateOnly(2020, 8, 3),
+            Proven("100000108", new(2019, 3, 1), new(2020, 10, 30))
+        );
+
+        symbol.StartsOn.Should().Be(new DateOnly(2020, 8, 3));
+        Goes(symbol, Closed, new DateOnly(2020, 6, 30));
+        foreach (var day in new DateOnly[] { new(2020, 7, 1), new(2020, 7, 31), new(2020, 8, 3) })
+        {
+            Stays(symbol, CompanySymbolRowOutcome.AfterDelisting, day);
+            CompanySymbolStartRule
+                .Place(symbol, [day], namesNumber: true)
+                .Closed.Should()
+                .Be(Closed);
+        }
+        Stays(
+            symbol,
+            CompanySymbolRowOutcome.PartOfWeek,
+            new DateOnly(2020, 6, 30),
+            new DateOnly(2020, 7, 1)
+        );
     }
 
     [Fact]
@@ -218,18 +289,15 @@ public class CompanySymbolStartRuleTests
             Old,
             Number(SymbolNumberHolder.Nobody, "500000502", new(2019, 9, 2), new(2019, 9, 30)),
             Number(SymbolNumberHolder.Nobody, "600000601", new(2018, 3, 1), new(2018, 3, 30)),
-            Number(SymbolNumberHolder.Others, "700000700", new(2018, 6, 1), new(2018, 6, 29)),
-            Number(SymbolNumberHolder.Own, ActiveCusip, new(2022, 2, 1), new(2024, 5, 1))
+            Number(SymbolNumberHolder.Others, "700000700", new(2018, 6, 1), new(2018, 6, 29))
         );
 
-        Goes(symbol, ClosedListing, Old.FirstSettledOn);
-        Goes(symbol, ClosedListing, Old.LastSettledOn);
+        Goes(symbol, Closed, Old.FirstSettledOn);
+        Goes(symbol, Closed, Old.LastSettledOn);
         Stays(symbol, CompanySymbolRowOutcome.NoNumber, Old.FirstSettledOn.AddDays(-1));
-        Stays(symbol, CompanySymbolRowOutcome.BetweenHolders, Old.LastSettledOn.AddDays(1));
         Stays(symbol, CompanySymbolRowOutcome.SeveralNumbers, new DateOnly(2019, 9, 2));
         Stays(symbol, CompanySymbolRowOutcome.UnknownNumber, new DateOnly(2018, 3, 1));
         Stays(symbol, CompanySymbolRowOutcome.UnprovenNumber, new DateOnly(2018, 6, 1));
-        Stays(symbol, null, new DateOnly(2022, 2, 1));
     }
 
     [Fact]
@@ -237,7 +305,7 @@ public class CompanySymbolStartRuleTests
     {
         var symbol = Derive(Old);
 
-        Goes(symbol, ClosedListing, new DateOnly(2020, 6, 29), new DateOnly(2020, 6, 30));
+        Goes(symbol, Closed, new DateOnly(2020, 6, 29), new DateOnly(2020, 6, 30));
         Stays(
             symbol,
             CompanySymbolRowOutcome.PartOfWeek,
@@ -249,20 +317,13 @@ public class CompanySymbolStartRuleTests
     [Fact]
     public void Place_TwoClosedCompanies_GivesEachItsOwnDays()
     {
-        var earlier = new CompanySymbolNumber(
-            "300000306",
-            new(2017, 7, 3),
-            new(2018, 2, 1),
-            SymbolNumberHolder.Closed,
-            OtherClosedListing,
-            OtherClosed
-        );
+        var earlier = Proven("300000306", new(2017, 7, 3), new(2018, 2, 1), OtherClosed);
         var symbol = Derive(earlier, Old);
 
         symbol.StartsOn.Should().Be(new DateOnly(2020, 7, 1));
-        symbol.ClosedListingId.Should().Be(ClosedListing);
-        Goes(symbol, OtherClosedListing, new DateOnly(2018, 1, 2));
-        Goes(symbol, ClosedListing, new DateOnly(2019, 6, 3));
+        symbol.ClosedListingId.Should().Be(Closed.ListingId);
+        Goes(symbol, OtherClosed, new DateOnly(2018, 1, 2));
+        Goes(symbol, Closed, new DateOnly(2019, 6, 3));
     }
 
     [Fact]

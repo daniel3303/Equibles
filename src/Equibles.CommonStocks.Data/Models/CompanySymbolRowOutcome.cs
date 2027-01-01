@@ -17,7 +17,7 @@ public enum CompanySymbolRowOutcome
     [Display(Name = "The closed listing already has other figures, which stand")]
     ConflictingDuplicate = 3,
 
-    [Display(Name = "Before the start, on a day no number covers")]
+    [Display(Name = "On a day no number covers")]
     NoNumber = 10,
 
     [Display(Name = "On a day several numbers cover")]
@@ -35,8 +35,8 @@ public enum CompanySymbolRowOutcome
     [Display(Name = "Under a closed company's number, but the symbol has no start")]
     NoStart = 15,
 
-    [Display(Name = "From the start on, before a number of the active company settled")]
-    BetweenHolders = 16,
+    [Display(Name = "After the closed listing's last day, in a row that names no number")]
+    AfterDelisting = 16,
 
     [Display(Name = "The closed listing's own start refuses the day")]
     ClosedListingRefuses = 17,

@@ -22,4 +22,7 @@ public enum CompanySymbolUnresolvedReason
 
     [Display(Name = "The symbol is no longer a reused one, and dates are still owed")]
     NoLongerReused = 6,
+
+    [Display(Name = "The active listing's first own day is not after the closed one's last")]
+    Overlap = 7,
 }

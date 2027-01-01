@@ -24,12 +24,13 @@ internal interface IEarlySymbolRows
     );
 
     /// <summary>
-    /// Sorts the rows in question under a company's reused symbol by whose they are proven to be and,
-    /// when <paramref name="write"/> is set, moves the proven ones to the closed listing inside the
-    /// caller's transaction. Every other row stays as it is.
+    /// Sorts the rows in question under every planned listing's reused symbol, per its stored
+    /// <see cref="EquityListingCompanySymbolStart"/>, by whose they are proven to be. When
+    /// <paramref name="write"/> is set, it moves the proven ones to the closed listing inside the caller's
+    /// transaction. Every other row stays as it is.
     /// </summary>
     Task<List<PlacedSymbolRows>> Place(
-        CompanySymbolRowPlan plan,
+        IReadOnlyCollection<CompanySymbolRowPlan> plans,
         bool write,
         CancellationToken cancellationToken
     );

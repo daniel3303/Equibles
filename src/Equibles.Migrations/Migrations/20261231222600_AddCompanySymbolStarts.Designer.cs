@@ -236,6 +236,25 @@ namespace Equibles.Migrations.Migrations
                     b.ToTable("CftcPositionReport");
                 });
 
+            modelBuilder.Entity("Equibles.CommonStocks.Data.Models.CompanySymbolCheck", b =>
+                {
+                    b.Property<DateOnly>("CheckedOn")
+                        .HasColumnType("date");
+
+                    b.Property<DateTime?>("FinishedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("Listings")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTime>("StartedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("CheckedOn");
+
+                    b.ToTable("CompanySymbolCheck");
+                });
+
             modelBuilder.Entity("Equibles.CommonStocks.Data.Models.EquityDirectorySnapshotState", b =>
                 {
                     b.Property<string>("Source")
@@ -803,16 +822,22 @@ namespace Equibles.Migrations.Migrations
                         .HasMaxLength(32)
                         .HasColumnType("character varying(32)");
 
-                    b.PrimitiveCollection<List<DateOnly>>("Dates")
-                        .HasColumnType("date[]");
-
                     b.Property<Guid>("EquityListingId")
                         .HasColumnType("uuid");
+
+                    b.Property<DateOnly>("FirstOn")
+                        .HasColumnType("date");
+
+                    b.Property<DateOnly>("LastOn")
+                        .HasColumnType("date");
 
                     b.Property<string>("Outcome")
                         .IsRequired()
                         .HasMaxLength(32)
                         .HasColumnType("character varying(32)");
+
+                    b.Property<int>("RowCount")
+                        .HasColumnType("integer");
 
                     b.Property<string>("Ticker")
                         .IsRequired()
@@ -837,9 +862,6 @@ namespace Equibles.Migrations.Migrations
                         .HasMaxLength(32)
                         .HasColumnType("character varying(32)");
 
-                    b.Property<DateTime>("CheckedAt")
-                        .HasColumnType("timestamp with time zone");
-
                     b.Property<Guid?>("ClosedEquityListingId")
                         .HasColumnType("uuid");
 
@@ -855,7 +877,7 @@ namespace Equibles.Migrations.Migrations
                     b.Property<DateOnly?>("FailsSkippedFrom")
                         .HasColumnType("date");
 
-                    b.Property<DateOnly?>("HeldFrom")
+                    b.Property<DateOnly?>("FirstOwnDay")
                         .HasColumnType("date");
 
                     b.Property<int>("IdenticalDuplicates")
@@ -869,6 +891,9 @@ namespace Equibles.Migrations.Migrations
 
                     b.PrimitiveCollection<List<string>>("ProvenCusips")
                         .HasColumnType("text[]");
+
+                    b.Property<DateOnly>("QuestionedBefore")
+                        .HasColumnType("date");
 
                     b.Property<DateTime>("RecordedAt")
                         .HasColumnType("timestamp with time zone");

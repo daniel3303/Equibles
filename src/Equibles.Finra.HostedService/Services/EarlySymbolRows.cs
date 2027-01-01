@@ -21,7 +21,7 @@ internal sealed class EarlySymbolRows<TRow>(
     string dataset,
     string dateColumn,
     int daysCovered,
-    Func<TRow, TRow, bool> sameFigures,
+    Expression<Func<RowPair<TRow>, bool>> sameFigures,
     Expression<Func<TRow, bool>> filedByImport = null,
     Func<IReadOnlyCollection<DateOnly>, CancellationToken, Task> beforeWithdrawal = null
 ) : IEarlySymbolRows
@@ -31,6 +31,8 @@ internal sealed class EarlySymbolRows<TRow>(
     private const string Id = nameof(DailyShortVolume.Id);
     private const string ListingId = nameof(DailyShortVolume.EquityListingId);
     private const string ListedTicker = nameof(DailyShortVolume.ListedTicker);
+
+    private readonly Func<RowPair<TRow>, bool> _haveSameFigures = sameFigures.Compile();
 
     public CompanySymbolDataset Dataset => kind;
 
@@ -97,7 +99,9 @@ internal sealed class EarlySymbolRows<TRow>(
             .Except(collided)
             .Where(row => !plan.Destination.Refuses(LastDay(row)))
             .ToList();
-        var identical = collided.Count(row => sameFigures(row.Figures, taken[row.Date]));
+        var identical = collided.Count(row =>
+            _haveSameFigures(new() { Left = row.Figures, Right = taken[row.Date] })
+        );
         var withdrawn = early.Except(waiting).Except(collided).Except(moved).ToList();
         var counts = new EarlySymbolRowCounts
         {
@@ -134,112 +138,218 @@ internal sealed class EarlySymbolRows<TRow>(
     }
 
     public async Task<List<PlacedSymbolRows>> Place(
-        CompanySymbolRowPlan plan,
+        IReadOnlyCollection<CompanySymbolRowPlan> plans,
         bool write,
         CancellationToken cancellationToken
     )
     {
-        var ticker = plan.Symbol.Listing.ListedTicker;
-        var questioned = Before(
-                plan.Symbol.Listing.EquityListingId,
-                plan.Symbol.QuestionedBefore ?? DateOnly.MaxValue
-            )
-            .Where(row => EF.Property<string>(row, ListedTicker) == ticker);
-        var rows = await Dated(FiledByImport(questioned)).ToListAsync(cancellationToken);
-        var closedIds = plan.Destinations.Keys.ToList();
-        var taken =
-            closedIds.Count == 0
-                ? []
-                : (
-                    await dbContext
-                        .Set<TRow>()
-                        .AsNoTracking()
-                        .Where(row => closedIds.Contains(EF.Property<Guid>(row, ListingId)))
-                        .Select(row => new
-                        {
-                            ListingId = EF.Property<Guid>(row, ListingId),
-                            Date = EF.Property<DateOnly>(row, dateColumn),
-                            Figures = row,
-                        })
-                        .ToListAsync(cancellationToken)
-                ).ToDictionary(row => (row.ListingId, row.Date), row => row.Figures);
-
-        var placed =
-            new List<(DatedRow Row, Guid? ClosedListingId, CompanySymbolRowOutcome Outcome)>();
-        foreach (var row in rows)
-        {
-            var (closedListingId, unresolved) = CompanySymbolStartRule.Place(
-                plan.Symbol,
-                DaysOf(row.Date)
-            );
-            if (closedListingId is { } closed)
-            {
-                var outcome = Settle(
-                    row,
-                    plan.Destinations[closed],
-                    taken.GetValueOrDefault((closed, row.Date))
+        var planned = plans.ToDictionary(plan => plan.Symbol.Listing.EquityListingId);
+        var listingIds = planned.Keys.ToList();
+        var taken = plans.All(plan => plan.Destinations.Count == 0)
+            ? []
+            : await Taken(listingIds)
+                .ToDictionaryAsync(
+                    row => (row.ListingId, row.ClosedListingId, row.Date),
+                    row => row.HasSameFigures,
+                    cancellationToken
                 );
-                placed.Add((row, Leaves(outcome) ? closed : null, outcome));
-            }
-            else if (unresolved is { } reason)
-            {
-                placed.Add((row, null, reason));
-            }
-        }
-
-        if (write)
+        var placed =
+            new Dictionary<
+                (Guid ListingId, CompanySymbolRowOutcome Outcome, Guid? ClosedListingId),
+                (DateOnly First, DateOnly Last, int Count)
+            >();
+        void Add(
+            Guid listingId,
+            CompanySymbolRowOutcome outcome,
+            Guid? closedListingId,
+            DateOnly date
+        )
         {
-            var moving = placed
-                .Where(row => row.Outcome == CompanySymbolRowOutcome.Moves)
-                .ToLookup(row => row.ClosedListingId, row => row.Row);
-            foreach (var targetListingId in moving.Select(group => group.Key).OfType<Guid>())
-                await Move([.. moving[targetListingId]], targetListingId, cancellationToken);
-            await Remove(
-                [
-                    .. placed
-                        .Where(row =>
-                            row.Outcome
-                                is CompanySymbolRowOutcome.IdenticalDuplicate
-                                    or CompanySymbolRowOutcome.ConflictingDuplicate
-                        )
-                        .Select(row => row.Row),
-                ],
-                cancellationToken
-            );
+            var key = (listingId, outcome, closedListingId);
+            placed[key] = placed.TryGetValue(key, out var range)
+                ? (
+                    date < range.First ? date : range.First,
+                    date > range.Last ? date : range.Last,
+                    range.Count + 1
+                )
+                : (date, date, 1);
         }
 
-        var outcomes = placed
-            .GroupBy(row => (row.Outcome, row.ClosedListingId))
-            .Select(group => new PlacedSymbolRows(
+        var moving = new Dictionary<Guid, List<DatedRow>>();
+        var duplicates = new List<DatedRow>();
+        var rows = Questioned(FiledByImport(dbContext.Set<TRow>()), listingIds);
+        await foreach (var row in rows.AsAsyncEnumerable().WithCancellation(cancellationToken))
+        {
+            if (Planned(planned, row) is not { } plan)
+                continue;
+            var (closed, unresolved) = CompanySymbolStartRule.Place(
+                plan.Symbol,
+                DaysOf(row.Date),
+                namesNumber: kind == CompanySymbolDataset.FailsToDeliver
+            );
+            if (closed == null)
+            {
+                if (unresolved is { } reason)
+                    Add(row.ListingId, reason, null, row.Date);
+                continue;
+            }
+            var outcome = Settle(
+                row.Date,
+                plan.Destinations[closed.ListingId],
+                taken.TryGetValue(
+                    (row.ListingId, closed.ListingId, row.Date),
+                    out var hasSameFigures
+                )
+                    ? hasSameFigures
+                    : null
+            );
+            var leaves =
+                outcome
+                is CompanySymbolRowOutcome.Moves
+                    or CompanySymbolRowOutcome.IdenticalDuplicate
+                    or CompanySymbolRowOutcome.ConflictingDuplicate;
+            Add(row.ListingId, outcome, leaves ? closed.ListingId : null, row.Date);
+            if (!write || !leaves)
+                continue;
+            var dated = new DatedRow { Id = row.Id, Date = row.Date };
+            if (outcome != CompanySymbolRowOutcome.Moves)
+                duplicates.Add(dated);
+            else if (moving.TryGetValue(closed.ListingId, out var others))
+                others.Add(dated);
+            else
+                moving[closed.ListingId] = [dated];
+        }
+
+        if (filedByImport != null)
+        {
+            var anotherWriters = Expression.Lambda<Func<TRow, bool>>(
+                Expression.Not(filedByImport.Body),
+                filedByImport.Parameters
+            );
+            foreach (
+                var row in await Questioned(dbContext.Set<TRow>().Where(anotherWriters), listingIds)
+                    .ToListAsync(cancellationToken)
+            )
+                if (Planned(planned, row) != null)
+                    Add(row.ListingId, CompanySymbolRowOutcome.OtherWriter, null, row.Date);
+        }
+
+        foreach (var (closedListingId, moved) in moving)
+            await Move(moved, closedListingId, cancellationToken);
+        await Remove(duplicates, cancellationToken);
+
+        return placed
+            .Select(entry => new PlacedSymbolRows(
+                entry.Key.ListingId,
                 kind,
-                group.Key.Outcome,
-                group.Key.ClosedListingId,
-                [.. group.Select(row => row.Row.Date).Order()]
+                entry.Key.Outcome,
+                entry.Key.ClosedListingId,
+                entry.Value.First,
+                entry.Value.Last,
+                entry.Value.Count
             ))
             .ToList();
-        var others = await OtherWriters(questioned, rows, cancellationToken);
-        if (others.Count > 0)
-            outcomes.Add(new(kind, CompanySymbolRowOutcome.OtherWriter, null, others));
-        return outcomes;
     }
 
-    private static bool Leaves(CompanySymbolRowOutcome outcome) =>
-        outcome
-            is CompanySymbolRowOutcome.Moves
-                or CompanySymbolRowOutcome.IdenticalDuplicate
-                or CompanySymbolRowOutcome.ConflictingDuplicate;
+    // A listing that took its ticker over from another name can still have a start under the old one.
+    private static CompanySymbolRowPlan Planned(
+        IReadOnlyDictionary<Guid, CompanySymbolRowPlan> planned,
+        QuestionedRow row
+    ) =>
+        planned.GetValueOrDefault(row.ListingId) is { } plan
+        && plan.Symbol.Listing.ListedTicker == row.Ticker
+            ? plan
+            : null;
+
+    // Keys and dates only: a listing can have years of rows, and one statement reads every listing's.
+    private IQueryable<QuestionedRow> Questioned(IQueryable<TRow> rows, List<Guid> listingIds) =>
+        from start in dbContext.Set<EquityListingCompanySymbolStart>()
+        where listingIds.Contains(start.EquityListingId)
+        from row in rows
+        where
+            EF.Property<Guid>(row, ListingId) == start.EquityListingId
+            && EF.Property<string>(row, ListedTicker) == start.Ticker
+            && EF.Property<DateOnly>(row, dateColumn) < start.QuestionedBefore
+        select new QuestionedRow
+        {
+            Id = EF.Property<Guid>(row, Id),
+            ListingId = start.EquityListingId,
+            Ticker = start.Ticker,
+            Date = EF.Property<DateOnly>(row, dateColumn),
+        };
+
+    // The dates in question for which a closed listing with the symbol has a row too, and whether the two
+    // state the same figures, compared in the database so that none is read.
+    private IQueryable<TakenRow> Taken(List<Guid> listingIds)
+    {
+        var rows = dbContext.Set<TRow>();
+        var pairs =
+            from start in dbContext.Set<EquityListingCompanySymbolStart>()
+            where listingIds.Contains(start.EquityListingId) && start.StartsOn != null
+            from closed in dbContext.Set<EquityListing>()
+            where
+                closed.Ticker == start.Ticker
+                && closed.MarketCountryCode == "US"
+                && closed.DelistedOn != null
+            from own in FiledByImport(rows)
+            where
+                EF.Property<Guid>(own, ListingId) == start.EquityListingId
+                && EF.Property<string>(own, ListedTicker) == start.Ticker
+                && EF.Property<DateOnly>(own, dateColumn) < start.QuestionedBefore
+            from other in rows
+            where
+                EF.Property<Guid>(other, ListingId) == closed.Id
+                && EF.Property<DateOnly>(other, dateColumn)
+                    == EF.Property<DateOnly>(own, dateColumn)
+            select new RowPair<TRow>
+            {
+                LeftListingId = start.EquityListingId,
+                RightListingId = closed.Id,
+                Date = EF.Property<DateOnly>(own, dateColumn),
+                Left = own,
+                Right = other,
+            };
+        var pair = sameFigures.Parameters[0];
+        MemberAssignment Bind(string member, Expression value) =>
+            Expression.Bind(typeof(TakenRow).GetProperty(member), value);
+        return pairs.Select(
+            Expression.Lambda<Func<RowPair<TRow>, TakenRow>>(
+                Expression.MemberInit(
+                    Expression.New(typeof(TakenRow)),
+                    Bind(
+                        nameof(TakenRow.ListingId),
+                        Expression.Property(pair, nameof(RowPair<TRow>.LeftListingId))
+                    ),
+                    Bind(
+                        nameof(TakenRow.ClosedListingId),
+                        Expression.Property(pair, nameof(RowPair<TRow>.RightListingId))
+                    ),
+                    Bind(
+                        nameof(TakenRow.Date),
+                        Expression.Property(pair, nameof(RowPair<TRow>.Date))
+                    ),
+                    Bind(nameof(TakenRow.HasSameFigures), sameFigures.Body)
+                ),
+                pair
+            )
+        );
+    }
 
     // The order the fund pass settles its rows in: the closed company's own row for the date stands, and
     // a row its listing's starts refuse would only be withdrawn there.
-    private CompanySymbolRowOutcome Settle(DatedRow row, DestinationStarts destination, TRow taken)
+    private CompanySymbolRowOutcome Settle(
+        DateOnly date,
+        DestinationStarts destination,
+        bool? takenWithSameFigures
+    )
     {
         if (destination.IsUndecided)
             return CompanySymbolRowOutcome.ClosedListingUndecided;
-        if (taken != null)
-            return sameFigures(row.Figures, taken)
+        if (takenWithSameFigures is { } same)
+            return same
                 ? CompanySymbolRowOutcome.IdenticalDuplicate
                 : CompanySymbolRowOutcome.ConflictingDuplicate;
-        var lastDay = row.Date.AddDays(daysCovered - 1);
+        var lastDay = date.AddDays(daysCovered - 1);
         if (destination.Waits(lastDay))
             return CompanySymbolRowOutcome.ClosedListingUndecided;
         return destination.Refuses(lastDay)
@@ -259,22 +369,6 @@ internal sealed class EarlySymbolRows<TRow>(
             .Where(UsMarketCalendar.IsTradingDay)
             .ToList();
         return trading.Count > 0 ? trading : [date];
-    }
-
-    private async Task<List<DateOnly>> OtherWriters(
-        IQueryable<TRow> questioned,
-        IReadOnlyCollection<DatedRow> imported,
-        CancellationToken cancellationToken
-    )
-    {
-        if (filedByImport == null)
-            return [];
-        var filed = imported.Select(row => row.Date).ToHashSet();
-        var all = await questioned
-            .Select(row => EF.Property<DateOnly>(row, dateColumn))
-            .OrderBy(date => date)
-            .ToListAsync(cancellationToken);
-        return all.Where(date => !filed.Contains(date)).ToList();
     }
 
     private Task<int> Move(
@@ -331,5 +425,21 @@ internal sealed class EarlySymbolRows<TRow>(
         public Guid Id { get; init; }
         public DateOnly Date { get; init; }
         public TRow Figures { get; init; }
+    }
+
+    private sealed class QuestionedRow
+    {
+        public Guid Id { get; init; }
+        public Guid ListingId { get; init; }
+        public string Ticker { get; init; }
+        public DateOnly Date { get; init; }
+    }
+
+    private sealed class TakenRow
+    {
+        public Guid ListingId { get; init; }
+        public Guid ClosedListingId { get; init; }
+        public DateOnly Date { get; init; }
+        public bool HasSameFigures { get; init; }
     }
 }

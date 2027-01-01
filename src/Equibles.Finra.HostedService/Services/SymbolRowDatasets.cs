@@ -21,11 +21,11 @@ internal static class SymbolRowDatasets
                 "daily short-volume",
                 nameof(DailyShortVolume.Date),
                 1,
-                (left, right) =>
-                    left.ShortVolume == right.ShortVolume
-                    && left.ShortExemptVolume == right.ShortExemptVolume
-                    && left.TotalVolume == right.TotalVolume
-                    && left.Market == right.Market
+                pair =>
+                    pair.Left.ShortVolume == pair.Right.ShortVolume
+                    && pair.Left.ShortExemptVolume == pair.Right.ShortExemptVolume
+                    && pair.Left.TotalVolume == pair.Right.TotalVolume
+                    && pair.Left.Market == pair.Right.Market
             ),
             new EarlySymbolRows<ShortInterest>(
                 dbContext,
@@ -33,17 +33,17 @@ internal static class SymbolRowDatasets
                 "short-interest",
                 nameof(ShortInterest.SettlementDate),
                 1,
-                (left, right) =>
-                    left.CurrentShortPosition == right.CurrentShortPosition
-                    && left.PreviousShortPosition == right.PreviousShortPosition
-                    && left.ChangeInShortPosition == right.ChangeInShortPosition
-                    && left.AverageDailyVolume == right.AverageDailyVolume
-                    && left.DaysToCover == right.DaysToCover
+                pair =>
+                    pair.Left.CurrentShortPosition == pair.Right.CurrentShortPosition
+                    && pair.Left.PreviousShortPosition == pair.Right.PreviousShortPosition
+                    && pair.Left.ChangeInShortPosition == pair.Right.ChangeInShortPosition
+                    && pair.Left.AverageDailyVolume == pair.Right.AverageDailyVolume
+                    && pair.Left.DaysToCover == pair.Right.DaysToCover
                     // Null says the flag was not read when the row was stored, not that it differs.
                     && (
-                        left.SplitInCycle == null
-                        || right.SplitInCycle == null
-                        || left.SplitInCycle == right.SplitInCycle
+                        pair.Left.SplitInCycle == null
+                        || pair.Right.SplitInCycle == null
+                        || pair.Left.SplitInCycle == pair.Right.SplitInCycle
                     ),
                 // The import leaves a row with an extension to the writer that owns its dated evidence,
                 // and could not file it again.
@@ -56,11 +56,11 @@ internal static class SymbolRowDatasets
                 "weekly off-exchange",
                 nameof(OffExchangeVolume.WeekStartDate),
                 7,
-                (left, right) =>
-                    left.AtsVolume == right.AtsVolume
-                    && left.AtsTradeCount == right.AtsTradeCount
-                    && left.NonAtsOtcVolume == right.NonAtsOtcVolume
-                    && left.NonAtsOtcTradeCount == right.NonAtsOtcTradeCount
+                pair =>
+                    pair.Left.AtsVolume == pair.Right.AtsVolume
+                    && pair.Left.AtsTradeCount == pair.Right.AtsTradeCount
+                    && pair.Left.NonAtsOtcVolume == pair.Right.NonAtsOtcVolume
+                    && pair.Left.NonAtsOtcTradeCount == pair.Right.NonAtsOtcTradeCount
             ),
             new EarlySymbolRows<FailToDeliver>(
                 dbContext,
@@ -68,7 +68,8 @@ internal static class SymbolRowDatasets
                 "fails-to-deliver",
                 nameof(FailToDeliver.SettlementDate),
                 1,
-                (left, right) => left.Quantity == right.Quantity && left.Price == right.Price
+                pair =>
+                    pair.Left.Quantity == pair.Right.Quantity && pair.Left.Price == pair.Right.Price
             ),
         ];
 }

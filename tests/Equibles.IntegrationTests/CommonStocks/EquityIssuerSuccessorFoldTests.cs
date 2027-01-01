@@ -593,7 +593,9 @@ public class EquityIssuerSuccessorFoldTests(ParadeDbFixture fixture) : ParadeDbM
                     Ticker = Ticker,
                     Dataset = CompanySymbolDataset.ShortInterest,
                     Outcome = CompanySymbolRowOutcome.NoNumber,
-                    Dates = [new DateOnly(2024, 6, 3)],
+                    FirstOn = new DateOnly(2024, 6, 3),
+                    LastOn = new DateOnly(2024, 6, 3),
+                    RowCount = 1,
                 }
             );
         await DbContext.SaveChangesAsync();
