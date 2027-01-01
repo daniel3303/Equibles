@@ -330,13 +330,124 @@ public sealed class BankAnnualEvidenceTests : IDisposable
         measures.Compare(years[2024], years[2023]).Should().Be(BankMeasureComparison.Unquestioned);
     }
 
+    // Each report states the total before interest expense, the one net of it and the expense: 9,760 and 150 million make
+    // 9,910. Noninterest income is no part of that proof.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RaymondJames_ATotalItsReportReconcilesWithItsNetOne_KeepsItsGrowth(
+        bool original
+    )
+    {
+        await Seed(RecordedBankQuarters.RaymondJames);
+
+        var rows = await Years(original);
+
+        rows[2022].Value.Should().Be(11_308_000_000m);
+        foreach (var year in new[] { 2021, 2022, 2023 })
+            rows[year].YearChangeRefusal.Should().BeNull();
+        foreach (var year in new[] { 2017, 2022 })
+            rows[year].FiveYearChangeRefusal.Should().BeNull();
+    }
+
+    // The net total and the expense have to make the total to the unit, one amount each.
+    [Theory]
+    [InlineData("REV=1700 NETREV=1600 IE=100 NII=1200", BankRevenueBasis.BeforeInterest)]
+    [InlineData("REV=1700 NETREV=1600 IEO=100 NII=1200", BankRevenueBasis.BeforeInterest)]
+    [InlineData("REV=1701 NETREV=1600 IE=100 NII=1200", null)]
+    [InlineData("REV=1700 NETREV=1600 NII=1200", null)]
+    [InlineData("REV=1700 NETREV=1600 NETREV=1650 IE=100 NII=1200", null)]
+    [InlineData("REV=1700 NETREV=1600 IE=100 IEO=90 NII=1200", null)]
+    public void ATotalBesideItsNetOne_IsProvenByTheExpenseBetweenThem(
+        string lines,
+        BankRevenueBasis? expected
+    )
+    {
+        var (measures, selected) = Measures(
+            "0000000001-24-000001 10-K 2024-03-05 2021-01-01 2021-12-31 2021 FY " + lines
+        );
+
+        measures.BasisOf(selected).Should().Be(expected);
+    }
+
+    // The tag names net revenue, and its amount is the two lines and the interest expense added up.
+    [Fact]
+    public void ATotalUnderATagThatNamesNetRevenue_IsNeverBeforeInterestExpense()
+    {
+        var (measures, selected) = Measures(
+            "0000000001-24-000001 10-K 2024-03-05 2021-01-01 2021-12-31 2021 FY NETREV=1700 NII=1200 NONII=400 IE=100"
+        );
+
+        measures.BasisOf(selected).Should().BeNull();
+    }
+
+    // Without interest expense the total before it and the one after it are one amount, which goes with either.
+    [Theory]
+    [InlineData("REV=1600")]
+    [InlineData("NETREV=1600")]
+    public void AYearWithoutInterestExpense_IsEitherMeasureAndRefusesNothing(string total)
+    {
+        var (measures, _) = Measures(
+            $"""
+            0000000001-22-000001 10-K 2022-03-05 2021-01-01 2021-12-31 2021 FY REV=1700 NII=1200 NONII=400 IE=100
+            0000000001-23-000001 10-K 2023-03-05 2022-01-01 2022-12-31 2022 FY {total} NII=1200 NONII=400 IE=0
+            0000000001-24-000001 10-K 2024-03-05 2023-01-01 2023-12-31 2023 FY NETREV=1600 NII=1200 NONII=400 IE=100
+            """,
+            out var years
+        );
+
+        measures.BasisOf(years[2022]).Should().BeNull();
+        measures.Compare(years[2022], years[2021]).Should().Be(BankMeasureComparison.Same);
+        measures.Compare(years[2023], years[2022]).Should().Be(BankMeasureComparison.Same);
+        measures.Compare(years[2023], years[2021]).Should().Be(BankMeasureComparison.Changed);
+    }
+
+    // The lines after the switch are before interest expense and the ones before it are not. QCR's two newest totals are
+    // confirmed as neither.
+    public static TheoryData<string, string[], string[]> LabelledYears() =>
+        new()
+        {
+            {
+                RecordedBankQuarters.FirstBanCorp,
+                ["2013 before interest expense"],
+                ["2012 after interest expense", "2014 after interest expense"]
+            },
+            { RecordedBankQuarters.Qcr, ["2016 unconfirmed"], [] },
+            {
+                RecordedBankQuarters.RaymondJames,
+                ["2021 before interest expense", "2022 before interest expense"],
+                []
+            },
+        };
+
+    [Theory]
+    [MemberData(nameof(LabelledYears))]
+    public async Task EachYearlyRow_CarriesItsOwnMeasure(
+        string recorded,
+        string[] labels,
+        string[] others
+    )
+    {
+        await Seed(recorded);
+
+        var rows = (await Text())
+            .Split('\n')
+            .Where(line => line.Contains("| FY |"))
+            .Select(line => line.Split('|', StringSplitOptions.TrimEntries))
+            .Select(cells => $"{cells[3]} {cells[^2]}")
+            .ToList();
+
+        rows.Should().Contain(labels).And.Contain(others);
+    }
+
     private static (BankAnnualMeasures Measures, FinancialFact Selected) Measures(
         string rows,
         bool original = false
     )
     {
         var measures = Measures(rows, out _, out var revenue, original);
-        return (measures, revenue.Single(f => f.AccessionNumber == "0000000001-24-000001"));
+        // The alias's first-ranked tag comes first.
+        return (measures, revenue.First(f => f.AccessionNumber == "0000000001-24-000001"));
     }
 
     private static (BankAnnualMeasures Measures, List<FinancialFact> Revenue) Measures(
@@ -372,7 +483,11 @@ public sealed class BankAnnualEvidenceTests : IDisposable
         years = revenue
             .GroupBy(f => f.FiscalYear)
             .ToDictionary(year => year.Key, year => year.MaxBy(f => f.FiledDate));
-        return new BankTopLineFacts.Components(Of("NII"), Of("NONII"), Of("IE")).ReadAnnualMeasures(
+        return new BankTopLineFacts.Components(
+            Of("NII"),
+            Of("NONII"),
+            [.. Of("IE"), .. Of("IEO")]
+        ).ReadAnnualMeasures(
             ids.ToDictionary(
                 pair => pair.Value,
                 pair => new FinancialConceptAliases.ConceptRef(FactTaxonomy.UsGaap, pair.Key)
