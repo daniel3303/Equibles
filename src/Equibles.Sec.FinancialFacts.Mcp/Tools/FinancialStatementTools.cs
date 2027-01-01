@@ -698,12 +698,14 @@ public class FinancialStatementTools
             flows.Exists(IsFiledZero) ? flows.FindAll(f => !IsFiledZero(f)) : flows;
         var filedZeros = facts.FindAll(IsFiledZero);
         facts = WithoutFiledZeros(facts);
-        // A revenue tag that cannot stand beside a refused bank sum leaves before a quarter is derived from it, so an
-        // earlier filing's proven total can still fill the line, as in the series. Every figure derived later is judged
-        // by the ones it comes from.
+        // A revenue tag that cannot be the bank's revenue leaves before a quarter is derived from it, so an earlier
+        // filing's proven total can still fill the line, as in the series. Every figure derived later is judged by the
+        // ones it comes from.
+        var revenueCandidates = bank?.Judge(revenueConcepts);
         bool IsWithheldRevenue(FinancialFact fact) =>
-            bank?.Proof.WithholdsRevenue(fact, revenueConcepts) == true
-            && revenueConceptIds.Contains(fact.FinancialConceptId);
+            revenueCandidates != null
+            && revenueConceptIds.Contains(fact.FinancialConceptId)
+            && revenueCandidates.Withholds(fact);
         var unprovenRevenue = facts.FindAll(IsWithheldRevenue);
         if (unprovenRevenue.Count > 0)
             facts = facts.FindAll(f => !IsWithheldRevenue(f));
@@ -712,16 +714,18 @@ public class FinancialStatementTools
             <= FiscalPeriodSpanDays.MaxQuarter;
         // A quarter left out is not worked out again from the longer figures around it, unless they prove it.
         bool IsRebuilt(FinancialFact fact) =>
-            bank?.Proof.JudgesRevenue == true
+            revenueCandidates != null
             && StatementQuarterDerivation.IsDerived(fact)
             && revenueConceptIds.Contains(fact.FinancialConceptId)
             && (
                 IsWithheldRevenue(fact)
                 || unprovenRevenue.Exists(own =>
                     IsQuarter(own)
+                    // A zero, or a part, says nothing against the longer figures, which are judged on their own.
+                    && bank.Proof.WithholdsRevenue(own, revenueConcepts)
                     && own.PeriodEnd == fact.PeriodEnd
                     && own.Unit == fact.Unit
-                    && !bank.Proof.ProvesRemainder(fact, revenueConcepts)
+                    && !revenueCandidates.ProvesRemainder(fact)
                 )
             );
         // A foreign filer's owners' profit tagged with the opposite sign reads the sign its filing
@@ -1328,7 +1332,9 @@ public class FinancialStatementTools
             && f.PeriodEnd == statementEnd
             && IsQuarter(f) == (selectedPeriod != SecFiscalPeriod.FullYear)
         );
-        componentWithheld |= unprovenOnLine.Exists(f => bank.Proof.WithholdsReportedComponent(f));
+        componentWithheld |= unprovenOnLine.Exists(f =>
+            bank.Proof.WithholdsReportedComponent(f) || revenueCandidates.IsFeeInside(f)
+        );
         var revenueLeftOut = selected.Exists(row =>
             row.Fact == null && BankTopLine.IsRevenue(row.Line.Concepts)
         );

@@ -654,11 +654,12 @@ public class BankTopLineFoldTests
             .BeEmpty();
     }
 
-    // The years shown as a fee change together: one the filings do not prove keeps the other as tagged.
+    // The years shown as a fee take their sums together. Where the filings do not prove one of them, the other takes none
+    // either, but its own report still puts its fee inside noninterest income, so it shows no fee as revenue.
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public void Read_YearsShownAsAFee_ChangeOnlyWhereEveryOneIsProven(bool provesBoth)
+    public void Read_YearsShownAsAFee_TakeTheirSumsOnlyWhereEveryOneIsProven(bool provesBoth)
     {
         FinancialFact Before(FinancialFact fact)
         {
@@ -695,7 +696,7 @@ public class BankTopLineFoldTests
             .OrderBy(f => f.FiscalYear)
             .Select(f => f.Value)
             .Should()
-            .Equal(provesBoth ? [1_055_765_000m, 1_189_249_000m] : [185_945_000m, 200_673_000m]);
+            .Equal(provesBoth ? [1_055_765_000m, 1_189_249_000m] : [185_945_000m]);
     }
 
     [Fact]
