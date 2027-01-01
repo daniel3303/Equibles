@@ -226,12 +226,10 @@ internal sealed class EarlySymbolRows<TRow>(
                 Expression.Not(filedByImport.Body),
                 filedByImport.Parameters
             );
-            foreach (
-                var row in await Questioned(dbContext.Set<TRow>().Where(anotherWriters), listingIds)
-                    .ToListAsync(cancellationToken)
-            )
-                if (Planned(planned, row) != null)
-                    Add(row.ListingId, CompanySymbolRowOutcome.OtherWriter, null, row.Date);
+            var theirs = await Questioned(dbContext.Set<TRow>().Where(anotherWriters), listingIds)
+                .ToListAsync(cancellationToken);
+            foreach (var row in theirs.Where(row => Planned(planned, row) != null))
+                Add(row.ListingId, CompanySymbolRowOutcome.OtherWriter, null, row.Date);
         }
 
         foreach (var (closedListingId, moved) in moving)

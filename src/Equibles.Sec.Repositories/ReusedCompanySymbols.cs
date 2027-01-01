@@ -79,16 +79,17 @@ public static class ReusedCompanySymbols
         var listingIds = active.Select(listing => listing.EquityListingId).ToArray();
         // Another module owns the prices, so they are read by name.
         var firstPrices = await dbContext
-            .Database.SqlQuery<ListingFirstTradingDay>(
-                $"""
+            .Database.SqlQueryRaw<ListingFirstTradingDay>(
+                """
                 SELECT listing.id AS "EquityListingId", price."Date" AS "FirstTradedOn"
-                FROM unnest({listingIds}::uuid[]) AS listing(id)
+                FROM unnest({0}::uuid[]) AS listing(id)
                 CROSS JOIN LATERAL (
                     SELECT p."Date" FROM "EquityDailyStockPrice" AS p
                     WHERE p."EquityListingId" = listing.id
                     ORDER BY p."Date" LIMIT 1
                 ) AS price
-                """
+                """,
+                listingIds
             )
             .ToDictionaryAsync(
                 day => day.EquityListingId,
