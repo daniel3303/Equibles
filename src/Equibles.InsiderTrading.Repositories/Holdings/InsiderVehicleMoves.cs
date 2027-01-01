@@ -80,7 +80,7 @@ internal static partial class InsiderVehicleMoves
             .Any(item =>
                 !LeavesOut().IsMatch(sentence[..item.Index])
                 && !InsiderVehicleNames.IsYear(InsiderVehicleNames.ReadCount(item.Groups[1].Value))
-                && InsiderVehicleNames.BeginsWith(sentence[(item.Index + item.Length)..], vehicle)
+                && InsiderVehicleNames.NamesAlone(sentence[(item.Index + item.Length)..], vehicle)
             );
 
     private static bool NamesItsBalance(string text, string vehicle, long balance) =>
@@ -94,7 +94,7 @@ internal static partial class InsiderVehicleMoves
         && AnyRole()
             .Matches(text)
             .Any(role =>
-                InsiderVehicleNames.BeginsWith(text[(role.Index + role.Length)..], vehicle)
+                InsiderVehicleNames.NamesAlone(text[(role.Index + role.Length)..], vehicle)
             );
 
     private const string ThenName = @"\s+(?:the\s+)?(?=(?-i:[A-Z0-9]))";

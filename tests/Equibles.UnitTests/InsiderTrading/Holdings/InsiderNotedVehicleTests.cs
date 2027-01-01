@@ -230,6 +230,16 @@ public class InsiderNotedVehicleTests
     // Two holders, a group, a kind of holder, and a count that is not the balance's.
     [InlineData("The shares are held by Acme Fund I, L.P. and Acme Fund II, L.P.", null)]
     [InlineData("The shares are held by the Acme Investment Funds.", null)]
+    [InlineData(
+        "The shares are owned by the L1 Long Short Fund Limited, the L1 Capital Long Short Fund, and the L1 Capital Long Short (Master) Fund, all managed by L1 Capital Pty Ltd.",
+        null
+    )]
+    [InlineData(
+        "Consists of shares that are held by Acme Management LP (\"Acme\") or by the funds and other investment vehicles for which Acme serves as investment advisor.",
+        null
+    )]
+    [InlineData("The shares are held by Acme Fund LP (\"Acme\"), Birch Fund LP (\"Birch\").", null)]
+    [InlineData("Held by Acme GP LLC, the General Partner of Acme Fund LP.", "ACME GP LLC")]
     [InlineData("The shares are held by a limited liability company he controls.", null)]
     [InlineData("Includes 400 shares held by Acme Fund II, L.P.", null)]
     [InlineData("This statement shall not be deemed an admission that he owns the shares.", null)]

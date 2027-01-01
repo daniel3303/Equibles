@@ -264,15 +264,18 @@ internal static partial class InsiderVehicleNames
             );
     }
 
-    // "Fund I LP and Fund II LP": the shares are not the first one's alone.
+    // "Fund I LP and Fund II LP", "Fund I, the Fund II and the Fund III", "Adviser LP or by the
+    // funds it manages": the shares are not the first one's alone.
     private static bool NamesSecond(string rest)
     {
+        if (SecondGroup().IsMatch(rest))
+            return true;
         var second = SecondHolder().Match(rest);
         if (!second.Success)
             return false;
         var name = second.Groups[1].Value;
         var key = Key(Cut(name + " is") is var (written, _) ? written : name);
-        return InsiderHolderNames.IsEntity(key) && !PersonTitle().IsMatch(key);
+        return InsiderHolderNames.IsEntity(key) && !NoHolder().IsMatch(key);
     }
 
     // Trusts of one name told apart by their short names: 'Doe Revocable Trust ("Trust 2")'.
@@ -371,7 +374,7 @@ internal static partial class InsiderVehicleNames
         && (Capital().IsMatch(word) || Joins.Contains(word) || ShortForm().IsMatch(word));
 
     /// <summary>Whether the words begin with this name, its legal form left out by either.</summary>
-    public static bool BeginsWith(string text, string vehicle)
+    private static bool BeginsWith(string text, string vehicle)
     {
         var name = Base(vehicle).Split(' ');
         if (Key(Head(text)).Split(' ').Take(name.Length).SequenceEqual(name))
@@ -381,6 +384,14 @@ internal static partial class InsiderVehicleNames
         var words = Key(written).Split(' ', StringSplitOptions.RemoveEmptyEntries);
         return words.Length > 0 && WithoutForm(words).SequenceEqual(WithoutForm(name));
     }
+
+    /// <summary>
+    /// Whether the words begin with this name and no second holder behind it. A list that gives the
+    /// next one a count of its own ("... and (ii) 12,000 shares held by") names each alone.
+    /// </summary>
+    public static bool NamesAlone(string text, string vehicle) =>
+        BeginsWith(text, vehicle)
+        && (Cut(text) is not var (_, rest) || NextCount().IsMatch(rest) || !NamesSecond(rest));
 
     /// <summary>Whether the words begin with exactly this name.</summary>
     public static bool BeginsWithExactly(string text, string vehicle)
@@ -528,19 +539,35 @@ internal static partial class InsiderVehicleNames
     )]
     private static partial Regex Beneficiary();
 
-    [GeneratedRegex(
-        @"^\s*(?:\([^()]*\))?\s*,?\s*(?:and/or|and|or|&)\s+(?:(?:by|directly|held|owned)\s+)*(?:the\s+)?(?-i:(?=[A-Z0-9(]))([^.;]{2,90})",
-        AnyCase
-    )]
+    [GeneratedRegex(@"^\s*(?:\([^()]*\))?\s*,?\s*and\s+(?:\([a-z0-9]+\)\s*)?\d{1,3}(?:,\d{3})+\b")]
+    private static partial Regex NextCount();
+
+    private const string AndThen =
+        @"^\s*(?:\([^()]*\))?\s*(?:,|,?\s*(?:&|(?:and/or|and|or|as\s+well\s+as|together\s+with|along\s+with|plus)\b))\s+(?:(?:by|in|through|directly|indirectly|held|owned)\s+)*";
+
+    [GeneratedRegex(AndThen + @"(?:the\s+)?(?-i:(?=[A-Z0-9(]))([^.;]{2,90})", AnyCase)]
     private static partial Regex SecondHolder();
 
-    [GeneratedRegex(@"^(?:REPORTING|MR|MS|MRS|DR)\b")]
-    private static partial Regex PersonTitle();
+    [GeneratedRegex(
+        AndThen
+            + @"(?:(?:the|its|their|his|her|one\s+or\s+more|certain|various|several|other|related|private|investment|affiliated|managed)\s+)*(?:funds|vehicles|entities|accounts|affiliates|trusts|partnerships|subsidiaries)\b",
+        AnyCase
+    )]
+    private static partial Regex SecondGroup();
+
+    // A person, or what the first one is: "X GP LLC, the General Partner of X LP".
+    [GeneratedRegex(
+        @"^(?:(?:SOLE|MANAGING|ULTIMATE|INVESTMENT|CO) )*(?:REPORTING|MR|MS|MRS|DR|ISSUER|COMPANY|SPONSOR|PARENT|GENERAL PARTNER|PARTNER|MEMBER|MANAGERS?|ADVIS[EO]R|TRUSTEE|DIRECTOR|OWNER|HOLDER|BENEFICIARY)\b"
+    )]
+    private static partial Regex NoHolder();
 
     [GeneratedRegex(@"\b[A-Z0-9]+&[A-Z0-9]+\b")]
     private static partial Regex Ampersand();
 
-    [GeneratedRegex(@"\band/or\b|\bor\b|\brespectively\b", AnyCase)]
+    [GeneratedRegex(
+        @"\band/or\b|\bor\b|\brespectively\b|\b(?:as\s+well\s+as|together\s+with|along\s+with)\b",
+        AnyCase
+    )]
     private static partial Regex Alternatives();
 
     [GeneratedRegex(@"\band\b", AnyCase)]

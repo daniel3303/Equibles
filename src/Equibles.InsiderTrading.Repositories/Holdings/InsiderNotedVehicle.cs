@@ -74,7 +74,7 @@ internal sealed partial record InsiderNotedVehicle(string Name, IReadOnlySet<str
                 HeldBy()
                     .Matches(note)
                     .Any(held =>
-                        InsiderVehicleNames.BeginsWith(note[(held.Index + held.Length)..], vehicle)
+                        InsiderVehicleNames.NamesAlone(note[(held.Index + held.Length)..], vehicle)
                     )
             );
 
