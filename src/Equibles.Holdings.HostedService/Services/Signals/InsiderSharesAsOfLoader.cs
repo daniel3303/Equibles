@@ -1,4 +1,5 @@
 using Equibles.CommonStocks.Data.Helpers;
+using Equibles.CommonStocks.Data.Models;
 using Equibles.CorporateActions.Data.Models;
 using Equibles.Data;
 using Equibles.InsiderTrading.Data.Models;
@@ -42,6 +43,7 @@ internal static class InsiderSharesAsOfLoader
             var rows = await LoadRows(dbContext, reportDate, chunk, cancellationToken);
             var owners = await LoadOwners(dbContext, rows, cancellationToken);
             var attributions = await LoadAttributions(dbContext, rows, cancellationToken);
+            var issuers = await LoadIssuers(dbContext, chunk, cancellationToken);
             foreach (var issuer in rows.GroupBy(row => row.EquityIssuerId))
             {
                 // A row without an accession stands alone.
@@ -63,6 +65,7 @@ internal static class InsiderSharesAsOfLoader
                     .ToList();
                 var count = InsiderHoldings.Count(
                     filings,
+                    issuers[issuer.Key],
                     directory,
                     institutionCiks,
                     primarySplits.GetValueOrDefault(issuer.Key) ?? []
@@ -115,6 +118,37 @@ internal static class InsiderSharesAsOfLoader
                 SecurityKind = row.SecurityKind,
             })
             .ToListAsync(cancellationToken);
+    }
+
+    private static async Task<Dictionary<Guid, InsiderHoldingsIssuer>> LoadIssuers(
+        EquiblesFinancialDbContext dbContext,
+        Guid[] ids,
+        CancellationToken cancellationToken
+    )
+    {
+        var issuers = await dbContext
+            .Set<EquityIssuer>()
+            .AsNoTracking()
+            .Where(issuer => ids.Contains(issuer.Id))
+            .Select(issuer => new
+            {
+                issuer.Id,
+                issuer.Name,
+                issuer.Cik,
+                issuer.SecondaryCiks,
+            })
+            .ToListAsync(cancellationToken);
+        return issuers.ToDictionary(
+            issuer => issuer.Id,
+            issuer => new InsiderHoldingsIssuer(
+                issuer.Name,
+                issuer
+                    .SecondaryCiks.Append(issuer.Cik)
+                    .Select(CikNormalizer.Canonicalize)
+                    .Where(cik => cik != null)
+                    .ToHashSet(StringComparer.Ordinal)
+            )
+        );
     }
 
     private static async Task<Dictionary<Guid, (string Cik, string Name)>> LoadOwners(

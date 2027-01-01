@@ -11,6 +11,8 @@ internal sealed class InsiderHoldingBalance
     /// <summary>The reporting person the row is stored under.</summary>
     public string Owner { get; init; }
 
+    public string OwnerName { get; init; }
+
     /// <summary>Every reporting person of the filing.</summary>
     public IReadOnlySet<string> Signers { get; init; }
 
@@ -46,6 +48,11 @@ internal sealed class InsiderHoldingBalance
     /// name, without proof that they do.
     /// </summary>
     public long SharesInDoubt { get; set; }
+
+    /// <summary>
+    /// Shares its own notes put under a 13F filer's management, which that filer may report as well.
+    /// </summary>
+    public long SharesManaged { get; set; }
 
     public bool IsDirect => Closing.OwnershipNature == OwnershipNature.Direct;
     public bool IsJoint => Signers.Count > 1;

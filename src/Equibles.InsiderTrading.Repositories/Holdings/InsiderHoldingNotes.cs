@@ -6,19 +6,21 @@ namespace Equibles.InsiderTrading.Repositories.Holdings;
 /// <summary>Reads who a holding's footnote says holds the shares.</summary>
 internal static partial class InsiderHoldingNotes
 {
-    private const int LongestName = 12;
+    // Words after a name that leave it one of several holders ("Fund II and Fund III"). A legal form
+    // or a longer name after it is InsiderNoteText's to see.
+    private static readonly HashSet<string> SharesTheHolding = ["AND", "OR", "TOGETHER"];
 
-    // Words after a name that make it part of a longer one ("Jane Doe Roth IRA", "Doe Family
-    // Trust") or one of several holders ("Fund II and Fund III").
-    private static readonly HashSet<string> ExtendsName =
+    // After one of these the name is no subject: "funds managed by Fund Advisers hold the shares".
+    private static readonly HashSet<string> MakesObject =
     [
-        .. (
-            "TRUST TRUSTS IRA ROTH SEP FAMILY REVOCABLE IRREVOCABLE LIVING FOUNDATION ESTATE AND OR "
-            + "CHILDREN 401K LLC LP INC CORP LTD CO GRAT GRANTOR RETIREMENT PROFIT PENSION PLAN "
-            + "CHARITABLE JR SR II III IV V VI VII VIII IX X HOLDINGS PARTNERS CAPITAL FUND FUNDS "
-            + "INVESTMENTS INVESTMENT MANAGEMENT ASSOCIATES ENTERPRISES VENTURES GROUP AFFILIATES "
-            + "TOGETHER GST DYNASTY JOINT TOD"
-        ).Split(' '),
+        "BY",
+        "OF",
+        "WITH",
+        "TO",
+        "FROM",
+        "THROUGH",
+        "VIA",
+        "FOR",
     ];
 
     /// <summary>
@@ -35,21 +37,21 @@ internal static partial class InsiderHoldingNotes
         string designation
     )
     {
-        var words = Split(note);
-        var mentions = Mentions(words, holders)
+        var text = Read(note);
+        var mentions = Mentions(text, holders)
             .Where(mention => reporter == null || !mention.Ciks.SetEquals([reporter]))
             .ToList();
         var named = mentions.SelectMany(mention => mention.Ciks).ToHashSet();
         return
             named.Count == 1
-            && mentions.Any(mention => HoldsTheShares(words, mention, filedBalance, designation))
+            && mentions.Any(mention => HoldsTheShares(text, mention, filedBalance, designation))
             ? named.Single()
             : null;
     }
 
     /// <summary>Every subject of the closed set the note names, in any role.</summary>
     public static IEnumerable<string> Mentioned(string note, InsiderHolderDirectory holders) =>
-        Mentions(Split(note), [holders]).SelectMany(mention => mention.Ciks);
+        Mentions(Read(note), [holders]).SelectMany(mention => mention.Ciks);
 
     /// <summary>
     /// The first words of each holder the note states, whoever it is: enough to see two notes name
@@ -57,16 +59,17 @@ internal static partial class InsiderHoldingNotes
     /// </summary>
     public static IEnumerable<string> StatedHolders(string note) =>
         HeldByVehicle()
-            .Matches(InsiderHolderNames.Normalize(note))
+            .Matches(Normalize(note))
             .Select(match => match.Groups[1].Value)
             .Where(InsiderHolderNames.IsSpecific);
 
     /// <summary>The full legal names of the entities the note says hold the shares.</summary>
     public static IEnumerable<string> StatedEntities(string note) =>
         HeldByEntity()
-            .Matches(InsiderHolderNames.Normalize(note) + " ")
+            .Matches(Normalize(note) + " ")
             .Select(match => match.Groups[1].Value)
-            .Where(InsiderHolderNames.IsSpecific);
+            // A capture that runs over a verb or an agent is a clause, not a name.
+            .Where(name => InsiderHolderNames.IsSpecific(name) && !RunsOn().IsMatch(name));
 
     /// <summary>
     /// How the note words its holder, in no set and proving nothing: two rows of one joint filing
@@ -74,29 +77,33 @@ internal static partial class InsiderHoldingNotes
     /// </summary>
     public static IEnumerable<string> HolderWordings(string note)
     {
-        var words = InsiderHolderNames.Normalize(note) + " ";
+        var words = Normalize(note) + " ";
         return HeldByAnyone()
             .Matches(words)
             .Concat(AnyoneHolds().Matches(words))
             .Select(match => match.Groups[1].Value.Trim());
     }
 
-    private static string[] Split(string note) =>
-        InsiderHolderNames.Normalize(note).Split(' ', StringSplitOptions.RemoveEmptyEntries);
+    private static InsiderNoteText Read(string note) => new(InsiderNoteText.WithoutAliases(note));
+
+    private static string Normalize(string note) =>
+        InsiderHolderNames.Normalize(InsiderNoteText.WithoutAliases(note));
 
     // The longest name at each place, so "Fund II LP" is never read as "Fund II".
     private static List<Mention> Mentions(
-        string[] words,
+        InsiderNoteText text,
         IReadOnlyList<InsiderHolderDirectory> holders
     )
     {
         var mentions = new List<Mention>();
-        for (var start = 0; start < words.Length; )
+        for (var start = 0; start < text.Words.Count; )
         {
-            var length = Math.Min(LongestName, words.Length - start);
+            var length = text.StartsName(start)
+                ? Math.Min(InsiderNoteText.LongestName, text.Words.Count - start)
+                : 0;
             for (; length > 1; length--)
             {
-                var name = string.Join(' ', words, start, length);
+                var name = text.Join(start, length);
                 var ciks = holders.SelectMany(directory => directory.Find(name)).ToHashSet();
                 if (ciks.Count == 0)
                     continue;
@@ -109,31 +116,35 @@ internal static partial class InsiderHoldingNotes
     }
 
     private static bool HoldsTheShares(
-        string[] words,
+        InsiderNoteText text,
         Mention mention,
         long filedBalance,
         string designation
     )
     {
+        var words = text.Words;
         if (
-            mention.End < words.Length
+            mention.End < words.Count
             && (
-                ExtendsName.Contains(words[mention.End])
-                || words[mention.End].All(char.IsAsciiDigit)
+                InsiderNoteText.ExtendsName(words[mention.End])
+                || SharesTheHolding.Contains(words[mention.End])
             )
         )
             return false;
 
-        var before = string.Join(' ', words[Math.Max(0, mention.Start - 60)..mention.Start]);
-        var after = string.Join(' ', words[mention.End..Math.Min(words.Length, mention.End + 14)]);
+        var before = Between(mention.Start - 60, mention.Start);
+        var after = Between(mention.End, mention.End + 14);
         // "May be deemed to be owned by" attributes an interest, not the record holding.
-        if (words[Math.Max(0, mention.Start - 9)..mention.Start].Contains("DEEMED"))
+        if (Between(mention.Start - 9, mention.Start).Split(' ').Contains("DEEMED"))
             return false;
         string clause;
         bool last;
         if (HeldBy().IsMatch($" {before} "))
             (clause, last) = (before, true);
-        else if (Holds().IsMatch($" {after} "))
+        else if (
+            Holds().IsMatch($" {after} ")
+            && !(mention.Start > 0 && MakesObject.Contains(words[mention.Start - 1]))
+        )
             (clause, last) = (after, false);
         else
             return false;
@@ -142,6 +153,12 @@ internal static partial class InsiderHoldingNotes
         var classes = InsiderShareTitles.Designations(clause);
         return classes.Count == 0
             || (designation.Length > 0 && designation.Split(' ').All(classes.Contains));
+
+        string Between(int from, int to)
+        {
+            from = Math.Max(0, from);
+            return text.Join(from, Math.Min(words.Count, to) - from);
+        }
     }
 
     private static long? ShareCount(string words, bool last)
@@ -181,6 +198,9 @@ internal static partial class InsiderHoldingNotes
             + "((?:[A-Z0-9]+ ){1,11}?(?:LLC|LP|LLP|LLLP|INC|CORP|LTD|CO|SARL|SA|NV|BV|AG|GMBH|PLC|SCA|TRUST))(?= )"
     )]
     private static partial Regex HeldByEntity();
+
+    [GeneratedRegex(@"\b(?:BY|WHICH|WHO|WHOSE|WHOM|IS|ARE)\b")]
+    private static partial Regex RunsOn();
 
     [GeneratedRegex(
         @"^ (?:DIRECTLY |BENEFICIALLY |CURRENTLY )*(?:HOLDS|OWNS|HELD|OWNED|IS THE (?:DIRECT |RECORD |REGISTERED )?(?:HOLDER|OWNER)|IS THE HOLDER OF RECORD)\b"

@@ -22,7 +22,8 @@ internal static class InsiderHoldingSuspicions
 
     /// <summary>
     /// The shares counted more than once if every suspicion holds: of each suspected set, all but the
-    /// newest closing, and every one where the set may be a 13F filer's block.
+    /// newest closing, and every one where the set may be a 13F filer's block, and of a block kept
+    /// what an omitted report or a 13F filer's management leaves in doubt.
     /// </summary>
     /// <param name="holdings">The proven holdings that count, each with its newest report first.</param>
     /// <param name="institutional">The 13F filers' blocks already left out, in the same form.</param>
@@ -58,13 +59,16 @@ internal static class InsiderHoldingSuspicions
             );
 
         // The newest closing of a set is the one that counts, less what of it is itself in doubt.
-        static long Certain(IEnumerable<Holding> set)
+        static long Certain(IGrouping<InsiderHoldingBalance, Holding> set)
         {
             var kept = set.OrderByDescending(holding => holding.Newest.Closing.TransactionDate)
                 .ThenByDescending(holding => holding.Newest.Closing.FilingDate)
                 .ThenByDescending(holding => holding.Newest.Shares)
                 .First();
-            return kept.Newest.Shares - kept.SharesInDoubt;
+            // Every report of the set is then of the kept block, so the widest role any of them
+            // states stands for all; the two doubts never take more than the block.
+            var doubt = kept.SharesInDoubt + set.Max(holding => holding.SharesManaged);
+            return kept.Newest.Shares - Math.Min(kept.Newest.Shares, doubt);
         }
 
         List<Holding> Read(IReadOnlyList<List<InsiderHoldingBalance>> reported) =>
@@ -134,6 +138,7 @@ internal static class InsiderHoldingSuspicions
             Lane = Newest.Lane;
             _reports = reports;
             SharesInDoubt = reports.Min(report => report.SharesInDoubt);
+            SharesManaged = reports.Max(report => report.SharesManaged);
             Vehicles = reports
                 .Where(report => InsiderHolderNames.IsSpecific(report.Vehicle))
                 .Select(report => report.Vehicle)
@@ -184,6 +189,7 @@ internal static class InsiderHoldingSuspicions
         public InsiderHoldingBalance Newest { get; }
         public InsiderHoldingLane Lane { get; }
         public long SharesInDoubt { get; }
+        public long SharesManaged { get; }
 
         /// <summary>The entities its natures of ownership and notes say hold it.</summary>
         public HashSet<string> Vehicles { get; }

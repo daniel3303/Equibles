@@ -123,6 +123,64 @@ public class InsiderSharesAsOfLoaderTests : IAsyncLifetime
         shares[_issuer.Id].Should().Be(new InsiderHoldingsCount(6_000_000, 6_000_000));
     }
 
+    [Theory]
+    [InlineData("Fund Advisers LLC", 1_000_000)]
+    // The issuer files 13F too, and its own name in a note makes it no one's adviser.
+    [InlineData("NVIDIA Corp", 6_000_000)]
+    public async Task Load_ANoteNamesTheBlocksManager_DoubtsItUnlessItIsTheIssuer(
+        string manager,
+        long lowest
+    )
+    {
+        await using (var seed = _fixture.CreateDbContext())
+        {
+            var director = Owner("0001512762");
+            seed.Add(director);
+            var reported = Row(
+                director,
+                new DateOnly(2026, 2, 2),
+                "0001512762-26-000001",
+                ownedAfter: 5_000_000
+            );
+            reported.OwnershipNature = OwnershipNature.Indirect;
+            reported.NatureOfOwnership = "See footnote";
+            reported.OwnershipNatureFootnoteIds = ["F1"];
+            seed.AddRange(
+                reported,
+                new InsiderFiling
+                {
+                    AccessionNumber = "0001512762-26-000001",
+                    ReportingOwners =
+                    [
+                        new InsiderFilingOwner { Cik = "1512762", Name = "Doe Jane" },
+                    ],
+                    HoldingNotes = new Dictionary<string, string>
+                    {
+                        ["F1"] = $"Held by funds managed by {manager}.",
+                    },
+                }
+            );
+            await seed.SaveChangesAsync();
+        }
+        await using var context = _fixture.CreateDbContext();
+
+        var shares = await InsiderSharesAsOfLoader.Load(
+            context,
+            Quarter,
+            [_issuer.Id],
+            new Dictionary<string, string>
+            {
+                ["315066"] = "Owner 0000315066",
+                ["777"] = "Fund Advisers, L.L.C.",
+                ["1045810"] = "NVIDIA CORP",
+            },
+            new Dictionary<Guid, List<Equibles.CorporateActions.Data.Models.StockSplit>>(),
+            CancellationToken.None
+        );
+
+        shares[_issuer.Id].Should().Be(new InsiderHoldingsCount(6_000_000, lowest));
+    }
+
     private static InsiderOwner Owner(string cik) =>
         new()
         {

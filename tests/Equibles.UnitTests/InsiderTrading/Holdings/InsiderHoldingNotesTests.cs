@@ -18,12 +18,22 @@ public class InsiderHoldingNotesTests
             ("9", "Alpha Fund LP"),
             ("10", "Beta Fund LP"),
             ("11", "BETA FUND, L.P."),
+            ("12", "Cerberus Capital Management, L.P."),
+            ("13", "ONE CAPITAL MANAGEMENT, LLC"),
         ]);
 
     [Theory]
     [InlineData("These securities are directly held by Artal Participations S.à r.l.", "1")]
     [InlineData("Securities held by George Jay Goldsmith, the Reporting Person's spouse.", "2")]
     [InlineData("On June 3, 2026 TCO Group Holdings, L.P. directly holds 5,000 shares.", "5")]
+    // Short names in brackets stand between the name and its verb (Albertsons).
+    [InlineData(
+        "Cerberus Capital Management, L.P. (\"CCM\" and, along with its affiliates, \"Cerberus\") holds 5,000 shares of Class A common stock.",
+        "12"
+    )]
+    // The name is the end of a longer one, or names who manages the holder.
+    [InlineData("SR One Capital Management, LLC directly holds 5,000 shares.", null)]
+    [InlineData("A fund managed by Alpha Fund LP is the record holder of 5,000 shares.", null)]
     // The name goes on: the account is not the person.
     [InlineData("Shares held by the Sylvie Gregoire Roth IRA.", null)]
     // Two subjects, so the note leaves the holder open.

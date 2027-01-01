@@ -202,19 +202,23 @@ public class InsiderHoldingsTests
         count.Shares.Should().Be(8_983_386);
     }
 
-    [Fact]
-    public void Count_ANewerFilingLeavesOutASpouseWhoReportsToo_KeepsTheLineInDoubt()
+    [Theory]
+    [InlineData("")]
+    // The adviser's doubt covers the same shares, which are taken out once.
+    [InlineData("Held in accounts managed by Starboard Value LP.")]
+    public void Count_ANewerFilingLeavesOutASpouseWhoReportsToo_KeepsTheLineInDoubt(string note)
     {
         // Krystal Biotech: each spouse reported both balances, and the later filings drop the
         // "By Spouse" lines.
         var count = Count(
             Filing(
-                "1",
-                "Krishnan Suma",
-                "2026-02-27",
-                Direct(1_428_155),
-                Indirect("By Spouse", 1_500_253)
-            ),
+                    "1",
+                    "Krishnan Suma",
+                    "2026-02-27",
+                    Direct(1_428_155),
+                    Indirect("By Spouse", 1_500_253, "F1")
+                )
+                .With(notes: new() { ["F1"] = note }),
             Filing(
                 "2",
                 "Krishnan Krish S",
@@ -707,6 +711,7 @@ public class InsiderHoldingsTests
     ) =>
         InsiderHoldings.Count(
             filings.Select((filing, index) => filing.Build(index)).ToList(),
+            new InsiderHoldingsIssuer("Issuer Corp", new HashSet<string> { "999" }),
             InsiderHolderDirectory.OfInstitutions([("1517137", "Starboard Value LP")]),
             new HashSet<string> { "1517137" },
             splits

@@ -30,10 +30,12 @@ public static class InsiderHoldings
     /// The issuer's insider total with every proven repeat removed, and the lowest it could be.
     /// </summary>
     /// <param name="filings">The issuer's filings known by the date the count is for.</param>
+    /// <param name="issuer">The issuer itself, which no note can name as another holder's manager.</param>
     /// <param name="institutions">The names of the quarter's 13F filers.</param>
     /// <param name="institutionCiks">Their CIKs, without leading zeros: their blocks are left out.</param>
     public static InsiderHoldingsCount Count(
         IReadOnlyCollection<InsiderHoldingsFiling> filings,
+        InsiderHoldingsIssuer issuer,
         InsiderHolderDirectory institutions,
         IReadOnlySet<string> institutionCiks,
         List<StockSplit> splits
@@ -83,6 +85,14 @@ public static class InsiderHoldings
                 )
             );
         var holdings = blocks[false].SelectMany(Separate).ToList();
+
+        foreach (var balance in holdings.SelectMany(reports => reports))
+            balance.SharesManaged = InsiderHoldingAdvisers.SharesManaged(
+                balance,
+                issuer,
+                institutions,
+                persons
+            );
 
         var shares = holdings.Sum(holding => holding[0].Shares);
         var surplus = InsiderHoldingSuspicions.Surplus(
@@ -136,6 +146,7 @@ public static class InsiderHoldings
             {
                 Filing = index,
                 Owner = filing.OwnerCik,
+                OwnerName = filing.OwnerName,
                 Signers = signers,
                 Closing = closing,
                 Rows = balance.Rows,

@@ -11,14 +11,14 @@ namespace Equibles.InsiderTrading.Repositories.Holdings;
 /// </summary>
 public static partial class InsiderHolderNames
 {
-    private static readonly (Regex Spelled, string Short)[] LegalForms =
+    private static readonly (string[] Spelled, string Short)[] LegalForms =
     [
-        (new(@"\bLIMITED LIABILITY COMPANY\b"), "LLC"),
-        (new(@"\bLIMITED PARTNERSHIP\b"), "LP"),
-        (new(@"\bINCORPORATED\b"), "INC"),
-        (new(@"\bCORPORATION\b"), "CORP"),
-        (new(@"\bCOMPANY\b"), "CO"),
-        (new(@"\bLIMITED\b"), "LTD"),
+        (["LIMITED", "LIABILITY", "COMPANY"], "LLC"),
+        (["LIMITED", "PARTNERSHIP"], "LP"),
+        (["INCORPORATED"], "INC"),
+        (["CORPORATION"], "CORP"),
+        (["COMPANY"], "CO"),
+        (["LIMITED"], "LTD"),
     ];
 
     // Words that describe a kind of holder. A vehicle made of these alone ("By Family Trust") is a
@@ -66,13 +66,26 @@ public static partial class InsiderHolderNames
     {
         var words = string.Join(
             ' ',
-            Words(StateSuffix().Replace((name ?? "").Trim(), ""))
-                .Replace("&", " AND ")
-                .Split(' ', StringSplitOptions.RemoveEmptyEntries)
+            ShortenLegalForms(SplitWords(StateSuffix().Replace((name ?? "").Trim(), "")))
+                .Select(word => word.Word)
         );
-        foreach (var (spelled, shortened) in LegalForms)
-            words = spelled.Replace(words, shortened);
         return words.StartsWith("THE ", StringComparison.Ordinal) ? words[4..] : words;
+    }
+
+    internal static string[] SplitWords(string text) =>
+        Words(text).Replace("&", " AND ").Split(' ', StringSplitOptions.RemoveEmptyEntries);
+
+    /// <summary>The words with each legal form shortened, and where each stood before.</summary>
+    internal static IEnumerable<(string Word, int Start)> ShortenLegalForms(string[] words)
+    {
+        for (var start = 0; start < words.Length; )
+        {
+            var form = LegalForms.FirstOrDefault(legal =>
+                words.AsSpan(start).StartsWith(legal.Spelled)
+            );
+            yield return (form.Short ?? words[start], start);
+            start += form.Spelled?.Length ?? 1;
+        }
     }
 
     /// <summary>

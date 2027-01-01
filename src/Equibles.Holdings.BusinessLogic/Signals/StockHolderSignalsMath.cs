@@ -119,7 +119,7 @@ public static class StockHolderSignalsMath
             : row.FreeFloatUnavailableReason switch
             {
                 FreeFloatUnavailableReason.InsiderHoldingsUnresolved =>
-                    "insiders may report the same shares more than once, and their filings do not show whether they do",
+                    "some insider holdings may be counted twice, by another insider or by the fund manager that runs them, and the filings do not show whether they are",
                 FreeFloatUnavailableReason.InsidersHoldEveryShare =>
                     "insiders report at least as many shares as the company counts",
                 FreeFloatUnavailableReason.InsiderFilingsPending =>

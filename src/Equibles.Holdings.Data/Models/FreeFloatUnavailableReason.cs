@@ -6,8 +6,8 @@ namespace Equibles.Holdings.Data.Models;
 public enum FreeFloatUnavailableReason
 {
     /// <summary>
-    /// Insiders may report one holding more than once, and the filings leave more than one possible
-    /// float; the insider total is withheld with it.
+    /// Insiders may report one holding more than once, or a 13F filer that manages it may report it
+    /// too, and the filings leave more than one possible float; the insider total is withheld with it.
     /// </summary>
     [Display(Name = "Insider holdings may repeat")]
     InsiderHoldingsUnresolved = 1,
