@@ -865,7 +865,9 @@ public class StockOwnershipReader
     {
         var active = stock
             .Securities.Where(security =>
-                security.Listings.Any(listing => listing.MarketCountryCode == "US" && listing.Active)
+                security.Listings.Any(listing =>
+                    listing.MarketCountryCode == "US" && listing.Active
+                )
             )
             .ToList();
         var registeredClasses = active.Count(security =>

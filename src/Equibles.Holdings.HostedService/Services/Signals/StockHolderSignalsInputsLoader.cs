@@ -143,7 +143,8 @@ internal static class StockHolderSignalsInputsLoader
                 && (
                     security.RegistrationType == ListedSecurityType.CommonShares
                     || security.RegistrationType == ListedSecurityType.Other
-                    || security.RegistrationTitle.Trim().ToLower() == "common"
+                    || security.RegistrationTitle != null
+                        && security.RegistrationTitle.Trim().ToLower() == "common"
                 )
                 && security.Listings.Any(listing =>
                     listing.MarketCountryCode == "US" && listing.Active
@@ -188,9 +189,9 @@ internal static class StockHolderSignalsInputsLoader
                     security.RegistrationTitle
                 )
                 || StoredRegistrationTitle.CanHaveAnUnresolvedCommonClass(
-                        security.RegistrationType,
-                        security.SecurityType
-                    )
+                    security.RegistrationType,
+                    security.SecurityType
+                )
                     && security.ActiveUsListings.Any(unresolved.Contains)
             )
             .GroupBy(security => security.EquityIssuerId)
