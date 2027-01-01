@@ -47,6 +47,21 @@ public class InsiderFilingReprocessResult
     /// <summary>Filings that could not be fetched or parsed this run.</summary>
     public int Failed { get; set; }
 
+    /// <summary>Adds the outcome of one committed batch; the total stays the run's.</summary>
+    internal void Add(InsiderFilingReprocessResult batch)
+    {
+        Processed += batch.Processed;
+        Fetched += batch.Fetched;
+        Reclassified += batch.Reclassified;
+        Repaired += batch.Repaired;
+        DatesCorrected += batch.DatesCorrected;
+        Rule10b5Stamped += batch.Rule10b5Stamped;
+        Reattributed += batch.Reattributed;
+        ForeignIssuerRowsRemoved += batch.ForeignIssuerRowsRemoved;
+        HeldForPairing += batch.HeldForPairing;
+        Failed += batch.Failed;
+    }
+
     public string Summary =>
         FormattableString.Invariant(
             $"Reprocessed {Processed:N0}/{Total:N0} filings ({Fetched:N0} fetched, {Reclassified:N0} rows reclassified, {Repaired:N0} prices repaired, {DatesCorrected:N0} dates corrected, {Rule10b5Stamped:N0} 10b5-1 flags stamped, {Reattributed:N0} rows moved to their issuer, {ForeignIssuerRowsRemoved:N0} rows of an issuer outside the directory removed, {HeldForPairing:N0} rows held for amendment pairing, {Failed:N0} failed)."

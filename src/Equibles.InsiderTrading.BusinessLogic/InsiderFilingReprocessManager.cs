@@ -103,17 +103,14 @@ public class InsiderFilingReprocessManager
         var staleTransactionFilingCount = await _transactionRepository
             .GetAll()
             .IgnoreQueryFilters()
-            .Where(t =>
-                t.TransactionCode != TransactionCode.IngestMarker
-                && t.ParserVersion < InsiderTransaction.CurrentParserVersion
-            )
+            .Where(t => t.ParserVersion < InsiderTransaction.CurrentParserVersion)
             .Select(t => t.AccessionNumber)
             .Distinct()
             .CountAsync();
-        var rowlessUnknownFilingCount = await RowlessUnknownCapturedFilings().CountAsync();
+        var rowlessFilingCount = await UnreadRowlessFilings().CountAsync();
         var result = new InsiderFilingReprocessResult
         {
-            Total = staleTransactionFilingCount + rowlessUnknownFilingCount,
+            Total = staleTransactionFilingCount + rowlessFilingCount,
         };
 
         if (result.Total == 0)
@@ -123,7 +120,7 @@ public class InsiderFilingReprocessManager
 
         try
         {
-            await ReprocessRowlessFilingForms(result, onProgress, cancellationToken);
+            await ReprocessRowlessFilings(result, onProgress, cancellationToken);
 
             // No DB cursor: a reprocessed filing's rows advance to the current version and
             // drop out of the filter, so each pass takes the next batch of unprocessed
@@ -139,10 +136,7 @@ public class InsiderFilingReprocessManager
                 var pending = _transactionRepository
                     .GetAll()
                     .IgnoreQueryFilters()
-                    .Where(t =>
-                        t.TransactionCode != TransactionCode.IngestMarker
-                        && t.ParserVersion < InsiderTransaction.CurrentParserVersion
-                    )
+                    .Where(t => t.ParserVersion < InsiderTransaction.CurrentParserVersion)
                     .Where(t => !failedThisRun.Contains(t.AccessionNumber));
                 var oldestParserVersion = await pending
                     .Select(t => (int?)t.ParserVersion)
@@ -157,64 +151,9 @@ public class InsiderFilingReprocessManager
                 if (accessions.Count == 0)
                     continue;
 
-                var attempted = 0;
-                foreach (var accession in accessions)
-                {
-                    if (cancellationToken.IsCancellationRequested)
-                        break;
-                    attempted++;
-                    try
-                    {
-                        await ReprocessFiling(accession, result);
-                    }
-                    catch (Exception ex)
-                    {
-                        // One bad filing (e.g. a transient EDGAR 429/timeout) must not abort
-                        // the whole batch. Skip it this run; it's retried on the next.
-                        _logger.LogWarning(
-                            ex,
-                            "Insider filing reprocess failed for {AccessionNumber}; skipping this run",
-                            accession
-                        );
-                        failedThisRun.Add(accession);
-                        result.Failed++;
-                    }
-                }
-
-                try
-                {
-                    await _transactionRepository.SaveChanges();
-                    // Count only filings actually attempted this batch (successes + failures).
-                    // Cancellation can break the loop early, so the remaining accessions were
-                    // never tried and must not be credited as processed.
-                    result.Processed += attempted;
-                }
-                catch (DbUpdateException ex)
-                {
-                    // A concurrent ingest or reprocess run inserted one of these filings' cache
-                    // rows first, so this batch's duplicate-accession insert is rejected by the
-                    // unique index. That cache write is best-effort, but the batch's transaction
-                    // updates (parser-version advances, reclassifications, price repairs) are
-                    // not — detaching the pending filing/file inserts and re-saving lets the
-                    // transaction work commit instead of being discarded with the conflict (#2454).
-                    if (await TryCommitWithoutPendingCacheInserts())
-                    {
-                        result.Processed += attempted;
-                    }
-                    else
-                    {
-                        _logger.LogWarning(
-                            ex,
-                            "Insider filing reprocess batch save failed; retrying next run"
-                        );
-                        foreach (var accession in accessions)
-                            failedThisRun.Add(accession);
-                    }
-                }
-                finally
-                {
-                    _dbContext.ChangeTracker.Clear();
-                }
+                var batch = await ReprocessBatch(accessions, cancellationToken);
+                result.Add(batch.Result);
+                failedThisRun.UnionWith(batch.Failed);
 
                 _logger.LogInformation(
                     "Insider filing reprocess: {Processed}/{Total} filings, reclassified={Reclassified}, repaired={Repaired}, dates corrected={DatesCorrected}, 10b5-1 stamped={Rule10b5Stamped}, failed={Failed}",
@@ -240,6 +179,110 @@ public class InsiderFilingReprocessManager
         }
 
         return result;
+    }
+
+    private const int MaxBatchAttempts = 3;
+
+    // Names this repair to pg_advisory_lock.
+    private const int RepairLockFamily = 1163282547;
+
+    private sealed record Batch(InsiderFilingReprocessResult Result, IReadOnlySet<string> Failed);
+
+    // Reads and commits one batch whole. A filing another writer stored first refuses the save; the
+    // batch is then read again from what is stored now, since dropping only the refused insert
+    // would lose the other filings' with it while their rows advance as read.
+    private async Task<Batch> ReprocessBatch(
+        List<string> accessions,
+        CancellationToken cancellationToken
+    )
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            var result = new InsiderFilingReprocessResult();
+            var failed = new HashSet<string>();
+            await using var turn = await TakeRepairTurn(cancellationToken);
+            try
+            {
+                foreach (var accession in accessions)
+                {
+                    if (cancellationToken.IsCancellationRequested)
+                        break;
+                    // Only filings actually attempted count: cancellation leaves the rest untried.
+                    result.Processed++;
+                    try
+                    {
+                        await ReprocessFiling(accession, result);
+                    }
+                    catch (Exception ex)
+                    {
+                        // One bad filing (e.g. a transient EDGAR 429/timeout) must not abort
+                        // the whole batch. Skip it this run; it's retried on the next.
+                        _logger.LogWarning(
+                            ex,
+                            "Insider filing reprocess failed for {AccessionNumber}; skipping this run",
+                            accession
+                        );
+                        failed.Add(accession);
+                        result.Failed++;
+                    }
+                }
+                await _transactionRepository.SaveChanges();
+                return new Batch(result, failed);
+            }
+            catch (DbUpdateException ex) when (attempt < MaxBatchAttempts)
+            {
+                _logger.LogDebug(ex, "Insider filing reprocess batch refused; reading it again");
+            }
+            catch (DbUpdateException ex)
+            {
+                _logger.LogWarning(
+                    ex,
+                    "Insider filing reprocess batch save failed; retrying next run"
+                );
+                return new Batch(new InsiderFilingReprocessResult(), accessions.ToHashSet());
+            }
+            finally
+            {
+                _dbContext.ChangeTracker.Clear();
+            }
+        }
+    }
+
+    // The worker and a backoffice run can repair at once. An original and its amendments are judged
+    // against each other's stored rows, so the two take turns, a batch at a time.
+    private async Task<IAsyncDisposable> TakeRepairTurn(CancellationToken cancellationToken)
+    {
+        await _dbContext.Database.OpenConnectionAsync(cancellationToken);
+        try
+        {
+            await _dbContext.Database.ExecuteSqlAsync(
+                $"SELECT pg_advisory_lock({RepairLockFamily}, 0)",
+                cancellationToken
+            );
+            return new RepairTurn(_dbContext);
+        }
+        catch
+        {
+            await _dbContext.Database.CloseConnectionAsync();
+            throw;
+        }
+    }
+
+    private sealed class RepairTurn(EquiblesFinancialDbContext dbContext) : IAsyncDisposable
+    {
+        public async ValueTask DisposeAsync()
+        {
+            try
+            {
+                await dbContext.Database.ExecuteSqlAsync(
+                    $"SELECT pg_advisory_unlock({RepairLockFamily}, 0)"
+                );
+            }
+            finally
+            {
+                await dbContext.Database.CloseConnectionAsync();
+            }
+        }
     }
 
     private async Task ClearProvenCrossFamilyClaims(CancellationToken cancellationToken)
@@ -288,13 +331,13 @@ public class InsiderFilingReprocessManager
 
     // Supersession deliberately deletes an original filing's transaction rows but
     // retains its cached XML. Those rowless filings are absent from the parser-version
-    // workset, so stamp their authoritative form family in a separate bounded pass.
-    private IQueryable<InsiderFiling> RowlessUnknownCapturedFilings()
+    // workset, so a separate bounded pass stamps their form family, signers and holding notes.
+    private IQueryable<InsiderFiling> UnreadRowlessFilings()
     {
         return _filingRepository
             .GetAll()
             .Where(f =>
-                f.FilingForm == InsiderOwnershipForm.Unknown
+                (f.FilingForm == InsiderOwnershipForm.Unknown || f.ReportingOwners == null)
                 && f.CaptureStatus == InsiderFilingCaptureStatus.Captured
                 && f.ContentId != null
                 && !_transactionRepository
@@ -304,23 +347,26 @@ public class InsiderFilingReprocessManager
             );
     }
 
-    private async Task ReprocessRowlessFilingForms(
+    private async Task ReprocessRowlessFilings(
         InsiderFilingReprocessResult result,
         Func<InsiderFilingReprocessResult, Task> onProgress,
         CancellationToken cancellationToken
     )
     {
-        var failedThisRun = new HashSet<string>();
+        // Every filing with rows still waits for its own pass, so a batch starts behind the last one
+        // rather than searching for the next rowless filing from the beginning again.
+        var last = "";
         while (!cancellationToken.IsCancellationRequested)
         {
-            var accessions = await RowlessUnknownCapturedFilings()
-                .Where(f => !failedThisRun.Contains(f.AccessionNumber))
+            var accessions = await UnreadRowlessFilings()
+                .Where(f => string.Compare(f.AccessionNumber, last) > 0)
                 .Select(f => f.AccessionNumber)
                 .OrderBy(accession => accession)
                 .Take(BatchSize)
                 .ToListAsync(cancellationToken);
             if (accessions.Count == 0)
                 break;
+            last = accessions[^1];
 
             foreach (var accession in accessions)
             {
@@ -345,17 +391,16 @@ public class InsiderFilingReprocessManager
                     );
                     if (filingForm == InsiderOwnershipForm.Unknown)
                     {
-                        failedThisRun.Add(accession);
                         result.Failed++;
                         continue;
                     }
 
                     filing.FilingForm = filingForm;
+                    InsiderFilingParser.StampHoldingAttribution(filing, root);
                     result.Processed++;
                 }
                 catch (Exception ex)
                 {
-                    failedThisRun.Add(accession);
                     result.Failed++;
                     _logger.LogWarning(
                         ex,
@@ -369,37 +414,6 @@ public class InsiderFilingReprocessManager
             _dbContext.ChangeTracker.Clear();
             if (onProgress != null)
                 await onProgress(result);
-        }
-    }
-
-    // Re-saves the batch after detaching the best-effort filing/file cache inserts that a
-    // concurrent run beat us to (the unique-accession conflict). Those cache rows are
-    // regenerable — re-fetched on a later pass — but the batch's transaction updates are the
-    // run's real work and must survive a duplicate filing insert. The only rows this manager
-    // ever stages as inserts are the cached InsiderFiling and its File; the transaction
-    // updates are tracked as modifications, so detaching the inserts leaves them intact.
-    // Returns false when there is nothing pending to drop (an unrelated failure) or the
-    // retry still fails, leaving the original discard-and-retry-next-run behaviour in place.
-    private async Task<bool> TryCommitWithoutPendingCacheInserts()
-    {
-        var pendingInserts = _dbContext
-            .ChangeTracker.Entries()
-            .Where(e => e.State == EntityState.Added)
-            .ToList();
-        if (pendingInserts.Count == 0)
-            return false;
-
-        foreach (var entry in pendingInserts)
-            entry.State = EntityState.Detached;
-
-        try
-        {
-            await _transactionRepository.SaveChanges();
-            return true;
-        }
-        catch (DbUpdateException)
-        {
-            return false;
         }
     }
 
@@ -458,6 +472,14 @@ public class InsiderFilingReprocessManager
         {
             storedFiling.FilingForm = filingForm;
             InsiderFilingParser.StampHoldingAttribution(storedFiling, root);
+        }
+
+        // A marker stands for a filing that keeps no rows: there is nothing to match or price.
+        if (rows.TrueForAll(row => row.TransactionCode == TransactionCode.IngestMarker))
+        {
+            foreach (var row in rows)
+                row.ParserVersion = InsiderTransaction.CurrentParserVersion;
+            return;
         }
 
         // Retain rejected source rows while reconstructing the filing's original positions.
