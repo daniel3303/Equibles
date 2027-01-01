@@ -221,24 +221,45 @@ public static class BankTopLineFacts
                 withheld = withheld.AndFiledZeros(zeros);
             if (!asOriginallyReported)
                 withheld = withheld.JudgedBy(Proof, conceptsById);
-            return (WithSumsOf(components, withheld.Without(facts), priority), priority, withheld);
+            facts = withheld.Without(facts);
+            withheld = withheld.Beside(YearsBeforeInterest(facts, priority, conceptsById));
+            return (
+                WithSumsOf(components, withheld.YearsBeforeInterest, facts, priority),
+                priority,
+                withheld
+            );
+        }
+
+        // The years whose shown total is before interest expense. As in the fold, none may gain a net quarter.
+        private HashSet<int> YearsBeforeInterest(
+            List<FinancialFact> facts,
+            IReadOnlyDictionary<Guid, int> priority,
+            IReadOnlyDictionary<Guid, FinancialConceptAliases.ConceptRef> conceptsById
+        )
+        {
+            var basisOf = ReadAnnualBasis(conceptsById);
+            return facts
+                .GroupBy(f => f.FiscalYear)
+                .Where(year =>
+                    basisOf(FinancialFactSeriesShaper.SelectAnnual(year, priority).Winner)
+                    == BankRevenueBasis.BeforeInterest
+                )
+                .Select(year => year.Key)
+                .ToHashSet();
         }
 
         // A tag left out of a year that keeps other tags would take the period's own sum with it: the fold adds sums
         // only to a year without revenue. The sum still has to pass every check of its own.
         private List<FinancialFact> WithSumsOf(
             List<FinancialFact> leftOut,
+            IReadOnlySet<int> yearsBeforeInterest,
             List<FinancialFact> facts,
             Dictionary<Guid, int> priority
         )
         {
-            var sums = BankTopLine.SumsBeside(
-                leftOut,
-                facts,
-                NetInterestIncome,
-                NoninterestIncome,
-                Proof
-            );
+            var sums = BankTopLine
+                .SumsBeside(leftOut, facts, NetInterestIncome, NoninterestIncome, Proof)
+                .FindAll(sum => !yearsBeforeInterest.Contains(sum.FiscalYear));
             if (sums.Count == 0)
                 return facts;
             priority[BankTopLine.ConceptId] = int.MaxValue;
