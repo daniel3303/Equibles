@@ -20,6 +20,9 @@ public static class BankTopLine
     public const string NoninterestIncomeAlias = "noninterest-income";
     public const string InterestExpenseAlias = "interest-expense";
 
+    /// <summary>The us-gaap tag of a bank's interest income before interest expense.</summary>
+    public const string InterestIncomeTag = BankSumEvidence.GrossInterest;
+
     /// <summary>The us-gaap tags of the two lines, and those that tell whether the net interest one is net.</summary>
     public static IReadOnlyList<string> LineTags { get; } =
     [.. BankSumEvidence.NetInterestEvidenceTags, BankSumEvidence.Noninterest];
@@ -347,6 +350,7 @@ public static class BankTopLine
 
     /// <summary>What the filings prove of each annual total a reading shows (<see cref="BankAnnualMeasures"/>).</summary>
     /// <param name="provisionLines">The filings' rows under <see cref="BankProvisionLines.Tags"/>, of that date too.</param>
+    /// <param name="interestIncome">The filings' lines under <see cref="InterestIncomeTag"/>, likewise.</param>
     /// <param name="revenue">The revenue alias's rows as filed, of the same knowledge date as the lines.</param>
     /// <param name="shown">The rows the reading shows.</param>
     /// <param name="concepts">The tag of each revenue concept.</param>
@@ -357,6 +361,7 @@ public static class BankTopLine
         IReadOnlyCollection<FinancialFact> noninterest,
         IReadOnlyCollection<FinancialFact> expense,
         IReadOnlyCollection<(string Tag, FinancialFact Fact)> provisionLines,
+        IReadOnlyCollection<FinancialFact> interestIncome,
         BankSumProof proof,
         BankRevenueCandidates candidates,
         IReadOnlyDictionary<Guid, FinancialConceptAliases.ConceptRef> concepts,
@@ -367,6 +372,7 @@ public static class BankTopLine
         new(
             new BankAnnualBasis(interest, noninterest, expense),
             provisionLines,
+            interestIncome,
             annual => proof.StatedAnnualBasis(annual, concepts),
             annual => IsNetOfInterest(concepts?.GetValueOrDefault(annual.FinancialConceptId)),
             revenue,
