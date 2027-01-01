@@ -136,13 +136,15 @@ public class ReportedQuarterPromotionHistoryTests
 
     // The year's fourth quarter carries another year's label, as a later report's comparative does. It
     // stands where a filing reports on that very year, however late it is filed; a report on another
-    // year and a quarterly report that states the year are no report of it. The year's own label stands
+    // year and a quarterly or current report that states the year are no report of it. The year's own label stands
     // at any rate, and so does any quarter at a company with a recorded year end.
     [Theory]
     [InlineData("TenK", 2018, 600, 2019, true, true)]
     [InlineData("TenK", 2019, 30, 2019, true, false)]
     [InlineData("TenQ", 2018, 30, 2019, true, false)]
     [InlineData("TenQa", 2018, 30, 2019, true, false)]
+    [InlineData("EightK", 2018, 30, 2019, true, false)]
+    [InlineData("SixK", 2018, 30, 2019, true, false)]
     [InlineData("TenK", 2019, 30, 2018, true, true)]
     [InlineData("TenK", 2019, 30, 2019, false, true)]
     public void WithPromotedFourthQuarters_QuarterUnderAnotherYearsLabel_NeedsTheYearsOwnReport(

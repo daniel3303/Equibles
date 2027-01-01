@@ -45,8 +45,8 @@ public static class LateYearFourthQuarter
     }
 
     /// <summary>
-    /// The year ends the line's filings report on: the latest full year each one states. A quarterly
-    /// report can state a trailing or prior year, which makes it no year's own report.
+    /// The year ends the line's annual reports cover: the latest full year each one states. A quarterly or
+    /// current report can state a trailing or prior year, which makes it no year's own report.
     /// </summary>
     internal static List<DateOnly> ReportedYearEnds(IEnumerable<FinancialFact> facts) =>
         [
@@ -57,7 +57,7 @@ public static class LateYearFourthQuarter
                         is >= FiscalPeriodSpanDays.MinAnnual
                             and <= FiscalPeriodSpanDays.MaxAnnual
                     && !StatementQuarterDerivation.IsDerived(f)
-                    && !FinancialFactSourcePriority.IsInterimPeriodicForm(f.Form)
+                    && FinancialFactSourcePriority.IsAnnualPeriodicForm(f.Form)
                 )
                 .GroupBy(f => f.AccessionNumber)
                 .Select(filing => filing.Max(f => f.PeriodEnd))
