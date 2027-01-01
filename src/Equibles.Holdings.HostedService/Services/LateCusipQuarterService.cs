@@ -129,8 +129,8 @@ public class LateCusipQuarterService(
         Guid? mainLineId
     )
     {
-        var events = SplitEvents
-            .Group(ShareCountSplitScope.ForListing(rows, mainLineId ?? Guid.Empty))
+        var events = ShareCountSplitScope
+            .EventsForListing(rows, mainLineId ?? Guid.Empty)
             .Select(group => new LateCusipSplitEvent(
                 group[0].EffectiveDate,
                 group.All(row =>
