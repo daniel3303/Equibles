@@ -191,8 +191,7 @@ internal static class StockHolderSignalsInputsLoader
                 || StoredRegistrationTitle.CanHaveAnUnresolvedCommonClass(
                     security.RegistrationType,
                     security.SecurityType
-                )
-                    && security.ActiveUsListings.Any(unresolved.Contains)
+                ) && security.ActiveUsListings.Any(unresolved.Contains)
             )
             .GroupBy(security => security.EquityIssuerId)
             .Where(group => group.Count() > 1)
