@@ -195,6 +195,39 @@ public sealed class BankFiledZeroRevenueTests : IDisposable
         series.Should().BeEquivalentTo(await Series(original));
     }
 
+    // A company whose reports place its years keeps a quarterly comparative under the label of its filing. The zeros
+    // leave the sums of 2021 and its fourth quarter in place there too; the comparative of 2021 under 2022's label
+    // leaves the quarter of 2022 unproven beside that year's own total.
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task Univest_AComparativeUnderItsFilingsLabel_LeavesTheSumsOfItsOwnYear(
+        bool original,
+        bool yearsFromReports
+    )
+    {
+        const string comparative = "0000102212-22-000021 10-Q 2022-05-03 2021-01-01 2021-03-31 ";
+        await Seed(
+            RecordedBankQuarters.Univest.Replace($"{comparative}2021 Q1", $"{comparative}2022 Q1")
+        );
+
+        List<string> expected =
+        [
+            "2021 Q1 68664 2021-05-03",
+            "2021 Q2 66987 2021-08-02",
+            "2021 Q3 69239 2021-11-02",
+            $"2021 FullYear 271607 {(original ? "2022-02-25" : "2023-02-24")}",
+            "2022 FullYear 296182 2025-02-24",
+        ];
+        if (!original)
+            expected.Add("2021 Q4 66717 2023-02-24 derived");
+        (await Series(original, yearsFromReports: yearsFromReports))
+            .Should()
+            .BeEquivalentTo(expected);
+    }
+
     // Without both lines in its own filing nothing shows that the bank earned anything.
     [Theory]
     [InlineData("NII=300 NONII=-300")]
