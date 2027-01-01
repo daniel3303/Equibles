@@ -91,7 +91,7 @@ public class InsiderFilingParserHoldingAttributionTests
               </nonDerivativeTable>
               <footnotes>
                 <footnote id="F1">{uncited}</footnote>
-                <footnote id="F2">The manager of Alder Capital Fund, L.P. ("AC"). The shares are held by AC.</footnote>
+                <footnote id="F2">Bought by Alder Capital Fund, L.P. ("AC"). The shares are held by AC.</footnote>
               </footnotes>
             </ownershipDocument>
             """

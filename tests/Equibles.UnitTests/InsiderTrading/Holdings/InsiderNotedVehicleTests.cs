@@ -286,7 +286,7 @@ public class InsiderNotedVehicleTests
         string[] notes =
         [
             "Bought by Aspen Capital Fund, L.P. (\"AC\").",
-            "The manager of Alder Capital Fund, L.P. (\"AC\"). The shares are held by AC.",
+            "Bought by Alder Capital Fund, L.P. (\"AC\"). The shares are held by AC.",
         ];
         var aliases = new InsiderVehicleAliases(
             InsiderVehicleNames.Definitions(notes),
