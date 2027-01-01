@@ -40,7 +40,7 @@ public static class ReportedQuarterPromotion
         bool yearsFromReports = false
     ) => WithPromotedFourthQuarters(facts, yearsFromReports, reportYearEvidence: null);
 
-    internal static IReadOnlyCollection<FinancialFact> WithPromotedFourthQuarters(
+    public static IReadOnlyCollection<FinancialFact> WithPromotedFourthQuarters(
         IReadOnlyCollection<FinancialFact> facts,
         bool yearsFromReports,
         IReadOnlyCollection<FinancialFact> reportYearEvidence
