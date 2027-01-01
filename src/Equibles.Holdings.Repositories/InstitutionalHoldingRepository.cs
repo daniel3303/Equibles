@@ -2220,13 +2220,16 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
         )
             return null;
 
+        // The rows compare with the quarter that came right before when they were written. One that
+        // arrived in between since leaves them naming a pair whose earlier side nothing rebuilds
+        // them for, so the pair must also be adjacent now.
+        if (previous != await PreviousQuarterOnRecord(current, combined, cancellationToken))
+            return null;
         var rows = await Get13FRankingRows(current, combined)
             .AsNoTracking()
             .ToListAsync(cancellationToken);
         if (rows.Count == 0)
-            return !combined && previous == await PreviousQuarterOnRecord()
-                ? new MarketRanking([], [])
-                : null;
+            return combined ? null : new MarketRanking([], []);
         if (rows.Any(row => row.PreviousReportDate != previous))
             return null;
 
@@ -2236,18 +2239,25 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
                 .AsNoTracking()
                 .ToListAsync(cancellationToken),
             await DbContext.LoadProductSymbols(cancellationToken),
-            await ReusedListingSymbols.LoadSymbols(DbContext, cancellationToken)
+            await ReusedListingSymbols.LoadCompanySymbols(DbContext, cancellationToken)
         );
-
-        // The quarter the worker compares with, which a ranking without rows does not state.
-        Task<DateOnly?> PreviousQuarterOnRecord() =>
-            GetAll()
-                .Where(Is13F)
-                .Where(holding => holding.ReportDate < current)
-                .OrderByDescending(holding => holding.ReportDate)
-                .Select(holding => (DateOnly?)holding.ReportDate)
-                .FirstOrDefaultAsync(cancellationToken);
     }
+
+    // The quarter the worker compares with today, by the rule of each of its lanes.
+    private Task<DateOnly?> PreviousQuarterOnRecord(
+        DateOnly current,
+        bool combined,
+        CancellationToken cancellationToken
+    ) =>
+        (
+            combined
+                ? InstitutionalHoldingReportDateQueries.Get13FReportDates(DbContext)
+                : GetAll().Where(Is13F).Select(holding => holding.ReportDate)
+        )
+            .Where(date => date < current)
+            .OrderByDescending(date => date)
+            .Select(date => (DateOnly?)date)
+            .FirstOrDefaultAsync(cancellationToken);
 
     private async Task<MarketRanking> ComputeRanking(
         DateOnly current,
@@ -2295,7 +2305,7 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
             ),
             listings,
             products.Symbols,
-            await ReusedListingSymbols.LoadSymbols(DbContext, cancellationToken)
+            await ReusedListingSymbols.LoadCompanySymbols(DbContext, cancellationToken)
         );
     }
 
