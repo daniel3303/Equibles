@@ -625,20 +625,31 @@ public class EquityIssuerSuccessorFoldTests(ParadeDbFixture fixture) : ParadeDbM
         moved.ConfirmedAt.Should().BeNull();
         moved.OwedBefore.Should().Be(Kept(20));
         foreach (var day in new[] { 9, 10, 19, 20 })
+        {
             DbContext.Add(
                 new FinraImportPartition
                 {
                     Dataset = ShortVolumeImportService.Dataset,
-                    ScopeKey = FinraImportScope.ListingUniversePrefix + "test",
+                    ScopeKey = FinraImportScope.WholeUniverseKey,
                     PartitionDate = new DateOnly(2024, 6, day),
                 }
             );
+            DbContext.Add(
+                new FinraImportPartition
+                {
+                    Dataset = ShortVolumeImportService.Dataset,
+                    ScopeKey = FinraImportScope.ListingFilterPrefix + "test",
+                    PartitionDate = new DateOnly(2024, 6, day),
+                }
+            );
+        }
         await DbContext.SaveChangesAsync();
 
         if (offFirst)
         {
             await RefreshFundStarts(acts: false);
-            (await DbContext.Set<FinraImportPartition>().CountAsync()).Should().Be(4);
+            (await DbContext.Set<FinraImportPartition>().CountAsync()).Should().Be(8);
+            (await DbContext.Set<FinraListingCoverage>().CountAsync()).Should().Be(0);
         }
         await RefreshFundStarts(acts: true);
 
@@ -648,12 +659,33 @@ public class EquityIssuerSuccessorFoldTests(ParadeDbFixture fixture) : ParadeDbM
         (
             await DbContext
                 .Set<FinraImportPartition>()
+                .Where(row => row.ScopeKey == FinraImportScope.WholeUniverseKey)
+                .OrderBy(row => row.PartitionDate)
+                .Select(row => row.PartitionDate.Day)
+                .ToListAsync()
+        )
+            .Should()
+            .Equal(9, 10, 19, 20);
+        (
+            await DbContext
+                .Set<FinraImportPartition>()
+                .Where(row => row.ScopeKey == FinraImportScope.ListingFilterPrefix + "test")
                 .OrderBy(row => row.PartitionDate)
                 .Select(row => row.PartitionDate.Day)
                 .ToListAsync()
         )
             .Should()
             .Equal(9, 20);
+        var coverage = await DbContext
+            .Set<FinraListingCoverage>()
+            .AsNoTracking()
+            .SingleAsync(row =>
+                row.Dataset == ShortVolumeImportService.Dataset
+                && row.EquityListingId == pair.PredecessorListing
+                && row.SourceTicker == Ticker
+            );
+        coverage.OwedFrom.Should().Be(new DateOnly(2024, 6, 10));
+        coverage.OwedThrough.Should().Be(new DateOnly(2024, 6, 19));
         (
             await DbContext
                 .Set<BackfillState>()

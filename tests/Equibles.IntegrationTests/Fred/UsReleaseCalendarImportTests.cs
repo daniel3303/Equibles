@@ -60,6 +60,10 @@ public class UsReleaseCalendarImportTests : IDisposable
                             .ToList()
                     )
             );
+        // The history backfill has its own tests; here FRED holds no older dates.
+        _fredClient
+            .GetReleaseDates(Arg.Any<int>(), Arg.Any<DateOnly?>(), Arg.Any<DateOnly?>(), false)
+            .Returns(_ => Task.FromResult(new List<FredReleaseDateRecord>()));
         var errorReporter = Substitute.For<ErrorReporter>(
             Substitute.For<Microsoft.Extensions.DependencyInjection.IServiceScopeFactory>(),
             Substitute.For<ILogger<ErrorReporter>>()

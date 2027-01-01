@@ -42,10 +42,104 @@ public class BankStatedTotalsTests
 
     public BankStatedTotalsTests() => _facts.ForEach(f => f.Fact.EquityIssuerId = Issuer);
 
+    [Theory]
+    [InlineData(SecFiscalPeriod.Q4)]
+    [InlineData(SecFiscalPeriod.H2)]
+    public void Fill_ARequestedRemainderLosesItsSupersededReleaseYear(SecFiscalPeriod period)
+    {
+        AddFiling(RecordedBankStatements.YearFacts);
+        _statements.Add(Published(RecordedBankStatements.Year()));
+        var releaseYear = new FinancialFact
+        {
+            EquityIssuerId = Issuer,
+            FinancialConceptId = BankTopLine.ConceptId,
+            FiscalYear = 2021,
+            FiscalPeriod = SecFiscalPeriod.FullYear,
+            PeriodType = FactPeriodType.Duration,
+            PeriodStart = new DateOnly(2021, 1, 1),
+            PeriodEnd = new DateOnly(2021, 12, 31),
+            Form = DocumentType.EightK,
+            AccessionNumber = "0000000001-23-000002",
+            FiledDate = new DateOnly(2023, 2, 21),
+            Value = 474_000_000m,
+            Unit = "USD",
+        };
+        var remainder = new FinancialFact
+        {
+            EquityIssuerId = Issuer,
+            FinancialConceptId = BankTopLine.ConceptId,
+            FiscalYear = 2021,
+            FiscalPeriod = period,
+            PeriodType = FactPeriodType.Duration,
+            PeriodStart = new DateOnly(2021, period == SecFiscalPeriod.Q4 ? 10 : 7, 1),
+            PeriodEnd = releaseYear.PeriodEnd,
+            Value = 26_697_000m,
+            Unit = "USD",
+            WorkedOutFrom = [releaseYear],
+        };
+        List<FinancialFact> baseline = [releaseYear, remainder];
+        var scope = BankStatedTotals.ScopeWithInputs(
+            baseline,
+            f => f.FiscalPeriod == period,
+            false
+        );
+        var printed = BankStatedCandidates
+            .Of([BankSumProof.Of(_facts)], scope)
+            .Closing(_facts.Where(f => f.Tag == BankStatedTotals.TotalTag).Select(f => f.Fact))
+            .Prove(_statements);
+        var filled = printed.Fill(baseline);
+
+        filled.Should().ContainSingle().Which.Value.Should().Be(447_303_000m);
+        BankStatedTotals.KeepingInputs(baseline, filled)(remainder).Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ComponentProof_ReadsASeparatelyPrintedImpairmentWithoutInventingAResidual(
+        bool named
+    )
+    {
+        const string impairmentTag =
+            "ImpairedAssetsToBeDisposedOfByMethodOtherThanSaleAmountOfImpairmentLoss";
+        var facts = RecordedBankQuarters.Read(
+            "0000000001-12-000001 10-K 2012-02-29 2009-01-01 2009-12-31 2009 FY "
+                + "NII=61843 NONII=824 ALT=33393 GROSS=102105 IE=40262 AFTER=36122 PROV=25721 COST=58682 TAX=-1064 NI=4190"
+        );
+        facts.ForEach(f => f.Fact.EquityIssuerId = Issuer);
+        var part = facts.Single(f => f.Tag == "NoninterestIncome").Fact;
+        var impairment = part.Restamped(2009, SecFiscalPeriod.FullYear);
+        impairment.Value = -7_707_000m;
+        facts.Add((impairmentTag, impairment));
+        var printed = RecordedBankStatements.Read(
+            $"""
+            0000000001-12-000001 10-K 2012-02-29 2011-12-31 : 2009-12-31/12
+            0T us-gaap:InterestAndDividendIncomeOperating | Total interest income | 102105
+            0T us-gaap:InterestExpense | Total interest expense | 40262
+            0T us-gaap:InterestIncomeExpenseNet | Net interest income | 61843
+            0- us-gaap:ProvisionForLoanAndLeaseLosses | Provision for loan losses | 25721
+            0T us-gaap:InterestIncomeExpenseAfterProvisionForLoanLoss | Net interest income after provision for loan losses | 36122
+            0- us-gaap:{impairmentTag} | {(
+                named ? "Net impairment losses on investment securities" : "Miscellaneous"
+            )} | -7707
+            0A us-gaap:NoninterestIncomeOtherAbstract | Other income: |
+            1- us-gaap:NoninterestIncome | Other non-interest income | 824
+            0T us-gaap:OtherIncome | Total other income | 33393
+            0T us-gaap:NoninterestExpense | Total other expenses | 58682
+            0- us-gaap:OperatingIncomeLoss | Income before income taxes | 3126
+            """
+        );
+
+        var proof = BankSumProof.Of(facts, [Published(printed)]);
+        var amount = proof.RevenueNoninterest(part)?.Value;
+        amount.Should().Be(named ? 33_393_000m : null);
+    }
+
     private List<FinancialFact> Shown(
         bool original = false,
         DateOnly? knownOn = null,
-        DocumentType form = null
+        DocumentType form = null,
+        List<FinancialFact> selected = null
     )
     {
         var facts = _facts.FindAll(f => knownOn == null || f.Fact.FiledDate <= knownOn);
@@ -53,7 +147,7 @@ public class BankStatedTotalsTests
             .Of([BankSumProof.Of(facts)], _ => true, original)
             .Closing(facts.Where(f => f.Tag == BankStatedTotals.TotalTag).Select(f => f.Fact))
             .Prove(_statements.Where(s => knownOn == null || s.FiledDate <= knownOn))
-            .Fill([], original, form);
+            .Fill(selected ?? [], original, form);
     }
 
     private static IEnumerable<string> Described(IEnumerable<FinancialFact> rows) =>
@@ -587,5 +681,24 @@ public class BankStatedTotalsTests
 
         Shown(original: true).Should().HaveCount(7);
         Quarter(2022, SecFiscalPeriod.Q3).Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData("2022-11-03")]
+    [InlineData("2023-02-21")]
+    public void Fill_ALowerPriorityReleaseCannotReplaceThePeriodicComponents(string filed)
+    {
+        AddFiling(
+            $"0000000001-23-000001 8-K {filed} 2022-07-01 2022-09-30 2022 Q3 NII=146400 NONII=15628"
+        );
+
+        var release = BankTopLine.PickForPeriod(null, _facts[^2].Fact, _facts[^1].Fact);
+        var q = Shown(selected: [release])
+            .Should()
+            .ContainSingle(f => f.FiscalYear == 2022 && f.FiscalPeriod == SecFiscalPeriod.Q3)
+            .Which;
+        q.Value.Should().Be(162_028_000m);
+        q.FiledDate.Should().Be(new DateOnly(2022, 11, 3));
+        q.AccessionNumber.Should().Be(September2022);
     }
 }

@@ -14,7 +14,7 @@ namespace Equibles.Sec.FinancialFacts.Data.Models;
 public class ReleaseStatedRevenue
 {
     /// <summary>Version of the reading rule. Raising it looks every year up again.</summary>
-    public const int CurrentVersion = 1;
+    public const int CurrentVersion = 2;
 
     [DatabaseGenerated(DatabaseGeneratedOption.None)]
     public Guid Id { get; set; } = Guid.NewGuid();
@@ -39,6 +39,13 @@ public class ReleaseStatedRevenue
 
     [Column(TypeName = "numeric")]
     public decimal? Year { get; set; }
+
+    /// <summary>
+    /// The currency the year is filed in, which the release was read for; null where the year is filed in two, and
+    /// then the figures compare with neither.
+    /// </summary>
+    [MaxLength(32)]
+    public string Unit { get; set; }
 
     /// <summary>How far the printed quarter can stand from the exact one.</summary>
     [Column(TypeName = "numeric")]

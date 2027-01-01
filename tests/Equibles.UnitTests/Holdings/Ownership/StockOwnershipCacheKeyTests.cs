@@ -1,6 +1,7 @@
 using System.Globalization;
 using Equibles.Holdings.BusinessLogic.Models;
 using Equibles.Holdings.BusinessLogic.Ownership;
+using Equibles.Holdings.Data.Models;
 
 namespace Equibles.UnitTests.Holdings.Ownership;
 
@@ -54,5 +55,31 @@ public class StockOwnershipCacheKeyTests
                 )
             );
         key.Should().NotBe(StockOwnershipReader.SlotKey(StockId, "NVDA", null));
+    }
+
+    [Fact]
+    public void QuarterFilings_IsTheSameUnderEveryCulture()
+    {
+        var previous = CultureInfo.CurrentCulture;
+        try
+        {
+            var keys = new[] { "en-US", "de-DE", "ar-SA", "fa-IR", "" }
+                .Select(name =>
+                {
+                    CultureInfo.CurrentCulture = new CultureInfo(name);
+                    return HolderListChangeKeys.QuarterFilings(new DateOnly(2026, 12, 31));
+                })
+                .ToList();
+
+            keys.Distinct()
+                .Should()
+                .ContainSingle()
+                .Which.Should()
+                .Be("institutional_filings:2026-12-31");
+        }
+        finally
+        {
+            CultureInfo.CurrentCulture = previous;
+        }
     }
 }

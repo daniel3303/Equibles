@@ -44,6 +44,7 @@ public class CompanySyncService : ICompanySyncService
     private readonly ErrorReporter _errorReporter;
     private readonly IBus _bus;
     private readonly IReadOnlyList<ISecCompanyTickerSuppression> _tickerSuppressions;
+    private CancellationToken _syncCancellationToken;
 
     public CompanySyncService(
         IServiceScopeFactory serviceScopeFactory,
@@ -66,6 +67,7 @@ public class CompanySyncService : ICompanySyncService
 
     public async Task SyncCompaniesFromSecApi(CancellationToken cancellationToken = default)
     {
+        _syncCancellationToken = cancellationToken;
         try
         {
             _logger.LogInformation("Syncing companies from SEC Edgar API...");
@@ -76,8 +78,8 @@ public class CompanySyncService : ICompanySyncService
                 secCompanies.Count
             );
 
-            await MaintainFiledEvidence(secCompanies);
-            secCompanies.AddRange(await AdmitOnListingEvidence());
+            await MaintainFiledEvidence(secCompanies, cancellationToken);
+            secCompanies.AddRange(await AdmitOnListingEvidence(cancellationToken));
 
             if (_workerOptions.TickersToSync?.Count > 0)
             {
@@ -100,6 +102,7 @@ public class CompanySyncService : ICompanySyncService
 
             foreach (var secCompany in secCompanies)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 var canonicalCik = CikNormalizer.Canonicalize(secCompany.Cik);
                 if (canonicalCik == null)
                 {
@@ -207,16 +210,27 @@ public class CompanySyncService : ICompanySyncService
 
             _logger.LogInformation("Company synchronization completed successfully");
         }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error while syncing companies from SEC API");
             throw;
         }
+        finally
+        {
+            _syncCancellationToken = CancellationToken.None;
+        }
     }
 
     // Runs on the whole directory, before a configured ticker filter narrows it. Each step fails on
     // its own: neither the dated directory spans nor the re-stamped filed types may stop the sync.
-    private async Task MaintainFiledEvidence(List<CompanyInfo> secCompanies)
+    private async Task MaintainFiledEvidence(
+        List<CompanyInfo> secCompanies,
+        CancellationToken cancellationToken
+    )
     {
         using var scope = _serviceScopeFactory.CreateScope();
         try
@@ -228,6 +242,10 @@ public class CompanySyncService : ICompanySyncService
                 DateOnly.FromDateTime(DateTime.UtcNow)
             );
             _logger.LogInformation("Recorded {Count} SEC ticker directory observations", recorded);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex)
         {
@@ -249,6 +267,10 @@ public class CompanySyncService : ICompanySyncService
                     restamped
                 );
         }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error re-stamping filed registration types");
@@ -259,7 +281,9 @@ public class CompanySyncService : ICompanySyncService
     // SEC's directory can show a newly listed registrant with a blank exchange for days after it
     // starts trading; those rows are admitted only on filed listing evidence (SecListingEvidence).
     // A failure here admits nobody and never stops the sync.
-    private async Task<List<CompanyInfo>> AdmitOnListingEvidence()
+    private async Task<List<CompanyInfo>> AdmitOnListingEvidence(
+        CancellationToken cancellationToken
+    )
     {
         try
         {
@@ -280,7 +304,8 @@ public class CompanySyncService : ICompanySyncService
                 _secEdgarClient,
                 unlisted,
                 DateTime.UtcNow,
-                _logger
+                _logger,
+                cancellationToken
             );
             _logger.LogInformation(
                 "Admitted {Admitted} of {Unlisted} blank-exchange SEC registrants on listing evidence",
@@ -288,6 +313,10 @@ public class CompanySyncService : ICompanySyncService
                 unlisted.Count
             );
             return admitted;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex)
         {
@@ -2172,6 +2201,7 @@ public class CompanySyncService : ICompanySyncService
         IServiceProvider services
     )
     {
+        var cancellationToken = _syncCancellationToken;
         var repository = state.CommonStockRepository;
         try
         {
@@ -2186,7 +2216,7 @@ public class CompanySyncService : ICompanySyncService
                         .GetSuccessions()
                         .Any(succession => succession.EquityIssuerId == issuer.Id)
                 )
-                .ToListAsync();
+                .ToListAsync(cancellationToken);
             var answered = true;
             foreach (
                 var candidate in candidates.Where(issuer =>
@@ -2195,6 +2225,7 @@ public class CompanySyncService : ICompanySyncService
                 )
             )
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 var ticker = UsEquityDirectory.MainLine(candidate).Ticker;
                 var handover = await SuccessorTickerHandover.FromLedger(
                     state.DbContext,
@@ -2224,6 +2255,10 @@ public class CompanySyncService : ICompanySyncService
                 }
             );
             await cursors.SaveChanges();
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex)
         {

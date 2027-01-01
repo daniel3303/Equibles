@@ -49,7 +49,7 @@ public class FailToDeliverTools
         "Get fails-to-deliver (FTD) data for a listed stock or ETF from the SEC's twice-monthly files. Quantity is the aggregate net position OUTSTANDING on each settlement date, a balance, not that day's new fails, so never sum it across dates. Price is the previous trading day's close (SEC convention, not a settlement price); Value = Quantity × Price. Within the covered window (the output names its first date), dates absent from the table had no reported fails; earlier dates are only partly covered, so absence there is not evidence of no fails. The newest rows trail today by about two weeks. High or persistent balances may indicate naked short selling or settlement issues."
     )]
     public Task<string> GetFailsToDeliver(
-        [Description("Stock or ETF ticker (AAPL, GME, SPY)")] string ticker,
+        [Description("Stock or ETF ticker (AAPL, GME, SPY), or a US listing's ID")] string ticker,
         [Description("First day, YYYY-MM-DD (default 3 months ago)")] string startDate = null,
         [Description("Last day, YYYY-MM-DD (default latest)")] string endDate = null,
         [Description(
@@ -65,7 +65,11 @@ public class FailToDeliverTools
                 var retired =
                     stockError == null
                         ? null
-                        : await _retiredTickers.AfterMiss(ticker, RetiredTickerRead.Listing);
+                        : await _retiredTickers.AfterMiss(
+                            _commonStockRepository,
+                            ticker,
+                            RetiredTickerRead.Listing
+                        );
                 if (stockError != null && retired?.Stock == null)
                     return retired?.Refusal ?? stockError;
                 stock = retired?.Stock ?? stock;
@@ -84,9 +88,16 @@ public class FailToDeliverTools
 
                 maxResults = McpLimit.Clamp(maxResults);
 
-                var query = _ftdRepository
-                    .GetByListing(stock, listedTicker)
-                    .Where(f => f.SettlementDate >= start && f.SettlementDate <= end);
+                // One exact line is read by its own id: its company can have listed the ticker again.
+                var history =
+                    retired == null
+                        ? _ftdRepository.GetByListing(stock, listedTicker)
+                        : _ftdRepository.GetByListingId(retired.Listing.Id);
+                if (retired?.Days is { } days)
+                    history = days.Own(history, row => row.SettlementDate);
+                var query = history.Where(f =>
+                    f.SettlementDate >= start && f.SettlementDate <= end
+                );
 
                 var total = await query.CountAsync();
 
@@ -134,7 +145,8 @@ public class FailToDeliverTools
                 );
             },
             "GetFailsToDeliver",
-            $"ticker: {ticker}"
+            $"ticker: {ticker}",
+            lead: ListingIdLead.For(_commonStockRepository, ticker)
         );
     }
 

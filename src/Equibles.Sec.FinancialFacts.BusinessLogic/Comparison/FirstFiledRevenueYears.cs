@@ -93,7 +93,8 @@ public static class FirstFiledRevenueYears
                 LaterReportRevenue.MarkFirstFiledQuarters(
                     replaced,
                     [.. replaced.Except(series)],
-                    facts
+                    facts,
+                    FirstFiledReleaseChecks.ToLookUp
                 )
             );
             var stamped = Stamped(reading.Read(revenue));

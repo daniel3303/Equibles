@@ -8,4 +8,8 @@ public sealed record TechnicalIndicatorBar(
     decimal Low,
     decimal Close,
     decimal Volume
-);
+)
+{
+    // An open, high or low stored as 0 was not published. The three count together or not at all.
+    public bool HasRange => Open > 0m && High > 0m && Low > 0m;
+}

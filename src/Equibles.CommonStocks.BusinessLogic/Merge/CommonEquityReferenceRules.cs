@@ -59,6 +59,12 @@ public static class CommonEquityReferenceRules
             OnCollision = EquityReferenceCollision.KeepSurvivor,
             RecordRemaps = false,
         },
+        // The fold unions any owed coverage range from a dropped duplicate onto the survivor first.
+        new("FinraListingCoverage")
+        {
+            OnCollision = EquityReferenceCollision.KeepSurvivor,
+            RecordRemaps = false,
+        },
         new("EquityIssuerPresentation") { OnCollision = EquityReferenceCollision.KeepSurvivor },
         // A ranking row is derived from holdings; the next rebuild of its quarter sums both listings.
         new("StockQuarterlyRankingActivity")
@@ -93,6 +99,7 @@ public static class CommonEquityReferenceRules
                 "PerShareEvidence",
                 "PerShareEvidenceAsOf",
                 "PerShareEvidenceTime",
+                "DepositaryRatioOnly",
                 "PriceHistoryEvidence",
                 "PriceHistoryEvidenceFrom",
                 "PriceHistoryEvidenceTo",
@@ -135,6 +142,7 @@ public static class CommonEquityReferenceRules
                 "PerShareEvidence",
                 "PerShareEvidenceAsOf",
                 "PerShareEvidenceTime",
+                "DepositaryRatioOnly",
                 "PriceHistoryEvidence",
                 "PriceHistoryEvidenceFrom",
                 "PriceHistoryEvidenceTo",

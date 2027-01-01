@@ -92,7 +92,7 @@ public class FinancialFactsImportServiceSecEdgarHttpFailureTests : IAsyncLifetim
 
         var secEdgarClient = Substitute.For<ISecEdgarClient>();
         secEdgarClient
-            .GetCompanyFacts("0000320193")
+            .GetCompanyFacts("0000320193", Arg.Any<CancellationToken>())
             .Returns<Task<Equibles.Integrations.Sec.Models.Responses.CompanyFactsResponse>>(_ =>
                 throw new HttpRequestException("simulated transient SEC EDGAR failure")
             );

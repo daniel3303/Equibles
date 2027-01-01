@@ -15,10 +15,7 @@ public partial class SecEdgarClient
     )
     {
         var formattedCik = ValidateSubmissionsCik(cik);
-        using var stopOrCaller = CancellationTokenSource.CreateLinkedTokenSource(
-            cancellationToken,
-            _hostStopping
-        );
+        using var stopOrCaller = LinkShutdownToken(cancellationToken);
         var url = BuildUrl($"/submissions/CIK{formattedCik}.json");
         var response = await ReadSubmissionsIndex(url, formattedCik, stopOrCaller.Token);
         var index = MapSubmissionsIndex(response, formattedCik);
@@ -62,10 +59,7 @@ public partial class SecEdgarClient
                 nameof(pageName)
             );
 
-        using var stopOrCaller = CancellationTokenSource.CreateLinkedTokenSource(
-            cancellationToken,
-            _hostStopping
-        );
+        using var stopOrCaller = LinkShutdownToken(cancellationToken);
         var token = stopOrCaller.Token;
         var mainUrl = BuildUrl($"/submissions/CIK{formattedCik}.json");
         var index = await ReadSubmissionsIndex(mainUrl, formattedCik, token);

@@ -131,7 +131,7 @@ public class IssuerRegistrantProfileRefreshService(
                 continue;
             }
 
-            await profileReader.Store(issuer, metadata);
+            await profileReader.Store(issuer, metadata, cancellationToken);
             stored++;
         }
 

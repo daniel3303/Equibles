@@ -443,7 +443,7 @@ public static class ListingSymbolResolutionExtensions
     }
 
     /// <summary>
-    /// <see cref="CommonStockRepositoryExtensions.ResolveByTickerIncludingDelisted"/> that also accepts
+    /// <see cref="CommonStockRepositoryExtensions.ResolveCompanyHistoryIncludingDelisted"/> that also accepts
     /// a venue symbol, for readers keyed by the issuer alone (financial statements and facts).
     /// </summary>
     public static async Task<(EquityIssuer Stock, string Error)> ResolveIssuerIncludingDelisted(
@@ -457,7 +457,7 @@ public static class ListingSymbolResolutionExtensions
             return (venueStock, venueError);
         }
 
-        var (stock, error) = await repository.ResolveByTickerIncludingDelisted(symbol);
+        var (stock, error) = await repository.ResolveCompanyHistoryIncludingDelisted(symbol);
         if (stock != null)
             return (stock, null);
         var suffixed = await repository.ResolveSuffixAfterUsMiss(symbol, error);
@@ -499,31 +499,53 @@ public static class ListingSymbolResolutionExtensions
                 listing.Active
                 && codes.Contains(listing.MarketIdentifierCode)
                 && !EquityMarketCatalog.CodesAwaitingPrices.Contains(listing.MarketIdentifierCode)
-            );
+            )
+            .Include(listing => listing.Security)
+                .ThenInclude(security => security.Issuer);
+
+        static bool IsReadable(EquityListing claim) =>
+            claim.IdentityState == EquityIdentityState.Verified && claim.MarketCountryCode != "US";
+
+        // One claim more than an ambiguity reply names, so the reply can say that others exist.
+        static Task<List<EquityListing>> FirstClaims(IQueryable<EquityListing> claims) =>
+            claims
+                .OrderBy(listing => listing.MarketIdentifierCode)
+                .ThenBy(listing => listing.Ticker)
+                .ThenBy(listing => listing.Id)
+                .Take(CommonStockRepositoryExtensions.MaxNamedCandidates + 1)
+                .ToListAsync();
 
         foreach (var spelling in VenueSpellings(codes, ticker))
         {
-            var claims = await listings
-                .Where(listing => listing.Ticker == spelling)
-                .OrderBy(listing => listing.Id)
-                .Take(2)
-                .ToListAsync();
+            var claims = await FirstClaims(listings.Where(listing => listing.Ticker == spelling));
             // A current claim shadows an alias even when conflicting claims make it ambiguous.
             if (claims.Count == 0)
-                claims = await listings
-                    .Where(listing =>
+                claims = await FirstClaims(
+                    listings.Where(listing =>
                         listing.IdentityState == EquityIdentityState.Verified
                         && listing.TickerAliases.Any(alias => alias.Ticker == spelling)
                     )
-                    .OrderBy(listing => listing.Id)
-                    .Take(2)
-                    .ToListAsync();
+                );
             if (claims.Count > 1)
-                return (null, null, $"Listing '{symbol}' is ambiguous.", true);
+                return (
+                    null,
+                    null,
+                    CommonStockRepositoryExtensions.NameCandidates(
+                        $"Listing '{symbol}' is ambiguous.",
+                        "Pass the MIC:TICKER spelling of the one you mean",
+                        // Only a line its own spelling answers is offered.
+                        [
+                            .. claims
+                                .Where(IsReadable)
+                                .Select(claim =>
+                                    $"{claim.MarketIdentifierCode}:{claim.Ticker} ({claim.Security.Issuer.Name})"
+                                ),
+                        ]
+                    ),
+                    true
+                );
             if (claims.Count == 1)
-                return
-                    claims[0].IdentityState == EquityIdentityState.Verified
-                    && claims[0].MarketCountryCode != "US"
+                return IsReadable(claims[0])
                     ? (claims[0].Security.Issuer, claims[0], null, true)
                     : (null, null, VenueNotFound(symbol), true);
         }

@@ -104,6 +104,7 @@ public class ReusedFundSymbolReturnTests(ParadeDbFixture fixture) : ParadeDbMcpT
     private async Task ReadEverything()
     {
         await DbContext.Set<FinraImportPartition>().ExecuteDeleteAsync();
+        await DbContext.Set<FinraListingCoverage>().ExecuteDeleteAsync();
         await DbContext
             .Set<BackfillState>()
             .Where(state => state.Name.StartsWith("Ftd.SkippedTicker:"))
@@ -116,24 +117,51 @@ public class ReusedFundSymbolReturnTests(ParadeDbFixture fixture) : ParadeDbMcpT
             }
         )
         foreach (var date in ReadDates)
+        {
             DbContext.Add(
                 new FinraImportPartition
                 {
                     Dataset = dataset,
-                    ScopeKey = FinraImportScope.ListingUniversePrefix + "test",
+                    ScopeKey = FinraImportScope.WholeUniverseKey,
                     PartitionDate = date,
                     ImportedAt = DateTime.UtcNow,
                 }
             );
+            DbContext.Add(
+                new FinraImportPartition
+                {
+                    Dataset = dataset,
+                    ScopeKey = FinraImportScope.ListingFilterPrefix + "test",
+                    PartitionDate = date,
+                    ImportedAt = DateTime.UtcNow,
+                }
+            );
+        }
         await Save();
     }
 
-    private async Task<List<DateOnly>> Reopened(string dataset) =>
+    private async Task<List<DateOnly>> ReopenedWholeUniverse(string dataset) =>
         ReadDates
             .Except(
                 await DbContext
                     .Set<FinraImportPartition>()
-                    .Where(row => row.Dataset == dataset)
+                    .Where(row =>
+                        row.Dataset == dataset && row.ScopeKey == FinraImportScope.WholeUniverseKey
+                    )
+                    .Select(row => row.PartitionDate)
+                    .ToListAsync()
+            )
+            .ToList();
+
+    private async Task<List<DateOnly>> ReopenedFiltered(string dataset) =>
+        ReadDates
+            .Except(
+                await DbContext
+                    .Set<FinraImportPartition>()
+                    .Where(row =>
+                        row.Dataset == dataset
+                        && row.ScopeKey == FinraImportScope.ListingFilterPrefix + "test"
+                    )
                     .Select(row => row.PartitionDate)
                     .ToListAsync()
             )
@@ -141,20 +169,47 @@ public class ReusedFundSymbolReturnTests(ParadeDbFixture fixture) : ParadeDbMcpT
 
     private async Task NothingReopened()
     {
-        (await Reopened(ShortVolumeImportService.Dataset)).Should().BeEmpty();
-        (await Reopened(OffExchangeVolumeImportService.Dataset)).Should().BeEmpty();
+        (await ReopenedWholeUniverse(ShortVolumeImportService.Dataset)).Should().BeEmpty();
+        (await ReopenedWholeUniverse(OffExchangeVolumeImportService.Dataset)).Should().BeEmpty();
+        (await ReopenedFiltered(ShortVolumeImportService.Dataset)).Should().BeEmpty();
+        (await ReopenedFiltered(OffExchangeVolumeImportService.Dataset)).Should().BeEmpty();
+        (
+            await DbContext
+                .Set<FinraListingCoverage>()
+                .AnyAsync(row => row.OwedFrom != null || row.OwedThrough != null)
+        )
+            .Should()
+            .BeFalse();
         (await FailsReplayFrom()).Should().BeEmpty();
     }
 
-    // Exactly [from, before) is read again; everything is then complete once more.
+    // Exactly [from, before) is owed on FinraListingCoverage and reopened for filtered scopes;
+    // whole-universe markers stay intact; everything is then reset once more.
     private async Task ReopenedOnly(DateOnly from, DateOnly before)
     {
-        (await Reopened(ShortVolumeImportService.Dataset))
+        (await ReopenedWholeUniverse(ShortVolumeImportService.Dataset))
+            .Should()
+            .BeEmpty("whole-universe daily markers are never deleted");
+        (await ReopenedWholeUniverse(OffExchangeVolumeImportService.Dataset))
+            .Should()
+            .BeEmpty("whole-universe weekly markers are never deleted");
+        (await ReopenedFiltered(ShortVolumeImportService.Dataset))
             .Should()
             .Equal(ReadDates.Where(date => date >= from && date < before));
-        (await Reopened(OffExchangeVolumeImportService.Dataset))
+        (await ReopenedFiltered(OffExchangeVolumeImportService.Dataset))
             .Should()
             .Equal(ReadDates.Where(date => date >= from.AddDays(-6) && date < before));
+        var coverage = await DbContext
+            .Set<FinraListingCoverage>()
+            .AsNoTracking()
+            .Where(row => row.EquityListingId == _fund.Id && row.SourceTicker == Ticker)
+            .ToDictionaryAsync(row => row.Dataset);
+        coverage[ShortVolumeImportService.Dataset].OwedFrom.Should().Be(from);
+        coverage[ShortVolumeImportService.Dataset].OwedThrough.Should().Be(before.AddDays(-1));
+        coverage[OffExchangeVolumeImportService.Dataset].OwedFrom.Should().Be(from.AddDays(-6));
+        coverage[OffExchangeVolumeImportService.Dataset]
+            .OwedThrough.Should()
+            .Be(before.AddDays(-1));
         (await FailsReplayFrom())
             .Should()
             .Equal(new DateTime(from.Year, from.Month, 1, 0, 0, 0, DateTimeKind.Utc));

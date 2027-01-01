@@ -7,6 +7,7 @@ using Equibles.Sec.BusinessLogic.Search;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.Mcp.Captures;
 using Equibles.Sec.Repositories;
+using Microsoft.Extensions.Logging;
 
 namespace Equibles.Sec.Mcp.Tools;
 
@@ -35,7 +36,10 @@ internal static class DocumentKeywordScan
         string keyword,
         int maxResults,
         IDocumentExcerptLinkBuilder linkBuilder = null,
-        int maxExcerptChars = 0
+        int maxExcerptChars = 0,
+        CancellationToken cancellationToken = default,
+        IDocumentMetadataAnnotator metadataAnnotator = null,
+        ILogger logger = null
     ) =>
         (
             await Scan(
@@ -45,7 +49,10 @@ internal static class DocumentKeywordScan
                 keyword,
                 maxResults,
                 linkBuilder,
-                maxExcerptChars
+                maxExcerptChars,
+                cancellationToken,
+                metadataAnnotator,
+                logger
             )
         ).Text;
 
@@ -58,13 +65,17 @@ internal static class DocumentKeywordScan
         string keyword,
         int maxResults,
         IDocumentExcerptLinkBuilder linkBuilder = null,
-        int maxExcerptChars = 0
+        int maxExcerptChars = 0,
+        CancellationToken cancellationToken = default,
+        IDocumentMetadataAnnotator metadataAnnotator = null,
+        ILogger logger = null
     )
     {
         var (document, lines, error) = await LoadDocumentLines(
             documentRepository,
             fileManager,
-            documentId
+            documentId,
+            cancellationToken
         );
         if (error != null)
             return new KeywordScanResult(error, false);
@@ -99,6 +110,9 @@ internal static class DocumentKeywordScan
         result.AppendLine(
             $"Keyword search for \"{keyword}\" in {DocumentTextFormat.Header(document)} — {McpFormat.WholeNumber(allMatches.Count)} matching line(s):"
         );
+        var annotation = await AnnotateOne(metadataAnnotator, document, logger, cancellationToken);
+        if (annotation != null)
+            result.AppendLine(annotation);
         result.AppendLine();
 
         var (clipped, blocks) = AppendMatchBlocks(
@@ -128,6 +142,38 @@ internal static class DocumentKeywordScan
         return new KeywordScanResult(result.ToString(), false);
     }
 
+    // Optional host metadata for one opened document; failures degrade to the plain header.
+    internal static async Task<string> AnnotateOne(
+        IDocumentMetadataAnnotator metadataAnnotator,
+        Document document,
+        ILogger logger,
+        CancellationToken cancellationToken
+    )
+    {
+        if (metadataAnnotator == null || document == null)
+            return null;
+        cancellationToken.ThrowIfCancellationRequested();
+        try
+        {
+            var annotations = await metadataAnnotator.Annotate([document], cancellationToken);
+            return
+                annotations != null
+                && annotations.TryGetValue(document.Id, out var line)
+                && !string.IsNullOrWhiteSpace(line)
+                ? line.Trim()
+                : null;
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            logger?.LogWarning(
+                exception,
+                "Annotating document {DocumentId} with host metadata failed",
+                document.Id
+            );
+            return null;
+        }
+    }
+
     // A multi-word, OR-joined or currency-signed query is the kind exact mode misses although the
     // filing discusses it; a single plain word is literal by intent and gets no semantic substitute.
     internal static bool WarrantsSemanticRescue(string query) =>
@@ -140,11 +186,15 @@ internal static class DocumentKeywordScan
     internal static async Task<(Document Document, string[] Lines, string Error)> LoadDocumentLines(
         DocumentRepository documentRepository,
         IFileManager fileManager,
-        Guid documentId
+        Guid documentId,
+        CancellationToken cancellationToken = default
     )
     {
         // Every caller answers with the error as it stands, so the empty-answer mark is set here once.
-        var document = await documentRepository.GetWithContentIncludingFirstSeen(documentId);
+        var document = await documentRepository.GetWithContentIncludingFirstSeen(
+            documentId,
+            cancellationToken
+        );
         if (document == null)
         {
             AnswerOutcome.Mark(AnswerOutcome.UnknownIdentifier, documentId.ToString());
@@ -156,6 +206,7 @@ internal static class DocumentKeywordScan
             return (null, null, $"Document {documentId} has no content.");
         }
 
+        cancellationToken.ThrowIfCancellationRequested();
         var bytes = await fileManager.GetContent(document.Content);
         if (bytes == null)
         {

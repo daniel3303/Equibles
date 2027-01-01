@@ -299,6 +299,38 @@ public class ConfirmedFourthQuarterTests
             };
     }
 
+    // The same sums added up one period at a time know nothing of what else was filed of their lines.
+    [Fact]
+    public void History_BankSumsWithoutTheirLinesHistories_ConfirmNoNineMonths()
+    {
+        var (interest, other) = BankLines();
+        var sums = interest.Zip(other, (net, rest) => BankTopLine.PickForPeriod(null, net, rest));
+
+        Fourth([.. sums], [], 2025).Should().BeNull();
+    }
+
+    // The confirmed quarter comes from the year shown and a later filing's nine months. One first filed that happens
+    // to be the same amount comes from other figures, so it neither replaces nor labels it.
+    [Fact]
+    public void TakesOver_AConfirmedQuarterAtTheSameFigure_Stays()
+    {
+        var confirmed = Fourth(Revised(), []);
+        var ordinary = new FinancialFact
+        {
+            Unit = confirmed.Unit,
+            PeriodStart = confirmed.PeriodStart,
+            PeriodEnd = confirmed.PeriodEnd,
+            FiscalPeriod = SecFiscalPeriod.Q4,
+            Value = confirmed.Value,
+        };
+        var first = ordinary.MarkedAsFirstFiled();
+        var checks = new FirstFiledReleaseChecks([], showsUnchecked: true);
+
+        checks.TakesOver(first, ordinary).Should().BeTrue();
+        checks.TakesOver(first, confirmed).Should().BeFalse();
+        FirstFiledReleaseChecks.ToLookUp.TakesOver(first, confirmed).Should().BeTrue();
+    }
+
     [Fact]
     public void History_DepreciationSums_ConfirmNoNineMonths()
     {
@@ -572,7 +604,8 @@ public class ConfirmedFourthQuarterTests
         List<FinancialFact> facts,
         string tag,
         List<FinancialFact> laterVersions,
-        RevenueTotals totals = null
+        RevenueTotals totals = null,
+        FirstFiledReleaseChecks firstFiled = null
     )
     {
         var lines = FinancialStatementConcepts.For(FinancialStatementType.IncomeStatement);
@@ -589,6 +622,8 @@ public class ConfirmedFourthQuarterTests
                 ids,
                 new HashSet<Guid> { _concept },
                 facts[0].FiscalYear,
+                asFirstFiledConceptIds: firstFiled == null ? null : new HashSet<Guid> { _concept },
+                firstFiled: firstFiled,
                 revenueTotals: totals,
                 laterVersions: laterVersions
             )
@@ -625,6 +660,13 @@ public class ConfirmedFourthQuarterTests
         fourth.WorkedOutFrom.Should().Equal(facts[^1], facts[^2]);
         fourth.FiledDate.Should().Be(new DateOnly(2013, 9, 18));
         Fourth(facts, [], 2012).Value.Should().Be(14_447_000m);
+        // Asking for quarters as first filed changes none of it.
+        var checks = new FirstFiledReleaseChecks([], showsUnchecked: true);
+        var asked = Statement(facts, "SalesRevenueNet", [], firstFiled: checks);
+        (asked.Value, asked.FiledDate, asked.AsFirstFiled)
+            .Should()
+            .Be((fourth.Value, fourth.FiledDate, false));
+        asked.WorkedOutFrom.Should().Equal(fourth.WorkedOutFrom);
     }
 
     // A later report refiled the first quarter with its costs below zero, so nothing in it proves its

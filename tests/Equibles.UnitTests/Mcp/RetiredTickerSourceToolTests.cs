@@ -1,4 +1,5 @@
 using Equibles.CommonStocks.Data;
+using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.Congress.Data;
@@ -248,6 +249,92 @@ public class RetiredTickerSourceToolTests
             .GetLatestClosingPrices(["GONE"]);
 
         answer.Should().Contain("| GONE | — | Not found |");
+    }
+
+    // The host proves OLDT became NEWT and names NEWT for a latest close. Only the bare former ticker takes it: the ID of
+    // the line that ended is never asked of the host, whatever it would answer.
+    [Fact]
+    public async Task LatestPrice_IdOfAnEndedLine_IsRefusedThoughTheHostNamesTheCurrentLine()
+    {
+        var options = NewOptions();
+        using var ctx = NewPriceContext(options);
+        var renamed = EquityIssuerSeed.Create(Ticker: "NEWT", Name: "Renamed Corp");
+        var former = UsEquityDirectory.GetOrAddListing(renamed, "OLDT");
+        former.Active = false;
+        former.DelistedOn = new DateOnly(2020, 6, 1);
+        ctx.Add(renamed);
+        ctx.SaveChanges();
+        var current = renamed.Presentation.Listing;
+        ctx.Add(Bar(current.Id, new DateOnly(2026, 3, 2), 12.5m));
+        ctx.SaveChanges();
+        var source = Substitute.For<IRetiredTickerSource>();
+        source
+            .Resolve(Arg.Any<string>(), RetiredTickerRead.LatestPrice)
+            .Returns(new RetiredTickerMatch(renamed, current, "NEWT", "renamed"));
+
+        var byId = await Prices(ctx, source).GetLatestClosingPrices([$"{former.Id}"]);
+        var bare = await Prices(ctx, source).GetLatestClosingPrices(["OLDT"]);
+
+        byId.Should().Contain($"| {former.Id} | — | Not found |").And.NotContain("12.50");
+        byId.Should().Contain("'OLDT' is now listed as 'NEWT' (Renamed Corp)");
+        bare.Should().Contain("| NEWT | 2026-03-02 | 12.50 |");
+    }
+
+    // A host that knows which stored days are another holder's narrows the line's recorded dates.
+    [Fact]
+    public async Task PriceRead_ById_KeepsToTheDaysTheHostNames()
+    {
+        var options = NewOptions();
+        using var ctx = NewPriceContext(options);
+        var departed = EquityIssuerSeed.Create(
+            Ticker: "LO",
+            Name: "Lorillard, Inc.",
+            Active: false,
+            DelistedOn: new DateOnly(2015, 6, 15)
+        );
+        ctx.Add(departed);
+        ctx.SaveChanges();
+        var line = departed.Presentation.Listing;
+        ctx.Add(Bar(line.Id, new DateOnly(2004, 3, 1), 72.5m));
+        ctx.Add(Bar(line.Id, new DateOnly(2015, 6, 1), 12.5m));
+        ctx.SaveChanges();
+        var host = Substitute.For<IRetiredTickerSource, IUsListingDaysSource>();
+        ((IUsListingDaysSource)host)
+            .OwnDays(Arg.Is<EquityListing>(listing => listing.Id == line.Id))
+            .Returns(new UsListingDays(new DateOnly(2008, 6, 10), new DateOnly(2015, 6, 15)));
+
+        var bounded = await Prices(ctx, host)
+            .GetStockPrices($"{line.Id}", "2000-01-01", "2015-06-15");
+        var recorded = await Prices(ctx, null)
+            .GetStockPrices($"{line.Id}", "2000-01-01", "2015-06-15");
+
+        bounded.Should().Contain("12.50").And.NotContain("72.50");
+        recorded.Should().Contain("12.50").And.Contain("72.50");
+        await host.DidNotReceiveWithAnyArgs().Resolve(default, default);
+    }
+
+    [Fact]
+    public async Task LiveOnlyRead_ById_RefusesAnEndedLineAndReadsATradingOneByItsTicker()
+    {
+        var (options, retired, listing) = SeedRetired();
+        using var ctx = NewContext(options);
+        var source = Substitute.For<IRetiredTickerSource>();
+        var tools = new NportTools(
+            new NportFilingRepository(ctx),
+            new EquityIssuerRepository(ctx),
+            new ErrorManager(null),
+            NullLogger<NportTools>.Instance,
+            retiredTickers: source
+        );
+
+        (await tools.GetFundsHoldingStock($"{listing.Id}"))
+            .Should()
+            .Contain($"{retired.Name} (GONE), delisted, no date on record, listing ID {listing.Id}")
+            .And.Contain("it no longer trades, so it has no current fund holders");
+        (await tools.GetFundsHoldingStock($"{Guid.Empty}"))
+            .Should()
+            .Contain("No US listing has the listing ID");
+        await source.DidNotReceiveWithAnyArgs().DescribeLiveOnlyMiss(default, default);
     }
 
     private static EquityDailyStockPrice Bar(Guid listingId, DateOnly date, decimal close) =>

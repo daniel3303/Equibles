@@ -111,13 +111,17 @@ public class Stock13FQuarterSummaryRepository(EquiblesFinancialDbContext dbConte
         if (!await IsAvailable(cancellationToken))
             return new Stock13FQuarterSummaryBatch();
 
+        // Materialize recent summaries (scalar columns only) and journal sums once per batch so
+        // candidate selection hash-joins instead of probing per row; LIKE avoids ICU collation
+        // range traps and the exact key join isolates listing-label keys.
         var results = await DbContext
             .Database.SqlQueryRaw<Stock13FQuarterSummaryBatch>(
                 """
                 WITH acquired AS MATERIALIZED (
                     SELECT pg_try_advisory_xact_lock(1734918431, 20261210) AS locked
                 ), recent AS MATERIALIZED (
-                    SELECT "ReportDate" FROM "AumQuarterlySnapshot" WHERE "StockCount" > 0
+                    SELECT "ReportDate", to_char("ReportDate", 'YYYY-MM-DD') AS date_text
+                    FROM "AumQuarterlySnapshot" WHERE "StockCount" > 0
                     ORDER BY "ReportDate" DESC LIMIT {0}
                 ), epoch AS MATERIALIZED (
                     SELECT (SELECT coalesce(sum("Weight"), 0)::bigint FROM "HolderListChange"
@@ -126,21 +130,33 @@ public class Stock13FQuarterSummaryRepository(EquiblesFinancialDbContext dbConte
                     + PositionTriggerGeneration
                     + """
                          AS generation
+                    ), summary_recent AS MATERIALIZED (
+                        SELECT s."EquityIssuerId", s."ReportDate", s."PositionRevision", s."TruncateRevision",
+                            s."TriggerGeneration", s."AttemptedAt", s."IsOversized"
+                        FROM "Stock13FQuarterSummary" s
+                        WHERE (SELECT locked FROM acquired) AND (SELECT generation IS NOT NULL FROM epoch)
+                            AND s."ReportDate" = ANY (ARRAY(SELECT "ReportDate" FROM recent))
+                    ), rev AS MATERIALIZED (
+                        SELECT "Key", coalesce(sum("Weight"), 0)::bigint AS revision
+                        FROM "HolderListChange"
+                        WHERE (SELECT locked FROM acquired) AND (SELECT generation IS NOT NULL FROM epoch)
+                            AND "Key" LIKE 'holdings:%'
+                            AND right("Key", 10) = ANY (ARRAY(SELECT date_text FROM recent))
+                        GROUP BY "Key"
                     ), candidate AS MATERIALIZED (
                         SELECT a."EquityIssuerId", a."ReportDate", epoch.truncated, epoch.generation,
-                            r.revision AS positions
+                            coalesce(r.revision, 0)::bigint AS positions
                         FROM acquired
                         JOIN recent ON acquired.locked
-                        JOIN "StockQuarterlyActivity" a USING ("ReportDate")
+                        JOIN "StockQuarterlyActivity" a ON a."ReportDate" = recent."ReportDate"
                         CROSS JOIN epoch
-                        CROSS JOIN LATERAL (
-                            SELECT coalesce(sum("Weight"), 0)::bigint AS revision FROM "HolderListChange"
-                            WHERE "Key" = 'holdings:' || a."EquityIssuerId" || ':' || to_char(a."ReportDate", 'YYYY-MM-DD')
-                        ) r
-                        LEFT JOIN "Stock13FQuarterSummary" s USING ("EquityIssuerId", "ReportDate")
+                        LEFT JOIN summary_recent s
+                            ON s."EquityIssuerId" = a."EquityIssuerId" AND s."ReportDate" = a."ReportDate"
+                        LEFT JOIN rev r
+                            ON r."Key" = 'holdings:' || a."EquityIssuerId" || ':' || recent.date_text
                         WHERE epoch.generation IS NOT NULL
                             AND (s."PositionRevision", s."TruncateRevision", s."TriggerGeneration")
-                                IS DISTINCT FROM (r.revision, epoch.truncated, epoch.generation)
+                                IS DISTINCT FROM (coalesce(r.revision, 0)::bigint, epoch.truncated, epoch.generation)
                             AND (s."AttemptedAt" IS NULL OR s."AttemptedAt" <= now() -
                                 make_interval(secs => CASE WHEN s."IsOversized" THEN {6} ELSE {5} END))
                         ORDER BY s."AttemptedAt" NULLS FIRST, a."CurrentFilerCount" DESC,

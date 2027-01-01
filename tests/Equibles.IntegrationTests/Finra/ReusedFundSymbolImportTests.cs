@@ -1,6 +1,8 @@
 using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
+using Equibles.CommonStocks.Repositories;
 using Equibles.Core.Calendars;
+using Equibles.Core.Configuration;
 using Equibles.Finra.HostedService.Configuration;
 using Equibles.Finra.HostedService.Services;
 using Equibles.Finra.Repositories;
@@ -29,9 +31,42 @@ public class ReusedFundSymbolImportTests(ParadeDbFixture fixture) : ParadeDbMcpT
 {
     private const string OwnCusip = "555555550";
 
-    private static readonly DateOnly Today = DateOnly.FromDateTime(DateTime.UtcNow);
+    private static readonly DateTimeOffset Now = DateTimeOffset.UtcNow;
+
+    // The imports file through the current US market day, which is still the day before in the first
+    // hours after midnight UTC. They read this same instant, so no midnight falls between the two.
+    private static readonly DateOnly Today = UsMarketCalendar.EasternDate(Now);
 
     private EquityListing _fund;
+
+    private static TimeProvider MarketClock()
+    {
+        var clock = Substitute.For<TimeProvider>();
+        clock.GetUtcNow().Returns(Now);
+        return clock;
+    }
+
+    // Must share the imports' clock: a date owed since a later instant is not due when they run again.
+    private async Task RefreshStarts()
+    {
+        await using var db = Fixture.CreateDbContext();
+        await new ReusedFundSymbolService(
+            db,
+            new EquityIssuerRepository(db),
+            new BackfillStateRepository(db),
+            new FinraImportPartitionRepository(db),
+            new FinraListingCoverageRepository(db),
+            new ShortInterestSettlementRepository(db),
+            new ListingSymbolStartDeriver(
+                new EquityListingRepository(db),
+                new EquityIssuerTickerEvidenceRepository(db),
+                new DailyShortVolumeRepository(db)
+            ),
+            MarketClock(),
+            Options.Create(new WorkerOptions { ReconcileReusedFundSymbols = true }),
+            Substitute.For<ILogger<ReusedFundSymbolService>>()
+        ).Refresh(CancellationToken.None);
+    }
 
     // Confirmed, with the fund's own price as far after the start as the grace.
     private async Task SeedFund(
@@ -81,9 +116,15 @@ public class ReusedFundSymbolImportTests(ParadeDbFixture fixture) : ParadeDbMcpT
             new TickerMapService(scopes, workerOptions: Options.Create(options)),
             FundImports.Errors(),
             Options.Create(options),
-            Options.Create(new FinraScraperOptions { ShortVolumeBackfillDatesPerCycle = 1000 }),
+            Options.Create(
+                new FinraScraperOptions
+                {
+                    ShortVolumeBackfillDatesPerCycle = 1000,
+                    OwedHistoryCoalesceDays = 0,
+                }
+            ),
             new FinraImportPartitionTracker(new FinraImportPartitionRepository(db)),
-            TimeProvider.System
+            MarketClock()
         ).Import(CancellationToken.None);
     }
 
@@ -115,7 +156,7 @@ public class ReusedFundSymbolImportTests(ParadeDbFixture fixture) : ParadeDbMcpT
             FundImports.Errors(),
             Options.Create(options),
             new FinraImportPartitionTracker(new FinraImportPartitionRepository(db)),
-            TimeProvider.System
+            MarketClock()
         ).Import(CancellationToken.None);
     }
 
@@ -384,8 +425,7 @@ public class ReusedFundSymbolImportTests(ParadeDbFixture fixture) : ParadeDbMcpT
             Price(DbContext, _fund.Id, again.AddDays(FundSymbolStartRule.GraceDays));
         await DbContext.SaveChangesAsync();
         DbContext.ChangeTracker.Clear();
-        await using (var db = Fixture.CreateDbContext())
-            await Service(db).Refresh(CancellationToken.None);
+        await RefreshStarts();
 
         await ImportEverything(from, fails, from, again, startsOn);
 
@@ -425,8 +465,7 @@ public class ReusedFundSymbolImportTests(ParadeDbFixture fixture) : ParadeDbMcpT
 
         Settled(DbContext, returnedFrom.AddDays(FundSymbolStartRule.GraceDays), startsOn, OwnCusip);
         await DbContext.SaveChangesAsync();
-        await using (var db = Fixture.CreateDbContext())
-            await Service(db).Refresh(CancellationToken.None);
+        await RefreshStarts();
 
         await ImportEverything(from, fails, returnedFrom, startsOn);
 

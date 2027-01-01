@@ -311,10 +311,13 @@ public class DividendToolsTests : ParadeDbMcpTestBase
     }
 
     // The total over every class counts when no preferred dividend sits beside it; an IFRS owners'
-    // total counts undimensioned; a company with no statement on record keeps the mark.
+    // total counts undimensioned; dividends that may all have gone to a subsidiary's minorities leave
+    // it unknown, and like a company with no statement on record that keeps the mark.
     [Theory]
     [InlineData("PaymentsOfDividends", FactTaxonomy.UsGaap, "")]
     [InlineData("DividendsPaidClassifiedAsFinancingActivities", FactTaxonomy.IfrsFull, "")]
+    [InlineData("DividendsPaid", FactTaxonomy.IfrsFull, "")]
+    [InlineData("DividendsPaid", FactTaxonomy.IfrsFull, "owners-of-parent")]
     [InlineData(null, FactTaxonomy.UsGaap, "")]
     public async Task GetDividendHistory_TotalsAndMissingStatements_AreMarked(
         string tag,

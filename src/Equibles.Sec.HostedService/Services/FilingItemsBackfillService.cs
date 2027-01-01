@@ -83,6 +83,10 @@ public class FilingItemsBackfillService
             {
                 await BackfillCompany(company.StockId, result, cancellationToken);
             }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
             catch (Exception ex)
             {
                 result.Failed++;
@@ -115,7 +119,10 @@ public class FilingItemsBackfillService
         var stock = documents[0].Issuer;
         // Unfiltered on purpose: the exact-form filter would drop 8-K/A rows (form "8-K/A"),
         // and the accession lookup below only ever matches the 8-K-family rows anyway.
-        var filings = await _secEdgarClient.GetCompanyFilings(stock.Cik);
+        var filings = await _secEdgarClient.GetCompanyFilings(
+            stock.Cik,
+            cancellationToken: cancellationToken
+        );
         var itemsByAccession = filings
             .Where(f => !string.IsNullOrEmpty(f.AccessionNumber))
             .DistinctBy(f => f.AccessionNumber)
