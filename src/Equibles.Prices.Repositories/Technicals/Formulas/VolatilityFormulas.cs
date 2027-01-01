@@ -89,13 +89,15 @@ internal static class VolatilityFormulas
         {
             var travelled = 0m;
             for (var j = i - period + 1; j <= i; j++)
-                travelled += SeriesMath.TrueRange(bars, j);
+                travelled += SeriesMath.TradedTrueRange(bars, j);
             var range =
                 SeriesMath.Highest(bars.Highs, i, period) - SeriesMath.Lowest(bars.Lows, i, period);
             if (range > 0 && travelled > 0)
-                result[i] = (decimal)(
-                    100 * Math.Log10((double)(travelled / range)) / Math.Log10(period)
-                );
+            {
+                // The first day's range reaches back to a close before the window, so the sum can pass what the window holds.
+                var reading = 100 * Math.Log10((double)(travelled / range)) / Math.Log10(period);
+                result[i] = (decimal)Math.Min(100, reading);
+            }
         }
         return SeriesMath.Rounded(result);
     }

@@ -89,36 +89,6 @@ public class InsiderTransactionRepository : BaseRepository<InsiderTransaction>
             )
             .Include(t => t.InsiderOwner);
 
-    /// <summary>
-    /// Runs several reads against one snapshot of the database, as one statement sees it, so a
-    /// filing replayed between them cannot answer the first read and be gone for the second. A
-    /// caller already inside a transaction keeps that transaction's own view, which is one
-    /// snapshot only at repeatable read or above.
-    /// </summary>
-    public async Task<T> ReadInOneSnapshot<T>(
-        Func<CancellationToken, Task<T>> read,
-        CancellationToken cancellationToken = default
-    )
-    {
-        if (!DbContext.Database.IsRelational() || DbContext.Database.CurrentTransaction != null)
-            return await read(cancellationToken);
-        var strategy = DbContext.Database.CreateExecutionStrategy();
-        return await strategy.ExecuteAsync(
-            async operationCancellationToken =>
-            {
-                await using var transaction = await DbContext.Database.BeginTransactionAsync(
-                    System.Data.IsolationLevel.RepeatableRead,
-                    operationCancellationToken
-                );
-                // Nothing was written, so the transaction ends when it is disposed. A commit
-                // that failed after the rows were read would make the strategy read them again
-                // on a context already tracking the first answer.
-                return await read(operationCancellationToken);
-            },
-            cancellationToken
-        );
-    }
-
     // The pre-v6 "no securities owned" sentinels (SecurityKind Unknown) and derivative rows are
     // other balances, never the actual-share position.
     private IQueryable<InsiderTransaction> GetActualShareRows(Guid stock) =>

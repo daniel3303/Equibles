@@ -1,10 +1,12 @@
+using Equibles.Sec.FinancialFacts.BusinessLogic.Calculations;
+using Equibles.Sec.FinancialFacts.BusinessLogic.NotedFigures;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 
 namespace Equibles.Sec.FinancialFacts.Mcp.Captures;
 
 // One printed fact: the value as the table prints it (today's split basis, or as filed where AsFiled), its unit and the
 // period it covers. FiscalYear is the company's own year label, as printed; Summed marks a figure summed from parts,
-// Derived a quarter worked out from the year's cumulative figures, WithImpairment a figure that includes impairment,
+// Derived a quarter or half-year worked out from longer figures (never one that is only calculated), WithImpairment a figure that includes impairment,
 // StandInMarker the mark of a figure an anchored stand-in gives (AnchoredStandIn), null for a stated one. Filed is null
 // for a figure a host states that no one filing states (IAnnualFinancialFactsReader): no other date stands in for it.
 // YearChangeRefusal and FiveYearChangeRefusal say why no change of this row against the same period one and five years
@@ -29,4 +31,17 @@ public sealed record FinancialFactCaptureRow(
     ChangeRefusal? YearChangeRefusal = null,
     ChangeRefusal? FiveYearChangeRefusal = null,
     bool AsFirstFiled = false
-);
+)
+{
+    // How the figure was calculated, null for a reported one. Null too for a worked-out quarter or half-year, whose
+    // capture's notes say what it comes from. An init member, so the record deconstructs as it did.
+    public FactCalculation Calculation { get; init; }
+
+    // The host's note on a figure it holds outside its facts, null for every other row. Such a row is printed with its
+    // mark and nothing is computed with it: no change into or out of its period, no ratio, no sum.
+    public NotedFigure Noted { get; init; }
+
+    // Which report the value comes from when the earliest available ones were asked for; null in the latest reading and
+    // for a calculated figure, which no filing states.
+    public SourceReport SourceReport { get; init; }
+}

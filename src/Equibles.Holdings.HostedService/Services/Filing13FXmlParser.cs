@@ -1,6 +1,8 @@
 using System.Globalization;
 using System.Xml.Linq;
 using Equibles.Core.AutoWiring;
+using Equibles.Holdings.Data.Models;
+using Equibles.Holdings.HostedService.Extensions;
 using Equibles.Holdings.HostedService.Models;
 
 namespace Equibles.Holdings.HostedService.Services;
@@ -40,6 +42,7 @@ public class Filing13FXmlParser
         var address = Descendant(filingManager, "address");
 
         var xmlCik = Value(Descendant(headerData, "cik"));
+        var submissionType = Value(Descendant(headerData, "submissionType"));
 
         // The header's periodOfReport is what SEC publishes as PERIODOFREPORT in its 13F data
         // sets, so the bulk path already keys quarters by it. The cover page's
@@ -53,6 +56,8 @@ public class Filing13FXmlParser
         {
             AccessionNumber = accessionNumber,
             Cik = string.IsNullOrEmpty(xmlCik) ? cik?.TrimStart('0') : xmlCik.TrimStart('0'),
+            FormType =
+                submissionType.ToHoldingsFilingType() == FilingType.Form13F ? submissionType : null,
             FilingDate = filingDate,
             PeriodOfReport = periodOfReport,
             IsAmendment = IsAmendmentValue(Value(Descendant(coverPage, "isAmendment"))),

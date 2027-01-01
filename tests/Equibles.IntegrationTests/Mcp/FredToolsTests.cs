@@ -1,3 +1,4 @@
+using Equibles.Core.Contracts;
 using Equibles.Fred.Data.Models;
 using Equibles.Fred.Mcp.Captures;
 using Equibles.Fred.Mcp.Tools;
@@ -665,16 +666,8 @@ public class FredToolsTests : ParadeDbMcpTestBase
 
         result
             .Should()
-            .Contain(
-                "No match for 'zzzznonexistent' in the tracked, curated US, Canadian and euro-area macro set"
-            );
-        result.Should().Contain("zzzznonexistent");
-        result
-            .Should()
-            .Contain(
-                "curated",
-                "the empty state must say the universe is curated, not all of FRED"
-            );
+            .Contain("No match for 'zzzznonexistent' in the curated set of stored indicators");
+        result.Should().Contain("empty query");
     }
 
     [Fact]
@@ -897,5 +890,68 @@ public class FredToolsTests : ParadeDbMcpTestBase
         var result = await Sut().GetEconomicIndicator("CPIAUCSL", transform: "mom");
 
         result.Should().Contain("transform");
+    }
+
+    // ── Answer outcomes ────────────────────────────────────────────────
+
+    [Theory]
+    [InlineData("NOPE", null, null, null, AnswerOutcome.UnknownIdentifier, "NOPE")]
+    [InlineData("FEDFUNDS", "2010-01-01", "2010-12-31", null, AnswerOutcome.NoData, "FEDFUNDS")]
+    [InlineData("FEDFUNDS", "soon", null, null, AnswerOutcome.InvalidInput, "FEDFUNDS")]
+    [InlineData("FEDFUNDS", null, "later", null, AnswerOutcome.InvalidInput, "FEDFUNDS")]
+    [InlineData(
+        "FEDFUNDS",
+        "2025-12-31",
+        "2025-01-01",
+        null,
+        AnswerOutcome.InvalidInput,
+        "FEDFUNDS"
+    )]
+    [InlineData("FEDFUNDS", null, null, "mom", AnswerOutcome.InvalidInput, "FEDFUNDS")]
+    [InlineData("FEDFUNDS", "2025-01-01", "2025-12-31", null, null, null)]
+    public async Task GetEconomicIndicator_MarksWhyAnAnswerFoundNothing(
+        string seriesId,
+        string startDate,
+        string endDate,
+        string transform,
+        string expectedOutcome,
+        string expectedSubject
+    )
+    {
+        var outcome = AnswerOutcome.Begin();
+
+        await Sut().GetEconomicIndicator(seriesId, startDate, endDate, transform: transform);
+
+        outcome.Read().Should().Be((expectedOutcome, expectedSubject));
+    }
+
+    [Theory]
+    [InlineData("Rates", "US", AnswerOutcome.InvalidInput, "Rates")]
+    [InlineData(null, "Atlantis", AnswerOutcome.InvalidInput, "Atlantis")]
+    [InlineData("Housing", "US", AnswerOutcome.NoData, "Housing")]
+    [InlineData("Inflation", "US", null, null)]
+    public async Task GetLatestEconomicIndicators_MarksWhyAnAnswerFoundNothing(
+        string category,
+        string country,
+        string expectedOutcome,
+        string expectedSubject
+    )
+    {
+        var outcome = AnswerOutcome.Begin();
+
+        await Sut().GetLatestEconomicIndicators(category, country);
+
+        outcome.Read().Should().Be((expectedOutcome, expectedSubject));
+    }
+
+    [Fact]
+    public async Task SearchEconomicIndicators_NoMatches_MarksTheQueryOutsideCoverage()
+    {
+        var outcome = AnswerOutcome.Begin();
+
+        await Sut().SearchEconomicIndicators("zzzznonexistent");
+
+        outcome.Read().Should().Be((AnswerOutcome.OutsideCoverage, "zzzznonexistent"));
+        outcome.Query.Should().Be("zzzznonexistent");
     }
 }

@@ -4,6 +4,7 @@ using System.Xml;
 using Equibles.Core.AutoWiring;
 using Equibles.Holdings.BusinessLogic;
 using Equibles.Holdings.Data.Models;
+using Equibles.Holdings.HostedService.Extensions;
 using Equibles.Holdings.HostedService.Models;
 using Equibles.Holdings.Repositories;
 using Equibles.Integrations.Sec.Contracts;
@@ -356,9 +357,9 @@ public class Realtime13FIngestionService
 
     /// <summary>
     /// Recovery's ordered pass over one manager's verified filing tail. Pending and never-processed
-    /// filings always import; a processed filing is re-applied only after an earlier filing in the
-    /// pass may have changed holdings, because re-applying a tail nothing touched rewrites the same
-    /// rows and re-dirties every quarter it spans.
+    /// filings always import; a processed filing is re-applied only when an earlier filing in the
+    /// pass may have changed its quarter (or its immediate prior quarter arrived newly stored), so
+    /// unrelated quarters stay untouched.
     /// </summary>
     public virtual async Task<RecoveryReplayResult> ReplayRecoveryTail(
         IReadOnlyCollection<EdgarDailyIndexEntry> entries,
@@ -372,8 +373,11 @@ public class Realtime13FIngestionService
             .OrderBy(e => e.DateFiled)
             .ThenBy(e => e.AccessionNumber, StringComparer.Ordinal)
             .ToList();
-        var processed = await LoadProcessedAccessions(
-            sorted.Select(e => e.AccessionNumber),
+        var accessions = sorted.Select(e => e.AccessionNumber).ToList();
+        var processed = await LoadProcessedAccessions(accessions, cancellationToken);
+        var (storedDatesByAccession, unstoredBeforeWalk) = await LoadRecoveryBookState(
+            accessions,
+            pendingAccessions,
             cancellationToken
         );
         return await WalkRecoveryTail(
@@ -381,8 +385,75 @@ public class Realtime13FIngestionService
             pendingAccessions,
             processed,
             entry => ImportEntry(entry, minReportDate, cancellationToken),
-            accessions => RecordProcessed(accessions, cancellationToken),
-            cancellationToken
+            recorded => RecordProcessed(recorded, cancellationToken),
+            cancellationToken,
+            storedDatesByAccession,
+            unstoredBeforeWalk,
+            toPersist => EnqueueReplayObligations(toPersist, cancellationToken)
+        );
+    }
+
+    private async Task EnqueueReplayObligations(
+        IReadOnlyList<EdgarDailyIndexEntry> entries,
+        CancellationToken cancellationToken
+    )
+    {
+        if (entries.Count == 0)
+            return;
+        await using var scope = _scopeFactory.CreateAsyncScope();
+        var failures = scope.ServiceProvider.GetRequiredService<HoldingsImportFailureRepository>();
+        foreach (var entry in entries)
+            await failures.EnqueueRecovery(
+                entry.AccessionNumber,
+                entry.Cik.TrimStart('0'),
+                entry.DateFiled,
+                cancellationToken,
+                reason: HoldingsImportFailureReason.StoredReplay
+            );
+    }
+
+    private async Task<(
+        Dictionary<string, IReadOnlySet<DateOnly>> StoredDatesByAccession,
+        HashSet<string> UnstoredBeforeWalk
+    )> LoadRecoveryBookState(
+        IReadOnlyCollection<string> accessions,
+        IReadOnlySet<string> pendingAccessions,
+        CancellationToken cancellationToken
+    )
+    {
+        var storedDates = new Dictionary<string, HashSet<DateOnly>>(
+            StringComparer.OrdinalIgnoreCase
+        );
+        var storedHoldings = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (accessions.Count > 0)
+        {
+            await using var scope = _scopeFactory.CreateAsyncScope();
+            var holdings =
+                scope.ServiceProvider.GetRequiredService<InstitutionalHoldingRepository>();
+            var rows = await holdings.GetStored13FReportDates(accessions, cancellationToken);
+            foreach (var row in rows)
+            {
+                if (!storedDates.TryGetValue(row.AccessionNumber, out var dates))
+                {
+                    dates = [];
+                    storedDates[row.AccessionNumber] = dates;
+                }
+                if (row.ReportDate != default)
+                    dates.Add(row.ReportDate);
+                if (row.HasStoredHoldings)
+                    storedHoldings.Add(row.AccessionNumber);
+            }
+        }
+        var unstoredBeforeWalk = pendingAccessions
+            .Where(accession => !storedHoldings.Contains(accession))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return (
+            storedDates.ToDictionary(
+                pair => pair.Key,
+                pair => (IReadOnlySet<DateOnly>)pair.Value,
+                StringComparer.OrdinalIgnoreCase
+            ),
+            unstoredBeforeWalk
         );
     }
 
@@ -392,59 +463,264 @@ public class Realtime13FIngestionService
         IReadOnlySet<string> processedAccessions,
         Func<EdgarDailyIndexEntry, Task<EntryImport>> import,
         Func<IReadOnlyCollection<string>, Task> recordProcessed,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        IReadOnlyDictionary<string, IReadOnlySet<DateOnly>> storedDatesByAccession = null,
+        IReadOnlySet<string> unstoredBeforeWalk = null,
+        Func<IReadOnlyList<EdgarDailyIndexEntry>, Task> enqueueReplay = null
     )
     {
-        var replaying = false;
+        var candidateDates = new HashSet<DateOnly>[sorted.Count];
+        for (var i = 0; i < sorted.Count; i++)
+        {
+            var dates = new HashSet<DateOnly>();
+            if (sorted[i].ReportDate is { } entryDate && entryDate != default)
+                dates.Add(entryDate);
+            if (
+                storedDatesByAccession != null
+                && storedDatesByAccession.TryGetValue(
+                    sorted[i].AccessionNumber,
+                    out var storedForAccession
+                )
+            )
+            {
+                foreach (var storedDate in storedForAccession)
+                {
+                    if (storedDate != default)
+                        dates.Add(storedDate);
+                }
+            }
+            candidateDates[i] = dates;
+        }
+
+        var activePending = new HashSet<string>(
+            pendingAccessions,
+            StringComparer.OrdinalIgnoreCase
+        );
+        var enqueuedReplay = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var enqueuedAttemptedAt = new Dictionary<string, DateTime>(
+            StringComparer.OrdinalIgnoreCase
+        );
+
+        async Task EnsureLaterReplaysPersisted(
+            int afterIndex,
+            IReadOnlySet<DateOnly> books,
+            bool allLater
+        )
+        {
+            if (enqueueReplay == null)
+                return;
+            if (!allLater && (books == null || books.Count == 0))
+                return;
+            List<EdgarDailyIndexEntry> toPersist = null;
+            for (var j = afterIndex + 1; j < sorted.Count; j++)
+            {
+                var later = sorted[j];
+                if (
+                    activePending.Contains(later.AccessionNumber)
+                    || !processedAccessions.Contains(later.AccessionNumber)
+                )
+                    continue;
+                var laterDates = candidateDates[j];
+                if (!allLater && laterDates.Count > 0 && !laterDates.Overlaps(books))
+                    continue;
+                toPersist ??= [];
+                toPersist.Add(later);
+            }
+            if (toPersist == null)
+                return;
+            await enqueueReplay(toPersist);
+            foreach (var persisted in toPersist)
+            {
+                activePending.Add(persisted.AccessionNumber);
+                enqueuedReplay.Add(persisted.AccessionNumber);
+            }
+        }
+
+        var dirtyBooks = new HashSet<DateOnly>();
+        var replayingAll = false;
         var skipped = 0;
         var attempts =
-            new List<(string Accession, bool Imported, HoldingsImportFailureReason? Closure)>();
-        foreach (var entry in sorted)
+            new List<(
+                string Accession,
+                bool Settled,
+                bool Imported,
+                HoldingsImportFailureReason? Closure,
+                HashSet<DateOnly> Dates
+            )>();
+        for (var i = 0; i < sorted.Count; i++)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            var entry = sorted[i];
+            var entryDates = candidateDates[i];
+            var isOriginalPending = pendingAccessions.Contains(entry.AccessionNumber);
+            var isActivePending = activePending.Contains(entry.AccessionNumber);
+            var dirty = replayingAll || dirtyBooks.Count > 0;
             if (
-                !replaying
-                && !pendingAccessions.Contains(entry.AccessionNumber)
+                !isActivePending
                 && processedAccessions.Contains(entry.AccessionNumber)
+                && (
+                    !dirty
+                    || (!replayingAll && entryDates.Count > 0 && !entryDates.Overlaps(dirtyBooks))
+                )
             )
             {
                 skipped++;
                 continue;
             }
 
+            // Persist later processed obligations before an import can overwrite an already-applied
+            // book or delete stale rows from a vacated period, closing the crash window on resume.
+            if (!isOriginalPending && processedAccessions.Contains(entry.AccessionNumber))
+            {
+                var preBooks = new HashSet<DateOnly>(dirtyBooks);
+                preBooks.UnionWith(entryDates);
+                await EnsureLaterReplaysPersisted(
+                    i,
+                    preBooks,
+                    allLater: replayingAll || entryDates.Count == 0
+                );
+            }
+            else if (
+                storedDatesByAccession != null
+                && storedDatesByAccession.TryGetValue(entry.AccessionNumber, out var preStoredDates)
+                && preStoredDates.Count > 0
+            )
+            {
+                await EnsureLaterReplaysPersisted(i, preStoredDates, allLater: false);
+            }
+
+            if (enqueuedReplay.Contains(entry.AccessionNumber))
+                enqueuedAttemptedAt[entry.AccessionNumber] = DateTime.UtcNow;
+
             var result = await import(entry);
-            // An import that may have written reorders the book, so every later filing re-applies.
-            if (!result.HoldingsUntouched)
-                replaying = true;
+            var settled =
+                result.Outcome is EntryImportOutcome.Imported or EntryImportOutcome.Skipped;
             var imported = result.Outcome == EntryImportOutcome.Imported;
+            var wasReplayingAll = replayingAll;
+            var newlyDirtied = new HashSet<DateOnly>();
+            if (!settled && !result.HoldingsUntouched)
+            {
+                // A failed or incomplete attempt that may have written can have reordered unknown
+                // quarters; fail safe and replay every later filing.
+                replayingAll = true;
+            }
+            else if (!result.HoldingsUntouched)
+            {
+                if (result.AffectedDates.Count == 0)
+                {
+                    replayingAll = true;
+                }
+                else
+                {
+                    foreach (var date in result.AffectedDates)
+                    {
+                        if (dirtyBooks.Add(date))
+                            newlyDirtied.Add(date);
+                    }
+
+                    // A previously unstored, never-processed quarter that actually stored positions
+                    // supplies the immediate next quarter's split-basis neighbour; skip already-
+                    // processed replay rows (such as a StoredReplay whose rows were temporarily
+                    // overwritten mid-walk) so resuming a replay never cascades further.
+                    if (
+                        result.StoredPositions
+                        && isOriginalPending
+                        && !processedAccessions.Contains(entry.AccessionNumber)
+                        && unstoredBeforeWalk != null
+                        && unstoredBeforeWalk.Contains(entry.AccessionNumber)
+                    )
+                    {
+                        for (var next = i + 1; next < sorted.Count; next++)
+                        {
+                            foreach (var nextDate in candidateDates[next])
+                            {
+                                foreach (var affectedDate in result.AffectedDates)
+                                {
+                                    if (
+                                        nextDate > affectedDate
+                                        && nextDate.DayNumber - affectedDate.DayNumber
+                                            <= SplitBasisShareCountRepairer.NeighbourWindowDays
+                                    )
+                                    {
+                                        if (dirtyBooks.Add(nextDate))
+                                            newlyDirtied.Add(nextDate);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if ((!wasReplayingAll && replayingAll) || newlyDirtied.Count > 0)
+                await EnsureLaterReplaysPersisted(i, newlyDirtied, allLater: replayingAll);
+
+            var attemptDates = new HashSet<DateOnly>(entryDates);
+            foreach (var affectedDate in result.AffectedDates)
+            {
+                if (affectedDate != default)
+                    attemptDates.Add(affectedDate);
+            }
             attempts.Add(
-                (entry.AccessionNumber, imported, imported ? result.ClosedWithoutRows : null)
+                (
+                    entry.AccessionNumber,
+                    settled,
+                    imported,
+                    settled ? result.ClosedWithoutRows : null,
+                    attemptDates
+                )
             );
         }
 
         // Mark only after the whole walk: a marker written before the replay behind it finished
         // would let an interrupted walk skip that filing and leave it over a later amendment.
         await recordProcessed(
-            attempts
-                .Where(attempt => attempt.Imported)
-                .Select(attempt => attempt.Accession)
-                .ToList()
+            attempts.Where(attempt => attempt.Settled).Select(attempt => attempt.Accession).ToList()
         );
 
-        // A pending filing is settled once it and every later attempt in this pass imported; an
-        // older filing that still fails stays pending and anchors the next pass before it.
+        // A pending filing settles once it and every later attempt on its book(s) settled; a
+        // failure with no known dates blocks every earlier pending filing as a fail-safe.
         var resolvable = new List<string>();
+        var enqueuedResolvable = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
         var closedWithoutRows = new Dictionary<string, HoldingsImportFailureReason>(
             StringComparer.OrdinalIgnoreCase
         );
-        var laterImported = true;
+        var failedBooks = new HashSet<DateOnly>();
+        var laterFailedAll = false;
+        var allSettled = true;
         for (var index = attempts.Count - 1; index >= 0; index--)
         {
-            var (accession, imported, closure) = attempts[index];
-            laterImported &= imported;
-            if (!laterImported || !pendingAccessions.Contains(accession))
+            var (accession, settled, _, closure, attemptDates) = attempts[index];
+            if (!settled)
+            {
+                allSettled = false;
+                if (attemptDates.Count == 0)
+                    laterFailedAll = true;
+                else
+                    failedBooks.UnionWith(attemptDates);
                 continue;
-            resolvable.Add(accession);
+            }
+
+            var isOriginalPending = pendingAccessions.Contains(accession);
+            var isWalkEnqueued = enqueuedReplay.Contains(accession);
+            if (!isOriginalPending && !isWalkEnqueued)
+                continue;
+
+            var blocked =
+                laterFailedAll
+                || (
+                    attemptDates.Count == 0
+                        ? failedBooks.Count > 0
+                        : attemptDates.Overlaps(failedBooks)
+                );
+            if (blocked)
+                continue;
+
+            if (isOriginalPending)
+                resolvable.Add(accession);
+            else if (enqueuedAttemptedAt.TryGetValue(accession, out var attemptedAt))
+                enqueuedResolvable[accession] = attemptedAt;
+
             if (closure is { } reason)
                 closedWithoutRows[accession] = reason;
         }
@@ -454,21 +730,29 @@ public class Realtime13FIngestionService
             attempts.Count(attempt => attempt.Imported),
             skipped,
             resolvable,
-            Complete: laterImported
+            Complete: allSettled
         )
         {
             ClosedWithoutRows = closedWithoutRows,
+            EnqueuedResolvable = enqueuedResolvable,
         };
     }
 
     // HoldingsUntouched: the attempt returned before any holdings write. ClosedWithoutRows names
-    // the source proof when an Imported attempt stored nothing, so the ledger never reads as an
-    // import that wrote rows.
+    // the source proof when a settled attempt stored nothing, so the ledger never reads as an
+    // import that wrote rows. AffectedDates lists every report period the attempt read or touched
+    // (its period of report plus any vacated dates). StoredPositions is true only when holding rows
+    // were actually written.
     internal readonly record struct EntryImport(
         EntryImportOutcome Outcome,
         bool HoldingsUntouched,
-        HoldingsImportFailureReason? ClosedWithoutRows = null
-    );
+        HoldingsImportFailureReason? ClosedWithoutRows = null,
+        IReadOnlyList<DateOnly> AffectedDates = null,
+        bool StoredPositions = false
+    )
+    {
+        public IReadOnlyList<DateOnly> AffectedDates { get; init; } = AffectedDates ?? [];
+    }
 
     internal enum EntryImportOutcome
     {
@@ -510,8 +794,13 @@ public class Realtime13FIngestionService
             return new EntryImport(EntryImportOutcome.Failed, true);
         }
         if (filing.PeriodOfReport < minReportDate)
-            return new EntryImport(EntryImportOutcome.Skipped, true);
-        var form = filing.IsAmendment ? "13F-HR/A" : "13F-HR";
+            return new EntryImport(
+                EntryImportOutcome.Skipped,
+                true,
+                HoldingsImportFailureReason.OutsideHistoryWindow,
+                [filing.PeriodOfReport]
+            );
+        var form = IsAmendmentForm(filing) ? "13F-HR/A" : "13F-HR";
         if (!HoldingsCorpusCoverage.IsCalendarQuarterEnd(filing.PeriodOfReport))
         {
             // Form 13F reports as of a calendar quarter end; storing any other period publishes a
@@ -529,7 +818,11 @@ public class Realtime13FIngestionService
                 HoldingsImportFailureReason.OffQuarterReportPeriod,
                 cancellationToken
             );
-            return new EntryImport(EntryImportOutcome.Failed, true);
+            return new EntryImport(
+                EntryImportOutcome.Failed,
+                true,
+                AffectedDates: [filing.PeriodOfReport]
+            );
         }
 
         _logger.LogInformation(
@@ -576,8 +869,14 @@ public class Realtime13FIngestionService
                 HoldingsImportFailureReason.ImportFailed,
                 cancellationToken
             );
-            return new EntryImport(EntryImportOutcome.Failed, false);
+            return new EntryImport(
+                EntryImportOutcome.Failed,
+                false,
+                AffectedDates: [filing.PeriodOfReport]
+            );
         }
+
+        var affectedDates = CombineAffectedDates(filing.PeriodOfReport, importResult.VacatedDates);
 
         if (importResult.ConflictedFilings.Count > 0)
         {
@@ -587,7 +886,7 @@ public class Realtime13FIngestionService
                 HoldingsImportFailureReason.IdentityConflict,
                 cancellationToken
             );
-            return new EntryImport(EntryImportOutcome.Failed, false);
+            return new EntryImport(EntryImportOutcome.Failed, false, AffectedDates: affectedDates);
         }
         if (!importResult.IsComplete)
         {
@@ -607,7 +906,8 @@ public class Realtime13FIngestionService
                     new EntryImport(
                         EntryImportOutcome.Imported,
                         false,
-                        HoldingsImportFailureReason.NoTrackedPositions
+                        HoldingsImportFailureReason.NoTrackedPositions,
+                        affectedDates
                     ),
                     cancellationToken
                 );
@@ -635,7 +935,8 @@ public class Realtime13FIngestionService
                     new EntryImport(
                         EntryImportOutcome.Imported,
                         importResult.HoldingsUntouched,
-                        UntrackedClosure(filing)
+                        UntrackedClosure(filing),
+                        affectedDates
                     ),
                     cancellationToken
                 );
@@ -653,7 +954,11 @@ public class Realtime13FIngestionService
                 HoldingsImportFailureReason.Incomplete,
                 cancellationToken
             );
-            return new EntryImport(EntryImportOutcome.Incomplete, importResult.HoldingsUntouched);
+            return new EntryImport(
+                EntryImportOutcome.Incomplete,
+                importResult.HoldingsUntouched,
+                AffectedDates: affectedDates
+            );
         }
 
         // A non-amendment original that imported "complete" yet inserted zero
@@ -663,7 +968,7 @@ public class Realtime13FIngestionService
         // and holds the watermark back. Amendments legitimately remove holdings,
         // so they are exempt.
         if (
-            !filing.IsAmendment
+            !IsAmendmentForm(filing)
             && importResult.InsertedHoldings == 0
             && !importResult.IntentionalExclusion
         )
@@ -679,14 +984,37 @@ public class Realtime13FIngestionService
                 HoldingsImportFailureReason.EmptyImport,
                 cancellationToken
             );
-            return new EntryImport(EntryImportOutcome.Failed, false);
+            return new EntryImport(EntryImportOutcome.Failed, false, AffectedDates: affectedDates);
         }
 
         return await Completed(
             entry,
-            new EntryImport(EntryImportOutcome.Imported, false),
+            new EntryImport(
+                EntryImportOutcome.Imported,
+                false,
+                AffectedDates: affectedDates,
+                StoredPositions: importResult.InsertedHoldings > 0
+            ),
             cancellationToken
         );
+    }
+
+    private static IReadOnlyList<DateOnly> CombineAffectedDates(
+        DateOnly periodOfReport,
+        IReadOnlyList<DateOnly> vacatedDates
+    )
+    {
+        if (vacatedDates == null || vacatedDates.Count == 0)
+            return periodOfReport == default ? [] : [periodOfReport];
+        var dates = new HashSet<DateOnly>();
+        if (periodOfReport != default)
+            dates.Add(periodOfReport);
+        foreach (var date in vacatedDates)
+        {
+            if (date != default)
+                dates.Add(date);
+        }
+        return dates.ToList();
     }
 
     // A filing replayed after its ledger row closed (a rescan's realtime replay, a recovery tail)
@@ -714,6 +1042,11 @@ public class Realtime13FIngestionService
 
     internal static bool IsSourceConfirmedZeroOriginal(Parsed13FFiling filing) =>
         Filing13FZeroPositionEvidence.IsOriginal(filing);
+
+    private static bool IsAmendmentForm(Parsed13FFiling filing) =>
+        filing.FormType.ToHoldingsFilingType() == FilingType.Form13F
+            ? filing.FormType.IsAmendmentFormType()
+            : filing.IsAmendment;
 
     internal static bool IsNewHoldingsAmendment(Parsed13FFiling filing) =>
         filing.IsAmendment
@@ -1065,8 +1398,27 @@ public class Realtime13FIngestionService
             // against a malformed row with no accession number here.
             foreach (var entry in indexEntries)
             {
-                if (!string.IsNullOrEmpty(entry.AccessionNumber))
-                    byAccession[entry.AccessionNumber] = entry;
+                if (string.IsNullOrEmpty(entry.AccessionNumber))
+                    continue;
+                if (
+                    byAccession.TryGetValue(entry.AccessionNumber, out var existing)
+                    && entry.StatedFilingDate == null
+                    && existing.StatedFilingDate is { } stated
+                    && entry.DateFiled >= stated
+                )
+                {
+                    byAccession[entry.AccessionNumber] = new EdgarDailyIndexEntry
+                    {
+                        FormType = entry.FormType,
+                        CompanyName = entry.CompanyName,
+                        Cik = entry.Cik,
+                        DateFiled = entry.DateFiled,
+                        StatedFilingDate = stated,
+                        AccessionNumber = entry.AccessionNumber,
+                    };
+                    continue;
+                }
+                byAccession[entry.AccessionNumber] = entry;
             }
         }
 
@@ -1240,6 +1592,9 @@ public class Realtime13FIngestionService
             entry.Cik,
             entry.DateFiled
         );
+        if (entry.FormType.ToHoldingsFilingType() == FilingType.Form13F)
+            filing.FormType = entry.FormType;
+        filing.StatedFilingDate = entry.StatedFilingDate;
 
         filing.Holdings = await ResolveHoldings(entry, artifacts, cancellationToken);
         if (filing.Holdings.Count == 0 && submission?.ArtifactNames != null)
@@ -1258,7 +1613,7 @@ public class Realtime13FIngestionService
         // artifact or the table failed to parse — never feed an empty original
         // through (it would be a no-op at best, masking a real gap). Skip it and
         // let the authoritative quarterly bulk import reconcile it later.
-        if (filing.Holdings.Count == 0 && !filing.IsAmendment)
+        if (filing.Holdings.Count == 0 && !IsAmendmentForm(filing))
         {
             if (submission?.OriginalFallback != null)
             {

@@ -339,7 +339,7 @@ public class DocumentTextToolsTests : ParadeDbMcpTestBase
         result.Should().Contain("lines 1 to 2,000 of 2,050");
         result.Should().Contain("Row 2000");
         result.Should().NotContain("Row 2001\n".TrimEnd());
-        result.Should().Contain("continue with startLine=2,001");
+        result.Should().Contain("continue with startLine=2001");
     }
 
     [Fact]

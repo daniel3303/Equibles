@@ -57,6 +57,43 @@ public class LateCusipQuarterServiceSplitEventsTests
             .Equal(new LateCusipSplitEvent(Day, null, false));
     }
 
+    // The outer two are sixteen days apart, and one split only through the row between them. Read as two,
+    // one for ten would become one for a hundred.
+    [Theory]
+    [InlineData(true, null)]
+    [InlineData(true, StockSplitShareCountEvidence.Confirmed)]
+    [InlineData(true, StockSplitShareCountEvidence.Contradicted)]
+    [InlineData(false, StockSplitShareCountEvidence.Contradicted)]
+    public void ReadSplitEvents_RowThatLinksTheEventIsLeftOut_StillGivesItOnce(
+        bool isAnotherListing,
+        StockSplitShareCountEvidence? evidence
+    )
+    {
+        var first = new DateOnly(2024, 6, 1);
+
+        Read(
+                Split(first, 1, 10),
+                Split(first.AddDays(8), 1, 10, evidence, isAnotherListing ? Another : Main),
+                Split(first.AddDays(16), 1, 10)
+            )
+            .Should()
+            .Equal(new LateCusipSplitEvent(first, 1m / 10, false));
+    }
+
+    // Without a row between them the same two are two splits.
+    [Fact]
+    public void ReadSplitEvents_RowsFartherApartThanOneEvent_GivesBoth()
+    {
+        var first = new DateOnly(2024, 6, 1);
+
+        Read(Split(first, 1, 10), Split(first.AddDays(16), 1, 10))
+            .Should()
+            .Equal(
+                new LateCusipSplitEvent(first, 1m / 10, false),
+                new LateCusipSplitEvent(first.AddDays(16), 1m / 10, false)
+            );
+    }
+
     [Fact]
     public void ReadSplitEvents_RowsOfAnotherListing_CountWhenConfirmedOnly()
     {

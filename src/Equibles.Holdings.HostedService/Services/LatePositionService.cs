@@ -375,7 +375,19 @@ public class LatePositionService(
                     position.CheckedAt = DateTime.UtcNow;
                     var watch = watches.GetValueOrDefault(position.Cusip);
                     if (watch == null || !watch.Late(position.ReportDate))
+                    {
+                        // New evidence makes the shares ordinary ones, which the import publishes as
+                        // filed. The replay retires a decision that was applied; one that was only
+                        // recorded withheld nothing and ends here, as the replay would end it.
+                        if (!position.IsApplied)
+                        {
+                            position.SupersededBy = position.AccessionNumber;
+                            position.SupersededByAddition = null;
+                        }
+                        else if (changed.Add(position.AccessionNumber))
+                            await Recover(position, held: false, token);
                         continue;
+                    }
                     var revised = (LateCusipPosition)db.Entry(position).CurrentValues.ToObject();
                     evidence.Judge(revised, watch);
                     var companion = companions.GetValueOrDefault(

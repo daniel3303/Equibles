@@ -126,7 +126,7 @@ public class FinancialFactsScraperWorkerDoWorkTests : IAsyncLifetime
 
         var secEdgarClient = Substitute.For<ISecEdgarClient>();
         secEdgarClient
-            .GetCompanyFacts(Arg.Any<string>())
+            .GetCompanyFacts(Arg.Any<string>(), Arg.Any<CancellationToken>())
             .Returns(
                 new CompanyFactsResponse
                 {

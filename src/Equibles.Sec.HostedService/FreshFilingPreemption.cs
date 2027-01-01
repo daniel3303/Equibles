@@ -19,6 +19,7 @@ internal sealed class FreshFilingPreemption
     private readonly HashSet<Guid> _processed = [];
     private readonly List<EquityIssuer> _awaitingFullPass = [];
     private bool _freshPassInFlight;
+    private bool _pollInFlight;
 
     /// <param name="processFresh">Reads only recent filings; true when it left older filings unread.</param>
     public FreshFilingPreemption(
@@ -69,18 +70,20 @@ internal sealed class FreshFilingPreemption
 
     /// <summary>
     /// Gives every company the feed flags now a fresh pass, the company whose full pass is running included: its
-    /// enumeration predates the flag, and its own backlog must not hold its new filing. Inside a fresh pass it
-    /// does nothing, so passes nest one level at most.
+    /// enumeration predates the flag, and its own backlog must not hold its new filing. Inside a fresh pass or
+    /// its own poll, whose requests can wait out a failure and call it again, it does nothing, so passes nest one
+    /// level at most.
     /// </summary>
     public async Task RunFresh()
     {
-        if (_cancellationToken.IsCancellationRequested || _freshPassInFlight)
+        if (_cancellationToken.IsCancellationRequested || _freshPassInFlight || _pollInFlight)
             return;
 
         using var freshWork = _archiveSignal?.EnterFreshWork();
         // Any poll failure during shutdown must not escape into the filing loop: its per-type catch would skip
         // the rest of the company's filings, and the company would still be stamped as synced.
         List<EquityIssuer> fresh;
+        _pollInFlight = true;
         try
         {
             fresh = await _pollFresh();
@@ -88,6 +91,10 @@ internal sealed class FreshFilingPreemption
         catch (Exception) when (_cancellationToken.IsCancellationRequested)
         {
             return;
+        }
+        finally
+        {
+            _pollInFlight = false;
         }
 
         foreach (var company in fresh)

@@ -1,4 +1,5 @@
 using Equibles.Sec.FinancialFacts.Data;
+using Equibles.Sec.FinancialFacts.Data.Models;
 using Equibles.Sec.FinancialFacts.Data.Statements;
 using Microsoft.EntityFrameworkCore;
 
@@ -23,6 +24,8 @@ public static class FirstFiledReleaseCheckReader
 
         var stated = await statedRevenueRepository
             .GetByIssuerId(issuerId)
+            // What an earlier rule read proves nothing: the year counts as not looked up until the lane reads it again.
+            .Where(row => row.Version == ReleaseStatedRevenue.CurrentVersion)
             .AsNoTracking()
             .ToListAsync(cancellationToken);
         FinancialConceptAliases.TryResolve(BankTopLine.RevenueAlias, out var concepts);

@@ -10,7 +10,7 @@ namespace Equibles.Fred.HostedService.UsSchedules;
 /// </summary>
 public partial class FomcMeetingSchedule : IUsReleaseSchedule
 {
-    private const int PressRelease = 101;
+    internal const int PressRelease = 101;
 
     // The Federal Reserve Act has the Committee meet at least four times a year, so a year with
     // fewer was not read whole.

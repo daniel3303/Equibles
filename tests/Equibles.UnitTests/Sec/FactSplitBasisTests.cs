@@ -104,6 +104,47 @@ public class FactSplitBasisTests
         Kind(FactTaxonomy.UsGaap, tag).Should().Be(FactSplitKind.StatedShareCount);
     }
 
+    [Theory]
+    [InlineData("edinet:SingleClassOrdinarySharesIssued")]
+    [InlineData("dart:SingleClassOrdinarySharesIssued")]
+    public void IssuedCount_TwoForOneSplitBeforeFiling_PreservesTheLegalCountOnItsOwnDate(
+        string tag
+    )
+    {
+        var kind = Kind(FactTaxonomy.Custom, tag);
+        var end = new DateOnly(2025, 3, 31);
+        var filed = end.AddMonths(3);
+        var split = Split(2025, 4, 1, 2m, ListingId);
+        var count = Fact(12_810_089m, "shares", end, filed);
+
+        var shown = FactSplitBasis.Restate(count, kind, [split], ListingId);
+
+        kind.Should().Be(FactSplitKind.IssuedShareCount);
+        shown.AsFiled.Should().BeTrue();
+        shown.Unresolved.Should().BeFalse();
+        shown.Adjusted.Should().BeFalse();
+        shown.Value.Should().Be(count.Value);
+        FactSplitBasis.BasisDate(kind, end, filed).Should().Be(end);
+        FactSplitBasis
+            .RestateScoped(count.Value, kind, end, filed, [split])
+            .Should()
+            .Be(count.Value);
+    }
+
+    // An unqualified note may count options or a single class. A raw chart keeps its filed value.
+    [Fact]
+    public void Restate_IfrsNoteCount_KeepsTheFiledFigureAcrossASplit()
+    {
+        var kind = Kind(FactTaxonomy.IfrsFull, "NumberOfSharesOutstanding");
+        var fact = Fact(931_000m, "shares", new DateOnly(2021, 12, 31), new DateOnly(2022, 3, 15));
+
+        kind.Should().Be(FactSplitKind.None);
+        FactSplitBasis
+            .Restate(fact, kind, [Split(2022, 1, 20, 2m, ListingId)], ListingId)
+            .Value.Should()
+            .Be(931_000m);
+    }
+
     [Fact]
     public void Classify_IfrsWeightedAverageShares_IsStatedOnTheFilingBasis()
     {
@@ -551,6 +592,97 @@ public class FactSplitBasisTests
         Shown(FactSplitKind.PerShare, perReceipt).Should().Be(100m);
         Shown(FactSplitKind.StatedShareCount, perReceipt).Should().Be(10m);
         Shown(FactSplitKind.ObservedShareCount, perReceipt).Should().Be(10m);
+    }
+
+    // Embraer's 4:1 split of its receipts of November 2026, and the figures of its report before it.
+    [Theory]
+    [InlineData(null, null, 0.48, 740_464_724, 734_600_000)]
+    [InlineData(StockSplitPerShareEvidence.Unmoved, null, 0.48, 740_464_724, 734_600_000)]
+    // A measured verdict outweighs the report: the issuer states its earnings per receipt, or its count did move.
+    [InlineData(StockSplitPerShareEvidence.Moved, null, 0.12, 2_961_858_896, 2_938_400_000)]
+    [InlineData(null, StockSplitShareCountEvidence.Confirmed, 0.12, 2_961_858_896, 2_938_400_000)]
+    [InlineData(null, StockSplitShareCountEvidence.Contradicted, 0.48, 740_464_724, 734_600_000)]
+    [InlineData(
+        StockSplitPerShareEvidence.Moved,
+        StockSplitShareCountEvidence.Contradicted,
+        0.12,
+        740_464_724,
+        734_600_000
+    )]
+    public void Restate_ARatioTheIssuerGivesToItsReceipts_MovesNothingUnlessItsFiguresDid(
+        StockSplitPerShareEvidence? perShare,
+        StockSplitShareCountEvidence? count,
+        decimal earnings,
+        decimal outstanding,
+        decimal weighted
+    )
+    {
+        var split = JudgedSplit(new DateOnly(2026, 11, 16), 4m, 1m, perShare, count);
+        split.DepositaryRatioOnly = true;
+        decimal Shown(decimal value, FactSplitKind kind) =>
+            FactSplitBasis
+                .Restate(
+                    value,
+                    kind,
+                    new DateOnly(2025, 12, 31),
+                    new DateOnly(2026, 3, 30),
+                    [split],
+                    ListingId
+                )
+                .Value;
+
+        Shown(0.48m, FactSplitKind.PerShare).Should().Be(earnings);
+        Shown(740_464_724m, FactSplitKind.ObservedShareCount).Should().Be(outstanding);
+        Shown(734_600_000m, FactSplitKind.StatedShareCount).Should().Be(weighted);
+    }
+
+    // The guard for consolidations that return cash is for a verdict measured on earnings, which such a one leaves alone. A report that gives
+    // the ratio to the receipts says that no share was cancelled, however small the ratio.
+    [Theory]
+    [InlineData(true, null, 100_000_000)]
+    [InlineData(true, StockSplitPerShareEvidence.Unmoved, 100_000_000)]
+    [InlineData(null, StockSplitPerShareEvidence.Unmoved, 125_000_000)]
+    public void Restate_ASmallRatioOfTheReceipts_LeavesTheLiteralCount(
+        bool? depositaryRatioOnly,
+        StockSplitPerShareEvidence? perShare,
+        decimal expected
+    )
+    {
+        var split = JudgedSplit(new DateOnly(2026, 6, 1), 5m, 4m, perShare);
+        split.DepositaryRatioOnly = depositaryRatioOnly;
+
+        FactSplitBasis
+            .Restate(
+                100_000_000m,
+                FactSplitKind.ObservedShareCount,
+                new DateOnly(2025, 12, 31),
+                new DateOnly(2026, 3, 30),
+                [split],
+                ListingId
+            )
+            .Value.Should()
+            .Be(expected);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(null)]
+    public void Restate_ARatioOfTheSharesThemselves_StillMoves(bool? depositaryRatioOnly)
+    {
+        var split = JudgedSplit(new DateOnly(2026, 11, 16), 4m, 1m, null);
+        split.DepositaryRatioOnly = depositaryRatioOnly;
+
+        FactSplitBasis
+            .Restate(
+                0.48m,
+                FactSplitKind.PerShare,
+                new DateOnly(2025, 12, 31),
+                new DateOnly(2026, 3, 30),
+                [split],
+                ListingId
+            )
+            .Value.Should()
+            .Be(0.12m);
     }
 
     [Fact]

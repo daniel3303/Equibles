@@ -8,6 +8,7 @@ using Equibles.Sec.HostedService.Services;
 using Equibles.Sec.Repositories;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute;
 
@@ -47,13 +48,16 @@ public class FundSeriesRefreshServiceTests : IAsyncLifetime
         return ctx;
     }
 
-    private FundSeriesRefreshService BuildService(List<FundClassTicker> classTickers = null)
+    private FundSeriesRefreshService BuildService(
+        List<FundClassTicker> classTickers = null,
+        ILogger<FundSeriesRefreshService> logger = null
+    )
     {
         var scopeFactory = Substitute.For<IServiceScopeFactory>();
         scopeFactory.CreateScope().Returns(_ => CreateScopeFromFixture(classTickers));
         return new FundSeriesRefreshService(
             scopeFactory,
-            NullLogger<FundSeriesRefreshService>.Instance
+            logger ?? NullLogger<FundSeriesRefreshService>.Instance
         );
     }
 
@@ -491,6 +495,218 @@ public class FundSeriesRefreshServiceTests : IAsyncLifetime
         row.FundType.Should().Be("N-2");
     }
 
+    [Theory]
+    [InlineData("N-1A")]
+    [InlineData("S-6")]
+    [InlineData("N-2")]
+    public async Task RebuildAll_SeriesWithoutTrackedStock_TakesTheTypeItsRegistrantStates(
+        string registrationForm
+    )
+    {
+        await using var seed = FreshContext();
+        // SEC's N-PORT index pads the CIK, the N-CEN data sets do not.
+        seed.AddRange(
+            TrustFiling("0000036405", "S000002839", new DateOnly(2026, 3, 31)),
+            RegistrantReport("36405", registrationForm, new DateOnly(2025, 12, 31))
+        );
+        await seed.SaveChangesAsync();
+
+        await BuildService().RebuildAllAsync(CancellationToken.None);
+
+        (await ReadFundTypes()).Should().Equal(("S000002839", registrationForm));
+    }
+
+    [Fact]
+    public async Task RebuildAll_RegistrantWithSeveralSeries_GivesEachTheRegistrantsType()
+    {
+        await using var seed = FreshContext();
+        seed.AddRange(
+            TrustFiling("0000036405", "S000002839", new DateOnly(2026, 3, 31)),
+            TrustFiling("0000036405", "S000002848", new DateOnly(2026, 3, 31)),
+            TrustFiling("0001100663", "S000004310", new DateOnly(2026, 3, 31)),
+            RegistrantReport("36405", "N-1A", new DateOnly(2025, 12, 31))
+        );
+        await seed.SaveChangesAsync();
+
+        await BuildService().RebuildAllAsync(CancellationToken.None);
+
+        (await ReadFundTypes())
+            .Should()
+            .Equal(("S000002839", "N-1A"), ("S000002848", "N-1A"), ("S000004310", null));
+    }
+
+    [Fact]
+    public async Task RebuildAll_NewestReportPeriodWins_EvenWhenAnOlderPeriodIsFiledLater()
+    {
+        await using var seed = FreshContext();
+        // The older period has both the later filing date and the higher accession number.
+        seed.AddRange(
+            TrustFiling("0000036405", "S000002839", new DateOnly(2026, 3, 31)),
+            RegistrantReport(
+                "36405",
+                "N-2",
+                new DateOnly(2024, 12, 31),
+                filed: new DateOnly(2026, 6, 1),
+                accession: "0000036405-26-000020"
+            ),
+            RegistrantReport(
+                "36405",
+                "N-1A",
+                new DateOnly(2025, 12, 31),
+                filed: new DateOnly(2026, 3, 1),
+                accession: "0000036405-26-000010"
+            )
+        );
+        await seed.SaveChangesAsync();
+
+        await BuildService().RebuildAllAsync(CancellationToken.None);
+
+        (await ReadFundTypes()).Should().Equal(("S000002839", "N-1A"));
+    }
+
+    [Theory]
+    // Filed later under a lower accession number, so only the filing date can make it win.
+    [InlineData(20, "0000036405-26-000005")]
+    // Filed the same day, so the accession number decides.
+    [InlineData(0, "0000036405-26-000020")]
+    public async Task RebuildAll_AmendedReport_ReplacesTheReportItAmends(
+        int daysAfterOriginal,
+        string amendmentAccession
+    )
+    {
+        await using var seed = FreshContext();
+        var period = new DateOnly(2025, 12, 31);
+        var filed = new DateOnly(2026, 3, 1);
+        // The amendment is stored first, so row order cannot decide.
+        seed.Add(
+            RegistrantReport(
+                "36405",
+                "N-1A",
+                period,
+                filed: filed.AddDays(daysAfterOriginal),
+                accession: amendmentAccession,
+                isAmendment: true
+            )
+        );
+        await seed.SaveChangesAsync();
+        seed.AddRange(
+            TrustFiling("0000036405", "S000002839", new DateOnly(2026, 3, 31)),
+            RegistrantReport("36405", "N-2", period, filed, accession: "0000036405-26-000010")
+        );
+        await seed.SaveChangesAsync();
+
+        await BuildService().RebuildAllAsync(CancellationToken.None);
+
+        (await ReadFundTypes()).Should().Equal(("S000002839", "N-1A"));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(" ")]
+    public async Task RebuildAll_NewestReportStatesNoClassification_LeavesTheTypeEmpty(
+        string registrationForm
+    )
+    {
+        await using var seed = FreshContext();
+        seed.AddRange(
+            TrustFiling("0000036405", "S000002839", new DateOnly(2026, 3, 31)),
+            RegistrantReport("36405", "N-2", new DateOnly(2024, 12, 31)),
+            RegistrantReport("36405", registrationForm, new DateOnly(2025, 12, 31))
+        );
+        await seed.SaveChangesAsync();
+
+        await BuildService().RebuildAllAsync(CancellationToken.None);
+
+        (await ReadFundTypes()).Should().Equal(("S000002839", null));
+    }
+
+    [Theory]
+    [InlineData(false, "N-1A")]
+    [InlineData(true, null)]
+    public async Task RebuildAll_TrackedStockWithoutItsOwnReport_UsesItsOnlyCik(
+        bool hasSecondaryCik,
+        string expected
+    )
+    {
+        await using var seed = FreshContext();
+        EquityIssuer trust = await SeedStock(seed, "AAXJ", "0001100663");
+        if (hasSecondaryCik)
+        {
+            trust.SecondaryCiks = ["0000036405"];
+        }
+        seed.AddRange(
+            TrackedFiling(trust.Id, "S000004310", new DateOnly(2026, 3, 31)),
+            RegistrantReport("1100663", "N-1A", new DateOnly(2025, 12, 31))
+        );
+        await seed.SaveChangesAsync();
+
+        await BuildService().RebuildAllAsync(CancellationToken.None);
+
+        (await ReadFundTypes()).Should().Equal(("S000004310", expected));
+    }
+
+    [Theory]
+    [InlineData("N-2", 0)]
+    [InlineData("N-1A", 1)]
+    public async Task RebuildAll_TrackedStockStatesAType_KeepsItAndCountsADisagreement(
+        string registrantForm,
+        int disagreements
+    )
+    {
+        await using var seed = FreshContext();
+        EquityIssuer fund = await SeedStock(seed, "GAB", "0000038777");
+        seed.AddRange(
+            TrackedFiling(fund.Id, "S000009700", new DateOnly(2026, 3, 31)),
+            new NCenFiling
+            {
+                EquityIssuerId = fund.Id,
+                AccessionNumber = "0000038777-26-000099",
+                FilingDate = new DateOnly(2026, 3, 1),
+                InvestmentCompanyType = "N-2",
+                ReportEndingPeriod = new DateOnly(2025, 12, 31),
+            },
+            RegistrantReport("38777", registrantForm, new DateOnly(2026, 1, 31))
+        );
+        await seed.SaveChangesAsync();
+        var logger = Substitute.For<ILogger<FundSeriesRefreshService>>();
+
+        await BuildService(logger: logger).RebuildAllAsync(CancellationToken.None);
+
+        (await ReadFundTypes()).Should().Equal(("S000009700", "N-2"));
+        logger
+            .ReceivedCalls()
+            .SelectMany(call => call.GetArguments())
+            .OfType<IReadOnlyList<KeyValuePair<string, object>>>()
+            .SelectMany(state => state)
+            .Where(value => value.Key == "Disagreements")
+            .Select(value => value.Value)
+            .Should()
+            .Equal(disagreements);
+    }
+
+    [Fact]
+    public async Task RebuildAll_ExistingRowWithoutType_IsFilledOnceAndThenUnchanged()
+    {
+        await using var seed = FreshContext();
+        seed.Add(TrustFiling("0000036405", "S000002839", new DateOnly(2026, 3, 31)));
+        await seed.SaveChangesAsync();
+        await BuildService().RebuildAllAsync(CancellationToken.None);
+        (await ReadFundTypes()).Should().Equal(("S000002839", null));
+
+        seed.Add(RegistrantReport("36405", "N-1A", new DateOnly(2025, 12, 31)));
+        await seed.SaveChangesAsync();
+        await BuildService().RebuildAllAsync(CancellationToken.None);
+        await using var read = FreshContext();
+        var filled = await read.Set<FundSeries>().AsNoTracking().SingleAsync();
+        filled.FundType.Should().Be("N-1A");
+
+        await BuildService().RebuildAllAsync(CancellationToken.None);
+
+        // ComputedAt is the prune watermark, so every pass moves it.
+        var again = await read.Set<FundSeries>().AsNoTracking().SingleAsync();
+        again.Should().BeEquivalentTo(filled, options => options.Excluding(row => row.ComputedAt));
+    }
+
     [Fact]
     public async Task RebuildAll_PrunesStaleRowsAndUpdatesExistingInPlace()
     {
@@ -851,6 +1067,60 @@ public class FundSeriesRefreshServiceTests : IAsyncLifetime
         await ctx.SaveChangesAsync();
         return stock;
     }
+
+    private async Task<List<(string SeriesId, string FundType)>> ReadFundTypes()
+    {
+        await using var read = FreshContext();
+        var rows = await read.Set<FundSeries>().OrderBy(row => row.SeriesId).ToListAsync();
+        return rows.Select(row => (row.SeriesId, row.FundType)).ToList();
+    }
+
+    private static NportFiling TrustFiling(string cik, string seriesId, DateOnly period) =>
+        MakeFiling(
+            null,
+            cik,
+            $"{cik}-26-{seriesId[^6..]}",
+            seriesId,
+            seriesId,
+            cik,
+            period,
+            1m,
+            1m
+        );
+
+    private static NportFiling TrackedFiling(Guid issuerId, string seriesId, DateOnly period) =>
+        MakeFiling(
+            issuerId,
+            null,
+            $"0000000001-26-{seriesId[^6..]}",
+            seriesId,
+            seriesId,
+            seriesId,
+            period,
+            1m,
+            1m
+        );
+
+    private static NCenRegistrantReport RegistrantReport(
+        string cik,
+        string registrationForm,
+        DateOnly period,
+        DateOnly? filed = null,
+        string accession = null,
+        bool isAmendment = false
+    ) =>
+        new()
+        {
+            AccessionNumber =
+                accession ?? $"0004000000-26-{Interlocked.Increment(ref _annualReports):D6}",
+            RegistrantCik = cik,
+            InvestmentCompanyType = registrationForm,
+            FilingDate = filed ?? period.AddDays(70),
+            ReportEndingPeriod = period,
+            IsAmendment = isAmendment,
+            DataSetYear = period.Year + 1,
+            DataSetQuarter = 1,
+        };
 
     private static NportFiling MakeFiling(
         Guid? commonStockId,

@@ -12,7 +12,7 @@ namespace Equibles.CommonStocks.BusinessLogic.CusipHandover;
 public sealed class UnrecordedVerdictRule
 {
     /// <summary>Raise it with any change that can move a verdict.</summary>
-    public const int Version = 1;
+    public const int Version = 2;
 
     private const int WindowDays = CusipHandoverRule.WindowDays;
 
@@ -113,30 +113,30 @@ public sealed class UnrecordedVerdictRule
         {
             var state = new Round(_evidence, standing, inherited);
             var verdicts = new Dictionary<(Guid IssuerId, string Cusip), UnrecordedVerdict>();
-            foreach (var row in _cases)
+            // All claims to a number are judged before an older one can lean on it.
+            foreach (var claims in _cases.GroupBy(row => row.Cusip))
             {
-                var key = Key(row);
-                var verdict = JudgeOne(row, state);
-                verdicts[key] = verdict;
-                if (Stands(row, verdict, unread))
-                    state.Prove(verdict);
-                else
-                    state.Drop(key);
+                foreach (var row in claims)
+                    verdicts[Key(row)] = JudgeOne(row, state);
+                var proven = claims
+                    .Where(row => Stands(row, verdicts[Key(row)], unread))
+                    .Select(Key)
+                    .ToList();
+                // Proven for two issuers, a number is nobody's.
+                if (proven.Count > 1)
+                    foreach (var key in proven)
+                        verdicts[key] = verdicts[key] with
+                        {
+                            Outcome = CusipHandoverOutcome.Refused,
+                            Reason = CusipHandoverReason.TwoClaimants,
+                            WaitsFor = CusipHolderCondition.None,
+                        };
+                foreach (var key in claims.Select(Key))
+                    if (proven.Count == 1 && proven[0] == key)
+                        state.Prove(verdicts[key]);
+                    else
+                        state.Drop(key);
             }
-
-            // Proven for two issuers, a number is nobody's.
-            var disputed = _cases
-                .Where(row => Stands(row, verdicts[Key(row)], unread))
-                .GroupBy(row => row.Cusip)
-                .Where(claims => claims.Count() > 1)
-                .SelectMany(claims => claims);
-            foreach (var row in disputed.ToList())
-                verdicts[Key(row)] = verdicts[Key(row)] with
-                {
-                    Outcome = CusipHandoverOutcome.Refused,
-                    Reason = CusipHandoverReason.TwoClaimants,
-                    WaitsFor = CusipHolderCondition.None,
-                };
 
             var now = _cases
                 .Where(row => Stands(row, verdicts[Key(row)], unread))
@@ -415,7 +415,10 @@ public sealed class UnrecordedVerdictRule
             verdict = verdict with
             {
                 Proof = CusipHandoverProof.OwnershipFilings,
-                RestsOnSearchOnly = !named.Any(witness => witness.HasStoredFiling),
+                // A filing read about another CIK of the issuer does not vouch for the subject.
+                RestsOnSearchOnly = !named.Any(witness =>
+                    witness.HasStoredFiling && (subject == null || witness.Company == subject)
+                ),
             };
         else if (succeeds)
             verdict = verdict with { Proof = CusipHandoverProof.SuccessionNotice };

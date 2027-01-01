@@ -11,7 +11,8 @@ namespace Equibles.Sec.HostedService;
 /// single SEC rate limiter with the other EDGAR scrapers. While full batches are due (a cold start)
 /// the next batch follows after the continuation pause; afterwards each hourly cycle finds only the
 /// profiles that aged out, and a restart picks the queue up where it stopped. Once a day it also
-/// runs <see cref="DepartedFilerYearEndService"/>, which reads the same EDGAR header.
+/// runs <see cref="DepartedFilerYearEndService"/> and, on success and explicit opt-in, a bounded
+/// <see cref="ClassDistributionReview"/> of chart payments against contemporaneous reports.
 /// </summary>
 public class IssuerRegistrantProfileRefreshWorker : BaseScraperWorker
 {
@@ -21,6 +22,8 @@ public class IssuerRegistrantProfileRefreshWorker : BaseScraperWorker
     private readonly IConfiguration _configuration;
 
     private readonly DailyPass _departedYearEnds = new(TimeSpan.FromHours(1));
+
+    private Guid? _lastDividend;
 
     protected override string WorkerName => "Issuer registrant profile refresh";
     protected override TimeSpan SleepInterval => TimeSpan.FromHours(1);
@@ -54,14 +57,45 @@ public class IssuerRegistrantProfileRefreshWorker : BaseScraperWorker
         if (run.MoreDue)
             RequestImmediateContinuation();
 
+        await RunDailyPass(
+            TimeProvider.System,
+            token =>
+                scope.ServiceProvider.GetRequiredService<DepartedFilerYearEndService>().Run(token),
+            (services, after, token) =>
+                services.GetRequiredService<ClassDistributionReview>().Run(after, token),
+            stoppingToken
+        );
+    }
+
+    internal async Task RunDailyPass(
+        TimeProvider clock,
+        Func<CancellationToken, Task<bool>> refreshYearEnds,
+        Func<IServiceProvider, Guid?, CancellationToken, Task<Guid?>> reviewDistributions,
+        CancellationToken stoppingToken
+    )
+    {
         // A report that changes a departed filer's year end arrives no faster than daily, and an
         // SEC outage must not be retried on the profile queue's own continuation.
-        if (!_departedYearEnds.IsDue(DateTime.UtcNow))
+        if (!_departedYearEnds.IsDue(clock.GetUtcNow().UtcDateTime))
             return;
-        var completed = await scope
-            .ServiceProvider.GetRequiredService<DepartedFilerYearEndService>()
-            .Run(stoppingToken);
-        _departedYearEnds.Record(completed, DateTime.UtcNow);
+        var completed = await refreshYearEnds(stoppingToken);
+        _departedYearEnds.Record(completed, clock.GetUtcNow().UtcDateTime);
+
+        // The review can reclassify stored payments. A missing or malformed opt-in must leave
+        // them alone without interrupting the profile or year-end refresh.
+        if (
+            completed
+            && bool.TryParse(_configuration["ClassDistributionReview:Enabled"], out var enabled)
+            && enabled
+        )
+        {
+            await using var review = ScopeFactory.CreateAsyncScope();
+            _lastDividend = await reviewDistributions(
+                review.ServiceProvider,
+                _lastDividend,
+                stoppingToken
+            );
+        }
     }
 
     /// <summary>

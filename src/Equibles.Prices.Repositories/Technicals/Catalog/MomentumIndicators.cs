@@ -40,6 +40,7 @@ internal static class MomentumIndicators
             Name = "Stochastic oscillator",
             ShortName = "Stoch",
             Family = TechnicalIndicatorFamily.Momentum,
+            UsesRange = true,
             Reading =
                 "Where the close sits in its high-low range, 0 to 100; above 80 reads overbought, below 20 oversold.",
             Aliases = ["stochastic", "stochasticoscillator"],
@@ -134,6 +135,7 @@ internal static class MomentumIndicators
             Name = "Williams %R",
             ShortName = "%R",
             Family = TechnicalIndicatorFamily.Momentum,
+            UsesRange = true,
             Reading =
                 "Where the close sits below the period's high, 0 to -100; above -20 reads overbought, below -80 oversold.",
             Aliases = ["williamsr", "williams%r", "%r", "williamspercentr"],
@@ -152,6 +154,7 @@ internal static class MomentumIndicators
             Name = "Commodity channel index (CCI)",
             ShortName = "CCI",
             Family = TechnicalIndicatorFamily.Momentum,
+            UsesRange = true,
             Reading =
                 "The typical price's distance from its average in units of its mean deviation; above 100 reads overbought, below -100 oversold.",
             Aliases = ["commoditychannelindex"],
@@ -213,6 +216,7 @@ internal static class MomentumIndicators
             Name = "Awesome Oscillator",
             ShortName = "AO",
             Family = TechnicalIndicatorFamily.Momentum,
+            UsesRange = true,
             Reading =
                 "The fast average of the day's midpoint minus the slow one; above 0 reads as rising momentum.",
             Aliases = ["awesome", "awesomeoscillator"],
@@ -244,6 +248,7 @@ internal static class MomentumIndicators
             Name = "Ultimate Oscillator",
             ShortName = "UO",
             Family = TechnicalIndicatorFamily.Momentum,
+            UsesRange = true,
             Reading =
                 "Buying pressure over three spans weighted toward the shortest, 0 to 100; above 70 reads overbought, below 30 oversold.",
             Aliases = ["ultimate", "ultimateoscillator"],
@@ -278,6 +283,7 @@ internal static class MomentumIndicators
             Name = "Bull Bear Power",
             ShortName = "BBP",
             Family = TechnicalIndicatorFamily.Momentum,
+            UsesRange = true,
             Reading =
                 "The high and the low against the EMA of the close (Elder's bull and bear power) added together; above 0 reads as buyers in control.",
             Aliases = ["bullbearpower", "elderray", "elderrayindex"],
@@ -482,6 +488,7 @@ internal static class MomentumIndicators
             Name = "Balance of power (BOP)",
             ShortName = "BOP",
             Family = TechnicalIndicatorFamily.Momentum,
+            UsesRange = true,
             Reading =
                 "The close's distance from the open over the day's range, from -1 to 1; above 0 reads as buyers in control.",
             Aliases = ["balanceofpower"],
@@ -533,6 +540,7 @@ internal static class MomentumIndicators
             Name = "Fisher transform",
             ShortName = "Fisher",
             Family = TechnicalIndicatorFamily.Momentum,
+            UsesRange = true,
             Reading =
                 "Where the day's midpoint sits in its recent range, stretched so turns stand out; extremes beyond ±1.5 and the line crossing its trigger read as turning points.",
             Aliases = ["fishertransform", "ehlersfisher"],

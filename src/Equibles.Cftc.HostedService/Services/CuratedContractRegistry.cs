@@ -55,6 +55,11 @@ public static class CuratedContractRegistry
         new("092741", "Swiss Franc (CME)", CftcContractCategory.Currencies),
         new("095741", "Mexican Peso (CME)", CftcContractCategory.Currencies),
         new("232741", "Australian Dollar (CME)", CftcContractCategory.Currencies),
+        // Crypto
+        new("133741", "Bitcoin (CME)", CftcContractCategory.Crypto),
+        new("133742", "Micro Bitcoin (CME)", CftcContractCategory.Crypto),
+        new("146021", "Ether Cash Settled (CME)", CftcContractCategory.Crypto),
+        new("146022", "Micro Ether (CME)", CftcContractCategory.Crypto),
     ];
 }
 

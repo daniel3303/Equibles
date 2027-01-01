@@ -86,6 +86,38 @@ public class LateCusipSeriesIdentityTests(ParadeDbFixture fixture) : IAsyncLifet
         series.StopsBefore.Should().Be(new DateOnly(2026, 9, 30), "what was read still counts");
     }
 
+    // As a candidate the number was followed through numbers only offered to the issuer. The conversion's
+    // walk passes through none of those, and nobody checks the one in between, which another issuer took.
+    [Fact]
+    public async Task Convert_StoredChainRunsThroughAnotherIssuersNumber_IsAGapWithoutDecisions()
+    {
+        const string third = "000007100";
+        var watched = Watched(Old);
+        watched.IsConverted = false;
+        watched.ChainCusips = [Middle, third, Main];
+        watched.ChainStartsOn = [MainFirst, new(2024, 6, 3), new(2024, 9, 2)];
+        await Add(
+            Equibles.TestSupport.EquityIssuerSeed.Create(
+                Ticker: "OTHER",
+                Name: "Other",
+                Cusip: third
+            ),
+            watched,
+            new LateCusipQuarter { SeriesId = watched.Id, ReportDate = new(2024, 6, 30) }
+        );
+
+        (await Convert(Proven(Old) with { NextCusip = Middle }))
+            .Should()
+            .Be(PredecessorConversionResult.Converted);
+
+        var series = await Series(Old);
+        series.ChainStatus.Should().Be(LateCusipChainStatus.Gap);
+        series.ChainCusips.Should().Equal(Middle, third, Main);
+        series.StopsBefore.Should().Be(new DateOnly(2024, 3, 31));
+        await using var context = fixture.CreateDbContext();
+        (await context.Set<LateCusipQuarter>().CountAsync()).Should().Be(0);
+    }
+
     [Theory]
     [InlineData("old last day")]
     [InlineData("later start day")]

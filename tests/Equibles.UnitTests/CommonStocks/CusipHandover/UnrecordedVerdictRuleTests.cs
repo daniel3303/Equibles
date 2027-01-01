@@ -45,6 +45,7 @@ public class UnrecordedVerdictRuleTests
         (Issuer, Old, new(Continue)),
     ];
     private readonly HashSet<(Guid, string)> _withdrawn = [];
+    private readonly HashSet<string> _ownCiks = [OwnCik];
     private bool _isFollowed = true;
     private string _symbol = "CO";
     private readonly List<(Guid IssuerId, string Cusip)> _leaving = [];
@@ -185,6 +186,31 @@ public class UnrecordedVerdictRuleTests
         Holders(new(Continue with { SameCount = sameCount }));
 
         Should(outcome, reason).RestsOnSearchOnly.Should().Be(!isStored);
+    }
+
+    // A filing that was read and names the successor says nothing about whose number it was before.
+    [Theory]
+    // One of the two filers names it later, and is a witness for the old registrant still.
+    [InlineData(OtherCik, "72")]
+    // The successor is the issuer as well, and a filer of its own names it.
+    [InlineData("4", "74")]
+    public void Judge_OnlyTheSuccessorsFilingWasRead_RestsOnTheSearch(
+        string successor,
+        string filer
+    )
+    {
+        const string ownToo = "4";
+        _ownCiks.Add(ownToo);
+        _lists[ownToo] = List(ownToo, eightKs: [new(2024, 5, 1)]);
+        _statements.Clear();
+        foreach (var searched in new[] { "71", "72", "73" })
+            Names(OwnCik, searched, new(2023, 1, 1), isStored: false);
+        Names(successor, filer, Last.AddDays(10));
+        Holders(new(Continue with { SameCount = 2 }));
+
+        var verdict = Should(CusipHandoverOutcome.Undecided, CusipHandoverReason.SubjectUnverified);
+        verdict.SubjectCik.Should().Be(OwnCik);
+        verdict.RestsOnSearchOnly.Should().BeTrue();
     }
 
     [Fact]
@@ -502,6 +528,39 @@ public class UnrecordedVerdictRuleTests
             .OnlyContain(verdict => verdict.Reason == CusipHandoverReason.TwoClaimants);
     }
 
+    // The older number shares the issuer prefix of the one both claim, so that one is no follower.
+    [Fact]
+    public void Judge_NumberItLeadsToIsProvenForTwoIssuers_IsNotProvenThroughIt()
+    {
+        const string otherMain = "000003100";
+        const string older = "000001200";
+        _spans.Add(new(otherMain, "OTH", NextDay, new(2026, 11, 30)));
+        _spans[1] = new(Old, "CO", new(2022, 1, 4), Last.AddDays(-5));
+        _spans.Add(new(Old, "OTH", new(2023, 1, 1), Last));
+        _spans.Add(new(older, "CO", First, new(2022, 1, 3)));
+        _records.Add((Other, otherMain));
+        _statements.Add(("CO", Issuer, new(2021, 3, 1)));
+        _searched.Add(older);
+        _lists[OwnCik] = List(OwnCik, eightKs: [new(2024, 5, 1), new(2021, 5, 1)]);
+        _lists[OtherCik] = List(OtherCik, eightKs: [new(2024, 5, 1)]);
+        _cases.Add((Issuer, older, new(Continue)));
+        Should(CusipHandoverOutcome.Proven, CusipHandoverReason.CoverPages, older)
+            .NextCusip.Should()
+            .Be(Old);
+
+        _statements.Add(("OTH", Other, new(2024, 3, 1)));
+        _cases.Add((Other, Old, new(Continue)));
+
+        JudgeAll()
+            .Where(verdict => verdict.Cusip == Old)
+            .Should()
+            .HaveCount(2)
+            .And.OnlyContain(verdict => verdict.Reason == CusipHandoverReason.TwoClaimants);
+        Should(CusipHandoverOutcome.Undecided, CusipHandoverReason.NoHandover, older)
+            .NextCusip.Should()
+            .BeNull();
+    }
+
     // Bankruptcy
 
     [Theory]
@@ -668,14 +727,19 @@ public class UnrecordedVerdictRuleTests
             false,
             CusipClassSource.Registration
         );
-        CusipHandoverEvidence Evidence(Guid id, string ticker, string main, string cik) =>
+        CusipHandoverEvidence Evidence(
+            Guid id,
+            string ticker,
+            string main,
+            IReadOnlySet<string> ciks
+        ) =>
             new()
             {
                 IssuerId = id,
                 MainTicker = ticker,
                 MainCusip = main,
                 Archive = archive,
-                OwnCiks = new HashSet<string> { cik },
+                OwnCiks = ciks,
                 Registrations = new[] { "CO", "CO2", "OTH" }.ToDictionary(
                     symbol => symbol,
                     symbol => new RegisteredSecurity(
@@ -693,8 +757,8 @@ public class UnrecordedVerdictRuleTests
                 Archive = archive,
                 Issuers = new Dictionary<Guid, CusipHandoverEvidence>
                 {
-                    [Issuer] = Evidence(Issuer, "CO", Main, OwnCik),
-                    [Other] = Evidence(Other, "OTH", "000003100", OtherCik),
+                    [Issuer] = Evidence(Issuer, "CO", Main, _ownCiks),
+                    [Other] = Evidence(Other, "OTH", "000003100", new HashSet<string> { OtherCik }),
                 },
                 Statements = statements,
                 OwnCusips = _records.ToLookup(row => row.IssuerId, row => row.Cusip),

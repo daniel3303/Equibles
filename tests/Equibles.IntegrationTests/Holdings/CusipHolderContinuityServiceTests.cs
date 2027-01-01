@@ -20,6 +20,7 @@ public class CusipHolderContinuityServiceTests(ParadeDbFixture fixture) : IAsync
     private const string Old = "000001100";
     private const string Next = "000009100";
     private static readonly DateTime Oldest = new(2023, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+    private static readonly DateTime Rebuilt = new(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc);
     private static readonly DateOnly Before = new(2021, 9, 30);
     private static readonly DateOnly After = new(2021, 12, 31);
     private static readonly DateOnly FirstEnd = new(2023, 3, 31);
@@ -195,8 +196,97 @@ public class CusipHolderContinuityServiceTests(ParadeDbFixture fixture) : IAsync
         (await Rows()).Single().QuarterAfter.Should().Be(new DateOnly(2022, 6, 30));
     }
 
+    // A queued replay empties the import's ledger and fills it again oldest first, so the ledger can end
+    // before the window while the old number was read past it.
+    [Theory]
+    [InlineData("2020q4_form13f.zip")]
+    [InlineData("2021q4_form13f.zip")]
+    public async Task Refresh_LedgerEndsBeforeTheWindow_WaitsForEveryQuarterOfTheNextNumber(
+        string newest
+    )
+    {
+        await Ledger(newest);
+        await ReadThrough(Old, FirstEnd);
+        await ReadThrough(Next, FirstEnd, until: After);
+
+        await Refresh(Rebuilt);
+        (await Rows()).Should().BeEmpty("its reports of 2022 are unread, not missing");
+
+        await Ledger("2023q1_form13f.zip");
+        await ReadThrough(Next, FirstEnd);
+        await Refresh(Rebuilt);
+        (await Rows()).Single().SameCount.Should().Be(6);
+    }
+
+    [Fact]
+    public async Task Refresh_LedgerEndsBeforeTheWindow_KeepsTheRow()
+    {
+        await ReadThrough(Old, FirstEnd);
+        await ReadThrough(Next, FirstEnd);
+        await Refresh(Rebuilt);
+        var first = (await Rows()).Single();
+        await Ledger("2021q4_form13f.zip");
+
+        await Refresh(Rebuilt);
+
+        (await Rows()).Single().Should().BeEquivalentTo(first);
+    }
+
+    [Fact]
+    public async Task Refresh_LedgerEndsBeforeWhatWasRead_WaitsForTheNewestArchiveRead()
+    {
+        await Ledger("2021q4_form13f.zip");
+        await ReadThrough(Old, SecondEnd);
+        await ReadThrough(Next, FirstEnd);
+
+        await Refresh(Rebuilt);
+        (await Rows()).Should().BeEmpty("the next number misses the last archive");
+
+        await ReadThrough(Next, SecondEnd);
+        await Refresh(Rebuilt);
+        (await Rows()).Single().ArchivesReadThrough.Should().Be(SecondEnd);
+    }
+
+    // The second version stored figures of numbers that had not been read.
+    [Fact]
+    public async Task Refresh_RowOfAnUnreadNumber_IsComputedAgainOnceItIsRead()
+    {
+        await using (var context = fixture.CreateDbContext())
+        {
+            context.Add(
+                new CusipHolderContinuity
+                {
+                    CandidateId = (await context.Set<CusipHandoverCandidate>().SingleAsync()).Id,
+                    ComparedCusip = Next,
+                    QuarterBefore = Before,
+                    QuarterAfter = After,
+                    ComparedFrom = new(2021, 3, 31),
+                    Before = 6,
+                    RuleVersion = 2,
+                    ArchivesReadThrough = FirstEnd,
+                }
+            );
+            await context.SaveChangesAsync();
+        }
+        await ReadThrough(Old, FirstEnd);
+        await ReadThrough(Next, FirstEnd);
+
+        await Refresh();
+
+        var row = (await Rows()).Single();
+        (row.After, row.SameCount, row.Shown).Should().Be((6, 6, true));
+    }
+
+    private async Task Ledger(string newest)
+    {
+        await using var context = fixture.CreateDbContext();
+        await context.Set<ProcessedDataSet>().ExecuteDeleteAsync();
+        context.Add(Archive(newest));
+        await context.SaveChangesAsync();
+    }
+
     // A compared number is read for the quarter-ends of the window alone.
-    private async Task ReadThrough(string cusip, DateOnly end)
+    private async Task ReadThrough(string cusip, DateOnly end, DateOnly? until = null)
     {
         await using var context = fixture.CreateDbContext();
         await context.Set<CusipArchiveRead>().Where(row => row.Cusip == cusip).ExecuteDeleteAsync();
@@ -216,12 +306,14 @@ public class CusipHolderContinuityServiceTests(ParadeDbFixture fixture) : IAsync
                     new(2023, 3, 31),
                 ];
         context.AddRange(
-            quarters.Select(quarter => new CusipArchiveRead
-            {
-                Cusip = cusip,
-                ReportDate = quarter,
-                ReadThrough = end,
-            })
+            quarters
+                .Where(quarter => until == null || quarter <= until)
+                .Select(quarter => new CusipArchiveRead
+                {
+                    Cusip = cusip,
+                    ReportDate = quarter,
+                    ReadThrough = end,
+                })
         );
         await context.SaveChangesAsync();
     }
@@ -251,7 +343,7 @@ public class CusipHolderContinuityServiceTests(ParadeDbFixture fixture) : IAsync
         return filing;
     }
 
-    private async Task Refresh()
+    private async Task Refresh(DateTime? oldest = null)
     {
         await using var context = fixture.CreateDbContext();
         var candidates = new CusipHandoverCandidateRepository(context);
@@ -280,7 +372,7 @@ public class CusipHolderContinuityServiceTests(ParadeDbFixture fixture) : IAsync
             reads,
             filings,
             NullLogger<CusipHolderContinuityService>.Instance
-        ).Refresh(Oldest, CancellationToken.None);
+        ).Refresh(oldest ?? Oldest, CancellationToken.None);
     }
 
     private async Task<List<CusipHolderContinuity>> Rows()
