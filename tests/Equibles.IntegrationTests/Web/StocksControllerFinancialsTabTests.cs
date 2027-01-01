@@ -847,4 +847,71 @@ public class StocksControllerFinancialsTabTests : IDisposable
         line.Value.Should().Be(721_000_000m);
         line.StandIn.Should().BeSameAs(AnchoredStandIns.ShortTermDebt);
     }
+
+    // The filed 2017 quarter repeats the half-year (334.0 million). The next year's report states that half-year alone,
+    // under its own fiscal year, so the tab shows the half-year less the first quarter.
+    [Fact]
+    public async Task Financials_SecondQuarterProvedByTheNextYearsReport_IsShown()
+    {
+        var stock = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Id: Guid.NewGuid(),
+            Ticker: "NEXT",
+            Name: "Next Year Company"
+        );
+        var concept = new FinancialConcept
+        {
+            Id = Guid.NewGuid(),
+            Taxonomy = FactTaxonomy.UsGaap,
+            Tag = "NetCashProvidedByUsedInOperatingActivities",
+            Label = "Operating cash flow",
+        };
+        _dbContext.Add(stock);
+        _dbContext.Add(concept);
+        void Add(
+            string start,
+            string end,
+            SecFiscalPeriod period,
+            int stamp,
+            string filed,
+            decimal value
+        ) =>
+            _dbContext.Add(
+                new FinancialFact
+                {
+                    Id = Guid.NewGuid(),
+                    EquityIssuerId = stock.Id,
+                    FinancialConceptId = concept.Id,
+                    Unit = "USD",
+                    PeriodType = FactPeriodType.Duration,
+                    PeriodStart = DateOnly.Parse(start),
+                    PeriodEnd = DateOnly.Parse(end),
+                    Value = value,
+                    FiscalYear = stamp,
+                    FiscalPeriod = period,
+                    Form = DocumentType.TenQ,
+                    FiledDate = DateOnly.Parse(filed),
+                    AccessionNumber = filed,
+                }
+            );
+        Add("2017-01-01", "2017-03-30", SecFiscalPeriod.Q1, 2017, "2017-05-05", 111_700_000m);
+        Add("2017-01-01", "2017-06-29", SecFiscalPeriod.Q2, 2017, "2017-08-04", 334_000_000m);
+        Add("2017-03-31", "2017-06-29", SecFiscalPeriod.Q2, 2017, "2017-08-04", 334_000_000m);
+        Add("2017-01-01", "2017-03-30", SecFiscalPeriod.Q1, 2018, "2018-05-03", 111_700_000m);
+        Add("2017-01-01", "2017-06-29", SecFiscalPeriod.Q2, 2018, "2018-08-01", 334_000_000m);
+        await _dbContext.SaveChangesAsync();
+
+        var tab = await StockTabWithAnchors()
+            .LoadFinancialsTab(
+                stock,
+                FinancialStatementType.CashFlow,
+                year: 2017,
+                period: SecFiscalPeriod.Q2
+            );
+
+        tab.Lines.Where(line => line.HasValue)
+            .Should()
+            .ContainSingle()
+            .Which.Value.Should()
+            .Be(222_300_000m);
+    }
 }

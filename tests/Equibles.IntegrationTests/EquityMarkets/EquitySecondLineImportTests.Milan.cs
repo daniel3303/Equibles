@@ -16,9 +16,7 @@ public partial class EquitySecondLineImportTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task Milan_LosingOneRegisterOrDirectoryLine_KeepsTheOtherAndBothHistories(
-        bool registerWithdrawal
-    )
+    public async Task Milan_AdmitsBgemOnlyRefusesEtlxAndWithdrawsOnLoss(bool registerWithdrawal)
     {
         await using var services = Services();
         var milan = EquityMarketCatalog.TryGet("euronext-milan");
@@ -44,61 +42,69 @@ public partial class EquitySecondLineImportTests
         var before = await Companies("BGEM", "ETLX");
         var bgem = MilanRow("BGEM", "1DDD");
         var etlx = MilanRow("ETLX", "4DDD");
-        var both = new MilanRows([etlx, bgem, MilanRow("MTAH", "2DDD")]);
+        var all = new MilanRows([etlx, bgem, MilanRow("MTAH", "2DDD")]);
 
-        var first = await Import(services, milan, both, ThreeDLei);
+        var first = await Import(services, milan, all, ThreeDLei);
 
-        (first.Imported, first.SecondLines, first.Skipped, first.Failed).Should().Be((2, 2, 1, 0));
+        (first.Imported, first.SecondLines, first.Skipped, first.Failed).Should().Be((1, 1, 2, 0));
         var lines = await DbContext
             .Set<EquityListing>()
             .AsNoTracking()
             .Where(line => line.MarketCountryCode == "IT")
             .ToDictionaryAsync(line => line.MarketIdentifierCode);
-        lines.Keys.Should().BeEquivalentTo("BGEM", "ETLX");
+        lines.Keys.Should().Equal("BGEM");
         var held = company.Securities.Single().Id;
-        foreach (var row in new[] { bgem, etlx })
-        {
-            var line = lines[row.MarketIdentifierCode];
-            (line.EquitySecurityId, line.Ticker, line.IsSecondLine, line.TradingCurrency)
-                .Should()
-                .Be((held, row.Symbol, true, "EUR"));
-            DbContext.Add(
-                new EquityDailyStockPrice
-                {
-                    EquityListingId = line.Id,
-                    SourceTicker = row.Symbol + ".MI",
-                    Date = TradedOn,
-                    Close = row == bgem ? 3m : 4m,
-                }
-            );
-        }
+        var bgemLine = lines["BGEM"];
+        (
+            bgemLine.EquitySecurityId,
+            bgemLine.Ticker,
+            bgemLine.IsSecondLine,
+            bgemLine.TradingCurrency
+        )
+            .Should()
+            .Be((held, bgem.Symbol, true, "EUR"));
+        DbContext.Add(
+            new EquityDailyStockPrice
+            {
+                EquityListingId = bgemLine.Id,
+                SourceTicker = bgem.Symbol + ".MI",
+                Date = TradedOn,
+                Close = 3m,
+            }
+        );
         await DbContext.SaveChangesAsync();
         (await Companies("BGEM", "ETLX")).Should().Be(before);
 
         if (registerWithdrawal)
             await DbContext
                 .Set<FirdsInstrumentRecord>()
-                .Where(line => line.Isin == ThreeD && line.Mic == "ETLX")
+                .Where(line => line.Isin == ThreeD && line.Mic == "BGEM")
                 .ExecuteDeleteAsync();
         var next = await Import(
             services,
             milan,
-            registerWithdrawal ? both : new MilanRows([bgem]),
+            registerWithdrawal ? all : new MilanRows([etlx]),
             ThreeDLei
         );
 
-        (next.Current, next.SecondLines, next.Failed).Should().Be((1, 1, 0));
-        var kept = await Line(lines["BGEM"].Id);
-        var ended = await Line(lines["ETLX"].Id);
-        (kept.Active, kept.Listed, ended.Active, ended.Listed)
+        (next.Current, next.SecondLines, next.Failed).Should().Be((0, 0, 0));
+        var ended = await Line(bgemLine.Id);
+        (ended.Active, ended.Listed).Should().Be((false, false));
+        (
+            await DbContext
+                .Set<EquityListing>()
+                .AsNoTracking()
+                .Where(line => line.MarketCountryCode == "IT")
+                .Select(line => line.MarketIdentifierCode)
+                .ToListAsync()
+        )
             .Should()
-            .Be((true, true, false, false));
+            .Equal("BGEM");
         var prices = await DbContext
             .Set<EquityDailyStockPrice>()
             .AsNoTracking()
             .ToDictionaryAsync(price => price.EquityListingId, price => price.Close);
-        prices[kept.Id].Should().Be(3m);
-        prices[ended.Id].Should().Be(4m);
+        prices[ended.Id].Should().Be(3m);
         (await Companies("BGEM", "ETLX")).Should().Be(before);
     }
 

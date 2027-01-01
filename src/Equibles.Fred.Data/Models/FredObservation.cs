@@ -15,5 +15,7 @@ public class FredObservation
 
     public decimal? Value { get; set; }
 
+    // When the period's value was first stored: a revision overwrites Value and keeps this, which is how the release
+    // calendar tells a new print from an older one.
     public DateTime CreationTime { get; set; } = DateTime.UtcNow;
 }
