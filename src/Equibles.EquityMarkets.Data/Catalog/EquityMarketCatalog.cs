@@ -88,6 +88,7 @@ public static class EquityMarketCatalog
         ) with
         {
             ExtendedSessionCodes = ["MTAH"],
+            SecondLineCodes = ["BGEM", "ETLX"],
             OperatingCode = "XMIL",
         },
         Euronext(
