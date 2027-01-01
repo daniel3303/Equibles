@@ -44,20 +44,6 @@ internal sealed class InsiderHoldingBalance
     }
 
     /// <summary>
-    /// The vehicle a balance that only points at the footnotes belongs to, as
-    /// <see cref="InsiderNotedVehicles"/> tells this person's apart; null for any other.
-    /// </summary>
-    public string NotedVehicle
-    {
-        get;
-        set
-        {
-            field = value;
-            _lane = null;
-        }
-    }
-
-    /// <summary>
     /// Shares of an omitted balance that the same person's later filings could hold under another
     /// name, without proof that they do.
     /// </summary>
@@ -87,13 +73,13 @@ internal sealed class InsiderHoldingBalance
             return "=" + Holder;
         if (IsDirect)
             return "";
-        if (NotedVehicle != null)
-            return NotedVehicle;
-        if (Vehicle.Length > 0)
+        if (Vehicle.Length > 0 && !InsiderHolderNames.PointsAtNotes(Vehicle))
             return Vehicle.Replace(" ", "");
         var stated = Notes.SelectMany(InsiderHoldingNotes.StatedEntities).ToHashSet();
         if (stated.Count == 1)
             return stated.Single().Replace(" ", "");
-        return "";
+        return Vehicle.Length > 0 ? NotedVehicle : "";
     }
+
+    private const string NotedVehicle = "NOTE";
 }
