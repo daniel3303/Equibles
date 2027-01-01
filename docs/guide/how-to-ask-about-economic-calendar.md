@@ -29,11 +29,13 @@ Each row states a status and what is known about the release's headline series, 
 - **Upcoming**: the date is ahead. The previous value is the newest one stored.
 - **Released**: the release's most recent date, and a value has arrived since. The row shows the actual value and the one before it, each with its period.
 - **Pending**: the release's most recent date, but no stored value is known to be the one it published: it is not in yet, or the release only revised the period already shown.
-- **Past**: a later release of the same kind has followed, so the row shows no values.
+- **Past**: a later release of the same kind has followed. The row can still show forward figures recorded before its release date.
 
 Values are the latest ones stored, revisions included, not the figure first printed. A rate decision reads as pending until the day after it, when the new rate takes effect. A newly tracked series shows its previous value on upcoming rows at once, and an actual one from its next release, or at once where the schedule states the period each release covers. A release that updates no tracked series shows its status without values.
 
-Ask for every series of a release ("show all the series in this week's jobs report") and the assistant lists them all with their change. For the history of a series, ask for the data itself ("show me CPI over the last two years"), or open it on the web portal's Economy page (see [Browse economic indicators](how-to-browse-economic-data.md)).
+The **Forward figures** column shows figures that were on record before the announcement date, where available. Each shows its kind, measure, units and publication date. For example, a month-over-month nowcast for an index series appears as a percentage and is marked as a different measure.
+
+Ask for every series of a release ("show all the series in this week's jobs report") and the assistant lists their forward figures and the available actual, previous and change values. For the history of a series, ask for the data itself ("show me CPI over the last two years"), or open it on the web portal's Economy page (see [Browse economic indicators](how-to-browse-economic-data.md)).
 
 ## What you should see
 
