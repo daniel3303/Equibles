@@ -1,3 +1,4 @@
+using System.Net;
 using Equibles.CommonStocks.Data;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
@@ -50,8 +51,10 @@ public class FinraScraperWorkerPollingTests : IDisposable
         _stockRepo = new EquityIssuerRepository(_dbContext);
         _finraClient = Substitute.For<IFinraClient>();
         _finraClient
-            .GetDailyShortVolume(Arg.Any<DateOnly>())
-            .Returns(new List<ShortVolumeRecord>());
+            .GetDailyShortVolume(Arg.Any<DateOnly>(), Arg.Any<CancellationToken>())
+            .Returns<List<ShortVolumeRecord>>(_ =>
+                throw new HttpRequestException("Not Found", null, HttpStatusCode.NotFound)
+            );
         // Discovery has three entry points — empty store, forward-from-newest, and backfill —
         // and the importer picks between them by what is already stored, so all three are
         // stubbed and the tests observe whichever one their seed data selects.
@@ -119,22 +122,47 @@ public class FinraScraperWorkerPollingTests : IDisposable
                     TotalVolume = 1,
                 }
             );
+        _dbContext
+            .Set<FinraImportPartition>()
+            .Add(
+                new FinraImportPartition
+                {
+                    Dataset = ShortVolumeImportService.Dataset,
+                    PartitionDate = date,
+                    ScopeKey = FinraImportScope.WholeUniverseKey,
+                    FirstImportedAt = DateTime.UtcNow,
+                    ImportedAt = DateTime.UtcNow,
+                }
+            );
         await _dbContext.SaveChangesAsync();
         _dbContext.ChangeTracker.Clear();
     }
 
     private TestableFinraScraperWorker BuildWorker(
         DateTimeOffset now,
-        FinraScraperOptions options = null
+        FinraScraperOptions options = null,
+        bool registerRetiredBackfill = true
     )
     {
         // The importers resolve repositories from this scope factory.
         var importScopeFactory = ServiceScopeSubstitute.Create(
             (typeof(EquityIssuerRepository), new EquityIssuerRepository(_dbContext)),
             (typeof(EquityListingRepository), new EquityListingRepository(_dbContext)),
+            (
+                typeof(EquityIssuerTickerEvidenceRepository),
+                new EquityIssuerTickerEvidenceRepository(_dbContext)
+            ),
             (typeof(DailyShortVolumeRepository), new DailyShortVolumeRepository(_dbContext)),
             (typeof(ShortInterestRepository), new ShortInterestRepository(_dbContext)),
             (typeof(OffExchangeVolumeRepository), new OffExchangeVolumeRepository(_dbContext)),
+            (
+                typeof(FinraImportPartitionRepository),
+                new FinraImportPartitionRepository(_dbContext)
+            ),
+            (
+                typeof(FinraListingCoverageRepository),
+                new FinraListingCoverageRepository(_dbContext)
+            ),
             OverTheCounterLineSeed.Registration(_dbContext)
         );
         var tickerMapService = new TickerMapService(importScopeFactory);
@@ -144,6 +172,14 @@ public class FinraScraperWorkerPollingTests : IDisposable
         );
         var timeProvider = Substitute.For<TimeProvider>();
         timeProvider.GetUtcNow().Returns(now);
+        var todayEt = UsMarketCalendar.EasternDate(now);
+        _finraClient
+            .GetDailyShortVolume(Arg.Any<DateOnly>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+                call.Arg<DateOnly>() >= todayEt
+                    ? throw new HttpRequestException("Not Found", null, HttpStatusCode.NotFound)
+                    : new List<ShortVolumeRecord>()
+            );
         var finraOptions = Options.Create(options ?? new FinraScraperOptions());
         // Bound the short-volume backfill scan to a few days so the loop stays tiny.
         var workerOptions = Options.Create(
@@ -184,11 +220,27 @@ public class FinraScraperWorkerPollingTests : IDisposable
             timeProvider
         );
 
-        // The worker resolves the three import services + the two repos its poll gates read.
+        var retiredShortVolume = new RetiredShortVolumeImportService(
+            importScopeFactory,
+            Substitute.For<ILogger<RetiredShortVolumeImportService>>(),
+            _finraClient,
+            tickerMapService,
+            errorReporter,
+            workerOptions,
+            finraOptions,
+            partitionTracker,
+            timeProvider
+        );
+
+        // The worker resolves the import services + the two repos its poll gates read.
         var workerScopeFactory = ServiceScopeSubstitute.Create(
             (typeof(ShortVolumeImportService), shortVolume),
             (typeof(ShortInterestImportService), shortInterest),
             (typeof(OffExchangeVolumeImportService), offExchange),
+            (
+                typeof(RetiredShortVolumeImportService),
+                registerRetiredBackfill ? retiredShortVolume : null
+            ),
             (typeof(DailyShortVolumeRepository), new DailyShortVolumeRepository(_dbContext)),
             (typeof(ShortInterestRepository), new ShortInterestRepository(_dbContext))
         );
@@ -372,6 +424,84 @@ public class FinraScraperWorkerPollingTests : IDisposable
         await BuildWorker(InWindowTradingDay()).RunCycle(CancellationToken.None);
 
         await _finraClient.DidNotReceive().GetShortInterestSettlementDates();
+    }
+
+    // Retired the day before InWindowTradingDay(), inside the few days the importers read.
+    private async Task SeedRetiredListing()
+    {
+        _dbContext.Add(
+            Equibles.TestSupport.EquityIssuerSeed.Create(
+                Ticker: "GONE",
+                Name: "Retired Inc.",
+                Cik: "CIK-GONE",
+                Active: false,
+                DelistedOn: new DateOnly(2025, 3, 11)
+            )
+        );
+        await _dbContext.SaveChangesAsync();
+        _dbContext.ChangeTracker.Clear();
+    }
+
+    private bool RetiredBackfillRan() =>
+        _dbContext
+            .Set<FinraImportPartition>()
+            .Any(row => row.Dataset == RetiredShortVolumeImportService.Dataset);
+
+    [Fact]
+    public async Task DoWork_PollSettled_BackfillsRetiredListings()
+    {
+        await SeedStock();
+        await SeedRetiredListing();
+        await SeedShortVolume(new DateOnly(2025, 3, 12));
+
+        await BuildWorker(InWindowTradingDay()).RunCycle(CancellationToken.None);
+
+        RetiredBackfillRan().Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task DoWork_WhilePolling_LeavesRetiredListingsForASettledCycle()
+    {
+        await SeedStock();
+        await SeedRetiredListing();
+
+        await BuildWorker(InWindowTradingDay()).RunCycle(CancellationToken.None);
+
+        RetiredBackfillRan().Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task DoWork_RetiredBackfillDisabled_SkipsIt()
+    {
+        await SeedStock();
+        await SeedRetiredListing();
+        await SeedShortVolume(new DateOnly(2025, 3, 12));
+
+        var options = new FinraScraperOptions { RetiredShortVolumeBackfillEnabled = false };
+        await BuildWorker(InWindowTradingDay(), options).RunCycle(CancellationToken.None);
+
+        RetiredBackfillRan().Should().BeFalse();
+        await _finraClient.Received().GetWeeklyOffExchangeVolume(Arg.Any<DateOnly>());
+    }
+
+    [Fact]
+    public async Task DoWork_RetiredBackfillFails_StillRunsTheStepAfterIt()
+    {
+        await SeedStock();
+        await SeedShortVolume(new DateOnly(2025, 3, 12));
+
+        // Neither service resolves here, so the cycle ends on the daily list, not on the backfill.
+        var worker = BuildWorker(
+            InWindowTradingDay(),
+            new FinraScraperOptions { DailyListEnabled = true },
+            registerRetiredBackfill: false
+        );
+
+        await worker
+            .Invoking(row => row.RunCycle(CancellationToken.None))
+            .Should()
+            .ThrowAsync<InvalidOperationException>()
+            .WithMessage($"*{nameof(FinraDailyListImportService)}*");
     }
 
     [Fact]

@@ -1,4 +1,5 @@
 using Equibles.Sec.FinancialFacts.BusinessLogic.Calculations;
+using Equibles.Sec.FinancialFacts.BusinessLogic.NotedFigures;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 
 namespace Equibles.Sec.FinancialFacts.Mcp.Captures;
@@ -35,4 +36,12 @@ public sealed record FinancialFactCaptureRow(
     // How the figure was calculated, null for a reported one. Null too for a worked-out quarter or half-year, whose
     // capture's notes say what it comes from. An init member, so the record deconstructs as it did.
     public FactCalculation Calculation { get; init; }
+
+    // The host's note on a figure it holds outside its facts, null for every other row. Such a row is printed with its
+    // mark and nothing is computed with it: no change into or out of its period, no ratio, no sum.
+    public NotedFigure Noted { get; init; }
+
+    // Which report the value comes from when the earliest available ones were asked for; null in the latest reading and
+    // for a calculated figure, which no filing states.
+    public SourceReport SourceReport { get; init; }
 }

@@ -3,6 +3,7 @@ using Equibles.Data;
 using Equibles.Errors.BusinessLogic;
 using Equibles.Fred.Data;
 using Equibles.Fred.Data.Models;
+using Equibles.Fred.HostedService.Configuration;
 using Equibles.Fred.HostedService.Services;
 using Equibles.Fred.HostedService.UsSchedules;
 using Equibles.Fred.Repositories;
@@ -12,6 +13,7 @@ using Equibles.Integrations.Fred.Models;
 using Equibles.IntegrationTests.Helpers;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using NSubstitute;
 
 namespace Equibles.IntegrationTests.Fred;
@@ -39,7 +41,22 @@ public class FredReleaseCalendarImportServiceTests : IDisposable
         _releaseRepo = new FredReleaseRepository(_dbContext);
         _dateRepo = new FredReleaseDateRepository(_dbContext);
         _fredClient = Substitute.For<IFredClient>();
+        _fredClient
+            .GetReleaseDates(
+                Arg.Any<int>(),
+                Arg.Any<DateOnly?>(),
+                Arg.Any<DateOnly?>(),
+                Arg.Any<bool>()
+            )
+            .Returns(_ => Task.FromResult(new List<FredReleaseDateRecord>()));
+        _sut = Sut();
+    }
 
+    private FredReleaseCalendarImportService Sut(
+        TimeProvider clock = null,
+        DateTime? historyStart = null
+    )
+    {
         var scopeFactory = ServiceScopeSubstitute.Create(
             (typeof(FredSeriesRepository), _seriesRepo),
             (typeof(FredReleaseRepository), _releaseRepo),
@@ -49,7 +66,7 @@ public class FredReleaseCalendarImportServiceTests : IDisposable
             Substitute.For<Microsoft.Extensions.DependencyInjection.IServiceScopeFactory>(),
             Substitute.For<ILogger<ErrorReporter>>()
         );
-        _sut = new FredReleaseCalendarImportService(
+        return new FredReleaseCalendarImportService(
             scopeFactory,
             Substitute.For<ILogger<FredReleaseCalendarImportService>>(),
             _fredClient,
@@ -60,7 +77,9 @@ public class FredReleaseCalendarImportServiceTests : IDisposable
                 Substitute.For<ILogger<UsReleaseScheduleReader>>(),
                 errorReporter
             ),
-            errorReporter
+            errorReporter,
+            clock,
+            Options.Create(new FredScraperOptions { HistoryStart = historyStart })
         );
     }
 
@@ -533,5 +552,206 @@ public class FredReleaseCalendarImportServiceTests : IDisposable
             .ToList()
             .Should()
             .BeEmpty("a release seen on any weekend is a carry-forward and contributes no dates");
+    }
+
+    // The calendar's window starts on 2026-12-01 under this clock, so history ends the day before.
+    private static readonly DateOnly HistoryFloor = new(2020, 1, 1);
+    private static readonly DateOnly HistoryEnd = new(2026, 11, 30);
+    private static readonly TimeProvider December2026 = new FixedClock(
+        new DateTimeOffset(2026, 12, 22, 21, 0, 0, TimeSpan.Zero)
+    );
+
+    private async Task<FredRelease> Track(int releaseId, string name, params string[] stored)
+    {
+        var release = new FredRelease { ReleaseId = releaseId, Name = name };
+        _releaseRepo.Add(release);
+        await _releaseRepo.SaveChanges();
+        _dateRepo.AddRange(
+            stored.Select(date => new FredReleaseDate
+            {
+                FredReleaseId = release.Id,
+                Date = DateOnly.Parse(date),
+            })
+        );
+        await _dateRepo.SaveChanges();
+        return release;
+    }
+
+    private static Task<List<FredReleaseDateRecord>> Listed(int releaseId, string[] dates) =>
+        Task.FromResult(
+            dates
+                .Select(date => new FredReleaseDateRecord { ReleaseId = releaseId, Date = date })
+                .ToList()
+        );
+
+    private void SetupHistory(int releaseId, params string[] dates) =>
+        _fredClient
+            .GetReleaseDates(releaseId, HistoryFloor, HistoryEnd, false)
+            .Returns(_ => Listed(releaseId, dates));
+
+    private Task ReceivedHistoryCalls(int count, int releaseId) =>
+        _fredClient
+            .Received(count)
+            .GetReleaseDates(releaseId, Arg.Any<DateOnly?>(), Arg.Any<DateOnly?>(), false);
+
+    private List<string> Stored(FredRelease release) =>
+        _dateRepo
+            .GetAll()
+            .Where(date => date.FredReleaseId == release.Id)
+            .Select(date => date.Date)
+            .Order()
+            .AsEnumerable()
+            .Select(date => date.ToString("yyyy-MM-dd"))
+            .ToList();
+
+    // Tiers are stored Low here, as on a release tracked before the map had it: the backfill must
+    // read them after the import re-stamps them.
+    [Fact]
+    public async Task Import_HighAndMediumReleasesWithoutHistory_AreFilledBackTo2020()
+    {
+        var cpi = await Track(10, "Consumer Price Index", "2026-06-11");
+        var claims = await Track(180, "Unemployment Insurance Weekly Claims Report", "2026-06-04");
+        SetupHistory(10, "2019-12-11", "2020-01-14", "not-a-date", "2020-02-13", "2026-12-10");
+        SetupHistory(180, "2020-01-02", "2020-01-09");
+
+        await Sut(December2026).Import(CancellationToken.None);
+
+        Stored(cpi).Should().Equal("2020-01-14", "2020-02-13", "2026-06-11");
+        Stored(claims).Should().Equal("2020-01-02", "2020-01-09", "2026-06-04");
+        await ReceivedHistoryCalls(1, 10);
+        await ReceivedHistoryCalls(1, 180);
+    }
+
+    [Fact]
+    public async Task Import_LowAndCarriedForwardReleases_AreNotFilledBack()
+    {
+        await Track(18, "H.15 Selected Interest Rates");
+        await Track(101, "FOMC Press Release");
+        await Track(20, "H.4.1 Factors Affecting Reserve Balances");
+        // FRED fills a whole weekend of release 20 in this cycle's window.
+        _fredClient
+            .GetReleaseDates(20, new DateOnly(2026, 12, 1))
+            .Returns(_ => Listed(20, ["2026-12-18", "2026-12-19", "2026-12-20"]));
+
+        await Sut(December2026).Import(CancellationToken.None);
+
+        await ReceivedHistoryCalls(0, 18);
+        await ReceivedHistoryCalls(0, 101);
+        await ReceivedHistoryCalls(0, 20);
+    }
+
+    // The rolling window reads a whole weekend as a daily fill and drops the release's dates.
+    [Fact]
+    public async Task Import_HistoryHoldsAWholeWeekend_KeepsEveryDateAndDeletesNone()
+    {
+        var jobs = await Track(50, "Employment Situation", "2024-07-05", "2026-06-05");
+        SetupHistory(50, "2020-01-10", "2020-02-08", "2020-02-09", "2020-03-06");
+
+        await Sut(December2026).Import(CancellationToken.None);
+
+        Stored(jobs)
+            .Should()
+            .Equal(
+                "2020-01-10",
+                "2020-02-08",
+                "2020-02-09",
+                "2020-03-06",
+                "2024-07-05",
+                "2026-06-05"
+            );
+    }
+
+    [Fact]
+    public async Task Import_HistoryFetchFailsForOneRelease_TheOthersAreFilledAndItIsRetried()
+    {
+        var cpi = await Track(10, "Consumer Price Index");
+        var ppi = await Track(46, "Producer Price Index");
+        var fails = true;
+        _fredClient
+            .GetReleaseDates(10, HistoryFloor, HistoryEnd, false)
+            .Returns(_ =>
+                fails ? throw new HttpRequestException("FRED 504") : Listed(10, ["2020-01-14"])
+            );
+        SetupHistory(46, "2020-01-15");
+        var sut = Sut(December2026);
+
+        await sut.Import(CancellationToken.None);
+
+        Stored(cpi).Should().BeEmpty();
+        Stored(ppi).Should().Equal("2020-01-15");
+
+        fails = false;
+        await sut.Import(CancellationToken.None);
+
+        Stored(cpi).Should().Equal("2020-01-14");
+        await ReceivedHistoryCalls(2, 10);
+        await ReceivedHistoryCalls(1, 46);
+    }
+
+    [Fact]
+    public async Task Import_OutagePageDuringTheHistory_AbortsTheCycle()
+    {
+        await Track(10, "Consumer Price Index");
+        await Track(46, "Producer Price Index");
+        _fredClient
+            .GetReleaseDates(10, HistoryFloor, HistoryEnd, false)
+            .Returns<Task<List<FredReleaseDateRecord>>>(_ =>
+                throw new FredUnavailableException("outage page", HttpStatusCode.OK)
+            );
+
+        var act = () => Sut(December2026).Import(CancellationToken.None);
+
+        await act.Should().ThrowAsync<FredUnavailableException>();
+        await ReceivedHistoryCalls(0, 46);
+    }
+
+    // A first date up to three months after the floor counts as covered; a later one does not.
+    [Theory]
+    [InlineData("2020-01-14", 0)]
+    [InlineData("2020-04-01", 0)]
+    [InlineData("2020-04-02", 1)]
+    public async Task Import_EarliestStoredDate_DecidesWhetherHistoryIsAskedFor(
+        string earliest,
+        int calls
+    )
+    {
+        await Track(10, "Consumer Price Index", earliest, "2026-06-11");
+
+        await Sut(December2026).Import(CancellationToken.None);
+
+        await ReceivedHistoryCalls(calls, 10);
+    }
+
+    [Fact]
+    public async Task Import_PartOfTheHistoryIsStored_AddsOnlyTheMissingDates()
+    {
+        var cpi = await Track(10, "Consumer Price Index", "2025-01-15", "2026-06-11");
+        var before = _dateRepo.GetAll().Select(date => date.Id).ToList();
+        SetupHistory(10, "2020-01-14", "2020-01-14", "2025-01-15", "2025-02-12", "2026-06-11");
+
+        await Sut(December2026).Import(CancellationToken.None);
+
+        Stored(cpi).Should().Equal("2020-01-14", "2025-01-15", "2025-02-12", "2026-06-11");
+        _dateRepo.GetAll().Select(date => date.Id).ToList().Should().Contain(before);
+    }
+
+    [Theory]
+    [InlineData("2024-01-01", "2024-01-01")]
+    [InlineData("2010-01-01", "2020-01-01")]
+    public async Task Import_ConfiguredHistoryStart_OnlyMovesTheFloorLater(
+        string configured,
+        string floor
+    )
+    {
+        await Track(10, "Consumer Price Index", "2026-06-11");
+
+        await Sut(December2026, DateTime.Parse(configured)).Import(CancellationToken.None);
+
+        await _fredClient.Received(1).GetReleaseDates(10, DateOnly.Parse(floor), HistoryEnd, false);
+    }
+
+    private sealed class FixedClock(DateTimeOffset now) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => now;
     }
 }

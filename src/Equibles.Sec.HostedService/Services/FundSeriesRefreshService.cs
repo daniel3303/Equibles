@@ -71,6 +71,8 @@ public class FundSeriesRefreshService
                 LatestNportFilingId = f.Id,
                 EquityIssuerId = f.EquityIssuerId,
                 RegistrantCik = f.RegistrantCik,
+                IssuerCik = f.Issuer == null ? null : f.Issuer.Cik,
+                IssuerSecondaryCiks = f.Issuer == null ? null : f.Issuer.SecondaryCiks,
                 SeriesId = f.SeriesId,
                 SeriesName = f.SeriesName,
                 RegistrantName = f.RegistrantName,
@@ -88,12 +90,16 @@ public class FundSeriesRefreshService
             .ToListAsync(cancellationToken);
 
         var fundTypeByIssuer = await LoadFundTypesByIssuer(dbContext, cancellationToken);
+        var fundTypeByRegistrant = await LoadFundTypesByRegistrant(dbContext, cancellationToken);
         var tickerDirectory = await LoadSeriesTickers(scope.ServiceProvider, cancellationToken);
 
         var computedAt = DateTime.UtcNow;
-        var rows = aggregates
+        var series = aggregates
             .Where(a => a.EquityIssuerId != null || !string.IsNullOrEmpty(a.RegistrantCik))
-            .Select(a => BuildRow(a, fundTypeByIssuer, tickerDirectory.TickersBySeries, computedAt))
+            .ToList();
+        ResolveFundTypes(series, fundTypeByIssuer, fundTypeByRegistrant);
+        var rows = series
+            .Select(a => BuildRow(a, tickerDirectory.TickersBySeries, computedAt))
             .ToList();
 
         if (!tickerDirectory.Available && rows.Count > 0)
@@ -222,9 +228,101 @@ public class FundSeriesRefreshService
         await transaction.CommitAsync(cancellationToken);
     }
 
-    // Latest N-CEN registration type per tracked fund. N-CEN is filed only by tracked funds
-    // (keyed by EquityIssuerId), so trusts get no type. The table is small (annual filings), so it
-    // is read whole and folded in memory.
+    // A tracked stock's own N-CEN decides; a series without one takes the classification its
+    // registrant states. The two are never merged: where they differ the tracked value stays and the
+    // difference is only counted.
+    private void ResolveFundTypes(
+        List<FundSeriesAggregate> series,
+        Dictionary<Guid, string> fundTypeByIssuer,
+        Dictionary<string, string> fundTypeByRegistrant
+    )
+    {
+        var fromRegistrant = 0;
+        var disagreements = 0;
+        foreach (var fund in series)
+        {
+            var trackedType = fund.EquityIssuerId is { } issuerId
+                ? fundTypeByIssuer.GetValueOrDefault(issuerId)
+                : null;
+            var registrantType = FilingRegistrantCik(fund) is { } cik
+                ? fundTypeByRegistrant.GetValueOrDefault(cik)
+                : null;
+
+            if (string.IsNullOrWhiteSpace(trackedType))
+            {
+                fund.FundType = registrantType;
+                fromRegistrant += registrantType == null ? 0 : 1;
+            }
+            else
+            {
+                fund.FundType = trackedType;
+                disagreements +=
+                    registrantType == null || registrantType == trackedType.Trim() ? 0 : 1;
+            }
+        }
+
+        _logger.LogInformation(
+            "Fund types: {FromRegistrant} of {Count} series take their registrant's N-CEN classification, {Untyped} have none, {Disagreements} keep a tracked type their registrant's report contradicts",
+            fromRegistrant,
+            series.Count,
+            series.Count(fund => string.IsNullOrWhiteSpace(fund.FundType)),
+            disagreements
+        );
+    }
+
+    // An issuer-feed filing records no registrant CIK, and an issuer with secondary CIKs could have
+    // filed under any of them, so only a sole CIK identifies the registrant.
+    private static string FilingRegistrantCik(FundSeriesAggregate fund) =>
+        CikNormalizer.Canonicalize(
+            !string.IsNullOrEmpty(fund.RegistrantCik) ? fund.RegistrantCik
+            : fund.IssuerSecondaryCiks is { Count: > 0 } ? null
+            : fund.IssuerCik
+        );
+
+    // The classification each registrant's newest N-CEN states, by canonical CIK. The newest filing
+    // of a period replaces the ones it amends, as the data-set import supersedes fund reports. A
+    // newest report without a classification leaves the registrant out rather than reviving an older one.
+    private static async Task<Dictionary<string, string>> LoadFundTypesByRegistrant(
+        EquiblesFinancialDbContext dbContext,
+        CancellationToken cancellationToken
+    )
+    {
+        var reports = await dbContext
+            .Set<NCenRegistrantReport>()
+            .Select(report => new
+            {
+                report.RegistrantCik,
+                report.ReportEndingPeriod,
+                report.FilingDate,
+                report.AccessionNumber,
+                report.InvestmentCompanyType,
+            })
+            .ToListAsync(cancellationToken);
+
+        return reports
+            .Select(report => new
+            {
+                Cik = CikNormalizer.Canonicalize(report.RegistrantCik),
+                Report = report,
+            })
+            .Where(row => row.Cik != null)
+            .GroupBy(row => row.Cik, row => row.Report)
+            .Select(group => new
+            {
+                Cik = group.Key,
+                Type = group
+                    .OrderByDescending(report => report.ReportEndingPeriod)
+                    .ThenByDescending(report => report.FilingDate)
+                    .ThenByDescending(report => report.AccessionNumber, StringComparer.Ordinal)
+                    .First()
+                    .InvestmentCompanyType?.Trim(),
+            })
+            .Where(row => !string.IsNullOrEmpty(row.Type))
+            .ToDictionary(row => row.Cik, row => row.Type);
+    }
+
+    // Latest N-CEN registration type per tracked fund. The table is small (annual filings of tracked
+    // issuers), so it is read whole and folded in memory.
     private static async Task<Dictionary<Guid, string>> LoadFundTypesByIssuer(
         EquiblesFinancialDbContext dbContext,
         CancellationToken cancellationToken
@@ -340,7 +438,6 @@ public class FundSeriesRefreshService
 
     private static FundSeries BuildRow(
         FundSeriesAggregate a,
-        Dictionary<Guid, string> fundTypeByIssuer,
         Dictionary<string, List<string>> tickersBySeries,
         DateTime computedAt
     )
@@ -360,12 +457,6 @@ public class FundSeriesRefreshService
             !string.IsNullOrEmpty(seriesId) ? seriesId
             : isTracked ? (!string.IsNullOrEmpty(a.Ticker) ? a.Ticker : a.EquityIssuerId.ToString())
             : $"cik{a.RegistrantCik}";
-
-        string fundType = null;
-        if (isTracked)
-        {
-            fundTypeByIssuer.TryGetValue(a.EquityIssuerId.Value, out fundType);
-        }
 
         // A series-bearing filing can share its issuer-feed stock with hundreds of sibling series,
         // so that stock's ticker is not series authority. SEC's fund-class directory is.
@@ -402,7 +493,7 @@ public class FundSeriesRefreshService
             TotalAssets = a.TotalAssets,
             PositionCount = a.PositionCount,
             ReportedHoldingCount = a.ReportedHoldingCount,
-            FundType = fundType,
+            FundType = a.FundType,
             ComputedAt = computedAt,
         };
     }
@@ -460,6 +551,8 @@ public class FundSeriesRefreshService
         public Guid LatestNportFilingId { get; set; }
         public Guid? EquityIssuerId { get; set; }
         public string RegistrantCik { get; set; }
+        public string IssuerCik { get; set; }
+        public List<string> IssuerSecondaryCiks { get; set; }
         public string SeriesId { get; set; }
         public string SeriesName { get; set; }
         public string RegistrantName { get; set; }
@@ -470,5 +563,6 @@ public class FundSeriesRefreshService
         public decimal TotalAssets { get; set; }
         public int PositionCount { get; set; }
         public int? ReportedHoldingCount { get; set; }
+        public string FundType { get; set; }
     }
 }

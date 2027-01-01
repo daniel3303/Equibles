@@ -50,8 +50,22 @@ internal class PinnedSchemaTestMappings : IModuleConfiguration
         // Added by 20261115205700_AddFiscalYearLabelOffset.
         builder.Entity<EquityIssuer>().Ignore(issuer => issuer.FiscalYearLabelOffset);
 
+        // Added by 20261229022414_AddFiscalYearNamingSource.
+        builder.Entity<EquityIssuer>().Ignore(issuer => issuer.FiscalYearLabelOffsetSource);
+        builder.Entity<EquityIssuer>().Ignore(issuer => issuer.FilingFiscalYearLabelOffset);
+        builder.Entity<EquityIssuer>().Ignore(issuer => issuer.FilingMajorityFiscalYearLabelOffset);
+
         // Added by 20261115031017_NportHoldingLendingCashCollateral.
         builder.Entity<NportHolding>().Ignore(holding => holding.LendingCashCollateralValue);
+
+        // Added by 20261229165411_AddNportHoldingDebtTerms.
+        builder.Entity<NportHolding>().Ignore(holding => holding.DebtSectionStated);
+        builder.Entity<NportHolding>().Ignore(holding => holding.DebtMaturityDate);
+        builder.Entity<NportHolding>().Ignore(holding => holding.DebtCouponKind);
+        builder.Entity<NportHolding>().Ignore(holding => holding.DebtAnnualizedRate);
+        builder.Entity<NportHolding>().Ignore(holding => holding.DebtInDefault);
+        builder.Entity<NportHolding>().Ignore(holding => holding.DebtInterestInArrears);
+        builder.Entity<NportHolding>().Ignore(holding => holding.DebtInterestPaidInKind);
 
         // Added by 20261115153855_AddEquityListingWasReferenceListed.
         builder.Entity<EquityListing>().Ignore(listing => listing.WasReferenceListed);
@@ -86,6 +100,9 @@ internal class PinnedSchemaTestMappings : IModuleConfiguration
         builder.Entity<StockSplit>().Ignore(split => split.PerShareEvidence);
         builder.Entity<StockSplit>().Ignore(split => split.PerShareEvidenceAsOf);
         builder.Entity<StockSplit>().Ignore(split => split.PerShareEvidenceTime);
+
+        // Added by StockSplitDepositaryRatioOnly.
+        builder.Entity<StockSplit>().Ignore(split => split.DepositaryRatioOnly);
 
         // Added by 20261223171937_StockSplitPriceHistoryEvidence.
         builder.Entity<StockSplit>().Ignore(split => split.PriceHistoryEvidence);

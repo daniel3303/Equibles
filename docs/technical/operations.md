@@ -43,6 +43,8 @@ Running and maintaining a self-hosted Equibles deployment. Configuration catalog
 | `Worker__MinSyncDate` | `2020-01-01` | Earliest date scrapers will fetch from on a fresh install. Set as far back as `2000-01-01` for full history, or to a recent date for a faster first run. Ignored once the DB has data — subsequent runs resume from `max(date) + 1`. |
 | `Worker__TickersToSync__N` (array) | unset → all tickers | Restrict every scraper to a list of tickers. Each entry as a separate env var: `Worker__TickersToSync__0=AAPL`, `Worker__TickersToSync__1=MSFT`, etc. |
 | `ClassDistributionReview__Enabled` | `false` | Set `ClassDistributionReview__Enabled=true` in `.env` to check up to eight payments against SEC filings after a successful daily year-end refresh for departed filers. The worker can reclassify confirmed payments as shares. A missing or invalid value leaves the review off. Profile and year-end refreshes continue either way. |
+| `PrintedMoneyScaleCheck__Enabled` | `true` | The worker records whether the units European reports print agree with the scale of their money tags. It reads stored reports only and changes no figure. Set it to `false` to turn the check off. |
+| `PrintedMoneyScaleCheck__PerShareEnabled` | `false` | Opt into recording printed per-share observations in the same worker and batch budget. Requires the money check to be enabled. It changes no reported amount. |
 
 ## Per-scraper tuning
 
@@ -57,6 +59,7 @@ Each scraper has its own option section. All scraper option binds live in [`src/
 | `FtdScraper` | SEC Fails-To-Deliver worker cadence. |
 | `FinancialFactsScraper` | XBRL fact ingestion cadence. |
 | `FinancialFactsPersistence` | `InsertBatchSize` (default `1000`): rows per `FinancialFact` upsert for both the Company Facts importer and the dimensional-fact extractor. Peak memory scales with it; lower it (e.g. `FinancialFactsPersistence__InsertBatchSize=250`) on memory-constrained hosts. |
+| `XbrlFactsExtraction` | `BatchSize` (default `100`): captured envelopes per batch of the facts sweep. `CoverEvidenceReplayPerCycle` (default `0`, off): stored reports whose cover is read again each cycle for its share-class evidence. `ArchivedReportsPerCycle` (default `0`, off): archived reports of departed SEC filers whose facts are read each cycle. See [Scrapers](scrapers.md). |
 | `EquiblesPriceSync` | Price sync cadence from the Equibles account (`SleepIntervalHours`). |
 | `CftcScraper` | CFTC COT worker cadence + contract subset. |
 | `CboeScraper` | CBOE worker cadence. |

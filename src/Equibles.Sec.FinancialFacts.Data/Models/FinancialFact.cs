@@ -162,6 +162,25 @@ public class FinancialFact
     [NotMapped]
     internal FinancialFact RestampedFrom { get; private set; }
 
+    /// <summary>What a bank's top line was added up from; null for every other figure.</summary>
+    [NotMapped]
+    internal Statements.BankSumParts BankParts { get; set; }
+
+    /// <summary>
+    /// The filings that prove a worked-out bank quarter whose year and quarters are dated a day apart; null for every
+    /// other figure. Its last filing dates the quarter, and it stands only beside the year it was worked out from.
+    /// </summary>
+    [NotMapped]
+    public Statements.BankPeriodMatch BankPeriods { get; init; }
+
+    /// <summary>
+    /// True for a normalized net interest copy derived from a filing's gross interest less interest expense;
+    /// copied across <see cref="Restamped"/> so derived provenance survives period promotion and never looks
+    /// like direct evidence.
+    /// </summary>
+    [NotMapped]
+    internal bool IsNormalizedNetInterest { get; set; }
+
     /// <summary>
     /// A consolidated copy filed under another fiscal stamp, for read models that re-home a figure;
     /// a copy, never a mutation, since the source rows may be EF-tracked.
@@ -196,6 +215,9 @@ public class FinancialFact
             WorkedOutFrom = WorkedOutFrom,
             AsFirstFiled = asFirstFiled,
             RestampedFrom = this,
+            BankParts = BankParts,
+            BankPeriods = BankPeriods,
+            IsNormalizedNetInterest = IsNormalizedNetInterest,
         };
 
     /// <summary>

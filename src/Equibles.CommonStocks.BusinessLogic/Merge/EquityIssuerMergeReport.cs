@@ -42,6 +42,9 @@ public sealed class EquityReferenceChange
     public long Dropped { get; set; }
 }
 
+/// <summary>Retired rows of one report figure table withdrawn because the survivor's source governs them.</summary>
+public sealed record EquityFigureWithdrawal(string Table, int Rows);
+
 /// <summary>A dropped duplicate row and the survivor row that replaced it.</summary>
 public sealed record EquityKeyRemap(string Table, Guid RetiredKey, Guid SurvivorKey);
 
@@ -50,7 +53,10 @@ public sealed class EquityIssuerMergeReport
     public Guid RetiredIssuerId { get; init; }
     public Guid SurvivingIssuerId { get; init; }
     public bool Executed { get; set; }
+
+    // Counts every report figure table (EquityReferenceRule.ReportFigures); Withdrawals splits it by table.
     public int WithdrawnFacts { get; set; }
+    public List<EquityFigureWithdrawal> Withdrawals { get; init; } = [];
     public List<string> Refusals { get; init; } = [];
 
     // A listing fold guard refused the merge for now: its reasons are among the refusals, and the same merge may go

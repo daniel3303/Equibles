@@ -7,8 +7,10 @@ using Equibles.IntegrationTests.Helpers;
 using Equibles.Media.BusinessLogic;
 using Equibles.Media.Repositories;
 using Equibles.Sec.Data.Models;
+using Equibles.Sec.FinancialFacts.BusinessLogic.Parsers;
 using Equibles.Sec.FinancialFacts.Data.Models;
 using Equibles.Sec.FinancialFacts.HostedService;
+using Equibles.Sec.FinancialFacts.HostedService.Services;
 using Equibles.Sec.FinancialFacts.Repositories;
 using Equibles.Sec.HostedService.Services;
 using Equibles.Sec.Repositories;
@@ -81,6 +83,48 @@ public class XbrlDocumentSetRecapturePostgresTests(ParadeDbFixture fixture)
         exhausted.XbrlStatus.Should().Be(XbrlCaptureStatus.Captured);
         archived.XbrlStatus.Should().Be(XbrlCaptureStatus.Captured);
         (await _service.Recapture(batchSize: 10)).Processed.Should().Be(0);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Recapture_CaptureWithStoredCoverEvidence_WithdrawsItWithTheOldCapture(
+        bool replaced
+    )
+    {
+        var document = await Seed(1, PdfName);
+        await using (var context = Fixture.CreateDbContext())
+            await new CoverEvidenceWriter(context).Write(
+                document,
+                new InlineXbrlParser().ParseEnvelope(
+                    Encoding.UTF8.GetString(
+                        GzipCompressor.Decompress(
+                            System.IO.File.ReadAllBytes(
+                                Path.Combine(
+                                    "TestAssets",
+                                    "Sec",
+                                    "AttachedRights",
+                                    "regis-8k-2026-12-07.htm.gz"
+                                )
+                            )
+                        )
+                    )
+                ),
+                CancellationToken.None
+            );
+        (await DbContext.Set<IssuerCoverEvidence>().CountAsync()).Should().Be(1);
+        var markup = Block("form.htm", "<html><ix:nonNumeric>Cover</ix:nonNumeric></html>", "6-K");
+        Read(document)
+            .Returns(Submission((replaced ? markup : "") + Block(PdfName, PdfBody, "EX-99.1")));
+
+        await _service.Recapture(batchSize: 10);
+
+        document
+            .XbrlStatus.Should()
+            .Be(replaced ? XbrlCaptureStatus.Captured : XbrlCaptureStatus.NotPresent);
+        await using var reader = Fixture.CreateDbContext();
+        (await reader.Set<IssuerCoverEvidence>().CountAsync()).Should().Be(0);
+        (await reader.Set<IssuerCoverRegistration>().CountAsync()).Should().Be(0);
     }
 
     [Fact]

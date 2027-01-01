@@ -92,6 +92,25 @@ public class StandaloneXbrlParserTests
     }
 
     [Fact]
+    public void Parse_DimensionedContext_KeepsTheFilersCikWithoutCallingItConsolidated()
+    {
+        var xml =
+            $"<xbrli:xbrl {Namespaces}>"
+            + "<xbrli:context id=\"C1\"><xbrli:entity>"
+            + "<xbrli:identifier scheme=\"http://www.sec.gov/CIK\">0000320193</xbrli:identifier>"
+            + "<xbrli:segment><xbrldi:explicitMember dimension=\"srt:ProductOrServiceAxis\">aapl:IPhoneMember</xbrldi:explicitMember></xbrli:segment>"
+            + "</xbrli:entity><xbrli:period><xbrli:instant>2018-09-29</xbrli:instant></xbrli:period></xbrli:context>"
+            + "<xbrli:unit id=\"u\"><xbrli:measure>iso4217:USD</xbrli:measure></xbrli:unit>"
+            + "<us-gaap:Assets contextRef=\"C1\" unitRef=\"u\">1</us-gaap:Assets>"
+            + "</xbrli:xbrl>";
+
+        var fact = new StandaloneXbrlParser().Parse(xml).Should().ContainSingle().Subject;
+
+        fact.FilerCik.Should().Be("0000320193");
+        fact.ConsolidatedCik.Should().BeNull();
+    }
+
+    [Fact]
     public void Parse_MultipleExplicitMembers_AllExtracted()
     {
         var xml =

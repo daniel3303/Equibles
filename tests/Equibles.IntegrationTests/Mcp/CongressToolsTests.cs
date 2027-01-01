@@ -419,6 +419,107 @@ public class CongressToolsTests : ParadeDbMcpTestBase
     }
 
     [Fact]
+    public async Task GetCongressionalTrades_DashedShareClass_FindsTheTradesFiledWithoutTheDash()
+    {
+        await SeedDashedClassTrades();
+
+        var dashed = await Sut()
+            .GetCongressionalTrades("DUAL-B", startDate: "2026-01-01", endDate: "2026-04-30");
+        var sibling = await Sut()
+            .GetCongressionalTrades("DUAL-A", startDate: "2026-01-01", endDate: "2026-04-30");
+
+        dashed.Should().Contain("Class B Position").And.NotContain("Class A Position");
+        sibling.Should().Contain("Class A Position").And.NotContain("Class B Position");
+    }
+
+    [Fact]
+    public async Task GetMemberTrades_DashedShareClass_FiltersByItAndPrintsTheListedSpelling()
+    {
+        await SeedDashedClassTrades();
+
+        var filtered = await Sut()
+            .GetMemberTrades(
+                "Nancy Pelosi",
+                startDate: "2026-01-01",
+                endDate: "2026-04-30",
+                ticker: "DUAL-B"
+            );
+        var all = await Sut()
+            .GetMemberTrades("Nancy Pelosi", startDate: "2026-01-01", endDate: "2026-04-30");
+
+        filtered.Should().Contain("| DUAL-B |").And.Contain("Class B Position");
+        filtered.Should().NotContain("Class A Position").And.NotContain("Unlisted Position");
+        all.Should().Contain("| DUAL-A |").And.Contain("| DUAL-B |").And.NotContain("| DUALB |");
+        all.Should().Contain("| DUALP |", "no listing of the company matches what was filed");
+    }
+
+    [Theory]
+    [InlineData(true, false, "DUAL-B")]
+    [InlineData(true, true, "DUALB")]
+    [InlineData(false, false, "DUALB")]
+    public async Task GetMemberTrades_TwoSpellingsOfOneIdentity_PrintTheOnlyActiveOne(
+        bool dashedActive,
+        bool plainActive,
+        string printed
+    )
+    {
+        EquityIssuer dual = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "DUAL",
+            Name: "Dual Class Holdings",
+            SecondaryTickers: ["DUAL-B", "DUALB"]
+        );
+        foreach (var line in dual.Securities.SelectMany(security => security.Listings))
+        {
+            line.Active = line.Ticker switch
+            {
+                "DUAL-B" => dashedActive,
+                "DUALB" => plainActive,
+                _ => true,
+            };
+        }
+        var pelosi = PelosiMember();
+        DbContext.Set<EquityIssuer>().Add(dual);
+        DbContext.Set<CongressMember>().Add(pelosi);
+        await DbContext.SaveChangesAsync();
+        var trade = TradeFor(pelosi, dual, new DateOnly(2026, 3, 15));
+        trade.FiledTicker = "DUALB";
+        DbContext.Set<CongressionalTrade>().Add(trade);
+        await DbContext.SaveChangesAsync();
+
+        var result = await Sut()
+            .GetMemberTrades("Nancy Pelosi", startDate: "2026-01-01", endDate: "2026-04-30");
+
+        result.Should().Contain($"| {printed} |");
+    }
+
+    private async Task SeedDashedClassTrades()
+    {
+        EquityIssuer dual = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "DUAL-B",
+            Name: "Dual Class Holdings",
+            SecondaryTickers: ["DUAL-A"]
+        );
+        var pelosi = PelosiMember();
+        DbContext.Set<EquityIssuer>().Add(dual);
+        DbContext.Set<CongressMember>().Add(pelosi);
+        await DbContext.SaveChangesAsync();
+        foreach (
+            var (filedTicker, assetName) in new[]
+            {
+                ("DUALB", "Class B Position"),
+                ("DUALA", "Class A Position"),
+                ("DUALP", "Unlisted Position"),
+            }
+        )
+        {
+            var trade = TradeFor(pelosi, dual, new DateOnly(2026, 3, 15), assetName: assetName);
+            trade.FiledTicker = filedTicker;
+            DbContext.Set<CongressionalTrade>().Add(trade);
+        }
+        await DbContext.SaveChangesAsync();
+    }
+
+    [Fact]
     public async Task GetMemberTrades_FiltersByDateRange()
     {
         EquityIssuer stock = NvdaStock();

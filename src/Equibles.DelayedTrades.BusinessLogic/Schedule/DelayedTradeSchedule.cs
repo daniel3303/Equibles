@@ -31,14 +31,7 @@ public static class DelayedTradeSchedule
             weekday
             && (
                 (time >= intradayStart && time <= intradayEnd)
-                || ClosingPollDue(
-                    market,
-                    zone,
-                    state.LastIntradayPollUtc,
-                    local,
-                    intradayEnd,
-                    options
-                )
+                || ClosingPollDue(market, zone, state, local, intradayEnd, options, readsParts)
             )
             && IsDue(
                 state.LastIntradayPollUtc,
@@ -47,22 +40,80 @@ public static class DelayedTradeSchedule
             );
 
         var target = SettleTarget(local, options);
-        var settle =
+        var regularSettle =
             (state.SettledThroughDate == null || state.SettledThroughDate < target)
             && IsDue(state.LastSettleAttemptUtc, utcNow, options.SettlePollMinutes);
 
+        var fallbackDeadlineDue = !readsParts && FallbackDeadlineDue(market, zone, local, state);
+
+        var retriableKeptFallbackDue =
+            !readsParts
+            && (
+                state.GapWorkPending
+                || state.KeptOwedSessions.Any(day => FallbackDue(day, null, local, market))
+            )
+            && IsDue(state.LastSettleAttemptUtc, utcNow, options.SettlePollMinutes);
+
+        var recheckTime = market.SessionOpen.AddMinutes(options.RecheckMinutesAfterOpen);
         var recheck =
             !readsParts
             && options.RecheckMinutesAfterOpen > 0
             && weekday
-            && time >= market.SessionOpen.AddMinutes(options.RecheckMinutesAfterOpen)
-            && state.LastRecheckDate != date;
+            && time >= recheckTime
+            && state.LastRecheckDate != date
+            && (
+                state.LastSettleAttemptUtc == null
+                || DelayedTradeClock.Local(state.LastSettleAttemptUtc.Value, zone)
+                    < date.ToDateTime(recheckTime)
+                || IsDue(state.LastSettleAttemptUtc, utcNow, options.SettlePollMinutes)
+            );
+
+        // While the newest marker is current-session-sourced, run one extra authoritative check after the next
+        // weekday's closing poll has completed so late venue flips past the midday recheck are promoted without
+        // polling over the weekend or running ahead of the closing poll.
+        var completionTime = CompletionTime(market, options);
+        var lateAuthoritativeCheck =
+            !readsParts
+            && state.NewestMarkerFallbackDate != null
+            && date > state.NewestMarkerFallbackDate
+            && weekday
+            && time > completionTime
+            && state.ClosingPollResolvedDate == date
+            && state.LastLateAuthoritativeCheckDate != date
+            && (
+                state.LastSettleAttemptUtc == null
+                || DelayedTradeClock.Local(state.LastSettleAttemptUtc.Value, zone)
+                    < date.ToDateTime(completionTime)
+                || IsDue(state.LastSettleAttemptUtc, utcNow, options.SettlePollMinutes)
+            );
+
+        var settle = regularSettle || fallbackDeadlineDue || lateAuthoritativeCheck;
+        var retryKeptFallback = retriableKeptFallbackDue && !settle && !recheck;
 
         // A recheck due beside a settle (the first tick after a restart, past the recheck time) still re-derives: the
         // day's recheck is spent on that settle, and a session marked before the restart would otherwise keep what an
         // older release derived from it, such as a session settled before the release that reads its funds file.
-        return new DelayedTradePlan(intraday, settle, recheck, Rederive: recheck);
+        return new DelayedTradePlan(
+            intraday,
+            settle,
+            recheck,
+            Rederive: recheck,
+            LateAuthoritativeCheck: lateAuthoritativeCheck,
+            RetryKeptFallback: retryKeptFallback
+        );
     }
+
+    // Whether an owed session (seen intraday, not yet marked settled) is due for fallback settlement from its kept
+    // closing file: immediately when the venue's previous-session file already skipped past it, or from the next
+    // local calendar day's SessionOpen (Saturday for Friday).
+    public static bool FallbackDue(
+        DateOnly owedSession,
+        DateOnly? servedSession,
+        DateTime localNow,
+        EquityMarket market
+    ) =>
+        (servedSession != null && servedSession > owedSession)
+        || localNow >= owedSession.AddDays(1).ToDateTime(market.SessionOpen);
 
     // The last weekday whose file the venue is expected to have flipped to: yesterday's session from the settle
     // window start, the one before it until then. Weekends and holidays resolve to an already-settled date.
@@ -108,22 +159,53 @@ public static class DelayedTradeSchedule
     public static bool IsWeekday(DayOfWeek day) =>
         day != DayOfWeek.Saturday && day != DayOfWeek.Sunday;
 
-    // One poll past the window when the last one ran before the closing auction's prints had aged past the
-    // delay, or a session whose last in-window poll fell just short would never be marked complete.
+    // For a file venue, one closing poll stays owed on each local weekday past CompletionTime even across a
+    // restart until a whole snapshot is kept, NoSession is returned, or the current file serves another session.
+    // For a parts venue, keep the single post-window poll when the last in-window poll fell short of completion.
     private static bool ClosingPollDue(
         EquityMarket market,
         TimeZoneInfo zone,
-        DateTime? lastPollUtc,
+        DelayedTradeMarketState state,
         DateTime local,
         TimeOnly intradayEnd,
-        DelayedTradeScraperOptions options
+        DelayedTradeScraperOptions options,
+        bool readsParts
     )
     {
-        if (lastPollUtc == null || TimeOnly.FromDateTime(local) <= intradayEnd)
+        var time = TimeOnly.FromDateTime(local);
+        var date = DateOnly.FromDateTime(local);
+        if (!readsParts)
+            return time > CompletionTime(market, options) && state.ClosingPollResolvedDate != date;
+
+        if (state.LastIntradayPollUtc == null || time <= intradayEnd)
             return false;
-        var lastPoll = DelayedTradeClock.Local(lastPollUtc.Value, zone);
-        return DateOnly.FromDateTime(lastPoll) == DateOnly.FromDateTime(local)
+        var lastPoll = DelayedTradeClock.Local(state.LastIntradayPollUtc.Value, zone);
+        return DateOnly.FromDateTime(lastPoll) == date
             && TimeOnly.FromDateTime(lastPoll) <= CompletionTime(market, options);
+    }
+
+    // Triggers a settle immediately when an owed session crosses its SessionOpen fallback deadline without waiting
+    // out SettlePollMinutes from an earlier pre-deadline attempt.
+    private static bool FallbackDeadlineDue(
+        EquityMarket market,
+        TimeZoneInfo zone,
+        DateTime local,
+        DelayedTradeMarketState state
+    )
+    {
+        if (state.OwedSessions.Count == 0)
+            return false;
+        DateTime? lastAttemptLocal =
+            state.LastSettleAttemptUtc == null
+                ? null
+                : DelayedTradeClock.Local(state.LastSettleAttemptUtc.Value, zone);
+        foreach (var owed in state.OwedSessions)
+        {
+            var deadline = owed.AddDays(1).ToDateTime(market.SessionOpen);
+            if (local >= deadline && (lastAttemptLocal == null || lastAttemptLocal < deadline))
+                return true;
+        }
+        return false;
     }
 
     private static DateOnly Later(DateOnly? left, DateOnly right) =>

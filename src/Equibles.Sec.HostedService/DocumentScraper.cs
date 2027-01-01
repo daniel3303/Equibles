@@ -6,8 +6,10 @@ using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.Core.Configuration;
+using Equibles.Core.Contracts;
 using Equibles.Errors.BusinessLogic;
 using Equibles.Errors.Data.Models;
+using Equibles.Integrations.Sec;
 using Equibles.Integrations.Sec.Contracts;
 using Equibles.Integrations.Sec.Models;
 using Equibles.Sec.BusinessLogic;
@@ -58,6 +60,9 @@ public class DocumentScraper : IDocumentScraper
     // scraper is resolved per cycle and event-driven cycles run every few
     // seconds — an unthrottled sync would re-fetch company_tickers each time.
     private static DateTime _lastCompanySyncAtUtc;
+
+    // Set only during a cycle; ScrapeDocuments runs one cycle at a time on a scoped instance.
+    private CancellationToken _cycleCancellationToken;
 
     // Event-driven cycles only; legacy full sweeps have no feed to poll.
     private FreshFilingPreemption _preemption;
@@ -114,10 +119,17 @@ public class DocumentScraper : IDocumentScraper
 
     private DateTime UtcNow => _clock.GetUtcNow().UtcDateTime;
 
+    private bool IsStopping(CancellationToken cancellationToken = default) =>
+        cancellationToken.IsCancellationRequested
+        || _cycleCancellationToken.IsCancellationRequested
+        || WorkerLane.StoppingToken.IsCancellationRequested
+        || _hostStopping.IsCancellationRequested;
+
     public async Task<ScrapingResult> ScrapeDocuments(CancellationToken cancellationToken = default)
     {
         var result = new ScrapingResult();
         var startTime = UtcNow;
+        _cycleCancellationToken = cancellationToken;
 
         try
         {
@@ -163,7 +175,7 @@ public class DocumentScraper : IDocumentScraper
                 );
                 foreach (var company in companiesUntracked)
                 {
-                    if (cancellationToken.IsCancellationRequested)
+                    if (IsStopping(cancellationToken))
                         break;
                     await ProcessTarget(company, stampSyncState: false, result);
                 }
@@ -183,7 +195,7 @@ public class DocumentScraper : IDocumentScraper
                 result.Errors
             );
         }
-        catch (OperationCanceledException) when (_hostStopping.IsCancellationRequested)
+        catch (OperationCanceledException) when (IsStopping(cancellationToken))
         {
             _archiveSignal?.BeginDiscovery();
             throw;
@@ -195,6 +207,10 @@ public class DocumentScraper : IDocumentScraper
             _logger.LogError(ex, "Error during document scraping process");
             RecordError(result, "General error", ex);
             await ReportError("ScrapeDocuments", ex);
+        }
+        finally
+        {
+            _cycleCancellationToken = CancellationToken.None;
         }
 
         return result;
@@ -212,7 +228,7 @@ public class DocumentScraper : IDocumentScraper
             _lastCompanySyncAtUtc = UtcNow;
         }
         catch (Exception ex)
-            when (_options.UseEventDrivenDiscovery && !cancellationToken.IsCancellationRequested)
+            when (_options.UseEventDrivenDiscovery && !IsStopping(cancellationToken))
         {
             _logger.LogError(ex, "Company directory sync failed; filings use the stored directory");
             RecordError(result, "Company directory sync", ex);
@@ -440,8 +456,7 @@ public class DocumentScraper : IDocumentScraper
             targets = await LoadDepartedFilerTargets(cancellationToken);
         }
         catch (Exception ex)
-            when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested
-            )
+            when (ex is not OperationCanceledException || !IsStopping(cancellationToken))
         {
             _logger.LogWarning(ex, "Could not select departed filers for their history pass");
             return;
@@ -449,7 +464,7 @@ public class DocumentScraper : IDocumentScraper
 
         foreach (var (company, filedThrough) in targets)
         {
-            if (cancellationToken.IsCancellationRequested)
+            if (IsStopping(cancellationToken))
                 return;
             if (_preemption != null)
             {
@@ -632,6 +647,7 @@ public class DocumentScraper : IDocumentScraper
         bool found;
         try
         {
+            using var freshFilings = ReadFreshFilingsDuringBackoffs();
             found = await ProcessCompanyDocumentsWithScope(company, result);
         }
         finally
@@ -649,6 +665,25 @@ public class DocumentScraper : IDocumentScraper
         FailedDepartedPasses.TryRemove(company.Id, out _);
         await StampFilingSyncState(company, startedAt);
         result.CompaniesProcessed++;
+    }
+
+    // One request EDGAR keeps answering with a 5xx waits over eight minutes, and this thread is the only
+    // one reading new filings. RunFresh alone, never DrainFullPasses, since a followed company's backlog can take
+    // hours, and a departed filer's request must not wait for it.
+    private IDisposable ReadFreshFilingsDuringBackoffs()
+    {
+        if (_preemption == null)
+            return null;
+        // Discovery takes any other setting as "always due", which would poll without a pause here.
+        var seconds =
+            _options.RecentFeedPollSeconds > 0
+                ? _options.RecentFeedPollSeconds
+                : new DocumentScraperOptions().RecentFeedPollSeconds;
+        return SecEdgarClient.RunDuringTransientBackoffs(
+            _preemption.RunFresh,
+            TimeSpan.FromSeconds(seconds),
+            _cycleCancellationToken
+        );
     }
 
     // Nothing outside its own passes reads a departed filer again, so a pass that missed something
@@ -699,9 +734,7 @@ public class DocumentScraper : IDocumentScraper
             return false;
         }
         catch (Exception ex)
-            when (ex is HttpRequestException or TaskCanceledException
-                && !_hostStopping.IsCancellationRequested
-            )
+            when (ex is HttpRequestException or TaskCanceledException && !IsStopping())
         {
             pass.Unread = true;
             _logger.LogInformation(
@@ -904,7 +937,7 @@ public class DocumentScraper : IDocumentScraper
                 result.Errors
             );
         }
-        catch (OperationCanceledException) when (_hostStopping.IsCancellationRequested)
+        catch (OperationCanceledException) when (IsStopping())
         {
             throw;
         }
@@ -957,7 +990,7 @@ public class DocumentScraper : IDocumentScraper
             );
 
             if (metadata != null)
-                await profileReader.Store(company, metadata);
+                await profileReader.Store(company, metadata, _cycleCancellationToken);
 
             if (metadata != null)
             {
@@ -1040,6 +1073,10 @@ public class DocumentScraper : IDocumentScraper
                     company.Cik
                 );
             }
+        }
+        catch (OperationCanceledException) when (IsStopping())
+        {
+            throw;
         }
         catch (Exception ex)
         {
@@ -1134,7 +1171,7 @@ public class DocumentScraper : IDocumentScraper
                 await ProcessFiling(company, filing, documentType, result, persistenceService);
             }
         }
-        catch (OperationCanceledException) when (_hostStopping.IsCancellationRequested)
+        catch (OperationCanceledException) when (IsStopping())
         {
             throw;
         }
@@ -1277,7 +1314,8 @@ public class DocumentScraper : IDocumentScraper
                     cik,
                     edgarForm,
                     fromDate,
-                    toDate
+                    toDate,
+                    _cycleCancellationToken
                 );
             }
             catch (HttpRequestException ex)
@@ -1424,7 +1462,7 @@ public class DocumentScraper : IDocumentScraper
                 ex
             );
         }
-        catch (OperationCanceledException) when (_hostStopping.IsCancellationRequested)
+        catch (OperationCanceledException) when (IsStopping())
         {
             throw;
         }
@@ -1466,7 +1504,7 @@ public class DocumentScraper : IDocumentScraper
 
         foreach (var filing in deferred)
         {
-            if (cancellationToken.IsCancellationRequested)
+            if (IsStopping(cancellationToken))
                 break;
 
             try
@@ -1493,6 +1531,10 @@ public class DocumentScraper : IDocumentScraper
                     filing.DocumentType,
                     filing.Filing.FilingDate
                 );
+            }
+            catch (OperationCanceledException) when (IsStopping(cancellationToken))
+            {
+                throw;
             }
             catch (Exception ex)
             {
@@ -1722,6 +1764,10 @@ public class DocumentScraper : IDocumentScraper
                             cancellationToken
                         );
                     }
+                    catch (OperationCanceledException) when (IsStopping(cancellationToken))
+                    {
+                        throw;
+                    }
                     catch (Exception ex)
                     {
                         _logger.LogWarning(
@@ -1820,7 +1866,8 @@ public class DocumentScraper : IDocumentScraper
                     filing.FilingDate
                 );
                 return true;
-            }
+            },
+            _cycleCancellationToken
         );
     }
 
@@ -1925,12 +1972,9 @@ public class DocumentScraper : IDocumentScraper
             .AddRetry(
                 new RetryStrategyOptions
                 {
-                    // Retrying a host stop's cancellation would only hold the stop for the backoff.
+                    // Retrying a shutdown cancellation would only hold teardown for the backoff.
                     ShouldHandle = new PredicateBuilder().Handle<Exception>(exception =>
-                        !(
-                            exception is OperationCanceledException
-                            && _hostStopping.IsCancellationRequested
-                        )
+                        !(exception is OperationCanceledException && IsStopping())
                     ),
                     BackoffType = DelayBackoffType.Exponential,
                     UseJitter = true,
