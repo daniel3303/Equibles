@@ -137,14 +137,16 @@ public class FinancialFactComparisonReader
             return null;
 
         var stockIds = stocks.Select(s => s.Id).ToList();
+        var yearsFromReports = stocks.ToDictionary(s => s.Id, s => s.FiscalYearsFromReports);
         // The revenue alias also loads a bank's net interest and noninterest income,
         // which stand in for a missing or partial revenue line (BankTopLine).
         var bankComponentIds = foldsRevenue
-            ? await _concepts.ResolveBankTopLineComponentIds()
+            ? await _concepts.ResolveBankLines()
             : (
                 NetInterestIncome: new HashSet<Guid>(),
                 NoninterestIncome: new HashSet<Guid>(),
-                InterestExpense: new HashSet<Guid>()
+                InterestExpense: new HashSet<Guid>(),
+                Lines: new Dictionary<Guid, string>()
             );
         // A total proven against a part tagged above it is judged on each issuer's whole history, so the
         // period compared shows the figure GetFinancialFact shows (RevenueTotalProof). A bank's quarter can
@@ -201,6 +203,7 @@ public class FinancialFactComparisonReader
             }
         }
         var partialRevenue = new HashSet<Guid>();
+        var unprovenRevenue = new HashSet<Guid>();
         // One fiscal year's pick per company, and the companies whose gross profit that pick proves
         // mis-tagged. A calendar comparison runs it for the two years that can hold the calendar year.
         async Task<(Dictionary<Guid, FinancialFact> Best, HashSet<Guid> Mistagged)> Slice(int year)
@@ -209,6 +212,7 @@ public class FinancialFactComparisonReader
                 .Keys.Concat(bankComponentIds.NetInterestIncome)
                 .Concat(bankComponentIds.NoninterestIncome)
                 .Concat(bankComponentIds.InterestExpense)
+                .Concat(bankComponentIds.Lines.Keys)
                 .Concat(operatingCosts.Ids)
                 .Concat(grossProfitComponents.SelectMany(c => c.Ids))
                 .ToList();
@@ -216,17 +220,39 @@ public class FinancialFactComparisonReader
             // Company Facts carry Q4 frames report the discrete fourth quarter
             // under the FullYear stamp (see ReportedQuarterPromotion).
             var includeFullYearForQ4 = period == SecFiscalPeriod.Q4;
-            var facts = await _financialFactRepository
+            List<SecFiscalPeriod> periods = includeFullYearForQ4
+                ? [period, SecFiscalPeriod.FullYear]
+                : [period];
+            // A filing can stamp a bank's lines of these very dates with another fiscal year. They choose no figure
+            // here: they only show that one needs the bank's evidence. No other company tags them, so the same read
+            // takes them along. A fiscal year ends within a year of the calendar year it is named for.
+            var bankLineIds = bankComponentIds
+                .NetInterestIncome.Concat(bankComponentIds.NoninterestIncome)
+                .ToList();
+            var (firstEnd, lastEnd) = (
+                new DateOnly(year - 1, 1, 1),
+                new DateOnly(year + 1, 12, 31)
+            );
+            var read = await _financialFactRepository
                 .GetConsolidatedByIssuerIds(stockIds)
+                .Where(f => loadedConceptIds.Contains(f.FinancialConceptId))
                 .Where(f =>
-                    f.FiscalYear == year
-                    && (
-                        f.FiscalPeriod == period
-                        || (includeFullYearForQ4 && f.FiscalPeriod == SecFiscalPeriod.FullYear)
-                    )
-                    && loadedConceptIds.Contains(f.FinancialConceptId)
+                    f.FiscalYear == year && periods.Contains(f.FiscalPeriod)
+                    || bankLineIds.Contains(f.FinancialConceptId)
+                        && f.PeriodEnd >= firstEnd
+                        && f.PeriodEnd <= lastEnd
                 )
                 .ToListAsync();
+            var bankLines = read.Where(f => bankLineIds.Contains(f.FinancialConceptId))
+                .ToLookup(f => f.EquityIssuerId);
+            // The bank's other lines only tell whether its net interest is net.
+            bool CanMakeAFigure(FinancialFact f) =>
+                !bankComponentIds.Lines.ContainsKey(f.FinancialConceptId)
+                || bankLineIds.Contains(f.FinancialConceptId)
+                || bankComponentIds.InterestExpense.Contains(f.FinancialConceptId);
+            var facts = read.FindAll(f =>
+                f.FiscalYear == year && periods.Contains(f.FiscalPeriod) && CanMakeAFigure(f)
+            );
             // Depreciation and amortization is judged on each issuer's whole history, so the
             // period compared shows the figure GetFinancialFact shows (DepreciationTotal).
             if (DepreciationTotal.IsFamily(conceptRefs))
@@ -333,6 +359,37 @@ public class FinancialFactComparisonReader
                         conceptPriority.Keys.ToHashSet()
                     )
                 ).Facts;
+            // A bank's net interest income tagged with gross interest reads the normalized figure,
+            // as GetFinancialFact reads it (NormalizedNetInterestIncome).
+            if (NormalizedNetInterestIncome.IsNetInterestIncome(conceptRefs))
+            {
+                var normalized = await NormalizedNetInterestIncomeFacts.Read(
+                    _financialFactRepository,
+                    stockIds,
+                    facts,
+                    conceptPriority.Keys.ToHashSet()
+                );
+                // A replacement can restore a comparative's own stamp. Keep the requested bucket
+                // and the annual rows needed to promote its FY-stamped fourth quarter.
+                facts = normalized
+                    .Facts.Where(f =>
+                        f.FiscalYear == year
+                        && (
+                            f.FiscalPeriod == period
+                            || (includeFullYearForQ4 && f.FiscalPeriod == SecFiscalPeriod.FullYear)
+                        )
+                    )
+                    .ToList();
+            }
+            // A second quarter that repeats its filing's half-year is withheld, as in GetFinancialFact
+            // (OperatingCashFlowQuarterEvidence). Only filed figures compare, so none is worked out for it.
+            facts = await OperatingCashFlowQuarterFacts.WithoutRefused(
+                _financialFactRepository,
+                stockIds,
+                conceptRefs,
+                period,
+                facts
+            );
             if (hostNetIncome.Count > 0)
                 facts =
                 [
@@ -353,7 +410,19 @@ public class FinancialFactComparisonReader
                     ),
                 ];
 
-            if (includeFullYearForQ4)
+            if (includeFullYearForQ4 && FinancialConceptAliases.AreInstant(conceptRefs))
+            {
+                // A balance has no span to promote it by: the year's answers where the year closes on a
+                // fourth quarter, as GetFinancialFact shows it.
+                var issuerIds = facts.Select(f => f.EquityIssuerId).Distinct().ToList();
+                facts = QuarterlyBalanceDates.FourthQuarterBalances(
+                    facts,
+                    await QuarterlyBalanceDates.Load(
+                        _financialFactRepository.GetConsolidatedByIssuerIds(issuerIds)
+                    )
+                );
+            }
+            else if (includeFullYearForQ4)
             {
                 // Promote per company: only a quarter-span row ending exactly
                 // where the company's own year does is that year's fourth
@@ -376,83 +445,289 @@ public class FinancialFactComparisonReader
             // sources win before the alias's primary tag, then latest filing and
             // accession provide stable amendment ordering (Postgres has no
             // implicit row order).
-            var best = facts
-                .GroupBy(f => f.EquityIssuerId)
-                .Select(g =>
-                {
-                    var own = g.Where(f => conceptPriority.ContainsKey(f.FinancialConceptId))
-                        .ToList();
-                    // Only revenue folds: the fold also drops revenue slices (RevenueSlices),
-                    // which no other concept's tags are.
-                    var (candidates, priority) = !foldsRevenue
-                        ? (own, new Dictionary<Guid, int>(conceptPriority))
-                        : BankTopLine.Fold(
-                            own,
-                            g.Where(f =>
-                                    bankComponentIds.NetInterestIncome.Contains(
-                                        f.FinancialConceptId
-                                    )
-                                )
-                                .ToList(),
-                            g.Where(f =>
-                                    bankComponentIds.NoninterestIncome.Contains(
-                                        f.FinancialConceptId
-                                    )
-                                )
-                                .ToList(),
-                            conceptPriority,
-                            // One period shows none of the filer's history, so its interest
-                            // expense is what proves revenue before interest expense.
-                            g.Where(f =>
-                                    bankComponentIds.InterestExpense.Contains(f.FinancialConceptId)
-                                )
-                                .ToList(),
-                            revenueTotals
-                        );
-                    (candidates, priority) = OperatingCostsContinuation.Fold(
-                        claimableAlias,
-                        operatingCosts.ClaimedStockIds.Contains(g.Key) ? claimableAlias : null,
-                        candidates,
-                        priority,
-                        g.Where(f => operatingCosts.Ids.Contains(f.FinancialConceptId)).ToList()
-                    );
-                    var selected = FinancialFactSeriesShaper.PickBestFact(
-                        candidates,
-                        priority,
-                        units: unitsByIssuer.GetValueOrDefault(g.Key)
-                    );
-                    if (
-                        selected?.FinancialConceptId != BankTopLine.ConceptId
-                        && filedTotals != null
-                    )
-                        selected = filedTotals.ForSelection(selected);
-                    return (StockId: g.Key, Fact: selected);
-                })
+            var byIssuer = facts.GroupBy(f => f.EquityIssuerId).ToList();
+            var best = byIssuer
+                .Select(g => (StockId: g.Key, Fact: SelectFrom(g)))
                 .Where(item => item.Fact != null)
                 .ToDictionary(item => item.StockId, item => item.Fact);
+            FinancialFact SelectFrom(IGrouping<Guid, FinancialFact> g, BankSumProof proof = null)
+            {
+                var own = g.Where(f => conceptPriority.ContainsKey(f.FinancialConceptId)).ToList();
+                // Only revenue folds: the fold also drops revenue slices (RevenueSlices),
+                // which no other concept's tags are.
+                List<FinancialFact> withheld = [];
+                var (candidates, priority) = !foldsRevenue
+                    ? (own, new Dictionary<Guid, int>(conceptPriority))
+                    : BankTopLine.Fold(
+                        own,
+                        PartsOf(g, bankComponentIds.NetInterestIncome),
+                        PartsOf(g, bankComponentIds.NoninterestIncome),
+                        conceptPriority,
+                        // One period shows none of the filer's history, so its interest
+                        // expense is what proves revenue before interest expense.
+                        PartsOf(g, bankComponentIds.InterestExpense),
+                        revenueTotals,
+                        concepts: null,
+                        proof,
+                        out withheld
+                    );
+                if (proof != null)
+                    candidates = WithheldBankRevenue
+                        .None.AndFiledZeros(withheld.FindAll(proof.WithholdsFiledZero))
+                        .KeepPlaces(candidates, candidates);
+                (candidates, priority) = OperatingCostsContinuation.Fold(
+                    claimableAlias,
+                    operatingCosts.ClaimedStockIds.Contains(g.Key) ? claimableAlias : null,
+                    candidates,
+                    priority,
+                    g.Where(f => operatingCosts.Ids.Contains(f.FinancialConceptId)).ToList()
+                );
+                var selected = FinancialFactSeriesShaper.PickBestFact(
+                    candidates,
+                    priority,
+                    units: unitsByIssuer.GetValueOrDefault(g.Key)
+                );
+                return selected?.FinancialConceptId != BankTopLine.ConceptId && filedTotals != null
+                    ? filedTotals.ForSelection(selected)
+                    : selected;
+            }
+            static List<FinancialFact> PartsOf(
+                IEnumerable<FinancialFact> facts,
+                IReadOnlySet<Guid> ids
+            ) => facts.Where(f => ids.Contains(f.FinancialConceptId)).ToList();
+            bool IsBeforeInterest(IGrouping<Guid, FinancialFact> g, FinancialFact selected) =>
+                foldsRevenue
+                && selected != null
+                && selected.FinancialConceptId != BankTopLine.ConceptId
+                && BankTopLine.IsReportedBeforeInterest(
+                    selected,
+                    PartsOf(g, bankComponentIds.NetInterestIncome),
+                    PartsOf(g, bankComponentIds.NoninterestIncome),
+                    PartsOf(g, bankComponentIds.InterestExpense)
+                );
             // A period alone never shows the bank's other lines, which can prove or refuse its sum: one read for them all.
             // The two parts can be tagged in separate reports, the later one under its own fiscal year. Such an issuer
             // has no initial pick at all, but its filings can still prove the exact quarter.
-            var banks = facts
+            var beforeInterest = byIssuer
+                .Where(g => IsBeforeInterest(g, best.GetValueOrDefault(g.Key)))
+                .Select(g => g.Key)
+                .ToHashSet();
+            var statesBankLine = facts
                 .Where(f =>
                     bankComponentIds.NetInterestIncome.Contains(f.FinancialConceptId)
                     || bankComponentIds.NoninterestIncome.Contains(f.FinancialConceptId)
                 )
-                .GroupBy(f => f.EquityIssuerId)
-                .Where(g =>
-                    !best.TryGetValue(g.Key, out var selected)
-                    || selected.FinancialConceptId == BankTopLine.ConceptId
-                    || BankTopLine.IsFee(
+                .Select(f => f.EquityIssuerId)
+                .ToHashSet();
+            var banks = bankLines.Select(own => own.Key).Where(NeedsEvidence).ToList();
+            bool NeedsEvidence(Guid id)
+            {
+                if (beforeInterest.Contains(id))
+                    return true;
+                if (!best.TryGetValue(id, out var selected))
+                    return statesBankLine.Contains(id);
+                if (selected.FinancialConceptId == BankTopLine.ConceptId)
+                    return true;
+                var beside = LinesBeside(selected);
+                return BankTopLine.IsFee(
                         conceptsById.GetValueOrDefault(selected.FinancialConceptId)
+                    ) && (beside.Count > 0 || statesBankLine.Contains(id))
+                    || HasComponentWitness(selected, beside)
+                    || IsUnexplained(selected, beside);
+            }
+            // What any filing states of the bank's two lines for the figure's exact dates and currency.
+            List<FinancialFact> LinesBeside(FinancialFact figure) =>
+                RevenueFiling.TryOf(figure, out var filing)
+                    ?
+                    [
+                        .. bankLines[figure.EquityIssuerId]
+                            .Where(f =>
+                                RevenueFiling.TryOf(f, out var own) && own.Period == filing.Period
+                            ),
+                    ]
+                    : [];
+            // Even the standard revenue tag can be a component. Load shared proof only where
+            // this column has both bank parts and the candidate is smaller than its interest line.
+            bool HasComponentWitness(FinancialFact candidate, IEnumerable<FinancialFact> parts)
+            {
+                if (!RevenueFiling.TryOf(candidate, out var filing))
+                    return false;
+                var column = parts
+                    .Where(f =>
+                        f.Form == candidate.Form
+                        && f.FiledDate == candidate.FiledDate
+                        && RevenueFiling.TryOf(f, out var own)
+                        && own == filing
                     )
-                )
-                .Select(g => g.Key)
-                .ToList();
+                    .ToList();
+                return column.Exists(f =>
+                        bankComponentIds.NetInterestIncome.Contains(f.FinancialConceptId)
+                        && candidate.Value < Math.Abs(f.Value)
+                    )
+                    && column.Exists(f =>
+                        bankComponentIds.NoninterestIncome.Contains(f.FinancialConceptId)
+                    );
+            }
+
+            // A net interest tag can hold gross interest, which refuses the period's sum, and only other lines tell. They
+            // are not asked for where the figure is its own filing's two lines added up and every other filing repeats
+            // those. A tag that names net revenue also needs a line that shows the interest to be net, and so does a
+            // net interest line that another filing repeats: that filing can show it to be gross.
+            bool IsUnexplained(FinancialFact candidate, List<FinancialFact> beside)
+            {
+                if (beside.Count == 0)
+                    return false;
+                var interest = OwnLine(candidate, beside, BankTopLine.NetInterestIncomeAlias);
+                var other = OwnLine(candidate, beside, BankTopLine.NoninterestIncomeAlias);
+                return interest + other != candidate.Value
+                    || beside.Exists(f =>
+                        f.Value
+                        != (
+                            bankComponentIds.NetInterestIncome.Contains(f.FinancialConceptId)
+                                ? interest
+                                : other
+                        )
+                    )
+                    || (
+                        BankTopLine.IsNetOfInterest(
+                            conceptsById.GetValueOrDefault(candidate.FinancialConceptId)
+                        )
+                        || beside.Exists(f =>
+                            bankComponentIds.NetInterestIncome.Contains(f.FinancialConceptId)
+                            && !IsOneFiling(f, candidate)
+                        )
+                    ) && !BankTopLine.StatesNetInterest(OwnColumn(candidate, read));
+            }
+            decimal? OwnLine(FinancialFact figure, List<FinancialFact> lines, string alias)
+            {
+                var ids =
+                    alias == BankTopLine.NetInterestIncomeAlias
+                        ? bankComponentIds.NetInterestIncome
+                        : bankComponentIds.NoninterestIncome;
+                return
+                    lines
+                        .Where(f => ids.Contains(f.FinancialConceptId) && IsOneFiling(f, figure))
+                        .Select(f => f.Value)
+                        .Distinct()
+                        .ToList()
+                        is [var amount]
+                    ? amount
+                    : null;
+            }
+            List<(string Tag, decimal Value)> OwnColumn(
+                FinancialFact figure,
+                List<FinancialFact> lines
+            ) =>
+                [
+                    .. lines
+                        .Where(f =>
+                            f.EquityIssuerId == figure.EquityIssuerId
+                            && bankComponentIds.Lines.ContainsKey(f.FinancialConceptId)
+                            && IsOneFiling(f, figure)
+                            && RevenueFiling.TryOf(f, out var own)
+                            && RevenueFiling.TryOf(figure, out var filing)
+                            && own.Period == filing.Period
+                        )
+                        .Select(f => (bankComponentIds.Lines[f.FinancialConceptId], f.Value)),
+                ];
+            static bool IsOneFiling(FinancialFact left, FinancialFact right) =>
+                (left.AccessionNumber, left.FiledDate) == (right.AccessionNumber, right.FiledDate)
+                && left.Form == right.Form;
+
+            var proofs = new Dictionary<Guid, BankSumProof>();
             if (banks.Count > 0)
             {
-                var proofs = await BankTopLineFacts.LoadProofs(_financialFactRepository, banks);
+                var ordinary = banks.Where(id => !beforeInterest.Contains(id)).ToList();
+                proofs =
+                    ordinary.Count == 0
+                        ? []
+                        : await BankTopLineFacts.LoadProofs(_financialFactRepository, ordinary);
+                // A filed zero that states no revenue was one of the figures the pick started from. Only the proof
+                // tells it, and every pick such a zero can have settled, the zero itself or a sum over it, has one here.
+                foreach (
+                    var g in byIssuer.Where(g =>
+                        proofs.TryGetValue(g.Key, out var proof)
+                        && g.Any(f =>
+                            conceptPriority.ContainsKey(f.FinancialConceptId)
+                            && proof.WithholdsFiledZero(f)
+                        )
+                    )
+                )
+                {
+                    var selected = SelectFrom(g, proofs[g.Key]);
+                    if (selected == null)
+                        best.Remove(g.Key);
+                    else
+                        best[g.Key] = selected;
+                    if (!IsBeforeInterest(g, selected))
+                        continue;
+                    beforeInterest.Add(g.Key);
+                    proofs.Remove(g.Key);
+                }
+                var canonical = await BankRevenueSeries.ReadPeriods(
+                    _financialFactRepository,
+                    _financialConceptRepository,
+                    _revenueTotalsOptIn,
+                    beforeInterest,
+                    year,
+                    period,
+                    yearsFromReports
+                );
+                // Where the filings refuse the sum, what each filing proves of its own revenue tag decides, and the
+                // series has judged them all. The fold above cannot: it added the refused tag up.
+                var refused = ordinary
+                    .Where(id =>
+                        proofs.TryGetValue(id, out var proof)
+                        && facts.Exists(f =>
+                            f.EquityIssuerId == id
+                            && conceptPriority.ContainsKey(f.FinancialConceptId)
+                            && proof.RefusesRevenueOf(f)
+                        )
+                    )
+                    .ToHashSet();
+                var judged = await BankRevenueSeries.ReadPeriods(
+                    _financialFactRepository,
+                    _financialConceptRepository,
+                    _revenueTotalsOptIn,
+                    refused,
+                    year,
+                    period,
+                    yearsFromReports
+                );
                 foreach (var stockId in banks)
                 {
+                    if (refused.Contains(stockId))
+                    {
+                        if (judged.TryGetValue(stockId, out var stated))
+                        {
+                            best[stockId] = stated;
+                            continue;
+                        }
+                        best.Remove(stockId);
+                        // Only a tag left out beside the refused sum explains the gap.
+                        var leftOut = facts.FindAll(f =>
+                            f.EquityIssuerId == stockId
+                            && conceptPriority.ContainsKey(f.FinancialConceptId)
+                            && proofs[stockId].RefusesRevenueOf(f)
+                            && proofs[stockId].WithholdsRevenue(f, conceptsById)
+                        );
+                        if (leftOut.Exists(proofs[stockId].WithholdsReportedComponent))
+                            partialRevenue.Add(stockId);
+                        else if (leftOut.Count > 0)
+                            unprovenRevenue.Add(stockId);
+                        continue;
+                    }
+                    if (beforeInterest.Contains(stockId))
+                    {
+                        // The filing's own basis is known here; its comparable history can
+                        // select another measure only after considering the other periods.
+                        var resolved = canonical.GetValueOrDefault(stockId);
+                        if (resolved == null)
+                            best.Remove(stockId);
+                        else
+                            best[stockId] = resolved;
+                        continue;
+                    }
                     var parts = facts
                         .Where(f => f.EquityIssuerId == stockId)
                         .ToLookup(f => f.FinancialConceptId);
@@ -481,23 +756,101 @@ public class FinancialFactComparisonReader
                             _revenueTotalsOptIn,
                             stockId,
                             year,
-                            period
+                            period,
+                            yearsFromReports[stockId]
                         );
                     if (confirmed != null)
                         best[stockId] = confirmed;
                     else
                     {
                         best.Remove(stockId);
-                        if (bank.Proof.WithholdsFee(candidate, concept))
+                        if (bank.Proof.WithholdsRevenueComponent(candidate, concept))
                             partialRevenue.Add(stockId);
                     }
                 }
                 // A bank can print the total of the line it never tags in its own statement.
                 foreach (var stated in await StatedBankTotals(proofs, best, year, period))
                     best[stated.EquityIssuerId] = stated;
+
+                // Only an issuer with an eligible loss needs the full series' basis check.
+                var signedIssuers = proofs
+                    .Where(pair =>
+                    {
+                        var selected = best.GetValueOrDefault(pair.Key);
+                        var concept =
+                            selected == null
+                                ? null
+                                : conceptsById.GetValueOrDefault(selected.FinancialConceptId);
+                        return (selected == null || BankTopLine.IsFee(concept))
+                            && pair.Value.ReadVerifiedNegativeRevenue()
+                                .Exists(row =>
+                                    (row.FiscalYear, row.FiscalPeriod) == (year, period)
+                                    && (
+                                        selected == null
+                                        || BankSumProof.ReplacesFee(row, selected, concept)
+                                    )
+                                );
+                    })
+                    .Select(pair => pair.Key)
+                    .ToList();
+                foreach (
+                    var (issuerId, row) in await BankRevenueSeries.ReadPeriods(
+                        _financialFactRepository,
+                        _financialConceptRepository,
+                        _revenueTotalsOptIn,
+                        signedIssuers,
+                        year,
+                        period,
+                        yearsFromReports
+                    )
+                )
+                    if (BankSumProof.IsVerifiedNegativeRevenue(row))
+                        best[issuerId] = row;
             }
             if (foldsRevenue && period == SecFiscalPeriod.FullYear)
-                best = await WithLaterReports(best, conceptPriority.Keys.ToList(), conceptsById);
+            {
+                var replaced = await WithLaterReports(
+                    best,
+                    conceptPriority.Keys.ToList(),
+                    conceptsById
+                );
+                // The later report's figure is another filing's, which nothing above has judged.
+                var others = replaced
+                    .Where(row => !ReferenceEquals(row.Value, best[row.Key]))
+                    .ToDictionary(row => row.Key, row => row.Value);
+                var unread = others
+                    .Where(row =>
+                        !proofs.ContainsKey(row.Key)
+                        && IsUnexplained(row.Value, LinesBeside(row.Value))
+                    )
+                    .Select(row => row.Key)
+                    .ToList();
+                if (unread.Count > 0)
+                {
+                    foreach (
+                        var (id, proof) in await BankTopLineFacts.LoadProofs(
+                            _financialFactRepository,
+                            unread
+                        )
+                    )
+                    {
+                        proofs[id] = proof;
+                    }
+                }
+                foreach (
+                    var id in others
+                        .Where(row =>
+                            proofs
+                                .GetValueOrDefault(row.Key)
+                                ?.WithholdsRevenue(row.Value, conceptsById) == true
+                        )
+                        .Select(row => row.Key)
+                )
+                {
+                    replaced[id] = best[id];
+                }
+                best = replaced;
+            }
             // The stated figure replaces the pick, also for an issuer the facts gave none; a year the host withholds
             // leaves the issuer without one, never with the facts' pick.
             if (annualMetric is { } metric)
@@ -573,6 +926,9 @@ public class FinancialFactComparisonReader
             PartialRevenueIssuerIds = partialRevenue
                 .Where(id => !bestByStock.ContainsKey(id))
                 .ToHashSet(),
+            UnprovenRevenueIssuerIds = unprovenRevenue
+                .Where(id => !bestByStock.ContainsKey(id))
+                .ToHashSet(),
             Calculations = new FactCalculations(
                 _factCalculationReader,
                 annual,
@@ -592,7 +948,10 @@ public class FinancialFactComparisonReader
     {
         bool IsMissing(FinancialFact figure) =>
             (figure.FiscalYear, figure.FiscalPeriod) == (year, period)
-            && !best.ContainsKey(figure.EquityIssuerId);
+            && (
+                !best.TryGetValue(figure.EquityIssuerId, out var selected)
+                || BankStatedTotals.IsMissing(figure, [selected])
+            );
 
         var issuerIds = BankStatedCandidates.Of(proofs.Values, IsMissing).IssuerIds;
         if (issuerIds.Count == 0)

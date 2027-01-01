@@ -421,8 +421,13 @@ public class SplitShareCountEvidenceReconcilerTests(ParadeDbFixture fixture)
         (await Reconciler().Reconcile(CancellationToken.None)).Changed.Should().Be(0);
     }
 
-    [Fact]
-    public async Task Reconcile_FiguresOfOneShareClass_JudgeTheSplitAndAReceiptsDoNot()
+    [Theory]
+    [InlineData("dei:AdrMember")]
+    [InlineData("lufax:AmericanDepositarySharesMember")]
+    [InlineData("lufax:AdsMember")]
+    public async Task Reconcile_FiguresOfOneShareClass_JudgeTheSplitAndAReceiptsDoNot(
+        string receipt
+    )
     {
         // Lufax tags EPS per class only: per ordinary share unchanged, per receipt times four.
         var issuer = Equibles.TestSupport.EquityIssuerSeed.Create(Ticker: "LUFX");
@@ -454,7 +459,6 @@ public class SplitShareCountEvidenceReconcilerTests(ParadeDbFixture fixture)
                 ),
             };
         const string ordinary = "ifrs-full:OrdinarySharesMember";
-        const string receipt = "dei:AdrMember";
         DateOnly filed = new(2023, 4, 7),
             refiled = new(2024, 4, 23);
         var split = ListedSplit(issuer, "LUFX", new DateOnly(2023, 12, 15), 1m, 4m);
@@ -492,6 +496,31 @@ public class SplitShareCountEvidenceReconcilerTests(ParadeDbFixture fixture)
         revised.PerShareEvidence.Should().BeNull();
         revised.PerShareEvidenceAsOf.Should().BeNull();
         revised.PerShareEvidenceTime.Should().BeNull();
+    }
+
+    // The host that reads the reports owns this fact: a pass that finds no figure to judge leaves it standing.
+    [Fact]
+    public async Task DepositaryRatioOnly_OutlivesAPassAndEndsWithTheDefinition()
+    {
+        var split = await SeedAstraZeneca();
+        var repository = new StockSplitRepository(DbContext);
+        (await repository.SetDepositaryRatioOnly(await Stored(split), true, CancellationToken.None))
+            .Should()
+            .Be(1);
+
+        await Reconciler().Reconcile(CancellationToken.None);
+        (await Reconciler().Reconcile(CancellationToken.None)).Changed.Should().Be(0);
+        var judged = await Stored(split);
+        judged.DepositaryRatioOnly.Should().BeTrue();
+
+        await DbContext.Database.ExecuteSqlInterpolatedAsync(
+            $"""UPDATE "StockSplit" SET "Denominator" = 3 WHERE "Id" = {split.Id}"""
+        );
+        (await Stored(split)).DepositaryRatioOnly.Should().BeNull();
+        // An answer to the ratio that stood before the revision is no answer to the new one.
+        (await repository.SetDepositaryRatioOnly(judged, true, CancellationToken.None))
+            .Should()
+            .Be(0);
     }
 
     [Theory]

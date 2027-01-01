@@ -1,5 +1,6 @@
 using System.Data.Common;
 using Equibles.CommonStocks.Data.Models;
+using Equibles.CommonStocks.Repositories;
 using Equibles.Data;
 using Equibles.Errors.BusinessLogic;
 using Equibles.Integrations.Sec.Contracts;
@@ -59,6 +60,9 @@ public class FinancialFactsImportRetryTests(ParadeDbFixture fixture) : IAsyncLif
                 provider
                     .GetService(typeof(FinancialFactsSyncStatusRepository))
                     .Returns(new FinancialFactsSyncStatusRepository(db));
+                provider
+                    .GetService(typeof(EquityIssuerRepository))
+                    .Returns(new EquityIssuerRepository(db));
                 provider.GetService(typeof(DocumentRepository)).Returns(new DocumentRepository(db));
                 var scope = Substitute.For<IServiceScope>();
                 scope.ServiceProvider.Returns(provider);
@@ -101,7 +105,7 @@ public class FinancialFactsImportRetryTests(ParadeDbFixture fixture) : IAsyncLif
             })
             .ToList();
         client
-            .GetCompanyFacts(issuer.Cik)
+            .GetCompanyFacts(issuer.Cik, Arg.Any<CancellationToken>())
             .Returns(
                 new CompanyFactsResponse
                 {
@@ -155,7 +159,7 @@ public class FinancialFactsImportRetryTests(ParadeDbFixture fixture) : IAsyncLif
         }
         _fault.Enabled = false;
         await Importer().Import(issuer, CancellationToken.None);
-        await client.Received(1).GetCompanyFacts(issuer.Cik);
+        await client.Received(1).GetCompanyFacts(issuer.Cik, Arg.Any<CancellationToken>());
         _writes.FactBatchSizes.Should().Equal(1);
 
         _clock.Now = _clock.Now.AddHours(1);

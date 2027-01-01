@@ -15,15 +15,38 @@ public static class FlowFactRows
     /// first; the alias's full history is the transition-stub corroboration context. The picks are deduped by
     /// reporting span, since a bucket can hold only a comparative re-report.
     /// </summary>
+    /// <param name="yearsFromReports">
+    /// Whether the company's own annual reports place its fiscal years: a year known only from later reports
+    /// then takes no fourth quarter from another year's rows (<see cref="LateYearFourthQuarter"/>).
+    /// </param>
     public static List<FinancialFact> Pick(
         List<FinancialFact> facts,
         IReadOnlyDictionary<Guid, int> conceptPriority,
         bool asOriginallyReported,
-        DocumentType formFilter
+        DocumentType formFilter,
+        bool yearsFromReports
+    ) =>
+        Pick(
+            facts,
+            conceptPriority,
+            asOriginallyReported,
+            formFilter,
+            yearsFromReports,
+            reportYearEvidence: null
+        );
+
+    /// <summary>Picks the series with separate filing evidence for the year an annual report covers.</summary>
+    public static List<FinancialFact> Pick(
+        List<FinancialFact> facts,
+        IReadOnlyDictionary<Guid, int> conceptPriority,
+        bool asOriginallyReported,
+        DocumentType formFilter,
+        bool yearsFromReports,
+        IReadOnlyCollection<FinancialFact> reportYearEvidence
     ) =>
         FinancialFactSeriesShaper.DedupeByReportingSpan(
             ReportedQuarterPromotion
-                .WithPromotedFourthQuarters(facts)
+                .WithPromotedFourthQuarters(facts, yearsFromReports, reportYearEvidence)
                 .Where(f => formFilter == null || StatementTableForms.Filed(f.Form) == formFilter)
                 .GroupBy(f => (f.FiscalYear, f.FiscalPeriod))
                 .Select(g =>
@@ -47,7 +70,16 @@ public static class FlowFactRows
     /// The alias's rows as filed: one that a proven total stands for still shows that its year was restated.
     /// </param>
     /// <param name="firstFiled">
-    /// As <see cref="FourthQuarterProof.Read"/> takes it; given, a fourth quarter a release contradicts is left out too.
+    /// As <see cref="DerivedFourthQuarter.Append"/> takes it; given, it only adds fourth quarters to these rows or labels one.
+    /// </param>
+    /// <param name="yearsFromReports">As <see cref="Pick"/> takes it.</param>
+    /// <param name="bankPeriods">As <see cref="DerivedFourthQuarter.Append"/> takes it.</param>
+    /// <param name="reportYearEvidence">
+    /// Facts that only date the year each annual report covers, where <paramref name="facts"/> lack some of them.
+    /// </param>
+    /// <param name="operatingCashFlow">
+    /// Whether the alias is operating cash flow, whose second quarter is withheld, before a fourth is worked out,
+    /// where its filing repeats the half-year there (<see cref="OperatingCashFlowQuarterEvidence"/>).
     /// </param>
     public static List<FinancialFact> PickWithDerivedQuarters(
         List<FinancialFact> facts,
@@ -57,7 +89,11 @@ public static class FlowFactRows
         IReadOnlyCollection<FinancialFact> filedFacts,
         HashSet<FinancialFact> derived,
         FirstFiledReleaseChecks firstFiled,
-        WithheldBankRevenue withheld = null
+        bool yearsFromReports,
+        WithheldBankRevenue withheld = null,
+        BankPeriodEvidence bankPeriods = null,
+        IReadOnlyCollection<FinancialFact> reportYearEvidence = null,
+        bool operatingCashFlow = false
     )
     {
         withheld ??= WithheldBankRevenue.None;
@@ -69,35 +105,50 @@ public static class FlowFactRows
                 StatementQuarterDerivation.AppendDerived(year.ToList(), rejectNegative)
             )
             .ToList();
+        if (operatingCashFlow)
+        {
+            var cashFlow = OperatingCashFlowQuarterEvidence.Read(
+                facts,
+                conceptPriority.Keys.ToHashSet()
+            );
+            withQuarters = [.. cashFlow.WithoutRefused(withQuarters), .. cashFlow.Replacements];
+        }
         withQuarters = withheld.Filter(withQuarters, facts);
         derived.UnionWith(withQuarters.Where(f => !filed.Contains(f)));
-        var picked = withheld.Filter(Pick(withQuarters, conceptPriority, false, null), facts);
+        var picked = withheld.KeepPlaces(
+            withheld.Filter(
+                Pick(
+                    withQuarters,
+                    conceptPriority,
+                    false,
+                    null,
+                    yearsFromReports,
+                    reportYearEvidence
+                ),
+                facts
+            ),
+            facts
+        );
         var shown = new HashSet<FinancialFact>(picked, ReferenceEqualityComparer.Instance);
-        // The figures another one stands for still show that a year was restated, to the reading without the checks
-        // as well: that one has to be the figure shown today.
-        var removed = revenueTotals.RemovedFrom(filedFacts);
+        var keeping = yearsFromReports
+            ? LateYearFourthQuarter.Keeping(reportYearEvidence ?? withQuarters)
+            : null;
         var withFourth = DerivedFourthQuarter.Append(
             picked,
             nonNegative,
             withQuarters,
             revenueTotals,
-            firstFiled?.Beside(
-                DerivedFourthQuarter.Append(
-                    picked,
-                    nonNegative,
-                    withQuarters,
-                    revenueTotals,
-                    removed: removed
-                )
-            ),
-            removed: removed
+            firstFiled,
+            laterReports: null,
+            // The figures another one stands for still show that a year was restated.
+            removed: revenueTotals.RemovedFrom(filedFacts),
+            bankPeriods: bankPeriods,
+            keeping: keeping
         );
-        withFourth = withheld.Filter(withFourth, facts);
+        withFourth = withheld.KeepPlaces(withheld.Filter(withFourth, facts), facts);
+        if (keeping != null)
+            withFourth.RemoveAll(LateYearFourthQuarter.Withheld(withFourth, keeping).Contains);
         derived.UnionWith(withFourth.Where(f => !shown.Contains(f)));
-        return firstFiled == null
-            ? withFourth
-            : withFourth.FindAll(row =>
-                row.FiscalPeriod != SecFiscalPeriod.Q4 || !firstFiled.Contradicts(row)
-            );
+        return withFourth;
     }
 }

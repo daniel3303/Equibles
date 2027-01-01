@@ -1,5 +1,6 @@
 using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
+using Equibles.CommonStocks.Repositories.Models;
 using Equibles.CorporateActions.Data;
 using Equibles.CorporateActions.Data.Models;
 using Equibles.Holdings.BusinessLogic.Models;
@@ -22,6 +23,9 @@ public sealed class StockOwnershipScope
     /// operating company reads every class of the issuer.
     /// </summary>
     public bool ExactListing { get; init; }
+
+    /// <summary>The listing the request named by its ID, when it bounds the read; else null.</summary>
+    public NamedUsLine Line { get; init; }
 
     /// <summary>The newest 13F quarter and how it is presented; null when the listing has no 13F rows.</summary>
     public StockQuarterAnchor Anchor { get; init; }
@@ -47,6 +51,7 @@ public sealed class StockOwnershipScope
             Stock = stock,
             ListedTicker = ListedTicker,
             ExactListing = ExactListing,
+            Line = Line,
             Anchor = Anchor,
             Splits = Splits,
             Today = Today,
@@ -89,6 +94,8 @@ public sealed class StockOwnershipScope
     internal Guid? ListingId(string listedTicker)
     {
         var ticker = listedTicker ?? PrimaryTicker;
+        if (string.Equals(ticker, Line?.Listing.Ticker, StringComparison.OrdinalIgnoreCase))
+            return Line.Listing.Id;
         if (string.Equals(ticker, PrimaryTicker, StringComparison.OrdinalIgnoreCase))
             return UsEquityDirectory.MainLine(Stock).Id;
         return Stock

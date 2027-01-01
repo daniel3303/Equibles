@@ -4,7 +4,8 @@ namespace Equibles.Prices.Repositories.Technicals;
 
 // Runs several indicators over one price read. The read holds the requested range plus the largest warm-up any
 // indicator needs; each indicator then computes on its own slice (its own warm-up before renderFrom), so its
-// values are the same whether it is asked for alone or beside others.
+// values are the same whether it is asked for alone or beside others. A day whose open, high or low is not known enters
+// no value of an indicator that reads them.
 public static class TechnicalIndicatorCalculator
 {
     public static int WarmupBars(IEnumerable<TechnicalIndicatorRequest> requests) =>
@@ -64,64 +65,115 @@ public static class TechnicalIndicatorCalculator
     )
     {
         var sliceStart = Math.Max(0, renderFrom - request.WarmupBars);
-        var (raw, priceExponent, volumeExponent) = Run(request, records, sliceStart, traits);
         var readsBack = request.ReadsBack;
-        // A recursive value carries every bar from where its run starts, so a split inside the slice would leave it
-        // out on every later row; past the split it runs again from the split day and counts once its own warm-up
-        // fits after it.
-        var restartAt = RestartAt(request, records, sliceStart, splitBoundary);
-        var restarted = restartAt is { } start ? Run(request, records, start, traits).Values : null;
+        var recursive = readsBack == null && !request.Definition.Anchored;
+        var splitAt = recursive ? RestartAt(records, sliceStart, splitBoundary) : null;
+        var withoutRange = LastWithoutRange(request, records, sliceStart);
+        var scale = ScaleOf(request, records.Skip(sliceStart).ToList(), traits);
 
         var splitCut = false;
-        var values = new List<IReadOnlyList<decimal?>>(raw.Count);
-        for (var line = 0; line < raw.Count; line++)
+        var rangeCut = withoutRange.Length > 0 && withoutRange[^1] >= renderFrom;
+        var values = request.Definition.Outputs.Select(_ => new decimal?[records.Count]).ToList();
+        var runs = recursive
+            ? Runs(records.Count, sliceStart, splitAt, withoutRange)
+            : [new Run(sliceStart, records.Count, Restarted: false)];
+        foreach (var run in runs)
         {
-            var aligned = new decimal?[records.Count];
-            for (var i = sliceStart; i < records.Count; i++)
+            var countsFrom = run.Restarted ? run.Start + request.WarmupBars : run.Start;
+            var afterSplit = run.Start == splitAt;
+            // Too short for its warm-up, so it is not worth computing: a long history can hold many such runs.
+            if (run.Restarted && !afterSplit && countsFrom >= run.End)
             {
-                if (restarted != null && restartAt is { } restartIndex && i >= restartIndex)
-                {
-                    var afterSplit = restarted[line][i - restartIndex];
-                    if (afterSplit == null)
-                        continue;
-                    if (i - restartIndex < request.WarmupBars)
-                    {
-                        splitCut = true;
-                        continue;
-                    }
-                    aligned[i] = afterSplit;
-                    continue;
-                }
-                var value = raw[line][i - sliceStart];
-                if (value == null)
-                    continue;
-                var windowStart = readsBack is { } bars
-                    ? Math.Max(sliceStart, i - bars + 1)
-                    : sliceStart;
-                if (splitBoundary is { } split && records[windowStart].Date < split)
-                {
-                    splitCut = true;
-                    continue;
-                }
-                aligned[i] = value;
+                rangeCut |= run.End > renderFrom;
+                continue;
             }
-            values.Add(aligned);
+            var raw = Compute(
+                request,
+                records.Skip(run.Start).Take(run.End - run.Start).ToList(),
+                scale,
+                traits
+            );
+            for (var line = 0; line < raw.Count; line++)
+            {
+                for (var i = run.Start; i < run.End; i++)
+                {
+                    if (raw[line][i - run.Start] is not { } value)
+                        continue;
+                    var windowStart = readsBack is { } bars
+                        ? Math.Max(sliceStart, i - bars + 1)
+                        : run.Start;
+                    if (splitBoundary is { } split && records[windowStart].Date < split)
+                        splitCut = true;
+                    else if (withoutRange[i] >= windowStart)
+                        rangeCut |= i >= renderFrom;
+                    else if (i >= countsFrom)
+                        values[line][i] = value;
+                    else if (afterSplit)
+                        splitCut = true;
+                    else
+                        rangeCut |= i >= renderFrom;
+                }
+            }
         }
 
         return new TechnicalIndicatorResult(
             request,
             values,
             sliceStart,
-            readsBack ?? (restartAt != null ? request.WarmupBars + 1 : records.Count - sliceStart),
+            readsBack ?? (splitAt != null ? request.WarmupBars + 1 : records.Count - sliceStart),
             splitCut
         )
         {
+            RangeCut = rangeCut,
             ExtraDecimals = request
                 .Definition.Outputs.Select(output =>
-                    output.PriceScaling * priceExponent + output.VolumeScaling * volumeExponent
+                    output.PriceScaling * scale.PriceExponent
+                    + output.VolumeScaling * scale.VolumeExponent
                 )
                 .ToList(),
         };
+    }
+
+    // Bars from Start up to End that a recursive indicator computes on in one go.
+    private readonly record struct Run(int Start, int End, bool Restarted);
+
+    // A recursive value carries every bar from where its run starts, so a split, or a day without the prices it reads,
+    // would leave it out on every later row. Past either it runs again, and counts once its own warm-up fits after it.
+    private static List<Run> Runs(int count, int sliceStart, int? splitAt, int[] withoutRange)
+    {
+        var runs = new List<Run>();
+        var start = sliceStart;
+        for (var i = sliceStart; i < count; i++)
+        {
+            var missing = withoutRange[i] == i;
+            if (!missing && i != splitAt)
+                continue;
+            if (i > start)
+                runs.Add(new Run(start, i, Restarted: start > sliceStart));
+            start = missing ? i + 1 : i;
+        }
+        if (start < count)
+            runs.Add(new Run(start, count, Restarted: start > sliceStart));
+        return runs;
+    }
+
+    // For each bar, the latest one of the slice up to it whose open, high or low the indicator reads and nobody
+    // published; -1 where there is none.
+    private static int[] LastWithoutRange(
+        TechnicalIndicatorRequest request,
+        IReadOnlyList<TechnicalIndicatorBar> records,
+        int sliceStart
+    )
+    {
+        var last = new int[records.Count];
+        var latest = -1;
+        for (var i = 0; i < records.Count; i++)
+        {
+            if (i >= sliceStart && request.Definition.UsesRange && !records[i].HasRange)
+                latest = i;
+            last[i] = latest;
+        }
+        return last;
     }
 
     // Prices are multiplied by 10^priceExponent and volumes by 10^volumeExponent before the formulas run, and each
@@ -130,18 +182,12 @@ public static class TechnicalIndicatorCalculator
     // pass MaxScaledVolume. A column that divides by volume (ease of movement) shrinks as volumes are scaled up and would
     // lose its decimals to the formulas' rounding, so its prices are scaled up enough to keep them. Both depend on this
     // indicator's slice and outputs only, never on the other indicators asked.
-    private static (
-        IReadOnlyList<IReadOnlyList<decimal?>> Values,
-        int PriceExponent,
-        int VolumeExponent
-    ) Run(
+    private static (int PriceExponent, int VolumeExponent) ScaleOf(
         TechnicalIndicatorRequest request,
-        IReadOnlyList<TechnicalIndicatorBar> records,
-        int start,
+        IReadOnlyList<TechnicalIndicatorBar> slice,
         TechnicalIndicatorSeriesTraits traits
     )
     {
-        var slice = records.Skip(start).ToList();
         var volumeExponent = traits.VolumeDecimals;
         var largestVolume = slice.Count == 0 ? 0m : slice.Max(bar => Math.Abs(bar.Volume));
         while (largestVolume * PowerOfTen(volumeExponent) > MaxScaledVolume)
@@ -155,23 +201,33 @@ public static class TechnicalIndicatorCalculator
             if (lost > 0 && output.PriceScaling > 0)
                 priceExponent += (lost + output.PriceScaling - 1) / output.PriceScaling;
         }
-        var priceScale = PowerOfTen(priceExponent);
-        var volumeScale = PowerOfTen(volumeExponent);
+        return (priceExponent, volumeExponent);
+    }
+
+    private static IReadOnlyList<IReadOnlyList<decimal?>> Compute(
+        TechnicalIndicatorRequest request,
+        IReadOnlyList<TechnicalIndicatorBar> run,
+        (int PriceExponent, int VolumeExponent) scale,
+        TechnicalIndicatorSeriesTraits traits
+    )
+    {
+        var priceScale = PowerOfTen(scale.PriceExponent);
+        var volumeScale = PowerOfTen(scale.VolumeExponent);
         var input = new TechnicalIndicatorInput(
-            slice.Select(bar => Scaled(bar.Open, priceScale)).ToList(),
-            slice.Select(bar => Scaled(bar.High, priceScale)).ToList(),
-            slice.Select(bar => Scaled(bar.Low, priceScale)).ToList(),
-            slice.Select(bar => Scaled(bar.Close, priceScale)).ToList(),
-            slice.Select(bar => (long)Math.Round(Scaled(bar.Volume, volumeScale))).ToList()
+            run.Select(bar => Scaled(bar.Open, priceScale)).ToList(),
+            run.Select(bar => Scaled(bar.High, priceScale)).ToList(),
+            run.Select(bar => Scaled(bar.Low, priceScale)).ToList(),
+            run.Select(bar => Scaled(bar.Close, priceScale)).ToList(),
+            run.Select(bar => (long)Math.Round(Scaled(bar.Volume, volumeScale))).ToList()
         )
         {
             SessionsPerYear = traits.SessionsPerYear,
         };
         var values = request.Definition.Compute(input, request.Arguments);
         if (priceScale == 1m && volumeScale == 1m)
-            return (values, priceExponent, volumeExponent);
+            return values;
         var outputs = request.Definition.Outputs;
-        var unscaled = values
+        return values
             .Select(
                 (line, index) =>
                 {
@@ -184,7 +240,6 @@ public static class TechnicalIndicatorCalculator
                 }
             )
             .ToList();
-        return (unscaled, priceExponent, volumeExponent);
     }
 
     // A factor of 1 leaves the value as stored, so a stock series computes exactly as it always has.
@@ -201,19 +256,15 @@ public static class TechnicalIndicatorCalculator
         return exponent < 0 ? 1m / result : result;
     }
 
-    // The first bar on or after a split inside a recursive indicator's slice; null for windowed and anchored
-    // indicators, whose values already say on their own whether they reach across.
+    // The first bar on or after a split inside a recursive indicator's slice.
     private static int? RestartAt(
-        TechnicalIndicatorRequest request,
         IReadOnlyList<TechnicalIndicatorBar> records,
         int sliceStart,
         DateOnly? splitBoundary
     )
     {
         if (
-            request.ReadsBack != null
-            || request.Definition.Anchored
-            || splitBoundary is not { } split
+            splitBoundary is not { } split
             || sliceStart >= records.Count
             || records[sliceStart].Date >= split
         )

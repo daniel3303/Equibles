@@ -192,7 +192,7 @@ public class XbrlFactExtractionServiceCoverListingsTests : ParadeDbMcpTestBase
         (await proven.AnyAsync()).Should().BeFalse();
         (await RegistrationTypeRestamp.Apply(DbContext)).Should().Be(0);
         if (reopened)
-            await AssertSavedCommonShares();
+            await AssertSavedCommon(ListedSecurityType.Other);
     }
 
     // An earlier version stored the first fragment of this title. The re-read corrects the row and the kind.
@@ -232,7 +232,7 @@ public class XbrlFactExtractionServiceCoverListingsTests : ParadeDbMcpTestBase
             );
 
         (await RegistrationTypeRestamp.Apply(DbContext)).Should().Be(1);
-        await AssertSavedCommonShares();
+        await AssertSavedCommon(ListedSecurityType.CommonShares);
         var matches = await BareCommonTitle.MatchSecurities(DbContext, [stock.Id], default);
         matches[(stock.Id, stock.Presentation.Listing.EquitySecurityId)]
             .Should()
@@ -305,14 +305,188 @@ public class XbrlFactExtractionServiceCoverListingsTests : ParadeDbMcpTestBase
 
         (await DbContext.Set<IssuerSecurityRegistration>().AnyAsync()).Should().BeFalse();
         (await RegistrationTypeRestamp.Apply(DbContext)).Should().Be(0);
-        await AssertSavedCommonShares();
+        await AssertSavedCommon(ListedSecurityType.Other);
     }
 
-    private async Task AssertSavedCommonShares()
+    // The proof stands under the symbol the listing had then, so losing that row takes the kind back in the same write.
+    [Theory]
+    [InlineData("Common", ListedSecurityType.CommonShares)]
+    [InlineData("Common Units", ListedSecurityType.Other)]
+    public async Task Extract_ProvenUnderAnEarlierSymbol_KeepsTheKindUntilThatRowChanges(
+        string reread,
+        ListedSecurityType kind
+    )
+    {
+        var (stock, document) = await SeedTruncatedTitle("");
+        foreach (var title in new[] { "Common", reread })
+        {
+            document.XbrlContent.FileContent.Bytes = GzipCompressor.Compress(
+                System.Text.Encoding.UTF8.GetBytes(CoverEnvelope(("C", title, "ACME", "NYSE")))
+            );
+            await ExtractAndStamp(document);
+            await DbContext.Entry(stock.Presentation.Listing.Security).ReloadAsync();
+            stock.Presentation.Listing.Ticker = "NEWCO";
+            await DbContext.SaveChangesAsync();
+        }
+
+        await AssertSavedCommon(kind);
+        (await RegistrationTypeRestamp.Apply(DbContext)).Should().Be(0);
+        await AssertSavedCommon(kind);
+    }
+
+    // The symbol the main line trades under was a sibling's before, so a cover that says only "Common" may mean either. It
+    // gives the main line no kind, and one it had from that title goes. A whole title needs no proof and still counts.
+    [Theory]
+    [InlineData("Common", false, ListedSecurityType.Other)]
+    [InlineData("Common", true, ListedSecurityType.Other)]
+    [InlineData("Common Stock", false, ListedSecurityType.CommonShares)]
+    public async Task Extract_SymbolASiblingHadBefore_ProvesNoBareCommon(
+        string title,
+        bool stampedBefore,
+        ListedSecurityType kind
+    )
+    {
+        var (stock, document) = await SeedTruncatedTitle("");
+        var main = stock.Presentation.Listing.Security;
+        if (stampedBefore)
+            main.RegistrationType = ListedSecurityType.CommonShares;
+        document.XbrlContent.FileContent.Bytes = GzipCompressor.Compress(
+            System.Text.Encoding.UTF8.GetBytes(CoverEnvelope(("C", title, "ACME", "NYSE")))
+        );
+        var sibling = new EquitySecurity { EquityIssuerId = stock.Id };
+        sibling.Listings.Add(
+            new EquityListing
+            {
+                EquitySecurityId = sibling.Id,
+                MarketCountryCode = "US",
+                Ticker = "AC-ME",
+            }
+        );
+        DbContext.Add(sibling);
+        await DbContext.SaveChangesAsync();
+        sibling.Listings.Single().Ticker = "ACMEB";
+        await DbContext.SaveChangesAsync();
+
+        await ExtractAndStamp(document);
+
+        var stored = await DbContext
+            .Set<EquitySecurity>()
+            .AsNoTracking()
+            .SingleAsync(security => security.Id == main.Id);
+        stored.RegistrationTitle.Should().Be(title);
+        stored.RegistrationType.Should().Be(kind);
+    }
+
+    private async Task AssertSavedCommon(ListedSecurityType kind)
     {
         var security = await DbContext.Set<EquitySecurity>().AsNoTracking().SingleAsync();
         security.RegistrationTitle.Should().Be("Common");
-        security.RegistrationType.Should().Be(ListedSecurityType.CommonShares);
+        security.RegistrationType.Should().Be(kind);
+    }
+
+    // The kind goes with the lost title, also while another filing names the shares in full under the security's second
+    // symbol: that row does not say how the main line's title ends. It stays where the security's own title is a whole one.
+    [Theory]
+    [InlineData("other row", true)]
+    [InlineData("other row", false)]
+    [InlineData("whole title", true)]
+    [InlineData("whole title", false)]
+    public async Task Extract_CommonWithdrawnOrUnproven_KeepsOnlyTheKindOfAWholeTitle(
+        string basis,
+        bool withdrawn
+    )
+    {
+        var (stock, document) = await SeedTruncatedTitle("");
+        document.XbrlContent.FileContent.Bytes = GzipCompressor.Compress(
+            System.Text.Encoding.UTF8.GetBytes(CoverEnvelope(("C", "Common", "ACME", "NYSE")))
+        );
+        await ExtractAndStamp(document);
+        var securityId = stock.Presentation.Listing.EquitySecurityId;
+        if (basis == "other row")
+            DbContext.AddRange(
+                new EquityListing
+                {
+                    EquitySecurityId = securityId,
+                    MarketCountryCode = "US",
+                    Ticker = "ACME-A",
+                },
+                new IssuerSecurityRegistration
+                {
+                    EquityIssuerId = stock.Id,
+                    TradingSymbol = "ACME.A",
+                    Title = "Common Stock, par value $0.01 per share",
+                    AccessionNumber = "0000000001-26-000009",
+                    FiledDate = document.ReportingDate,
+                }
+            );
+        await DbContext.SaveChangesAsync();
+        var title = basis == "whole title" ? "Common Stock, par value $0.01 per share" : "Common";
+        await DbContext
+            .Set<EquitySecurity>()
+            .ExecuteUpdateAsync(set => set.SetProperty(row => row.RegistrationTitle, title));
+        if (withdrawn)
+            document.XbrlContent.FileContent.Bytes = GzipCompressor.Compress(
+                System.Text.Encoding.UTF8.GetBytes(CoverEnvelope())
+            );
+        else
+            document.XbrlContent = null;
+        await DbContext.SaveChangesAsync();
+
+        await ExtractAndStamp(document);
+
+        var rows = DbContext.Set<IssuerSecurityRegistration>().AsNoTracking();
+        (await rows.AnyAsync(row => row.FullTitleDocumentId != null)).Should().BeFalse();
+        (await rows.AnyAsync(row => row.TradingSymbol == "ACME")).Should().Be(!withdrawn);
+        (await RegistrationTypeRestamp.Apply(DbContext)).Should().Be(0);
+        var security = await DbContext.Set<EquitySecurity>().AsNoTracking().SingleAsync();
+        security.RegistrationTitle.Should().Be(title);
+        security
+            .RegistrationType.Should()
+            .Be(
+                basis == "whole title" ? ListedSecurityType.CommonShares : ListedSecurityType.Other
+            );
+    }
+
+    // The filing's new reading names the second class's symbol "Common Units". The class had its kind from the "Common"
+    // stored before, and only the main line is stamped from the new title.
+    [Fact]
+    public async Task Extract_CommonOfASecondClassReplaced_TakesItsKindBack()
+    {
+        var (stock, document) = await SeedTruncatedTitle("");
+        Equibles.TestSupport.EquityIssuerSeed.SetSecondaryTickers(stock, ["ACMEU"]);
+        var second = stock.Securities.Single(s =>
+            s.Id != stock.Presentation.Listing.EquitySecurityId
+        );
+        second.RegistrationTitle = "Common";
+        second.RegistrationType = ListedSecurityType.CommonShares;
+        DbContext.Add(second);
+        document.XbrlContent.FileContent.Bytes = GzipCompressor.Compress(
+            System.Text.Encoding.UTF8.GetBytes(
+                CoverEnvelope(("C", "Common", "ACME", "NYSE"), ("U", "Common", "ACMEU", "NYSE"))
+            )
+        );
+        await ExtractAndStamp(document);
+        (await RegistrationTypeRestamp.Apply(DbContext)).Should().Be(0);
+        document.XbrlContent.FileContent.Bytes = GzipCompressor.Compress(
+            System.Text.Encoding.UTF8.GetBytes(
+                CoverEnvelope(
+                    ("C", "Common", "ACME", "NYSE"),
+                    ("U", "Common Units", "ACMEU", "NYSE")
+                )
+            )
+        );
+
+        await ExtractAndStamp(document);
+
+        (await RegistrationTypeRestamp.Apply(DbContext)).Should().Be(0);
+        var kinds = await DbContext
+            .Set<EquitySecurity>()
+            .AsNoTracking()
+            .ToDictionaryAsync(row => row.Id, row => row.RegistrationType);
+        kinds[second.Id].Should().Be(ListedSecurityType.Other);
+        kinds[stock.Presentation.Listing.EquitySecurityId]
+            .Should()
+            .Be(ListedSecurityType.CommonShares);
     }
 
     // The re-read cannot find the title's end: the stored first part is withdrawn, the filing's symbol stays as

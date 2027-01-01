@@ -12,6 +12,8 @@ internal sealed class EquityDirectoryInstrumentIdentity(
     EquitySecurity proven
 )
 {
+    public EquitySecurity ProvenSecurity => proven;
+
     public IEnumerable<Guid> IssuerIds
     {
         get

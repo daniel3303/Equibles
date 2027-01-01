@@ -23,10 +23,13 @@ using Equibles.Holdings.Repositories.Models;
 using Equibles.InsiderTrading.Data.Models;
 using Equibles.InsiderTrading.Repositories;
 using Equibles.IntegrationTests.Helpers;
+using Equibles.Media.BusinessLogic;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.BusinessLogic;
+using Equibles.Sec.FinancialFacts.BusinessLogic.Parsers;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
+using Equibles.Sec.FinancialFacts.HostedService.Services;
 using Equibles.Sec.FinancialFacts.Repositories;
 using Equibles.Sec.HostedService.Services;
 using Equibles.Sec.Repositories;
@@ -302,9 +305,9 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
 
         DbContext.Remove(row);
         await DbContext.SaveChangesAsync();
-        (await RegistrationTypeRestamp.Apply(DbContext)).Should().Be(0);
+        (await RegistrationTypeRestamp.Apply(DbContext)).Should().Be(1);
         await DbContext.Entry(sibling).ReloadAsync();
-        sibling.RegistrationType.Should().Be(ListedSecurityType.CommonShares);
+        sibling.RegistrationType.Should().Be(ListedSecurityType.Other);
 
         var read = await Reader().Read(_nvda, "NVDA", complete: true);
         read.Summary.Insiders.Shares.Should().Be(0);
@@ -323,6 +326,107 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
         );
         inputs.SharesOutstanding[_nvda.Id].Basis.Should().Be(SharesOutstandingBasis.ClassSum);
         inputs.InsiderShares.Should().NotContainKey(_nvda.Id);
+    }
+
+    // A line titled only "Common" may be a class, so its issuer's insider shares stay unsummed. The cover that prints its
+    // whole title ends that: the sum returns unless the title names a second class of common shares.
+    [Theory]
+    [InlineData("Common Units", true)]
+    [InlineData("Class A Common Stock", false)]
+    public async Task PossibleClassTitledCommon_EndsWhenItsWholeTitleIsRead(
+        string title,
+        bool summed
+    )
+    {
+        AddCoverCount(DbContext);
+        Equibles.TestSupport.EquityIssuerSeed.SetSecondaryTickers(_nvda, ["NVDAB"]);
+        var main = _nvda.Presentation.Listing.Security;
+        main.RegistrationType = ListedSecurityType.Other;
+        main.RegistrationTitle = "Common";
+        var classB = _nvda.Securities.Single(security => security.Id != main.Id);
+        classB.RegistrationType = ListedSecurityType.CommonShares;
+        classB.RegistrationTitle = "Class B Common Stock";
+        classB.Listings.Single().Active = true;
+        DbContext.Add(classB);
+        await DbContext.SaveChangesAsync();
+        await AssertInsidersSummed(false);
+
+        await ReadCover("NVDA", title);
+
+        await DbContext.Entry(main).ReloadAsync();
+        main.RegistrationTitle.Should().Be(title);
+        await AssertInsidersSummed(summed);
+    }
+
+    private async Task AssertInsidersSummed(bool summed)
+    {
+        var read = await Reader().Read(_nvda, "NVDA", complete: true);
+        read.Summary.Insiders.Shares.Should().Be(summed ? 800_000 : 0);
+        if (summed)
+            read.Summary.InsidersNotSummedReason.Should().BeNull();
+        else
+            read.Summary.InsidersNotSummedReason.Should().Contain("more than one class");
+        var inputs = await StockHolderSignalsInputsLoader.LoadQuarter(
+            DbContext,
+            new SharesOutstandingAsOfReader(
+                new FinancialFactRepository(DbContext),
+                new FinancialConceptRepository(DbContext),
+                new StockSplitRepository(DbContext)
+            ),
+            Q2,
+            [],
+            false,
+            default
+        );
+        inputs
+            .SharesOutstanding[_nvda.Id]
+            .Basis.Should()
+            .Be(summed ? SharesOutstandingBasis.Consolidated : SharesOutstandingBasis.ClassSum);
+        inputs.InsiderShares.ContainsKey(_nvda.Id).Should().Be(summed);
+    }
+
+    // Reads a filing whose cover registers one security, as the sweep does.
+    private async Task ReadCover(string symbol, string title)
+    {
+        var filing = CoverFilingSeed.Create(_nvda.Id, "whole-title", 0);
+        filing.XbrlUncompressedSize = 1_000;
+        DbContext.Add(filing);
+        await DbContext.SaveChangesAsync();
+        var files = Substitute.For<IFileManager>();
+        files
+            .GetContent(Arg.Any<Equibles.Media.Data.Models.File>())
+            .Returns(
+                GzipCompressor.Compress(
+                    System.Text.Encoding.UTF8.GetBytes(
+                        $"""
+                        <html xmlns="http://www.w3.org/1999/xhtml" xmlns:ix="http://www.xbrl.org/2013/inlineXBRL"
+                            xmlns:dei="http://xbrl.sec.gov/dei/2025"><body>
+                        <ix:nonNumeric name="dei:Security12bTitle" contextRef="C">{title}</ix:nonNumeric>
+                        <ix:nonNumeric name="dei:TradingSymbol" contextRef="C">{symbol}</ix:nonNumeric>
+                        </body></html>
+                        """
+                    )
+                )
+            );
+        await new XbrlFactExtractionService(
+            ServiceScopeSubstitute.Create(
+                (typeof(EquiblesFinancialDbContext), DbContext),
+                (typeof(FinancialConceptRepository), new FinancialConceptRepository(DbContext)),
+                (typeof(EquityIssuerRepository), new EquityIssuerRepository(DbContext)),
+                (
+                    typeof(EquityIssuerTickerEvidenceRepository),
+                    new EquityIssuerTickerEvidenceRepository(DbContext)
+                ),
+                (
+                    typeof(IssuerSecurityRegistrationRepository),
+                    new IssuerSecurityRegistrationRepository(DbContext)
+                )
+            ),
+            new InlineXbrlParser(),
+            new StandaloneXbrlParser(),
+            files,
+            NullLogger<XbrlFactExtractionService>()
+        ).Extract(filing, CancellationToken.None);
     }
 
     private FinancialFact AddCoverCount(EquiblesFinancialDbContext write)
@@ -677,6 +781,422 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
         var rebuilt = await Reader(today: today, withQuarterBooks: true)
             .Read(_nvda, "NVDA", complete: true);
         rebuilt.Should().BeEquivalentTo(fresh, options => options.WithStrictOrdering());
+    }
+
+    [Fact]
+    public async Task RefreshBatch_BookWithNoJournalRow_PublishesAtZeroAndStaysIdle()
+    {
+        await using var write = Fixture.CreateDbContext();
+        var emptyIssuer = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "EMPTY",
+            Name: "Empty Quarter Issuer"
+        );
+        write.Add(emptyIssuer);
+        write.Add(new AumQuarterlySnapshot { ReportDate = Q2, StockCount = 1 });
+        write.Add(
+            new StockQuarterlyActivity
+            {
+                EquityIssuerId = emptyIssuer.Id,
+                ReportDate = Q2,
+                CurrentFilerCount = 0,
+            }
+        );
+        await write.SaveChangesAsync();
+
+        var key = HolderListChangeKeys.PositionsAt(emptyIssuer.Id, Q2);
+        (await write.Set<HolderListChange>().CountAsync(c => c.Key == key)).Should().Be(0);
+
+        var books = new Stock13FQuarterSummaryRepository(write);
+        var first = await books.RefreshBatch(4, CancellationToken.None);
+        first.Supported.Should().BeTrue();
+        first.BooksProbed.Should().Be(1);
+        first.Published.Should().Be(1);
+        first.Oversized.Should().Be(0);
+        first.Retired.Should().Be(0);
+        first.PositionLines.Should().Be(0);
+
+        var saved = await write
+            .Set<Stock13FQuarterSummary>()
+            .AsNoTracking()
+            .SingleAsync(s => s.EquityIssuerId == emptyIssuer.Id && s.ReportDate == Q2);
+        var expectedTruncateRevision = await write
+            .Set<HolderListChange>()
+            .Where(c => c.Key == HolderListChangeKeys.Positions)
+            .SumAsync(c => c.Weight);
+        saved.PositionRevision.Should().Be(0);
+        saved.TruncateRevision.Should().Be(expectedTruncateRevision);
+        saved.Holders.Should().BeEmpty();
+
+        (await books.ReadCurrent(emptyIssuer.Id, [Q2], CancellationToken.None))
+            .Should()
+            .ContainSingle();
+
+        // Advance past the retry cooldown so the idle check exercises revision matching, not cooldown.
+        await write
+            .Set<Stock13FQuarterSummary>()
+            .Where(s => s.EquityIssuerId == emptyIssuer.Id && s.ReportDate == Q2)
+            .ExecuteUpdateAsync(setters =>
+                setters.SetProperty(s => s.AttemptedAt, DateTime.UtcNow.AddMinutes(-5))
+            );
+        var idle = await books.RefreshBatch(4, CancellationToken.None);
+        idle.BooksProbed.Should().Be(0);
+        idle.Published.Should().Be(0);
+        idle.PositionLines.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task RefreshBatch_MultipleJournalRowsAndCompaction_SumIdenticallyAndRefreshOnChange()
+    {
+        await using var write = Fixture.CreateDbContext();
+        write.Add(new AumQuarterlySnapshot { ReportDate = Q2, StockCount = 1 });
+        write.Add(
+            new StockQuarterlyActivity
+            {
+                EquityIssuerId = _nvda.Id,
+                ReportDate = Q2,
+                CurrentFilerCount = 3,
+            }
+        );
+        var key = HolderListChangeKeys.PositionsAt(_nvda.Id, Q2);
+        write.AddRange(
+            new HolderListChange { Key = key, Weight = 2 },
+            new HolderListChange { Key = key, Weight = 3 }
+        );
+        await write.SaveChangesAsync();
+
+        var journal = write.Set<HolderListChange>().Where(c => c.Key == key);
+        (await journal.CountAsync()).Should().BeGreaterThan(1);
+        var expectedRevision = await journal.SumAsync(c => c.Weight);
+
+        var books = new Stock13FQuarterSummaryRepository(write);
+        var initial = await books.RefreshBatch(4, CancellationToken.None);
+        initial.Published.Should().Be(1);
+        var saved = await write
+            .Set<Stock13FQuarterSummary>()
+            .AsNoTracking()
+            .SingleAsync(s => s.EquityIssuerId == _nvda.Id && s.ReportDate == Q2);
+        saved.PositionRevision.Should().Be(expectedRevision);
+        saved.Holders.Should().HaveCount(3);
+
+        await write
+            .Set<Stock13FQuarterSummary>()
+            .Where(s => s.EquityIssuerId == _nvda.Id && s.ReportDate == Q2)
+            .ExecuteUpdateAsync(setters =>
+                setters.SetProperty(s => s.AttemptedAt, DateTime.UtcNow.AddMinutes(-5))
+            );
+        (await books.RefreshBatch(4, CancellationToken.None)).BooksProbed.Should().Be(0);
+
+        await new HolderListChangeRepository(write).Compact();
+        (await journal.CountAsync()).Should().Be(1);
+        (await journal.SumAsync(c => c.Weight)).Should().Be(expectedRevision);
+        (await books.RefreshBatch(4, CancellationToken.None)).BooksProbed.Should().Be(0);
+
+        var fmr = await write.Set<InstitutionalHolder>().SingleAsync(h => h.Cik == "315066");
+        await write
+            .Set<InstitutionalHolding>()
+            .Where(h =>
+                h.EquityIssuerId == _nvda.Id
+                && h.InstitutionalHolderId == fmr.Id
+                && h.ReportDate == Q2
+                && h.FilingType == FilingType.Form13F
+            )
+            .ExecuteUpdateAsync(setters => setters.SetProperty(h => h.Shares, 1_250_000L));
+        var afterUpdate = await books.RefreshBatch(4, CancellationToken.None);
+        afterUpdate.Published.Should().Be(1);
+        var updatedSummary = await write
+            .Set<Stock13FQuarterSummary>()
+            .AsNoTracking()
+            .SingleAsync(s => s.EquityIssuerId == _nvda.Id && s.ReportDate == Q2);
+        updatedSummary.PositionRevision.Should().BeGreaterThan(expectedRevision);
+        updatedSummary.Shares.Should().Contain(1_250_000L);
+
+        await write
+            .Set<Stock13FQuarterSummary>()
+            .Where(s => s.EquityIssuerId == _nvda.Id && s.ReportDate == Q2)
+            .ExecuteUpdateAsync(setters =>
+                setters.SetProperty(s => s.AttemptedAt, DateTime.UtcNow.AddMinutes(-5))
+            );
+        var russell = await write.Set<InstitutionalHolder>().SingleAsync(h => h.Cik == "1692234");
+        await write
+            .Set<InstitutionalHolding>()
+            .Where(h =>
+                h.EquityIssuerId == _nvda.Id
+                && h.InstitutionalHolderId == russell.Id
+                && h.ReportDate == Q2
+                && h.FilingType == FilingType.Form13F
+            )
+            .ExecuteDeleteAsync();
+        var afterDelete = await books.RefreshBatch(4, CancellationToken.None);
+        afterDelete.Published.Should().Be(1);
+        var deletedSummary = await write
+            .Set<Stock13FQuarterSummary>()
+            .AsNoTracking()
+            .SingleAsync(s => s.EquityIssuerId == _nvda.Id && s.ReportDate == Q2);
+        deletedSummary.PositionRevision.Should().BeGreaterThan(updatedSummary.PositionRevision);
+        deletedSummary.Holders.Should().HaveCount(2);
+    }
+
+    [Fact]
+    public async Task RefreshBatch_ListingLabelKeys_DoNotMoveIssuerQuarterBook()
+    {
+        await using var write = Fixture.CreateDbContext();
+        await PublishBooks(write, _nvda.Id, Q2);
+        var initialRevision = await write
+            .Set<Stock13FQuarterSummary>()
+            .Where(s => s.EquityIssuerId == _nvda.Id && s.ReportDate == Q2)
+            .Select(s => s.PositionRevision)
+            .SingleAsync();
+
+        await write
+            .Set<Stock13FQuarterSummary>()
+            .Where(s => s.EquityIssuerId == _nvda.Id && s.ReportDate == Q2)
+            .ExecuteUpdateAsync(setters =>
+                setters.SetProperty(s => s.AttemptedAt, DateTime.UtcNow.AddMinutes(-5))
+            );
+
+        // Include a listing-label key whose suffix is the quarter date itself so it passes the
+        // rev CTE's right("Key", 10) prefilter and proves the exact full-key join isolates it.
+        var dateText = Q2.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        write.AddRange(
+            new HolderListChange
+            {
+                Key = HolderListChangeKeys.ListingPositionsAt(_nvda.Id, Q2, "NVDA"),
+                Weight = 5,
+            },
+            new HolderListChange
+            {
+                Key = HolderListChangeKeys.ListingPositionsAt(_nvda.Id, Q2, ""),
+                Weight = 5,
+            },
+            new HolderListChange
+            {
+                Key = HolderListChangeKeys.ListingPositionsAt(_nvda.Id, Q2, dateText),
+                Weight = 7,
+            },
+            new HolderListChange
+            {
+                Key = HolderListChangeKeys.PositionsAt(_other.Id, Q2),
+                Weight = 11,
+            }
+        );
+        await write.SaveChangesAsync();
+
+        var books = new Stock13FQuarterSummaryRepository(write);
+        var batch = await books.RefreshBatch(4, CancellationToken.None);
+        batch.BooksProbed.Should().Be(0);
+        batch.Published.Should().Be(0);
+
+        var currentRevision = await write
+            .Set<Stock13FQuarterSummary>()
+            .Where(s => s.EquityIssuerId == _nvda.Id && s.ReportDate == Q2)
+            .Select(s => s.PositionRevision)
+            .SingleAsync();
+        currentRevision.Should().Be(initialRevision);
+        (await books.ReadCurrent(_nvda.Id, [Q2], CancellationToken.None)).Should().ContainSingle();
+    }
+
+    [Fact]
+    public async Task RefreshBatch_LockContentionAndUnsupportedTrigger_ReturnEmptyBatch()
+    {
+        await using var write = Fixture.CreateDbContext();
+        var oldQuarter = new DateOnly(2025, 3, 31);
+        var q3Prev = new DateOnly(2025, 9, 30);
+        var q4Prev = new DateOnly(2025, 12, 31);
+        write.AddRange(
+            new AumQuarterlySnapshot { ReportDate = q3Prev, StockCount = 1 },
+            new AumQuarterlySnapshot { ReportDate = q4Prev, StockCount = 1 },
+            new AumQuarterlySnapshot { ReportDate = Q1, StockCount = 1 },
+            new AumQuarterlySnapshot { ReportDate = Q2, StockCount = 1 },
+            new StockQuarterlyActivity
+            {
+                EquityIssuerId = _nvda.Id,
+                ReportDate = Q2,
+                CurrentFilerCount = 3,
+            },
+            new Stock13FQuarterSummary
+            {
+                EquityIssuerId = _nvda.Id,
+                ReportDate = oldQuarter,
+                Holders = [],
+                ListedTickers = [],
+                Shares = [],
+                Values = [],
+                Unvalued = [],
+                FilingDates = [],
+                Accessions = [],
+            }
+        );
+        await write.SaveChangesAsync();
+
+        var books = new Stock13FQuarterSummaryRepository(write);
+        await using (var holder = Fixture.CreateDbContext())
+        await using (var transaction = await holder.Database.BeginTransactionAsync())
+        {
+            await holder.Database.ExecuteSqlRawAsync(
+                "SELECT pg_advisory_xact_lock(1734918431, 20261210)"
+            );
+            var blocked = await books.RefreshBatch(4, CancellationToken.None);
+            blocked.Supported.Should().BeTrue();
+            blocked.BooksProbed.Should().Be(0);
+            blocked.Published.Should().Be(0);
+            blocked.Oversized.Should().Be(0);
+            blocked.Retired.Should().Be(0);
+            blocked.PositionLines.Should().Be(0);
+        }
+
+        (
+            await write
+                .Set<Stock13FQuarterSummary>()
+                .AnyAsync(s => s.EquityIssuerId == _nvda.Id && s.ReportDate == oldQuarter)
+        )
+            .Should()
+            .BeTrue();
+
+        try
+        {
+            await write.Database.ExecuteSqlRawAsync(
+                """ALTER TABLE "InstitutionalHolding" DISABLE TRIGGER "HolderListChange_InstitutionalHoldingUpdate" """
+            );
+            var unsupported = await books.RefreshBatch(4, CancellationToken.None);
+            unsupported.Supported.Should().BeFalse();
+            unsupported.BooksProbed.Should().Be(0);
+            unsupported.Published.Should().Be(0);
+            unsupported.Retired.Should().Be(0);
+            unsupported.PositionLines.Should().Be(0);
+        }
+        finally
+        {
+            await write.Database.ExecuteSqlRawAsync(
+                """ALTER TABLE "InstitutionalHolding" ENABLE ALWAYS TRIGGER "HolderListChange_InstitutionalHoldingUpdate" """
+            );
+        }
+    }
+
+    [Fact]
+    public async Task RefreshBatch_FewerThanFourQuartersOversizedRetryTruncateAndPruning_PreserveInvariants()
+    {
+        await using var write = Fixture.CreateDbContext();
+        var oldQuarter = new DateOnly(2025, 6, 30);
+        var q3Prev = new DateOnly(2025, 9, 30);
+        var q4Prev = new DateOnly(2025, 12, 31);
+        write.AddRange(
+            new AumQuarterlySnapshot { ReportDate = Q1, StockCount = 1 },
+            new AumQuarterlySnapshot { ReportDate = Q2, StockCount = 1 },
+            new StockQuarterlyActivity
+            {
+                EquityIssuerId = _nvda.Id,
+                ReportDate = Q1,
+                CurrentFilerCount = 1,
+            },
+            new StockQuarterlyActivity
+            {
+                EquityIssuerId = _nvda.Id,
+                ReportDate = Q2,
+                CurrentFilerCount = 3,
+            },
+            new Stock13FQuarterSummary
+            {
+                EquityIssuerId = _nvda.Id,
+                ReportDate = oldQuarter,
+                Holders = [],
+                ListedTickers = [],
+                Shares = [],
+                Values = [],
+                Unvalued = [],
+                FilingDates = [],
+                Accessions = [],
+            }
+        );
+        await write.SaveChangesAsync();
+
+        var books = new Stock13FQuarterSummaryRepository(write);
+
+        // Fewer than 4 AumQuarterlySnapshot quarters publishes recent quarters without pruning older rows.
+        var fewerQuarters = await books.RefreshBatch(4, CancellationToken.None);
+        fewerQuarters.Published.Should().Be(2);
+        fewerQuarters.Retired.Should().Be(0);
+        (
+            await write
+                .Set<Stock13FQuarterSummary>()
+                .AnyAsync(s => s.EquityIssuerId == _nvda.Id && s.ReportDate == oldQuarter)
+        )
+            .Should()
+            .BeTrue();
+
+        // Once 4 recent quarters exist, quarters older than min(recent) are retired.
+        write.AddRange(
+            new AumQuarterlySnapshot { ReportDate = q3Prev, StockCount = 1 },
+            new AumQuarterlySnapshot { ReportDate = q4Prev, StockCount = 1 }
+        );
+        await write.SaveChangesAsync();
+        var pruned = await books.RefreshBatch(4, CancellationToken.None);
+        pruned.Published.Should().Be(0);
+        pruned.Retired.Should().Be(1);
+        (
+            await write
+                .Set<Stock13FQuarterSummary>()
+                .AnyAsync(s => s.EquityIssuerId == _nvda.Id && s.ReportDate == oldQuarter)
+        )
+            .Should()
+            .BeFalse();
+
+        // A global holdings truncate bump invalidates every recent quarter book.
+        var truncateBefore = await write
+            .Set<HolderListChange>()
+            .Where(c => c.Key == HolderListChangeKeys.Positions)
+            .SumAsync(c => c.Weight);
+        await write
+            .Set<Stock13FQuarterSummary>()
+            .Where(s => s.EquityIssuerId == _nvda.Id)
+            .ExecuteUpdateAsync(setters =>
+                setters.SetProperty(s => s.AttemptedAt, DateTime.UtcNow.AddMinutes(-5))
+            );
+        write.Add(new HolderListChange { Key = HolderListChangeKeys.Positions, Weight = 1 });
+        await write.SaveChangesAsync();
+        var afterTruncate = await books.RefreshBatch(4, CancellationToken.None);
+        afterTruncate.Published.Should().Be(2);
+        (
+            await write
+                .Set<Stock13FQuarterSummary>()
+                .Where(s => s.EquityIssuerId == _nvda.Id)
+                .Select(s => s.TruncateRevision)
+                .ToListAsync()
+        )
+            .Should()
+            .OnlyContain(rev => rev == truncateBefore + 1);
+
+        // An oversized book honors the 1800s retry window rather than the 120s normal cooldown.
+        await write
+            .Set<Stock13FQuarterSummary>()
+            .Where(s => s.EquityIssuerId == _nvda.Id && s.ReportDate == Q1)
+            .ExecuteUpdateAsync(setters =>
+                setters
+                    .SetProperty(s => s.IsOversized, true)
+                    .SetProperty(s => s.PositionRevision, s => s.PositionRevision - 1)
+                    .SetProperty(s => s.AttemptedAt, DateTime.UtcNow.AddMinutes(-5))
+            );
+        var withinOversizeWindow = await books.RefreshBatch(4, CancellationToken.None);
+        withinOversizeWindow.BooksProbed.Should().Be(0);
+        withinOversizeWindow.Published.Should().Be(0);
+
+        await write
+            .Set<Stock13FQuarterSummary>()
+            .Where(s => s.EquityIssuerId == _nvda.Id && s.ReportDate == Q1)
+            .ExecuteUpdateAsync(setters =>
+                setters.SetProperty(s => s.AttemptedAt, DateTime.UtcNow.AddMinutes(-31))
+            );
+        var pastOversizeWindow = await books.RefreshBatch(4, CancellationToken.None);
+        pastOversizeWindow.BooksProbed.Should().Be(1);
+        pastOversizeWindow.Published.Should().Be(1);
+        (
+            await write
+                .Set<Stock13FQuarterSummary>()
+                .Where(s => s.EquityIssuerId == _nvda.Id && s.ReportDate == Q1)
+                .Select(s => s.IsOversized)
+                .SingleAsync()
+        )
+            .Should()
+            .BeFalse();
     }
 
     [Fact]

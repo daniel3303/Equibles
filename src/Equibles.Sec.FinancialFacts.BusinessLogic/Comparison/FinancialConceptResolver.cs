@@ -100,11 +100,16 @@ public class FinancialConceptResolver
         return ([.. priority.Keys], conceptsById);
     }
 
-    public async Task<(
+    /// <summary>
+    /// The concepts of a bank's top line, with the lines that tell whether its net interest tag is net
+    /// (<see cref="BankTopLine.LineTags"/>), read together.
+    /// </summary>
+    internal async Task<(
         HashSet<Guid> NetInterestIncome,
         HashSet<Guid> NoninterestIncome,
-        HashSet<Guid> InterestExpense
-    )> ResolveBankTopLineComponentIds()
+        HashSet<Guid> InterestExpense,
+        Dictionary<Guid, string> Lines
+    )> ResolveBankLines()
     {
         FinancialConceptAliases.TryResolve(BankTopLine.NetInterestIncomeAlias, out var netInterest);
         FinancialConceptAliases.TryResolve(BankTopLine.NoninterestIncomeAlias, out var noninterest);
@@ -112,14 +117,35 @@ public class FinancialConceptResolver
             BankTopLine.InterestExpenseAlias,
             out var interestExpense
         );
-        var (netInterestPriority, _) = await ResolveConcepts(netInterest);
-        var (noninterestPriority, _) = await ResolveConcepts(noninterest);
-        var (interestExpensePriority, _) = await ResolveConcepts(interestExpense);
-        return (
-            [.. netInterestPriority.Keys],
-            [.. noninterestPriority.Keys],
-            [.. interestExpensePriority.Keys]
+        // Interest expense has more tags than the lines that judge a net interest tag. Each of them can show that a
+        // period's total is before interest expense.
+        FinancialConceptAliases.ConceptRef[] refs =
+        [
+            .. netInterest,
+            .. noninterest,
+            .. interestExpense,
+        ];
+        var concepts = await _financialConceptRepository.Resolve(
+            refs.Select(r => r.Taxonomy).Append(FactTaxonomy.UsGaap).Distinct().ToList(),
+            refs.Select(r => r.Tag).Concat(BankTopLine.LineTags).Distinct().ToList()
         );
+        return (
+            Under(netInterest),
+            Under(noninterest),
+            Under(interestExpense),
+            concepts
+                .Where(c =>
+                    c.Taxonomy == FactTaxonomy.UsGaap && BankTopLine.LineTags.Contains(c.Tag)
+                )
+                .ToDictionary(c => c.Id, c => c.Tag)
+        );
+
+        HashSet<Guid> Under(IReadOnlyList<FinancialConceptAliases.ConceptRef> alias) =>
+            [
+                .. concepts
+                    .Where(c => alias.Any(r => (r.Taxonomy, r.Tag) == (c.Taxonomy, c.Tag)))
+                    .Select(c => c.Id),
+            ];
     }
 
     // The alias's ingested concepts: their pick priority, and the variant each was reported

@@ -7,6 +7,7 @@ using Equibles.CommonStocks.Repositories.Models;
 using Equibles.Data;
 using Equibles.EquityMarkets.Data.Catalog;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.ChangeTracking;
 using Microsoft.EntityFrameworkCore.Storage;
 
 namespace Equibles.CommonStocks.Repositories;
@@ -673,6 +674,34 @@ public class EquityIssuerRepository : BaseRepository<EquityIssuer>
     /// <summary>Every listing row, active or withdrawn, read straight from its table.</summary>
     public IQueryable<EquityListing> GetListings() => DbContext.Set<EquityListing>();
 
+    /// <summary>Every US listing under a ticker, whoever its company is, with the recorded dates of its hold on it.</summary>
+    public IQueryable<UsTickerHolder> GetUsTickerHolders(string ticker)
+    {
+        var starts = DbContext.Set<EquityListingSymbolStart>();
+        var former = DbContext.Set<EquityListingFormerSymbol>();
+        var issuerAliases = DbContext.Set<EquityIssuerTickerAlias>();
+        return GetListings()
+            .Where(listing => listing.MarketCountryCode == "US" && listing.Ticker == ticker)
+            .Select(listing => new UsTickerHolder(
+                listing.Id,
+                listing.Security.EquityIssuerId,
+                listing.Active,
+                listing.ListedOn,
+                listing.DelistedOn,
+                starts
+                    .Where(start => start.EquityListingId == listing.Id && start.Ticker == ticker)
+                    .Max(start => (DateOnly?)start.StartsOn),
+                listing.TickerAliases.Any(alias => alias.Ticker != ticker)
+                    || former.Any(symbol => symbol.EquityListingId == listing.Id)
+                    // A company's recorded former ticker was its presented line's.
+                    || listing.Presentation != null
+                        && issuerAliases.Any(alias =>
+                            alias.EquityIssuerId == listing.Security.EquityIssuerId
+                            && alias.Ticker != ticker
+                        )
+            ));
+    }
+
     /// <summary>Every recorded symbol of a listing, read straight from its table.</summary>
     public IQueryable<EquityListingTickerAlias> GetListingTickerAliases() =>
         DbContext.Set<EquityListingTickerAlias>();
@@ -868,6 +897,71 @@ public class EquityIssuerRepository : BaseRepository<EquityIssuer>
     }
 
     /// <summary>
+    /// Locks the issuer's row and brings its tracked year end, and the stamp that says where it came from, up to what
+    /// is stored: the facts import can have filled a blank one in since the issuer was read. Every other pending change
+    /// stays. Returns the transaction when this call created it; callers commit only that transaction.
+    /// </summary>
+    public virtual async Task<IDbContextTransaction> BeginFiscalYearEndWrite(
+        EquityIssuer issuer,
+        CancellationToken cancellationToken = default
+    )
+    {
+        if (DbContext == null || !DbContext.Database.IsRelational())
+            return null;
+        var owned =
+            DbContext.Database.CurrentTransaction == null
+                ? await DbContext.Database.BeginTransactionAsync(
+                    IsolationLevel.ReadCommitted,
+                    cancellationToken
+                )
+                : null;
+        try
+        {
+            await LockIssuersForNoKeyUpdate([issuer.Id], cancellationToken);
+            // A statement of its own: one that waited for the lock would still read the row it saw before the wait.
+            var stored = await GetDbSet()
+                .AsNoTracking()
+                .Where(row => row.Id == issuer.Id)
+                .Select(row => new
+                {
+                    row.FiscalYearEndMonth,
+                    row.FiscalYearEndDay,
+                    row.FiscalYearEndMonthChangedAt,
+                    row.FiscalYearEndMonthBeforeChange,
+                })
+                .FirstOrDefaultAsync(cancellationToken);
+            var entry = DbContext.Entry(issuer);
+            if (stored != null && entry.State is EntityState.Unchanged or EntityState.Modified)
+            {
+                Refresh(entry.Property(row => row.FiscalYearEndMonth), stored.FiscalYearEndMonth);
+                Refresh(entry.Property(row => row.FiscalYearEndDay), stored.FiscalYearEndDay);
+                Refresh(
+                    entry.Property(row => row.FiscalYearEndMonthChangedAt),
+                    stored.FiscalYearEndMonthChangedAt
+                );
+                Refresh(
+                    entry.Property(row => row.FiscalYearEndMonthBeforeChange),
+                    stored.FiscalYearEndMonthBeforeChange
+                );
+            }
+            return owned;
+        }
+        catch
+        {
+            if (owned != null)
+                await owned.DisposeAsync();
+            throw;
+        }
+
+        static void Refresh<T>(PropertyEntry<EquityIssuer, T> property, T stored)
+        {
+            property.CurrentValue = stored;
+            property.OriginalValue = stored;
+            property.IsModified = false;
+        }
+    }
+
+    /// <summary>
     /// The company while its main US line is live (<see cref="UsEquityDirectory.MainLine"/>), its home listing presenting it
     /// or not.
     /// </summary>
@@ -1004,7 +1098,10 @@ public class EquityIssuerRepository : BaseRepository<EquityIssuer>
     /// and its operating-partnership SEC filer); when that happens, a primary match is returned
     /// in preference to a secondary match so lookups remain deterministic.
     /// </summary>
-    public async Task<EquityIssuer> GetUsByTicker(string ticker)
+    public async Task<EquityIssuer> GetUsByTicker(
+        string ticker,
+        CancellationToken cancellationToken = default
+    )
     {
         var matches = GetCurrentUsListedCompanies()
             .Where(issuer =>
@@ -1025,10 +1122,13 @@ public class EquityIssuerRepository : BaseRepository<EquityIssuer>
             )
             .OrderBy(issuer => issuer.Id)
             .Take(2)
-            .ToListAsync();
+            .ToListAsync(cancellationToken);
         if (primary.Count != 0)
             return primary.Count == 1 ? primary[0] : null;
-        var owners = await matches.OrderBy(issuer => issuer.Id).Take(2).ToListAsync();
+        var owners = await matches
+            .OrderBy(issuer => issuer.Id)
+            .Take(2)
+            .ToListAsync(cancellationToken);
         return owners.Count == 1 ? owners[0] : null;
     }
 
@@ -1103,17 +1203,42 @@ public class EquityIssuerRepository : BaseRepository<EquityIssuer>
                 && !UsEquityDirectory.MainLine(issuer).Active
             );
 
-    public IQueryable<EquityIssuer> GetUsByTickers(IEnumerable<string> tickers) =>
-        GetCurrentUsListedCompanies()
-            .Where(issuer =>
-                issuer.Securities.Any(security =>
-                    security.Listings.Any(listing =>
-                        listing.MarketCountryCode == "US"
-                        && (listing.IsDirectoryListed || listing.IsReferenceListed)
-                        && tickers.Contains(listing.Ticker)
+    public IQueryable<EquityIssuer> GetUsByTickers(IEnumerable<string> tickers)
+    {
+        var matchesTicker = MatchesUsTickers(tickers);
+        if (DbContext == null || !DbContext.Database.IsRelational())
+        {
+            return GetCurrentUsListedCompanies()
+                .Where(issuer =>
+                    issuer.Securities.Any(security =>
+                        security.Listings.AsQueryable().Any(matchesTicker)
                     )
-                )
+                );
+        }
+
+        // Joining distinct matching issuer IDs from the listing table keeps PostgreSQL under
+        // join_collapse_limit so IX_EquityListing_MarketCountryCode_Ticker drives the query.
+        var matchingIssuerIds = GetListings()
+            .Where(matchesTicker)
+            .Select(listing => listing.Security.EquityIssuerId)
+            .Distinct();
+
+        return GetCurrentUsListedCompanies()
+            .Join(
+                matchingIssuerIds,
+                issuer => issuer.Id,
+                issuerId => issuerId,
+                (issuer, _) => issuer
             );
+    }
+
+    private static Expression<Func<EquityListing, bool>> MatchesUsTickers(
+        IEnumerable<string> tickers
+    ) =>
+        listing =>
+            listing.MarketCountryCode == "US"
+            && (listing.IsDirectoryListed || listing.IsReferenceListed)
+            && tickers.Contains(listing.Ticker);
 
     /// <summary>The given companies among <see cref="GetCurrentUsListedCompanies"/>.</summary>
     public virtual IQueryable<EquityIssuer> GetCurrentUsDirectoryByIds(IEnumerable<Guid> ids)
@@ -1256,6 +1381,36 @@ public class EquityIssuerRepository : BaseRepository<EquityIssuer>
     {
         DbContext.Set<EquityIssuerCusipAlias>().Remove(alias);
     }
+
+    /// <summary>The watched numbers an identity write must keep in step with the aliases it changes.</summary>
+    public IQueryable<LateCusipSeries> GetLateCusipSeries() => DbContext.Set<LateCusipSeries>();
+
+    public void AddLateCusipSeries(LateCusipSeries series) =>
+        DbContext.Set<LateCusipSeries>().Add(series);
+
+    // The merge must check proof after rekeying. The SEC module owns both tables and stores
+    // verdicts and proof kinds by name.
+    public IQueryable<string> GetDocumentedHandovers(Guid issuerId) =>
+        DbContext.Database.SqlQuery<string>(
+            $"""
+            SELECT "Cusip" AS "Value" FROM "CusipHandoverVerdict"
+            WHERE "EquityIssuerId" = {issuerId}
+              AND "Verdict" = {nameof(CusipHandoverOutcome.Proven)}
+              AND "WithdrawalProof" IS NULL AND "ProofKind" <> {nameof(
+                CusipHandoverProof.SameNumber
+            )}
+            """
+        );
+
+    /// <summary>Discards decisions inside the identity transaction that invalidated their proof.</summary>
+    public Task<int> DiscardLateCusipQuarters(
+        Guid[] seriesIds,
+        CancellationToken cancellationToken = default
+    ) =>
+        DbContext.Database.ExecuteSqlInterpolatedAsync(
+            $"DELETE FROM \"LateCusipQuarter\" WHERE \"SeriesId\" = ANY({seriesIds})",
+            cancellationToken
+        );
 
     /// <summary>
     /// The first and last settlement days on which the SEC fails archive states each CUSIP, under any

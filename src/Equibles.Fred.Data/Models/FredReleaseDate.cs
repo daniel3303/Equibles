@@ -10,6 +10,8 @@ namespace Equibles.Fred.Data.Models;
 [Index(nameof(Date))]
 public class FredReleaseDate
 {
+    public const string AdvanceStage = "advance";
+
     public Guid Id { get; set; } = Guid.NewGuid();
 
     public Guid FredReleaseId { get; set; }
@@ -20,6 +22,10 @@ public class FredReleaseDate
     // The period the release covers, as the publisher states it; FRED's calendar states none.
     [MaxLength(64)]
     public string ReferencePeriod { get; set; }
+
+    // Estimate stage as the publisher states it, when the date and reference period are known.
+    [MaxLength(32)]
+    public string ReleaseStage { get; set; }
 
     public DateTime CreationTime { get; set; } = DateTime.UtcNow;
 }

@@ -88,6 +88,8 @@ public static class EquityMarketCatalog
         ) with
         {
             ExtendedSessionCodes = ["MTAH"],
+            // ETLX lines carry no price history of their own and repeat BGEM's, so only BGEM admits second lines.
+            SecondLineCodes = ["BGEM"],
             OperatingCode = "XMIL",
         },
         Euronext(
@@ -621,6 +623,7 @@ public static class EquityMarketCatalog
             "XWBO"
         ) with
         {
+            AwaitsPrices = false,
             SessionOpen = new(9, 0),
             SessionClose = new(17, 30),
             ClosingAuctionEnd = new(17, 35),
@@ -939,6 +942,13 @@ public static class EquityMarketCatalog
             .SelectMany(market => market.MarketIdentifierCodes),
     ];
 
+    // The venue codes of the markets where a preferred share never presents its company.
+    public static readonly IReadOnlyList<string> PreferredNeverPresentsCodes =
+    [
+        .. All.Where(market => market.PreferredShareNeverPresents)
+            .SelectMany(market => market.MarketIdentifierCodes),
+    ];
+
     // The venue codes of the markets whose lines are never a company's main one.
     public static readonly IReadOnlyList<string> NeverPresentingCodes =
     [
@@ -1039,7 +1049,10 @@ public static class EquityMarketCatalog
             DelayedTradeSource: null,
             DelayedTradeLocationCode: null,
             FirdsAuthority: null
-        );
+        )
+        {
+            PreferredShareNeverPresents = true,
+        };
 
     private static EquityMarket Indian(string code, string name, string mic, string suffix) =>
         new(

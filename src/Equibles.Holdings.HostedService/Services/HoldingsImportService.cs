@@ -33,7 +33,7 @@ using static Equibles.Holdings.HostedService.Services.HoldingsParsingHelper;
 namespace Equibles.Holdings.HostedService.Services;
 
 [Service]
-public class HoldingsImportService
+public partial class HoldingsImportService
 {
     private const string AccessionNumberColumn = "ACCESSION_NUMBER";
 
@@ -115,7 +115,41 @@ public class HoldingsImportService
         );
     }
 
+    private sealed class LateIdentityDrift : Exception { }
+
     private async Task<ImportResult> ImportDataSetCore(
+        ZipArchive archive,
+        DateOnly minReportDate,
+        TimeSpan batchPause,
+        Parsed13FFiling confirmedZeroRestatement,
+        string dataSetFileName,
+        CancellationToken cancellationToken
+    )
+    {
+        // A series may be replaced with a different row at the same version. Rebuild the
+        // complete capture once. Persistent drift stays retryable through ordinary recovery.
+        for (var attempt = 0; ; attempt++)
+        {
+            try
+            {
+                return await ImportCaptured(
+                    archive,
+                    minReportDate,
+                    batchPause,
+                    confirmedZeroRestatement,
+                    dataSetFileName,
+                    cancellationToken
+                );
+            }
+            catch (LateIdentityDrift)
+            {
+                if (attempt != 0)
+                    return new ImportResult(1, IsComplete: false);
+            }
+        }
+    }
+
+    private async Task<ImportResult> ImportCaptured(
         ZipArchive archive,
         DateOnly minReportDate,
         TimeSpan batchPause,
@@ -199,7 +233,8 @@ public class HoldingsImportService
                 submissionCount,
                 IsComplete: false,
                 InsertedHoldings: holdingsResult.Inserted,
-                ConflictedFilings: holdingsResult.ConflictedAccessions
+                ConflictedFilings: holdingsResult.ConflictedAccessions,
+                VacatedDates: holdingsResult.VacatedDates
             );
         }
         await SyncFilingSummaries(context, cancellationToken);
@@ -210,8 +245,12 @@ public class HoldingsImportService
             submissionCount,
             IsComplete: true,
             InsertedHoldings: holdingsResult.Inserted,
-            ConflictedFilings: holdingsResult.ConflictedAccessions
-        );
+            ConflictedFilings: holdingsResult.ConflictedAccessions,
+            VacatedDates: holdingsResult.VacatedDates
+        )
+        {
+            IntentionalExclusion = context.IntentionalExclusion,
+        };
     }
 
     private async Task RecordFiledSubmissions(
@@ -378,7 +417,7 @@ public class HoldingsImportService
             await _bus.Publish(new Filings13FImported(reportDate, count), cancellationToken);
         }
 
-        _logger.LogInformation(
+        _logger.LogDebug(
             "Published Filings13FImported for {Quarters} distinct quarter(s)",
             byQuarter.Count
         );
@@ -427,7 +466,7 @@ public class HoldingsImportService
             return false;
         }
 
-        _logger.LogInformation("Found {Count} submissions", submissions.Count);
+        _logger.LogDebug("Found {Count} submissions", submissions.Count);
         context.Submissions = submissions;
         return true;
     }
@@ -693,7 +732,7 @@ public class HoldingsImportService
             }
         }
 
-        _logger.LogInformation("Parsed {Count} summary pages with declared totals", parsed);
+        _logger.LogDebug("Parsed {Count} summary pages with declared totals", parsed);
     }
 
     private async Task<bool> ParseCoverPages(
@@ -711,7 +750,7 @@ public class HoldingsImportService
             context.Submissions
         );
 
-        _logger.LogInformation("Parsed {Count} cover pages", coverPages.Count);
+        _logger.LogDebug("Parsed {Count} cover pages", coverPages.Count);
         context.CoverPages = coverPages;
         return true;
     }
@@ -813,7 +852,7 @@ public class HoldingsImportService
             }
         }
 
-        _logger.LogInformation("Found {Count} unique CUSIPs in INFOTABLE", uniqueCusips.Count);
+        _logger.LogDebug("Found {Count} unique CUSIPs in INFOTABLE", uniqueCusips.Count);
 
         using var scope = _scopeFactory.CreateScope();
         EquityIssuerRepository stockRepo =
@@ -838,7 +877,6 @@ public class HoldingsImportService
                         )
                     )
                     .Select(nativeListing => nativeListing.Ticker)
-                    .ToList()
                     .Any(ticker => _workerOptions.TickersToSync.Contains(ticker))
             );
         }
@@ -866,7 +904,7 @@ public class HoldingsImportService
         var cusipAliases = claims.Aliases;
         var listedCusips = claims.Listed;
 
-        _logger.LogInformation(
+        _logger.LogDebug(
             "Mapped {Count} CUSIPs to tracked stocks ({AliasCount} retired aliases, {ListedCount} secondary listings, out of {Total} in data set)",
             cusipMapping.Count,
             cusipAliases.Count,
@@ -900,6 +938,17 @@ public class HoldingsImportService
 
         context.CusipMapping = cusipMapping;
         var mappedStockIds = cusipMapping.Values.Select(t => t.CommonStockId).Distinct().ToList();
+        if (EnforcesLatePositions || context.RecordOnly)
+        {
+            var db = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
+            context.Watches = await LateWatch.Load(db, mappedStockIds, cancellationToken);
+            context.WatchedIssuers = context.Watches.Values.Select(w => w.IssuerId).ToHashSet();
+            context.LiveNumbers = context
+                .Watches.Values.SelectMany(w =>
+                    w.Numbers().Select(number => (Watch: w, Number: number))
+                )
+                .ToLookup(pair => (pair.Watch.IssuerId, pair.Number), pair => pair.Watch);
+        }
         context.IssuerSizes = await LoadIssuerSizes(stockRepo, mappedStockIds, cancellationToken);
         var tickerIdentities = await stockRepo
             .GetByIds(mappedStockIds)
@@ -994,7 +1043,7 @@ public class HoldingsImportService
             cancellationToken
         );
 
-        _logger.LogInformation(
+        _logger.LogDebug(
             "Read stored closing prices for {Found}/{Requested} (stock, date) pairs",
             context.StockPrices.Count,
             requests.Count
@@ -1027,7 +1076,7 @@ public class HoldingsImportService
             cancellationToken
         );
 
-        _logger.LogInformation(
+        _logger.LogDebug(
             "Loaded {Splits} split(s) across {Stocks} stock(s) for share-basis restatement",
             splits.Count,
             context.StockSplits.Count
@@ -1259,7 +1308,7 @@ public class HoldingsImportService
 
         await holderRepo.SaveChanges();
 
-        _logger.LogInformation("Upserted {Count} institutional holders", cikToHolderId.Count);
+        _logger.LogDebug("Upserted {Count} institutional holders", cikToHolderId.Count);
         context.CikToHolderId = cikToHolderId;
     }
 
@@ -1550,7 +1599,7 @@ public class HoldingsImportService
         }
 
         context.OtherManagers = managers;
-        _logger.LogInformation("Parsed other-manager mappings for {Count} filings", managers.Count);
+        _logger.LogDebug("Parsed other-manager mappings for {Count} filings", managers.Count);
     }
 
     /// <summary>
@@ -1605,7 +1654,7 @@ public class HoldingsImportService
             pair => pair.Value.OrderBy(item => item.Sort).Select(item => item.Identity).ToList(),
             StringComparer.OrdinalIgnoreCase
         );
-        _logger.LogInformation(
+        _logger.LogDebug(
             "Parsed cover-page other-manager lists for {Count} filings",
             context.CoverPageOtherManagers.Count
         );
@@ -1809,7 +1858,8 @@ public class HoldingsImportService
                     .Where(m => staleIds.Contains(m.Id))
                     .ExecuteDeleteAsync(cancellationToken);
 
-        _logger.LogInformation(
+        _logger.Log(
+            removed > 0 ? LogLevel.Information : LogLevel.Debug,
             "Stored {Count} other-manager row(s) across {Filings} filing(s), removing {Removed} stale row(s)",
             deduped.Count,
             accessions.Count,
@@ -1864,7 +1914,17 @@ public class HoldingsImportService
             );
         var deleted = 0;
         if (filingType == FilingType.Form13F)
+        {
+            if (
+                EnforcesLatePositions
+                && TryParseDateOnly(context.Submissions[accession].FilingDate, out var filed)
+            )
+                existing = existing.Where(h =>
+                    h.FilingDate < filed
+                    || (h.FilingDate == filed && string.Compare(h.AccessionNumber, accession) <= 0)
+                );
             deleted = await existing.ExecuteDeleteAsync(cancellationToken);
+        }
         else if (context.ScheduleAccessionTargets.TryGetValue(accession, out var targets))
             foreach (var target in targets)
                 deleted += await existing
@@ -1937,6 +1997,7 @@ public class HoldingsImportService
         var totalDuplicates = 0;
         var totalPending = 0;
         var conflictedAccessions = new List<string>();
+        var vacatedDates = new HashSet<DateOnly>();
         var skippedStaleParent = false;
         string currentAccession = null;
 
@@ -1993,6 +2054,7 @@ public class HoldingsImportService
                     cancellationToken
                 );
                 skippedStaleParent |= flushed.SkippedStaleParent;
+                vacatedDates.UnionWith(flushed.VacatedDates);
                 if (flushed.Conflicted)
                     conflictedAccessions.Add(emptyAccession);
             }
@@ -2033,6 +2095,7 @@ public class HoldingsImportService
                     totalDuplicates += flushed.Duplicates;
                     totalPending += flushed.Pending;
                     skippedStaleParent |= flushed.SkippedStaleParent;
+                    vacatedDates.UnionWith(flushed.VacatedDates);
                     if (flushed.Conflicted)
                         conflictedAccessions.Add(currentAccession);
                     bufferedRows.Clear();
@@ -2076,6 +2139,9 @@ public class HoldingsImportService
                         Holding = holding,
                         ManagerEntry = managerEntry,
                         ReportedValue = reportedValue,
+                        Source = context.WatchedIssuers.Contains(holding.EquityIssuerId)
+                            ? LateSourcePart.Read(row, context)
+                            : null,
                     }
                 );
             }
@@ -2092,6 +2158,7 @@ public class HoldingsImportService
                 totalDuplicates += flushed.Duplicates;
                 totalPending += flushed.Pending;
                 skippedStaleParent |= flushed.SkippedStaleParent;
+                vacatedDates.UnionWith(flushed.VacatedDates);
                 if (flushed.Conflicted)
                     conflictedAccessions.Add(currentAccession);
                 bufferedRows.Clear();
@@ -2110,13 +2177,19 @@ public class HoldingsImportService
         LogValueBasisAudit(context);
         await FlushUnmappedCusips(context, cancellationToken);
 
-        return new HoldingsStreamResult(totalInserted, skippedStaleParent, conflictedAccessions);
+        return new HoldingsStreamResult(
+            totalInserted,
+            skippedStaleParent,
+            conflictedAccessions,
+            vacatedDates.OrderBy(date => date).ToList()
+        );
     }
 
     private readonly record struct HoldingsStreamResult(
         int Inserted,
         bool SkippedStaleParent,
-        IReadOnlyList<string> ConflictedAccessions
+        IReadOnlyList<string> ConflictedAccessions,
+        IReadOnlyList<DateOnly> VacatedDates
     );
 
     // Runs the per-filing share-count repair over one accession's buffered rows,
@@ -2128,7 +2201,8 @@ public class HoldingsImportService
         int Duplicates,
         int Pending,
         bool SkippedStaleParent,
-        bool Conflicted
+        bool Conflicted,
+        IReadOnlyList<DateOnly> VacatedDates
     )> RepairMergeAndFlush(
         string accession,
         List<BufferedHoldingRow> bufferedRows,
@@ -2138,7 +2212,7 @@ public class HoldingsImportService
     {
         // An interrupted import of this archive already committed the filing.
         if (context.Checkpoint?.Committed.Contains(accession) == true)
-            return (0, 0, 0, false, false);
+            return (0, 0, 0, false, false, []);
 
         // Preserve source identity before repair can remove an unpriceable source leg.
         // Identity-only copies also validate groups with no surviving writable rows.
@@ -2170,18 +2244,13 @@ public class HoldingsImportService
                 group => group.Key,
                 group => group.Select(row => row.Cusip).ToHashSet(StringComparer.OrdinalIgnoreCase)
             );
-        var splitBasisInputs = await LoadSplitBasisInputs(
+        var late = Separate(bufferedRows, context);
+        var splitBasisCorrections = await RepairSource(
             accession,
             bufferedRows,
+            late,
             context,
             cancellationToken
-        );
-        var splitBasisCorrections = RepairFiling(
-            accession,
-            bufferedRows,
-            context,
-            _logger,
-            splitBasisInputs
         );
 
         var holdingsMap = new Dictionary<string, InstitutionalHolding>();
@@ -2207,6 +2276,7 @@ public class HoldingsImportService
             flushResult = await HoldingsBatchPacer.Complete(
                 FlushBatch(
                     holdingsMap.Values.ToList(),
+                    late,
                     identityRows,
                     sourceCusips,
                     accession,
@@ -2232,10 +2302,17 @@ public class HoldingsImportService
                 accession,
                 conflict.Message
             );
-            return (0, duplicates, pending, false, true);
+            return (0, duplicates, pending, false, true, []);
         }
 
-        return (flushResult.Inserted, duplicates, pending, flushResult.SkippedStaleParent, false);
+        return (
+            flushResult.Inserted,
+            duplicates,
+            pending,
+            flushResult.SkippedStaleParent,
+            false,
+            flushResult.VacatedDates ?? []
+        );
     }
 
     // A duplicated or swapped share-count column is a property of the filing, never of one row,
@@ -2249,7 +2326,30 @@ public class HoldingsImportService
         SplitBasisInputs splitBasisInputs = null
     )
     {
-        if (Corrupt13FShareCountRepairer.IsSuspect(bufferedRows))
+        var duplicated = Corrupt13FShareCountRepairer.IsSuspect(bufferedRows);
+        var swapped =
+            !duplicated
+            && Swapped13FColumnRepairer.IsSuspect(
+                bufferedRows,
+                holding => FilingBasisPrice(holding, context)
+            );
+        // Both columns are diagnosed over the whole filing. A suspect old count cannot
+        // validate itself with a price-derived repair, or pass untested without a price.
+        if (context.Watches.Count != 0)
+        {
+            foreach (var row in bufferedRows.Where(row => row.IsLateNumber))
+                row.UnreliableCount =
+                    (duplicated && Corrupt13FShareCountRepairer.IsDuplicatedRow(row))
+                    || (
+                        swapped
+                        && Swapped13FColumnRepairer.NeedsSwap(
+                            row,
+                            holding => FilingBasisPrice(holding, context)
+                        )
+                    );
+            bufferedRows.RemoveAll(row => row.IsLateNumber);
+        }
+        if (duplicated)
         {
             var outcome = Corrupt13FShareCountRepairer.Repair(
                 bufferedRows,
@@ -2264,12 +2364,7 @@ public class HoldingsImportService
                 outcome.DroppedRows
             );
         }
-        else if (
-            Swapped13FColumnRepairer.IsSuspect(
-                bufferedRows,
-                holding => FilingBasisPrice(holding, context)
-            )
-        )
+        else if (swapped)
         {
             var repaired = Swapped13FColumnRepairer.Repair(
                 bufferedRows,
@@ -2374,6 +2469,7 @@ public class HoldingsImportService
         var candidates = new List<(InstitutionalHolding Position, decimal Factor, decimal Price)>();
         foreach (
             var position in bufferedRows
+                .Where(row => !row.IsLateNumber)
                 .Select(row => row.Holding)
                 .Where(SplitBasisShareCountRepairer.MayClassify)
                 .GroupBy(BuildHoldingKey)
@@ -2840,10 +2936,15 @@ public class HoldingsImportService
             ? shareCountFactor * closePrice
             : null;
 
-    private readonly record struct HoldingsFlushResult(int Inserted, bool SkippedStaleParent);
+    private readonly record struct HoldingsFlushResult(
+        int Inserted,
+        bool SkippedStaleParent,
+        IReadOnlyList<DateOnly> VacatedDates = null
+    );
 
     private async Task<HoldingsFlushResult> FlushBatch(
         List<InstitutionalHolding> holdings,
+        LateBatch late,
         Dictionary<string, InstitutionalHolding> identityRows,
         Dictionary<string, HashSet<string>> sourceCusips,
         string accession,
@@ -2935,7 +3036,123 @@ public class HoldingsImportService
             """,
             cancellationToken
         );
-        await ValidateCapturedCusipMapping(dbContext, sourceCusips, context, cancellationToken);
+        var enforce = EnforcesLatePositions && filingType == FilingType.Form13F;
+        await ValidateCapturedCusipMapping(
+            dbContext,
+            sourceCusips,
+            context,
+            cancellationToken,
+            enforce
+        );
+        List<LateCusipPosition> decisions = [];
+        if (enforce)
+        {
+            TryParseDateOnly(submission.FilingDate, out var filed);
+            var book = await LatePositionBook.Read(
+                dbContext,
+                submission.Cik,
+                reportDate,
+                accession,
+                cancellationToken
+            );
+            var replacement = book.Any(p =>
+                p.IsApplied && !p.IsAddition && LatePositionBook.Later(p, filed, accession)
+            );
+            if (
+                replacement
+                || book.Any(p =>
+                    p.AccessionNumber == accession
+                    && p.IsApplied
+                    && p.SupersededBy != null
+                    && p.SupersededBy != accession
+                    && p.SupersededByAddition == false
+                )
+            )
+            {
+                context.IntentionalExclusion = true;
+                // The filing that replaced this one speaks for its own quarter alone.
+                if (vacatedDates.Count > 0)
+                {
+                    await DeleteRowsOutsideReportPeriod(
+                        dbContext,
+                        holderId,
+                        accession,
+                        reportDate,
+                        vacatedDates,
+                        cancellationToken
+                    );
+                    await RefreshFilingSummaries(
+                        dbContext,
+                        vacatedDates.Select(date => (holderId, date, filingType)).ToHashSet(),
+                        context,
+                        cancellationToken
+                    );
+                    await MarkVacatedQuartersDirty(dbContext, vacatedDates, cancellationToken);
+                }
+                await RecordCommitted(dbContext, accession, context, cancellationToken);
+                await transaction.CommitAsync(cancellationToken);
+                return new HoldingsFlushResult(0, SkippedStaleParent: false, vacatedDates);
+            }
+            decisions = await JudgeLate(
+                dbContext,
+                late,
+                context,
+                safeHoldings,
+                true,
+                cancellationToken
+            );
+            var addition = IsNewHoldingsAmendment(accession, context);
+            // An addition that published nothing cannot protect the key. Check actual owners
+            // even for a live-only addition whose fully read quarter needed no evidence row.
+            var affected = decisions
+                .Where(p => p.IsLate)
+                .Select(p => p.EquityIssuerId)
+                .Concat(
+                    book.Where(p =>
+                            p.IsApplied
+                            && (
+                                p.AccessionNumber == accession
+                                || (p.IsAddition && LatePositionBook.Later(p, filed, accession))
+                            )
+                        )
+                        .Select(p => p.EquityIssuerId)
+                )
+                .Distinct()
+                .ToList();
+            if (affected.Count != 0)
+            {
+                await PrepareLateReplay(
+                    dbContext,
+                    holderId,
+                    reportDate,
+                    accession,
+                    filed,
+                    addition,
+                    affected,
+                    book,
+                    decisions,
+                    safeHoldings,
+                    identityRows,
+                    sourceCusips,
+                    cancellationToken
+                );
+                context.IntentionalExclusion |= safeHoldings.Count == 0;
+            }
+            var published = safeHoldings
+                .Where(LateWatch.Outright)
+                .Select(h => h.EquityIssuerId)
+                .ToHashSet();
+            LatePositionBook.Store(
+                dbContext,
+                book,
+                decisions,
+                accession,
+                filed,
+                addition,
+                published,
+                true
+            );
+        }
         var writableKeys = safeHoldings.Select(BuildHoldingKey).ToHashSet(StringComparer.Ordinal);
         var retiredDuplicates = await PreserveStoredObservationKeys(
             dbContext,
@@ -2949,7 +3166,16 @@ public class HoldingsImportService
             var identity = identityRows[BuildHoldingKey(row)];
             row.Cusip = identity.Cusip;
             row.ListedTicker = identity.ListedTicker;
+            if (decisions.Count != 0 && row.ShareType == ShareType.Shares && row.OptionType == null)
+                foreach (
+                    var part in decisions.Where(p =>
+                        p.EquityIssuerId == row.EquityIssuerId && p.StoredCusip == row.Cusip
+                    )
+                )
+                    part.ListedTicker = row.ListedTicker;
         }
+        if (enforce)
+            await dbContext.SaveChangesAsync(cancellationToken);
         if (retiredDuplicates.Count > 0)
         {
             var retired = await dbContext
@@ -2987,7 +3213,7 @@ public class HoldingsImportService
             await MarkVacatedQuartersDirty(dbContext, vacatedDates, cancellationToken);
             await RecordCommitted(dbContext, accession, context, cancellationToken);
             await transaction.CommitAsync(cancellationToken);
-            return new HoldingsFlushResult(0, SkippedStaleParent: false);
+            return new HoldingsFlushResult(0, SkippedStaleParent: false, vacatedDates);
         }
 
         // PostgreSQL takes a KEY SHARE lock on each issuer while checking the holding FK.
@@ -3095,7 +3321,11 @@ public class HoldingsImportService
         if (transaction != null)
             await transaction.CommitAsync(cancellationToken);
 
-        return new HoldingsFlushResult(safeHoldings.Count, SkippedStaleParent: skipped > 0);
+        return new HoldingsFlushResult(
+            safeHoldings.Count,
+            SkippedStaleParent: skipped > 0,
+            vacatedDates
+        );
     }
 
     // Inside the accession's own transaction, so every recorded accession is a committed one.
@@ -3226,7 +3456,8 @@ public class HoldingsImportService
         EquiblesFinancialDbContext dbContext,
         Dictionary<string, HashSet<string>> sourceGroups,
         ImportContext context,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        bool enforce
     )
     {
         var sourceCusips = sourceGroups
@@ -3249,15 +3480,34 @@ public class HoldingsImportService
             cancellationToken
         );
         var current = CusipResolution.Resolve(claims, []);
+        if (enforce && (claims.Aliases.Count != 0 || cusips.Any(context.Watches.ContainsKey)))
+        {
+            var owners = cusips
+                .Select(c => context.CusipMapping[c].CommonStockId)
+                .Distinct()
+                .ToList();
+            var now = await LateWatch.Load(dbContext, owners, cancellationToken);
+            foreach (var cusip in cusips)
+            {
+                var captured = context.Watches.GetValueOrDefault(cusip);
+                var actual = now.GetValueOrDefault(cusip);
+                if (captured == null ? actual != null : !captured.Same(actual))
+                    throw new LateIdentityDrift();
+            }
+        }
         foreach (var cusip in cusips)
             if (
                 !current.TryGetValue(cusip, out var target)
                 || !context.CusipMapping.TryGetValue(cusip, out var captured)
                 || target != captured
             )
+            {
+                if (enforce)
+                    throw new LateIdentityDrift();
                 throw new HoldingObservationConflictException(
                     $"CUSIP {cusip} changed or lost its resolved security during import; retry with a fresh source mapping."
                 );
+            }
     }
 
     private sealed record IssuerConvergenceIdentity(
@@ -3660,7 +3910,7 @@ public class HoldingsImportService
         );
         var synced = await RefreshFilingSummaries(dbContext, affected, context, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
-        _logger.LogInformation(
+        _logger.LogDebug(
             "Synced {Count} filing summaries across {Pairs} (holder, quarter) pair(s)",
             synced,
             affected.Count

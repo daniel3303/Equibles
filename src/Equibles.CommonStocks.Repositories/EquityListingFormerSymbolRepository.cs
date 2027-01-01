@@ -1,5 +1,6 @@
 using Equibles.CommonStocks.Data.Models;
 using Equibles.Data;
+using Microsoft.EntityFrameworkCore.Storage;
 
 namespace Equibles.CommonStocks.Repositories;
 
@@ -10,4 +11,7 @@ public class EquityListingFormerSymbolRepository : BaseRepository<EquityListingF
 
     public IQueryable<EquityListingFormerSymbol> GetBySource(string evidenceSource) =>
         GetAll().Where(former => former.EvidenceSource == evidenceSource);
+
+    public Task<IDbContextTransaction> BeginTransaction(CancellationToken cancellationToken) =>
+        DbContext.Database.BeginTransactionAsync(cancellationToken);
 }

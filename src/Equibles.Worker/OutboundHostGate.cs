@@ -23,15 +23,24 @@ public sealed class OutboundHostGate
 {
     private readonly OutboundHostGateOptions _options;
     private readonly ILogger<OutboundHostGate> _logger;
+    private readonly TimeProvider _timeProvider;
     private readonly ConcurrentDictionary<string, HostState> _hosts = new();
 
     public OutboundHostGate(
         IOptions<OutboundHostGateOptions> options,
         ILogger<OutboundHostGate> logger
     )
+        : this(options, logger, TimeProvider.System) { }
+
+    public OutboundHostGate(
+        IOptions<OutboundHostGateOptions> options,
+        ILogger<OutboundHostGate> logger,
+        TimeProvider timeProvider
+    )
     {
         _options = options.Value;
         _logger = logger;
+        _timeProvider = timeProvider;
     }
 
     /// <summary>
@@ -58,11 +67,18 @@ public sealed class OutboundHostGate
             var minInterval = TimeSpan.FromMilliseconds(
                 Math.Max(0, _options.MinIntervalMilliseconds)
             );
-            var elapsed = DateTimeOffset.UtcNow - state.LastRequest;
+            var elapsed = _timeProvider.GetUtcNow() - state.LastRequest;
             if (elapsed < minInterval)
-                await Task.Delay(minInterval - elapsed, cancellationToken);
+            {
+                await Task.Delay(minInterval - elapsed, _timeProvider, cancellationToken);
 
-            state.LastRequest = DateTimeOffset.UtcNow;
+                // Re-check before advancing LastRequest: an in-flight caller on the same domain
+                // can record a cooldown during the throttle delay, and a refused turn must not
+                // push back the next allowed request once cooldown expires.
+                ThrowIfCoolingDown(key, state);
+            }
+
+            state.LastRequest = _timeProvider.GetUtcNow();
         }
         finally
         {
@@ -80,7 +96,7 @@ public sealed class OutboundHostGate
         var state = _hosts.GetOrAdd(key, _ => new HostState());
         var until = Extend(
             state,
-            DateTimeOffset.UtcNow.AddMinutes(Math.Max(1, _options.CooldownMinutes))
+            _timeProvider.GetUtcNow().AddMinutes(Math.Max(1, _options.CooldownMinutes))
         );
         _logger.LogWarning(
             "Outbound host {Host} rate-limited us; cooling down until {Until:u}",
@@ -97,7 +113,7 @@ public sealed class OutboundHostGate
     public void ParkUntil(string url, DateTimeOffset until)
     {
         var key = HostKey(url);
-        if (key == null || until <= DateTimeOffset.UtcNow)
+        if (key == null || until <= _timeProvider.GetUtcNow())
             return;
 
         var state = _hosts.GetOrAdd(key, _ => new HostState());
@@ -115,8 +131,8 @@ public sealed class OutboundHostGate
         var key = HostKey(url);
         return key != null
             && _hosts.TryGetValue(key, out var state)
-            && state.CooldownUntil is { } until
-            && DateTimeOffset.UtcNow < until;
+            && ReadCooldownUntil(state) is { } until
+            && _timeProvider.GetUtcNow() < until;
     }
 
     // Under the host's lock, so a concurrent call can never replace a later end with an earlier one.
@@ -130,9 +146,16 @@ public sealed class OutboundHostGate
         }
     }
 
-    private static void ThrowIfCoolingDown(string key, HostState state)
+    // DateTimeOffset? is larger than a machine word, so read under CooldownLock to prevent torn reads.
+    private static DateTimeOffset? ReadCooldownUntil(HostState state)
     {
-        if (state.CooldownUntil is { } until && DateTimeOffset.UtcNow < until)
+        lock (state.CooldownLock)
+            return state.CooldownUntil;
+    }
+
+    private void ThrowIfCoolingDown(string key, HostState state)
+    {
+        if (ReadCooldownUntil(state) is { } until && _timeProvider.GetUtcNow() < until)
             throw new HostCoolingDownException(key, until);
     }
 

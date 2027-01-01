@@ -23,6 +23,9 @@ internal class PinnedSchemaTestMappings : IModuleConfiguration
     {
         builder.Entity<EquityIssuer>().Ignore(issuer => issuer.NameAliases);
 
+        // Added by AddFilingRegistrantRole.
+        builder.Entity<EquityIssuer>().Ignore(issuer => issuer.FilesAsCoRegistrant);
+
         // Added by 20261022224629_AddIssuerSecRegistrantProfile.
         builder.Entity<EquityIssuer>().Ignore(issuer => issuer.StateOfIncorporation);
         builder.Entity<EquityIssuer>().Ignore(issuer => issuer.BusinessStateOrCountry);
@@ -100,6 +103,9 @@ internal class PinnedSchemaTestMappings : IModuleConfiguration
         builder.Entity<StockSplit>().Ignore(split => split.PerShareEvidence);
         builder.Entity<StockSplit>().Ignore(split => split.PerShareEvidenceAsOf);
         builder.Entity<StockSplit>().Ignore(split => split.PerShareEvidenceTime);
+
+        // Added by StockSplitDepositaryRatioOnly.
+        builder.Entity<StockSplit>().Ignore(split => split.DepositaryRatioOnly);
 
         // Added by 20261223171937_StockSplitPriceHistoryEvidence.
         builder.Entity<StockSplit>().Ignore(split => split.PriceHistoryEvidence);

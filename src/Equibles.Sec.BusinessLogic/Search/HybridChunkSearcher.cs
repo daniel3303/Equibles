@@ -131,7 +131,7 @@ public partial class HybridChunkSearcher
     // its completed rounds validated, so a non-empty answer can still be incomplete.
     // fundSeriesId names the one fund the search is about: its own parts of the filings come first,
     // then what is left without its siblings' parts.
-    public async Task<ChunkSearchOutcome> SearchDetailed(
+    public Task<ChunkSearchOutcome> SearchDetailed(
         string query,
         int maxResults,
         string ticker = null,
@@ -145,9 +145,169 @@ public partial class HybridChunkSearcher
         SearchMatch match = SearchMatch.Ranked,
         string fundSeriesId = null,
         CancellationToken cancellationToken = default
+    ) =>
+        SearchDetailedWithVector(
+            query,
+            new QueryVector(_embeddingClient, query),
+            maxResults,
+            ticker,
+            excludeTickers,
+            documentId,
+            documentTypes,
+            maxResultsPerCompany,
+            startDate,
+            endDate,
+            disjunctiveFallback,
+            match,
+            fundSeriesId,
+            cancellationToken
+        );
+
+    // Searches up to several companies sequentially in caller-requested order, reusing one query
+    // embedding and one shared wall-clock budget. Running the proven single-company path per target
+    // avoids crowding a dominant filer into a shared candidate pool and preserves exact venue, fund,
+    // vector, and scoped-fallback behavior without introducing multi-ticker query plans.
+    public virtual async Task<List<CompanySearchResult>> SearchByCompaniesDetailed(
+        string query,
+        IReadOnlyList<CompanySearchTarget> targets,
+        int maxResultsPerCompany,
+        IReadOnlyCollection<DocumentType> documentTypes = null,
+        DateOnly? startDate = null,
+        DateOnly? endDate = null,
+        bool disjunctiveFallback = false,
+        SearchMatch match = SearchMatch.Ranked,
+        CancellationToken cancellationToken = default
     )
     {
+        if (targets == null || targets.Count == 0)
+            return [];
+
         var queryVector = new QueryVector(_embeddingClient, query);
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        if (_options.MultiCompanySearchTimeoutSeconds > 0)
+            budget.CancelAfter(TimeSpan.FromSeconds(_options.MultiCompanySearchTimeoutSeconds));
+
+        var results = new List<CompanySearchResult>(targets.Count);
+        foreach (var target in targets)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (budget.IsCancellationRequested)
+            {
+                results.Add(
+                    new CompanySearchResult(
+                        target.Ticker,
+                        [],
+                        Incomplete: true,
+                        TimedOut: true,
+                        Unread: false
+                    )
+                );
+                continue;
+            }
+
+            try
+            {
+                var outcome = await SearchDetailedWithVector(
+                    query,
+                    queryVector,
+                    maxResultsPerCompany,
+                    target.Ticker,
+                    excludeTickers: null,
+                    documentId: null,
+                    documentTypes,
+                    maxResultsPerCompany: 0,
+                    startDate,
+                    endDate,
+                    disjunctiveFallback,
+                    match,
+                    target.FundSeriesId,
+                    budget.Token
+                );
+                results.Add(
+                    new CompanySearchResult(
+                        target.Ticker,
+                        outcome.Chunks,
+                        outcome.Incomplete,
+                        TimedOut: false,
+                        outcome.Unread
+                    )
+                );
+            }
+            catch (ChunkSearchTimeoutException exception)
+            {
+                _logger.LogWarning(
+                    exception,
+                    "Multi-company search timed out on {Ticker}",
+                    target.Ticker
+                );
+                var partial = exception.PartialResults is { Count: > 0 }
+                    ? exception
+                        .PartialResults.DistinctBy(chunk => chunk.Id)
+                        .Take(maxResultsPerCompany)
+                        .ToList()
+                    : [];
+                results.Add(
+                    new CompanySearchResult(
+                        target.Ticker,
+                        partial,
+                        Incomplete: true,
+                        TimedOut: true,
+                        Unread: false
+                    )
+                );
+            }
+            catch (FundPassagesUnreadException exception)
+            {
+                _logger.LogWarning(
+                    exception,
+                    "Multi-company search could not read fund passages for {Ticker}",
+                    target.Ticker
+                );
+                results.Add(
+                    new CompanySearchResult(
+                        target.Ticker,
+                        [],
+                        Incomplete: true,
+                        TimedOut: false,
+                        Unread: true
+                    )
+                );
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                results.Add(
+                    new CompanySearchResult(
+                        target.Ticker,
+                        [],
+                        Incomplete: true,
+                        TimedOut: true,
+                        Unread: false
+                    )
+                );
+            }
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        return results;
+    }
+
+    private async Task<ChunkSearchOutcome> SearchDetailedWithVector(
+        string query,
+        QueryVector queryVector,
+        int maxResults,
+        string ticker,
+        IReadOnlyCollection<string> excludeTickers,
+        Guid? documentId,
+        IReadOnlyCollection<DocumentType> documentTypes,
+        int maxResultsPerCompany,
+        DateOnly? startDate,
+        DateOnly? endDate,
+        bool disjunctiveFallback,
+        SearchMatch match,
+        string fundSeriesId,
+        CancellationToken cancellationToken
+    )
+    {
         if (string.IsNullOrWhiteSpace(fundSeriesId) || _fundPassages == null)
             return await SearchIn(fund: null, cancellationToken);
 
@@ -227,23 +387,48 @@ public partial class HybridChunkSearcher
         {
             using var ownBudget = CancellationTokenSource.CreateLinkedTokenSource(budget.Token);
             ownBudget.CancelAfter(TimeSpan.FromSeconds(_options.FundSearchTimeoutSeconds / 2.0));
-            var own = await _fundPassages.OwnScope(
-                fundSeriesId,
-                documentId,
-                documentTypes,
-                startDate,
-                endDate,
-                ownBudget.Token
-            );
             var texts = new Dictionary<Guid, string>();
+            for (var reread = 0; ; reread++)
+            {
+                var own = await _fundPassages.OwnScope(
+                    fundSeriesId,
+                    documentId,
+                    documentTypes,
+                    startDate,
+                    endDate,
+                    ownBudget.Token
+                );
+                await LookThrough(own, texts, ownBudget.Token);
+                // The scope names its passages by id, so the looks could not find the ones that took
+                // the place of a passage replaced since.
+                if (
+                    own == null
+                    || reread == ChunkRankedScope.MaximumRereads
+                    || !await ChunkRankedScope.AnyRemoved(
+                        _chunkRepository.GetAll(),
+                        own.OwnChunkIds,
+                        ownBudget.Token
+                    )
+                )
+                    return;
+            }
+        }
+
+        async Task LookThrough(
+            FundPassageScope own,
+            Dictionary<Guid, string> texts,
+            CancellationToken token
+        )
+        {
             var anyOnly = new HashSet<Guid>();
+            List<Chunk> kept = [];
             for (var look = 1; own is { OwnChunkIds.Count: > 0 }; look++)
             {
                 var evidence = new FundSearchEvidence(query, match, anyOnly);
                 ChunkSearchOutcome found;
                 try
                 {
-                    found = await SearchIn(own, ownBudget.Token, evidence);
+                    found = await SearchIn(own, token, evidence);
                 }
                 catch (ChunkSearchTimeoutException exception)
                     when (match == SearchMatch.Phrase && exception.PartialResults.Count > 0)
@@ -264,18 +449,18 @@ public partial class HybridChunkSearcher
                     query,
                     evidence,
                     texts,
-                    ownBudget.Token,
+                    token,
                     cancellationToken
                 );
-                chunks = chunks
-                    .Concat(cut.Kept)
+                kept = kept.Concat(cut.Kept)
                     .DistinctBy(chunk => chunk.Id)
                     .Take(maxResults)
                     .ToList();
+                chunks = kept;
                 incomplete |= found.Incomplete;
                 unread |= cut.Unread;
                 if (
-                    chunks.Count == maxResults
+                    kept.Count == maxResults
                     || cut.Dropped.Count == 0
                     || found.Chunks.Count < maxResults
                 )
@@ -339,7 +524,8 @@ public partial class HybridChunkSearcher
         DateOnly? endDate,
         bool disjunctiveFallback,
         SearchMatch match,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        int rereads = 0
     )
     {
         if (match == SearchMatch.Phrase)
@@ -728,6 +914,32 @@ public partial class HybridChunkSearcher
         var fusedIds = RrfFusion.Fuse([bm25Ids, vectorIds], _options.RrfK).ToList();
 
         var fused = await MaterializeInOrder(fusedIds, bm25, cancellationToken);
+        // The vectors named a passage that was replaced before it was read, and the keyword passes ran
+        // before its document had the new ones. After a timeout nothing is searched again: the answer
+        // already says that it is incomplete, and the search keeps its bound under load.
+        if (
+            fused.Count < fusedIds.Count
+            && bm25Timeout == null
+            && rereads < ChunkRankedScope.MaximumRereads
+        )
+            return await SearchScope(
+                fund,
+                evidence,
+                query,
+                queryVector,
+                maxResults,
+                ticker,
+                excludeTickers,
+                documentId,
+                documentTypes,
+                maxResultsPerCompany,
+                startDate,
+                endDate,
+                disjunctiveFallback,
+                match,
+                cancellationToken,
+                rereads + 1
+            );
         return await ThrowIfEmptyAfterTimeout(Select(fused));
     }
 
@@ -918,7 +1130,7 @@ public partial class HybridChunkSearcher
                     return corpus;
                 }
             }
-            catch (Exception exception)
+            catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
             {
                 _logger.LogWarning(
                     exception,
@@ -927,11 +1139,15 @@ public partial class HybridChunkSearcher
             }
         }
 
+        cancellationToken.ThrowIfCancellationRequested();
+        if (semanticCts.IsCancellationRequested)
+            return [];
+
         try
         {
             return await RankPool(queryVector, bm25Pool, semanticCts.Token);
         }
-        catch (Exception exception)
+        catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
         {
             // Covers an embedding-server failure AND the SemanticTimeoutSeconds budget elapsing
             // (OperationCanceledException) — both degrade to the BM25 ranking we already have.

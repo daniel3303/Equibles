@@ -19,6 +19,26 @@ public partial class HolderListChangeRepository(EquiblesFinancialDbContext dbCon
     private static readonly string TriggerPattern =
         HolderListChangeKeys.TriggerPrefix.Replace("_", "\\_") + "%";
 
+    // Distinct from the legacy HolderListChange_ prefix so older binaries counting TriggerCount
+    // still see exactly 20 triggers. Requiring ALWAYS and encoding each trigger's OID and extended
+    // xmin ensures disabling, dropping, downgrading or re-enabling invalidates stale quarter memos.
+    internal const string QuarterFilersTriggerGeneration = """
+        (
+            SELECT CASE WHEN count(*) = 4 AND bool_and(t.tgenabled = 'A') THEN
+                string_agg(t.oid::text || ':' || (
+                    x.xmax - (x.xmax - t.xmin::text::bigint + 4294967296) % 4294967296
+                )::text, '/' ORDER BY t.tgname)
+            END
+            FROM pg_trigger t
+            CROSS JOIN (SELECT pg_snapshot_xmax(pg_current_snapshot())::text::bigint AS xmax) x
+            WHERE t.tgrelid = to_regclass('"InstitutionalFiling"') AND NOT t.tgisinternal
+                AND t.tgname IN ('QuarterFilersChange_InstitutionalFilingInsert',
+                    'QuarterFilersChange_InstitutionalFilingUpdate',
+                    'QuarterFilersChange_InstitutionalFilingDelete',
+                    'QuarterFilersChange_InstitutionalFilingTruncate')
+        )
+        """;
+
     /// <summary>
     /// Each key's digest, or null when the digests vouch for nothing: a database without every
     /// trigger enabled (a schema built without the migration, a disabled trigger, a non-Postgres
@@ -61,6 +81,13 @@ public partial class HolderListChangeRepository(EquiblesFinancialDbContext dbCon
                 """
                     + Stock13FQuarterSummaryRepository.PositionTriggerGeneration
                     + """
+                         AS generation) g WHERE g.generation IS NOT NULL
+                    UNION ALL
+                    SELECT {6} || g.generation, 1::bigint
+                    FROM (SELECT
+                    """
+                    + QuarterFilersTriggerGeneration
+                    + """
                      AS generation) g WHERE g.generation IS NOT NULL
                     """,
                 wanted,
@@ -68,7 +95,8 @@ public partial class HolderListChangeRepository(EquiblesFinancialDbContext dbCon
                 HolderListChangeKeys.Writer,
                 (long)HolderListChangeKeys.WriterLeaseSeconds,
                 laneTriggers?.Distinct(StringComparer.Ordinal).ToArray() ?? Array.Empty<string>(),
-                HolderListChangeKeys.PositionTriggerGeneration
+                HolderListChangeKeys.PositionTriggerGeneration,
+                HolderListChangeKeys.QuarterFilersTriggerGeneration
             )
             .ToListAsync(cancellationToken);
         var installed = rows.Where(row => row.Key == "").Sum(row => row.Weight);

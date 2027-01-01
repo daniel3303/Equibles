@@ -49,7 +49,7 @@ public class InsiderTradingPlanTools
         "Get the trading plans a company's directors and officers adopted or terminated, as its 10-Q and 10-K disclose them (periods ending on or after April 1, 2023), most recently filed first. Each row is one plan and one action: insider and title, adopted or terminated, Rule 10b5-1 plan or another written arrangement, adoption, termination and expiration dates, length in days, shares covered, and the report's description of its terms (which says whether it sells or buys). A plan is disclosed once, in the quarter it changed; it is the pre-arranged schedule, not the trades made under it (GetInsiderTransactions has those). '-' = not tagged in the report. documentId, when available, identifies the source filing."
     )]
     public Task<string> GetInsiderTradingPlans(
-        [Description("Stock ticker, e.g. AAPL")] string ticker,
+        [Description("Stock ticker, e.g. AAPL, or a US listing's ID")] string ticker,
         [Description("Plan rows to return (default 50; clamped to 1-500)")] int maxResults = 50,
         [Description("Earliest filing date, YYYY-MM-DD")] string fromDate = null,
         [Description("Latest filing date, YYYY-MM-DD")] string toDate = null,
@@ -59,9 +59,8 @@ public class InsiderTradingPlanTools
         return _runner.Execute(
             async () =>
             {
-                var (stock, stockError) = await _issuerRepository.ResolveByTickerIncludingDelisted(
-                    ticker
-                );
+                var (stock, stockError) =
+                    await _issuerRepository.ResolveCompanyHistoryIncludingDelisted(ticker);
                 if (stockError != null)
                     return McpToolExecutor.MarkTickerResolutionError(ticker, stockError);
 
@@ -143,7 +142,8 @@ public class InsiderTradingPlanTools
                 return result.ToString();
             },
             "GetInsiderTradingPlans",
-            $"ticker: {ticker}, fromDate: {fromDate}, toDate: {toDate}, offset: {offset}"
+            $"ticker: {ticker}, fromDate: {fromDate}, toDate: {toDate}, offset: {offset}",
+            lead: ListingIdLead.For(_issuerRepository, ticker)
         );
     }
 

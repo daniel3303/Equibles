@@ -204,6 +204,59 @@ public class CompanySyncServicePresentationChoiceTests : ParadeDbMcpTestBase
         issuer.Presentation.Listing.Ticker.Should().Be(presented);
     }
 
+    // A bare "Common" picks the presented line only where its symbol is one security's alone. One no listing has yet is;
+    // one a sibling retired under is not, nor one a sibling left, since the line SEC lists under it now is another.
+    [Theory]
+    [InlineData("not listed yet", "BEAT")]
+    [InlineData("retired sibling", "BEATX")]
+    [InlineData("left by a sibling", "BEATX")]
+    public async Task FiledWarrantPresentation_ProvenCommonTitle_NeedsASymbolOfItsOwn(
+        string state,
+        string presented
+    )
+    {
+        var existing = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Cik: "0001779372",
+            Ticker: "BEATW",
+            Name: "Heartbeam, Inc.",
+            SecondaryTickers: state switch
+            {
+                "not listed yet" => ["BEATX"],
+                "retired sibling" => ["BEATX", "BEAT", "BE-AT"],
+                _ => ["BEATX", "BEAT"],
+            }
+        );
+        var common = Registration(existing.Id, "BEAT", "Common");
+        var filing = CoverFilingSeed.Create(existing.Id, common.AccessionNumber, 29);
+        common.FullTitleDocumentId = filing.Id;
+        common.FullTitleXbrlContentId = filing.XbrlContentId;
+        DbContext.Add(existing);
+        DbContext.AddRange(Registration(existing.Id, "BEATW", "Warrant"), common, filing);
+        EquityListing Line(string ticker) =>
+            existing
+                .Securities.SelectMany(security => security.Listings)
+                .Single(listing => listing.Ticker == ticker);
+        if (state == "retired sibling")
+            Line("BE-AT").Active = false;
+        await DbContext.SaveChangesAsync();
+        if (state == "left by a sibling")
+        {
+            Line("BEAT").Ticker = "HBEAT";
+            await DbContext.SaveChangesAsync();
+        }
+
+        // The second sync sees the listing the first one added.
+        for (var sync = 0; sync < 2; sync++)
+        {
+            DbContext.ChangeTracker.Clear();
+            await BuildSut(["BEATW", "BEATX", "BEAT"]).SyncCompaniesFromSecApi();
+
+            await using var verify = Fixture.CreateDbContext();
+            var issuer = await verify.Set<EquityIssuer>().AsNoTracking().SingleAsync();
+            issuer.Presentation.Listing.Ticker.Should().Be(presented);
+        }
+    }
+
     private static IssuerSecurityRegistration Registration(
         Guid issuerId,
         string symbol,

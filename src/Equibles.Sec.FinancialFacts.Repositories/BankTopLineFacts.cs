@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using Equibles.Sec.FinancialFacts.Data;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
@@ -12,6 +13,46 @@ namespace Equibles.Sec.FinancialFacts.Repositories;
 /// </summary>
 public static class BankTopLineFacts
 {
+    /// <summary>What an issuer's filings prove of its sums, with the lines around its provision that the read also held.</summary>
+    /// <param name="Proof">
+    /// A proof that proves and withholds nothing for an ordinary bank, which can still have lines. It is
+    /// <see cref="BankSumProof.None"/> itself only where no filing states a positive sum either, so read its content
+    /// and never compare it with that object.
+    /// </param>
+    /// <param name="ProvisionLines">
+    /// Every fetched row under <see cref="BankProvisionLines.Tags"/>, as stored: a filing's disagreeing amounts all stay.
+    /// </param>
+    public sealed record ProofReading(
+        BankSumProof Proof,
+        IReadOnlyList<(string Tag, FinancialFact Fact)> ProvisionLines
+    )
+    {
+        private readonly Lazy<List<FinancialFact>> _completeSums = new(() => []);
+
+        internal ProofReading(
+            BankSumProof proof,
+            List<(string Tag, FinancialFact Fact)> facts,
+            IReadOnlyList<(string Tag, FinancialFact Fact)> provisionLines
+        )
+            : this(proof, provisionLines)
+        {
+            _completeSums = new(() => BankSumProof.CompleteSums(facts, proof));
+            InterestIncome =
+            [
+                .. facts
+                    .Where(line => line.Tag == BankTopLine.InterestIncomeTag)
+                    .Select(line => line.Fact),
+            ];
+        }
+
+        /// <summary>Every fetched row under <see cref="BankTopLine.InterestIncomeTag"/>.</summary>
+        internal IReadOnlyList<FinancialFact> InterestIncome { get; } = [];
+
+        /// <summary><see cref="BankSumProof.CompleteSums"/> over the same read, worked out when first asked for.</summary>
+        [JsonIgnore]
+        public IReadOnlyList<FinancialFact> CompleteSums => _completeSums.Value;
+    }
+
     public sealed record Components(
         List<FinancialFact> NetInterestIncome,
         List<FinancialFact> NoninterestIncome,
@@ -21,8 +62,89 @@ public static class BankTopLineFacts
         /// <summary>Whether the issuer states both parts of the sum, so that revenue can read it at all.</summary>
         public bool StatesBothParts => NetInterestIncome.Count > 0 && NoninterestIncome.Count > 0;
 
+        /// <summary>
+        /// Whether the issuer states the lines of some yearly measure (<see cref="ReadAnnualMeasures"/>): both parts of the
+        /// sum, or noninterest income beside an interest line that is already after the loan-loss provision.
+        /// </summary>
+        public bool StatesAnnualMeasures =>
+            StatesBothParts
+            || NoninterestIncome.Count > 0
+                && ProvisionLines.Any(line => line.Tag == BankProvisionLines.AfterProvisionTag);
+
         /// <summary>What the filings' other lines prove of the sums.</summary>
         public BankSumProof Proof { get; private init; } = BankSumProof.None;
+
+        /// <summary>
+        /// The rows of <see cref="ProofReading.ProvisionLines"/>. Only a load fills them, so parts put together by a
+        /// caller have none.
+        /// </summary>
+        [JsonIgnore]
+        public IReadOnlyList<(string Tag, FinancialFact Fact)> ProvisionLines
+        {
+            get;
+            private init;
+        } = [];
+
+        // Only a load has the lines around the sums, so parts put together by a caller prove no sum whole.
+        private ProofReading Reading { get; init; }
+
+        internal Components WithReading(ProofReading reading) =>
+            With(reading.Proof) with
+            {
+                ProvisionLines = reading.ProvisionLines,
+                Reading = reading,
+            };
+
+        /// <summary>Judges the bank's revenue tags one by one by these same lines.</summary>
+        public BankRevenueCandidates Judge(
+            IReadOnlyDictionary<Guid, FinancialConceptAliases.ConceptRef> concepts,
+            bool asOriginallyReported = false
+        ) => new(Proof, NetInterestIncome, NoninterestIncome, concepts, asOriginallyReported);
+
+        /// <summary>Classify canonical annual revenue against these already loaded filing components.</summary>
+        /// <param name="concepts">
+        /// The tag of each revenue concept. Given, a total beside a net interest tag that holds gross interest is
+        /// classified too, where its name allows the measure (<see cref="BankSumProof.StatedAnnualBasis"/>).
+        /// </param>
+        public Func<FinancialFact, BankRevenueBasis?> ReadAnnualBasis(
+            IReadOnlyDictionary<Guid, FinancialConceptAliases.ConceptRef> concepts = null
+        )
+        {
+            var classify = BankTopLine.ReadAnnualBasis(
+                NetInterestIncome,
+                NoninterestIncome,
+                InterestExpense
+            );
+            return concepts == null
+                ? classify
+                : annual => classify(annual) ?? Proof.StatedAnnualBasis(annual, concepts);
+        }
+
+        /// <summary>
+        /// What the filings prove of each annual total a reading shows, for growth and for windows over several years
+        /// (<see cref="BankAnnualMeasures"/>). It loads nothing.
+        /// </summary>
+        /// <param name="revenue">The revenue alias's rows as filed, before any reading replaced one.</param>
+        /// <param name="shown">Every row the reading shows, before a cut by date or number of rows.</param>
+        public BankAnnualMeasures ReadAnnualMeasures(
+            IReadOnlyDictionary<Guid, FinancialConceptAliases.ConceptRef> concepts,
+            IReadOnlyCollection<FinancialFact> revenue,
+            IReadOnlyCollection<FinancialFact> shown,
+            bool asOriginallyReported = false
+        ) =>
+            BankTopLine.ReadAnnualMeasures(
+                NetInterestIncome,
+                NoninterestIncome,
+                InterestExpense,
+                ProvisionLines,
+                Reading?.InterestIncome ?? [],
+                Proof,
+                Judge(concepts, asOriginallyReported),
+                concepts,
+                revenue,
+                shown,
+                asOriginallyReported
+            );
 
         /// <summary>
         /// The same parts with what the filings prove of them. A net interest figure that holds interest before
@@ -31,7 +153,17 @@ public static class BankTopLineFacts
         public Components With(BankSumProof proof) =>
             this with
             {
-                NetInterestIncome = NetInterestIncome.FindAll(f => !proof.HoldsGrossInterest(f)),
+                NetInterestIncome =
+                [
+                    .. NetInterestIncome
+                        .Select(proof.RevenueInterest)
+                        .OfType<FinancialFact>()
+                        .Where(f => !proof.HoldsGrossInterest(f)),
+                ],
+                NoninterestIncome =
+                [
+                    .. NoninterestIncome.Select(proof.RevenueNoninterest).OfType<FinancialFact>(),
+                ],
                 Proof = proof,
             };
 
@@ -39,26 +171,58 @@ public static class BankTopLineFacts
         public FinancialFact Confirm(
             FinancialFact selected,
             FinancialConceptAliases.ConceptRef concept
-        ) => Proof.WithholdsFee(selected, concept) ? Proof.For(selected) : Confirm(selected);
+        ) =>
+            Proof.WithholdsRevenueComponent(selected, concept) ? Proof.For(selected)
+            : BankTopLine.UsesFeeRemainder(selected, concept, NetInterestIncome, NoninterestIncome)
+                ? null
+            : Confirm(selected);
 
-        public FinancialFact Confirm(FinancialFact selected) =>
-            selected?.FinancialConceptId != BankTopLine.ConceptId ? selected
-            // Its filing's own statement proved it; no filing tags the line the other proofs look for.
-            : BankStatedTotals.IsStated(selected) ? selected
-            : Proof.Refuses(selected) ? null
-            : Proof.For(selected)
+        public FinancialFact Confirm(FinancialFact selected)
+        {
+            if (
+                selected != null
+                && (
+                    selected.WorkedOutFrom != null || StatementQuarterDerivation.IsDerived(selected)
+                )
+                && !Proof.AcceptsRevenueRemainder(selected)
+            )
+                return null;
+            // A printed total filled after selection carries its separate filing proof.
+            if (
+                selected?.FinancialConceptId != BankTopLine.ConceptId
+                || BankStatedTotals.IsStated(selected)
+            )
+                return selected;
+            if (BankSumProof.IsVerifiedNegativeRevenue(selected))
+                return Proof
+                    .ReadVerifiedNegativeRevenue()
+                    .Find(row =>
+                        RevenueFiling.TryOf(row, out var signed)
+                        && RevenueFiling.TryOf(selected, out var requested)
+                        && signed == requested
+                        && row.FiledDate == selected.FiledDate
+                        && row.Form == selected.Form
+                        && row.DocumentId == selected.DocumentId
+                        && row.Value == selected.Value
+                    );
+            if (Proof.Refuses(selected))
+                return null;
+            var confirmed =
+                Proof.For(selected)
                 ?? FiledBankRevenue.Confirm(
                     selected,
                     NetInterestIncome.Concat(NoninterestIncome),
                     NetInterestIncome.FirstOrDefault()?.FinancialConceptId ?? Guid.Empty,
                     NoninterestIncome.FirstOrDefault()?.FinancialConceptId ?? Guid.Empty
                 );
+            return Proof.AcceptsRevenue(confirmed) ? confirmed : null;
+        }
 
         /// <summary>
         /// The revenue series' own selection, shared by every reader of it: the fold, with the sums in the years that
         /// would show a fee (<see cref="BankFeeYears"/>), less the fee lines still left that cannot stand for a
         /// period. A year the filer totals on another basis keeps that one measure, so its quarters stay empty rather
-        /// than show a sum the year does not add up to.
+        /// than show a sum the year does not add up to. This is the current reading.
         /// </summary>
         public (
             List<FinancialFact> Facts,
@@ -69,9 +233,38 @@ public static class BankTopLineFacts
             IReadOnlyDictionary<Guid, int> revenuePriority,
             IReadOnlyDictionary<Guid, FinancialConceptAliases.ConceptRef> conceptsById,
             RevenueTotals totals
+        ) => Read(revenue, revenuePriority, conceptsById, totals, asOriginallyReported: false);
+
+        /// <summary>The same selection for a reader that may ask for the figures as originally reported.</summary>
+        /// <param name="asOriginallyReported">
+        /// Leaves out only what a figure's own filing proves on its own day to be no revenue. The current reading also
+        /// leaves out a tag that nothing proves whole beside a refused sum
+        /// (<see cref="BankSumProof.WithholdsRevenue"/>), which a later filing can decide.
+        /// </param>
+        public (
+            List<FinancialFact> Facts,
+            Dictionary<Guid, int> Priority,
+            WithheldBankRevenue Withheld
+        ) Read(
+            IReadOnlyCollection<FinancialFact> revenue,
+            IReadOnlyDictionary<Guid, int> revenuePriority,
+            IReadOnlyDictionary<Guid, FinancialConceptAliases.ConceptRef> conceptsById,
+            RevenueTotals totals,
+            bool asOriginallyReported
         )
         {
-            var (folded, priority) = Fold(revenue, revenuePriority, totals);
+            var (folded, priority) = BankTopLine.Fold(
+                revenue,
+                NetInterestIncome,
+                NoninterestIncome,
+                revenuePriority,
+                InterestExpense,
+                totals,
+                conceptsById,
+                Proof,
+                asOriginallyReported,
+                out var components
+            );
             if (Proof.Sums.Count > 0)
                 priority[BankTopLine.ConceptId] = int.MaxValue;
             var facts = BankFeeYears.Replace(
@@ -92,9 +285,96 @@ public static class BankTopLineFacts
             var partial = facts.FindAll(f =>
                 Proof.WithholdsFee(f, conceptsById.GetValueOrDefault(f.FinancialConceptId))
             );
+            partial.AddRange(components.Where(f => !Proof.WithholdsFiledZero(f)));
+            partial.AddRange(Proof.UnsupportedComponentQuarters);
             if (partial.Count > 0)
                 withheld = withheld.And(partial);
-            return (withheld.Without(facts), priority, withheld);
+            var zeros = components.FindAll(Proof.WithholdsFiledZero);
+            if (zeros.Count > 0)
+                withheld = withheld.AndFiledZeros(zeros);
+            var candidates = Judge(conceptsById, asOriginallyReported);
+            // A fee the rules above already left out can have a proven sum in its place too.
+            var inside = facts.FindAll(candidates.IsFeeInside);
+            facts = withheld.Without(facts);
+            if (inside.Count > 0)
+            {
+                // A contract or real estate tag can also hold the whole revenue, as a filing's own lines prove.
+                bool IsBeforeInterest(FinancialFact f) =>
+                    BankTopLine.IsReportedBeforeInterest(
+                        f,
+                        NetInterestIncome,
+                        NoninterestIncome,
+                        InterestExpense
+                    )
+                    || Proof.StatedAnnualBasis(f, conceptsById) == BankRevenueBasis.BeforeInterest;
+                facts = BankFeeYears.WithoutFeesInside(
+                    facts,
+                    inside,
+                    conceptsById,
+                    IsBeforeInterest,
+                    Reading == null
+                        ? []
+                        : BankFeeYears.StandingVersions(
+                            Reading.CompleteSums,
+                            facts.FindAll(f =>
+                                !BankTopLine.IsFee(
+                                    conceptsById.GetValueOrDefault(f.FinancialConceptId)
+                                )
+                            ),
+                            NetInterestIncome,
+                            NoninterestIncome,
+                            Confirm,
+                            asOriginallyReported
+                        ),
+                    out var left
+                );
+                withheld = withheld.And(left);
+                priority[BankTopLine.ConceptId] = int.MaxValue;
+            }
+            withheld = withheld
+                .JudgedBy(candidates)
+                .Beside(YearsBeforeInterest(facts, priority, conceptsById));
+            return (
+                WithSumsOf(components, withheld.YearsBeforeInterest, facts, priority),
+                priority,
+                withheld
+            );
+        }
+
+        // The years whose shown total is before interest expense. As in the fold, none may gain a net quarter.
+        private HashSet<int> YearsBeforeInterest(
+            List<FinancialFact> facts,
+            IReadOnlyDictionary<Guid, int> priority,
+            IReadOnlyDictionary<Guid, FinancialConceptAliases.ConceptRef> conceptsById
+        )
+        {
+            var basisOf = ReadAnnualBasis(conceptsById);
+            return facts
+                .GroupBy(f => f.FiscalYear)
+                .Where(year =>
+                    basisOf(FinancialFactSeriesShaper.SelectAnnual(year, priority).Winner)
+                    == BankRevenueBasis.BeforeInterest
+                )
+                .Select(year => year.Key)
+                .ToHashSet();
+        }
+
+        // A tag left out of a year that keeps other tags would take the period's own sum with it: the fold adds sums
+        // only to a year without revenue. The sum still has to pass every check of its own.
+        private List<FinancialFact> WithSumsOf(
+            List<FinancialFact> leftOut,
+            IReadOnlySet<int> yearsBeforeInterest,
+            List<FinancialFact> facts,
+            Dictionary<Guid, int> priority
+        )
+        {
+            var sums = BankTopLine
+                .SumsBeside(leftOut, facts, NetInterestIncome, NoninterestIncome, Proof)
+                .FindAll(sum => !yearsBeforeInterest.Contains(sum.FiscalYear));
+            if (sums.Count == 0)
+                return facts;
+            priority[BankTopLine.ConceptId] = int.MaxValue;
+            return [.. facts, .. sums];
         }
 
         /// <summary>
@@ -124,7 +404,9 @@ public static class BankTopLineFacts
                     (
                         years.Contains(sum.FiscalYear)
                         || !facts.Exists(f => f.FiscalYear == sum.FiscalYear)
+                        || withheld.LeavesEmpty(sum, facts)
                     )
+                    && Proof.AcceptsRevenue(sum)
                     && !sums.Exists(f =>
                         (f.AccessionNumber, f.PeriodStart, f.PeriodEnd)
                         == (sum.AccessionNumber, sum.PeriodStart, sum.PeriodEnd)
@@ -141,6 +423,34 @@ public static class BankTopLineFacts
             ]);
             var left = contradicted.ToHashSet<FinancialFact>(ReferenceEqualityComparer.Instance);
             return ([.. facts.Where(f => !left.Contains(f)), .. proven], withheld);
+        }
+
+        /// <summary>
+        /// The facts with the sum of each year they leave empty although one annual report states both lines, beside
+        /// quarters under a revenue tag too. Call it after <see cref="Read(IReadOnlyCollection{FinancialFact}, IReadOnlyDictionary{Guid, int}, IReadOnlyDictionary{Guid, FinancialConceptAliases.ConceptRef}, RevenueTotals, bool)"/>
+        /// and <see cref="WithoutContradicted"/>, so that a disputed year stays empty, and before any quarter is worked
+        /// out. It adds no quarter, and the year proves nothing of the quarters' measure.
+        /// </summary>
+        /// <param name="priority">The reading's own; it takes the sum's rank.</param>
+        public List<FinancialFact> WithConfirmedYears(
+            List<FinancialFact> facts,
+            Dictionary<Guid, int> priority,
+            WithheldBankRevenue withheld,
+            bool asOriginallyReported = false
+        )
+        {
+            var years = BankTopLine.MissingYears(
+                facts,
+                withheld,
+                NetInterestIncome,
+                NoninterestIncome,
+                Confirm,
+                asOriginallyReported
+            );
+            if (years.Count == 0)
+                return facts;
+            priority.TryAdd(BankTopLine.ConceptId, int.MaxValue);
+            return [.. facts, .. years];
         }
 
         /// <summary>
@@ -168,8 +478,9 @@ public static class BankTopLineFacts
         }
 
         /// <summary>
-        /// The periods the series leaves empty because the filing tags only a fee smaller than one part of the
-        /// bank's revenue (<see cref="BankSumProof.WithholdsFee"/>) and nothing filed proves the total.
+        /// The periods the series leaves empty because the tagged figure is smaller than one part of the
+        /// bank's revenue, a filed zero included (<see cref="BankSumProof.WithholdsRevenueComponent"/>), or a line of it
+        /// (<see cref="BankRevenueCandidates.IsFeeInside"/>), and nothing filed proves the total.
         /// </summary>
         /// <param name="rows">The series' rows.</param>
         public List<FinancialFact> PartialOnly(
@@ -179,17 +490,69 @@ public static class BankTopLineFacts
             IReadOnlyCollection<FinancialFact> rows
         )
         {
+            var candidates = Judge(conceptsById);
+            return LeftEmpty(
+                withheld,
+                facts,
+                rows,
+                period =>
+                    Proof.WithholdsRevenueComponent(
+                        period,
+                        conceptsById.GetValueOrDefault(period.FinancialConceptId)
+                    ) || candidates.IsFeeInside(period),
+                candidates.IsFeeInside
+            );
+        }
+
+        /// <summary>
+        /// The periods the series leaves empty because nothing proves what their revenue tag holds beside a refused
+        /// sum (<see cref="BankSumProof.WithholdsRevenue"/>). It is never said to be a part: that needs its own proof
+        /// (<see cref="PartialOnly"/>).
+        /// </summary>
+        /// <param name="rows">The series' rows.</param>
+        public List<FinancialFact> UnprovenOnly(
+            WithheldBankRevenue withheld,
+            List<FinancialFact> facts,
+            IReadOnlyDictionary<Guid, FinancialConceptAliases.ConceptRef> conceptsById,
+            IReadOnlyCollection<FinancialFact> rows
+        )
+        {
+            var partial = PartialOnly(withheld, facts, conceptsById, rows)
+                .Select(period => (period.FiscalYear, period.FiscalPeriod))
+                .ToHashSet();
+            return LeftEmpty(
+                withheld,
+                facts,
+                rows,
+                period =>
+                    period.FinancialConceptId != BankTopLine.ConceptId
+                    && Proof.WithholdsRevenue(period, conceptsById)
+                    && !partial.Contains((period.FiscalYear, period.FiscalPeriod))
+            );
+        }
+
+        private List<FinancialFact> LeftEmpty(
+            WithheldBankRevenue withheld,
+            List<FinancialFact> facts,
+            IReadOnlyCollection<FinancialFact> rows,
+            Func<FinancialFact, bool> isWithheld,
+            Func<FinancialFact, bool> isFee = null
+        )
+        {
             var shown = rows.Select(row => (row.FiscalYear, row.FiscalPeriod)).ToHashSet();
             return withheld
                 .Quarters(facts)
                 .Concat(withheld.Years)
                 .Where(period =>
-                    Proof.WithholdsFee(
-                        period,
-                        conceptsById.GetValueOrDefault(period.FinancialConceptId)
-                    )
+                    isWithheld(period)
                     && !shown.Contains((period.FiscalYear, period.FiscalPeriod))
-                    && !HasConfirmedSum(period)
+                    // One filing's two lines beside a fee do not make the series show their sum. Where the year is shown,
+                    // its quarter is on another basis instead (OnAnotherBasis).
+                    && (
+                        !HasConfirmedSum(period)
+                        || isFee?.Invoke(period) == true
+                            && !shown.Contains((period.FiscalYear, SecFiscalPeriod.FullYear))
+                    )
                 )
                 .DistinctBy(period => (period.FiscalYear, period.FiscalPeriod))
                 .ToList();
@@ -202,7 +565,27 @@ public static class BankTopLineFacts
             return Confirm(sum) != null;
         }
 
-        /// <summary><see cref="BankTopLine.Fold"/> over the revenue alias's facts of the same history.</summary>
+        /// <summary>
+        /// Filed net quarters for a period-only read beside an annual row on a before-interest basis.
+        /// Pass canonical rows read with these same components, knowledge date and filing mode.
+        /// </summary>
+        public List<BankTopLine.FiledQuarter> ReadQuartersOnAnotherBasis(
+            IReadOnlyCollection<FinancialFact> selected,
+            bool asOriginallyReported = false
+        ) =>
+            BankTopLine.QuartersOnAnotherBasis(
+                selected,
+                NetInterestIncome,
+                NoninterestIncome,
+                InterestExpense,
+                Proof,
+                asOriginallyReported
+            );
+
+        /// <summary>
+        /// <see cref="BankTopLine.Fold"/> over the revenue alias's facts of the same history. It passes no proof, so a
+        /// filed zero that <see cref="BankSumProof.WithholdsFiledZero"/> names stays among the facts: take it out first.
+        /// </summary>
         public (List<FinancialFact> Facts, Dictionary<Guid, int> Priority) Fold(
             IReadOnlyCollection<FinancialFact> revenue,
             IReadOnlyDictionary<Guid, int> revenuePriority,
@@ -225,15 +608,34 @@ public static class BankTopLineFacts
         CancellationToken cancellationToken = default
     )
     {
+        var result = await LoadMany(
+            financialFactRepository,
+            financialConceptRepository,
+            [issuerId],
+            cancellationToken
+        );
+        return result[issuerId];
+    }
+
+    /// <summary>Read the revenue components and their proof for a batch of issuers.</summary>
+    public static async Task<Dictionary<Guid, Components>> LoadMany(
+        FinancialFactRepository financialFactRepository,
+        FinancialConceptRepository financialConceptRepository,
+        IReadOnlyCollection<Guid> issuerIds,
+        CancellationToken cancellationToken = default
+    )
+    {
+        if (issuerIds.Count == 0)
+            return [];
         var pairs = Parts().SelectMany(part => part).ToHashSet();
-        return await Load(
+        return await LoadMany(
             financialFactRepository,
             await financialConceptRepository.Resolve(
                 pairs.Select(p => p.Taxonomy).Distinct().ToList(),
                 pairs.Select(p => p.Tag).Distinct().ToList(),
                 cancellationToken
             ),
-            issuerId,
+            issuerIds,
             cancellationToken
         );
     }
@@ -245,6 +647,16 @@ public static class BankTopLineFacts
         IReadOnlyCollection<ConceptKey> concepts,
         Guid issuerId,
         CancellationToken cancellationToken = default
+    ) =>
+        (await LoadMany(financialFactRepository, concepts, [issuerId], cancellationToken))[
+            issuerId
+        ];
+
+    private static async Task<Dictionary<Guid, Components>> LoadMany(
+        FinancialFactRepository financialFactRepository,
+        IReadOnlyCollection<ConceptKey> concepts,
+        IReadOnlyCollection<Guid> issuerIds,
+        CancellationToken cancellationToken
     )
     {
         var parts = Parts();
@@ -255,24 +667,55 @@ public static class BankTopLineFacts
             pairById.Count == 0
                 ? []
                 : await financialFactRepository
-                    .GetConsolidatedByIssuerId(
-                        issuerId,
+                    .GetConsolidatedByIssuerIds(
+                        issuerIds,
                         concepts.Where(c => pairById.ContainsKey(c.Id)).ToList()
                     )
                     .ToListAsync(cancellationToken);
-        var components = new Components(Of(parts[0]), Of(parts[1]), Of(parts[2]));
+        var byIssuer = facts.ToLookup(f => f.EquityIssuerId);
+        var components = issuerIds
+            .Distinct()
+            .ToDictionary(
+                id => id,
+                id => new Components(Of(id, parts[0]), Of(id, parts[1]), Of(id, parts[2]))
+            );
         // Even a single part can rule out a contract fee in the same bank statement.
-        if (components.NetInterestIncome.Count == 0 && components.NoninterestIncome.Count == 0)
-            return components;
-        var proofs = await LoadProofs(financialFactRepository, [issuerId], cancellationToken);
-        return components.With(proofs.GetValueOrDefault(issuerId, BankSumProof.None));
+        var supported = components
+            .Where(p =>
+                p.Value.NetInterestIncome.Count != 0 || p.Value.NoninterestIncome.Count != 0
+            )
+            .Select(p => p.Key)
+            .ToList();
+        if (supported.Count != 0)
+            foreach (
+                var (id, reading) in await LoadProofReadings(
+                    financialFactRepository,
+                    supported,
+                    cancellationToken
+                )
+            )
+                components[id] = components[id].WithReading(reading);
+        return components;
 
-        List<FinancialFact> Of(HashSet<(FactTaxonomy, string)> part) =>
-            facts.Where(f => part.Contains(pairById[f.FinancialConceptId])).ToList();
+        List<FinancialFact> Of(Guid id, HashSet<(FactTaxonomy, string)> part) =>
+            byIssuer[id].Where(f => part.Contains(pairById[f.FinancialConceptId])).ToList();
     }
 
     /// <summary>What the banks' filings prove of their sums, read once for all of them.</summary>
     public static async Task<Dictionary<Guid, BankSumProof>> LoadProofs(
+        FinancialFactRepository financialFactRepository,
+        IReadOnlyCollection<Guid> issuerIds,
+        CancellationToken cancellationToken = default
+    ) =>
+        (
+            await LoadProofReadings(financialFactRepository, issuerIds, cancellationToken)
+        ).ToDictionary(reading => reading.Key, reading => reading.Value.Proof);
+
+    /// <summary>
+    /// <see cref="LoadProofs"/> with the provision lines of the same read, for a caller that would otherwise query
+    /// them again. An issuer without any stored evidence line has no entry.
+    /// </summary>
+    public static async Task<Dictionary<Guid, ProofReading>> LoadProofReadings(
         FinancialFactRepository financialFactRepository,
         IReadOnlyCollection<Guid> issuerIds,
         CancellationToken cancellationToken = default
@@ -289,12 +732,48 @@ public static class BankTopLineFacts
             .AsNoTracking()
             .Where(f => f.PeriodType == FactPeriodType.Duration)
             .ToListAsync(cancellationToken);
-        return facts
+        var byIssuer = facts
             .GroupBy(f => f.EquityIssuerId)
             .ToDictionary(
                 own => own.Key,
-                own => BankSumProof.Of(own.Select(f => (tagById[f.FinancialConceptId], f)))
+                own => own.Select(f => (Tag: tagById[f.FinancialConceptId], Fact: f)).ToList()
             );
+        var candidates = byIssuer
+            .Values.SelectMany(BankSumProof.ComponentStatementAccessions)
+            .ToList();
+        var statements =
+            candidates.Count == 0
+                ? []
+                : await BankStatedTotalFacts.LoadStatements(
+                    financialFactRepository,
+                    candidates.Select(f => f.Issuer).Distinct().ToList(),
+                    candidates.Select(f => f.Accession).Distinct().ToList(),
+                    cancellationToken
+                );
+        var byStatementIssuer = statements.ToLookup(s => s.EquityIssuerId);
+        var signedDocuments = byIssuer
+            .Values.SelectMany(BankSumProof.CandidateNegativeRevenueDocuments)
+            .Distinct()
+            .ToList();
+        List<PublishedIncomeStatement.SourceFiling> signedFilings =
+            signedDocuments.Count == 0
+                ? []
+                : await financialFactRepository
+                    .GetSourceFilings(signedDocuments)
+                    .ToListAsync(cancellationToken);
+        var byFilingIssuer = signedFilings.ToLookup(f => f.EquityIssuerId);
+        return byIssuer.ToDictionary(
+            pair => pair.Key,
+            pair => new ProofReading(
+                BankSumProof.Of(
+                    pair.Value,
+                    byStatementIssuer[pair.Key].ToList(),
+                    byFilingIssuer[pair.Key].ToList()
+                ),
+                pair.Value,
+                [.. pair.Value.Where(line => BankProvisionLines.Tags.Contains(line.Tag))]
+            )
+        );
     }
 
     // In the order of Components.

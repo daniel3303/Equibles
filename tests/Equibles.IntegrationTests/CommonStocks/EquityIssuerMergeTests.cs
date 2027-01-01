@@ -849,12 +849,11 @@ public class EquityIssuerMergeTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
                 Symbol = "OLD",
             };
         var kept = Candidate(survivor, "000001100");
-        DbContext.AddRange(
-            retired,
-            survivor,
-            kept,
-            Candidate(retired, "000001100"),
-            Candidate(retired, "000002100")
+        var dropped = Candidate(retired, "000002100");
+        DbContext.AddRange(retired, survivor, kept, Candidate(retired, "000001100"), dropped);
+        await DbContext.SaveChangesAsync();
+        DbContext.Add(
+            new CusipHolderContinuity { CandidateId = dropped.Id, ComparedCusip = "000009100" }
         );
         await DbContext.SaveChangesAsync();
         var evidence = await Evidence();
@@ -862,12 +861,105 @@ public class EquityIssuerMergeTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
         var report = await Manager().Merge(Request(retired.Id, survivor.Id, evidence.Id));
 
         report.Refusals.Should().BeEmpty();
+        (await DbContext.Set<CusipHolderContinuity>().CountAsync()).Should().Be(0);
         // The next pass offers the survivor whatever its merged evidence leads to.
         (await DbContext.Set<CusipHandoverCandidate>().AsNoTracking().ToListAsync())
             .Should()
             .ContainSingle()
             .Which.Id.Should()
             .Be(kept.Id);
+    }
+
+    [Fact]
+    public async Task WhatAFilingStatesOfAnExchangeFollowsTheSurvivor()
+    {
+        var retired = Equibles.TestSupport.EquityIssuerSeed.Create(Ticker: "OLD", Name: "Old");
+        var survivor = Equibles.TestSupport.EquityIssuerSeed.Create(Ticker: "NEW", Name: "New");
+        CusipReorgExchangeEvidence Reading(EquityIssuer issuer, string accession) =>
+            new()
+            {
+                EquityIssuerId = issuer.Id,
+                Cusip = "000001100",
+                PredecessorCik = "1000002",
+                AccessionNumber = accession,
+                Form = "8-K",
+                FiledDate = new(2022, 10, 3),
+            };
+        var kept = Reading(survivor, "0001000001-22-000001");
+        var moved = Reading(retired, "0001000001-22-000002");
+        DbContext.AddRange(
+            retired,
+            survivor,
+            kept,
+            moved,
+            Reading(retired, "0001000001-22-000001")
+        );
+        await DbContext.SaveChangesAsync();
+        var evidence = await Evidence();
+
+        var report = await Manager().Merge(Request(retired.Id, survivor.Id, evidence.Id));
+
+        report.Refusals.Should().BeEmpty();
+        (
+            await DbContext
+                .Set<CusipReorgExchangeEvidence>()
+                .AsNoTracking()
+                .Where(row => row.EquityIssuerId == survivor.Id)
+                .Select(row => row.Id)
+                .ToListAsync()
+        )
+            .Should()
+            .BeEquivalentTo([kept.Id, moved.Id]);
+    }
+
+    // Both issuers can have watched one number. The survivor's row stays, unless only the other is watched.
+    [Theory]
+    [InlineData(true, true, true)]
+    [InlineData(false, true, false)]
+    [InlineData(true, false, true)]
+    [InlineData(false, false, true)]
+    public async Task AWatchedNumberFollowsItsIssuerAndOneOfTwoRowsForItStays(
+        bool isSurvivorsActive,
+        bool isRetiredActive,
+        bool keepsTheSurvivors
+    )
+    {
+        var retired = Equibles.TestSupport.EquityIssuerSeed.Create(Ticker: "OLD", Name: "Old");
+        var survivor = Equibles.TestSupport.EquityIssuerSeed.Create(Ticker: "NEW", Name: "New");
+        LateCusipSeries Series(EquityIssuer issuer, string cusip, bool isActive) =>
+            new()
+            {
+                EquityIssuerId = issuer.Id,
+                Cusip = cusip,
+                IsActive = isActive,
+                ChainStatus = LateCusipChainStatus.Complete,
+            };
+        LateCusipQuarter Quarter(LateCusipSeries series) =>
+            new() { SeriesId = series.Id, ReportDate = new(2026, 6, 30) };
+        var alone = Series(retired, "000002100", isActive: true);
+        var untouched = Series(survivor, "000003100", isActive: true);
+        var survivors = Series(survivor, "000001100", isSurvivorsActive);
+        var retireds = Series(retired, "000001100", isRetiredActive);
+        DbContext.AddRange(retired, survivor, alone, untouched, survivors, retireds);
+        DbContext.AddRange(Quarter(alone), Quarter(survivors), Quarter(retireds));
+        await DbContext.SaveChangesAsync();
+        var evidence = await Evidence();
+
+        var report = await Manager().Merge(Request(retired.Id, survivor.Id, evidence.Id));
+
+        report.Refusals.Should().BeEmpty();
+        var kept = keepsTheSurvivors ? survivors : retireds;
+        (await DbContext.Set<LateCusipSeries>().AsNoTracking().ToListAsync())
+            .Select(row => (row.Id, row.EquityIssuerId, row.DecisionVersion))
+            .Should()
+            .BeEquivalentTo([
+                (alone.Id, survivor.Id, 2L),
+                (untouched.Id, survivor.Id, 1L),
+                (kept.Id, survivor.Id, 2L),
+            ]);
+        (await DbContext.Set<LateCusipQuarter>().Select(row => row.SeriesId).ToListAsync())
+            .Should()
+            .BeEquivalentTo([alone.Id, kept.Id]);
     }
 
     [Fact]

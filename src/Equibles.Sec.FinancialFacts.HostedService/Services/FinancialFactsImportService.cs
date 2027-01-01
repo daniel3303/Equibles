@@ -49,6 +49,7 @@ public class FinancialFactsImportService
     private readonly int _insertBatchSize;
     private readonly FinancialFactsImportAttempts _attempts;
     private readonly BalanceSheetRefusalGate _refusalGate;
+    private readonly CompanyFactsOwnership _ownership;
 
     public FinancialFactsImportService(
         IServiceScopeFactory scopeFactory,
@@ -69,6 +70,7 @@ public class FinancialFactsImportService
                 NullLogger<BalanceSheetRefusalGate>.Instance,
                 timeProvider
             );
+        _ownership = new CompanyFactsOwnership(scopeFactory);
         _attempts = new FinancialFactsImportAttempts(
             scopeFactory,
             timeProvider ?? TimeProvider.System
@@ -132,7 +134,7 @@ public class FinancialFactsImportService
             CompanyFactsResponse response;
             try
             {
-                response = await _secEdgarClient.GetCompanyFacts(cik);
+                response = await _secEdgarClient.GetCompanyFacts(cik, cancellationToken);
             }
             catch (HttpRequestException ex)
             {
@@ -168,6 +170,12 @@ public class FinancialFactsImportService
             return;
         var attemptId = claim.Value;
 
+        // Ahead of every reader below: a refused filing's figures are another company's, so they are no evidence for
+        // this one's calendar, fiscal naming or share count either.
+        var ownership = await _ownership.Withhold(stock, responses, cancellationToken);
+        await RemoveRefusedFacts(stock, ownership, cancellationToken);
+        var coRegistrant = await ClearBorrowedShareCounts(stock.Id, cancellationToken);
+
         var annualSpanValues = responses
             .SelectMany(response => response.Facts.Values)
             .SelectMany(concepts => concepts.Values)
@@ -186,6 +194,22 @@ public class FinancialFactsImportService
             .Select(value => (Start: value.Start.Value, End: value.End))
             .Distinct()
             .ToArray();
+        var annualReportEvidence = AnnualReportEvidenceOf(responses);
+        // Only where the company names its years for the calendar year they end in. Its quarters keep the
+        // SEC's year, which is the company's own name for them, so years moved onto the calendar's number
+        // would stand one apart from them under any other naming.
+        var readsYearsFromReports = NamesYearsForTheirEnd(
+            stock,
+            annualReportValues,
+            annualReportEvidence
+        );
+        if (readsYearsFromReports)
+        {
+            await RecoverFiscalYearEnd(stock, annualReportEvidence, cancellationToken);
+            // A source can have recorded a year end since the import read a blank one.
+            readsYearsFromReports =
+                stock.FiscalYearEndMonth == null || stock.FiscalYearEndFromReports;
+        }
         HistoricalFiscalCalendar calendar;
         try
         {
@@ -195,12 +219,15 @@ public class FinancialFactsImportService
                         [],
                         [],
                         stock.FiscalYearEndMonth,
-                        stock.FiscalYearEndDay
+                        stock.FiscalYearEndDay,
+                        yearEndFromReports: stock.FiscalYearEndFromReports
                     )
                     : await _calendarReader.Read(
                         stock.Id,
                         incomingAnnualPeriods,
-                        cancellationToken
+                        cancellationToken,
+                        annualReportEvidence,
+                        readsYearsFromReports
                     );
         }
         catch (InvalidDataException ex)
@@ -214,17 +241,29 @@ public class FinancialFactsImportService
         }
         // Ahead of every return below: a company that files nothing new is still read, so the
         // naming fills on the first sync after this ships and needs no replay of stored facts.
-        await RecordFiscalYearNaming(stock, annualReportValues, calendar, cancellationToken);
+        await RecordFiscalYearNaming(
+            stock,
+            annualReportValues,
+            calendar,
+            readsYearsFromReports,
+            cancellationToken
+        );
 
         var parsed = responses
             .SelectMany(response => ParseFacts(response, stock, calendar))
             .ToList();
+        // Only where the year end is this import's own reading: a recorded one placed the facts
+        // before, so nothing is new to its years.
+        if (stock.FiscalYearEndFromReports || calendar.HasEras)
+            HoldBackComparatives(parsed, calendar);
 
         if (parsed.Count == 0)
         {
             // Nothing to import, but the stored balance sheets (filing-XBRL fills included) are still judged.
             await using (await _refusalGate.Hold(stock.Id, cancellationToken))
                 await _refusalGate.JudgeFills(stock.Id, [], cancellationToken);
+            if (coRegistrant)
+                await UpdateSharesOutstanding(stock, coRegistrant, cancellationToken);
             await _attempts.Complete(
                 stock.Id,
                 attemptId,
@@ -255,7 +294,7 @@ public class FinancialFactsImportService
             // and skip the (expensive) re-upsert of the full history. Still re-source the share
             // count: an already-ingested cover-page fact may post-date the stale price-feed figure
             // (and this corrects existing rows the first cycle after the change ships).
-            await UpdateSharesOutstanding(stock, cancellationToken);
+            await UpdateSharesOutstanding(stock, coRegistrant, cancellationToken);
             await _attempts.Complete(
                 stock.Id,
                 attemptId,
@@ -267,7 +306,7 @@ public class FinancialFactsImportService
         }
 
         await PersistFacts(stock, parsed, cancellationToken);
-        await UpdateSharesOutstanding(stock, cancellationToken);
+        await UpdateSharesOutstanding(stock, coRegistrant, cancellationToken);
         await _attempts.Complete(
             stock.Id,
             attemptId,
@@ -277,14 +316,173 @@ public class FinancialFactsImportService
         );
     }
 
-    // Stores what the annual reports in the payload say about how the company names its fiscal year
-    // (FiscalYearNaming), and lets them settle the naming unless the company's own disclosures did.
-    // A payload without an annual report says nothing, so everything stored stands; reports that
-    // contradict each other clear a naming they settled, and readers then print the stored year.
+    private async Task RemoveRefusedFacts(
+        EquityIssuer stock,
+        CompanyFactsOwnership.Verdict ownership,
+        CancellationToken cancellationToken
+    )
+    {
+        if (ownership.Refused.Count == 0)
+            return;
+        await using var hold = await _refusalGate.Hold(stock.Id, cancellationToken);
+        var removed = await _ownership.RemoveRefused(stock, ownership, cancellationToken);
+        if (removed > 0)
+            _logger.LogWarning(
+                "Removed {Count} Company Facts rows of filings another company files for {Ticker} (CIK {Cik})",
+                removed,
+                stock.Presentation?.Listing?.Ticker,
+                stock.Cik
+            );
+    }
+
+    // A company that reports inside its parent's filing lists preferred or debt, and what those lines hold as a share
+    // count is the parent's common, or its own, which its parent owns. Those lines never enter the common-share
+    // reconciliation, so clear the borrowed count and the market cap built on it here.
+    private async Task<bool> ClearBorrowedShareCounts(
+        Guid issuerId,
+        CancellationToken cancellationToken
+    )
+    {
+        using var scope = _scopeFactory.CreateScope();
+        var dbContext = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
+        // The import may just have recorded the role from another issuer's cover.
+        if (
+            !await dbContext
+                .Set<EquityIssuer>()
+                .AnyAsync(
+                    row => row.Id == issuerId && row.FilesAsCoRegistrant == true,
+                    cancellationToken
+                )
+        )
+            return false;
+        await dbContext
+            .Set<EquitySecurity>()
+            .Where(security =>
+                security.EquityIssuerId == issuerId
+                && security.Issuer.FilesAsCoRegistrant == true
+                && security.RegistrationType != ListedSecurityType.CommonShares
+                && (security.SharesOutstanding != 0 || security.MarketCapitalization != 0)
+            )
+            .ExecuteUpdateAsync(
+                setters =>
+                    setters
+                        .SetProperty(security => security.SharesOutstanding, 0)
+                        .SetProperty(security => security.MarketCapitalization, 0),
+                cancellationToken
+            );
+        return true;
+    }
+
+    // Whether the annual reports of a company without a recorded year end show when its years close and
+    // that it names them for the calendar year they end in. Where they show another naming, or none
+    // settled, the company keeps the labels its filings give.
+    private static bool NamesYearsForTheirEnd(
+        EquityIssuer stock,
+        IReadOnlyCollection<CompanyFactValue> annualReportValues,
+        AnnualReportEvidence evidence
+    )
+    {
+        if (stock.FiscalYearEndMonth != null)
+            return false;
+        var yearEnd = evidence.YearEnd();
+        var eras = yearEnd == null ? evidence.Eras() : [];
+        if (yearEnd == null && eras.Count == 0)
+            return false;
+        var calendar = new HistoricalFiscalCalendar(
+            [],
+            [],
+            yearEnd?.Month,
+            yearEnd?.Day,
+            eras: eras,
+            yearEndFromReports: yearEnd != null
+        );
+        return FiscalYearNaming.Read(AnnualReportFiscalYears(annualReportValues, calendar)) == 0;
+    }
+
+    // Fills a blank year end from the company's own annual reports, ahead of the calendar, so this
+    // import already labels by it. A recorded year end stands, one a source records while this import runs
+    // included, and the company record still replaces a filled one.
+    private async Task RecoverFiscalYearEnd(
+        EquityIssuer stock,
+        AnnualReportEvidence evidence,
+        CancellationToken cancellationToken
+    )
+    {
+        if (stock.FiscalYearEndMonth != null || evidence.YearEnd() is not { } yearEnd)
+            return;
+
+        using var scope = _scopeFactory.CreateScope();
+        var stockRepository = scope.ServiceProvider.GetRequiredService<EquityIssuerRepository>();
+        var issuerRow = stockRepository.GetIssuerRows().Where(issuer => issuer.Id == stock.Id);
+        // The as-reported statements parsed without a year end took the calendar quarter they
+        // close in, so they are labelled again.
+        DateTime? filledAt = DateTime.UtcNow;
+        await issuerRow
+            .Where(issuer => issuer.FiscalYearEndMonth == null)
+            .ExecuteUpdateAsync(
+                set =>
+                    set.SetProperty(issuer => issuer.FiscalYearEndMonth, yearEnd.Month)
+                        .SetProperty(issuer => issuer.FiscalYearEndDay, yearEnd.Day)
+                        .SetProperty(issuer => issuer.FiscalYearEndMonthChangedAt, filledAt),
+                cancellationToken
+            );
+
+        var stored = await issuerRow
+            .Select(issuer => new
+            {
+                issuer.FiscalYearEndMonth,
+                issuer.FiscalYearEndDay,
+                issuer.FiscalYearEndMonthChangedAt,
+                issuer.FiscalYearEndMonthBeforeChange,
+            })
+            .FirstOrDefaultAsync(cancellationToken);
+        if (stored == null)
+            return;
+        stock.FiscalYearEndMonth = stored.FiscalYearEndMonth;
+        stock.FiscalYearEndDay = stored.FiscalYearEndDay;
+        stock.FiscalYearEndMonthChangedAt = stored.FiscalYearEndMonthChangedAt;
+        stock.FiscalYearEndMonthBeforeChange = stored.FiscalYearEndMonthBeforeChange;
+    }
+
+    private static AnnualReportEvidence AnnualReportEvidenceOf(
+        IEnumerable<CompanyFactsResponse> responses
+    ) =>
+        new([
+            .. responses
+                .SelectMany(response => response.Facts.Values)
+                .SelectMany(concepts => concepts)
+                .SelectMany(concept =>
+                    concept.Value.Units.SelectMany(unit =>
+                        unit.Value.Where(value =>
+                                value.Form
+                                    is "10-K"
+                                        or "20-F"
+                                        or "40-F"
+                                        or "10-K/A"
+                                        or "20-F/A"
+                                        or "40-F/A"
+                            )
+                            .Select(value => new AnnualReportFigure(
+                                concept.Key,
+                                unit.Key,
+                                value.Start ?? value.End,
+                                value.End,
+                                value.Val,
+                                value.Accn,
+                                value.Filed,
+                                value.Form is "10-K/A" or "20-F/A" or "40-F/A"
+                            ))
+                    )
+                ),
+        ]);
+
+    // Records the current filing evidence separately from the label the calendar or company disclosures settled.
+    // Once recovered, a fixed calendar still names years for their end even if later reports disagree.
     private async Task RecordFiscalYearNaming(
         EquityIssuer stock,
         IReadOnlyCollection<CompanyFactValue> annualReportValues,
         HistoricalFiscalCalendar calendar,
+        bool readsYearsFromReports,
         CancellationToken cancellationToken
     )
     {
@@ -293,7 +491,9 @@ public class FinancialFactsImportService
             return;
         var filing = FiscalYearNaming.Read(reports);
         var majority = FiscalYearNaming.ReadMajority(reports);
-        if (NamingIsCurrent(stock, filing, majority))
+        var annualSourceLabel =
+            readsYearsFromReports || stock.FiscalYearEndFromReports ? 0 : filing;
+        if (NamingIsCurrent(stock, filing, majority, annualSourceLabel))
             return;
 
         using var scope = _scopeFactory.CreateScope();
@@ -307,11 +507,15 @@ public class FinancialFactsImportService
                 || issuer.FilingMajorityFiscalYearLabelOffset != majority
                 || (
                     issuer.FiscalYearLabelOffsetSource == FiscalYearNamingSource.AnnualReports
-                    && issuer.FiscalYearLabelOffset != filing
+                    && issuer.FiscalYearLabelOffset != annualSourceLabel
                 )
                 || (
                     issuer.FiscalYearLabelOffsetSource == null
-                    && (issuer.FiscalYearLabelOffset != null || filing != null || majority != null)
+                    && (
+                        issuer.FiscalYearLabelOffset != null
+                        || annualSourceLabel != null
+                        || majority != null
+                    )
                 )
             )
             .ExecuteUpdateAsync(
@@ -324,7 +528,7 @@ public class FinancialFactsImportService
                                 issuer.FiscalYearLabelOffsetSource == null
                                 || issuer.FiscalYearLabelOffsetSource
                                     == FiscalYearNamingSource.AnnualReports
-                                    ? filing
+                                    ? annualSourceLabel
                                     : issuer.FiscalYearLabelOffset
                         )
                         .SetProperty(
@@ -354,7 +558,12 @@ public class FinancialFactsImportService
     }
 
     // An issuer with no naming or filing candidates needs no write.
-    private static bool NamingIsCurrent(EquityIssuer issuer, int? filing, int? majority)
+    private static bool NamingIsCurrent(
+        EquityIssuer issuer,
+        int? filing,
+        int? majority,
+        int? annualSourceLabel
+    )
     {
         if (
             issuer.FilingFiscalYearLabelOffset != filing
@@ -363,8 +572,11 @@ public class FinancialFactsImportService
             return false;
         return issuer.FiscalYearLabelOffsetSource switch
         {
-            null => issuer.FiscalYearLabelOffset == null && filing == null && majority == null,
-            FiscalYearNamingSource.AnnualReports => issuer.FiscalYearLabelOffset == filing,
+            null => issuer.FiscalYearLabelOffset == null
+                && annualSourceLabel == null
+                && majority == null,
+            FiscalYearNamingSource.AnnualReports => issuer.FiscalYearLabelOffset
+                == annualSourceLabel,
             _ => true,
         };
     }
@@ -415,8 +627,10 @@ public class FinancialFactsImportService
     // whose classless series ended years ago is not frozen on a stale consolidated value (#5158).
     // No-ops when neither is on record or the value is unchanged. An unproven count clears the stored one with its cap:
     // the number that stood before would pass for the company's current count.
+    // On a co-registrant's titled common line, no proven count means the inherited pair must clear too.
     private async Task UpdateSharesOutstanding(
         EquityIssuer stock,
+        bool coRegistrant,
         CancellationToken cancellationToken
     )
     {
@@ -424,9 +638,12 @@ public class FinancialFactsImportService
         // page counts the ordinary share that listing trades.
         if (UsEquityDirectory.MainLine(stock) is not { MarketCountryCode: "US", Active: true })
             return;
-        // The cover-page count is the common's; it never belongs on a listed note, preferred,
-        // warrant or right.
-        if (stock.Presentation.Listing.Security.RegistrationType.IsNonEquity())
+        // A registered non-common line cannot take the cover count, even when the issuer files alone.
+        var registration = stock.Presentation.Listing.Security.RegistrationType;
+        if (
+            registration.IsNonEquity()
+            || (coRegistrant && registration != ListedSecurityType.CommonShares)
+        )
             return;
         using var scope = _scopeFactory.CreateScope();
         var sharesProvider = scope.ServiceProvider.GetRequiredService<ISharesOutstandingProvider>();
@@ -437,8 +654,41 @@ public class FinancialFactsImportService
                     await sharesProvider.GetCurrentSharesEvidence(stock, cancellationToken)
                 )?.Unproven
                 : null;
-        if (shares == null && unproven == null)
+        if (shares == null && unproven == null && !coRegistrant)
             return;
+
+        EquityIssuerRepository stockRepository =
+            scope.ServiceProvider.GetRequiredService<EquityIssuerRepository>();
+        EquityIssuer tracked = await stockRepository
+            .GetCurrentUsDirectoryByIds([stock.Id])
+            .FirstOrDefaultAsync(cancellationToken);
+        if (tracked == null)
+            return;
+
+        var security = tracked.Presentation.Listing.Security;
+        if (security.HasNoShareCount(tracked))
+            return;
+        if (shares == null && (unproven == null || tracked.FilesAsCoRegistrant == true))
+        {
+            if (
+                tracked.FilesAsCoRegistrant == true
+                && (security.SharesOutstanding != 0 || security.MarketCapitalization != 0)
+            )
+            {
+                var inherited = security.SharesOutstanding;
+                security.SharesOutstanding = 0;
+                security.MarketCapitalization = 0;
+                await stockRepository.SaveChanges();
+                await sharesProvider.LogNewCorrection(
+                    _logger,
+                    stock,
+                    inherited,
+                    0,
+                    cancellationToken
+                );
+            }
+            return;
+        }
 
         // A foreign private issuer (20-F/40-F filer) reports its cover-page count in ordinary
         // shares — a different unit from the US-listed ADR that price feeds quote and that FINRA
@@ -457,22 +707,10 @@ public class FinancialFactsImportService
         // title says what it listed, so ask that before writing. Without this the count goes back
         // onto the ordinary base every facts cycle while the price importer keeps the market cap
         // on the ADS base, and the two writers undo each other forever.
-        if (
-            ListedSecurityClassifier.IsAmericanDepositary(
-                stock.Presentation.Listing.Security.RegistrationTitle
-            )
-        )
+        if (ListedSecurityClassifier.IsAmericanDepositary(security.RegistrationTitle))
             return;
 
-        EquityIssuerRepository stockRepository =
-            scope.ServiceProvider.GetRequiredService<EquityIssuerRepository>();
-        EquityIssuer tracked = await stockRepository
-            .GetCurrentUsListedCompanies()
-            .FirstOrDefaultAsync(company => company.Id == stock.Id, cancellationToken);
-        if (
-            tracked == null
-            || tracked.Presentation.Listing.Security.SharesOutstanding == (shares ?? 0)
-        )
+        if (security.SharesOutstanding == (shares ?? 0))
             return;
 
         // The FPI guard above can't see a DOMESTIC filer whose US listing is still an ADS (a
@@ -489,22 +727,23 @@ public class FinancialFactsImportService
         // corrected by the price importer, which writes the EDGAR count once the feed's own share
         // base confirms it plausible.
         if (
-            ShareBasisPlausibility.IsUnitMismatch(
+            tracked.FilesAsCoRegistrant != true
+            && ShareBasisPlausibility.IsUnitMismatch(
                 shares ?? (long)unproven.CoverShares,
-                tracked.Presentation.Listing.Security.SharesOutstanding
+                security.SharesOutstanding
             )
             && ShareBasisPlausibility.ImpliesPlausibleSharePrice(
-                tracked.Presentation.Listing.Security.MarketCapitalization,
-                tracked.Presentation.Listing.Security.SharesOutstanding
+                security.MarketCapitalization,
+                security.SharesOutstanding
             )
         )
             return;
 
         // Never leave a new share count paired with a market cap computed on the old share count;
         // withhold the inconsistent cap until restatement prices the new count on a valid close.
-        var stored = tracked.Presentation.Listing.Security.SharesOutstanding;
-        tracked.Presentation.Listing.Security.SharesOutstanding = shares ?? 0;
-        tracked.Presentation.Listing.Security.MarketCapitalization = 0;
+        var stored = security.SharesOutstanding;
+        security.SharesOutstanding = shares ?? 0;
+        security.MarketCapitalization = 0;
         await stockRepository.SaveChanges();
         await sharesProvider.LogNewCorrection(
             _logger,
@@ -670,6 +909,33 @@ public class FinancialFactsImportService
         );
     }
 
+    private static void HoldBackComparatives(
+        List<ParsedFact> parsed,
+        HistoricalFiscalCalendar calendar
+    )
+    {
+        var held = HeldComparatives.Find(
+            [
+                .. parsed.Select(fact => new FiledFigure(
+                    fact.Taxonomy,
+                    fact.Tag,
+                    fact.Unit,
+                    fact.PeriodStart,
+                    fact.PeriodEnd,
+                    fact.Value,
+                    fact.Accession,
+                    fact.Filed,
+                    fact.Form is "10-K" or "10-K/A" or "20-F" or "20-F/A" or "40-F" or "40-F/A",
+                    fact.FilingYear,
+                    fact.FilingPeriod
+                )),
+            ],
+            calendar
+        );
+        foreach (var (index, label) in held)
+            (parsed[index].FiscalYear, parsed[index].FiscalPeriod) = label;
+    }
+
     private IEnumerable<ParsedFact> ParseFacts(
         CompanyFactsResponse response,
         EquityIssuer stock,
@@ -774,6 +1040,8 @@ public class FinancialFactsImportService
             Value = value.Val,
             FiscalYear = resolved?.Year ?? value.Fy ?? value.End.Year,
             FiscalPeriod = resolved?.Period ?? fiscalPeriod,
+            FilingYear = value.Fy,
+            FilingPeriod = hasMappedFp ? fiscalPeriod : null,
             Form = value.Form,
             Filed = value.Filed,
             Accession = value.Accn,
@@ -812,7 +1080,19 @@ public class FinancialFactsImportService
             )
             .RunAsync(cancellationToken);
 
-        return await ReadConceptIds(scope.ServiceProvider, pairs, cancellationToken);
+        var conceptIds = await ReadConceptIds(scope.ServiceProvider, pairs, cancellationToken);
+        if (
+            conceptIds.Count < pairs.Count
+            && scope.ServiceProvider.GetService<FinancialConceptCatalog>() is { } catalog
+        )
+        {
+            // A newly upserted standard concept can miss a warm catalog snapshot;
+            // invalidate once and re-read so this import immediately links its facts.
+            catalog.Invalidate();
+            conceptIds = await ReadConceptIds(scope.ServiceProvider, pairs, cancellationToken);
+        }
+
+        return conceptIds;
     }
 
     private static async Task<Dictionary<(FactTaxonomy, string), Guid>> ReadConceptIds(
@@ -1268,8 +1548,10 @@ public class FinancialFactsImportService
         public DateOnly PeriodStart { get; init; }
         public DateOnly PeriodEnd { get; init; }
         public decimal Value { get; init; }
-        public int FiscalYear { get; init; }
-        public SecFiscalPeriod FiscalPeriod { get; init; }
+        public int FiscalYear { get; set; }
+        public SecFiscalPeriod FiscalPeriod { get; set; }
+        public int? FilingYear { get; init; }
+        public SecFiscalPeriod? FilingPeriod { get; init; }
         public string Form { get; init; }
         public DateOnly Filed { get; init; }
         public string Accession { get; init; }

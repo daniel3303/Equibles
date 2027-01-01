@@ -1,12 +1,17 @@
 using Equibles.Worker;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Time.Testing;
 
 namespace Equibles.UnitTests.Worker;
 
 public class OutboundHostGateTests
 {
-    private static OutboundHostGate Gate(int minIntervalMs = 0, int cooldownMinutes = 180) =>
+    private static OutboundHostGate Gate(
+        int minIntervalMs = 0,
+        int cooldownMinutes = 180,
+        TimeProvider timeProvider = null
+    ) =>
         new(
             Options.Create(
                 new OutboundHostGateOptions
@@ -15,7 +20,8 @@ public class OutboundHostGateTests
                     CooldownMinutes = cooldownMinutes,
                 }
             ),
-            NullLogger<OutboundHostGate>.Instance
+            NullLogger<OutboundHostGate>.Instance,
+            timeProvider ?? TimeProvider.System
         );
 
     [Fact]
@@ -192,5 +198,114 @@ public class OutboundHostGateTests
 
         gate.RecordRateLimited("not a url");
         gate.IsCoolingDown("not a url").Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task WaitForTurn_RateLimitedDuringThrottleDelay_ThrowsCoolingDown()
+    {
+        var clock = new FakeTimeProvider();
+        var gate = Gate(minIntervalMs: 200, cooldownMinutes: 180, timeProvider: clock);
+        await gate.WaitForTurn("https://ir.acme.com/events", CancellationToken.None);
+
+        var secondTurn = gate.WaitForTurn("https://www.acme.com/news", CancellationToken.None);
+        secondTurn.IsCompleted.Should().BeFalse();
+
+        gate.RecordRateLimited("https://ir.acme.com/events");
+        var cooldownEnd = clock.GetUtcNow().AddMinutes(180);
+        clock.Advance(TimeSpan.FromMilliseconds(200));
+
+        (await RefusalOf(secondTurn)).Until.Should().Be(cooldownEnd);
+    }
+
+    [Fact]
+    public async Task WaitForTurn_ParkedDuringThrottleDelay_ThrowsCoolingDownWithoutAdvancingLastRequest()
+    {
+        var clock = new FakeTimeProvider();
+        var gate = Gate(minIntervalMs: 800, cooldownMinutes: 180, timeProvider: clock);
+        await gate.WaitForTurn("https://ir.acme.com/events", CancellationToken.None);
+
+        var secondTurn = gate.WaitForTurn("https://www.acme.com/news", CancellationToken.None);
+        secondTurn.IsCompleted.Should().BeFalse();
+
+        var parkUntil = clock.GetUtcNow().AddMilliseconds(1200);
+        gate.ParkUntil("https://ir.acme.com/events", parkUntil);
+
+        clock.Advance(TimeSpan.FromMilliseconds(799));
+        secondTurn.IsCompleted.Should().BeFalse();
+        clock.Advance(TimeSpan.FromMilliseconds(1));
+
+        (await RefusalOf(secondTurn)).Until.Should().Be(parkUntil);
+
+        clock.Advance(TimeSpan.FromMilliseconds(399));
+        gate.IsCoolingDown("https://www.acme.com/after").Should().BeTrue();
+        clock.Advance(TimeSpan.FromMilliseconds(1));
+        gate.IsCoolingDown("https://www.acme.com/after").Should().BeFalse();
+
+        // Only 400ms after the refusal: had the refused turn advanced LastRequest, this one would wait.
+        var thirdTurn = gate.WaitForTurn("https://www.acme.com/after", CancellationToken.None);
+        thirdTurn.IsCompletedSuccessfully.Should().BeTrue();
+        await thirdTurn;
+    }
+
+    // Bounded in real time, so a turn that never ends fails the test instead of hanging the run.
+    private static async Task<HostCoolingDownException> RefusalOf(Task turn)
+    {
+        var act = () => turn.WaitAsync(TimeSpan.FromSeconds(10));
+        return (await act.Should().ThrowAsync<HostCoolingDownException>()).Which;
+    }
+
+    [Fact]
+    public async Task ConcurrentExtendAndCooldownChecks_PreserveMonotonicCooldown()
+    {
+        var gate = Gate(minIntervalMs: 0, cooldownMinutes: 1);
+        var baseUntil = DateTimeOffset.UtcNow.AddMinutes(10);
+        var maxUntil = baseUntil.AddSeconds(500);
+        gate.ParkUntil("https://acme.com/", baseUntil);
+
+        using var cts = new CancellationTokenSource();
+
+        var writers = Enumerable
+            .Range(0, 4)
+            .Select(worker =>
+                Task.Run(() =>
+                {
+                    for (var step = 1; step <= 500; step++)
+                    {
+                        gate.ParkUntil("https://ir.acme.com/events", baseUntil.AddSeconds(step));
+                        gate.ParkUntil("https://www.acme.com/news", baseUntil.AddSeconds(-30));
+                        if (step % 25 == worker)
+                            gate.RecordRateLimited("https://acme.com/");
+                    }
+                })
+            )
+            .ToArray();
+
+        var readers = Enumerable
+            .Range(0, 4)
+            .Select(_ =>
+                Task.Run(async () =>
+                {
+                    var lastSeen = baseUntil;
+                    while (!cts.IsCancellationRequested)
+                    {
+                        gate.IsCoolingDown("https://acme.com/").Should().BeTrue();
+
+                        var ex = await Assert.ThrowsAsync<HostCoolingDownException>(() =>
+                            gate.WaitForTurn("https://www.acme.com/", CancellationToken.None)
+                        );
+                        ex.Until.Offset.Should().Be(TimeSpan.Zero);
+                        ex.Until.Should().BeOnOrAfter(lastSeen);
+                        ex.Until.Should().BeOnOrBefore(maxUntil);
+                        lastSeen = ex.Until;
+                    }
+                })
+            )
+            .ToArray();
+
+        await Task.WhenAll(writers);
+        cts.Cancel();
+        await Task.WhenAll(readers);
+
+        (await CooldownEnd(gate, "https://acme.com/")).Should().Be(maxUntil);
     }
 }

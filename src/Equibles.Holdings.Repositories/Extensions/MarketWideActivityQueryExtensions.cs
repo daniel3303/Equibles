@@ -7,9 +7,9 @@ namespace Equibles.Holdings.Repositories.Extensions;
 // live here to keep a single source of truth for what each bucket means. Buys and sells
 // compare only filers with a 13F in both quarters (see MarketWideStockActivity.DeltaShares);
 // the expressions are spelled out so the IQueryable overloads translate.
-// IQueryable overloads translate to SQL for callers that page straight from the database;
-// IEnumerable overloads serve callers (e.g. the CSV export) that fetch once and split the
-// movers/churn sets in memory.
+// IQueryable overloads translate to SQL over the issuer aggregates, whose rows name no product;
+// IEnumerable overloads serve the rankings, which are read once and split in memory. Their orders
+// end in issuer and then listing, since the funds of one trust tie often.
 public static class MarketWideActivityQueryExtensions
 {
     public static IQueryable<MarketWideStockActivity> TopBuyers(
@@ -31,14 +31,16 @@ public static class MarketWideActivityQueryExtensions
     ) =>
         source
             .Where(a =>
-                a.CurrentShares - a.UnmatchedCurrentShares
-                > a.PreviousShares - a.UnmatchedPreviousShares
+                !a.SharesUnavailable
+                && a.CurrentShares - a.UnmatchedCurrentShares
+                    > a.PreviousShares - a.UnmatchedPreviousShares
             )
             .OrderByDescending(a =>
                 (a.CurrentValue - a.UnmatchedCurrentValue)
                 - (a.PreviousValue - a.UnmatchedPreviousValue)
             )
-            .ThenBy(a => a.CommonStockId);
+            .ThenBy(a => a.CommonStockId)
+            .ThenBy(a => a.EquityListingId);
 
     public static IQueryable<MarketWideStockActivity> TopSellers(
         this IQueryable<MarketWideStockActivity> source
@@ -59,14 +61,16 @@ public static class MarketWideActivityQueryExtensions
     ) =>
         source
             .Where(a =>
-                a.CurrentShares - a.UnmatchedCurrentShares
-                < a.PreviousShares - a.UnmatchedPreviousShares
+                !a.SharesUnavailable
+                && a.CurrentShares - a.UnmatchedCurrentShares
+                    < a.PreviousShares - a.UnmatchedPreviousShares
             )
             .OrderBy(a =>
                 (a.CurrentValue - a.UnmatchedCurrentValue)
                 - (a.PreviousValue - a.UnmatchedPreviousValue)
             )
-            .ThenBy(a => a.CommonStockId);
+            .ThenBy(a => a.CommonStockId)
+            .ThenBy(a => a.EquityListingId);
 
     public static IQueryable<MarketWideStockChurn> NewPositions(
         this IQueryable<MarketWideStockChurn> source
@@ -82,7 +86,8 @@ public static class MarketWideActivityQueryExtensions
         source
             .Where(c => c.NewFilerCount > 0)
             .OrderByDescending(c => c.NewFilerCount)
-            .ThenBy(c => c.CommonStockId);
+            .ThenBy(c => c.CommonStockId)
+            .ThenBy(c => c.EquityListingId);
 
     public static IQueryable<MarketWideStockChurn> SoldOutPositions(
         this IQueryable<MarketWideStockChurn> source
@@ -98,5 +103,6 @@ public static class MarketWideActivityQueryExtensions
         source
             .Where(c => c.SoldOutFilerCount > 0)
             .OrderByDescending(c => c.SoldOutFilerCount)
-            .ThenBy(c => c.CommonStockId);
+            .ThenBy(c => c.CommonStockId)
+            .ThenBy(c => c.EquityListingId);
 }

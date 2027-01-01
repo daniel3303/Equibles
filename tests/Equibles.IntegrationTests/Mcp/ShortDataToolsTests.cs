@@ -102,7 +102,7 @@ public class ShortDataToolsTests : ParadeDbMcpTestBase
     }
 
     [Fact]
-    public async Task GetShortVolume_StockWithoutData_ReturnsEmptyRangeMessage()
+    public async Task GetShortVolume_StockWithoutData_SaysNoHistoryIsStored()
     {
         DbContext.Set<EquityIssuer>().Add(GmeStock());
         await DbContext.SaveChangesAsync();
@@ -110,7 +110,67 @@ public class ShortDataToolsTests : ParadeDbMcpTestBase
         var result = await Sut()
             .GetShortVolume("GME", startDate: "2026-04-01", endDate: "2026-04-30");
 
-        result.Should().Contain("No short volume data found for GME");
+        result.Should().Be("No FINRA short volume history is stored for GME.");
+    }
+
+    // Both claimants come from PostgreSQL with the IDs that read them, so the reply is enough to ask again.
+    [Fact]
+    public async Task GetShortVolume_TickerOfTwoCompanies_NamesTheIdsThatReadEach()
+    {
+        EquityIssuer first = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "DUP",
+            Name: "First owner",
+            Cik: "0000005001"
+        );
+        EquityIssuer second = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "OTHR",
+            Name: "Second owner",
+            Cik: "0000005002",
+            ReferenceTickers: ["DUP"]
+        );
+        DbContext.AddRange(first, second);
+        DbContext.Add(ShortVolume(first, new DateOnly(2026, 4, 1), 1_234, 5_000));
+        await DbContext.SaveChangesAsync();
+        var id = first.Presentation.Listing.Id;
+
+        var ambiguous = await Sut().GetShortVolume("DUP");
+        var byId = await Sut().GetShortVolume(id.ToString(), "2026-04-01", "2026-04-30");
+
+        ambiguous
+            .Should()
+            .StartWith("Listed security 'DUP' is ambiguous. Name the listing by its ID: ")
+            .And.Contain($"First owner (DUP), active, listing ID {id}")
+            .And.Contain("Second owner (DUP), active, listing ID ");
+        byId.Should().Contain("| 2026-04-01 | 1,234 |");
+    }
+
+    [Fact]
+    public async Task GetShortInterest_VenueSymbolOfTwoLines_NamesBothSpellings()
+    {
+        foreach (var (mic, name) in new[] { ("XMLI", "Access line"), ("ALXP", "Growth line") })
+        {
+            EquityIssuer issuer = Equibles.TestSupport.EquityIssuerSeed.Create(
+                Ticker: "DUP",
+                Name: name,
+                MarketCountryCode: "FR",
+                MarketIdentifierCode: mic,
+                IdentityState: EquityIdentityState.Verified,
+                TradingCurrency: "EUR",
+                QuoteUnitMultiplier: 1m
+            );
+            issuer.Presentation.Listing.IdentitySourceUrl = "https://example.test/directory";
+            DbContext.Add(issuer);
+        }
+        await DbContext.SaveChangesAsync();
+
+        var result = await Sut().GetShortInterest("XPAR:DUP");
+
+        result
+            .Should()
+            .Be(
+                "Listing 'XPAR:DUP' is ambiguous. Pass the MIC:TICKER spelling of the one you mean: "
+                    + "ALXP:DUP (Growth line); XMLI:DUP (Access line)."
+            );
     }
 
     [Fact]
@@ -139,7 +199,7 @@ public class ShortDataToolsTests : ParadeDbMcpTestBase
 
         var result = await Sut().GetShortVolume("GME-A");
 
-        result.Should().Contain("No short volume data found for GME-A");
+        result.Should().Be("No FINRA short volume history is stored for GME-A.");
         result.Should().NotContain("100");
     }
 

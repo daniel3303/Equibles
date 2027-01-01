@@ -29,6 +29,18 @@ public sealed partial record CusipClassReading(
         CusipClassSource.None
     );
 
+    /// <summary>
+    /// The whole class or series, for <see cref="CusipClassKey"/> alone: empty when the titles name none,
+    /// null when they do not tell.
+    /// </summary>
+    public string Designator { get; init; }
+
+    /// <summary>
+    /// Whether it is a depositary receipt; null when the titles do not tell, which
+    /// <see cref="IsAmericanDepositary"/> gives as false.
+    /// </summary>
+    public bool? IsDepositary { get; init; }
+
     public bool IsRead => !Disputed && Kind != ListedSecurityType.Unknown;
 
     public bool IsCommon => !Disputed && Kind == ListedSecurityType.CommonShares;
@@ -62,7 +74,11 @@ public sealed partial record CusipClassReading(
                 {
                     Letter = FiledLetter(titles),
                 }
-                : new(filed, FiledLetter(titles), false, CusipClassSource.Filers);
+                : new(filed, FiledLetter(titles), false, CusipClassSource.Filers)
+                {
+                    Designator = FiledDesignator(titles, filed),
+                    IsDepositary = FiledDepositary(titles, filed),
+                };
         if (
             filed != ListedSecurityType.Unknown
             && (registered.Kind == ListedSecurityType.CommonShares)
@@ -75,12 +91,17 @@ public sealed partial record CusipClassReading(
                 CusipClassSource.Both,
                 Disputed: true
             );
-        return registered.Letter.Length > 0
-            ? registered
-            : registered with
-            {
-                Letter = FiledLetter(titles),
-            };
+        if (registered.Letter.Length > 0)
+            return registered;
+        var letter = FiledLetter(titles);
+        return registered with
+        {
+            Letter = letter,
+            Designator =
+                registered.Designator == string.Empty && letter.Length > 0
+                    ? FiledDesignator(titles, registered.Kind)
+                    : registered.Designator,
+        };
     }
 
     /// <summary>The reading of the issuer's 12(b) titles alone; null when none of them reads.</summary>
@@ -119,7 +140,13 @@ public sealed partial record CusipClassReading(
             letter.Success ? letter.Groups["letter"].Value.ToUpperInvariant() : string.Empty,
             registration.IsAmericanDepositary,
             CusipClassSource.Registration
-        );
+        )
+        {
+            Designator = ClassDesignator.OfTitle(registration.Title, kind),
+            IsDepositary = registration.IsAmericanDepositary
+                ? true
+                : ClassDesignator.IsReceipt(registration.Title),
+        };
     }
 
     /// <summary>The class letters filers state on common titles, with the filers behind each.</summary>
@@ -190,6 +217,32 @@ public sealed partial record CusipClassReading(
         return share <= CommonAtMostOther ? ListedSecurityType.CommonShares
             : share >= OtherAtLeast ? others[0].Kind
             : ListedSecurityType.Unknown;
+    }
+
+    private static string FiledDesignator(
+        IEnumerable<FiledTitleCount> titles,
+        ListedSecurityType kind
+    ) =>
+        ClassDesignator.OfFiledTitles(
+            titles.Where(title => FiledClassTitle.Kind(title.Title) == kind),
+            MinimumFilers
+        );
+
+    private static bool? FiledDepositary(
+        IEnumerable<FiledTitleCount> titles,
+        ListedSecurityType kind
+    )
+    {
+        var stated = titles
+            .Where(title => FiledClassTitle.Kind(title.Title) == kind)
+            .ToLookup(
+                title => ClassDesignator.MentionsReceipt(title.Title),
+                title => title.Holders
+            );
+        var share = (double)stated[true].Sum() / (stated[true].Sum() + stated[false].Sum());
+        return share <= CommonAtMostOther ? false
+            : share >= 1 - CommonAtMostOther ? true
+            : null;
     }
 
     private static string FiledLetter(IEnumerable<FiledTitleCount> titles)

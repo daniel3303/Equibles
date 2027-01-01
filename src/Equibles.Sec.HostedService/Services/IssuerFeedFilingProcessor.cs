@@ -1,6 +1,7 @@
 using System.Xml.Linq;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.Errors.BusinessLogic;
+using Equibles.Integrations.Sec;
 using Equibles.Integrations.Sec.Contracts;
 using Equibles.Integrations.Sec.Models;
 using Equibles.Sec.Data.Models;
@@ -114,13 +115,10 @@ public abstract class IssuerFeedFilingProcessor<TEntity, TRepository> : IFilingP
         var secEdgarClient = scope.ServiceProvider.GetRequiredService<ISecEdgarClient>();
         var repository = scope.ServiceProvider.GetRequiredService<TRepository>();
 
-        var existing = await GetByAccessionNumber(repository, filing.AccessionNumber).AnyAsync();
-        if (existing)
-        {
-            await ClaimUnattributed(repository, filing.AccessionNumber, companyId);
+        if (await IsStored(repository, filing.AccessionNumber, companyId))
             return false;
-        }
 
+        var runsBefore = SecEdgarClient.TransientBackoffRuns;
         var content = await secEdgarClient.GetDocumentContent(filing);
         if (string.IsNullOrWhiteSpace(content))
         {
@@ -158,12 +156,32 @@ public abstract class IssuerFeedFilingProcessor<TEntity, TRepository> : IFilingP
             return false;
         }
 
+        // A fresh pass that ran while the download waited on a failing EDGAR may have stored the filing
+        // for another company it names.
+        if (
+            SecEdgarClient.TransientBackoffRuns != runsBefore
+            && await IsStored(repository, filing.AccessionNumber, companyId)
+        )
+            return false;
+
         await BeforeStore(repository, entity);
         repository.Add(entity);
         await repository.SaveChanges();
 
         LogImported(entity, companyTicker, filing.AccessionNumber);
 
+        return true;
+    }
+
+    private async Task<bool> IsStored(
+        TRepository repository,
+        string accessionNumber,
+        Guid companyId
+    )
+    {
+        if (!await GetByAccessionNumber(repository, accessionNumber).AnyAsync())
+            return false;
+        await ClaimUnattributed(repository, accessionNumber, companyId);
         return true;
     }
 }

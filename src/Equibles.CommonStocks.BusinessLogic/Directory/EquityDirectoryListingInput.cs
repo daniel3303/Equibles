@@ -22,6 +22,11 @@ public class EquityDirectoryListingInput
     // the company's national registration number; the listing joins it, and any identifier naming another issuer
     // refuses the row.
     public Guid? ProvenIssuerId { get; set; }
+
+    // When a venue keeps its company key across a reorganization onto a successor issuer, the issuer expected to hold
+    // SourceIssuerIdentifier before this write; under the directory lock only that source key moves if the former
+    // issuer has no active listing anywhere and every other identifier names ProvenSecurityId's issuer.
+    public Guid? ExpectedFormerIssuerId { get; set; }
     public string IssuerName { get; set; }
     public List<string> IssuerNameAliases { get; set; } = [];
 
@@ -57,9 +62,8 @@ public class EquityDirectoryListingInput
     // there without a date, as a directory snapshot's row does, instead of opening a second line beside it.
     public bool RejoinsWithdrawnLine { get; set; }
 
-    // The venue states the share trades on under Isin in place of this one: the line it had there ends in the same write
-    // that stores this row, and its company is presented by the row's line where the ended one presented it. The write is
-    // refused unless that leaves the company a verified line, so a renumbered share never loses its place.
+    // The venue states the share trades on under Isin in place of this one. The same write ends the old line and
+    // requires a verified successor. It inherits the old line's presentation only where its market permits it.
     public string ReplacesIsin { get; set; }
 
     // The first day the venue trades the share under Isin in place of ReplacesIsin, stated only by an exchange's notice

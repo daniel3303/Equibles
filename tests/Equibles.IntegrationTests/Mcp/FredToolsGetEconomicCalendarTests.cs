@@ -1,9 +1,15 @@
+using Equibles.Core.Contracts;
 using Equibles.Fred.Data.Models;
+using Equibles.Fred.HostedService.Extensions;
+using Equibles.Fred.HostedService.Models;
+using Equibles.Fred.HostedService.Services;
 using Equibles.Fred.Mcp.Captures;
 using Equibles.Fred.Mcp.Tools;
 using Equibles.Fred.Repositories;
 using Equibles.IntegrationTests.Helpers;
 using Equibles.Mcp;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using Xunit;
 
 namespace Equibles.IntegrationTests.Mcp;
@@ -13,8 +19,9 @@ namespace Equibles.IntegrationTests.Mcp;
 /// contract: dates inside the requested range render chronologically with the
 /// release name, its importance tier, and the series the release updates; dates
 /// outside the range are excluded; minImportance drops the lower tiers (the
-/// daily rate prints that otherwise drown the tier-1 releases); and an empty
-/// range returns the no-data message instead of an empty table.
+/// daily rate prints that otherwise drown the tier-1 releases); an empty range
+/// returns the no-data message instead of an empty table; and a window reaching
+/// outside the stored dates says so.
 /// </summary>
 [Collection(ParadeDbCollection.Name)]
 public class FredToolsGetEconomicCalendarTests : ParadeDbMcpTestBase
@@ -301,13 +308,157 @@ public class FredToolsGetEconomicCalendarTests : ParadeDbMcpTestBase
         result.Should().NotContain("Showing first");
     }
 
-    [Fact]
-    public async Task GetEconomicCalendar_EmptyRange_ReturnsNoDataMessage()
+    // A quiet weekend is ordinary; a week without a single stored release is a gap the host can repair.
+    [Theory]
+    [InlineData("2026-06-14", null, null)]
+    [InlineData("2026-06-18", null, null)]
+    [InlineData("2026-06-19", AnswerOutcome.NoData, "calendar")]
+    public async Task GetEconomicCalendar_EmptyRangeInsideStoredDates_IsMarkedOnlyFromAFullWeek(
+        string endDate,
+        string expectedOutcome,
+        string expectedSubject
+    )
     {
-        var result = await Sut().GetEconomicCalendar("2026-06-02", "2026-06-04");
+        DbContext
+            .Set<FredReleaseDate>()
+            .Add(
+                new FredReleaseDate
+                {
+                    FredReleaseId = _employmentRelease.Id,
+                    Date = new(2026, 8, 7),
+                }
+            );
+        await DbContext.SaveChangesAsync();
+        var outcome = AnswerOutcome.Begin();
 
-        result.Should().Contain("No economic releases between 2026-06-02 and 2026-06-04.");
+        var result = await Sut().GetEconomicCalendar("2026-06-13", endDate);
+
+        result.Should().Contain($"No economic releases between 2026-06-13 and {endDate}.");
+        result.Should().NotContain("Stored history begins").And.NotContain("Stored schedule runs");
+        outcome.Read().Should().Be((expectedOutcome, expectedSubject));
+    }
+
+    // The decision days reach years further back than CPI and jobs, so the window is not empty and
+    // would otherwise read as a month without either print.
+    [Fact]
+    public async Task GetEconomicCalendar_OnlyFomcStoredInTheWindow_NamesWhereTheOtherHistoriesBegin()
+    {
+        var fomc = new FredRelease
+        {
+            ReleaseId = 101,
+            Name = "FOMC Press Release",
+            Importance = FredReleaseImportance.High,
+        };
+        DbContext.Set<FredRelease>().Add(fomc);
+        DbContext
+            .Set<FredReleaseDate>()
+            .AddRange(
+                new FredReleaseDate { FredReleaseId = fomc.Id, Date = new(2025, 1, 29) },
+                new FredReleaseDate { FredReleaseId = fomc.Id, Date = new(2025, 3, 19) },
+                new FredReleaseDate { FredReleaseId = fomc.Id, Date = new(2026, 12, 9) }
+            );
+        await DbContext.SaveChangesAsync();
+        var outcome = AnswerOutcome.Begin();
+
+        var result = await Sut().GetEconomicCalendar("2025-03-01", "2025-03-31");
+
+        result.Should().Contain("| 2025-03-19 | US | FOMC Press Release |");
+        result
+            .Should()
+            .Contain(
+                "Stored history begins: US Consumer Price Index 2026-06-11; US Employment Situation 2026-06-05. Earlier dates of these releases are not stored, so a missing one does not mean nothing was released."
+            );
         result.Should().NotContain("Stored schedule runs to");
+        outcome.Read().Should().Be(((string)null, (string)null));
+    }
+
+    [Fact]
+    public async Task GetEconomicCalendar_WindowBeforeAllStoredHistory_IsMarkedOutsideCoverage()
+    {
+        var outcome = AnswerOutcome.Begin();
+
+        var result = await Sut().GetEconomicCalendar("2025-03-01", "2025-03-31");
+
+        result
+            .Should()
+            .Contain("No economic releases are stored between 2025-03-01 and 2025-03-31.")
+            .And.Contain("Stored history begins: US Consumer Price Index 2026-06-11");
+        outcome.Read().Should().Be((AnswerOutcome.OutsideCoverage, "calendar"));
+    }
+
+    [Fact]
+    public async Task GetEconomicCalendar_HistoryNote_KeepsToTheCountryAndImportanceAsked()
+    {
+        FredRelease Canadian(string name, FredReleaseImportance importance) =>
+            new()
+            {
+                CountryCode = "CA",
+                Source = IndicatorSource.StatisticsCanada,
+                SourceKey = name,
+                Name = name,
+                Importance = importance,
+            };
+        var labour = Canadian("Labour Force Survey", FredReleaseImportance.High);
+        var trade = Canadian("Merchandise trade", FredReleaseImportance.Medium);
+        DbContext.Set<FredRelease>().AddRange(labour, trade);
+        DbContext
+            .Set<FredReleaseDate>()
+            .AddRange(
+                new FredReleaseDate { FredReleaseId = labour.Id, Date = new(2026, 9, 4) },
+                new FredReleaseDate { FredReleaseId = trade.Id, Date = new(2026, 9, 3) }
+            );
+        await DbContext.SaveChangesAsync();
+
+        var canada = await Sut().GetEconomicCalendar("2025-03-01", "2025-03-31", country: "CA");
+        var high = await Sut()
+            .GetEconomicCalendar("2025-03-01", "2025-03-31", minImportance: "high", country: "CA");
+
+        canada
+            .Should()
+            .Contain(
+                "Stored history begins: CA Labour Force Survey 2026-09-04; CA Merchandise trade 2026-09-03. Earlier"
+            );
+        high.Should().Contain("Stored history begins: CA Labour Force Survey 2026-09-04. Earlier");
+    }
+
+    [Fact]
+    public async Task GetEconomicCalendar_WindowWiderThanTheStoredDates_NamesBothBounds()
+    {
+        var result = await Sut().GetEconomicCalendar("2025-01-01", "2027-12-31");
+
+        result
+            .Should()
+            .Contain(
+                "Stored history begins: US Consumer Price Index 2026-06-11; US Employment Situation 2026-06-05."
+            )
+            .And.Contain(
+                "Stored schedule runs to: US Employment Situation 2026-06-05; US Consumer Price Index 2026-08-12."
+            );
+        result
+            .IndexOf("Stored history begins", StringComparison.Ordinal)
+            .Should()
+            .BeLessThan(result.IndexOf("Stored schedule runs to", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("soon", null, null, null, "soon")]
+    [InlineData("2026-06-01", "later", null, null, "later")]
+    [InlineData("2026-08-01", "2026-07-01", null, null, "2026-08-01 to 2026-07-01")]
+    [InlineData("2026-06-01", "2026-06-30", "critical", null, "critical")]
+    [InlineData("2026-06-01", "2026-06-30", null, "Canada", "Canada")]
+    public async Task GetEconomicCalendar_RefusedArgument_IsMarkedInvalidInput(
+        string startDate,
+        string endDate,
+        string minImportance,
+        string country,
+        string expectedSubject
+    )
+    {
+        var outcome = AnswerOutcome.Begin();
+
+        await Sut().GetEconomicCalendar(startDate, endDate, minImportance, country: country);
+
+        outcome.Read().Should().Be((AnswerOutcome.InvalidInput, expectedSubject));
     }
 
     // One release scheduled further ahead must not hide that another's dates end, and a Low one is
@@ -350,5 +501,204 @@ public class FredToolsGetEconomicCalendarTests : ParadeDbMcpTestBase
             .And.Contain("US Consumer Price Index 2026-08-12")
             .And.NotContain("CA ")
             .And.NotContain("US Secured Overnight Financing Rate Data 2026-06-11");
+    }
+
+    // Against the real engine: the latest release states its print, the next one the value before it, and only allSeries
+    // lists what stands behind the headline.
+    [Fact]
+    public async Task GetEconomicCalendar_LatestAndNextRelease_StateTheHeadlineValues()
+    {
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        var release = new FredRelease
+        {
+            CountryCode = "CA",
+            Source = IndicatorSource.StatisticsCanada,
+            SourceKey = "Consumer Price Index",
+            Name = "Canadian prices",
+            Importance = FredReleaseImportance.High,
+        };
+        FredSeries Series(string id, string title) =>
+            new()
+            {
+                SeriesId = id,
+                Title = title,
+                Units = "Index 2002=100",
+                Frequency = "M",
+                CountryCode = "CA",
+                FredRelease = release,
+            };
+        var allItems = Series("STATCAN-V41690973", "All items");
+        var adjusted = Series("STATCAN-V41690914", "Adjusted");
+        FredObservation Value(FredSeries series, int daysAgo, decimal value, int storedDaysAgo) =>
+            new()
+            {
+                FredSeries = series,
+                Date = today.AddDays(-daysAgo),
+                Value = value,
+                CreationTime = DateTime.UtcNow.AddDays(-storedDaysAgo),
+            };
+        DbContext.AddRange(
+            Value(allItems, 70, 168.5m, 40),
+            Value(allItems, 40, 170m, 2),
+            Value(adjusted, 70, 167m, 40)
+        );
+        DbContext
+            .Set<FredReleaseDate>()
+            .AddRange(
+                new[] { -33, -3, 27 }.Select(days => new FredReleaseDate
+                {
+                    FredRelease = release,
+                    Date = today.AddDays(days),
+                })
+            );
+        await DbContext.SaveChangesAsync();
+        var (start, end) = ($"{today.AddDays(-35):yyyy-MM-dd}", $"{today.AddDays(30):yyyy-MM-dd}");
+
+        var compact = await Sut().GetEconomicCalendar(start, end, country: "CA");
+        var detailed = await Sut().GetEconomicCalendar(start, end, country: "CA", allSeries: true);
+
+        var (newest, before) = (today.AddDays(-40), today.AddDays(-70));
+        const string Headline = "STATCAN-V41690973 (Index 2002=100)";
+        compact.Should().Contain("| Past | - | - | - |");
+        compact
+            .Should()
+            .Contain(
+                $"| Released | {Headline} | 170 ({newest:yyyy-MM-dd}) | 168.5 ({before:yyyy-MM-dd}) |"
+            );
+        compact.Should().Contain($"| Upcoming | {Headline} | - | 170 ({newest:yyyy-MM-dd}) |");
+        compact.Should().NotContain("| Adjusted |");
+        detailed
+            .Should()
+            .Contain(
+                $"| {today.AddDays(-3):yyyy-MM-dd} | Canadian prices | STATCAN-V41690914 | Adjusted | - | 167 ({before:yyyy-MM-dd}) | — | Index 2002=100 |"
+            )
+            .And.Contain("| +1.5 |");
+    }
+
+    [Fact]
+    public async Task GetEconomicCalendar_ForwardFiguresShowTheirMeasureAndPublicationDate()
+    {
+        var series = await DbContext
+            .Set<FredSeries>()
+            .Where(s => s.FredReleaseId == _cpiRelease.Id)
+            .ToDictionaryAsync(s => s.SeriesId);
+        series["CPIAUCSL"].Units = "Index";
+        series["CPIAUCSL"].Discontinued = true;
+        await DbContext.SaveChangesAsync();
+        await using var services = new ServiceCollection()
+            .AddScoped(_ => Fixture.CreateDbContext())
+            .AddFredForwardFigures()
+            .BuildServiceProvider(validateScopes: true);
+        await using var scope = services.CreateAsyncScope();
+        var writer = scope.ServiceProvider.GetRequiredService<IFredForwardFigureWriter>();
+        var headline = new ForwardFigureInput(
+            _cpiRelease.Id,
+            series["CPIAUCSL"].Id,
+            new DateOnly(2026, 5, 1),
+            null,
+            ForwardFigureKind.AdvanceEstimate,
+            "private-source",
+            ForwardFigureMeasure.Level,
+            326.125m,
+            "Index",
+            true,
+            new DateOnly(2026, 6, 9),
+            new DateTimeOffset(2026, 6, 9, 15, 0, 0, TimeSpan.Zero),
+            new DateOnly(2026, 6, 11),
+            "private-document"
+        );
+        await writer.Write(headline);
+        var differentMeasure = headline with
+        {
+            Kind = ForwardFigureKind.Nowcast,
+            Measure = ForwardFigureMeasure.MonthOverMonthPercent,
+            Value = 0.3m,
+            Units = "%",
+            MatchesSeriesMeasureAndUnits = false,
+        };
+        await writer.Write(differentMeasure);
+        await writer.Write(
+            differentMeasure with
+            {
+                FredSeriesId = series["CPILFESL"].Id,
+                Kind = ForwardFigureKind.SurveyMedian,
+                Value = 0.2m,
+            }
+        );
+
+        var compact = await Sut().GetEconomicCalendar("2026-06-11", "2026-06-11");
+        var detailed = await Sut().GetEconomicCalendar("2026-06-11", "2026-06-11", allSeries: true);
+
+        compact
+            .Should()
+            .Contain(
+                "| Past | - | - | - | CPIAUCSL Advance estimate 326.125 Index (level, published 2026-06-09); "
+                    + "CPIAUCSL Nowcast 0.3 % (month-over-month percent; different measure or units from the series, published 2026-06-09) |"
+            );
+        detailed
+            .Should()
+            .Contain(
+                "CPILFESL Survey median 0.2 % (month-over-month percent; different measure or units from the series, published 2026-06-09)"
+            );
+    }
+
+    // A rate takes effect the day after its decision, and a report that updates no series still states where it stands.
+    [Fact]
+    public async Task GetEconomicCalendar_RateDecisionAndReportWithoutSeries_StateTheirStatus()
+    {
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        var decision = today.AddDays(-4);
+        FredRelease Bank(string name) =>
+            new()
+            {
+                CountryCode = "CA",
+                Source = IndicatorSource.BankOfCanada,
+                SourceKey = name,
+                Name = name,
+                Importance = FredReleaseImportance.High,
+            };
+        var announcement = Bank("Rate announcement");
+        var report = Bank("Policy report");
+        var rate = new FredSeries
+        {
+            SeriesId = "BOC-V39079",
+            Title = "Overnight rate",
+            Frequency = "D",
+            CountryCode = "CA",
+            FredRelease = announcement,
+        };
+        DbContext.AddRange(
+            Enumerable
+                .Range(-2, 7)
+                .Select(day => new FredObservation
+                {
+                    FredSeries = rate,
+                    Date = decision.AddDays(day),
+                    Value = day > 0 ? 2.75m : 2.5m,
+                })
+        );
+        DbContext
+            .Set<FredReleaseDate>()
+            .AddRange(
+                new FredReleaseDate { FredRelease = announcement, Date = decision },
+                new FredReleaseDate { FredRelease = report, Date = decision },
+                new FredReleaseDate { FredRelease = report, Date = today.AddDays(20) }
+            );
+        await DbContext.SaveChangesAsync();
+
+        var result = await Sut()
+            .GetEconomicCalendar(
+                $"{decision:yyyy-MM-dd}",
+                $"{today.AddDays(30):yyyy-MM-dd}",
+                country: "CA"
+            );
+
+        result
+            .Should()
+            .Contain(
+                $"| Released | BOC-V39079 | 2.75 ({decision.AddDays(1):yyyy-MM-dd}) | 2.5 ({decision:yyyy-MM-dd}) |"
+            );
+        result.Should().Contain("| Policy report |  | High |  | Released | - | - | - |");
+        result.Should().Contain("| Policy report |  | High |  | Upcoming | - | - | - |");
     }
 }

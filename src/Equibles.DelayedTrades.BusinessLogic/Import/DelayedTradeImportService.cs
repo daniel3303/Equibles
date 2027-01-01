@@ -10,6 +10,8 @@ using Equibles.DelayedTrades.Data.Models;
 using Equibles.DelayedTrades.Repositories;
 using Equibles.EquityMarkets.Data.Catalog;
 using Equibles.Integrations.DelayedTrades;
+using Equibles.Prices.Data.Models;
+using Equibles.Prices.Data.Prices;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -29,6 +31,9 @@ public partial class DelayedTradeImportService(
     ILogger<DelayedTradeImportService> logger
 )
 {
+    internal DelayedTradeSessionFileStore SessionStore =>
+        new(options.Value.PartCacheDirectory ?? DelayedTradeSessionFileStore.DefaultRoot);
+
     public async Task<DelayedTradeIntradayResult> PollIntraday(
         EquityMarket market,
         IDelayedTradeSource source,
@@ -148,6 +153,24 @@ public partial class DelayedTradeImportService(
         );
         LogUnread(market, sessionDate, members);
         var matchedListings = aggregation.Bars.Count(bar => bar.HasBar);
+        var keptClosingSnapshot = false;
+        IReadOnlyList<DateOnly> expiredClosingSessions = [];
+        if (
+            complete
+            && sessionDate != null
+            && members.File.Outcome == DelayedTradeFetchOutcome.Served
+            && matchedListings > 0
+        )
+        {
+            keptClosingSnapshot = KeepClosingSession(
+                market,
+                sessionDate.Value,
+                members.File,
+                members.IsWhole,
+                members.UncoveredCount
+            );
+            expiredClosingSessions = ExpiredClosingSessions(market, DateOnly.FromDateTime(local));
+        }
         logger.LogInformation(
             "{Market} intraday: {Rows} rows, {Matched} listings updated, {Unmatched} unmatched ISIN/venue keys, {Fresh} prints younger than the delay",
             market.Code,
@@ -169,6 +192,9 @@ public partial class DelayedTradeImportService(
         )
         {
             UnreadFiles = members.Unread,
+            IsSessionComplete = complete,
+            KeptClosingSnapshot = keptClosingSnapshot,
+            ExpiredClosingSessions = expiredClosingSessions,
         };
     }
 
@@ -202,9 +228,19 @@ public partial class DelayedTradeImportService(
         SessionMembers members = null;
         if (!rederive)
         {
-            // The venue still serves the files the latest marker was derived from: nothing new to parse.
+            // The venue still serves the files the latest marker was derived from: nothing new to parse,
+            // unless a previous-session file is superseding a marker written from another URL (such as a
+            // closing-session fallback) whose bytes hash identically.
             var latest = await LatestMarker(market, cancellationToken);
-            if (latest != null && latest.FileSha256 == fetched.SessionSha256)
+            var authoritativeUpgrade =
+                latest != null
+                && fetched.Window == DelayedTradeWindow.PreviousSession
+                && !string.Equals(latest.SourceUrl, fetched.SourceUrl, StringComparison.Ordinal);
+            if (
+                latest != null
+                && latest.FileSha256 == fetched.SessionSha256
+                && !authoritativeUpgrade
+            )
             {
                 if (latest.UnreadFileCount == 0)
                 {
@@ -281,6 +317,163 @@ public partial class DelayedTradeImportService(
         );
     }
 
+    // Settles due owed sessions oldest-first from kept closing files on disk. Existing markers are never
+    // overwritten, every served member's SHA-256 and resolved session date are verified before any bar write,
+    // and disk replay never fabricates new capture rows.
+    public async Task<IReadOnlyList<DelayedTradeFallbackEntry>> SettleKeptSessions(
+        EquityMarket market,
+        IDelayedTradeSource source,
+        IReadOnlyCollection<DateOnly> owedDueSessions,
+        DateTime utcNow,
+        CancellationToken cancellationToken
+    )
+    {
+        if (
+            source is IIncrementalDelayedTradeSource
+            || owedDueSessions == null
+            || owedDueSessions.Count == 0
+        )
+            return [];
+        var zone = DelayedTradeClock.Zone(market);
+        var entries = new List<DelayedTradeFallbackEntry>();
+        foreach (var day in owedDueSessions.Distinct().OrderBy(date => date))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            try
+            {
+                DelayedTradeImportPartition existing;
+                using (var scope = scopeFactory.CreateScope())
+                {
+                    existing = await scope
+                        .ServiceProvider.GetRequiredService<DelayedTradeImportPartitionRepository>()
+                        .GetMarker(
+                            DelayedTradeDataset.SettledBars,
+                            day,
+                            market.Code,
+                            cancellationToken
+                        );
+                }
+                if (existing != null)
+                {
+                    entries.Add(
+                        new DelayedTradeFallbackEntry(
+                            day,
+                            new DelayedTradeSettleResult(
+                                DelayedTradeSettleOutcome.AlreadyImported,
+                                day,
+                                existing,
+                                null
+                            ),
+                            KeptFileMissing: false
+                        )
+                    );
+                    continue;
+                }
+                // A read that fails is this day's error, retried like any other; only an absent or invalid snapshot is
+                // a missing one, as a missing one ends in a gap (SkippedSessionService).
+                var kept = SessionStore.Read(market.Code, day);
+                if (kept == null)
+                {
+                    entries.Add(new DelayedTradeFallbackEntry(day, null, KeptFileMissing: true));
+                    continue;
+                }
+                var members = SessionMembers.Read(source, kept.File, zone);
+                var result = await SettleFile(
+                    market,
+                    source,
+                    members,
+                    zone,
+                    rederive: false,
+                    utcNow,
+                    emptyDay: null,
+                    cancellationToken,
+                    restateReadings: false,
+                    recordCapture: false,
+                    expectedSessionDate: day
+                );
+                entries.Add(new DelayedTradeFallbackEntry(day, result, KeptFileMissing: false));
+            }
+            catch (Exception exception)
+                when (exception is not OperationCanceledException
+                    || !cancellationToken.IsCancellationRequested
+                )
+            {
+                logger.LogError(
+                    exception,
+                    "{Market} fallback delayed-trades settle failed for {Session}",
+                    market.Code,
+                    day
+                );
+                entries.Add(
+                    new DelayedTradeFallbackEntry(
+                        day,
+                        null,
+                        KeptFileMissing: false,
+                        Error: exception
+                    )
+                );
+            }
+        }
+        return entries;
+    }
+
+    // The kept closing sessions past retention. They are pruned only once each is accounted for, so a report that fails
+    // still finds them after a restart.
+    public IReadOnlyList<DateOnly> ExpiredClosingSessions(
+        EquityMarket market,
+        DateOnly localToday
+    ) => PastRetention(market, localToday, SessionStore.Expired);
+
+    public IReadOnlyList<DateOnly> PruneClosingSessions(EquityMarket market, DateOnly localToday) =>
+        PastRetention(market, localToday, SessionStore.Prune);
+
+    private IReadOnlyList<DateOnly> PastRetention(
+        EquityMarket market,
+        DateOnly localToday,
+        Func<string, DateOnly, IReadOnlyList<DateOnly>> read
+    )
+    {
+        var retentionDays = Math.Max(1, options.Value.ClosingSessionRetentionDays);
+        var oldestKept = localToday.AddDays(-retentionDays);
+        try
+        {
+            return read(market.Code, oldestKept);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            logger.LogWarning(
+                exception,
+                "{Market}: kept closing sessions could not be pruned",
+                market.Code
+            );
+            return [];
+        }
+    }
+
+    private bool KeepClosingSession(
+        EquityMarket market,
+        DateOnly sessionDate,
+        DelayedTradeFile file,
+        bool isWhole,
+        int unreadCount
+    )
+    {
+        try
+        {
+            return SessionStore.Keep(market.Code, sessionDate, file, isWhole, unreadCount);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            logger.LogWarning(
+                exception,
+                "{Market} {Session}: closing session could not be kept on disk",
+                market.Code,
+                sessionDate
+            );
+            return false;
+        }
+    }
+
     // Derives a served session file into the price store and marks it. emptyDay is the session a source that
     // names its sessions says the file holds: a file of that day with no row at all is a session the venue
     // filed without trading (a holiday), not a broken map. restateReadings also replaces the session's readings
@@ -319,7 +512,9 @@ public partial class DelayedTradeImportService(
         DateTime utcNow,
         DateOnly? emptyDay,
         CancellationToken cancellationToken,
-        bool restateReadings = false
+        bool restateReadings = false,
+        bool recordCapture = true,
+        DateOnly? expectedSessionDate = null
     )
     {
         var file = members.File;
@@ -330,7 +525,8 @@ public partial class DelayedTradeImportService(
         );
         if (counters.Rows == 0 && emptyDay != null)
         {
-            await RecordCapture(market, file, 0, emptyDay, cancellationToken);
+            if (recordCapture)
+                await RecordCapture(market, file, 0, emptyDay, cancellationToken);
             return new DelayedTradeSettleResult(
                 DelayedTradeSettleOutcome.NoSession,
                 emptyDay,
@@ -352,6 +548,7 @@ public partial class DelayedTradeImportService(
         };
         var unmatched = new HashSet<(string, string)>();
         var ambiguous = new HashSet<(string, string)>();
+        var mismatched = new HashSet<(string, string)>();
         var isins = new HashSet<string>(StringComparer.Ordinal);
         var firstFileKeys = new HashSet<(string, string)>();
         // Streams into the aggregator like the intraday pass; the sets and counters are complete once it returns.
@@ -381,6 +578,7 @@ public partial class DelayedTradeImportService(
                 )
                 {
                     partition.CurrencyMismatchCount++;
+                    mismatched.Add((print.Isin, print.Venue));
                     continue;
                 }
                 if (ReferenceEquals(member, file))
@@ -409,13 +607,14 @@ public partial class DelayedTradeImportService(
         file = members.File;
         var unread = members.Unread;
         partition.UnreadFileCount = members.UncoveredCount;
-        await RecordCapture(
-            market,
-            file,
-            rows,
-            members.CaptureSessions(sessionDate),
-            cancellationToken
-        );
+        if (recordCapture)
+            await RecordCapture(
+                market,
+                file,
+                rows,
+                members.CaptureSessions(sessionDate),
+                cancellationToken
+            );
         LogUnread(market, sessionDate, members);
         if (sessionDate == null)
         {
@@ -435,6 +634,24 @@ public partial class DelayedTradeImportService(
                 UnreadFiles = unread,
             };
         }
+        if (expectedSessionDate != null && sessionDate != expectedSessionDate)
+        {
+            logger.LogWarning(
+                "{Market} fallback settle {Expected}: kept closing file resolved to {Actual}; refusing fallback",
+                market.Code,
+                expectedSessionDate,
+                sessionDate
+            );
+            return new DelayedTradeSettleResult(
+                DelayedTradeSettleOutcome.Refused,
+                sessionDate,
+                partition,
+                $"kept closing file resolved to {sessionDate:yyyy-MM-dd}, expected {expectedSessionDate:yyyy-MM-dd}"
+            )
+            {
+                UnreadFiles = unread,
+            };
+        }
         partition.PartitionDate = sessionDate.Value;
         if (restateReadings)
             await UpsertLatestTrades(
@@ -449,180 +666,267 @@ public partial class DelayedTradeImportService(
                 withdrawFrom: members.IsWhole ? null : members.Covering
             );
 
-        DelayedTradeImportPartition existing;
-        using (var scope = scopeFactory.CreateScope())
-        {
-            existing = await scope
-                .ServiceProvider.GetRequiredService<DelayedTradeImportPartitionRepository>()
-                .GetMarker(
-                    DelayedTradeDataset.SettledBars,
-                    sessionDate.Value,
-                    market.Code,
-                    cancellationToken
-                );
-        }
-        // A session marked without a companion is derived again whatever the pass, so the lines it went without are
-        // settled once their file reads.
-        if (existing != null && !rederive && existing.UnreadFileCount == 0)
-        {
-            var markedFailures = await OfferSession(
-                market,
-                source,
-                file,
-                zone,
+        DelayedTradeImportPartition marker;
+        DelayedTradeSettleOutcome settled;
+        var offerAlreadyImported = false;
+        // Serialize marker check -> bar writes -> MarkImported per (market, sessionDate) across overlapping
+        // workers so a fallback settle can never write bars over an authoritative settle that commits in between.
+        await using (
+            var settleLock = await AcquireSessionSettleLock(
+                market.Code,
                 sessionDate.Value,
-                DelayedTradeSettleOutcome.AlreadyImported,
-                ledger,
-                map,
-                cancellationToken,
-                whole: members.IsWhole
-            );
-            return new DelayedTradeSettleResult(
-                DelayedTradeSettleOutcome.AlreadyImported,
-                sessionDate,
-                existing,
-                null
+                cancellationToken
+            )
+        )
+        {
+            DelayedTradeImportPartition existing;
+            using (var scope = scopeFactory.CreateScope())
+            {
+                existing = await scope
+                    .ServiceProvider.GetRequiredService<DelayedTradeImportPartitionRepository>()
+                    .GetMarker(
+                        DelayedTradeDataset.SettledBars,
+                        sessionDate.Value,
+                        market.Code,
+                        cancellationToken
+                    );
+            }
+            // A current-session fallback never overwrites any existing marker or writes bars over it.
+            if (existing != null && file.Window == DelayedTradeWindow.CurrentSession)
+                return new DelayedTradeSettleResult(
+                    DelayedTradeSettleOutcome.AlreadyImported,
+                    sessionDate,
+                    existing,
+                    null
+                );
+
+            var authoritativeUpgrade =
+                existing != null
+                && file.Window == DelayedTradeWindow.PreviousSession
+                && !string.Equals(existing.SourceUrl, file.SourceUrl, StringComparison.Ordinal);
+
+            // A session marked without a companion is derived again whatever the pass, so the lines it went without are
+            // settled once their file reads. A previous-session file also supersedes a marker from another URL
+            // (such as a closing-session fallback) even when the bytes hash identically.
+            if (
+                existing != null
+                && !rederive
+                && !authoritativeUpgrade
+                && existing.UnreadFileCount == 0
             )
             {
-                SinkFailures = markedFailures,
-            };
-        }
-
-        var localToday = DelayedTradeClock.LocalDate(utcNow, zone);
-        var currencyToken = market.Currency;
-        var failures = 0;
-        var unchanged = 0;
-        var kept = 0;
-        foreach (var bar in aggregation.Bars)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            if (bar.SessionDate != sessionDate)
-            {
-                partition.OutOfSessionCount += bar.PrintCount;
-                continue;
+                marker = existing;
+                settled = DelayedTradeSettleOutcome.AlreadyImported;
+                offerAlreadyImported = true;
             }
-            if (!bar.HasBar)
+            else
             {
-                partition.BarsSkippedInvalid++;
-                continue;
-            }
-            if (!map.TryResolve(bar.Isin, bar.Venue, out var listing))
-                continue;
-            partition.MatchedCount++;
-            try
-            {
-                var token = bar.LastPriceForming?.Currency ?? currencyToken;
-                var outcome = await barWriter.Write(
-                    listing,
-                    bar,
-                    token,
-                    localToday,
+                var localToday = DelayedTradeClock.LocalDate(utcNow, zone);
+                var currencyToken = market.Currency;
+                var provisional = await ProvisionalBars(
+                    market,
+                    sessionDate.Value,
                     cancellationToken
                 );
-                if (outcome == DelayedTradeBarOutcome.Unchanged)
-                    unchanged++;
-                else if (outcome == DelayedTradeBarOutcome.KeptFeedBar)
-                    kept++;
-                else
-                    Count(partition, outcome);
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                throw;
-            }
-            catch (Exception exception)
-            {
-                failures++;
-                logger.LogWarning(
-                    exception,
-                    "{Market} settle: bar write failed for {Isin} on {Venue} {Date}",
+                var provisionalSettle = new ProvisionalBarSettle(
                     market.Code,
-                    bar.Isin,
-                    bar.Venue,
-                    bar.SessionDate
+                    provisional.Select(ProvisionalBarRecord.PriceId).ToHashSet()
                 );
+                var failures = 0;
+                var unchanged = 0;
+                var kept = 0;
+                foreach (var bar in aggregation.Bars)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (bar.SessionDate != sessionDate)
+                    {
+                        partition.OutOfSessionCount += bar.PrintCount;
+                        continue;
+                    }
+                    if (!bar.HasBar)
+                    {
+                        partition.BarsSkippedInvalid++;
+                        continue;
+                    }
+                    if (!map.TryResolve(bar.Isin, bar.Venue, out var listing))
+                        continue;
+                    partition.MatchedCount++;
+                    try
+                    {
+                        var token = bar.LastPriceForming?.Currency ?? currencyToken;
+                        var outcome = await barWriter.Write(
+                            listing,
+                            bar,
+                            token,
+                            localToday,
+                            cancellationToken,
+                            provisionalSettle
+                        );
+                        if (outcome == DelayedTradeBarOutcome.Unchanged)
+                            unchanged++;
+                        else if (outcome == DelayedTradeBarOutcome.KeptFeedBar)
+                            kept++;
+                        else
+                            Count(partition, outcome);
+                    }
+                    catch (OperationCanceledException)
+                        when (cancellationToken.IsCancellationRequested)
+                    {
+                        throw;
+                    }
+                    catch (Exception exception)
+                    {
+                        failures++;
+                        logger.LogWarning(
+                            exception,
+                            "{Market} settle: bar write failed for {Isin} on {Venue} {Date}",
+                            market.Code,
+                            bar.Isin,
+                            bar.Venue,
+                            bar.SessionDate
+                        );
+                    }
+                }
+
+                if (partition.MatchedCount == 0)
+                    return new DelayedTradeSettleResult(
+                        DelayedTradeSettleOutcome.Refused,
+                        sessionDate,
+                        partition,
+                        "no bar matched a verified listing"
+                    )
+                    {
+                        UnreadFiles = unread,
+                    };
+                if (failures > 0)
+                {
+                    logger.LogWarning(
+                        "{Market} settle {Date}: {Failures} bar writes failed; the session stays retryable",
+                        market.Code,
+                        sessionDate,
+                        failures
+                    );
+                    return new DelayedTradeSettleResult(
+                        DelayedTradeSettleOutcome.Refused,
+                        sessionDate,
+                        partition,
+                        $"{failures} bar writes failed"
+                    )
+                    {
+                        UnreadFiles = unread,
+                    };
+                }
+
+                // The session marker makes the next ordinary pass skip the file. Leave it unwritten while any matched bar is owed.
+                var settledBars =
+                    partition.BarsInserted
+                    + partition.BarsOverwroteFeedBar
+                    + partition.BarsRederived
+                    + unchanged
+                    + kept;
+                if (settledBars < partition.MatchedCount)
+                {
+                    var progress =
+                        settledBars == 0
+                            ? "no bar landed"
+                            : $"{settledBars} of {partition.MatchedCount} matched bars settled";
+                    var refusal =
+                        $"{progress}: {partition.BarsUnsettled} unsettled, {partition.BarsSkippedIdentity} identity skips, {partition.BarsSkippedBasis} basis skips, {partition.BarsSkippedInvalid} invalid, {kept} kept feed bars";
+                    logger.LogWarning(
+                        "{Market} settle {Date}: {Refusal}; the session stays unmarked",
+                        market.Code,
+                        sessionDate,
+                        refusal
+                    );
+                    return new DelayedTradeSettleResult(
+                        DelayedTradeSettleOutcome.Refused,
+                        sessionDate,
+                        partition,
+                        refusal
+                    )
+                    {
+                        UnreadFiles = unread,
+                    };
+                }
+
+                // A line the file prints but could not be matched, or a row that could not be read, is not an absent line.
+                var provesAbsence =
+                    file.Window == DelayedTradeWindow.PreviousSession
+                    && counters.MalformedRows == 0
+                    && members.ProvesAbsence(sessionDate.Value);
+                var priced = aggregation
+                    .Bars.Where(bar => bar.HasBar && bar.SessionDate == sessionDate)
+                    .Select(bar => (bar.Isin, bar.Venue))
+                    .ToList();
+                var pricedListings = priced
+                    .Select(line =>
+                        map.TryResolve(line.Isin, line.Venue, out var listing)
+                            ? listing.EquityListingId
+                            : Guid.Empty
+                    )
+                    .ToHashSet();
+                var printed = priced
+                    .Concat(unmatched)
+                    .Concat(ambiguous)
+                    .Concat(mismatched)
+                    .Select(line => VenuePriceSource.Key(line.Item2, line.Item1))
+                    .ToHashSet(StringComparer.Ordinal);
+                var unresolved = await ResolveProvisionalBars(
+                    market,
+                    sessionDate.Value,
+                    price =>
+                        pricedListings.Contains(price.EquityListingId)
+                            ? ProvisionalBarVerdict.Priced
+                        : provesAbsence && !printed.Contains(price.SourceTicker)
+                            ? ProvisionalBarVerdict.Absent
+                        : ProvisionalBarVerdict.Unproven,
+                    cancellationToken
+                );
+                if (unresolved > 0)
+                    return new DelayedTradeSettleResult(
+                        DelayedTradeSettleOutcome.Refused,
+                        sessionDate,
+                        partition,
+                        $"{unresolved} provisional daily bars could not be checked"
+                    )
+                    {
+                        UnreadFiles = unread,
+                    };
+
+                var allowOverwrite = file.Window != DelayedTradeWindow.CurrentSession;
+                var (writtenMarker, existed) = await MarkImported(
+                    partition,
+                    allowOverwrite,
+                    cancellationToken
+                );
+                if (existed && !allowOverwrite)
+                    return new DelayedTradeSettleResult(
+                        DelayedTradeSettleOutcome.AlreadyImported,
+                        sessionDate,
+                        writtenMarker,
+                        null
+                    );
+                marker = writtenMarker;
+                logger.LogInformation(
+                    "{Market} settle {Date}: {Prints} prints, {Matched} listings, {Inserted} inserted, {Overwrote} filled feed rows, {Kept} kept feed bars, {Rederived} re-derived, {Basis} basis skips, {Unmatched} unmatched keys",
+                    market.Code,
+                    sessionDate,
+                    partition.PrintCount,
+                    partition.MatchedCount,
+                    partition.BarsInserted,
+                    partition.BarsOverwroteFeedBar,
+                    kept,
+                    partition.BarsRederived,
+                    partition.BarsSkippedBasis,
+                    partition.UnmatchedCount
+                );
+                settled =
+                    existing == null
+                        ? DelayedTradeSettleOutcome.Imported
+                        : DelayedTradeSettleOutcome.Rederived;
             }
         }
 
-        if (partition.MatchedCount == 0)
-            return new DelayedTradeSettleResult(
-                DelayedTradeSettleOutcome.Refused,
-                sessionDate,
-                partition,
-                "no bar matched a verified listing"
-            )
-            {
-                UnreadFiles = unread,
-            };
-        if (failures > 0)
-        {
-            logger.LogWarning(
-                "{Market} settle {Date}: {Failures} bar writes failed; the session stays retryable",
-                market.Code,
-                sessionDate,
-                failures
-            );
-            return new DelayedTradeSettleResult(
-                DelayedTradeSettleOutcome.Refused,
-                sessionDate,
-                partition,
-                $"{failures} bar writes failed"
-            )
-            {
-                UnreadFiles = unread,
-            };
-        }
-
-        // The session marker makes the next ordinary pass skip the file. Leave it unwritten while any matched bar is owed.
-        var settledBars =
-            partition.BarsInserted
-            + partition.BarsOverwroteFeedBar
-            + partition.BarsRederived
-            + unchanged
-            + kept;
-        if (settledBars < partition.MatchedCount)
-        {
-            var progress =
-                settledBars == 0
-                    ? "no bar landed"
-                    : $"{settledBars} of {partition.MatchedCount} matched bars settled";
-            var refusal =
-                $"{progress}: {partition.BarsUnsettled} unsettled, {partition.BarsSkippedIdentity} identity skips, {partition.BarsSkippedBasis} basis skips, {partition.BarsSkippedInvalid} invalid, {kept} kept feed bars";
-            logger.LogWarning(
-                "{Market} settle {Date}: {Refusal}; the session stays unmarked",
-                market.Code,
-                sessionDate,
-                refusal
-            );
-            return new DelayedTradeSettleResult(
-                DelayedTradeSettleOutcome.Refused,
-                sessionDate,
-                partition,
-                refusal
-            )
-            {
-                UnreadFiles = unread,
-            };
-        }
-
-        var marker = await MarkImported(partition, existing, cancellationToken);
-        logger.LogInformation(
-            "{Market} settle {Date}: {Prints} prints, {Matched} listings, {Inserted} inserted, {Overwrote} filled feed rows, {Kept} kept feed bars, {Rederived} re-derived, {Basis} basis skips, {Unmatched} unmatched keys",
-            market.Code,
-            sessionDate,
-            partition.PrintCount,
-            partition.MatchedCount,
-            partition.BarsInserted,
-            partition.BarsOverwroteFeedBar,
-            kept,
-            partition.BarsRederived,
-            partition.BarsSkippedBasis,
-            partition.UnmatchedCount
-        );
-        var settled =
-            existing == null
-                ? DelayedTradeSettleOutcome.Imported
-                : DelayedTradeSettleOutcome.Rederived;
         var sinkFailures = await OfferSession(
             market,
             source,
@@ -638,8 +942,78 @@ public partial class DelayedTradeImportService(
         return new DelayedTradeSettleResult(settled, sessionDate, marker, null)
         {
             SinkFailures = sinkFailures,
-            UnreadFiles = unread,
+            UnreadFiles = offerAlreadyImported ? [] : unread,
         };
+    }
+
+    private async Task<List<DelayedTradeImportPartition>> ProvisionalBars(
+        EquityMarket market,
+        DateOnly sessionDate,
+        CancellationToken cancellationToken
+    )
+    {
+        using var scope = scopeFactory.CreateScope();
+        return await scope
+            .ServiceProvider.GetRequiredService<DelayedTradeImportPartitionRepository>()
+            .GetByMarketItems(DelayedTradeDataset.ProvisionalBar, market.Code)
+            .AsNoTracking()
+            .Where(record => record.PartitionDate == sessionDate)
+            .ToListAsync(cancellationToken);
+    }
+
+    // Judges every bar of the session that was inserted provisionally, one an earlier file confirmed included, and returns
+    // how many failed: the session then stays unmarked, so the next settle checks them again.
+    private async Task<int> ResolveProvisionalBars(
+        EquityMarket market,
+        DateOnly sessionDate,
+        Func<EquityDailyStockPrice, ProvisionalBarVerdict> judge,
+        CancellationToken cancellationToken
+    )
+    {
+        var failures = 0;
+        var records = await ProvisionalBars(market, sessionDate, cancellationToken);
+        foreach (var record in records)
+        {
+            try
+            {
+                await barWriter.ResolveProvisional(record, judge, cancellationToken);
+            }
+            catch (Exception exception)
+                when (exception is not OperationCanceledException
+                    || !cancellationToken.IsCancellationRequested
+                )
+            {
+                failures++;
+                logger.LogWarning(
+                    exception,
+                    "{Market} settle {Date}: provisional daily bar {Record} could not be checked",
+                    market.Code,
+                    sessionDate,
+                    record.ScopeKey
+                );
+            }
+        }
+        return failures;
+    }
+
+    private async Task<IAsyncDisposable> AcquireSessionSettleLock(
+        string marketCode,
+        DateOnly sessionDate,
+        CancellationToken cancellationToken
+    )
+    {
+        var scope = scopeFactory.CreateAsyncScope();
+        try
+        {
+            return await scope
+                .ServiceProvider.GetRequiredService<DelayedTradeImportPartitionRepository>()
+                .AcquireSessionSettleLock(marketCode, sessionDate, scope, cancellationToken);
+        }
+        catch
+        {
+            await scope.DisposeAsync();
+            throw;
+        }
     }
 
     // Offers a settled session to every registered sink and returns the ones that threw. The marker is
@@ -1089,9 +1463,9 @@ public partial class DelayedTradeImportService(
         row.UpdatedAt = DateTime.UtcNow;
     }
 
-    private async Task<DelayedTradeImportPartition> MarkImported(
+    private async Task<(DelayedTradeImportPartition Marker, bool AlreadyExisted)> MarkImported(
         DelayedTradeImportPartition partition,
-        DelayedTradeImportPartition existing,
+        bool allowOverwrite,
         CancellationToken cancellationToken
     )
     {
@@ -1109,16 +1483,17 @@ public partial class DelayedTradeImportService(
             marker = partition;
             marker.ImportedAt = DateTime.UtcNow;
             repository.Add(marker);
+            await repository.SaveChanges();
+            return (marker, false);
         }
-        else
-        {
-            repository.Update(marker);
-            Copy(partition, marker);
-            marker.ImportedAt = DateTime.UtcNow;
-            marker.RederivedCount++;
-        }
+        if (!allowOverwrite)
+            return (marker, true);
+        repository.Update(marker);
+        Copy(partition, marker);
+        marker.ImportedAt = DateTime.UtcNow;
+        marker.RederivedCount++;
         await repository.SaveChanges();
-        return marker;
+        return (marker, true);
     }
 
     private static void Copy(DelayedTradeImportPartition from, DelayedTradeImportPartition to)

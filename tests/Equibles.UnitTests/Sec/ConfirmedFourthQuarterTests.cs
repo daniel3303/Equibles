@@ -72,7 +72,8 @@ public class ConfirmedFourthQuarterTests
                 totals ?? ComparableRevenueTotals.None,
                 facts,
                 derived,
-                FirstFiledReleaseChecks.NoStore
+                FirstFiledReleaseChecks.NoStore,
+                yearsFromReports: false
             )
             .SingleOrDefault(f => f.FiscalYear == year && f.FiscalPeriod == SecFiscalPeriod.Q4);
 
@@ -297,6 +298,38 @@ public class ConfirmedFourthQuarterTests
                 FiledDate = new DateOnly(2026, 3, 20),
                 AccessionNumber = "annual-amendment",
             };
+    }
+
+    // The same sums added up one period at a time know nothing of what else was filed of their lines.
+    [Fact]
+    public void History_BankSumsWithoutTheirLinesHistories_ConfirmNoNineMonths()
+    {
+        var (interest, other) = BankLines();
+        var sums = interest.Zip(other, (net, rest) => BankTopLine.PickForPeriod(null, net, rest));
+
+        Fourth([.. sums], [], 2025).Should().BeNull();
+    }
+
+    // The confirmed quarter comes from the year shown and a later filing's nine months. One first filed that happens
+    // to be the same amount comes from other figures, so it neither replaces nor labels it.
+    [Fact]
+    public void TakesOver_AConfirmedQuarterAtTheSameFigure_Stays()
+    {
+        var confirmed = Fourth(Revised(), []);
+        var ordinary = new FinancialFact
+        {
+            Unit = confirmed.Unit,
+            PeriodStart = confirmed.PeriodStart,
+            PeriodEnd = confirmed.PeriodEnd,
+            FiscalPeriod = SecFiscalPeriod.Q4,
+            Value = confirmed.Value,
+        };
+        var first = ordinary.MarkedAsFirstFiled();
+        var checks = new FirstFiledReleaseChecks([], showsUnchecked: true);
+
+        checks.TakesOver(first, ordinary).Should().BeTrue();
+        checks.TakesOver(first, confirmed).Should().BeFalse();
+        FirstFiledReleaseChecks.ToLookUp.TakesOver(first, confirmed).Should().BeTrue();
     }
 
     [Fact]
@@ -572,7 +605,8 @@ public class ConfirmedFourthQuarterTests
         List<FinancialFact> facts,
         string tag,
         List<FinancialFact> laterVersions,
-        RevenueTotals totals = null
+        RevenueTotals totals = null,
+        FirstFiledReleaseChecks firstFiled = null
     )
     {
         var lines = FinancialStatementConcepts.For(FinancialStatementType.IncomeStatement);
@@ -589,6 +623,8 @@ public class ConfirmedFourthQuarterTests
                 ids,
                 new HashSet<Guid> { _concept },
                 facts[0].FiscalYear,
+                asFirstFiledConceptIds: firstFiled == null ? null : new HashSet<Guid> { _concept },
+                firstFiled: firstFiled,
                 revenueTotals: totals,
                 laterVersions: laterVersions
             )
@@ -625,6 +661,13 @@ public class ConfirmedFourthQuarterTests
         fourth.WorkedOutFrom.Should().Equal(facts[^1], facts[^2]);
         fourth.FiledDate.Should().Be(new DateOnly(2013, 9, 18));
         Fourth(facts, [], 2012).Value.Should().Be(14_447_000m);
+        // Asking for quarters as first filed changes none of it.
+        var checks = new FirstFiledReleaseChecks([], showsUnchecked: true);
+        var asked = Statement(facts, "SalesRevenueNet", [], firstFiled: checks);
+        (asked.Value, asked.FiledDate, asked.AsFirstFiled)
+            .Should()
+            .Be((fourth.Value, fourth.FiledDate, false));
+        asked.WorkedOutFrom.Should().Equal(fourth.WorkedOutFrom);
     }
 
     // A later report refiled the first quarter with its costs below zero, so nothing in it proves its
@@ -867,6 +910,94 @@ public class ConfirmedFourthQuarterTests
                 break;
         }
         Statement(facts).Value.Should().Be(change == "zero third" ? 28_250_000m : 14_447_000m);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Series_AFirstFiledCandidateCannotEvictTheEligibleOrdinaryQuarter(
+        bool comparativeOnly
+    )
+    {
+        // The recorded Xponential amounts from the same-figure release case. One tag holds
+        // throughout, while the other moves and moves back. The newer Q3 repeats the same value.
+        const string quarters = """
+            2023-01-01 2023-03-31 76155000 Q1 2023-05-05 q1
+            2023-04-01 2023-06-30 76155000 Q2 2023-08-04 q2
+            2023-07-01 2023-09-30 76155000 Q3 2023-11-03 q3
+            """;
+        const string original = "2023-01-01 2023-12-31 318660000 FullYear 2024-03-04 annual";
+        const string current = "2023-01-01 2023-12-31 318660000 FullYear 2026-03-13 current";
+        var stable = Guid.NewGuid();
+        var facts = Parse(quarters + "\n" + original + "\n" + current);
+        foreach (var fact in facts)
+            fact.FinancialConceptId = stable;
+        facts.AddRange(Parse(quarters + "\n" + original + "\n" + current));
+        facts.AddRange(Parse("2023-01-01 2023-12-31 317660000 FullYear 2025-03-14 revised"));
+        facts.AddRange(
+            Parse("2023-07-01 2023-09-30 76155000 Q3 2024-02-01 repeat", fiscalYear: 2024)
+        );
+
+        if (comparativeOnly)
+        {
+            // The common filing shows a later year in another currency. It establishes that the USD
+            // year is a comparative without making that later amount a USD first-filed witness.
+            var otherCurrency = Parse(
+                """
+                2023-02-01 2024-01-31 440000000 FullYear 2024-03-04 annual
+                2024-01-01 2024-12-31 440000000 FullYear 2025-03-14 revised
+                2025-01-01 2025-12-31 440000000 FullYear 2026-03-13 current
+                """
+            );
+            foreach (var fact in otherCurrency)
+            {
+                fact.FiscalYear = fact.PeriodEnd.Year;
+                fact.Unit = "EUR";
+            }
+            facts.AddRange(otherCurrency);
+        }
+
+        var priority = new Dictionary<Guid, int> { [_concept] = 0, [stable] = 1 };
+        var checks = new FirstFiledReleaseChecks([
+            new ReleaseStatedRevenue
+            {
+                EquityIssuerId = _issuer,
+                PeriodEnd = new DateOnly(2023, 12, 31),
+                Unit = "USD",
+                Year = 318_660_000m,
+                Quarter = 90_195_000m,
+            },
+        ]);
+        List<FinancialFact> Read(bool fromReports, FirstFiledReleaseChecks firstFiled) =>
+            FlowFactRows.PickWithDerivedQuarters(
+                facts,
+                priority,
+                true,
+                ComparableRevenueTotals.None,
+                facts,
+                new(ReferenceEqualityComparer.Instance),
+                firstFiled,
+                yearsFromReports: fromReports
+            );
+        static FinancialFact Fourth(List<FinancialFact> rows) =>
+            rows.Should()
+                .ContainSingle(row =>
+                    row.FiscalYear == 2023 && row.FiscalPeriod == SecFiscalPeriod.Q4
+                )
+                .Which;
+
+        var baseline = Fourth(Read(true, null));
+        baseline.Value.Should().Be(90_195_000m);
+        baseline.WorkedOutFrom[^1].FiscalYear.Should().Be(2023);
+        baseline.AsFirstFiled.Should().BeFalse();
+        var unflagged = Fourth(Read(false, checks));
+        unflagged.Value.Should().Be(baseline.Value);
+        unflagged.AsFirstFiled.Should().BeTrue();
+        unflagged.WorkedOutFrom[^1].FiscalYear.Should().Be(2024);
+        unflagged.WorkedOutFrom[^1].AccessionNumber.Should().Be("repeat");
+        var flagged = Fourth(Read(true, checks));
+        flagged.Value.Should().Be(baseline.Value);
+        flagged.AsFirstFiled.Should().Be(!comparativeOnly);
     }
 
     [Fact]

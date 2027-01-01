@@ -1,4 +1,5 @@
 using System.Net;
+using Equibles.Core.Contracts;
 using Equibles.Integrations.Sec;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Hosting;
@@ -48,9 +49,109 @@ public class SecEdgarClientHostShutdownTests
         await act.Should().ThrowAsync<OperationCanceledException>();
     }
 
+    [Fact]
+    public async Task GetCompanyFacts_CallerCancels_ThrowsCancellationWithoutLoggingError()
+    {
+        using var caller = new CancellationTokenSource();
+        var logger = Substitute.For<ILogger<SecEdgarClient>>();
+        var sut = Client(new StopsHostOnFirstRequestHandler(caller), new(), logger);
+
+        var act = async () => await sut.GetCompanyFacts("0001234567", caller.Token);
+
+        await act.Should().ThrowAsync<OperationCanceledException>();
+        AssertNoErrorLogged(logger);
+    }
+
+    [Fact]
+    public async Task GetCompanyFilings_HostStops_RethrowsWithoutLoggingError()
+    {
+        using var stopping = new CancellationTokenSource();
+        var logger = Substitute.For<ILogger<SecEdgarClient>>();
+        var sut = Client(new StopsHostOnFirstRequestHandler(stopping), stopping, logger);
+
+        var act = async () => await sut.GetCompanyFilings("0001234567");
+
+        await act.Should().ThrowAsync<OperationCanceledException>();
+        AssertNoErrorLogged(logger);
+    }
+
+    [Fact]
+    public async Task GetActiveCompanies_HostStops_RethrowsWithoutLoggingError()
+    {
+        using var stopping = new CancellationTokenSource();
+        var logger = Substitute.For<ILogger<SecEdgarClient>>();
+        var sut = Client(new StopsHostOnFirstRequestHandler(stopping), stopping, logger);
+
+        var act = async () => await sut.GetActiveCompanies();
+
+        await act.Should().ThrowAsync<OperationCanceledException>();
+        AssertNoErrorLogged(logger);
+    }
+
+    [Fact]
+    public async Task GetFundClassTickers_HostStops_RethrowsWithoutLoggingError()
+    {
+        using var stopping = new CancellationTokenSource();
+        var logger = Substitute.For<ILogger<SecEdgarClient>>();
+        var sut = Client(new StopsHostOnFirstRequestHandler(stopping), stopping, logger);
+
+        var act = async () => await sut.GetFundClassTickers();
+
+        await act.Should().ThrowAsync<OperationCanceledException>();
+        AssertNoErrorLogged(logger);
+    }
+
+    [Fact]
+    public async Task InsideWorkerLane_HostStops_CancelsViaWorkerTokenAfterWorkerTokenFlips()
+    {
+        using var hostStopping = new CancellationTokenSource();
+        using var explicitStop = new CancellationTokenSource();
+        using var workerLinked = CancellationTokenSource.CreateLinkedTokenSource(
+            explicitStop.Token,
+            hostStopping.Token
+        );
+        var logger = Substitute.For<ILogger<SecEdgarClient>>();
+        var sut = Client(new StopsHostOnFirstRequestHandler(hostStopping), hostStopping, logger);
+
+        bool? workerAlreadyCancelled = null;
+        var act = () =>
+            Task.Run(async () =>
+            {
+                using var _ = WorkerLane.Enter(
+                    typeof(SecEdgarClientHostShutdownTests),
+                    workerLinked.Token
+                );
+                try
+                {
+                    await sut.GetCompanyFacts("0001234567", workerLinked.Token);
+                }
+                catch (OperationCanceledException)
+                {
+                    workerAlreadyCancelled = workerLinked.Token.IsCancellationRequested;
+                    throw;
+                }
+            });
+
+        await act.Should().ThrowAsync<OperationCanceledException>();
+        workerAlreadyCancelled.Should().BeTrue();
+        AssertNoErrorLogged(logger);
+    }
+
+    private static void AssertNoErrorLogged(ILogger<SecEdgarClient> logger) =>
+        logger
+            .DidNotReceive()
+            .Log(
+                LogLevel.Error,
+                Arg.Any<EventId>(),
+                Arg.Any<object>(),
+                Arg.Any<Exception>(),
+                Arg.Any<Func<object, Exception, string>>()
+            );
+
     private static SecEdgarClient Client(
         HttpMessageHandler handler,
-        CancellationTokenSource stopping
+        CancellationTokenSource stopping,
+        ILogger<SecEdgarClient> logger = null
     )
     {
         var lifetime = Substitute.For<IHostApplicationLifetime>();
@@ -62,7 +163,7 @@ public class SecEdgarClientHostShutdownTests
             .Build();
         return new SecEdgarClient(
             new HttpClient(handler),
-            Substitute.For<ILogger<SecEdgarClient>>(),
+            logger ?? Substitute.For<ILogger<SecEdgarClient>>(),
             config,
             hostLifetime: lifetime
         );

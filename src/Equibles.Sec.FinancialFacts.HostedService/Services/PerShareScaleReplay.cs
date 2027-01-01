@@ -15,8 +15,9 @@ namespace Equibles.Sec.FinancialFacts.HostedService.Services;
 /// </summary>
 internal static class PerShareScaleReplay
 {
-    // Seconds on a warm cache; a cold one took 28, close to the default limit.
-    private static readonly TimeSpan ScanTimeout = TimeSpan.FromMinutes(10);
+    // One company batch takes about a second, so a minute means the wrong plan is back.
+    private static readonly TimeSpan ScanTimeout = TimeSpan.FromMinutes(1);
+    private const int BatchSize = 500;
 
     /// <summary>
     /// The IFRS concepts a European report files in money per share: each says so in its name. Read before the facts,
@@ -54,77 +55,139 @@ internal static class PerShareScaleReplay
     /// The xBRL-JSON reports holding a thousand or a million times what another report states, which have no scale to show
     /// it by, and every report holding a hundred times, whose page or profit can say that it counts in pence or cents.
     /// </summary>
-    public static async Task<List<Guid>> Due(
+    public static Task<List<Guid>> Due(
         EquiblesFinancialDbContext dbContext,
         IQueryable<Document> documents,
         CancellationToken cancellationToken
+    ) => Due(dbContext, documents, BatchSize, cancellationToken);
+
+    internal static async Task<List<Guid>> Due(
+        EquiblesFinancialDbContext dbContext,
+        IQueryable<Document> documents,
+        int batchSize,
+        CancellationToken cancellationToken
     )
     {
-        var pairs = Pairs(
-            PerShareFigures(dbContext, await PerShareConcepts(dbContext, cancellationToken))
-        );
-        // The rule compares to the digit; a tenth either way only spares it the reports it cannot act on.
-        var copies =
-            from document in Unread(documents, XbrlFactExtractionService.PerShareScaleReplayVersion)
-            join pair in pairs
-                on new { document.EquityIssuerId, document.AccessionNumber } equals new
-                {
-                    pair.Larger.EquityIssuerId,
-                    pair.Larger.AccessionNumber,
-                }
-            where
-                document.XbrlType == XbrlType.JsonXbrl
-                && (
-                    Math.Abs(pair.Larger.Value) >= Math.Abs(pair.Smaller.Value) * 900
-                        && Math.Abs(pair.Larger.Value) <= Math.Abs(pair.Smaller.Value) * 1100
-                    || Math.Abs(pair.Larger.Value) >= Math.Abs(pair.Smaller.Value) * 900_000
-                        && Math.Abs(pair.Larger.Value) <= Math.Abs(pair.Smaller.Value) * 1_100_000
-                )
-            select document.Id;
-        // An older read can still need the original comparison for any per-share concept.
-        // Once it has run, only an inline EPS row can supply the new evidence.
-        var earnings = await dbContext
-            .Set<FinancialConcept>()
-            .Where(concept =>
-                concept.Taxonomy == FactTaxonomy.IfrsFull
-                && (
-                    concept.Tag == "BasicEarningsLossPerShare"
-                    || concept.Tag == "DilutedEarningsLossPerShare"
-                )
-            )
-            .Select(concept => concept.Id)
-            .ToListAsync(cancellationToken);
-        var minorUnits =
-            from document in Unread(documents, XbrlFactExtractionService.MinorUnitReplayVersion)
-            join pair in pairs
-                on new { document.EquityIssuerId, document.AccessionNumber } equals new
-                {
-                    pair.Larger.EquityIssuerId,
-                    pair.Larger.AccessionNumber,
-                }
-            where
-                pair.Larger.Value == pair.Smaller.Value * 100
-                && (
-                    document.XbrlFactsVersion
-                        < XbrlFactExtractionService.FirstMinorUnitReplayVersion
-                    || document.XbrlType == XbrlType.InlineIxbrl
-                        && pair.Larger.AccessionNumber != pair.Smaller.AccessionNumber
-                        && earnings.Contains(pair.Larger.FinancialConceptId)
-                        && (
-                            pair.Larger.Unit == "AUD/shares"
-                            || pair.Larger.Unit == "EUR/shares"
-                            || pair.Larger.Unit == "USD/shares"
-                        )
-                )
-            select document.Id;
+        var leads = await Find(dbContext, documents, batchSize, cancellationToken);
+        return leads.Copies.Union(leads.MinorUnits).ToList();
+    }
+
+    /// <summary>
+    /// The same reports by the comparison that found them: a thousandfold or millionfold copy is re-read at
+    /// <see cref="XbrlFactExtractionService.PerShareScaleReplayVersion"/>, a hundredfold figure at
+    /// <see cref="XbrlFactExtractionService.MinorUnitReplayVersion"/>.
+    /// </summary>
+    internal static Task<Leads> Find(
+        EquiblesFinancialDbContext dbContext,
+        IQueryable<Document> documents,
+        CancellationToken cancellationToken
+    ) => Find(dbContext, documents, BatchSize, cancellationToken);
+
+    private static async Task<Leads> Find(
+        EquiblesFinancialDbContext dbContext,
+        IQueryable<Document> documents,
+        int batchSize,
+        CancellationToken cancellationToken
+    )
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(batchSize);
+
         var timeout = dbContext.Database.GetCommandTimeout();
         dbContext.Database.SetCommandTimeout(ScanTimeout);
         try
         {
-            var reports = await copies.Distinct().ToListAsync(cancellationToken);
-            return reports
-                .Union(await minorUnits.Distinct().ToListAsync(cancellationToken))
+            var copies = await Unread(
+                    documents,
+                    XbrlFactExtractionService.PerShareScaleReplayVersion
+                )
+                .Where(document =>
+                    document.XbrlType == XbrlType.JsonXbrl
+                    && !string.IsNullOrEmpty(document.AccessionNumber)
+                )
+                .Select(document => new DueCopy(
+                    document.Id,
+                    document.EquityIssuerId,
+                    document.AccessionNumber
+                ))
+                .ToListAsync(cancellationToken);
+            var minorUnits = await Unread(
+                    documents,
+                    XbrlFactExtractionService.MinorUnitReplayVersion
+                )
+                .Where(document =>
+                    !string.IsNullOrEmpty(document.AccessionNumber)
+                    && (
+                        document.XbrlFactsVersion
+                            < XbrlFactExtractionService.FirstMinorUnitReplayVersion
+                        || document.XbrlType == XbrlType.InlineIxbrl
+                    )
+                )
+                .Select(document => new DueMinorUnit(
+                    document.Id,
+                    document.EquityIssuerId,
+                    document.AccessionNumber,
+                    document.XbrlFactsVersion
+                        < XbrlFactExtractionService.FirstMinorUnitReplayVersion,
+                    document.XbrlType == XbrlType.InlineIxbrl
+                ))
+                .ToListAsync(cancellationToken);
+            if (copies.Count == 0 && minorUnits.Count == 0)
+                return Leads.None;
+
+            var conceptIds = await PerShareConcepts(dbContext, cancellationToken);
+            if (conceptIds.Count == 0)
+                return Leads.None;
+
+            // An older read can still need the original comparison for any per-share concept.
+            // Once it has run, only an inline EPS row can supply the new evidence.
+            var earnings = minorUnits.Any(document =>
+                !document.BelowFirstMinorUnit && document.IsInline
+            )
+                ? await dbContext
+                    .Set<FinancialConcept>()
+                    .Where(concept =>
+                        concept.Taxonomy == FactTaxonomy.IfrsFull
+                        && (
+                            concept.Tag == "BasicEarningsLossPerShare"
+                            || concept.Tag == "DilutedEarningsLossPerShare"
+                        )
+                    )
+                    .Select(concept => concept.Id)
+                    .ToHashSetAsync(cancellationToken)
+                : [];
+
+            var copiesByKey = copies.ToLookup(
+                document => (document.EquityIssuerId, document.AccessionNumber),
+                document => document.Id
+            );
+            var minorUnitsByKey = minorUnits.ToLookup(document =>
+                (document.EquityIssuerId, document.AccessionNumber)
+            );
+            var issuerIds = copies
+                .Select(document => document.EquityIssuerId)
+                .Concat(minorUnits.Select(document => document.EquityIssuerId))
+                .Distinct()
+                .Order()
                 .ToList();
+
+            var leads = new Leads([], []);
+            foreach (var batch in issuerIds.Chunk(batchSize).Select(ids => ids.ToList()))
+            {
+                var figures = await PerShareFigures(dbContext, conceptIds)
+                    .Where(fact => batch.Contains(fact.EquityIssuerId))
+                    .Select(fact => new Figure(
+                        fact.EquityIssuerId,
+                        fact.FinancialConceptId,
+                        fact.Unit,
+                        fact.PeriodStart,
+                        fact.PeriodEnd,
+                        fact.AccessionNumber,
+                        fact.Value
+                    ))
+                    .ToListAsync(cancellationToken);
+                CollectMatches(figures, copiesByKey, minorUnitsByKey, earnings, leads);
+            }
+            return leads;
         }
         finally
         {
@@ -191,31 +254,119 @@ internal static class PerShareScaleReplay
             )
         );
 
-    // Two reports of one company stating the same line, unit and period.
-    private static IQueryable<Pair> Pairs(IQueryable<FinancialFact> figures) =>
-        from larger in figures
-        join smaller in figures
-            on new
-            {
-                larger.EquityIssuerId,
-                larger.FinancialConceptId,
-                larger.Unit,
-                larger.PeriodStart,
-                larger.PeriodEnd,
-            } equals new
-            {
-                smaller.EquityIssuerId,
-                smaller.FinancialConceptId,
-                smaller.Unit,
-                smaller.PeriodStart,
-                smaller.PeriodEnd,
-            }
-        where smaller.Value != 0
-        select new Pair { Larger = larger, Smaller = smaller };
-
-    private sealed class Pair
+    private static void CollectMatches(
+        List<Figure> figures,
+        ILookup<(Guid IssuerId, string Accession), Guid> copiesByKey,
+        ILookup<(Guid IssuerId, string Accession), DueMinorUnit> minorUnitsByKey,
+        HashSet<Guid> earnings,
+        Leads leads
+    )
     {
-        public FinancialFact Larger { get; init; }
-        public FinancialFact Smaller { get; init; }
+        foreach (
+            var members in figures
+                .GroupBy(figure =>
+                    (
+                        figure.EquityIssuerId,
+                        figure.FinancialConceptId,
+                        figure.Unit,
+                        figure.PeriodStart,
+                        figure.PeriodEnd
+                    )
+                )
+                .Select(group => group.ToList())
+                .Where(members => members.Count > 1)
+        )
+        {
+            foreach (var larger in members)
+            {
+                var key = (larger.EquityIssuerId, larger.AccessionNumber);
+                var hasCopies = copiesByKey.Contains(key);
+                var hasMinorUnits = minorUnitsByKey.Contains(key);
+                if (!hasCopies && !hasMinorUnits)
+                    continue;
+
+                foreach (var smaller in members.Where(figure => figure.Value != 0))
+                {
+                    if (hasCopies && IsCopyScale(larger.Value, smaller.Value))
+                        leads.Copies.UnionWith(copiesByKey[key]);
+
+                    if (hasMinorUnits && IsHundredfold(larger.Value, smaller.Value))
+                    {
+                        leads.MinorUnits.UnionWith(
+                            minorUnitsByKey[key]
+                                .Where(document =>
+                                    document.BelowFirstMinorUnit
+                                    || document.IsInline
+                                        && larger.AccessionNumber != smaller.AccessionNumber
+                                        && earnings.Contains(larger.FinancialConceptId)
+                                        && larger.Unit
+                                            is "AUD/shares"
+                                                or "EUR/shares"
+                                                or "USD/shares"
+                                )
+                                .Select(document => document.Id)
+                        );
+                    }
+                }
+            }
+        }
     }
+
+    // The rule compares to the digit; a tenth either way only spares it the reports it cannot act on.
+    private static bool IsCopyScale(decimal larger, decimal smaller)
+    {
+        var large = Math.Abs(larger);
+        var small = Math.Abs(smaller);
+        return WithinRange(large, small, 900, 1100)
+            || WithinRange(large, small, 900_000, 1_100_000);
+    }
+
+    private static bool WithinRange(decimal larger, decimal smaller, int low, int high)
+    {
+        if (!TryMultiply(smaller, low, out var lower) || larger < lower)
+            return false;
+        return !TryMultiply(smaller, high, out var upper) || larger <= upper;
+    }
+
+    private static bool IsHundredfold(decimal larger, decimal smaller) =>
+        TryMultiply(smaller, 100, out var scaled) && larger == scaled;
+
+    private static bool TryMultiply(decimal value, int factor, out decimal product)
+    {
+        try
+        {
+            product = value * factor;
+            return true;
+        }
+        catch (OverflowException)
+        {
+            product = default;
+            return false;
+        }
+    }
+
+    internal sealed record Leads(HashSet<Guid> Copies, HashSet<Guid> MinorUnits)
+    {
+        public static Leads None => new([], []);
+    }
+
+    private sealed record DueCopy(Guid Id, Guid EquityIssuerId, string AccessionNumber);
+
+    private sealed record DueMinorUnit(
+        Guid Id,
+        Guid EquityIssuerId,
+        string AccessionNumber,
+        bool BelowFirstMinorUnit,
+        bool IsInline
+    );
+
+    private sealed record Figure(
+        Guid EquityIssuerId,
+        Guid FinancialConceptId,
+        string Unit,
+        DateOnly PeriodStart,
+        DateOnly PeriodEnd,
+        string AccessionNumber,
+        decimal Value
+    );
 }
