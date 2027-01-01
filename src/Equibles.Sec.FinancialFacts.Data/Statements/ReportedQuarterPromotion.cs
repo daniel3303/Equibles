@@ -33,8 +33,7 @@ public static class ReportedQuarterPromotion
     /// <param name="yearsFromReports">
     /// Set for a company whose fiscal years are placed by its own annual reports. A quarter filed under
     /// another year's label is then promoted only into a year without a quarter filed as its fourth, and
-    /// only where a filing other than a quarterly report states the line with that year as its latest. A
-    /// worked-out quarter needs an annual report there (<see cref="LateYearFourthQuarter"/>).
+    /// never into one whose own report does not state the line (<see cref="LateYearFourthQuarter"/>).
     /// </param>
     public static IReadOnlyCollection<FinancialFact> WithPromotedFourthQuarters(
         IReadOnlyCollection<FinancialFact> facts,
@@ -76,14 +75,12 @@ public static class ReportedQuarterPromotion
                 )
                 .Select(f => f.FiscalYear)
                 .ToHashSet();
-            var reported = LateYearFourthQuarter.YearEndsOutsideQuarterlyReports(
-                reportYearEvidence ?? facts
-            );
+            var reported = LateYearFourthQuarter.ReportedYearEnds(reportYearEvidence ?? facts);
             promoted.RemoveAll(p =>
                 IsUnderAnotherLabel(p)
                 && (
                     labelled.Contains(p.Year)
-                    || !LateYearFourthQuarter.HasYearEnd(p.Filed.PeriodEnd, reported)
+                    || !LateYearFourthQuarter.HasOwnReport(p.Filed.PeriodEnd, reported)
                 )
             );
         }

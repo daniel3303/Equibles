@@ -135,10 +135,10 @@ public class ReportedQuarterPromotionHistoryTests
     }
 
     // A filed fourth quarter under another year's label, as a later report's comparative carries. It stands
-    // where any filing but a quarterly report states that very year as its latest, however late it is filed: a
-    // current report counts here, unlike for a worked-out quarter (LateYearFourthQuarterTests). A filing whose
-    // latest year is another one does not count, whatever its form. The year's own label stands at any rate,
-    // and so does any quarter at a company with a recorded year end.
+    // where any filing but a quarterly report states that very year as its latest, however late it is filed, as
+    // a worked-out quarter does (LateYearFourthQuarterTests). A filing whose latest year is another one does not
+    // count, whatever its form. The year's own label stands at any rate, and so does any quarter at a company
+    // with a recorded year end.
     [Theory]
     [InlineData("TenK", 2018, 600, 2019, true, true)]
     [InlineData("TenKa", 2018, 600, 2019, true, true)]

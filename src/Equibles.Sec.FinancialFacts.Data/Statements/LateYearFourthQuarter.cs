@@ -1,18 +1,16 @@
 using Equibles.CommonStocks.Data.Models;
-using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
 
 namespace Equibles.Sec.FinancialFacts.Data.Statements;
 
 /// <summary>
-/// The worked-out fourth quarter of a year known only as a comparative, at a company whose fiscal years are placed
+/// The fourth quarter of a year known only as a comparative, at a company whose fiscal years are placed
 /// by its own annual reports (<see cref="EquityIssuer.FiscalYearsFromReports"/>). A figure a later report
 /// states for an earlier year stands in that year there, while the quarters beside it keep the label of
 /// the filing that states them. Where the year's own report does not state the line, those quarters can
 /// belong to another year's filings, on another basis, so the fourth quarter shows only from rows that
-/// carry the year's own label. A fourth quarter a filing states is subtracted from nothing, so it follows
-/// the wider rule of <see cref="ReportedQuarterPromotion"/>.
+/// carry the year's own label.
 /// </summary>
 public static class LateYearFourthQuarter
 {
@@ -43,29 +41,14 @@ public static class LateYearFourthQuarter
         List<DateOnly> reported = null;
         return fourth =>
             !IsUnderAnotherLabel(fourth)
-            || HasYearEnd(fourth.PeriodEnd, reported ??= AnnualReportYearEnds(stated));
+            || HasOwnReport(fourth.PeriodEnd, reported ??= ReportedYearEnds(stated));
     }
 
     /// <summary>
-    /// The year ends that release a worked-out fourth quarter: those the line's annual reports cover. A
-    /// quarterly or current report can state a trailing or prior year, which makes it no year's own report.
+    /// The year ends the line's filings report on: the latest full year each one states. A quarterly
+    /// report can state a trailing or prior year, which makes it no year's own report.
     /// </summary>
-    private static List<DateOnly> AnnualReportYearEnds(IEnumerable<FinancialFact> facts) =>
-        LatestYearEnds(facts, FinancialFactSourcePriority.IsAnnualPeriodicForm);
-
-    /// <summary>
-    /// The year ends that release a filed fourth quarter: those any filing but a quarterly report covers, a
-    /// current report included, since a company's first tagged statement of a year can be one.
-    /// </summary>
-    internal static List<DateOnly> YearEndsOutsideQuarterlyReports(
-        IEnumerable<FinancialFact> facts
-    ) => LatestYearEnds(facts, form => !FinancialFactSourcePriority.IsInterimPeriodicForm(form));
-
-    // The latest full year each filing of an eligible form states; an earlier one is its comparative.
-    private static List<DateOnly> LatestYearEnds(
-        IEnumerable<FinancialFact> facts,
-        Func<DocumentType, bool> isEligible
-    ) =>
+    internal static List<DateOnly> ReportedYearEnds(IEnumerable<FinancialFact> facts) =>
         [
             .. facts
                 .Where(f =>
@@ -74,15 +57,17 @@ public static class LateYearFourthQuarter
                         is >= FiscalPeriodSpanDays.MinAnnual
                             and <= FiscalPeriodSpanDays.MaxAnnual
                     && !StatementQuarterDerivation.IsDerived(f)
-                    && isEligible(f.Form)
+                    && !FinancialFactSourcePriority.IsInterimPeriodicForm(f.Form)
                 )
                 .GroupBy(f => f.AccessionNumber)
                 .Select(filing => filing.Max(f => f.PeriodEnd))
                 .Distinct(),
         ];
 
-    internal static bool HasYearEnd(DateOnly yearEnd, List<DateOnly> yearEnds) =>
-        yearEnds.Exists(end => Math.Abs(end.DayNumber - yearEnd.DayNumber) <= SameYearEndDays);
+    internal static bool HasOwnReport(DateOnly yearEnd, List<DateOnly> reportedYearEnds) =>
+        reportedYearEnds.Exists(end =>
+            Math.Abs(end.DayNumber - yearEnd.DayNumber) <= SameYearEndDays
+        );
 
     // WorkedOutFrom names the year first, then what was taken off it.
     private static bool IsUnderAnotherLabel(FinancialFact fact) =>

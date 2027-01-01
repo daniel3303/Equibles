@@ -71,13 +71,15 @@ public class FlowFactRowsFiledFourthQuarterTests
     }
 
     // Fiscal 2018 is 400 and its first three quarters 290, the third under the next year's label, so the year less
-    // them is 110; the 10-K for 2019 files the fourth as 112. A current report on 2018 lets the filed figure stand
-    // and never the worked-out one, an annual report allows both, and a quarterly report neither.
+    // them is 110; the 10-K for 2019 files the fourth as 112. Any filing on 2018 but a quarterly report lets the
+    // filed figure stand, and the worked-out one where none is filed. Without such a filing neither shows.
     [Theory]
+    [InlineData(null, true, null)]
+    [InlineData(null, false, null)]
     [InlineData("EightK", true, 112)]
-    [InlineData("EightK", false, null)]
+    [InlineData("EightK", false, 110)]
     [InlineData("SixK", true, 112)]
-    [InlineData("SixK", false, null)]
+    [InlineData("SixK", false, 110)]
     [InlineData("TenK", true, 112)]
     [InlineData("TenK", false, 110)]
     [InlineData("TenKa", true, 112)]
@@ -86,23 +88,26 @@ public class FlowFactRowsFiledFourthQuarterTests
     [InlineData("TenQ", false, null)]
     [InlineData("TenQa", true, null)]
     [InlineData("TenQa", false, null)]
-    public void PickWithDerivedQuarters_FormThatStatesTheYear_TellsFiledFromWorkedOut(
+    public void PickWithDerivedQuarters_FilingOnTheYear_ReleasesTheFiledOrWorkedOutQuarter(
         string formOnTheYear,
         bool quarterIsFiled,
         int? shown
     )
     {
-        var onTheYear = Fact(2018, 1, 12, 400m, "on the year", SecFiscalPeriod.FullYear, 2018);
-        onTheYear.Form = DocumentType.FromValue(formOnTheYear);
         List<FinancialFact> facts =
         [
-            onTheYear,
             Fact(2018, 1, 12, 400m, LaterAnnualReport, SecFiscalPeriod.FullYear, 2018),
             Fact(2019, 1, 12, 500m, LaterAnnualReport, SecFiscalPeriod.FullYear, 2019),
             Fact(2018, 1, 3, 90m, "first", SecFiscalPeriod.Q1, 2018),
             Fact(2018, 4, 6, 95m, "second", SecFiscalPeriod.Q2, 2018),
             Fact(2018, 7, 9, 105m, "third", SecFiscalPeriod.Q3, 2019),
         ];
+        if (formOnTheYear != null)
+        {
+            var onTheYear = Fact(2018, 1, 12, 400m, "on the year", SecFiscalPeriod.FullYear, 2018);
+            onTheYear.Form = DocumentType.FromValue(formOnTheYear);
+            facts.Add(onTheYear);
+        }
         if (quarterIsFiled)
             facts.Add(Fact(2018, 10, 12, 112m, LaterAnnualReport, SecFiscalPeriod.FullYear, 2019));
         var derived = new HashSet<FinancialFact>(ReferenceEqualityComparer.Instance);

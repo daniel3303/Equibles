@@ -17,8 +17,7 @@ public static class FlowFactRows
     /// </summary>
     /// <param name="yearsFromReports">
     /// Whether the company's own annual reports place its fiscal years: a year known only from later reports
-    /// then takes no fourth quarter from another year's rows, neither a filed one
-    /// (<see cref="ReportedQuarterPromotion"/>) nor a worked-out one (<see cref="LateYearFourthQuarter"/>).
+    /// then takes no fourth quarter from another year's rows (<see cref="LateYearFourthQuarter"/>).
     /// </param>
     public static List<FinancialFact> Pick(
         List<FinancialFact> facts,
