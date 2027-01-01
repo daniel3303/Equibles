@@ -511,19 +511,26 @@ public class ShareCountScaleGate
         )
             return false;
         var (left, right) = (JsonNode.Parse(old.Evidence), JsonNode.Parse(decision.Evidence));
-        return IsSameClose(TakeClose(left), TakeClose(right)) && JsonNode.DeepEquals(left, right);
+        var (before, after) = (TakeCloses(left), TakeCloses(right));
+        return before.Count == after.Count
+            && before.Zip(after).All(pair => IsSameClose(pair.First, pair.Second))
+            && JsonNode.DeepEquals(left, right);
     }
 
     // The stored close and the splits taken out of it change together whenever the prices are adjusted for another split,
     // and the close on the filing's basis stays, but for a rounding step. So only that one is compared, and not to the cent.
-    private static decimal? TakeClose(JsonNode evidence)
+    private static List<decimal?> TakeCloses(JsonNode evidence)
     {
-        var guard = evidence["guard"].AsObject();
-        var close = guard["close"]?.GetValue<decimal>();
-        guard.Remove("close");
-        guard.Remove("storedClose");
-        guard.Remove("takenOut");
-        return close;
+        var closes = new List<decimal?>();
+        foreach (var node in evidence["supportingPrices"].AsArray().Prepend(evidence["guard"]))
+        {
+            var reading = node.AsObject();
+            closes.Add(reading["close"]?.GetValue<decimal>());
+            reading.Remove("close");
+            reading.Remove("storedClose");
+            reading.Remove("takenOut");
+        }
+        return closes;
     }
 
     private static bool IsSameClose(decimal? was, decimal? now) =>
@@ -562,15 +569,7 @@ public class ShareCountScaleGate
             Evidence = JsonSerializer.Serialize(
                 new
                 {
-                    Guard = new
-                    {
-                        Says = verdict.Guard.Says.ToString(),
-                        verdict.Guard.StoredClose,
-                        TakenOut = verdict.Guard.TakenOut.Select(Describe),
-                        verdict.Guard.Close,
-                        Figures = verdict.Guard.Figures.Select(Describe),
-                        ChosenFrom = verdict.Guard.ChosenFrom.Select(Line),
-                    },
+                    Guard = Describe(verdict.Guard),
                     Proofs = verdict.Proofs.Select(proof => new
                     {
                         Kind = proof.Kind.ToString(),
@@ -587,6 +586,8 @@ public class ShareCountScaleGate
                         }),
                     }),
                     ForFiled = verdict.ForFiled.Select(Describe),
+                    AddingUp = verdict.AddingUp.Select(Describe),
+                    SupportingPrices = verdict.SupportingPrices.Select(Describe),
                     Splits = verdict.Splits.Select(split => new
                     {
                         Effective = Day(split.Effective),
@@ -612,6 +613,17 @@ public class ShareCountScaleGate
             End = Day(figure.End),
             figure.Value,
             figure.Decimals,
+        };
+
+    private static object Describe(ShareCountScaleGuardReading reading) =>
+        new
+        {
+            Says = reading.Says.ToString(),
+            reading.StoredClose,
+            TakenOut = reading.TakenOut.Select(Describe),
+            reading.Close,
+            Figures = reading.Figures.Select(Describe),
+            ChosenFrom = reading.ChosenFrom.Select(Line),
         };
 
     private static object Describe(ShareCountSplit split) =>

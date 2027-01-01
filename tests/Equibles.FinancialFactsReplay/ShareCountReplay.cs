@@ -38,7 +38,8 @@ public sealed class ShareCountReplay
         "guard_figures",
         "for_filed",
         "close",
-        "chosen_from"
+        "chosen_from",
+        "adding_up"
     );
 
     private static readonly HashSet<string> TagsRead =
@@ -194,7 +195,8 @@ public sealed class ShareCountReplay
                     string.Join(", ", row.Verdict.Guard.Figures.Select(Describe)),
                     string.Join(", ", row.Verdict.ForFiled.Select(Describe)),
                     row.Verdict.Guard.Close,
-                    row.Verdict.Guard.ChosenFrom.Count
+                    row.Verdict.Guard.ChosenFrom.Count,
+                    string.Join(", ", row.Verdict.AddingUp.Select(Describe))
                 )
             )
             .Prepend(Header);

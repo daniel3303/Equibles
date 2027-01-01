@@ -18,7 +18,7 @@ namespace Equibles.Sec.FinancialFacts.BusinessLogic;
 public static class ShareCountScale
 {
     /// <summary>Recorded with each decision; raise it when a verdict can change on the same filings.</summary>
-    public const int Version = 3;
+    public const int Version = 4;
 
     public const string CoverCount = "EntityCommonStockSharesOutstanding";
 
@@ -42,6 +42,10 @@ public static class ShareCountScale
 
     // A split reaches a figure late or only in part, as when new shares are issued between two filings.
     private const decimal SplitBand = 1.35m;
+
+    // A split between a period's end and the filing that states it can be recorded without the other step of a reverse and
+    // forward split, so one within this of the scale leaves open which shares the filing counts.
+    private const decimal SplitDoubtBand = 3m;
 
     // A filing drawn up around a split can already state the new shares.
     private const int SplitNoticeDays = 90;
@@ -310,7 +314,7 @@ public static class ShareCountScale
         proofs.AddRange(comparatives);
         if (proofs.Count > 0)
             forFiled.AddRange(
-                Covers(issuer)
+                Covers(count, issuer)
                     .Where(cover => IsNear(cover, count))
                     .Where(cover =>
                         proofs.Any(proof =>
@@ -323,7 +327,7 @@ public static class ShareCountScale
             ShareCountFamily.WeightedAverage,
             count,
             proofs,
-            forFiled,
+            new Support(forFiled, [], []),
             issuer,
             (factor, used) =>
                 CoverGuard(count, factor, issuer) is var cover
@@ -353,15 +357,52 @@ public static class ShareCountScale
             ShareCountFamily.Repurchased,
             count,
             proofs,
-            // A filer that misstates every period alike confirms the wrong count with itself, and then no one scale is
-            // proven.
-            components
-                .Where(component => component.Agrees(count, 1m))
-                .SelectMany(component => component.Figures)
-                .Distinct()
-                .ToList(),
+            SupportOf(count, components, proofs, issuer),
             issuer,
             (factor, _) => PriceGuard(count, factor, issuer)
+        );
+    }
+
+    // What stands by a count as filed. The prices are the readings that made a component do so.
+    private sealed record Support(
+        List<ShareCountFigure> ForFiled,
+        List<ShareCountFigure> AddingUp,
+        List<ShareCountScaleGuardReading> Prices
+    );
+
+    // The programme's counts that add up to this one as filed are no support by that alone: a filer that misstates every
+    // period alike still adds up. One of them supports it where the price paid for that one speaks for its filed scale.
+    private static Support SupportOf(
+        ShareCountFigure count,
+        List<Component> components,
+        List<ShareCountScaleProof> proofs,
+        Issuer issuer
+    )
+    {
+        var addingUp = components
+            .Where(component => component.Agrees(count, 1m))
+            .SelectMany(component => component.Figures)
+            .Distinct()
+            .ToList();
+        var priced = addingUp
+            .Select(figure =>
+                (
+                    Figure: figure,
+                    Price: proofs
+                        .Select(proof => proof.Factor)
+                        .Distinct()
+                        .Select(factor => PriceGuard(figure, factor, issuer))
+                        .FirstOrDefault(reading =>
+                            reading.Says == ShareCountScaleGuard.SpeaksForFiled
+                        )
+                )
+            )
+            .Where(pair => pair.Price != null)
+            .ToList();
+        return new Support(
+            [.. priced.Select(pair => pair.Figure)],
+            addingUp,
+            [.. priced.Select(pair => pair.Price)]
         );
     }
 
@@ -390,7 +431,7 @@ public static class ShareCountScale
         ShareCountFamily family,
         ShareCountFigure count,
         List<ShareCountScaleProof> proofs,
-        List<ShareCountFigure> forFiled,
+        Support support,
         Issuer issuer,
         Func<decimal, List<ShareCountScaleProof>, ShareCountScaleGuardReading> guardOf
     )
@@ -420,7 +461,9 @@ public static class ShareCountScale
                 ShareCountScaleGuardReading.Silent
             )
             {
-                ForFiled = forFiled,
+                ForFiled = support.ForFiled,
+                AddingUp = support.AddingUp,
+                SupportingPrices = support.Prices,
                 Splits = issuer.Splits,
             };
 
@@ -433,17 +476,23 @@ public static class ShareCountScale
                 ? (ShareCountScaleOutcome.AsFiled, ShareCountScaleReason.RecordedSplit)
             : guard.Says == ShareCountScaleGuard.SpeaksForFiled
                 ? (ShareCountScaleOutcome.AsFiled, ShareCountScaleReason.GuardSpeaksForFiled)
-            // One proof is one figure against others, and any of them can be the wrong side: only a guard tells.
-            : guard.Says == ShareCountScaleGuard.Silent && (forFiled.Count > 0 || pair == null)
+            // One proof is one figure against others, and any of them can be the wrong side: only a guard tells. So it is
+            // where a programme adds up at both scales.
+            : guard.Says == ShareCountScaleGuard.Silent
+            && (support.ForFiled.Count > 0 || support.AddingUp.Count > 0 || pair == null)
                 ? (ShareCountScaleOutcome.AsFiled, ShareCountScaleReason.Undecided)
-            : pair != null && forFiled.Count > 0
+            : IsSplitInDoubt(count, factor, issuer.Splits)
+                ? (ShareCountScaleOutcome.Refused, ShareCountScaleReason.RecordedSplit)
+            : pair != null && support.ForFiled.Count > 0
                 ? (ShareCountScaleOutcome.Refused, ShareCountScaleReason.FiledValueSupported)
             : pair != null
                 ? (ShareCountScaleOutcome.ReadAtProvenScale, ShareCountScaleReason.TwoProofs)
             : (ShareCountScaleOutcome.Refused, ShareCountScaleReason.OneProof);
         return new ShareCountScaleVerdict(family, count, outcome, reason, factor, used, guard)
         {
-            ForFiled = forFiled,
+            ForFiled = support.ForFiled,
+            AddingUp = support.AddingUp,
+            SupportingPrices = support.Prices,
             Splits = issuer.Splits,
         };
     }
@@ -476,7 +525,7 @@ public static class ShareCountScale
     )
     {
         var proposal = count.Value * factor;
-        var window = Covers(issuer)
+        var window = Covers(count, issuer)
             .Where(cover => IsNear(cover, count))
             .OrderBy(cover => cover.End >= count.Start && cover.End <= count.End ? 0 : 1)
             .ThenBy(cover => Math.Abs(Span(count.End, cover.End)))
@@ -706,12 +755,20 @@ public static class ShareCountScale
         return components;
     }
 
-    // A cover page count is of one day. One tagged with a span is no such count, whatever day the span ends on.
-    private static IEnumerable<ShareCountFigure> Covers(Issuer issuer) =>
+    // A cover page count is of one day. One tagged with a span is no such count, whatever day the span ends on. One with a
+    // recorded split between it and the count's filing counts other shares: it speaks neither for the count nor against it.
+    private static IEnumerable<ShareCountFigure> Covers(ShareCountFigure count, Issuer issuer) =>
         issuer
             .ByTag[CoverCount]
             .Where(figure =>
                 figure.IsInstant && figure.Unit == Shares && figure.Value is > 0 and < Uncountable
+            )
+            .Where(cover =>
+                !issuer.Splits.Exists(split =>
+                    split.Ratio != 1m
+                    && split.Effective > Earlier(cover.End, count.Filed)
+                    && split.Effective <= Later(cover.End, count.Filed)
+                )
             );
 
     // The cover page count of the count's own filing, or of the original filed nearest to it: an interim report abroad has
@@ -721,14 +778,14 @@ public static class ShareCountScale
         Issuer issuer
     )
     {
-        var own = Covers(issuer)
+        var own = Covers(count, issuer)
             .Where(figure => figure.Accession == count.Accession)
             .OrderByDescending(figure => figure.Value)
             .ToList();
         var from =
             own.Count > 0
                 ? own
-                : Covers(issuer)
+                : Covers(count, issuer)
                     .Where(figure => !figure.IsAmendment)
                     .OrderBy(figure => Math.Abs(Span(count.Filed, figure.Filed)))
                     .ThenByDescending(figure => figure.Value)
@@ -882,6 +939,33 @@ public static class ShareCountScale
                     Within(ratio, factor, SplitBand)
                         && proofs.Exists(proof => proof.Figures.All(CanStateIt))
                     || Within(1m / ratio, factor, SplitBand) && CanStateIt(count)
+                )
+                    return true;
+            }
+        }
+        return false;
+    }
+
+    // A run of splits between the period's end and the count's own filing that comes near the scale without being it. The
+    // filing can state the old shares or the new ones, and at the wrong scale either looks like the other.
+    private static bool IsSplitInDoubt(
+        ShareCountFigure count,
+        decimal factor,
+        List<ShareCountSplit> splits
+    )
+    {
+        var between = splits
+            .Where(split => split.Effective > count.End && split.Effective <= count.Filed)
+            .ToList();
+        for (var first = 0; first < between.Count; first++)
+        {
+            var ratio = 1m;
+            foreach (var split in between.Skip(first))
+            {
+                ratio *= split.Ratio;
+                if (
+                    Within(ratio, factor, SplitDoubtBand)
+                    || Within(1m / ratio, factor, SplitDoubtBand)
                 )
                     return true;
             }

@@ -391,30 +391,143 @@ public class ShareCountScaleTests
         ];
     }
 
-    // The wrong counts add up among themselves too, so no one scale is proven and the price only lets them be refused. Two
-    // proofs stand against the half-year, and what supports it keeps it from being corrected.
+    // The wrong counts add up among themselves too, which says nothing: the price speaks against each of them. The half-year
+    // is proven by its own filing of 2022 and by the two figures of the next one. The other two periods have that next
+    // filing on both sides, which is one witness, so they wait.
     [Fact]
-    public void Judge_FilerRestatesEveryPeriodAtTheWrongScale_RefusesOnlyTheWrongFilings()
+    public void Judge_FilerRestatesEveryPeriodAtTheWrongScale_TouchesOnlyTheWrongFilings()
     {
         var verdicts = Judge(AmericanNational(), close: 35m);
 
         verdicts
             .Where(verdict => verdict.Count.Filed.Year == 2023)
-            .Select(verdict => (verdict.Count.Value, verdict.Outcome, verdict.Reason))
+            .Select(verdict => (verdict.Count.Value, verdict.Outcome, verdict.Proven))
             .Should()
             .BeEquivalentTo([
-                (
-                    143_605_000m,
-                    ShareCountScaleOutcome.Refused,
-                    ShareCountScaleReason.FiledValueSupported
-                ),
-                (203_709_000m, ShareCountScaleOutcome.Refused, ShareCountScaleReason.OneProof),
-                (60_104_000m, ShareCountScaleOutcome.Refused, ShareCountScaleReason.OneProof),
+                (143_605_000m, ShareCountScaleOutcome.ReadAtProvenScale, (decimal?)143_605m),
+                (203_709_000m, ShareCountScaleOutcome.Refused, null),
+                (60_104_000m, ShareCountScaleOutcome.Refused, null),
             ]);
         verdicts
             .Where(verdict => verdict.Count.Filed.Year == 2022)
             .Should()
             .OnlyContain(verdict => verdict.Outcome == ShareCountScaleOutcome.AsFiled);
+    }
+
+    // ATN's filings of August and November 2024 state 2023's repurchases a thousand times too large, one after the other, so
+    // nine months less a quarter still leave the half-year. A component supports it only by a price of its own: in the
+    // second case the nine months cost what 359 million shares would.
+    [Theory]
+    [InlineData(13_152_000, ShareCountScaleOutcome.ReadAtProvenScale)]
+    [InlineData(13_152_000_000, ShareCountScaleOutcome.Refused)]
+    public void Judge_ConsecutiveFilingsMistaggedAlike_SupportEachOtherOnlyByAPrice(
+        decimal costOfNineMonths,
+        ShareCountScaleOutcome expected
+    )
+    {
+        const string bought = "TreasuryStockSharesAcquired";
+        const string cost = "TreasuryStockValueAcquiredCostMethod";
+        const string half = "0001558370-23-014191 2023-08-09";
+        const string third = "0001558370-23-018245 2023-11-08";
+        const string halfAgain = "0001558370-24-011708 2024-08-09";
+        const string thirdAgain = "0001558370-24-015284 2024-11-12";
+        const string sixMonths = "2023-01-01 2023-06-30";
+        const string nineMonths = "2023-01-01 2023-09-30";
+        const string quarter = "2023-07-01 2023-09-30";
+        const int exact = int.MaxValue;
+        List<ShareCountFigure> figures =
+        [
+            Figure(bought, half, sixMonths, 217_697m, exact),
+            Figure(bought, third, nineMonths, 359_620m, exact),
+            Figure(bought, third, quarter, 141_923m, exact),
+            Figure(bought, halfAgain, sixMonths, 217_697_000m, -3),
+            Figure(cost, halfAgain, sixMonths, 8_261_000m, -3, "USD"),
+            Figure(bought, thirdAgain, nineMonths, 359_620_000m, -3),
+            Figure(cost, thirdAgain, nineMonths, costOfNineMonths, -3, "USD"),
+            Figure(bought, thirdAgain, quarter, 141_923_000m, -3),
+            Figure(cost, thirdAgain, quarter, 4_891_000m, -3, "USD"),
+        ];
+
+        var verdict = Judge(figures, close: 40.05m)
+            .Single(verdict => verdict.Count.Value == 217_697_000m);
+
+        verdict.Outcome.Should().Be(expected);
+        if (expected == ShareCountScaleOutcome.Refused)
+        {
+            verdict.Reason.Should().Be(ShareCountScaleReason.FiledValueSupported);
+            verdict.ForFiled.Should().ContainSingle().Which.Value.Should().Be(359_620_000m);
+            verdict
+                .SupportingPrices.Should()
+                .ContainSingle()
+                .Which.Figures.Should()
+                .ContainSingle(figure => figure.Value == costOfNineMonths);
+            verdict.AddingUp.Should().HaveCount(2);
+        }
+        else
+            // Since the first of the two filings: the second changed nothing.
+            verdict.KnownFrom.Should().Be(new DateOnly(2024, 8, 9));
+    }
+
+    // Parks! America's 10-Q for March 2025 restates for the reverse and forward split of the day after April, of which the
+    // 1 for 500 is recorded. Its count could be on the old shares, so neither proof settles it. The cover page of December
+    // counts the old shares and has no say: a small split in its place leaves the two proofs alone, and without one it
+    // speaks for the count.
+    [Theory]
+    [InlineData("0.002", ShareCountScaleOutcome.Refused, ShareCountScaleReason.RecordedSplit)]
+    [InlineData("0.5", ShareCountScaleOutcome.ReadAtProvenScale, ShareCountScaleReason.TwoProofs)]
+    [InlineData(null, ShareCountScaleOutcome.Refused, ShareCountScaleReason.FiledValueSupported)]
+    public void Judge_SplitBetweenThePeriodAndItsFiling_LeavesOpenOnlyWhatItCouldExplain(
+        string ratio,
+        ShareCountScaleOutcome expected,
+        ShareCountScaleReason reason
+    )
+    {
+        const string annual = "0001493152-24-049988 2024-12-13";
+        const string then = "0001641172-25-009444 2025-05-09";
+        const string later = "0001493152-26-022265 2026-05-11";
+        const string quarter = "2024-12-30 2025-03-30";
+        const int exact = int.MaxValue;
+        List<ShareCountFigure> figures =
+        [
+            Figure(ShareCountScale.CoverCount, annual, "2024-12-09 2024-12-09", 75_726_851m, exact),
+            Figure(Basic, then, quarter, 757_270_000m, -3),
+            Figure(BasicEps, then, quarter, -0.33m, exact, "USD/shares"),
+            Figure(NetIncome, then, quarter, -247_762m, 0, "USD"),
+            Figure(ShareCountScale.CoverCount, then, "2025-05-07 2025-05-07", 753_607m, exact),
+            Figure(Basic, later, quarter, 757_270m, exact),
+            Figure(BasicEps, later, quarter, -0.33m, exact, "USD/shares"),
+            Figure(NetIncome, later, quarter, -247_762m, 0, "USD"),
+        ];
+        List<ShareCountSplit> splits =
+            ratio == null ? [] : [new ShareCountSplit(Day("2025-05-01"), Number(ratio))];
+
+        var verdict = Judge(figures, splits).Single(verdict => verdict.Count.Value == 757_270_000m);
+
+        verdict.Outcome.Should().Be(expected);
+        verdict.Reason.Should().Be(reason);
+        verdict.ForFiled.Should().HaveCount(ratio == null ? 1 : 0);
+    }
+
+    // The nearest cover page counts the shares of before a split and the count those of after it: it guards nothing either.
+    [Theory]
+    [InlineData("2025-07-15", ShareCountScaleReason.Undecided)]
+    [InlineData("2025-04-15", ShareCountScaleReason.OneProof)]
+    public void Judge_OnlyCoverCountLiesAcrossASplit_IsNoGuard(
+        string effective,
+        ShareCountScaleReason expected
+    )
+    {
+        List<ShareCountFigure> figures =
+        [
+            .. AcadiaAlone().Where(figure => figure.Tag != ShareCountScale.CoverCount),
+            FirstQuarterCover(),
+        ];
+
+        Judge(figures, [new ShareCountSplit(Day(effective), 2m)])
+            .Should()
+            .ContainSingle()
+            .Which.Reason.Should()
+            .Be(expected);
     }
 
     [Fact]
@@ -904,9 +1017,16 @@ public class ShareCountScaleTests
                 .BeEquivalentTo(
                     then.Where(verdict => verdict.Stands),
                     options =>
-                        options
-                            .Excluding(verdict => verdict.Guard.StoredClose)
-                            .Excluding(verdict => verdict.Guard.TakenOut)
+                        options.Excluding(member =>
+                            member.Path.EndsWith(
+                                nameof(ShareCountScaleGuardReading.StoredClose),
+                                StringComparison.Ordinal
+                            )
+                            || member.Path.EndsWith(
+                                nameof(ShareCountScaleGuardReading.TakenOut),
+                                StringComparison.Ordinal
+                            )
+                        )
                 );
         }
         history
