@@ -458,6 +458,12 @@ public class FinancialFactsTools
                     );
                     if (!asOriginallyReported && formFilter == null)
                         (facts, withheld) = bank.WithoutContradicted(facts, withheld);
+                    facts = bank.WithConfirmedYears(
+                        facts,
+                        conceptPriority,
+                        withheld,
+                        asOriginallyReported
+                    );
                 }
                 else if (NormalizedNetInterestIncome.IsNetInterestIncome(conceptRefs))
                 {
@@ -1093,8 +1099,13 @@ public class FinancialFactsTools
                     facts
                 )
                 {
-                    AnnualRevenueBasis = bank is { StatesBothParts: true }
-                        ? bank.ReadAnnualBasis(conceptsById)
+                    AnnualMeasures = bank is { StatesAnnualMeasures: true }
+                        ? bank.ReadAnnualMeasures(
+                            conceptsById,
+                            filedFacts,
+                            picked,
+                            asOriginallyReported
+                        )
                         : null,
                     ShareBasisChanges =
                         FinancialConceptAliases.Canonical(concept) == RegulatorBalances.SharesIssued
@@ -1136,18 +1147,32 @@ public class FinancialFactsTools
                         : null
                 );
                 var notes = capture.Notes.ToList();
-                if (
-                    capture.Rows.Any(row =>
-                        row.YearChangeRefusal == ChangeRefusal.BankRevenueBasisChanged
-                        || row.FiveYearChangeRefusal == ChangeRefusal.BankRevenueBasisChanged
-                    )
-                )
+                void NoteRefusal(ChangeRefusal refusal, string note)
                 {
-                    const string note =
-                        "Growth comparisons are withheld between annual revenue before and after interest expense.";
+                    if (
+                        !capture.Rows.Any(row =>
+                            row.YearChangeRefusal == refusal || row.FiveYearChangeRefusal == refusal
+                        )
+                    )
+                        return;
                     table += $"\n_{note}_\n";
                     notes.Add(note);
                 }
+                var hasAfterProvision = picked.Exists(f =>
+                    changeRefusals.AnnualMeasures?.BasisOf(f) == BankRevenueBasis.AfterProvision
+                );
+                NoteRefusal(
+                    ChangeRefusal.BankRevenueBasisChanged,
+                    hasAfterProvision
+                        ? "Growth comparisons are withheld between annual revenue on different bases: before interest expense, after it, or after the loan-loss provision as well."
+                        : "Growth comparisons are withheld between annual revenue before and after interest expense."
+                );
+                NoteRefusal(
+                    ChangeRefusal.BankRevenueBasisUnconfirmed,
+                    hasAfterProvision
+                        ? "Growth comparisons are withheld where the filings do not confirm that both years state revenue on one basis, before interest expense, after it, or after the loan-loss provision as well."
+                        : "Growth comparisons are withheld where the filings do not confirm that both years state revenue on one basis, before or after interest expense."
+                );
                 table += DepreciationFootnotes(shown, notes);
                 var shownStandIns = AnchoredStandIns
                     .All.Where(s => s.IsLabelled && shown.Any(s.IsStandIn))
@@ -2047,6 +2072,10 @@ public class FinancialFactsTools
         annual ??= AnnualFactRows.Empty;
         changeRefusals ??= ChangeRefusals.None;
         reports ??= SourceReports.None;
+        // A bank's yearly revenue says on each row whether it is before or after interest expense.
+        var measures = perPeriod.Exists(f => f.FiscalPeriod == SecFiscalPeriod.FullYear)
+            ? changeRefusals.AnnualMeasures
+            : null;
         var rows = new List<FinancialFactCaptureRow>();
         var notedRows = new List<FinancialFactCaptureRow>();
         var notes = new List<string>();
@@ -2073,10 +2102,12 @@ public class FinancialFactsTools
             $"{concept} for {EquityListingSymbol.Display(stock)} ({FactMarkdown.Cell(stock.Name)}) — {basis}:",
             "| Period Start | Period End | FY | Period | Value | Unit | Form | Filed | Accession |"
                 + sources.Header
-                + (asOriginallyReported ? SourceReports.Header : ""),
+                + (asOriginallyReported ? SourceReports.Header : "")
+                + (measures == null ? "" : " Revenue Measure |"),
             "|--------------|------------|---:|--------|------:|------|------|-------|-----------|"
                 + sources.Separator
                 + (asOriginallyReported ? SourceReports.Separator : "")
+                + (measures == null ? "" : "-----------------|")
         );
         var splitAdjusted = false;
         var unresolvedBasis = false;
@@ -2103,6 +2134,7 @@ public class FinancialFactsTools
                 // No filing states a calculated figure, so it has no source report.
                 var report = asOriginallyReported && calculation == null ? reports.Of(f) : null;
                 firstReportUnproven |= report is { Kind: not SourceReportKind.OwnPeriod };
+                var measure = figure == null ? MeasureLabel(measures, f) : null;
                 var row = CaptureRow(
                     f,
                     FiscalYearLabel.For(f.FiscalYear, stock),
@@ -2114,6 +2146,7 @@ public class FinancialFactsTools
                 ) with
                 {
                     SourceReport = report,
+                    RevenueMeasure = measure,
                 };
                 if (figure != null)
                     notedRows.Add(row with { Noted = figure });
@@ -2139,7 +2172,8 @@ public class FinancialFactsTools
                         asOriginallyReported
                             ? $" {(report == null ? "" : SourceReports.Cell(report))} |"
                             : ""
-                    );
+                    )
+                    + (measures == null ? "" : $" {measure} |");
             }
         );
 
@@ -2206,6 +2240,23 @@ public class FinancialFactsTools
             }
         );
     }
+
+    // Null for a year without interest expense, whose total is the same before and after it, and for anything but a bank's
+    // year.
+    private static string MeasureLabel(BankAnnualMeasures measures, FinancialFact row) =>
+        measures == null || row.FiscalPeriod != SecFiscalPeriod.FullYear
+            ? null
+            : measures.BasisOf(row) switch
+            {
+                BankRevenueBasis.AfterProvision => "after interest expense and loan-loss provision",
+                // A filed provision of zero is worth saying, also in a year without interest expense.
+                _ when measures.IsAfterProvision(row) =>
+                    "after interest expense, no loan-loss provision",
+                _ when measures.IsEither(row) => null,
+                BankRevenueBasis.Net => "after interest expense",
+                BankRevenueBasis.BeforeInterest => "before interest expense",
+                _ => "unconfirmed",
+            };
 
     private static FinancialFactCaptureRow CaptureRow(
         FinancialFact fact,

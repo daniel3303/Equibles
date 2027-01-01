@@ -21,13 +21,25 @@ namespace Equibles.UnitTests.DelayedTrades;
 /// re-derives; a file matching nothing refuses the marker; an intraday poll upserts the latest
 /// delayed print per listing, drops prints younger than the delay and never regresses a session.
 /// </summary>
-public class DelayedTradeImportServiceTests
+public class DelayedTradeImportServiceTests : IDisposable
 {
     private static readonly EquityMarket Lisbon = EquityMarketCatalog.TryGet("euronext-lisbon");
     private static readonly EquityMarket Amsterdam = EquityMarketCatalog.TryGet(
         "euronext-amsterdam"
     );
     private static readonly DateTime SettleNow = new(2026, 9, 16, 3, 54, 32, DateTimeKind.Utc);
+
+    // Each test's own: what a settle keeps for its sinks is found again by the next settle of the same session.
+    private readonly string _cacheRoot = Path.Combine(
+        Path.GetTempPath(),
+        $"import-service-test-{Guid.NewGuid():N}"
+    );
+
+    public void Dispose()
+    {
+        if (Directory.Exists(_cacheRoot))
+            Directory.Delete(_cacheRoot, recursive: true);
+    }
 
     private sealed class FixtureSource(DelayedTradeFile file) : IDelayedTradeSource
     {
@@ -62,7 +74,7 @@ public class DelayedTradeImportServiceTests
         }
     }
 
-    private static DelayedTradeImportService Service(
+    private DelayedTradeImportService Service(
         DelayedTradeDbFixture db,
         DelayedTradeScraperOptions options = null
     ) =>
@@ -70,7 +82,7 @@ public class DelayedTradeImportServiceTests
             db.ScopeFactory,
             new DelayedTradeBarWriter(db.ScopeFactory, NullLogger<DelayedTradeBarWriter>.Instance),
             Microsoft.Extensions.Options.Options.Create(
-                options ?? new DelayedTradeScraperOptions()
+                options ?? new DelayedTradeScraperOptions { PartCacheDirectory = _cacheRoot }
             ),
             NullLogger<DelayedTradeImportService>.Instance
         );

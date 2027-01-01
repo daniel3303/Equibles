@@ -44,11 +44,16 @@ public class BankPeriodEvidenceTests
         string rows,
         Action<List<(string Tag, FinancialFact Fact)>> change = null,
         string day = null,
-        Func<BankPeriodEvidence, BankPeriodEvidence> scope = null
+        Func<BankPeriodEvidence, BankPeriodEvidence> scope = null,
+        Func<
+            List<(string Tag, FinancialFact Fact)>,
+            IReadOnlyCollection<PublishedIncomeStatement.SourceFiling>
+        > holds = null
     )
     {
         var facts = RecordedBankQuarters.Read(rows);
         change?.Invoke(facts);
+        var heldFilings = holds?.Invoke(facts);
         var known = day == null ? DateOnly.MaxValue : DateOnly.Parse(day);
         List<FinancialFact> Of(string line) =>
             facts
@@ -67,7 +72,12 @@ public class BankPeriodEvidenceTests
                 .ThenByDescending(f => f.PeriodStart)
                 .Last();
 
-        var evidence = BankSumProof.Of(facts).Periods;
+        var evidence =
+            heldFilings == null
+                ? BankSumProof.Of(facts).Periods
+                : BankSumProof
+                    .OfWithOwnership(facts, [], signedFilings: [], heldFilings: heldFilings)
+                    .Periods;
         return FourthQuarterProof.ReadBankPeriods(
             Newest(new(2011, 12, 31), 350, 380),
             [
@@ -212,6 +222,80 @@ public class BankPeriodEvidenceTests
         );
 
         (reading != null).Should().Be(proves);
+    }
+
+    [Fact]
+    public void KnownOn_AHeldYearCannotBecomeAnIndependentWitness()
+    {
+        const string day = "2013-02-22";
+        var rows = YearApart.Replace(
+            "AFTER=420 PROV=40\nlater",
+            "AFTER=420 PROV=40 COST=400 PRETAX=270\nlater",
+            StringComparison.Ordinal
+        );
+        rows.Should().NotBe(YearApart);
+        BankPeriodEvidence On(BankPeriodEvidence evidence) => evidence.KnownOn(DateOnly.Parse(day));
+
+        Read(rows, holds: facts => Hold(facts, "first")).Should().BeNull();
+        Amount(Read(rows, holds: _ => [])).Should().Be(185_000m);
+        Amount(Read(rows, day: day, scope: On, holds: _ => [])).Should().Be(185_000m);
+        Amount(Read(rows, day: day, scope: On)).Should().Be(185_000m);
+        Read(rows, day: day, scope: On, holds: facts => Hold(facts, "first")).Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData(false, null)]
+    [InlineData(true, 185_000)]
+    public void KnownOn_AnEarlierRepeatNeedsItsOwnClosingArithmetic(bool closed, int? amount)
+    {
+        const string amendments =
+            "amended 10-K/A 2012-06-01 2011-01-01 2011-12-31 2011 FY "
+            + "NII=460 NONII=190 GROSS=580 IE=120 AFTER=420 PROV=40 COST=400 PRETAX=270\n";
+        const string day = "2013-02-22";
+        var rows =
+            (
+                closed
+                    ? YearApart.Replace(
+                        "AFTER=420 PROV=40\nlater",
+                        "AFTER=420 PROV=40 COST=400 PRETAX=210\nlater",
+                        StringComparison.Ordinal
+                    )
+                    : YearApart
+            ) + amendments;
+        BankPeriodEvidence On(BankPeriodEvidence evidence) => evidence.KnownOn(DateOnly.Parse(day));
+
+        var full = Read(rows, holds: facts => Hold(facts, "amended"));
+        var scoped = Read(rows, day: day, scope: On, holds: facts => Hold(facts, "amended"));
+
+        Amount(full).Should().Be(amount);
+        Amount(scoped).Should().Be(amount);
+        if (closed)
+        {
+            full.BankPeriods.Aligned.AccessionNumber.Should().Be("first");
+            scoped.BankPeriods.Aligned.AccessionNumber.Should().Be("first");
+        }
+    }
+
+    private static PublishedIncomeStatement.SourceFiling[] Hold(
+        List<(string Tag, FinancialFact Fact)> facts,
+        string accession
+    )
+    {
+        var documentId = Guid.NewGuid();
+        var column = facts.Where(line => line.Fact.AccessionNumber == accession).ToList();
+        column.ForEach(line => line.Fact.DocumentId = documentId);
+        var fact = column[0].Fact;
+        return
+        [
+            new(
+                documentId,
+                fact.EquityIssuerId,
+                accession,
+                fact.Form,
+                fact.FiledDate,
+                fact.PeriodEnd
+            ),
+        ];
     }
 
     // The provision route closes, but the report states the interest income of that very column twice.

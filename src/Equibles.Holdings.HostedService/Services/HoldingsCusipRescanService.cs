@@ -2,15 +2,18 @@ using System.Data;
 using Equibles.CommonStocks.BusinessLogic;
 using Equibles.CommonStocks.Repositories;
 using Equibles.Core.AutoWiring;
+using Equibles.Core.Configuration;
 using Equibles.Holdings.Data.Models;
 using Equibles.Holdings.Repositories;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
 
 namespace Equibles.Holdings.HostedService.Services;
 
 [Service]
 public class HoldingsCusipRescanService(
     HoldingsCusipRescanRepository requests,
+    HoldingsReplayBatchRepository batches,
     ProcessedDataSetRepository processed,
     RealtimeSweepStateRepository sweepStates,
     HoldingsDataSetClient dataSets,
@@ -19,7 +22,8 @@ public class HoldingsCusipRescanService(
     EquityIssuerRepository issuers,
     HoldingsRescanSignal signal,
     HoldingsRealtimeReplaySignal realtimeSignal,
-    ILogger<HoldingsCusipRescanService> logger
+    ILogger<HoldingsCusipRescanService> logger,
+    IOptions<WorkerOptions> options = null
 )
 {
     // Bounds one stored-position read, which walks every row of its filings: 500 filings took
@@ -35,12 +39,24 @@ public class HoldingsCusipRescanService(
         // Snapshot this batch: new events never reset an in-flight archive cursor.
         // A request is settled only by a scan under the current rule: one an older release closed
         // or left part-way is scanned again from the first archive.
-        var pending = await requests
-            .GetAll()
-            .Where(row => row.CompletedAt == null || row.ScanRuleVersion != ScanRuleVersion)
-            .OrderBy(row => row.RequestedAt)
-            .Take(1000)
-            .ToListAsync(cancellationToken);
+        List<HoldingsCusipRescan> pending;
+        await using (
+            var transaction = await requests.CreateTransaction(
+                IsolationLevel.ReadCommitted,
+                cancellationToken
+            )
+        )
+        {
+            // A renewal not committed yet would otherwise hold again what this scan found released.
+            await batches.LockUnfinished(cancellationToken);
+            pending = await requests
+                .GetReleased(DateTime.UtcNow)
+                .Where(row => row.CompletedAt == null || row.ScanRuleVersion != ScanRuleVersion)
+                .OrderBy(row => row.RequestedAt)
+                .Take(1000)
+                .ToListAsync(cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+        }
         if (pending.Count == 0)
             return;
         var outdated = pending.Where(row => row.ScanRuleVersion != ScanRuleVersion).ToList();
@@ -187,9 +203,10 @@ public class HoldingsCusipRescanService(
             await requests.SaveChanges();
             await transaction.CommitAsync(cancellationToken);
         }
+        // Not for a request a replay batch holds, which the next scan would leave alone as well.
         if (
             await requests
-                .GetAll()
+                .GetReleased(DateTime.UtcNow)
                 .AnyAsync(
                     row => row.CompletedAt == null || row.ScanRuleVersion != ScanRuleVersion,
                     cancellationToken
@@ -342,7 +359,7 @@ public class HoldingsCusipRescanService(
     // The one filing left out without that proof is one its filer restated within the archive,
     // while its accession stores nothing: the import drops it and the restatement, judged in its
     // own right, speaks for the quarter.
-    private async Task<IReadOnlyList<HoldingsCusipArchiveScanner.Filing>> WithoutSettledFilings(
+    internal async Task<IReadOnlyList<HoldingsCusipArchiveScanner.Filing>> WithoutSettledFilings(
         IReadOnlyList<HoldingsCusipArchiveScanner.Filing> named,
         HashSet<string> cusips,
         CancellationToken cancellationToken
@@ -350,16 +367,27 @@ public class HoldingsCusipRescanService(
     {
         if (named.Count == 0)
             return named;
+        var applied = await LateCoverage.Load(
+            holdings,
+            named.Select(f => f.AccessionNumber),
+            options?.Value.EnforceLateCusipPositions == true,
+            cancellationToken
+        );
+        var original = named.ToDictionary(f => f.AccessionNumber);
+        named = named.Select(f => LateCoverage.Adjust(f, applied[f.AccessionNumber])).ToList();
+        var numbers = cusips
+            .Concat(named.SelectMany(f => f.Positions.Keys.Select(p => p.Cusip)))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
         var owners = CusipResolution.Resolve(
-            await CusipResolution.Load(
-                issuers,
-                issuers.GetAll(),
-                cusips.ToList(),
-                cancellationToken
-            ),
+            await CusipResolution.Load(issuers, issuers.GetAll(), numbers, cancellationToken),
             contested: []
         );
-        var scanned = cusips.Select(cusip => cusip.ToUpperInvariant()).Distinct().ToList();
+        var scanned = numbers.Select(cusip => cusip.ToUpperInvariant()).Distinct().ToList();
+        var requested = named.ToDictionary(
+            f => f.AccessionNumber,
+            f => f.Positions.Keys.Select(p => p.Cusip).ToHashSet(StringComparer.OrdinalIgnoreCase)
+        );
         var stored = new Dictionary<string, List<StoredPosition>>(StringComparer.Ordinal);
         foreach (var filings in named.Chunk(StoredLookupFilings))
         {
@@ -380,6 +408,11 @@ public class HoldingsCusipRescanService(
                 .ToListAsync(cancellationToken);
             foreach (var row in rows)
             {
+                if (
+                    !cusips.Contains(row.Cusip)
+                    && !requested[row.AccessionNumber].Contains(row.Cusip)
+                )
+                    continue;
                 if (!stored.TryGetValue(row.AccessionNumber, out var positions))
                     stored[row.AccessionNumber] = positions = [];
                 positions.Add(
@@ -413,6 +446,9 @@ public class HoldingsCusipRescanService(
                 ).ToHashSet(StringComparer.OrdinalIgnoreCase);
         return named
             .Where(filing => !filing.Restated || retained.Contains(filing.AccessionNumber))
+            .Where(filing =>
+                filing.Positions.Count != 0 || stored.ContainsKey(filing.AccessionNumber)
+            )
             .Where(filing =>
                 !filing.PositionsRead
                 || !stored.TryGetValue(filing.AccessionNumber, out var positions)
@@ -453,6 +489,7 @@ public class HoldingsCusipRescanService(
                     .Distinct()
                     .Count() != filing.Positions.Count
             )
+            .Select(filing => original[filing.AccessionNumber])
             .ToList();
     }
 

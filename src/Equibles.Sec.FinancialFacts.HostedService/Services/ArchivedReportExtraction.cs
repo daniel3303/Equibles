@@ -27,6 +27,13 @@ internal sealed class ArchivedReportExtraction(
     ErrorSource errorSource
 )
 {
+    /// <summary>
+    /// The newest extraction version whose archive rule change grants failed archived reports a fresh attempt
+    /// allowance. Live-only extractor bumps (such as cover title replays) leave this alone so exhausted or partially
+    /// spent archive attempts are not renewed.
+    /// </summary>
+    internal const int NewAttemptsVersion = 27;
+
     /// <summary>A report to read and the state of the evidence its issuer holds for it.</summary>
     internal sealed class Due
     {
@@ -105,15 +112,19 @@ internal sealed class ArchivedReportExtraction(
         if (due == null)
             return null;
         var document = due.Document;
-        var documents = scope.ServiceProvider.GetRequiredService<DocumentRepository>();
-        if (document.XbrlFactsAttemptVersion < XbrlFactExtractionService.CurrentVersion)
+        var db = Database(scope);
+        if (document.XbrlFactsAttemptVersion < NewAttemptsVersion)
             document.XbrlFactsAttempts = 0;
 
-        // Counted before the report is opened, so one that takes the process down with it runs out of tries too.
-        document.XbrlFactsAttemptVersion = XbrlFactExtractionService.CurrentVersion;
-        document.XbrlFactsAttempts++;
+        document.XbrlFactsAttemptVersion = Math.Max(
+            document.XbrlFactsAttemptVersion,
+            XbrlFactExtractionService.CurrentVersion
+        );
         document.XbrlCalendarEvidenceFingerprint = due.Evidence;
-        await documents.SaveChanges();
+        // Counted before the report is opened, so one that takes the process down with it runs out of tries too. A stop
+        // counts as well: nothing gives the try back.
+        if (!await ExtractionAttempt.TryClaim(db, document, cancellationToken))
+            return null;
         int stored;
         try
         {
@@ -135,6 +146,7 @@ internal sealed class ArchivedReportExtraction(
             when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested
             )
         {
+            document.XbrlFactsAttempts++;
             logger.LogWarning(
                 ex,
                 "Fact extraction failed for archived document {DocumentId} ({Accession}); attempt {Attempt} of {Limit}.",
@@ -149,11 +161,15 @@ internal sealed class ArchivedReportExtraction(
                 ex,
                 $"documentId: {document.Id}, accession: {document.AccessionNumber}"
             );
+            await ExtractionAttempt.TrySave(db, document, cancellationToken);
             return null;
         }
-        document.XbrlFactsVersion = XbrlFactExtractionService.CurrentVersion;
+        document.XbrlFactsVersion = Math.Max(
+            document.XbrlFactsVersion,
+            XbrlFactExtractionService.CurrentVersion
+        );
         document.XbrlFactsAttempts = 0;
-        await documents.SaveChanges();
+        await ExtractionAttempt.TrySave(db, document, cancellationToken);
         return stored;
     }
 
@@ -240,8 +256,7 @@ internal sealed class ArchivedReportExtraction(
             .Where(due =>
                 (
                     due.Document.XbrlFactsAttempts < Document.MaxXbrlFactsAttempts
-                    || due.Document.XbrlFactsAttemptVersion
-                        < XbrlFactExtractionService.CurrentVersion
+                    || due.Document.XbrlFactsAttemptVersion < NewAttemptsVersion
                 )
                 && (
                     due.Document.XbrlFactsVersion < XbrlFactExtractionService.TargetedReplayFloor

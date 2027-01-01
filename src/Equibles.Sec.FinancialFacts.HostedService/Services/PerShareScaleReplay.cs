@@ -68,6 +68,28 @@ internal static class PerShareScaleReplay
         CancellationToken cancellationToken
     )
     {
+        var leads = await Find(dbContext, documents, batchSize, cancellationToken);
+        return leads.Copies.Union(leads.MinorUnits).ToList();
+    }
+
+    /// <summary>
+    /// The same reports by the comparison that found them: a thousandfold or millionfold copy is re-read at
+    /// <see cref="XbrlFactExtractionService.PerShareScaleReplayVersion"/>, a hundredfold figure at
+    /// <see cref="XbrlFactExtractionService.MinorUnitReplayVersion"/>.
+    /// </summary>
+    internal static Task<Leads> Find(
+        EquiblesFinancialDbContext dbContext,
+        IQueryable<Document> documents,
+        CancellationToken cancellationToken
+    ) => Find(dbContext, documents, BatchSize, cancellationToken);
+
+    private static async Task<Leads> Find(
+        EquiblesFinancialDbContext dbContext,
+        IQueryable<Document> documents,
+        int batchSize,
+        CancellationToken cancellationToken
+    )
+    {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(batchSize);
 
         var timeout = dbContext.Database.GetCommandTimeout();
@@ -110,11 +132,11 @@ internal static class PerShareScaleReplay
                 ))
                 .ToListAsync(cancellationToken);
             if (copies.Count == 0 && minorUnits.Count == 0)
-                return [];
+                return Leads.None;
 
             var conceptIds = await PerShareConcepts(dbContext, cancellationToken);
             if (conceptIds.Count == 0)
-                return [];
+                return Leads.None;
 
             // An older read can still need the original comparison for any per-share concept.
             // Once it has run, only an inline EPS row can supply the new evidence.
@@ -148,7 +170,7 @@ internal static class PerShareScaleReplay
                 .Order()
                 .ToList();
 
-            var due = new HashSet<Guid>();
+            var leads = new Leads([], []);
             foreach (var batch in issuerIds.Chunk(batchSize).Select(ids => ids.ToList()))
             {
                 var figures = await PerShareFigures(dbContext, conceptIds)
@@ -163,9 +185,9 @@ internal static class PerShareScaleReplay
                         fact.Value
                     ))
                     .ToListAsync(cancellationToken);
-                CollectMatches(figures, copiesByKey, minorUnitsByKey, earnings, due);
+                CollectMatches(figures, copiesByKey, minorUnitsByKey, earnings, leads);
             }
-            return due.ToList();
+            return leads;
         }
         finally
         {
@@ -237,7 +259,7 @@ internal static class PerShareScaleReplay
         ILookup<(Guid IssuerId, string Accession), Guid> copiesByKey,
         ILookup<(Guid IssuerId, string Accession), DueMinorUnit> minorUnitsByKey,
         HashSet<Guid> earnings,
-        HashSet<Guid> due
+        Leads leads
     )
     {
         foreach (
@@ -266,11 +288,11 @@ internal static class PerShareScaleReplay
                 foreach (var smaller in members.Where(figure => figure.Value != 0))
                 {
                     if (hasCopies && IsCopyScale(larger.Value, smaller.Value))
-                        due.UnionWith(copiesByKey[key]);
+                        leads.Copies.UnionWith(copiesByKey[key]);
 
                     if (hasMinorUnits && IsHundredfold(larger.Value, smaller.Value))
                     {
-                        due.UnionWith(
+                        leads.MinorUnits.UnionWith(
                             minorUnitsByKey[key]
                                 .Where(document =>
                                     document.BelowFirstMinorUnit
@@ -321,6 +343,11 @@ internal static class PerShareScaleReplay
             product = default;
             return false;
         }
+    }
+
+    internal sealed record Leads(HashSet<Guid> Copies, HashSet<Guid> MinorUnits)
+    {
+        public static Leads None => new([], []);
     }
 
     private sealed record DueCopy(Guid Id, Guid EquityIssuerId, string AccessionNumber);

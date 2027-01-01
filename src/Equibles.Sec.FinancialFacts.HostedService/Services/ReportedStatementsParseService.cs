@@ -1,7 +1,12 @@
+using System.Text;
 using Equibles.Core.AutoWiring;
 using Equibles.Media.BusinessLogic;
 using Equibles.Sec.Data.Models;
+using Equibles.Sec.FinancialFacts.BusinessLogic;
+using Equibles.Sec.FinancialFacts.BusinessLogic.Models;
+using Equibles.Sec.FinancialFacts.BusinessLogic.Parsers;
 using Equibles.Sec.FinancialFacts.BusinessLogic.ReportedStatements;
+using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
 using Equibles.Sec.FinancialFacts.Repositories;
 using Microsoft.EntityFrameworkCore;
@@ -37,7 +42,8 @@ public class ReportedStatementsParseService
     /// <summary>
     /// Parses the document's captured bundle and replaces its reconstructed statements. Returns the
     /// number of statements written (0 when the bundle held nothing parseable — the stale set is
-    /// still cleared).
+    /// still cleared). Throws when a shared filing's XBRL does not bear out the registrant its stored
+    /// cover names, so the caller counts a failed attempt and the filing stays pending.
     /// </summary>
     public async Task<int> Parse(Document document, CancellationToken cancellationToken)
     {
@@ -46,6 +52,23 @@ public class ReportedStatementsParseService
             throw new InvalidOperationException(
                 $"Captured reported-statements content is missing for document {document.Id}."
             );
+        }
+
+        var ownership = await _statementRepository
+            .GetOwnership(document)
+            .SingleAsync(cancellationToken);
+        if (ownership.RequiresProof)
+        {
+            BeginOwnershipAttempt(document, ownership.Key);
+            if (ownership.Key == null)
+            {
+                // Remember this evidence even if the second copy is later retired while the
+                // cover is unread. A legacy parent payload cannot become eligible again.
+                await _statementRepository
+                    .GetStoredByDocument(document)
+                    .ExecuteDeleteAsync(cancellationToken);
+                return 0;
+            }
         }
 
         var bytes = await _fileManager.GetContent(document.ReportedStatementsContent);
@@ -61,6 +84,7 @@ public class ReportedStatementsParseService
         var reports = FilingSummaryParser.StatementReports(summaryXml);
 
         var parsed = new List<(FilingSummaryReport Report, RFileStatement Statement)>();
+        var hasLegalEntityReference = false;
         foreach (var report in reports)
         {
             if (!files.TryGetValue(report.HtmlFileName, out var html))
@@ -68,26 +92,137 @@ public class ReportedStatementsParseService
                 continue;
             }
             var statement = RFileStatementParser.Parse(html);
+            hasLegalEntityReference |= statement.HasLegalEntityReference;
             if (!statement.IsEmpty)
             {
                 parsed.Add((report, statement));
             }
         }
 
-        // Re-parse is idempotent: clear the document's prior statements, then write the new set.
-        await _statementRepository.GetByDocument(document).ExecuteDeleteAsync(cancellationToken);
-        if (parsed.Count == 0)
+        // All statements share the period the filing reports, so it is read from the pages as filed: what ownership
+        // withholds below says nothing of the year.
+        var (fiscalYear, fiscalPeriod) =
+            parsed.Count == 0 ? default : ResolveFilingFiscalIdentity(document, parsed);
+
+        if (
+            XbrlFactExtractionService.DomesticPeriodicForms.Contains(document.DocumentType)
+            && (ownership.RequiresProof || hasLegalEntityReference)
+        )
         {
-            return 0;
+            BeginOwnershipAttempt(document, ownership.Key);
+            var projection = await ReadProjection(document, ownership, cancellationToken);
+            parsed.RemoveAll(item => projection == null || !projection.Keep(item.Statement));
+            if (ownership.Role == FilingRegistrantRole.Filer)
+            {
+                var standalone = parsed
+                    .Where(item => !item.Statement.HasLegalEntityReference)
+                    .ToList();
+                // A report for another registrant can repeat the filer's rows before its own.
+                // Keep those rows only once when the filer has already stated them on its face.
+                parsed.RemoveAll(item =>
+                    item.Statement.HasLegalEntityReference
+                    && standalone.Any(other =>
+                        ReportedStatementKindClassifier.IsParenthetical(item.Report.ShortName)
+                            == ReportedStatementKindClassifier.IsParenthetical(
+                                other.Report.ShortName
+                            )
+                        && ReportedStatementProjection.IsCoveredBy(item.Statement, other.Statement)
+                    )
+                );
+            }
         }
 
-        var (fiscalYear, fiscalPeriod) = ResolveFilingFiscalIdentity(document, parsed);
+        if (parsed.Count == 0)
+        {
+            await _statementRepository
+                .GetStoredByDocument(document)
+                .ExecuteDeleteAsync(cancellationToken);
+            return 0;
+        }
 
         var entities = parsed
             .Select(p => Build(document, p.Report, p.Statement, fiscalYear, fiscalPeriod))
             .ToList();
+        await _statementRepository
+            .GetStoredByDocument(document)
+            .ExecuteDeleteAsync(cancellationToken);
         _statementRepository.AddRange(entities);
         return entities.Count;
+    }
+
+    private static void BeginOwnershipAttempt(Document document, string key)
+    {
+        key ??= ReportedStatementOwnership.AwaitingCover;
+        if (document.ReportedStatementsOwnershipKey == key)
+            return;
+        document.ReportedStatementsOwnershipKey = key;
+        document.ReportedStatementsParseAttempts = 0;
+    }
+
+    // Null when no row of the filing can be read as the issuer's: its cover is still awaited, or it is a co-registrant
+    // the filing states no balance sheet for. A cover the XBRL does not bear out settles nothing, so that one throws.
+    private async Task<ReportedStatementProjection> ReadProjection(
+        Document document,
+        ReportedStatementOwnership ownership,
+        CancellationToken cancellationToken
+    )
+    {
+        if (ownership.Key == null)
+            return null;
+        if (
+            document.XbrlContent == null
+            || document.XbrlUncompressedSize > XbrlFactExtractionService.MaxParseableEnvelopeBytes
+        )
+            throw UnprovenOwnership(document);
+
+        var bytes = GzipCompressor.Decompress(await _fileManager.GetContent(document.XbrlContent));
+        if (bytes.LongLength > XbrlFactExtractionService.MaxParseableEnvelopeBytes)
+            throw UnprovenOwnership(document);
+        cancellationToken.ThrowIfCancellationRequested();
+        var contents = Encoding.UTF8.GetString(bytes);
+        var (facts, registrants) = document.XbrlType switch
+        {
+            XbrlType.StandaloneXbrl => ReadStandalone(contents),
+            null or XbrlType.InlineIxbrl => ReadInline(contents),
+            _ => (null, null),
+        };
+        if (facts == null || registrants.FilerCik == null)
+            throw UnprovenOwnership(document);
+
+        var claim = new RegistrantClaim(ownership.Role, ownership.Member, true);
+        var issuer = document.Issuer;
+        var current = RegistrantOwnership.Resolve(
+            registrants,
+            [issuer.Cik, .. issuer.SecondaryCiks],
+            issuer.PeriodicReportFileNumber,
+            true
+        );
+        if (current.Role != ownership.Role || current.Member != ownership.Member)
+            throw UnprovenOwnership(document);
+        if (ownership.Role == FilingRegistrantRole.CoRegistrant)
+        {
+            var own = RegistrantOwnership.OwnFigures(facts, ownership.Member, issuer.Cik);
+            if (!RegistrantOwnership.StatesBalanceSheet(own, document.ReportingForDate))
+                return null;
+        }
+        return new ReportedStatementProjection(claim, registrants.FilerCik, facts);
+    }
+
+    private static InvalidOperationException UnprovenOwnership(Document document) =>
+        new(
+            $"The captured XBRL of document {document.Id} does not bear out the registrant its stored cover names."
+        );
+
+    private static (List<ParsedXbrlFact>, FilingRegistrants) ReadStandalone(string contents)
+    {
+        var parser = new StandaloneXbrlParser();
+        return (parser.Parse(contents), parser.ParseRegistrants(contents));
+    }
+
+    private static (List<ParsedXbrlFact>, FilingRegistrants) ReadInline(string contents)
+    {
+        var result = new InlineXbrlParser().ParseEnvelope(contents);
+        return (result.Facts, result.Registrants);
     }
 
     /// <summary>
@@ -105,6 +240,16 @@ public class ReportedStatementsParseService
         document.ReportedStatementsCaptureAttempts = 0;
         document.ReportedStatementsParseAttempts = 0;
         document.ReportedStatementsParseAttemptVersion = Document.ReportedStatementsParserVersion;
+    }
+
+    internal void RecordMissingInput(Document document)
+    {
+        // A combined filing's ownership repair uses what is held locally. A new basis gets its
+        // own attempt budget, but a missing blob must not keep this basis in the workset.
+        if (document.ReportedStatementsOwnershipKey != null)
+            document.ReportedStatementsParseAttempts = Document.MaxReportedStatementsParseAttempts;
+        else
+            RequeueMissingBundle(document);
     }
 
     internal static ReportedFinancialStatement Build(
@@ -142,6 +287,7 @@ public class ReportedStatementsParseService
             Form = document.DocumentType,
             FiledDate = document.ReportingDate,
             Position = report.Position,
+            OwnershipKey = document.ReportedStatementsOwnershipKey,
             Currency = statement.Currency,
             Scale = statement.Scale,
             Payload = JsonConvert.SerializeObject(statement.Payload),

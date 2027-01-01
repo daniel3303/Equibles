@@ -126,7 +126,8 @@ internal static class StockHolderSignalsInputsLoader
     }
 
     // A second class of common stock with an active US listing makes a cover-page count the
-    // entity total across classes, as the unified holder list reads it.
+    // entity total across classes, as the unified holder list reads it. An unproven "Common" counts as it does there
+    // (BareCommonTitle.Is, spelled out for EF).
     private static async Task<HashSet<Guid>> MultiClassIssuers(
         EquiblesFinancialDbContext dbContext,
         CancellationToken cancellationToken
@@ -136,7 +137,10 @@ internal static class StockHolderSignalsInputsLoader
                 .Set<EquitySecurity>()
                 .AsNoTracking()
                 .Where(security =>
-                    security.RegistrationType == ListedSecurityType.CommonShares
+                    (
+                        security.RegistrationType == ListedSecurityType.CommonShares
+                        || security.RegistrationTitle.Trim().ToLower() == "common"
+                    )
                     && security.Listings.Any(listing =>
                         listing.MarketCountryCode == "US" && listing.Active
                     )

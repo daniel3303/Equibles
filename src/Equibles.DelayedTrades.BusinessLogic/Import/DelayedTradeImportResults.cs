@@ -27,7 +27,10 @@ public sealed record DelayedTradeIntradayResult(
     /// <summary>Whether the closing auction's prints had aged past the publication delay on this poll.</summary>
     public bool IsSessionComplete { get; init; }
 
-    /// <summary>Whether a closing-session snapshot was saved to local disk on this poll.</summary>
+    /// <summary>
+    /// Whether this poll's file was kept on local disk as the closing session. It is kept before any reading or ledger row
+    /// is saved, so a poll that fails after it still leaves the session on disk.
+    /// </summary>
     public bool KeptClosingSnapshot { get; init; }
 
     /// <summary>Kept closing-session dates pruned past retention during this poll.</summary>
@@ -73,6 +76,29 @@ public sealed record DelayedTradeSettleResult(
 }
 
 public sealed record DelayedTradeSinkFailure(string Sink, Exception Exception);
+
+public enum DelayedTradeDeliveryLoss
+{
+    // The kept file is offered again.
+    None,
+
+    // No sink took it while it was retained, nor on a last offer after that.
+    Expired,
+
+    // The kept file no longer reads back as the bytes its marker names.
+    Damaged,
+}
+
+/// <summary>
+/// A marked session a sink still lacks after it was offered from its kept file, with the marker that named the file;
+/// the marker is null only where it could not be read.
+/// </summary>
+public sealed record DelayedTradeDeliveryEntry(
+    DateOnly SessionDate,
+    IReadOnlyList<DelayedTradeSinkFailure> Failures,
+    DelayedTradeImportPartition Partition = null,
+    DelayedTradeDeliveryLoss Loss = DelayedTradeDeliveryLoss.None
+);
 
 /// <summary>
 /// A companion file a read went without: <see cref="Failure"/> says why it could not be read, and is null for a file

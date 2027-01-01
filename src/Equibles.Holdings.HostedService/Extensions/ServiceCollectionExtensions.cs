@@ -25,6 +25,9 @@ public static class ServiceCollectionExtensions
         services.TryAddEnumerable(
             ServiceDescriptor.Scoped<ICusipConversionGate, HoldingsCusipConversionGate>()
         );
+        services.TryAddEnumerable(
+            ServiceDescriptor.Scoped<ICusipConversionBatches, HoldingsReplayBatchService>()
+        );
 
         services.AddHostedService<HoldingsScraperWorker>();
         services.AddHostedService<CusipArchiveEvidenceWorker>();
@@ -74,6 +77,7 @@ public static class ServiceCollectionExtensions
     {
         services.AutoWireServicesFrom<HoldingsImportService>();
         // The withdrawal of another security's number proves it again with these.
+        services.TryAddSingleton(TimeProvider.System);
         services.TryAddScoped<CusipHandoverEvidenceLoader>();
         services.TryAddScoped<CusipHandoverFilingLists>();
         services.TryAddScoped<CusipWithdrawalProver>();

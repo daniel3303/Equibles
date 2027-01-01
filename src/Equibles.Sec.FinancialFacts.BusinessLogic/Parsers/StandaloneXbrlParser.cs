@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text;
 using System.Xml;
 using System.Xml.Linq;
+using Equibles.CommonStocks.Data.Helpers;
 using Equibles.Core.AutoWiring;
 using Equibles.Sec.FinancialFacts.BusinessLogic.Models;
 
@@ -126,6 +127,86 @@ public class StandaloneXbrlParser
         return observations;
     }
 
+    /// <summary>
+    /// The registrants the instance's <c>dei:EntityCentralIndexKey</c> and <c>dei:EntityFileNumber</c> facts name:
+    /// the filer on the contexts without a segment, each co-registrant under its legal-entity member.
+    /// </summary>
+    public FilingRegistrants ParseRegistrants(string xml)
+    {
+        if (string.IsNullOrWhiteSpace(xml))
+            return new FilingRegistrants();
+        xml = UnwrapInstance(xml);
+        var filerCiks = new HashSet<string>(StringComparer.Ordinal);
+        var filerFileNumbers = new HashSet<string>(StringComparer.Ordinal);
+        var memberCiks = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+        var memberFileNumbers = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+        try
+        {
+            if (!TryReadContextsAndUnits(xml, out var contexts, out _))
+                return new FilingRegistrants();
+            using var reader = CreateReader(xml);
+            if (!TryMoveToXbrlRoot(reader))
+                return new FilingRegistrants();
+
+            // Explicit advance for the same reason as ReadFacts.
+            while (!reader.EOF)
+            {
+                if (reader.NodeType != XmlNodeType.Element || reader.Depth != 1)
+                {
+                    reader.Read();
+                    continue;
+                }
+
+                var isCik = reader.LocalName == "EntityCentralIndexKey";
+                if (
+                    (!isCik && reader.LocalName != "EntityFileNumber")
+                    || !IsSecDeiNamespace(reader.NamespaceURI)
+                    || reader.GetAttribute(XsiNil.LocalName, XsiNil.NamespaceName) is "true" or "1"
+                    || !contexts.TryGetValue(
+                        reader.GetAttribute("contextRef") ?? "",
+                        out var context
+                    )
+                    || context.HasUnparsedContext
+                )
+                {
+                    reader.Skip();
+                    continue;
+                }
+
+                var text = ReadElementText(reader);
+                var value = isCik ? CikNormalizer.Canonicalize(text) : text.Trim();
+                if (string.IsNullOrEmpty(value))
+                    continue;
+                if (context.Dimensions.Count == 0)
+                    (isCik ? filerCiks : filerFileNumbers).Add(value);
+                else if (context.Dimensions is [{ Axis: "dei:LegalEntityAxis" } entity])
+                {
+                    var values = isCik ? memberCiks : memberFileNumbers;
+                    if (!values.TryGetValue(entity.Member, out var stated))
+                        values[entity.Member] = stated = new HashSet<string>(
+                            StringComparer.Ordinal
+                        );
+                    stated.Add(value);
+                }
+            }
+        }
+        catch (XmlException)
+        {
+            return new FilingRegistrants();
+        }
+        return CoverRegistrants.BuildFiling(
+            filerCiks.Count == 1 ? filerCiks.Single() : null,
+            filerFileNumbers,
+            memberCiks,
+            memberFileNumbers
+        );
+    }
+
+    private static bool IsSecDeiNamespace(string namespaceName) =>
+        Uri.TryCreate(namespaceName, UriKind.Absolute, out var ns)
+        && ns.Host == "xbrl.sec.gov"
+        && ns.AbsolutePath.StartsWith("/dei/", StringComparison.Ordinal);
+
     // ---- streaming plumbing -------------------------------------------------
     // This parser used to materialise the whole instance as an XDocument. A
     // standalone instance is the largest XML artifact in the pipeline, and a DOM
@@ -194,6 +275,7 @@ public class StandaloneXbrlParser
     )
     {
         contexts = new Dictionary<string, ParsedContext>(StringComparer.Ordinal);
+        var seen = new HashSet<string>(StringComparer.Ordinal);
         units = new Dictionary<string, string>(StringComparer.Ordinal);
 
         using var reader = CreateReader(xml);
@@ -210,7 +292,7 @@ public class StandaloneXbrlParser
             if (reader.LocalName == ContextElement.LocalName)
             {
                 using var subtree = reader.ReadSubtree();
-                AddContext(contexts, XElement.Load(subtree));
+                AddContext(contexts, seen, XElement.Load(subtree));
             }
             else if (reader.LocalName == UnitElement.LocalName)
             {
@@ -224,12 +306,16 @@ public class StandaloneXbrlParser
 
     private static void AddContext(
         Dictionary<string, ParsedContext> contexts,
+        HashSet<string> seen,
         XElement contextElement
     )
     {
         var id = (string)contextElement.Attribute("id");
         if (string.IsNullOrEmpty(id))
             return;
+        var duplicate = !seen.Add(id);
+        if (duplicate && contexts.TryGetValue(id, out var earlier))
+            contexts[id] = earlier.WithoutIdentity();
 
         var period = contextElement.Element(PeriodElement);
         if (period == null)
@@ -242,9 +328,12 @@ public class StandaloneXbrlParser
         var identifier = contextElement
             .Element(XName.Get("entity", XbrliNamespace))
             ?.Element(XName.Get("identifier", XbrliNamespace));
-        var unqualified =
-            !contextElement.Descendants(XName.Get("segment", XbrliNamespace)).Any()
-            && !contextElement.Descendants(XName.Get("scenario", XbrliNamespace)).Any();
+        var qualifiers = contextElement
+            .Descendants(XName.Get("segment", XbrliNamespace))
+            .Concat(contextElement.Descendants(XName.Get("scenario", XbrliNamespace)))
+            .ToList();
+        var unqualified = qualifiers.Count == 0;
+        var unparsed = qualifiers.Sum(group => group.Elements().Count()) != dimensions.Count;
         var scheme = (string)identifier?.Attribute("scheme");
         var filerCik = scheme == "http://www.sec.gov/CIK" ? identifier?.Value.Trim() : null;
         var cik = unqualified ? filerCik : null;
@@ -253,13 +342,17 @@ public class StandaloneXbrlParser
             unqualified && scheme == "http://standards.iso.org/iso/17442"
                 ? identifier?.Value.Trim()
                 : null;
-        if (contexts.ContainsKey(id))
-        {
-            cik = null;
-            lei = null;
-            filerCik = null;
-        }
-        contexts[id] = new ParsedContext(isInstant, start, end, dimensions, cik, lei, filerCik);
+        var context = new ParsedContext(
+            isInstant,
+            start,
+            end,
+            dimensions,
+            cik,
+            lei,
+            filerCik,
+            unparsed
+        );
+        contexts[id] = duplicate ? context.WithoutIdentity() : context;
     }
 
     private static bool TryParsePeriod(
@@ -374,12 +467,7 @@ public class StandaloneXbrlParser
         context = default;
         if (reader.LocalName != "CurrentFiscalYearEndDate")
             return false;
-        if (!Uri.TryCreate(reader.NamespaceURI, UriKind.Absolute, out var ns))
-            return false;
-        if (
-            ns.Host != "xbrl.sec.gov"
-            || !ns.AbsolutePath.StartsWith("/dei/", StringComparison.Ordinal)
-        )
+        if (!IsSecDeiNamespace(reader.NamespaceURI))
             return false;
         var nil = reader.GetAttribute(XsiNil.LocalName, XsiNil.NamespaceName);
         if (nil is "true" or "1")
@@ -578,6 +666,7 @@ public class StandaloneXbrlParser
             PeriodStart = context.Start,
             PeriodEnd = context.End,
             Dimensions = context.Dimensions,
+            HasUnparsedContext = context.HasUnparsedContext,
             ConsolidatedCik = context.ConsolidatedCik,
             ConsolidatedLei = context.ConsolidatedLei,
             FilerCik = context.FilerCik,

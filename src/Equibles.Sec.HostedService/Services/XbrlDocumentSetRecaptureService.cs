@@ -406,8 +406,7 @@ public partial class XbrlDocumentSetRecaptureService
             document.XbrlContent = null;
             document.XbrlContentId = null;
             document.XbrlUncompressedSize = null;
-            document.XbrlFactsVersion = 0;
-            document.XbrlFactsAttempts = 0;
+            _documentRepository.RestartFactExtraction(document);
             document.XbrlCaptureAttempts = FinishedAttempts;
             if (previousCapture != null)
                 _fileManager.DeleteFile(previousCapture);
@@ -435,8 +434,7 @@ public partial class XbrlDocumentSetRecaptureService
         document.XbrlStatus = XbrlCaptureStatus.Captured;
         document.XbrlType = type;
         document.XbrlUncompressedSize = raw.LongLength;
-        document.XbrlFactsVersion = 0;
-        document.XbrlFactsAttempts = 0;
+        _documentRepository.RestartFactExtraction(document);
         document.XbrlCaptureAttempts = FinishedAttempts;
         // Fact extraction keys the replacement's facts by the filing's accession.
         document.AccessionNumber ??= accession;

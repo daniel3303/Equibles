@@ -29,7 +29,7 @@ namespace Equibles.IntegrationTests.Mcp;
 /// </summary>
 [Collection(ParadeDbCollection.Name)]
 [Trait("Category", "Postgres")]
-public class FinancialFactsToolsBankStatedTotalsTests(ParadeDbFixture fixture)
+public partial class FinancialFactsToolsBankStatedTotalsTests(ParadeDbFixture fixture)
     : ParadeDbMcpTestBase(fixture)
 {
     private readonly CommandLog _commands = new();
@@ -1923,7 +1923,7 @@ public class FinancialFactsToolsBankStatedTotalsTests(ParadeDbFixture fixture)
         issuer.FiscalYearsFromReports.Should().BeTrue();
     }
 
-    private void AddStatement(
+    private ReportedFinancialStatement AddStatement(
         EquityIssuer issuer,
         RecordedBankStatements.Statement own,
         bool hasScope = true
@@ -1934,25 +1934,25 @@ public class FinancialFactsToolsBankStatedTotalsTests(ParadeDbFixture fixture)
         document.ReportingDate = own.Filed;
         document.ReportingForDate = own.PeriodEnd;
         DbContext.Add(document);
-        DbContext.Add(
-            new ReportedFinancialStatement
-            {
-                EquityIssuerId = issuer.Id,
-                Document = document,
-                AccessionNumber = own.Accession,
-                Kind = ReportedStatementKind.Income,
-                RoleUri = "http://bank.example/role/Operations",
-                RoleShortName = hasScope ? RecordedBankStatements.Statement.Title : "",
-                FiscalYear = own.PeriodEnd.Year,
-                FiscalPeriod = (SecFiscalPeriod)(own.PeriodEnd.Month / 3 % 4),
-                PrimaryPeriodEnd = own.PeriodEnd,
-                Form = own.Form,
-                FiledDate = own.Filed,
-                Currency = hasScope ? RecordedBankStatements.Statement.Currency : null,
-                Scale = RecordedBankStatements.Statement.Scale,
-                Payload = JsonSerializer.Serialize(own.Payload),
-            }
-        );
+        var statement = new ReportedFinancialStatement
+        {
+            EquityIssuerId = issuer.Id,
+            Document = document,
+            AccessionNumber = own.Accession,
+            Kind = ReportedStatementKind.Income,
+            RoleUri = "http://bank.example/role/Operations",
+            RoleShortName = hasScope ? RecordedBankStatements.Statement.Title : "",
+            FiscalYear = own.PeriodEnd.Year,
+            FiscalPeriod = (SecFiscalPeriod)(own.PeriodEnd.Month / 3 % 4),
+            PrimaryPeriodEnd = own.PeriodEnd,
+            Form = own.Form,
+            FiledDate = own.Filed,
+            Currency = hasScope ? RecordedBankStatements.Statement.Currency : null,
+            Scale = RecordedBankStatements.Statement.Scale,
+            Payload = JsonSerializer.Serialize(own.Payload),
+        };
+        DbContext.Add(statement);
+        return statement;
     }
 
     private async Task SeedOrdinaryBank()

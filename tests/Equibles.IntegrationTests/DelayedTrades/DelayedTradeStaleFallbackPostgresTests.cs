@@ -83,7 +83,8 @@ public class DelayedTradeStaleFallbackPostgresTests(ParadeDbFixture fixture)
 
     private ServiceProvider BuildServices(
         IDelayedTradeSource source,
-        DelayedTradeScraperOptions options
+        DelayedTradeScraperOptions options,
+        IDelayedTradeSessionSink sink = null
     )
     {
         var services = new ServiceCollection();
@@ -106,6 +107,8 @@ public class DelayedTradeStaleFallbackPostgresTests(ParadeDbFixture fixture)
         services.AddSingleton(Options.Create(options));
         services.AddSingleton<DelayedTradeBarWriter>();
         services.AddScoped<DelayedTradeImportService>();
+        if (sink != null)
+            services.AddSingleton(sink);
         return services.BuildServiceProvider();
     }
 
@@ -408,6 +411,119 @@ public class DelayedTradeStaleFallbackPostgresTests(ParadeDbFixture fixture)
             reg.DelayedTradesSessionDate.Should().Be(day2);
             reg.DelayedTradesLastError.Should().BeNull();
         }
+    }
+
+    private sealed class MinuteSink : IDelayedTradeSessionSink
+    {
+        public bool IsDown { get; set; } = true;
+        public Dictionary<DateOnly, decimal> Stored { get; } = [];
+
+        public async Task Accept(
+            DelayedTradeSettledSession session,
+            CancellationToken cancellationToken
+        )
+        {
+            var prints = await session.ReadPrints(cancellationToken);
+            if (IsDown)
+                throw new InvalidOperationException("the sink's own store is down");
+            Stored[session.SessionDate] = prints.Sum(print => print.Print.Quantity);
+        }
+    }
+
+    // The database refuses the closing poll's ledger row, and the sink the settled session: a restarted worker settles
+    // the day from its file alone, and the next one delivers it, under the same advisory locks both times.
+    [Fact]
+    public async Task LostLedgerRow_ThenFailedDelivery_RecoverFromDiskAcrossRestarts_AgainstPostgres()
+    {
+        var issuer = EquityIssuerSeed.Create(
+            Ticker: "EDP",
+            Name: "EDP",
+            Isin: "PTEDP0AM0009",
+            MarketCountryCode: "PT",
+            MarketIdentifierCode: "XLIS",
+            IdentityState: EquityIdentityState.Verified,
+            TradingCurrency: "EUR",
+            QuoteUnitMultiplier: 1m,
+            Active: true
+        );
+        issuer.Securities.SelectMany(s => s.Listings).Single().IdentitySourceUrl =
+            "https://live.euronext.com/test-directory";
+        await using (var seed = fixture.CreateDbContext())
+        {
+            seed.Add(issuer);
+            seed.Set<EquityMarketRegistration>()
+                .Add(new EquityMarketRegistration { Code = Lisbon.Code });
+            await seed.SaveChangesAsync();
+        }
+        var source = new SwitchableSource();
+        var sink = new MinuteSink();
+        var options = new DelayedTradeScraperOptions { PartCacheDirectory = _cacheRoot };
+        using var provider = BuildServices(source, options, sink);
+        var scopeFactory = provider.GetRequiredService<IServiceScopeFactory>();
+        // One process: a worker and a state that knows only what it seeds.
+        async Task<DelayedTradeMarketState> Run(DelayedTradePlan plan, DateTime utcNow)
+        {
+            var worker = new DelayedTradeScraperWorker(
+                scopeFactory,
+                Options.Create(options),
+                new ErrorReporter(scopeFactory, NullLogger<ErrorReporter>.Instance),
+                NullLogger<DelayedTradeScraperWorker>.Instance
+            );
+            var state = new DelayedTradeMarketState();
+            await worker.SeedMarketState(Lisbon, state, utcNow, CancellationToken.None);
+            await worker.RunMarket(Lisbon, plan, state, utcNow, CancellationToken.None);
+            return state;
+        }
+        async Task<DelayedTradeImportPartition> Marker()
+        {
+            await using var context = fixture.CreateDbContext();
+            return await context
+                .Set<DelayedTradeImportPartition>()
+                .AsNoTracking()
+                .SingleOrDefaultAsync(row => row.Dataset == DelayedTradeDataset.SettledBars);
+        }
+
+        var day = new DateOnly(2026, 9, 15);
+        var close = new DateTime(2026, 9, 15, 16, 10, 0, DateTimeKind.Utc);
+        source.OnFetch = window => LisbonDayFile(day, window, close);
+        await using (var context = fixture.CreateDbContext())
+            await context.Database.ExecuteSqlRawAsync(
+                """
+                CREATE FUNCTION refuse_capture() RETURNS trigger LANGUAGE plpgsql AS
+                $$ BEGIN RAISE EXCEPTION 'simulated lost ledger write'; END $$;
+                CREATE TRIGGER refuse_capture BEFORE INSERT ON "DelayedTradeFileCapture"
+                FOR EACH ROW EXECUTE FUNCTION refuse_capture();
+                """
+            );
+        try
+        {
+            await Run(new DelayedTradePlan(true, false, false, false), close);
+        }
+        finally
+        {
+            await using var context = fixture.CreateDbContext();
+            await context.Database.ExecuteSqlRawAsync(
+                "DROP TRIGGER refuse_capture ON \"DelayedTradeFileCapture\"; DROP FUNCTION refuse_capture();"
+            );
+        }
+        await using (var context = fixture.CreateDbContext())
+            (await context.Set<DelayedTradeFileCapture>().AnyAsync()).Should().BeFalse();
+
+        source.OnFetch = _ => throw new HttpRequestException("down");
+        var nextMorning = new DateTime(2026, 9, 16, 7, 5, 0, DateTimeKind.Utc);
+        var settled = await Run(new DelayedTradePlan(false, true, false, false), nextMorning);
+        settled.DeliveriesPending.Should().BeTrue();
+        var marker = await Marker();
+        marker.PartitionDate.Should().Be(day);
+        sink.Stored.Should().BeEmpty();
+
+        sink.IsDown = false;
+        var retry = new DelayedTradePlan(false, false, false, false, RetryDeliveries: true);
+        var delivered = await Run(retry, nextMorning.AddHours(1));
+
+        delivered.DeliveriesPending.Should().BeFalse();
+        sink.Stored.Should().Equal(new Dictionary<DateOnly, decimal> { [day] = 100m });
+        (await Marker()).Should().BeEquivalentTo(marker, "no daily row is written again");
     }
 
     [Fact]

@@ -10,7 +10,9 @@ namespace Equibles.DelayedTrades.BusinessLogic.Import;
 /// <see cref="DelayedTradeSettleOutcome.Imported"/> and
 /// <see cref="DelayedTradeSettleOutcome.Rederived"/> mean the bars were just derived from the
 /// file being served, <see cref="DelayedTradeSettleOutcome.AlreadyImported"/> that an earlier
-/// pass derived them.
+/// pass derived them. A session offered again because a sink lacked it is
+/// <see cref="DelayedTradeSettleOutcome.Rederived"/> too when its bars were last derived over earlier
+/// ones, so a sink that holds the earlier figures replaces them.
 /// </summary>
 public sealed class DelayedTradeSettledSession(
     EquityMarket market,

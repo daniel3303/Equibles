@@ -130,6 +130,92 @@ public class AnchoredStandInFactsDebtDropsTests
         dropped.Should().BeEmpty();
     }
 
+    [Fact]
+    public async Task Load_TwoAttestedOwnersOfOneAccession_MatchesSeparateDebtReads()
+    {
+        await using var db = NewDb();
+        var (parent, _) = await Seed(db, "mar-2025-12-31", balanceSheet: null);
+        var (subsidiary, _) = await Seed(db, "mar-2025-12-31", balanceSheet: null);
+        var repository = new ReportedFinancialStatementRepository(db);
+        foreach (var statement in await db.Set<ReportedFinancialStatement>().ToListAsync())
+        {
+            var filer = statement.EquityIssuerId == parent;
+            var document = new Document
+            {
+                Id = statement.DocumentId,
+                EquityIssuerId = statement.EquityIssuerId,
+                AccessionNumber = statement.AccessionNumber,
+                DocumentType = statement.Form,
+                XbrlContentId = Guid.NewGuid(),
+                ReportedStatementsParseVersion = Document.ReportedStatementsParserVersion,
+            };
+            db.AddRange(
+                document,
+                new IssuerCoverStatement
+                {
+                    DocumentId = document.Id,
+                    EquityIssuerId = document.EquityIssuerId,
+                    Form = document.DocumentType,
+                    AccessionNumber = document.AccessionNumber,
+                    RegistrantRole = filer
+                        ? FilingRegistrantRole.Filer
+                        : FilingRegistrantRole.CoRegistrant,
+                    RegistrantMember = filer ? null : "filer:SubsidiaryMember",
+                }
+            );
+            if (!filer)
+            {
+                var payload = JsonSerializer.Deserialize<ReportedStatementPayload>(
+                    statement.Payload
+                );
+                payload.Rows.RemoveAll(row =>
+                    row.Concept == "LongTermDebtAndCapitalLeaseObligationsCurrent"
+                );
+                statement.Payload = JsonSerializer.Serialize(payload);
+            }
+        }
+        await db.SaveChangesAsync();
+        foreach (var ownership in await repository.GetOwnership(db.Set<Document>()).ToListAsync())
+        {
+            ownership.Document.ReportedStatementsOwnershipKey = ownership.Key;
+            foreach (var row in repository.GetStoredByDocument(ownership.Document))
+                row.OwnershipKey = ownership.Key;
+        }
+        await db.SaveChangesAsync();
+        (await repository.GetAll().CountAsync())
+            .Should()
+            .Be(await db.Set<ReportedFinancialStatement>().CountAsync());
+
+        FinancialConceptAliases.TryResolve(ShortTerm, out var references);
+        var standIn = AnchoredStandIns
+            .ForAll(references)
+            .Single(rule => AnchoredStandInFacts.CanLoad(rule, null, []));
+        Task<AnchoredStandInFacts.History> Read(params Guid[] owners) =>
+            AnchoredStandInFacts.Load(
+                standIn,
+                new FinancialFactRepository(db),
+                new FinancialConceptRepository(db),
+                null,
+                owners
+            );
+        var parentOnly = await Read(parent);
+        var subsidiaryOnly = await Read(subsidiary);
+        var batch = await Read(parent, subsidiary);
+        parentOnly.StandIns.Should().Contain(fact => fact.Value == 1_209_000_000m);
+        subsidiaryOnly.StandIns.Should().NotContain(fact => fact.Value == 1_209_000_000m);
+        batch
+            .StandIns.Select(AnchoredStandIn.FactKey.Of)
+            .Should()
+            .BeEquivalentTo(
+                parentOnly
+                    .StandIns.Concat(subsidiaryOnly.StandIns)
+                    .Select(AnchoredStandIn.FactKey.Of)
+            );
+        batch
+            .DroppedFacts.Should()
+            .BeEquivalentTo(parentOnly.DroppedFacts.Concat(subsidiaryOnly.DroppedFacts));
+    }
+
     // The comparison loads one fiscal year, and Ingersoll Rand tags LongTermDebt for no other date, so the filing's
     // other rows tell its currency: "EUR" sorts before "USD".
     [Fact]
@@ -377,7 +463,7 @@ public class AnchoredStandInFactsDebtDropsTests
             )
         );
         var issuer = Guid.NewGuid();
-        var concepts = new Dictionary<string, FinancialConcept>();
+        var concepts = await db.Set<FinancialConcept>().ToDictionaryAsync(concept => concept.Tag);
         DateOnly date = default;
         foreach (var fact in recorded.RootElement.GetProperty("facts").EnumerateArray())
         {

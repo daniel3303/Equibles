@@ -13,6 +13,7 @@ using Equibles.Sec.FinancialFacts.BusinessLogic.Models;
 using Equibles.Sec.FinancialFacts.BusinessLogic.Parsers;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
+using Equibles.Sec.FinancialFacts.Data.Registrations;
 using Equibles.Sec.FinancialFacts.Data.Statements;
 using Equibles.Sec.FinancialFacts.HostedService.Configuration;
 using Equibles.Sec.FinancialFacts.Repositories;
@@ -135,7 +136,14 @@ public class XbrlFactExtractionService
     // earnings, on the report's own money (PerShareCurrency), and the row an earlier read stored in the currency it
     // does not take is removed whatever its source. The replay is the European reports whose stored rows leave that
     // currency in doubt (PerShareCurrencyReplay).
-    public const int CurrentVersion = 27;
+    // Version 28: a filing several companies make together gives each its own figures (RegistrantOwnership): the
+    // filer keeps the untagged facts, a co-registrant only the ones under its own legal-entity member, and what an
+    // earlier read or Company Facts stored of another company's goes. The replay is every periodic report another
+    // issuer also stores (RegistrantReplayVersion).
+    // Version 29: a cover title split over continuation fragments, or tagged at its first word only, is read to
+    // its end, and a broken continuation chain withdraws its truncated title instead of keeping the first fragment.
+    // The replay is every filing a stored 12(b) row titled just "Common" was read from (BareCommonTitle).
+    public const int CurrentVersion = 29;
 
     /// <summary>The version from which a read settles a per-share figure's currency on what the page prints.</summary>
     public const int PerShareCurrencyVersion = 27;
@@ -178,21 +186,57 @@ public class XbrlFactExtractionService
     public const int PrecisionReplayVersion = 19;
 
     /// <summary>
-    /// Starts one reading of a document: a company calendar that changed makes it unread, and the
-    /// failures an earlier version counted, or its stop at evidence still missing for one period, do
-    /// not count against this one.
+    /// The newest version whose replay gives a document new attempts. A cover title is read with the attempts a filing
+    /// has left, so a version that only reads titles leaves this one alone.
     /// </summary>
-    public static void BeginAttempt(Document document, string calendarFingerprint)
+    internal const int NewAttemptsVersion = RegistrantReplayVersion;
+
+    /// <summary>
+    /// Whether some replay may still owe the document attempts beyond those it has spent. Its stored rows decide which
+    /// (<see cref="AttemptEntitlementReader"/>); for any other document there is nothing to look up.
+    /// </summary>
+    internal static bool MayBeOwedAttempts(Document document) =>
+        document.XbrlFactsAttempts > 0
+        && document.XbrlFactsVersion < NewAttemptsVersion
+        && document.XbrlFactsAttemptVersion < NewAttemptsVersion;
+
+    /// <summary>
+    /// Starts one reading and returns true, or returns false and leaves the document as it is when it must not be read
+    /// now: it has no attempts left, or nobody knows whether a replay owes it new ones. A changed company calendar makes
+    /// the document unread and gives it new attempts whatever the answer, as the calendar alone settles that; a missing
+    /// one is no change. Being due for a reading gives none. After a true answer, <see cref="ExtractionAttempt.TryClaim"/>
+    /// takes the attempt in the store before the file is opened.
+    /// </summary>
+    /// <param name="entitlement">What <see cref="AttemptEntitlementReader"/> answered for the document as it is now.</param>
+    public static bool BeginAttempt(
+        Document document,
+        string calendarFingerprint,
+        AttemptEntitlement entitlement
+    )
     {
-        if (document.XbrlCalendarEvidenceFingerprint != calendarFingerprint)
+        var calendarChanged =
+            calendarFingerprint != null
+            && document.XbrlCalendarEvidenceFingerprint != calendarFingerprint;
+        // An answer given before the last attempt was stamped must not give the same attempts twice.
+        var mayBeOwed = MayBeOwedAttempts(document);
+        if (calendarChanged)
         {
             document.XbrlFactsAttempts = 0;
             document.XbrlFactsVersion = 0;
+            document.XbrlCalendarEvidenceFingerprint = calendarFingerprint;
         }
-        document.XbrlCalendarEvidenceFingerprint = calendarFingerprint;
-        if (document.XbrlFactsAttemptVersion < CurrentVersion)
+        else if (mayBeOwed && entitlement == AttemptEntitlement.Unknown)
+            return false;
+        else if (mayBeOwed && entitlement == AttemptEntitlement.Due)
             document.XbrlFactsAttempts = 0;
-        document.XbrlFactsAttemptVersion = CurrentVersion;
+        else if (document.XbrlFactsAttempts >= Document.MaxXbrlFactsAttempts)
+            return false;
+        // Another process may already run a newer version.
+        document.XbrlFactsAttemptVersion = Math.Max(
+            document.XbrlFactsAttemptVersion,
+            CurrentVersion
+        );
+        return true;
     }
 
     /// <summary>
@@ -218,6 +262,9 @@ public class XbrlFactExtractionService
     /// <summary>The version co-registrant copies of a combined filing were last re-read at.</summary>
     public const int CoRegistrantReplayVersion = 15;
 
+    /// <summary>The version the periodic reports several issuers store were last re-read at for whose figures they are.</summary>
+    public const int RegistrantReplayVersion = 28;
+
     /// <summary>The version every xBRL-JSON document was last re-read at.</summary>
     public const int JsonReplayVersion = 13;
 
@@ -232,7 +279,7 @@ public class XbrlFactExtractionService
     /// <see cref="CurrentVersion"/> rerun only when they are recent or lagging 10-Q/10-K filings,
     /// or standalone instances.
     /// The next full-corpus bump sets this equal to <see cref="CurrentVersion"/>, which retires the
-    /// targeted replay.
+    /// targeted replay. It gives no new attempts: a document reruns with those it has left.
     /// </summary>
     public const int TargetedReplayFloor = 8;
 
@@ -311,8 +358,10 @@ public class XbrlFactExtractionService
     private readonly int _insertBatchSize;
     private readonly ILogger<XbrlFactExtractionService> _logger;
     private readonly BalanceSheetRefusalGate _refusalGate;
+    private readonly CoRegistrantFacts _coRegistrants;
     private readonly PerShareScaleGate _perShareScaleGate;
     private readonly UnreadableFigureGate _unreadableFigureGate;
+    private readonly CoverWriteGuard _coverWriteGuard;
 
     public XbrlFactExtractionService(
         IServiceScopeFactory scopeFactory,
@@ -330,6 +379,7 @@ public class XbrlFactExtractionService
     {
         _trackingContext = trackingContext;
         _scopeFactory = scopeFactory;
+        _coverWriteGuard = new CoverWriteGuard(scopeFactory, logger);
         _unreadableFigureGate =
             unreadableFigureGate
             ?? new UnreadableFigureGate(scopeFactory, NullLogger<UnreadableFigureGate>.Instance);
@@ -342,6 +392,7 @@ public class XbrlFactExtractionService
                 scopeFactory,
                 NullLogger<BalanceSheetRefusalGate>.Instance
             );
+        _coRegistrants = new CoRegistrantFacts(scopeFactory);
         _inlineParser = inlineParser;
         _standaloneParser = standaloneParser;
         _fileManager = fileManager;
@@ -446,10 +497,11 @@ public class XbrlFactExtractionService
         public HashSet<FactKey> Contradicted { get; } = [];
 
         // A combined filing states every registrant's figures under the filer's CIK and tells them apart by the legal
-        // entity alone, so a figure of one entity is no registrant's here. A context without an explicit member and
-        // without ConsolidatedCik is qualified in a way the parser does not keep.
+        // entity alone, so a figure of one entity is no registrant's here. Even an explicit member can share its
+        // context with unsupported qualifiers, leaving the figure's scope unproved.
         public bool Owns(ParsedXbrlFact fact) =>
-            !fact.Dimensions.Any(d => IsLegalEntityAxis(d.Axis))
+            !fact.HasUnparsedContext
+            && !fact.Dimensions.Any(d => IsLegalEntityAxis(d.Axis))
             && (fact.Dimensions.Count == 0 ? fact.ConsolidatedCik : fact.FilerCik) is { } stated
             && stated.TrimStart('0') == FilerCik.TrimStart('0');
 
@@ -463,35 +515,70 @@ public class XbrlFactExtractionService
         CancellationToken cancellationToken
     )
     {
-        if (document.XbrlStatus != XbrlCaptureStatus.Captured || document.XbrlContent == null)
+        // The document as loaded shows only that there is nothing to read here. What that takes back is decided by
+        // the stored one, which may have another capture by now.
+        if (document.XbrlStatus != XbrlCaptureStatus.Captured)
         {
             // A failed try, which leaves what is stored: the file may be back at the next one.
             if (archived != null)
                 throw new InvalidOperationException("The archived report has no captured XBRL.");
-            await WithdrawCoverEvidence(document, cancellationToken);
+            await WithdrawCoverEvidence(document, null, cancellationToken);
+            return 0;
+        }
+        if (document.XbrlContent == null)
+        {
+            if (archived != null)
+                throw new InvalidOperationException("The archived report has no captured XBRL.");
+            await WithdrawCoverEvidence(document, null, cancellationToken);
+            await ClearSkippedTitleProof(document, null, cancellationToken);
             return 0;
         }
         // The natural key requires an accession; documents without one are
         // legacy/paper rows the capture path never marks Captured anyway.
         if (string.IsNullOrEmpty(document.AccessionNumber))
+        {
+            if (archived == null)
+                await ClearSkippedTitleProof(document, null, cancellationToken);
             return 0;
-        var envelope = await ReadEnvelope(document);
+        }
+        var (envelope, refusedCapture) = await ReadEnvelope(document);
         if (envelope == null)
         {
             if (archived == null)
-                await WithdrawCoverEvidence(document, cancellationToken);
+            {
+                await WithdrawCoverEvidence(document, refusedCapture, cancellationToken);
+                await ClearSkippedTitleProof(document, refusedCapture, cancellationToken);
+            }
             return 0;
         }
 
         // Standalone (pre-inline) instances predate the 2019 cover-page
         // taxonomy, so only inline envelopes can carry 12(b) listings.
         List<ParsedXbrlFact> parsed;
+        var isPeriodic = DomesticPeriodicForms.Contains(document.DocumentType);
+        RegistrantClaim registrant = null;
         List<UnreadableXbrlFigure> unreadable = [];
         if (document.XbrlType == XbrlType.StandaloneXbrl)
         {
             if (archived == null)
-                await WithdrawCoverEvidence(document, cancellationToken);
+                await WithdrawCoverEvidence(document, null, cancellationToken);
             parsed = _standaloneParser.Parse(envelope);
+            if (archived == null && isPeriodic)
+            {
+                var filingRegistrants = _standaloneParser.ParseRegistrants(envelope);
+                registrant = await _coRegistrants.Resolve(
+                    document,
+                    filingRegistrants,
+                    cancellationToken
+                );
+                await PersistRegistrantCover(
+                    document,
+                    [],
+                    cancellationToken,
+                    registrant,
+                    filingRegistrants
+                );
+            }
         }
         else if (document.XbrlType == XbrlType.JsonXbrl)
         {
@@ -520,7 +607,12 @@ public class XbrlFactExtractionService
                 // Before the numeric early-return: a filing whose numeric facts
                 // are all API-covered still states the 12(b) table.
                 if (archived == null)
-                    await PersistCover(document, result, cancellationToken);
+                    registrant = await PersistCover(
+                        document,
+                        result,
+                        isPeriodic,
+                        cancellationToken
+                    );
             }
         }
         else
@@ -529,6 +621,8 @@ public class XbrlFactExtractionService
         }
 
         var esef = document.DocumentType?.IsEsef() == true;
+        if (archived == null && (esef || document.XbrlType == XbrlType.StandaloneXbrl))
+            await ClearSkippedTitleProof(document, null, cancellationToken);
         if (esef)
         {
             var cutoff =
@@ -544,18 +638,36 @@ public class XbrlFactExtractionService
         LogUnreadableFigures(document, unreadable);
         if (archived != null)
             parsed = parsed.Where(fact => archived.Owns(fact)).ToList();
+        else if (registrant?.Role == FilingRegistrantRole.Unresolved)
+        {
+            // Another issuer stores this filing and its cover does not say whose the untagged facts are, so what is
+            // stored stays as it is and nothing new is claimed for either.
+            _logger.LogWarning(
+                "Filing {Accession} is shared and its cover does not name issuer {IssuerId}'s part; its facts are left alone.",
+                document.AccessionNumber,
+                document.EquityIssuerId
+            );
+            return 0;
+        }
+        var isCoRegistrant = registrant?.Role == FilingRegistrantRole.CoRegistrant;
+        if (isCoRegistrant)
+            parsed = OwnFiguresOf(document, parsed, registrant);
 
         // Ask whether Company Facts covers the accession only when the filing has a consolidated
         // standard fact it could fill; most documents have none to offer.
-        List<PersistableXbrlFact> periodicTotals = DomesticPeriodicForms.Contains(
-            document.DocumentType
-        )
-            ? SelectPersistable(parsed, document, periodicFill: true)
-                .Where(c => c.Taxonomy != FactTaxonomy.Custom && c.DimensionsKey == "")
-                .ToList()
-            : [];
+        List<PersistableXbrlFact> periodicTotals =
+            isPeriodic && !isCoRegistrant
+                ? SelectPersistable(parsed, document, periodicFill: true)
+                    .Where(c => c.Taxonomy != FactTaxonomy.Custom && c.DimensionsKey == "")
+                    .ToList()
+                : [];
+        // Company Facts holds no figure of a co-registrant's own, so the filing is the only source of them.
         var periodicFill =
-            periodicTotals.Count > 0 && !await HasCompanyFactsCoverage(document, cancellationToken);
+            isCoRegistrant
+            || (
+                periodicTotals.Count > 0
+                && !await HasCompanyFactsCoverage(document, cancellationToken)
+            );
         // A covered filing stores none of its consolidated totals, but the rows Company Facts wrote
         // under its accession carry no precision of their own: they take the filing's.
         if (!periodicFill && archived == null)
@@ -572,11 +684,16 @@ public class XbrlFactExtractionService
         )
             coverCounts = [];
         var persistable = CollapseToNaturalKey([
-            .. SelectPersistable(parsed, document, periodicFill),
+            .. SelectPersistable(parsed, document, periodicFill, isCoRegistrant),
             .. coverCounts,
         ]);
         if (persistable.Count == 0 && (!esef || unreadable.Count == 0))
+        {
+            if (isCoRegistrant)
+                await using (await _refusalGate.Hold(document.EquityIssuerId, cancellationToken))
+                    await _coRegistrants.RemoveOthers(document, [], cancellationToken);
             return 0;
+        }
 
         var stock = document.Issuer;
         var incomingAnnualPeriods = parsed
@@ -687,18 +804,24 @@ public class XbrlFactExtractionService
 
         // Sets land before the facts that name them: a fact is never stored without its pairs.
         await PersistDimensionSets(dimensionsByKey, cancellationToken);
+        // A fill is judged with the issuer's whole balance sheet before it is stored, and the issuer held until the
+        // fills are written, so neither this lane nor the Company Facts import judges the other's half-written facts.
+        await using var hold =
+            !esef && archived == null && (consolidatedFills.Count > 0 || isCoRegistrant)
+                ? await _refusalGate.Hold(stock.Id, cancellationToken)
+                : null;
+        // The other companies' rows go first: one can hold the very key of a figure of its own.
+        if (isCoRegistrant)
+            await _coRegistrants.RemoveOthers(
+                document,
+                facts.Concat(consolidatedFills).ToList(),
+                cancellationToken
+            );
         await BatchPersister.Persist(
             facts,
             _insertBatchSize,
             items => FlushFacts(items, false, esef, cancellationToken, archived: archived != null)
         );
-        // A fill is judged with the issuer's whole balance sheet before it is stored, and the issuer held until the
-        // fills are written, so neither this lane nor the Company Facts import judges the other's half-written facts.
-        // An archived report's fills are held against the issuer's sheets too, but change nothing stored.
-        await using var hold =
-            !esef && archived == null && consolidatedFills.Count > 0
-                ? await _refusalGate.Hold(stock.Id, cancellationToken)
-                : null;
         var hadFills = consolidatedFills.Count > 0;
         var storedPerShare = hadFills
             ? await _perShareScaleGate.StoredFigures(document, cancellationToken)
@@ -784,6 +907,7 @@ public class XbrlFactExtractionService
         );
         if (
             periodicFill
+            && !isCoRegistrant
             && consolidatedFills.Count > filledCovers
             && await HasCompanyFactsCoverage(document, cancellationToken)
         )
@@ -796,7 +920,13 @@ public class XbrlFactExtractionService
             );
             withdrawnFills = consolidatedFills.Count - filledCovers;
         }
-        if (filledCovers > 0 && await CompanyFactsStatesCoverCount(document, cancellationToken))
+        // Company Facts can only state the filer's count under a co-registrant's accession, so that count never takes the
+        // place of the one it stated of its own.
+        if (
+            !isCoRegistrant
+            && filledCovers > 0
+            && await CompanyFactsStatesCoverCount(document, cancellationToken)
+        )
         {
             await WithdrawPeriodicFills(
                 document,
@@ -811,6 +941,28 @@ public class XbrlFactExtractionService
         if (deferredCalendarFacts > 0)
             throw new FiscalCalendarEvidencePendingException(persistedCount, deferredCalendarFacts);
         return persistedCount;
+    }
+
+    // A co-registrant whose member does not state both balance-sheet totals at the report date gets nothing from the
+    // filing: its statements are not there, or the cover was misread, and the two look the same.
+    private List<ParsedXbrlFact> OwnFiguresOf(
+        Document document,
+        List<ParsedXbrlFact> parsed,
+        RegistrantClaim registrant
+    )
+    {
+        var own = RegistrantOwnership.OwnFigures(parsed, registrant.Member, document.Issuer.Cik);
+        if (RegistrantOwnership.StatesBalanceSheet(own, document.ReportingForDate))
+            return own;
+        _logger.LogWarning(
+            "Issuer {IssuerId} shares filing {Accession} and its member {Member} states no balance sheet at {ReportDate}; "
+                + "nothing of the filing is stored for it.",
+            document.EquityIssuerId,
+            document.AccessionNumber,
+            registrant.Member ?? "(none)",
+            document.ReportingForDate
+        );
+        return [];
     }
 
     private static void RuleOut(
@@ -834,9 +986,10 @@ public class XbrlFactExtractionService
             );
     }
 
-    private async Task PersistCover(
+    private async Task<RegistrantClaim> PersistCover(
         Document document,
         InlineXbrlParseResult result,
+        bool isPeriodic,
         CancellationToken cancellationToken
     )
     {
@@ -846,9 +999,19 @@ public class XbrlFactExtractionService
             result.CoverRegistrants,
             cancellationToken
         );
-        await PersistRegistrantCover(document, result.RegistrantCovers, cancellationToken);
+        var registrant = isPeriodic
+            ? await _coRegistrants.Resolve(document, result.Registrants, cancellationToken)
+            : null;
+        await PersistRegistrantCover(
+            document,
+            result.RegistrantCovers,
+            cancellationToken,
+            registrant,
+            result.Registrants
+        );
         await PersistCoverNameChange(document, result.CoverNameChanges, cancellationToken);
         await PersistCoverEvidence(document, result, cancellationToken);
+        return registrant;
     }
 
     private Task<HistoricalFiscalCalendar> ArchivedCalendar(
@@ -868,8 +1031,9 @@ public class XbrlFactExtractionService
                 cancellationToken
             );
 
-    // The captured envelope's text, or null when it is above the parse ceiling.
-    private async Task<string> ReadEnvelope(Document document)
+    // The captured envelope's text, or null when it is above the parse ceiling. Only a capture that was opened is
+    // named as refused: a recorded size can belong to one that has been replaced.
+    private async Task<(string Text, Guid? RefusedCapture)> ReadEnvelope(Document document)
     {
         if (document.XbrlUncompressedSize > MaxParseableEnvelopeBytes)
         {
@@ -881,7 +1045,7 @@ public class XbrlFactExtractionService
                 document.XbrlUncompressedSize,
                 MaxParseableEnvelopeBytes
             );
-            return null;
+            return (null, null);
         }
 
         var content = GzipCompressor.Decompress(
@@ -904,10 +1068,10 @@ public class XbrlFactExtractionService
                 content.LongLength,
                 MaxParseableEnvelopeBytes
             );
-            return null;
+            return (null, document.XbrlContentId);
         }
 
-        return Encoding.UTF8.GetString(content);
+        return (Encoding.UTF8.GetString(content), null);
     }
 
     /// <summary>
@@ -916,10 +1080,10 @@ public class XbrlFactExtractionService
     /// </summary>
     internal async Task ReadCoverEvidence(Document document, CancellationToken cancellationToken)
     {
-        var envelope = await ReadEnvelope(document);
+        var (envelope, refusedCapture) = await ReadEnvelope(document);
         if (envelope == null)
         {
-            await WithdrawCoverEvidence(document, cancellationToken);
+            await WithdrawCoverEvidence(document, refusedCapture, cancellationToken);
             return;
         }
         await PersistCoverEvidence(
@@ -941,7 +1105,11 @@ public class XbrlFactExtractionService
     }
 
     // A capture that cannot be read as a cover leaves nothing an earlier one of the filing stated.
-    private async Task WithdrawCoverEvidence(Document document, CancellationToken cancellationToken)
+    private async Task WithdrawCoverEvidence(
+        Document document,
+        Guid? refusedCapture,
+        CancellationToken cancellationToken
+    )
     {
         if (document.DocumentType?.IsEsef() == true)
             return;
@@ -949,7 +1117,7 @@ public class XbrlFactExtractionService
         var dbContext = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
         await new CoverEvidenceWriter(dbContext).WithdrawUnreadable(
             document.Id,
-            document.XbrlContentId,
+            refusedCapture,
             cancellationToken
         );
     }
@@ -1271,12 +1439,15 @@ public class XbrlFactExtractionService
     /// standard taxonomy with explicit dimensions, a filer-extension concept,
     /// or a source-identified consolidated context used only to fill absent API
     /// facts (foreign reports always, a 10-Q/10-K when <paramref name="periodicFill"/>).
-    /// Values must fit their columns.
+    /// Values must fit their columns. With <paramref name="ownFigures"/> the facts are a co-registrant's own
+    /// (<see cref="RegistrantOwnership.OwnFigures"/>), which Company Facts never states: every
+    /// undimensioned one is kept, the cover-page share count included.
     /// </summary>
     internal static List<PersistableXbrlFact> SelectPersistable(
         List<ParsedXbrlFact> parsed,
         Document document = null,
-        bool periodicFill = false
+        bool periodicFill = false,
+        bool ownFigures = false
     )
     {
         var selected = new List<PersistableXbrlFact>();
@@ -1287,7 +1458,11 @@ public class XbrlFactExtractionService
             if (
                 taxonomy != FactTaxonomy.Custom
                 && fact.Dimensions.Count == 0
-                && !CanFillConsolidated(fact, document, periodicFill)
+                && !(
+                    ownFigures
+                        ? IsStandardNamespace(fact.Namespace)
+                        : CanFillConsolidated(fact, document, periodicFill)
+                )
             )
                 continue;
             if (string.IsNullOrEmpty(fact.Unit) || fact.Unit.Length > UnitMaxLength)
@@ -1316,6 +1491,11 @@ public class XbrlFactExtractionService
         }
         return selected;
     }
+
+    // Prefix spelling alone is not authority to create a standard financial fact.
+    private static bool IsStandardNamespace(string namespaceUri) =>
+        Uri.TryCreate(namespaceUri, UriKind.Absolute, out var uri)
+        && uri.Host is "fasb.org" or "xbrl.sec.gov" or "xbrl.ifrs.org";
 
     private static bool CanFillConsolidated(
         ParsedXbrlFact fact,
@@ -1690,6 +1870,8 @@ public class XbrlFactExtractionService
     /// attribution and sends back the issuer's older filings stating them, and any other copy whose
     /// open rows disagree with the rule under the inputs it read, so the copies and filings settle
     /// on the same rows whatever order they are read in.
+    /// All of it is one write (<see cref="CoverWriteGuard"/>), and none of it happens once the stored
+    /// filing has another capture than the one that was read.
     /// </summary>
     internal async Task PersistCoverListings(
         Document document,
@@ -1704,10 +1886,43 @@ public class XbrlFactExtractionService
                 && !string.IsNullOrWhiteSpace(listing.Title)
             )
             .ToList();
+        // The filing names these symbols but its title for them breaks off.
+        var untitledSymbols = listings
+            .Where(listing => listing.IsTitleIncomplete)
+            .Select(listing => NormalizeTradingSymbol(listing.TradingSymbol))
+            .Where(symbol => symbol != null)
+            .ToList();
         if (titled.Count == 0)
+        {
+            await WithdrawTitlesNotReadInFull(document, untitledSymbols, cancellationToken);
             return;
+        }
 
-        using var scope = _scopeFactory.CreateScope();
+        await _coverWriteGuard.WriteIfCurrent(
+            document,
+            scope =>
+                WriteCoverListings(
+                    scope,
+                    document,
+                    titled,
+                    untitledSymbols,
+                    coverRegistrants,
+                    cancellationToken
+                ),
+            cancellationToken
+        );
+    }
+
+    private static async Task WriteCoverListings(
+        IServiceScope scope,
+        Document document,
+        List<ParsedSecurityListing> titled,
+        List<string> untitledSymbols,
+        CoverRegistrantSet coverRegistrants,
+        CancellationToken cancellationToken
+    )
+    {
+        var dbContext = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
         var listedRepository =
             scope.ServiceProvider.GetRequiredService<IssuerSecurityRegistrationRepository>();
         var evidenceRepository =
@@ -1754,7 +1969,9 @@ public class XbrlFactExtractionService
             await evidenceRepository
                 .GetAll()
                 .Where(row =>
-                    row.SourceDocumentId == document.Id && !ownSymbols.Contains(row.Ticker)
+                    row.SourceDocumentId == document.Id
+                    && !ownSymbols.Contains(row.Ticker)
+                    && !untitledSymbols.Contains(row.Ticker)
                 )
                 .ToListAsync(cancellationToken)
         );
@@ -1766,7 +1983,7 @@ public class XbrlFactExtractionService
             )
             .ToListAsync(cancellationToken);
         listedRepository.Delete(withdrawn);
-        // The withdrawal and both re-arms commit together: had the withdrawal been saved alone, a stop
+        // The withdrawal and both re-arms commit together: had the withdrawal been committed alone, a stop
         // before the re-arm lost the row for good, since a retry finds nothing left to withdraw and so
         // never sends the older statements back.
         await RearmOtherStatements(
@@ -1784,9 +2001,19 @@ public class XbrlFactExtractionService
             carriesFinancialStatements,
             cancellationToken
         );
-        await listedRepository.SaveChanges();
+        await dbContext.SaveChangesAsync(cancellationToken);
+        // The symbols whose "Common" this read takes away, replaces or leaves unproven.
+        var withdrawnSymbols = withdrawn.Select(row => row.TradingSymbol).ToList();
         if (incoming.Count == 0)
+        {
+            await UnprovenCommonKind.TakeBack(
+                dbContext,
+                issuer.Id,
+                withdrawnSymbols,
+                cancellationToken
+            );
             return;
+        }
 
         var evidence = incoming.Keys.Select(symbol => new EquityIssuerTickerEvidence
         {
@@ -1802,16 +2029,24 @@ public class XbrlFactExtractionService
             .GetByIssuerId(issuer.Id)
             .ToDictionaryAsync(row => row.TradingSymbol, StringComparer.Ordinal, cancellationToken);
 
+        var primaryListing = UsEquityDirectory.MainLine(issuer);
+        var tickerSymbol = NormalizeTradingSymbol(primaryListing?.Ticker);
+        var readCommonForTicker = false;
         foreach (var (symbol, listing) in incoming)
         {
             if (existingBySymbol.TryGetValue(symbol, out var row))
             {
                 // A filing of the same day yields to the greater accession, so read order never picks the row.
+                // Re-read the filing's own row even when only the proof of its title has changed.
                 if (
-                    document.ReportingDate < row.FiledDate
-                    || (
-                        document.ReportingDate == row.FiledDate
-                        && string.CompareOrdinal(document.AccessionNumber, row.AccessionNumber) < 0
+                    row.AccessionNumber != document.AccessionNumber
+                    && (
+                        document.ReportingDate < row.FiledDate
+                        || (
+                            document.ReportingDate == row.FiledDate
+                            && string.CompareOrdinal(document.AccessionNumber, row.AccessionNumber)
+                                < 0
+                        )
                     )
                 )
                     continue;
@@ -1828,24 +2063,166 @@ public class XbrlFactExtractionService
                 existingBySymbol[symbol] = row;
             }
 
+            if (BareCommonTitle.Is(row.Title) && !BareCommonTitle.Is(listing.Title))
+                withdrawnSymbols.Add(symbol);
             row.Title = listing.Title.TruncateToFit(ListingTitleMaxLength);
+            var provesCommon = BareCommonTitle.Is(listing.Title) && document.XbrlContentId.HasValue;
+            row.FullTitleDocumentId = provesCommon ? document.Id : null;
+            row.FullTitleXbrlContentId = provesCommon ? document.XbrlContentId : null;
+            if (symbol == tickerSymbol)
+                readCommonForTicker = provesCommon;
             row.ExchangeName = listing.ExchangeName.TruncateToFit(ListingExchangeMaxLength);
             row.AccessionNumber = document.AccessionNumber;
             row.FiledDate = document.ReportingDate;
         }
 
-        // Apply a filed classification only to the explicitly selected native security.
-        var primaryListing = UsEquityDirectory.MainLine(issuer);
-        var tickerSymbol = NormalizeTradingSymbol(primaryListing?.Ticker);
         if (tickerSymbol != null && existingBySymbol.TryGetValue(tickerSymbol, out var tickerRow))
         {
-            primaryListing.Security.RegistrationType = ListedSecurityClassifier.Classify(
-                tickerRow.Title
-            );
-            primaryListing.Security.RegistrationTitle = tickerRow.Title;
+            // Only the owned row this read just established can count before the worker stamps the filing, and under a
+            // symbol another security has or had the title may be that one's.
+            if (
+                !BareCommonTitle.Is(tickerRow.Title)
+                || (
+                    readCommonForTicker
+                    || await listedRepository
+                        .GetCommonTitlesReadInFull()
+                        .AnyAsync(row => row.Id == tickerRow.Id, cancellationToken)
+                )
+                    && !await listedRepository.IsSharedSymbol(
+                        issuer.Id,
+                        tickerSymbol,
+                        cancellationToken
+                    )
+            )
+            {
+                primaryListing.Security.RegistrationType = ListedSecurityClassifier.Classify(
+                    tickerRow.Title
+                );
+                primaryListing.Security.RegistrationTitle = tickerRow.Title;
+            }
+            else
+                withdrawnSymbols.Add(tickerSymbol);
         }
 
-        await listedRepository.SaveChanges();
+        await dbContext.SaveChangesAsync(cancellationToken);
+        // After the stamp above, which goes by what this read proves.
+        await UnprovenCommonKind.TakeBack(
+            dbContext,
+            issuer.Id,
+            withdrawnSymbols,
+            cancellationToken
+        );
+    }
+
+    // Clears the proof of a title whose capture is gone, can no longer be read as a cover, or was refused on opening.
+    // BareCommonTitle.ReadInFull already passes over all but the last. The registration itself stays; the kind a
+    // security had from the proof goes with it.
+    private async Task ClearSkippedTitleProof(
+        Document document,
+        Guid? refusedCapture,
+        CancellationToken cancellationToken
+    )
+    {
+        // Keep skips read-only in the usual case. The write tests the stored document again under its lock.
+        using (var scope = _scopeFactory.CreateScope())
+            if (!await Unproven(scope).AnyAsync(cancellationToken))
+                return;
+        await _coverWriteGuard.Write(
+            document,
+            async scope =>
+            {
+                var symbols = await Unproven(scope)
+                    .Select(row => row.TradingSymbol)
+                    .ToListAsync(cancellationToken);
+                await Unproven(scope)
+                    .ExecuteUpdateAsync(
+                        setters =>
+                            setters
+                                .SetProperty(row => row.FullTitleDocumentId, (Guid?)null)
+                                .SetProperty(row => row.FullTitleXbrlContentId, (Guid?)null),
+                        cancellationToken
+                    );
+                await UnprovenCommonKind.TakeBack(
+                    scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>(),
+                    document.EquityIssuerId,
+                    symbols,
+                    cancellationToken
+                );
+            },
+            cancellationToken
+        );
+
+        IQueryable<IssuerSecurityRegistration> Unproven(IServiceScope scope)
+        {
+            var dbContext = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
+            var covers = BareCommonTitle.ReadableCovers(dbContext);
+            return new IssuerSecurityRegistrationRepository(dbContext)
+                .GetByIssuerId(document.EquityIssuerId)
+                .Where(row =>
+                    row.FullTitleDocumentId == document.Id
+                    && (
+                        row.FullTitleXbrlContentId == refusedCapture
+                        || !covers.Any(cover =>
+                            cover.Id == document.Id
+                            && cover.XbrlContentId == row.FullTitleXbrlContentId
+                        )
+                    )
+                );
+        }
+    }
+
+    // A cover without one whole title is no evidence against the rows stored from it, except those it may have
+    // been cut to: a symbol whose title breaks off here, and a "Common" this read no longer finds.
+    private async Task WithdrawTitlesNotReadInFull(
+        Document document,
+        List<string> untitledSymbols,
+        CancellationToken cancellationToken
+    )
+    {
+        // Most filings carry no cover at all, and those lock nothing.
+        using (var scope = _scopeFactory.CreateScope())
+            if (!await Cut(scope).AnyAsync(cancellationToken))
+                return;
+        await _coverWriteGuard.WriteIfCurrent(
+            document,
+            async scope =>
+            {
+                var withdrawn = await Cut(scope).ToListAsync(cancellationToken);
+                if (withdrawn.Count == 0)
+                    return;
+                var dbContext =
+                    scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
+                dbContext.RemoveRange(withdrawn);
+                await RearmOtherStatements(
+                    scope,
+                    document,
+                    withdrawn.Select(row => row.TradingSymbol).ToList(),
+                    cancellationToken
+                );
+                await dbContext.SaveChangesAsync(cancellationToken);
+                await UnprovenCommonKind.TakeBack(
+                    dbContext,
+                    document.EquityIssuerId,
+                    withdrawn.Select(row => row.TradingSymbol).ToList(),
+                    cancellationToken
+                );
+            },
+            cancellationToken
+        );
+
+        // BareCommonTitle.Is, spelled out for EF.
+        IQueryable<IssuerSecurityRegistration> Cut(IServiceScope scope) =>
+            new IssuerSecurityRegistrationRepository(
+                scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>()
+            )
+                .GetByIssuerId(document.EquityIssuerId)
+                .Where(row =>
+                    row.AccessionNumber == document.AccessionNumber
+                    && (
+                        untitledSymbols.Contains(row.TradingSymbol)
+                        || row.Title.Trim().ToLower() == "common"
+                    )
+                );
     }
 
     /// <summary>
@@ -1931,8 +2308,8 @@ public class XbrlFactExtractionService
     // none from this filing or a later one. Such a copy goes back to the worker, so the copies settle
     // on one owner whatever order they are read in. A copy whose holding already agrees is left
     // alone, so under unchanged inputs each copy goes back at most once, and only open rows count,
-    // since the rule never asks the directory or the file numbers about any other row. It only marks
-    // the copies; the caller saves them with the withdrawal.
+    // since the rule never asks the directory or the file numbers about any other row. The update tests
+    // each copy as it is by then, so one that went further back meanwhile stays there.
     private static async Task RearmDisagreeingCopies(
         IServiceScope scope,
         Document document,
@@ -1957,6 +2334,7 @@ public class XbrlFactExtractionService
                 copy.AccessionNumber == document.AccessionNumber
                 && copy.EquityIssuerId != document.EquityIssuerId
             )
+            .Select(copy => new { copy.Id, copy.EquityIssuerId })
             .ToListAsync(cancellationToken);
         if (copies.Count == 0)
             return;
@@ -2012,17 +2390,39 @@ public class XbrlFactExtractionService
             .Where(issuer => openSymbols.Any(symbol => Disagrees(issuer, symbol)))
             .Select(issuer => issuer.Id)
             .ToHashSet();
-        foreach (
-            var copy in copies.Where(copy =>
-                disagreeing.Contains(copy.EquityIssuerId)
-                && copy.XbrlFactsVersion > CoverRestatementVersion
-            )
-        )
-        {
-            copy.XbrlFactsVersion = CoverRestatementVersion;
-            copy.XbrlFactsAttempts = 0;
-        }
+        var disagreeingCopies = copies
+            .Where(copy => disagreeing.Contains(copy.EquityIssuerId))
+            .Select(copy => copy.Id)
+            .ToList();
+        if (disagreeingCopies.Count == 0)
+            return;
+        await SendBack(
+            new DocumentRepository(db)
+                .GetLiveDocuments()
+                .Where(copy =>
+                    disagreeingCopies.Contains(copy.Id)
+                    && copy.AccessionNumber == document.AccessionNumber
+                    && copy.EquityIssuerId != document.EquityIssuerId
+                ),
+            cancellationToken
+        );
     }
+
+    // The test of the version is part of the update, so a filing another writer sent further back in the meantime keeps
+    // that writer's version and attempts.
+    private static Task<int> SendBack(
+        IQueryable<Document> filings,
+        CancellationToken cancellationToken
+    ) =>
+        filings
+            .Where(filing => filing.XbrlFactsVersion > CoverRestatementVersion)
+            .ExecuteUpdateAsync(
+                setters =>
+                    setters
+                        .SetProperty(filing => filing.XbrlFactsVersion, CoverRestatementVersion)
+                        .SetProperty(filing => filing.XbrlFactsAttempts, 0),
+                cancellationToken
+            );
 
     // SEC's ticker directory keeps dated spans; the CIKs on the latest day each symbol appears are
     // the directory's last word on who holds it, even after the symbol left the file.
@@ -2063,8 +2463,7 @@ public class XbrlFactExtractionService
 
     // A withdrawn row may be the newest of several statements: the issuer's older filings that state the symbol
     // skipped it while the newer row stood. Sending them back through the worker lets the newest remaining
-    // statement take the row, so a replay settles the same rows whichever filing it reads first. It only marks
-    // the filings; the caller saves them with the withdrawal.
+    // statement take the row, so a replay settles the same rows whichever filing it reads first.
     private static async Task RearmOtherStatements(
         IServiceScope scope,
         Document document,
@@ -2074,43 +2473,45 @@ public class XbrlFactExtractionService
     {
         if (symbols.Count == 0)
             return;
-        var sourceIds = await scope
+        var statements = scope
             .ServiceProvider.GetRequiredService<EquityIssuerTickerEvidenceRepository>()
             .GetByTickers(symbols)
             .Where(evidence =>
                 evidence.EquityIssuerId == document.EquityIssuerId
                 && evidence.SourceDocumentId != document.Id
-            )
+            );
+        var sourceIds = await statements
             .Select(evidence => evidence.SourceDocumentId)
             .Distinct()
             .ToListAsync(cancellationToken);
         if (sourceIds.Count == 0)
             return;
         var dbContext = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
-        var statements = await dbContext
-            .Set<Document>()
-            .Where(other =>
-                sourceIds.Contains(other.Id) && other.XbrlFactsVersion > CoverRestatementVersion
-            )
-            .ToListAsync(cancellationToken);
-        foreach (var statement in statements)
-        {
-            statement.XbrlFactsVersion = CoverRestatementVersion;
-            statement.XbrlFactsAttempts = 0;
-        }
+        await SendBack(
+            new DocumentRepository(dbContext)
+                .GetLiveDocuments()
+                .Where(other =>
+                    sourceIds.Contains(other.Id)
+                    && statements.Any(evidence => evidence.SourceDocumentId == other.Id)
+                ),
+            cancellationToken
+        );
     }
 
     /// <summary>
     /// Records what a 10-Q/10-K cover states about its own registrant: the SEC file number and the
     /// shell-company flag, read only from the unqualified context of a CIK that files for the
     /// issuer. Those are the reports whose cover carries the shell-company check box; a filing that
-    /// states neither value leaves no row. Each filing keeps its own row, so a newer report never
-    /// erases what an older one said and readers choose the newest statement as of their date.
+    /// states neither value, and does not settle which registrant the issuer is, leaves no row. Each
+    /// filing keeps its own row, so a newer report never erases what an older one said and readers
+    /// choose the newest statement as of their date.
     /// </summary>
     internal async Task PersistRegistrantCover(
         Document document,
         List<ParsedRegistrantCover> covers,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        RegistrantClaim registrant = null,
+        FilingRegistrants filingRegistrants = null
     )
     {
         if (!DomesticPeriodicForms.Contains(document.DocumentType))
@@ -2131,11 +2532,24 @@ public class XbrlFactExtractionService
                 ? fileNumbers[0]
                 : null;
         var isShellCompany = shellFlags.Count == 1 ? shellFlags[0] : null;
-        if (fileNumber == null && isShellCompany == null)
+        var hasOtherRegistrant =
+            filingRegistrants?.FilerCik != null
+            && filingRegistrants.Members.Any(member =>
+                member.FileNumbers.Count > 0
+                || member.Ciks.Any(cik => cik != filingRegistrants.FilerCik)
+            );
+        if (
+            fileNumber == null
+            && isShellCompany == null
+            && registrant == null
+            && !hasOtherRegistrant
+        )
             return;
 
         using var scope = _scopeFactory.CreateScope();
         var repository = scope.ServiceProvider.GetRequiredService<IssuerCoverStatementRepository>();
+        if (hasOtherRegistrant)
+            await repository.RecordCombinedStatementEvidence(document.Id, cancellationToken);
         await repository.Upsert(
             new IssuerCoverStatement
             {
@@ -2146,9 +2560,13 @@ public class XbrlFactExtractionService
                 FiledDate = document.ReportingDate,
                 FileNumber = fileNumber,
                 IsShellCompany = isShellCompany,
+                RegistrantRole = registrant?.Role ?? FilingRegistrantRole.NotEvaluated,
+                RegistrantMember = registrant?.Member,
             },
             cancellationToken
         );
+        if (registrant != null)
+            await _coRegistrants.Record(document, registrant, cancellationToken);
     }
 
     /// <summary>

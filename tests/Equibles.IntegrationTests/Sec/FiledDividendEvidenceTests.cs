@@ -6,6 +6,7 @@ using Equibles.Sec.FinancialFacts.BusinessLogic;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
 using Equibles.Sec.FinancialFacts.Repositories;
+using Microsoft.EntityFrameworkCore;
 using Xunit;
 
 namespace Equibles.IntegrationTests.Sec;
@@ -69,6 +70,52 @@ public class FiledDividendEvidenceTests(ParadeDbFixture fixture) : ParadeDbMcpTe
         (await Verdict(("Revenue", 1_000_000_000m))).Should().Be(FiledDividends.NoneFiled);
     }
 
+    // A line registered as just "Common" counts as common shares once the cover was read in full, unless a sibling has or
+    // had its symbol: the title may be the sibling's.
+    [Theory]
+    [InlineData(null, FiledDividends.NoneFiled)]
+    [InlineData("SIB", FiledDividends.Unknown)]
+    [InlineData("FI-LR", FiledDividends.Unknown)]
+    public async Task Read_ABareCommonTitle_CountsOnlyUnderASymbolOfItsOwn(
+        string siblingNow,
+        FiledDividends expected
+    )
+    {
+        await Verdict(("Revenue", 1_000_000_000m));
+        var issuer = await DbContext.Set<EquityIssuer>().SingleAsync();
+        var cover = CoverFilingSeed.Create(issuer.Id, "cover", 29);
+        DbContext.Add(cover);
+        DbContext.Add(
+            new IssuerSecurityRegistration
+            {
+                EquityIssuerId = issuer.Id,
+                TradingSymbol = "FILR",
+                Title = "Common",
+                AccessionNumber = cover.AccessionNumber,
+                FullTitleDocumentId = cover.Id,
+                FullTitleXbrlContentId = cover.XbrlContentId,
+                FiledDate = cover.ReportingDate,
+            }
+        );
+        if (siblingNow != null)
+        {
+            var sibling = new EquitySecurity { EquityIssuerId = issuer.Id };
+            var listing = new EquityListing
+            {
+                EquitySecurityId = sibling.Id,
+                MarketCountryCode = "US",
+                Ticker = "FI-LR",
+            };
+            sibling.Listings.Add(listing);
+            DbContext.Add(sibling);
+            await DbContext.SaveChangesAsync();
+            listing.Ticker = siblingNow;
+        }
+        await DbContext.SaveChangesAsync();
+
+        (await Read(issuer.Id, "FILR")).Should().Be(expected);
+    }
+
     private Task<FiledDividends> Verdict(params (string Tag, decimal Value)[] filed) =>
         Verdict(filed, dimensionsKey: "");
 
@@ -117,9 +164,12 @@ public class FiledDividendEvidenceTests(ParadeDbFixture fixture) : ParadeDbMcpTe
         await DbContext.SaveChangesAsync();
 
         // No symbol: the caller already knows the line trades common shares.
-        return await new FiledDividendEvidence(
+        return await Read(issuer.Id, usSymbol: null);
+    }
+
+    private Task<FiledDividends> Read(Guid issuerId, string usSymbol) =>
+        new FiledDividendEvidence(
             new FinancialFactRepository(DbContext),
             new IssuerSecurityRegistrationRepository(DbContext)
-        ).Read(issuer.Id, usSymbol: null, Today, CancellationToken.None);
-    }
+        ).Read(issuerId, usSymbol, Today, CancellationToken.None);
 }

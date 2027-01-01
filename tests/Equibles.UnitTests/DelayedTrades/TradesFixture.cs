@@ -39,7 +39,10 @@ internal static class TradesFixture
         using var stream = new MemoryStream();
         using (var archive = new ZipArchive(stream, ZipArchiveMode.Create, leaveOpen: true))
         {
-            using var writer = new StreamWriter(archive.CreateEntry(entryName).Open());
+            // Fixed, so the same CSV is always the same bytes: an entry is otherwise stamped with the time it was made.
+            var entry = archive.CreateEntry(entryName);
+            entry.LastWriteTime = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+            using var writer = new StreamWriter(entry.Open());
             writer.Write(csv);
         }
         return stream.ToArray();

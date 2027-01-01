@@ -66,6 +66,7 @@ public class CusipHandoverVerdictServiceTests : IAsyncLifetime
         services.AddScoped<CusipHandoverVerdictService>();
         services.AddSingleton<CusipHandoverFilingLists>();
         services.AddSingleton<ErrorReporter>();
+        services.AddSingleton(TimeProvider.System);
         services.AddSingleton(_edgar);
         _services = services.BuildServiceProvider();
     }
@@ -133,6 +134,41 @@ public class CusipHandoverVerdictServiceTests : IAsyncLifetime
         (await Refresh()).Should().BeFalse();
 
         (await Verdicts()).Should().BeEmpty();
+    }
+
+    // A listing gets a verdict even when its class is unread. Aliases only get one on a conflict.
+    [Theory]
+    [InlineData(29, true, "common (12b)")]
+    [InlineData(29, false, null)]
+    [InlineData(24, true, null)]
+    [InlineData(25, true, null)]
+    [InlineData(26, true, null)]
+    [InlineData(27, true, null)]
+    [InlineData(28, true, null)]
+    public async Task Refresh_CommonTitle_NamesTheClassOnlyWhenReadInFull(
+        int version,
+        bool read,
+        string expectedClass
+    )
+    {
+        await Seed(archiveRead: true);
+        await using (var context = _fixture.CreateDbContext())
+        {
+            var row = await context
+                .Set<IssuerSecurityRegistration>()
+                .SingleAsync(row => row.TradingSymbol == "OLDW");
+            row.Title = "Common";
+            var filing = CoverFilingSeed.Create(_issuerId, row.AccessionNumber, version);
+            row.FullTitleDocumentId = read ? filing.Id : null;
+            row.FullTitleXbrlContentId = read ? filing.XbrlContentId : null;
+            context.Add(filing);
+            await context.SaveChangesAsync();
+        }
+
+        await Refresh();
+
+        var verdict = (await Verdicts()).Single(row => row.Cusip == WarrantCusip);
+        verdict.OldClass.Should().Be(expectedClass);
     }
 
     [Fact]

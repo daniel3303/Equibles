@@ -6,6 +6,11 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <None
+      Include="../Equibles.UnitTests/TestAssets/ReportedStatements/combined/*.gz"
+      Link="TestAssets/ReportedStatements/combined/%(Filename)%(Extension)"
+      CopyToOutputDirectory="PreserveNewest"
+    />
     <None Update="Mcp/Fixtures/RevenueBreakdown/*" CopyToOutputDirectory="PreserveNewest" />
     <Content
       Include="../Equibles.UnitTests/TestAssets/Holdings/13f-zero-position-submission.txt"
@@ -15,6 +20,11 @@
     <Content
       Include="../Equibles.UnitTests/TestAssets/Holdings/13f-zero-restatement-submission.txt"
       Link="TestAssets/Holdings/13f-zero-restatement-submission.txt"
+      CopyToOutputDirectory="PreserveNewest"
+    />
+    <Content
+      Include="../Equibles.UnitTests/TestAssets/Holdings/LateCusip/*.csv"
+      Link="TestAssets/Holdings/LateCusip/%(Filename)%(Extension)"
       CopyToOutputDirectory="PreserveNewest"
     />
     <Content
@@ -333,6 +343,7 @@
       Link="Helpers/RecordedBankStatements.cs"
     />
     <Compile Include="../Shared/EsefPerShareReport.cs" Link="Helpers/EsefPerShareReport.cs" />
+    <Compile Include="../Shared/LateCusipFixture.cs" Link="Helpers/LateCusipFixture.cs" />
     <Compile
       Include="../Shared/FinancialDimensionSeed.cs"
       Link="Helpers/FinancialDimensionSeed.cs"
