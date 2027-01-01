@@ -373,23 +373,40 @@ public sealed class BankAnnualEvidenceTests : IDisposable
         measures.BasisOf(selected).Should().Be(expected);
     }
 
-    // 17,284,889 after the provision and 10,123,111 make the total exactly, and it is also within rounding of the net sum.
-    // The report proves the first, so its repeat cannot learn the second from it.
+    private const string ExactProvisionRepeat = """
+        0000000001-22-000001 10-K 2022-03-05 2021-01-01 2021-12-31 2021 FY REV=27408@-3 NII=17285@-3 NONII=10123.111@0 IE=5151@-3 AFTER=17284.889 PROV=0.111
+        0000000001-24-000001 10-K 2024-03-05 2021-01-01 2021-12-31 2021 FY REV=27408
+        0000000001-23-000001 10-K 2023-03-05 2022-01-01 2022-12-31 2022 FY REV=1600 NII=1200 NONII=400 IE=100
+        """;
+
+    // The after-provision lines add up exactly and the net sum is within the stated rounding. The reported provision
+    // misses the exact difference, so the tag remains eligible to test what its repeat can inherit.
     [Fact]
     public void ARepeat_OfATotalAfterTheProvision_InheritsNoNetMeasure()
     {
         var (measures, revenue) = Measures(
-            """
-            0000000001-22-000001 10-K 2022-03-05 2021-01-01 2021-12-31 2021 FY REV=27408@-3 NII=17285@-3 NONII=10123.111@0 IE=5151@-3 AFTER=17284.889 PROV=0.111
-            0000000001-24-000001 10-K 2024-03-05 2021-01-01 2021-12-31 2021 FY REV=27408
-            0000000001-23-000001 10-K 2023-03-05 2022-01-01 2022-12-31 2022 FY REV=1600 NII=1200 NONII=400 IE=100
-            """,
+            ExactProvisionRepeat.Replace("PROV=0.111", "PROV=0.112", StringComparison.Ordinal),
             out _
         );
 
         measures.BasisOf(revenue[0]).Should().Be(BankRevenueBasis.AfterProvision);
         measures.BasisOf(revenue[1]).Should().BeNull();
         measures.Compare(revenue[2], revenue[1]).Should().Be(BankMeasureComparison.Unconfirmed);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnnualRevenue_UsesTheFiledNetSumInsteadOfTheAfterProvisionRepeat(bool original)
+    {
+        await Seed(ExactProvisionRepeat);
+
+        var rows = await Years(original);
+
+        (rows[2021].Value, rows[2021].Filed, rows[2021].RevenueMeasure)
+            .Should()
+            .Be((27_408_111m, (DateOnly?)new DateOnly(2022, 3, 5), "after interest expense"));
+        rows[2022].YearChangeRefusal.Should().BeNull();
     }
 
     [Fact]
