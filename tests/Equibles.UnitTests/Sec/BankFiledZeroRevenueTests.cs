@@ -132,10 +132,10 @@ public sealed class BankFiledZeroRevenueTests : IDisposable
             .Contain(shown);
     }
 
-    // The bank tags no other revenue for 2012, so the year reads its sums. The fees tagged for 2017 keep that year on
-    // their own basis, where the net sum of a quarter would not add up: the quarter without a figure stays empty.
+    // The bank tags no other revenue for 2012, so the year reads its sums. The fees tagged for 2017 are inside the
+    // noninterest income of their own report and settle nothing: that year reads the sums its reports prove.
     [Fact]
-    public async Task FirstSavings_ItsZeros_GiveWayOnlyWhereTheYearHasNoOtherFigure()
+    public async Task FirstSavings_ItsZeros_GiveWayToTheSumsOfTheSameReports()
     {
         await Seed(RecordedBankQuarters.FirstSavings);
 
@@ -150,12 +150,9 @@ public sealed class BankFiledZeroRevenueTests : IDisposable
                 "2012 FullYear 24741 2013-12-30",
             ])
             .And.NotContain(row => row.Contains(" 0 "));
-        rows.Where(row => row.StartsWith("2017")).Should().Equal("2017 FullYear 3222 2019-12-16");
-        (await Facts().GetFinancialFact("BANK", "revenue"))
+        rows.Where(row => row.StartsWith("2017"))
             .Should()
-            .Contain(
-                "No revenue is shown for FY2017 Q1: the year and this quarter are reported on different bases."
-            );
+            .Equal("2017 Q1 8864 2017-02-14", "2017 FullYear 38085 2019-12-16");
     }
 
     // The zeros of 2022 stand beside the comparatives that repeat 2021, the evidence for its fourth quarter. Leaving the
@@ -177,6 +174,55 @@ public sealed class BankFiledZeroRevenueTests : IDisposable
                 "2022 Q2 324000 2022-08-09",
                 "2022 Q3 333000 2022-11-08",
             ]);
+    }
+
+    // Fiscal years placed by the bank's own annual reports change no label here, so the zeros stay out as well.
+    [Theory]
+    [InlineData(RecordedBankQuarters.Univest, false)]
+    [InlineData(RecordedBankQuarters.Univest, true)]
+    [InlineData(RecordedBankQuarters.Flagstar, false)]
+    [InlineData(RecordedBankQuarters.Flagstar, true)]
+    public async Task YearsFromReports_ReadNoRevenueFromTheZerosEither(string rows, bool original)
+    {
+        await Seed(rows);
+
+        var series = await Series(original, yearsFromReports: true);
+
+        series.Should().NotBeEmpty().And.NotContain(row => row.Contains(" 0 "));
+        series.Should().BeEquivalentTo(await Series(original));
+    }
+
+    // A company whose reports place its years keeps a quarterly comparative under the label of its filing. The zeros
+    // leave the sums of 2021 and its fourth quarter in place there too; the comparative of 2021 under 2022's label
+    // leaves the quarter of 2022 unproven beside that year's own total.
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task Univest_AComparativeUnderItsFilingsLabel_LeavesTheSumsOfItsOwnYear(
+        bool original,
+        bool yearsFromReports
+    )
+    {
+        const string comparative = "0000102212-22-000021 10-Q 2022-05-03 2021-01-01 2021-03-31 ";
+        await Seed(
+            RecordedBankQuarters.Univest.Replace($"{comparative}2021 Q1", $"{comparative}2022 Q1")
+        );
+
+        List<string> expected =
+        [
+            "2021 Q1 68664 2021-05-03",
+            "2021 Q2 66987 2021-08-02",
+            "2021 Q3 69239 2021-11-02",
+            $"2021 FullYear 271607 {(original ? "2022-02-25" : "2023-02-24")}",
+            "2022 FullYear 296182 2025-02-24",
+        ];
+        if (!original)
+            expected.Add("2021 Q4 66717 2023-02-24 derived");
+        (await Series(original, yearsFromReports: yearsFromReports))
+            .Should()
+            .BeEquivalentTo(expected);
     }
 
     // Without both lines in its own filing nothing shows that the bank earned anything.
@@ -320,7 +366,11 @@ public sealed class BankFiledZeroRevenueTests : IDisposable
     }
 
     // Every row of the series: its label, amount in thousands and filing day.
-    private async Task<List<string>> Series(bool original = false, DateOnly? knownOn = null)
+    private async Task<List<string>> Series(
+        bool original = false,
+        DateOnly? knownOn = null,
+        bool yearsFromReports = false
+    )
     {
         FinancialFactRepository facts = new(_db);
         if (knownOn is { } day)
@@ -338,6 +388,7 @@ public sealed class BankFiledZeroRevenueTests : IDisposable
             ComparableRevenueTotals.None,
             issuer.Id,
             firstFiled: null,
+            yearsFromReports: yearsFromReports,
             asOriginallyReported: original
         );
         return rows.ConvertAll(row =>

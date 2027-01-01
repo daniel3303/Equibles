@@ -39,7 +39,8 @@ public class BankPeriodFourthQuarterTests
     private static List<FinancialFact> Series(
         string rows,
         string day = null,
-        Action<List<(string Tag, FinancialFact Fact)>> change = null
+        Action<List<(string Tag, FinancialFact Fact)>> change = null,
+        bool yearsFromReports = false
     )
     {
         var facts = RecordedBankQuarters.Read(rows);
@@ -72,8 +73,9 @@ public class BankPeriodFourthQuarterTests
             sums,
             [],
             null,
-            withheld,
-            bank.Proof.Periods
+            yearsFromReports: yearsFromReports,
+            withheld: withheld,
+            bankPeriods: bank.Proof.Periods
         );
     }
 
@@ -86,10 +88,13 @@ public class BankPeriodFourthQuarterTests
         Series(rows, day, change)
             .SingleOrDefault(f => f.FiscalYear == year && f.FiscalPeriod == SecFiscalPeriod.Q4);
 
-    [Fact]
-    public void AlignedYear_KeepsTheShownYearItsWitnessAndTheLastDay()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AlignedYear_KeepsTheShownYearItsWitnessAndTheLastDay(bool yearsFromReports)
     {
-        var fourth = Fourth(YearApart);
+        var fourth = Series(YearApart, yearsFromReports: yearsFromReports)
+            .Single(f => f.FiscalYear == 2011 && f.FiscalPeriod == SecFiscalPeriod.Q4);
 
         fourth.Value.Should().Be(185_000m);
         (fourth.PeriodStart, fourth.PeriodEnd)
@@ -270,6 +275,47 @@ public class BankPeriodFourthQuarterTests
 
     private const string NineMonthsOfQ3 =
         "q3 10-Q 2011-11-04 2011-01-01 2011-09-30 2011 Q3 NII=330 NONII=135 GROSS=420 IE=90 AFTER=300 PROV=30";
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void NineMonths_OnlyTheSubtractedSourceNeedsTheYearsLabel(
+        bool yearsFromReports,
+        bool sourceHasOwnLabel
+    )
+    {
+        var rows = QuarterApart
+            .Replace(ExactQuarter, "")
+            .Replace("first 10-K 2012-02-24", "first 10-K 2013-02-22");
+        rows =
+            (
+                sourceHasOwnLabel
+                    ? rows.Replace("2011-04-02 2011-06-30 2011 Q2", "2011-04-02 2011-06-30 2012 Q2")
+                    : rows.Replace(
+                        NineMonthsOfQ3,
+                        NineMonthsOfQ3
+                            .Replace("q3 10-Q 2011-11-04", "months 10-Q 2012-11-04")
+                            .Replace("2011 Q3", "2012 Q3")
+                    )
+            )
+            + "\nfirst 10-K 2013-02-22 2012-01-01 2012-12-31 2012 FY NII=600 NONII=200 GROSS=720 IE=120";
+
+        var fourth = Series(rows, yearsFromReports: yearsFromReports)
+            .SingleOrDefault(f => f.FiscalYear == 2011 && f.FiscalPeriod == SecFiscalPeriod.Q4);
+
+        if (yearsFromReports && !sourceHasOwnLabel)
+        {
+            fourth.Should().BeNull();
+            return;
+        }
+        fourth.Should().NotBeNull();
+        fourth.Value.Should().Be(185_000m);
+        fourth.FiledDate.Should().Be(new DateOnly(2013, 2, 22));
+        fourth.BankPeriods.Kind.Should().Be(BankPeriodMatchKind.NineMonths);
+        fourth.WorkedOutFrom[1].FiscalYear.Should().Be(sourceHasOwnLabel ? 2011 : 2012);
+    }
 
     [Theory]
     // Neither the exact quarter nor the nine months are on record.

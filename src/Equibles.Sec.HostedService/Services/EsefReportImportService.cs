@@ -551,7 +551,7 @@ public class EsefReportImportService(
             && indexedEnd == latestPeriodEnd
             && !await HasNewerAnnualReport(issuer.Id, periodEnd, cancellationToken)
         )
-            await StampFiscalYearEnd(issuer, periodEnd);
+            await identityManager.FillFiscalYearEnd(issuer, periodEnd.Month, periodEnd.Day);
 
         await documentPersistence.Save(
             issuer,
@@ -665,21 +665,6 @@ public class EsefReportImportService(
                     && document.ReportingForDate > periodEnd,
                 cancellationToken
             );
-
-    /// <summary>
-    /// Records the issuer's fiscal year end from the period its own annual report covers, when nothing has
-    /// recorded one yet. Without it every fact this lane stores falls back to a date-derived label, which
-    /// files an annual balance sheet under a quarter.
-    /// </summary>
-    private async Task StampFiscalYearEnd(
-        Equibles.CommonStocks.Data.Models.EquityIssuer issuer,
-        DateOnly periodEnd
-    )
-    {
-        if (issuer.FiscalYearEndMonth != null)
-            return;
-        await identityManager.SetFiscalYearEnd(issuer, periodEnd.Month, periodEnd.Day);
-    }
 
     internal enum EsefCaptureOutcome
     {

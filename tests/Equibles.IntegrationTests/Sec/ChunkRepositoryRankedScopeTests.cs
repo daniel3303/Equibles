@@ -369,6 +369,100 @@ public class ChunkRepositoryRankedScopeTests(ParadeDbFixture fixture) : ParadeDb
         timeout.PartialResults.Select(chunk => chunk.Id).Should().Equal(expected.Id);
     }
 
+    // Another session replaces the filing's passages once the index has ranked the old ones and
+    // before they are read, so neither the old ids nor the new passages are in that round.
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task Search_PassagesReplacedBetweenRankingAndReading_ReturnsTheNewOnes(
+        int maxResults
+    )
+    {
+        var issuer = Equibles.TestSupport.EquityIssuerSeed.Create(Ticker: "SWAP");
+        var replaced = AddDocument(issuer, new DateOnly(2026, 1, 1));
+        AddChunk(replaced, 0, "orbital revenue orbital revenue", ticker: "SWAP");
+        var other = AddChunk(
+            AddDocument(issuer, new DateOnly(2026, 1, 1)),
+            0,
+            "orbital revenue " + string.Join(' ', Enumerable.Repeat("filler", 200)),
+            ticker: "SWAP"
+        );
+        await DbContext.SaveChangesAsync();
+        var swap = new WriteBeforeRead(IsReadByRank, () => ReplacePassage(replaced.Id));
+        var capture = new RankCapture();
+        await using var context = Fixture.CreateDbContext(builder =>
+            builder.AddInterceptors(capture, swap)
+        );
+
+        var result = await new ChunkRepository(context).HybridSearch(
+            "orbital revenue",
+            maxResults,
+            ticker: "SWAP"
+        );
+
+        swap.Writes.Should().Be(1);
+        result[0].DocumentId.Should().Be(replaced.Id);
+        result[0].Content.Should().EndWith("anew");
+        result.Skip(1).Select(chunk => chunk.Id).Should().Equal(maxResults == 1 ? [] : [other.Id]);
+        capture.Scans.Should().HaveCount(2);
+    }
+
+    [Fact]
+    public async Task Search_PassagesReplacedInEveryRound_StopsRankingAgain()
+    {
+        var issuer = Equibles.TestSupport.EquityIssuerSeed.Create(Ticker: "BUSY");
+        var replaced = AddDocument(issuer, new DateOnly(2026, 1, 1));
+        AddChunk(replaced, 0, "orbital revenue orbital revenue", ticker: "BUSY");
+        var other = AddChunk(
+            AddDocument(issuer, new DateOnly(2026, 1, 1)),
+            0,
+            "orbital revenue",
+            ticker: "BUSY"
+        );
+        await DbContext.SaveChangesAsync();
+        var swap = new WriteBeforeRead(IsReadByRank, () => ReplacePassage(replaced.Id), 100);
+        var capture = new RankCapture();
+        await using var context = Fixture.CreateDbContext(builder =>
+            builder.AddInterceptors(capture, swap)
+        );
+
+        var result = await new ChunkRepository(context).HybridSearch(
+            "orbital revenue",
+            5,
+            ticker: "BUSY"
+        );
+
+        result.Select(chunk => chunk.Id).Should().Equal(other.Id);
+        capture.Scans.Should().HaveCount(3);
+    }
+
+    // The statement that reads the ranked passages whole, unlike the ranking and any check of ids.
+    private static bool IsReadByRank(string sql) =>
+        sql.Contains("\"Content\"", StringComparison.Ordinal)
+        && !sql.Contains("@@@", StringComparison.Ordinal);
+
+    private async Task ReplacePassage(Guid documentId)
+    {
+        await using var writer = Fixture.CreateDbContext();
+        await using var transaction = await writer.Database.BeginTransactionAsync();
+        var chunks = writer.Set<Chunk>().Where(chunk => chunk.DocumentId == documentId);
+        var old = await chunks.AsNoTracking().SingleAsync();
+        await chunks.ExecuteDeleteAsync();
+        writer.Add(
+            new Chunk
+            {
+                DocumentId = documentId,
+                Index = 0,
+                Content = "orbital revenue orbital revenue anew",
+                Ticker = old.Ticker,
+                DocumentType = old.DocumentType,
+                ReportingDate = old.ReportingDate,
+            }
+        );
+        await writer.SaveChangesAsync();
+        await transaction.CommitAsync();
+    }
+
     // The domestic chunk outranks the foreign ones (higher term frequency, shorter text), and the
     // foreign issuer shares the symbol so only parent validation can drop its chunks.
     private Chunk SeedOneDomesticMatchAmongForeignOnes(string ticker, int foreignCount)

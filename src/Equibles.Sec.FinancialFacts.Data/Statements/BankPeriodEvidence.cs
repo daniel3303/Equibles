@@ -440,18 +440,6 @@ public sealed class BankPeriodEvidence
             : null;
     }
 
-    private BankLineReading LineOf(Column column, string tag)
-    {
-        if (_evidence.Amount(column, tag) is not { } amount)
-            return null;
-        var facts = _evidence.Facts(column, tag);
-        var halves = facts.ConvertAll(HalfUnit);
-        return new(amount, halves.Contains(null) ? null : halves.Max(), facts);
-    }
-
-    // A copy that holds another amount than its filed figure has no stated precision of its own.
-    private static decimal? HalfUnit(FinancialFact fact) =>
-        fact.Decimals != null && fact.Unmodified(_ => false) != null
-            ? CostSign.HalfUnit(fact.Value, fact.Decimals)
-            : null;
+    private BankLineReading LineOf(Column column, string tag) =>
+        BankLineReading.Of(_evidence, column, tag);
 }

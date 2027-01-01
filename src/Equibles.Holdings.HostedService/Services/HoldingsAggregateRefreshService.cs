@@ -345,40 +345,22 @@ public class HoldingsAggregateRefreshService
         );
         foreach (var listing in listingRows)
             listing.ComputedAt = computedAt;
-        var listingTotalsByStock = listingRows
-            .GroupBy(row => row.EquityIssuerId)
-            .ToDictionary(
-                group => group.Key,
-                group => new
-                {
-                    CurrentShares = group.Sum(row => row.CurrentShares),
-                    PreviousShares = group.Sum(row => row.PreviousShares),
-                    UnmatchedCurrentShares = group.Sum(row => row.UnmatchedCurrentShares),
-                    UnmatchedPreviousShares = group.Sum(row => row.UnmatchedPreviousShares),
-                }
-            );
+        MarketRankingAssembly.TakeListingTotals(activity, listingRows);
         var rows = activity
             .Select(a =>
             {
-                if (!listingTotalsByStock.TryGetValue(a.CommonStockId, out var listingTotals))
-                {
-                    throw new InvalidOperationException(
-                        $"Combined holdings activity for stock {a.CommonStockId} has no listing-share rows."
-                    );
-                }
                 churn.TryGetValue(a.CommonStockId, out var c);
                 return new StockQuarterlyActivityCombined
                 {
                     EquityIssuerId = a.CommonStockId,
                     ReportDate = latest,
                     PreviousReportDate = previous,
-                    CurrentShares = listingTotals.CurrentShares,
-                    PreviousShares = listingTotals.PreviousShares,
+                    CurrentShares = a.CurrentShares,
+                    PreviousShares = a.PreviousShares,
                     CurrentValue = a.CurrentValue,
                     PreviousValue = a.PreviousValue,
-                    // Shares on the listing rows' restated basis, as the totals.
-                    UnmatchedCurrentShares = listingTotals.UnmatchedCurrentShares,
-                    UnmatchedPreviousShares = listingTotals.UnmatchedPreviousShares,
+                    UnmatchedCurrentShares = a.UnmatchedCurrentShares,
+                    UnmatchedPreviousShares = a.UnmatchedPreviousShares,
                     UnmatchedCurrentValue = a.UnmatchedCurrentValue,
                     UnmatchedPreviousValue = a.UnmatchedPreviousValue,
                     CurrentFilerCount = a.CurrentFilerCount,
@@ -758,11 +740,11 @@ public class HoldingsAggregateRefreshService
             .ExecuteDeleteAsync(cancellationToken);
     }
 
-    // Per-stock cross-sectional activity for the conviction heat map: current vs
+    // Per-stock cross-sectional activity, one row per issuer: current vs
     // prior-quarter shares/value/filer counts plus the new/sold-out filer counts.
     // Mirrors InstitutionalHoldingRepository.GetQuarterlyActivity and
-    // GetQuarterlyNewSoldOutPositions exactly — the same numbers the heat map used
-    // to derive live (a two-quarter scan + ~millions of correlated NOT-EXISTS
+    // GetQuarterlyNewSoldOutPositions exactly — the numbers a reader would otherwise
+    // derive live (a two-quarter scan + ~millions of correlated NOT-EXISTS
     // probes), here computed once per dirty quarter and read back per row.
     private async Task UpsertStockActivitySnapshots(
         EquiblesFinancialDbContext dbContext,
@@ -916,7 +898,8 @@ public class HoldingsAggregateRefreshService
             .ToListAsync(cancellationToken);
 
         var churn = (
-            await BuildChurnQuery(dbContext, reportDate, previousReportDate)
+            await dbContext
+                .IssuerChurn(reportDate, previousReportDate)
                 .ToListAsync(cancellationToken)
         ).ToDictionary(c => c.CommonStockId);
         var concentrationByListing = (
@@ -980,7 +963,7 @@ public class HoldingsAggregateRefreshService
         }
 
         // Stocks with no exposure in either quarter — drop their stale rows for
-        // this quarter so the heat map can't render a phantom point.
+        // this quarter so no reader renders a phantom one.
         var currentStockIds = rows.Select(r => r.EquityIssuerId).ToList();
         await dbContext
             .Set<StockQuarterlyActivity>()
@@ -1035,11 +1018,8 @@ public class HoldingsAggregateRefreshService
         );
     }
 
-    // The market-wide rankings' rows (StockQuarterlyRankingActivity): the issuer row itself for an
-    // issuer without an exchange-traded product, else one row per product and one for its other
-    // lines. Shares come from the listing rows, already on one split basis, except where a symbol
-    // has named more than one security. A position whose security nothing settles has no row here;
-    // the issuer and listing rows still count it.
+    // The market-wide rankings' rows (StockQuarterlyRankingActivity), as MarketRankingAssembly
+    // builds them for the reads too.
     private async Task ReplaceRankingActivitySnapshots(
         EquiblesFinancialDbContext dbContext,
         DateOnly reportDate,
@@ -1064,85 +1044,15 @@ public class HoldingsAggregateRefreshService
                 reportDate,
                 string.Join(", ", products.UnresolvedPositions.Keys.Select(symbol => symbol.Ticker))
             );
-        var productsByIssuer = products.Rows.ToLookup(row => row.EquityIssuerId);
-        var listingsByIssuer = listings.ToLookup(row => row.EquityIssuerId);
-
-        var rows = new List<StockQuarterlyRankingActivity>();
-        foreach (var (activity, churn) in issuers)
-        {
-            var issuerId = activity.CommonStockId;
-            if (!products.IssuerIds.Contains(issuerId))
-            {
-                rows.Add(
-                    new StockQuarterlyRankingActivity
-                    {
-                        EquityIssuerId = issuerId,
-                        CurrentShares = activity.CurrentShares,
-                        PreviousShares = activity.PreviousShares,
-                        CurrentValue = activity.CurrentValue,
-                        PreviousValue = activity.PreviousValue,
-                        UnmatchedCurrentShares = activity.UnmatchedCurrentShares,
-                        UnmatchedPreviousShares = activity.UnmatchedPreviousShares,
-                        UnmatchedCurrentValue = activity.UnmatchedCurrentValue,
-                        UnmatchedPreviousValue = activity.UnmatchedPreviousValue,
-                        CurrentFilerCount = activity.CurrentFilerCount,
-                        PreviousFilerCount = activity.PreviousFilerCount,
-                        NewFilerCount = churn.NewFilerCount,
-                        SoldOutFilerCount = churn.SoldOutFilerCount,
-                    }
-                );
-                continue;
-            }
-
-            // A product symbol without a row of its own stays out of the other lines: its
-            // positions are the ones no security could be named for.
-            var sharesBySymbol = listingsByIssuer[issuerId]
-                .ToLookup(listing =>
-                    products.Symbols.Contains((issuerId, listing.PriceSeriesTicker))
-                        ? listing.PriceSeriesTicker
-                        : null
-                );
-            rows.AddRange(
-                productsByIssuer[issuerId]
-                    .Select(product =>
-                    {
-                        var symbol = sharesBySymbol[product.ProductTicker];
-                        var shares =
-                            product.Shares
-                            ?? new ProductShares(
-                                symbol.Sum(listing => listing.CurrentShares),
-                                symbol.Sum(listing => listing.PreviousShares),
-                                symbol.Sum(listing => listing.UnmatchedCurrentShares),
-                                symbol.Sum(listing => listing.UnmatchedPreviousShares)
-                            );
-                        return new StockQuarterlyRankingActivity
-                        {
-                            EquityIssuerId = issuerId,
-                            EquityListingId = product.EquityListingId,
-                            ProductTicker = product.ProductTicker,
-                            CurrentShares = shares.Current,
-                            PreviousShares = shares.Previous,
-                            CurrentValue = product.CurrentValue,
-                            PreviousValue = product.PreviousValue,
-                            UnmatchedCurrentShares = shares.UnmatchedCurrent,
-                            UnmatchedPreviousShares = shares.UnmatchedPrevious,
-                            UnmatchedCurrentValue = product.UnmatchedCurrentValue,
-                            UnmatchedPreviousValue = product.UnmatchedPreviousValue,
-                            CurrentFilerCount = product.CurrentFilerCount,
-                            PreviousFilerCount = product.PreviousFilerCount,
-                            NewFilerCount = product.NewFilerCount,
-                            SoldOutFilerCount = product.SoldOutFilerCount,
-                        };
-                    })
-            );
-        }
-        foreach (var row in rows)
-        {
-            row.ReportDate = reportDate;
-            row.PreviousReportDate = previousReportDate;
-            row.IsCombined = isCombined;
-            row.ComputedAt = computedAt;
-        }
+        var rows = MarketRankingAssembly.Rank(
+            issuers,
+            listings,
+            products,
+            reportDate,
+            previousReportDate,
+            isCombined,
+            computedAt
+        );
 
         await dbContext
             .Set<StockQuarterlyRankingActivity>()
@@ -1331,58 +1241,6 @@ public class HoldingsAggregateRefreshService
                 };
             })
             .ToList();
-    }
-
-    // Per-stock churn: the same numbers GetQuarterlyNewSoldOutPositions defines ("new" =
-    // holder holds the stock this quarter but not last; "sold-out" = the reverse), computed
-    // as two grouped passes instead of that method's correlated NOT-EXISTS probes. The inner
-    // grouping collapses the two-quarter slice to one row per (stock, holder) with presence
-    // flags; the outer grouping counts the flag combinations per stock. The probe-based shape
-    // re-seeked the index once per scanned row — millions of lookups, ~35s per rebuild at
-    // prod scale — while this shape is one index-only scan plus two hash aggregates (~8x
-    // faster), and a rebuild runs on every dirty-quarter drain. Internal so the translation
-    // test can pin that the chained-GroupBy shape stays translatable on the Npgsql provider.
-    // A missing position proves an entry or exit only when its filer reported a 13F for the
-    // other quarter, so only filers of both quarters count: a first-time filer's book is no buy
-    // and a confidential quarter is no sale.
-    internal static IQueryable<MarketWideStockChurn> BuildChurnQuery(
-        EquiblesFinancialDbContext dbContext,
-        DateOnly reportDate,
-        DateOnly previousReportDate
-    )
-    {
-        var filedCurrent = dbContext.Filed13FHolderIds(reportDate);
-        var filedPrevious = dbContext.Filed13FHolderIds(previousReportDate);
-        return dbContext
-            .Set<InstitutionalHolding>()
-            .TagWithCallSite()
-            // Each row needs its filer in the other quarter's set. Written as one OR per side so
-            // Postgres keeps the ReportDate index scan and probes each set as a hashed subplan;
-            // a bare IN is pulled up into a join whose estimates explode.
-            .Where(h =>
-                (h.ReportDate == reportDate || h.ReportDate == previousReportDate)
-                && h.FilingType == FilingType.Form13F
-                && UsEquityDirectory.MainLine(h.Issuer).Active
-                && (h.ReportDate == reportDate || filedCurrent.Contains(h.InstitutionalHolderId))
-                && (
-                    h.ReportDate == previousReportDate
-                    || filedPrevious.Contains(h.InstitutionalHolderId)
-                )
-            )
-            .GroupBy(h => new { h.EquityIssuerId, h.InstitutionalHolderId })
-            .Select(g => new
-            {
-                g.Key.EquityIssuerId,
-                HasCurrent = g.Max(h => h.ReportDate == reportDate ? 1 : 0),
-                HasPrevious = g.Max(h => h.ReportDate == previousReportDate ? 1 : 0),
-            })
-            .GroupBy(p => p.EquityIssuerId)
-            .Select(g => new MarketWideStockChurn
-            {
-                CommonStockId = g.Key,
-                NewFilerCount = g.Count(p => p.HasCurrent == 1 && p.HasPrevious == 0),
-                SoldOutFilerCount = g.Count(p => p.HasPrevious == 1 && p.HasCurrent == 0),
-            });
     }
 }
 

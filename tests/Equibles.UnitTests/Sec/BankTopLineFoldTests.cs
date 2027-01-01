@@ -140,7 +140,7 @@ public class BankTopLineFoldTests
             FeeConcepts,
             RevenueTotals.None
         );
-        var shown = FlowFactRows.Pick(facts, priority, false, null);
+        var shown = FlowFactRows.Pick(facts, priority, false, null, yearsFromReports: false);
         var total = shown.Single(f =>
             f.FiscalYear == 2025 && f.FiscalPeriod == SecFiscalPeriod.FullYear
         );
@@ -180,7 +180,7 @@ public class BankTopLineFoldTests
         );
 
         FlowFactRows
-            .Pick(facts, priority, false, null)
+            .Pick(facts, priority, false, null, yearsFromReports: false)
             .Single(f => f.FiscalYear == 2025 && f.FiscalPeriod == SecFiscalPeriod.Q1)
             .Value.Should()
             .Be(883_224_000m);
@@ -308,7 +308,8 @@ public class BankTopLineFoldTests
                 revenue,
                 new HashSet<FinancialFact>(ReferenceEqualityComparer.Instance),
                 null,
-                withheld
+                yearsFromReports: false,
+                withheld: withheld
             )
             .Where(f => f.FiscalYear == 2025)
             .ToDictionary(f => f.FiscalPeriod, f => f.Value / 1_000_000m);
@@ -653,11 +654,12 @@ public class BankTopLineFoldTests
             .BeEmpty();
     }
 
-    // The years shown as a fee change together: one the filings do not prove keeps the other as tagged.
+    // The years shown as a fee take their sums together. Where the filings do not prove one of them, the other takes none
+    // either, but its own report still puts its fee inside noninterest income, so it shows no fee as revenue.
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public void Read_YearsShownAsAFee_ChangeOnlyWhereEveryOneIsProven(bool provesBoth)
+    public void Read_YearsShownAsAFee_TakeTheirSumsOnlyWhereEveryOneIsProven(bool provesBoth)
     {
         FinancialFact Before(FinancialFact fact)
         {
@@ -689,12 +691,12 @@ public class BankTopLineFoldTests
         );
 
         FlowFactRows
-            .Pick(facts, priority, false, null)
+            .Pick(facts, priority, false, null, yearsFromReports: false)
             .Where(f => f.FiscalPeriod == SecFiscalPeriod.FullYear)
             .OrderBy(f => f.FiscalYear)
             .Select(f => f.Value)
             .Should()
-            .Equal(provesBoth ? [1_055_765_000m, 1_189_249_000m] : [185_945_000m, 200_673_000m]);
+            .Equal(provesBoth ? [1_055_765_000m, 1_189_249_000m] : [185_945_000m]);
     }
 
     [Fact]
