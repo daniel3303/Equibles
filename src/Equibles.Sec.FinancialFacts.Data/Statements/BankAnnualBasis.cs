@@ -248,7 +248,7 @@ internal sealed class BankAnnualBasis(
             && (
                 Income == null
                 || Expense == null
-                || Income.IsWithinPrecisionOf(Interest.Plus(Expense))
+                || Income.IsWithinPrecisionOf(Interest?.Plus(Expense))
             );
     }
 
