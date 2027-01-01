@@ -1,6 +1,11 @@
 using System.Net;
 using System.Text.RegularExpressions;
+using Equibles.Holdings.Repositories.Models;
 using Equibles.IntegrationTests.Helpers;
+using Equibles.Mcp.Contracts;
+using Equibles.Web.Services;
+using Microsoft.Extensions.DependencyInjection;
+using NSubstitute;
 
 namespace Equibles.IntegrationTests.Web;
 
@@ -141,10 +146,38 @@ public class HoldingsPerSecurityBoardsTests
         rows.Count(row => row[0] == "SoldOutPositions").Should().Be(8);
     }
 
-    private Task Seed() =>
+    // A host with verified product names leads with them on the pages and in the CSV too.
+    [Fact]
+    public async Task Label_HostWithProductNames_NamesTheFundFromIt()
+    {
+        var recorded = new RecordedMostHeldQuarter();
+        await Seed(recorded);
+        var itot = recorded.Listing("ITOT");
+        var names = Substitute.For<IListedProductNameSource>();
+        names
+            .ResolveExchangeTraded(
+                Arg.Any<IReadOnlyCollection<Guid>>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(new Dictionary<Guid, string> { [itot.Id] = "Total market, by the host" });
+        using var scope = _fixture.Services.CreateScope();
+        var fund = new RankedSecurity(itot.Security.EquityIssuerId, itot.Id);
+
+        var loader = ActivatorUtilities.CreateInstance<MarketActivityLoader>(
+            scope.ServiceProvider,
+            names
+        );
+        var labels = await loader.Label([fund]);
+
+        labels[fund].Name.Should().Be("Total market, by the host");
+    }
+
+    private Task Seed() => Seed(new RecordedMostHeldQuarter());
+
+    private Task Seed(RecordedMostHeldQuarter recorded) =>
         _fixture.ResetAndSeedAsync(db =>
         {
-            db.AddRange(new RecordedMostHeldQuarter().Entities);
+            db.AddRange(recorded.Entities);
             return Task.CompletedTask;
         });
 

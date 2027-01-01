@@ -2882,22 +2882,15 @@ public class InstitutionalHoldingsTools
         return result.ToString();
     }
 
-    private async Task<IReadOnlyDictionary<RankedSecurity, RankedSecurityLabel>> LoadRankedLabels(
+    private Task<IReadOnlyDictionary<RankedSecurity, RankedSecurityLabel>> LoadRankedLabels(
         IEnumerable<RankedSecurity> securities
-    )
-    {
-        var requested = securities.ToList();
-        var listingIds = requested
-            .Where(security => security.EquityListingId != null)
-            .Select(security => security.EquityListingId.Value)
-            .Distinct()
-            .ToList();
-        var productNames =
-            _productNameSource == null || listingIds.Count == 0
+    ) =>
+        _rankedSecurities.Label(
+            securities,
+            _productNameSource == null
                 ? null
-                : await _productNameSource.ResolveExchangeTraded(listingIds);
-        return await _rankedSecurities.Label(requested, productNames);
-    }
+                : listingIds => _productNameSource.ResolveExchangeTraded(listingIds)
+        );
 
     // A product nothing names shows a dash, never its trust's name.
     private static (string Ticker, string Name) RankedCells(

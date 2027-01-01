@@ -12,6 +12,9 @@ public sealed record MarketRankingState(bool IsDirty, MarketRankingVersion Versi
         !IsDirty && (Version.IsCombined ? Version.ComputedAt : Version.RankedAt) != null;
 }
 
+/// <summary>
+/// The stamps that identify one generation of a market ranking; two equal versions read the same rows.
+/// </summary>
 /// <param name="ComputedAt">The ranking rows' own stamp; null when the lane holds none.</param>
 /// <param name="RankedAt">When the current quarter was last ranked; null before the first time.</param>
 /// <param name="PreviousRankedAt">

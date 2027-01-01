@@ -438,11 +438,14 @@ public class MarketRankingReadTests : IAsyncLifetime
 
         var labels = await directory.Label(
             [.. securities, company],
-            new Dictionary<Guid, string>
-            {
-                [recorded.Listing("IVV").Id] = "Host's name for IVV",
-                [recorded.Listing("VOO").Id] = " ",
-            }
+            _ =>
+                Task.FromResult<IReadOnlyDictionary<Guid, string>>(
+                    new Dictionary<Guid, string>
+                    {
+                        [recorded.Listing("IVV").Id] = "Host's name for IVV",
+                        [recorded.Listing("VOO").Id] = " ",
+                    }
+                )
         );
         await Execute(async db =>
         {

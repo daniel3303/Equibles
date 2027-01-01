@@ -1,6 +1,7 @@
 using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Repositories;
 using Equibles.Core.AutoWiring;
+using Equibles.Holdings.BusinessLogic.Intelligence;
 using Equibles.Holdings.Repositories;
 using Equibles.Holdings.Repositories.Models;
 using Equibles.Sec.Repositories;
@@ -31,32 +32,26 @@ public class RankedSecurityDirectory
     }
 
     /// <summary>
-    /// The ranking without the companies that left the current US directory and the products whose
-    /// own listing ended or moved to another issuer, past quarters included. A cached ranking goes
-    /// through here on every request, since the directory changes without a new generation.
+    /// Those of the securities that may rank today: a company of the current US directory, and a
+    /// product whose own listing is active and belongs to that issuer, for past quarters too. A
+    /// cached ranking goes through here on every request, since the directory changes without a new
+    /// generation.
     /// </summary>
-    public async Task<MarketRanking> Current(
-        MarketRanking ranking,
+    public async Task<IReadOnlySet<RankedSecurity>> Current(
+        IEnumerable<RankedSecurity> securities,
         CancellationToken cancellationToken = default
     )
     {
-        var ranked = ranking
-            .Activity.Select(row => row.Security)
-            .Concat(ranking.Churn.Select(row => row.Security))
-            .ToHashSet();
+        var ranked = securities.ToHashSet();
         var companyIds = ranked
             .Where(security => security.EquityListingId == null)
             .Select(security => security.EquityIssuerId)
             .ToArray();
         var listingIds = ListingIds(ranked);
-        var current = (
-            await _issuerRepository
-                .GetCurrentUsDirectoryByIds(companyIds)
-                .Select(issuer => issuer.Id)
-                .ToListAsync(cancellationToken)
-        )
-            .Select(issuerId => new RankedSecurity(issuerId, null))
-            .ToHashSet();
+        var companies = await _issuerRepository
+            .GetCurrentUsDirectoryByIds(companyIds)
+            .Select(issuer => issuer.Id)
+            .ToListAsync(cancellationToken);
         var listings = await _issuerRepository
             .GetListings()
             .Where(listing =>
@@ -66,8 +61,25 @@ public class RankedSecurityDirectory
             )
             .Select(listing => new { listing.Id, listing.Security.EquityIssuerId })
             .ToListAsync(cancellationToken);
+        var current = companies.Select(issuerId => new RankedSecurity(issuerId, null)).ToHashSet();
         current.UnionWith(
             listings.Select(listing => new RankedSecurity(listing.EquityIssuerId, listing.Id))
+        );
+        current.IntersectWith(ranked);
+        return current;
+    }
+
+    /// <summary>The ranking with only the rows that may rank today.</summary>
+    public async Task<MarketRanking> Current(
+        MarketRanking ranking,
+        CancellationToken cancellationToken = default
+    )
+    {
+        var current = await Current(
+            ranking
+                .Activity.Select(row => row.Security)
+                .Concat(ranking.Churn.Select(row => row.Security)),
+            cancellationToken
         );
         return new MarketRanking(
             ranking.Activity.Where(row => current.Contains(row.Security)).ToList(),
@@ -76,17 +88,39 @@ public class RankedSecurityDirectory
     }
 
     /// <summary>
+    /// Those of the issuers that are funds themselves, by <see cref="FundSecurities"/>: a trust
+    /// whose presenting line the product directory never marked still files fund reports, and a
+    /// bank's listed notes make no fund of it.
+    /// </summary>
+    public async Task<IReadOnlySet<Guid>> FundIssuers(
+        IReadOnlyCollection<Guid> issuerIds,
+        CancellationToken cancellationToken = default
+    )
+    {
+        var funds = await FundSecurities.Load(
+            _issuerRepository.GetIssuerRows(),
+            _fundSeriesRepository?.GetAll(),
+            issuerIds,
+            cancellationToken
+        );
+        return issuerIds.Where(funds.IsFundIssuer).ToHashSet();
+    }
+
+    /// <summary>
     /// The symbol and name of each ranked security. A company reads as it does today. A product
     /// reads its listing's current symbol, and its own name: the host's, else its one fund series',
     /// else the issuer's where the product presents the issuer and is its only one. It is never
     /// named after its trust or a sibling.
     /// </summary>
-    /// <param name="productNames">
-    /// The names a host with its own source of them resolved, by listing ID; null without one.
+    /// <param name="resolveProductNames">
+    /// The host's own source of product names, by listing ID; null without one.
     /// </param>
     public async Task<IReadOnlyDictionary<RankedSecurity, RankedSecurityLabel>> Label(
         IEnumerable<RankedSecurity> securities,
-        IReadOnlyDictionary<Guid, string> productNames = null,
+        Func<
+            IReadOnlyCollection<Guid>,
+            Task<IReadOnlyDictionary<Guid, string>>
+        > resolveProductNames = null,
         CancellationToken cancellationToken = default
     )
     {
@@ -96,56 +130,62 @@ public class RankedSecurityDirectory
         var issuers = await _issuerRepository
             .GetIssuerRows()
             .Where(issuer => issuerIds.Contains(issuer.Id))
-            .Select(issuer => new
+            .Select(issuer => new LabelledIssuer
             {
-                issuer.Id,
-                issuer.Name,
-                MainLineId = (Guid?)UsEquityDirectory.MainLine(issuer).Id,
-                UsEquityDirectory.MainLine(issuer).Ticker,
+                Id = issuer.Id,
+                Name = issuer.Name,
+                MainLineId = UsEquityDirectory.MainLine(issuer).Id,
+                Ticker = UsEquityDirectory.MainLine(issuer).Ticker,
             })
             .ToDictionaryAsync(issuer => issuer.Id, cancellationToken);
-        var tickers = await _issuerRepository
+        var labels = requested
+            .Where(security =>
+                security.EquityListingId == null && issuers.ContainsKey(security.EquityIssuerId)
+            )
+            .ToDictionary(
+                security => security,
+                security => new RankedSecurityLabel(
+                    issuers[security.EquityIssuerId].Ticker,
+                    issuers[security.EquityIssuerId].Name
+                )
+            );
+        if (listingIds.Length == 0)
+            return labels;
+
+        var byListing = requested.ToLookup(security => security.EquityListingId);
+        var listings = await _issuerRepository
             .GetListings()
             .Where(listing => listingIds.Contains(listing.Id))
             .Select(listing => new { listing.Id, listing.Ticker })
-            .ToDictionaryAsync(listing => listing.Id, listing => listing.Ticker, cancellationToken);
-
-        var products = requested
-            .Where(security => security.EquityListingId is { } id && tickers.ContainsKey(id))
+            .ToListAsync(cancellationToken);
+        var products = listings
+            .SelectMany(listing =>
+                byListing[listing.Id]
+                    .Select(security => (Security: security, listing.Id, listing.Ticker))
+            )
+            .Where(product => issuers.ContainsKey(product.Security.EquityIssuerId))
             .ToList();
+        var hostNames = resolveProductNames == null ? null : await resolveProductNames(listingIds);
         var seriesNames =
             _fundSeriesRepository == null
                 ? new Dictionary<(Guid, string), string>()
                 : await _fundSeriesRepository.LoadNames(
-                    products.Select(product =>
-                        (product.EquityIssuerId, tickers[product.EquityListingId.Value])
-                    ),
+                    products.Select(product => (product.Security.EquityIssuerId, product.Ticker)),
                     cancellationToken
                 );
         var productCounts = await _holdingRepository.Get13FProductCounts(
-            products.Select(product => product.EquityIssuerId).Distinct().ToArray(),
+            products.Select(product => product.Security.EquityIssuerId).Distinct().ToArray(),
             cancellationToken
         );
-
-        var labels = new Dictionary<RankedSecurity, RankedSecurityLabel>();
-        foreach (var security in requested)
+        foreach (var (security, listingId, ticker) in products)
         {
-            if (!issuers.TryGetValue(security.EquityIssuerId, out var issuer))
-                continue;
-            if (security.EquityListingId is not { } listingId)
-            {
-                labels[security] = new(issuer.Ticker, issuer.Name);
-                continue;
-            }
-            if (!tickers.TryGetValue(listingId, out var ticker))
-                continue;
+            var issuer = issuers[security.EquityIssuerId];
             var isWholeIssuer =
-                issuer.MainLineId == listingId
-                && productCounts.GetValueOrDefault(security.EquityIssuerId) == 1;
+                issuer.MainLineId == listingId && productCounts.GetValueOrDefault(issuer.Id) == 1;
             labels[security] = new(
                 ticker,
-                NullIfBlank(productNames?.GetValueOrDefault(listingId))
-                    ?? seriesNames.GetValueOrDefault((security.EquityIssuerId, ticker))
+                NullIfBlank(hostNames?.GetValueOrDefault(listingId))
+                    ?? seriesNames.GetValueOrDefault((issuer.Id, ticker))
                     ?? (isWholeIssuer ? NullIfBlank(issuer.Name) : null)
             );
         }
@@ -153,10 +193,16 @@ public class RankedSecurityDirectory
     }
 
     private static Guid[] ListingIds(IEnumerable<RankedSecurity> securities) =>
-        securities
-            .Where(security => security.EquityListingId != null)
-            .Select(security => security.EquityListingId.Value)
-            .ToArray();
+        securities.Select(security => security.EquityListingId).OfType<Guid>().ToArray();
 
     private static string NullIfBlank(string name) => string.IsNullOrWhiteSpace(name) ? null : name;
+
+    // Typed, since an issuer without a presentation has no main line to take an ID from.
+    private sealed class LabelledIssuer
+    {
+        public Guid Id { get; init; }
+        public string Name { get; init; }
+        public Guid? MainLineId { get; init; }
+        public string Ticker { get; init; }
+    }
 }

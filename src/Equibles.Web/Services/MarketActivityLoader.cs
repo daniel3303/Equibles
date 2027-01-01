@@ -2,6 +2,7 @@ using Equibles.Core.AutoWiring;
 using Equibles.Holdings.BusinessLogic;
 using Equibles.Holdings.Repositories;
 using Equibles.Holdings.Repositories.Models;
+using Equibles.Mcp.Contracts;
 
 namespace Equibles.Web.Services;
 
@@ -16,17 +17,26 @@ public class MarketActivityLoader
     private readonly RankedSecurityDirectory _rankedSecurities;
     private readonly MarketActivityShareRestater _shareRestater;
 
+    // Optional: a host with verified product names leads with them, as its MCP tools do.
+    private readonly IListedProductNameSource _productNameSource;
+
     public MarketActivityLoader(
         InstitutionalHoldingRepository holdingRepository,
         RankedSecurityDirectory rankedSecurities,
-        MarketActivityShareRestater shareRestater
+        MarketActivityShareRestater shareRestater,
+        IListedProductNameSource productNameSource = null
     )
     {
         _holdingRepository = holdingRepository;
         _rankedSecurities = rankedSecurities;
         _shareRestater = shareRestater;
+        _productNameSource = productNameSource;
     }
 
+    /// <summary>
+    /// The quarter's ranking against the one before, with only what trades today and its share
+    /// counts on today's split basis.
+    /// </summary>
     /// <param name="previousDate">Null for the first quarter on record.</param>
     public async Task<MarketRanking> Load(
         DateOnly selectedDate,
@@ -47,5 +57,11 @@ public class MarketActivityLoader
 
     public Task<IReadOnlyDictionary<RankedSecurity, RankedSecurityLabel>> Label(
         IEnumerable<RankedSecurity> securities
-    ) => _rankedSecurities.Label(securities);
+    ) =>
+        _rankedSecurities.Label(
+            securities,
+            _productNameSource == null
+                ? null
+                : listingIds => _productNameSource.ResolveExchangeTraded(listingIds)
+        );
 }
