@@ -479,6 +479,78 @@ public class OperatingCashFlowQuarterEvidenceTests
         Normalize(q1, h1, echo, distinct).Should().Equal(q1, h1, distinct);
     }
 
+    // The repeated amount was the quarter's all along: the correction changes the half-year beside it.
+    [Theory]
+    [InlineData(6_000, 50_000, true)]
+    [InlineData(4_000, 48_000, true)]
+    [InlineData(6_000, 60_000, false)]
+    public void AppendDerived_LaterFilingCorrectsTheHalfYear_ShowsTheQuarterThatAddsUpToIt(
+        long laterFirstQuarter,
+        long laterHalfYear,
+        bool shown
+    )
+    {
+        var q1 = Row(YearStart, March, 6_000m, MayFiling);
+        var h1 = Row(YearStart, June, 44_000m, AugustFiling);
+        var echo = Row(April, June, 44_000m, AugustFiling);
+        var laterQ1 = Row(YearStart, March, laterFirstQuarter, ComparativeFiling);
+        var correctedH1 = Row(YearStart, June, laterHalfYear, ComparativeFiling);
+        var corrected = Row(April, June, 44_000m, ComparativeFiling);
+        FinancialFact[] filed = [q1, h1, echo, laterQ1, correctedH1, corrected];
+
+        FinancialFact[] quarters = shown ? [corrected] : [];
+        Normalize(filed).Where(f => f.PeriodStart == April).Should().Equal(quarters);
+        OperatingCashFlowQuarterEvidence
+            .Read(filed, new HashSet<Guid> { _concept })
+            .IsRepeatedHalfYear(corrected)
+            .Should()
+            .Be(!shown);
+    }
+
+    [Fact]
+    public void AppendDerived_ProvedCorrectionStatedAgainAlone_KeepsBoth()
+    {
+        var q1 = Row(YearStart, March, 6_000m, MayFiling);
+        var h1 = Row(YearStart, June, 44_000m, AugustFiling);
+        var echo = Row(April, June, 44_000m, AugustFiling);
+        var correctedH1 = Row(YearStart, June, 50_000m, ComparativeFiling);
+        var corrected = Row(April, June, 44_000m, ComparativeFiling);
+        var again = Row(April, June, 44_000m, ComparativeFiling.AddYears(1));
+
+        Normalize(q1, h1, echo, correctedH1, corrected, again)
+            .Should()
+            .Equal(q1, h1, correctedH1, corrected, again);
+    }
+
+    /// <summary>
+    /// A half-year of 44,400 after a first quarter of 600 leaves 43,800, which prints as 44,000 to the
+    /// thousand: near the half-year, yet the quarter's own amount. 44,400 to the unit is not.
+    /// </summary>
+    [Theory]
+    [InlineData(600, 44_400, 0, 44_000, -3, true)]
+    [InlineData(-600, 43_600, 0, 44_000, -3, true)]
+    [InlineData(600, 44_000, -3, 43_500, 0, true)]
+    [InlineData(600, 44_400, 0, 44_400, 0, false)]
+    [InlineData(2_000, 44_400, 0, 44_000, -3, false)]
+    [InlineData(400, 44_000, -3, 44_400, 0, false)]
+    public void AppendDerived_RoundedQuarterNearTheHalfYear_IsKeptWhereTheFiguresAddUp(
+        long firstQuarter,
+        long halfYear,
+        int halfYearDecimals,
+        long secondQuarter,
+        int secondQuarterDecimals,
+        bool shown
+    )
+    {
+        var q1 = Row(YearStart, March, firstQuarter, MayFiling);
+        var h1 = Row(YearStart, June, halfYear, AugustFiling);
+        h1.Decimals = halfYearDecimals;
+        var q2 = Row(April, June, secondQuarter, AugustFiling);
+        q2.Decimals = secondQuarterDecimals;
+
+        Normalize(q1, h1, q2).Contains(q2).Should().Be(shown);
+    }
+
     [Theory]
     [InlineData(2)]
     [InlineData(28)]

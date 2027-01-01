@@ -165,15 +165,8 @@ public sealed class OperatingCashFlowQuarterEvidence
                 continue;
 
             var halfYear = sameFiling[0];
-            var available = firstQuarters[(halfYear.PeriodStart, quarter.PeriodStart.AddDays(-1))]
-                .Where(f => f.FiledDate < quarter.FiledDate || SameFiling(f, quarter))
-                .ToList();
-            var prior = NewestFirst(available).FirstOrDefault();
-            if (
-                prior == null
-                || available.Any(f => f.FiledDate == prior.FiledDate && f.Value != prior.Value)
-                || !Contradicts(quarter, halfYear, prior)
-            )
+            var prior = FirstQuarterKnownTo(quarter, halfYear.PeriodStart, firstQuarters);
+            if (prior == null || !Contradicts(quarter, halfYear, prior))
                 continue;
             echoes.Add((quarter, halfYear, prior));
         }
@@ -181,15 +174,27 @@ public sealed class OperatingCashFlowQuarterEvidence
             return;
 
         // A later standalone disclosure can answer the quarter, unless it states the repeated amount
-        // again: without its half-year beside it that proves nothing new. An older version of the same
-        // context cannot silently take over after a filing calls that context's meaning into question.
+        // again: that proves nothing new until a filing's own half-year adds up to it. An older version
+        // of the same context cannot silently take over after a filing calls that context's meaning into
+        // question.
         var last = echoes[0];
         var repeated = echoes.Select(echo => echo.Quarter).ToList();
+        var later = ordered
+            .Where(q =>
+                q.FiledDate >= last.Quarter.FiledDate && !repeated.Any(echo => SameFiling(echo, q))
+            )
+            .ToList();
+        var proved = later
+            .Where(q =>
+                halfYears.Where(h => SameFiling(h, q)).ToList() is [var own]
+                && FirstQuarterKnownTo(q, own.PeriodStart, firstQuarters) is { } prior
+                && AddsUp(prior, q, own)
+            )
+            .ToList();
         repeated.AddRange(
-            ordered.Where(q =>
-                q.FiledDate >= last.Quarter.FiledDate
-                && !echoes.Any(echo => SameFiling(echo.Quarter, q))
-                && IsOneAmount(q, last.HalfYear)
+            later.Where(q =>
+                IsOneAmount(q, last.HalfYear)
+                && !proved.Any(p => p.FiledDate <= q.FiledDate && IsOneAmount(p, q))
             )
         );
         _echoes.AddRange(repeated);
@@ -278,6 +283,22 @@ public sealed class OperatingCashFlowQuarterEvidence
         );
     }
 
+    // The newest first quarter a filing could build on; null where that day's filings state two.
+    private static FinancialFact FirstQuarterKnownTo(
+        FinancialFact quarter,
+        DateOnly yearStart,
+        ILookup<(DateOnly Start, DateOnly End), FinancialFact> firstQuarters
+    )
+    {
+        var available = firstQuarters[(yearStart, quarter.PeriodStart.AddDays(-1))]
+            .Where(f => f.FiledDate < quarter.FiledDate || SameFiling(f, quarter))
+            .ToList();
+        var newest = NewestFirst(available).FirstOrDefault();
+        return available.Any(f => f.FiledDate == newest.FiledDate && f.Value != newest.Value)
+            ? null
+            : newest;
+    }
+
     // Two figures one filing can state for one amount: equal, or apart by no more than the coarser one's rounding.
     private static bool IsOneAmount(FinancialFact left, FinancialFact right) =>
         left.Value == right.Value
@@ -286,11 +307,37 @@ public sealed class OperatingCashFlowQuarterEvidence
             && Math.Abs(left.Value - right.Value) <= Math.Max(leftRounding, rightRounding);
 
     private static bool AddsUp(FinancialFact first, FinancialFact second, FinancialFact total) =>
-        StatedHalfUnit(first) is { } firstRounding
-        && StatedHalfUnit(second) is { } secondRounding
-        && StatedHalfUnit(total) is { } totalRounding
-        && Math.Abs(total.Value - first.Value - second.Value)
-            <= firstRounding + secondRounding + totalRounding;
+        Unexplained(first, second, total, StatedHalfUnit) <= 0m;
+
+    // The half-year is near the quarter in both callers, so what stands between them counts too: 600 and a
+    // quarter of 43,800 printed as 44,000 do make 44,400.
+    private static bool Contradicts(
+        FinancialFact quarter,
+        FinancialFact halfYear,
+        FinancialFact prior
+    ) => Unexplained(prior, quarter, halfYear, HalfUnit) > 0m;
+
+    // How much further the total stands from its two parts than the three roundings allow; null, which neither
+    // adds up nor contradicts, where a rounding is unknown or the amounts leave a decimal's range.
+    private static decimal? Unexplained(
+        FinancialFact first,
+        FinancialFact second,
+        FinancialFact total,
+        Func<FinancialFact, decimal?> halfUnit
+    )
+    {
+        try
+        {
+            return Math.Abs(total.Value - second.Value - first.Value)
+                - halfUnit(first)
+                - halfUnit(second)
+                - halfUnit(total);
+        }
+        catch (OverflowException)
+        {
+            return null;
+        }
+    }
 
     // The trailing zeros of 40,000,000 allow a rounding of five million, far wider than filers use, so a
     // rounding read from them keeps at least two digits of the figure.
@@ -302,23 +349,6 @@ public sealed class OperatingCashFlowQuarterEvidence
         while (secondDigit <= Math.Abs(fact.Value) / 100m)
             secondDigit *= 10m;
         return Math.Min(rounding, secondDigit / 2m);
-    }
-
-    private static bool Contradicts(
-        FinancialFact quarter,
-        FinancialFact halfYear,
-        FinancialFact prior
-    )
-    {
-        if (
-            HalfUnit(prior) is not { } priorRounding
-            || HalfUnit(quarter) is not { } quarterRounding
-            || HalfUnit(halfYear) is not { } halfYearRounding
-        )
-            return false;
-        var priorOutsideRounding = Math.Abs(prior.Value) - priorRounding;
-        return priorOutsideRounding > quarterRounding
-            && priorOutsideRounding - quarterRounding > halfYearRounding;
     }
 
     private static decimal? HalfUnit(FinancialFact fact)
