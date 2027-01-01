@@ -940,6 +940,13 @@ public static class EquityMarketCatalog
             .SelectMany(market => market.MarketIdentifierCodes),
     ];
 
+    // The venue codes of the markets where a preferred share never presents its company.
+    public static readonly IReadOnlyList<string> PreferredNeverPresentsCodes =
+    [
+        .. All.Where(market => market.PreferredShareNeverPresents)
+            .SelectMany(market => market.MarketIdentifierCodes),
+    ];
+
     // The venue codes of the markets whose lines are never a company's main one.
     public static readonly IReadOnlyList<string> NeverPresentingCodes =
     [
@@ -1040,7 +1047,10 @@ public static class EquityMarketCatalog
             DelayedTradeSource: null,
             DelayedTradeLocationCode: null,
             FirdsAuthority: null
-        );
+        )
+        {
+            PreferredShareNeverPresents = true,
+        };
 
     private static EquityMarket Indian(string code, string name, string mic, string suffix) =>
         new(
