@@ -156,10 +156,30 @@ public class FiscalCalendarEvidenceReader(
                 && f.PeriodEnd <= f.PeriodStart.AddDays(380)
                 && annualDates.Contains(f.PeriodEnd)
             )
-            .Select(f => new { f.PeriodStart, f.PeriodEnd })
+            .Select(f => new
+            {
+                f.PeriodStart,
+                f.PeriodEnd,
+                CompanyFactsAccession = f.Source == FinancialFactSource.CompanyFacts
+                && f.Form == DocumentType.TenK
+                    ? f.AccessionNumber
+                    : null,
+            })
             .Distinct()
             .ToListAsync(cancellationToken);
+        // A stored Company Facts span is subject to the same cover verdict as an incoming one, even before cleanup.
+        var ownershipReader = new CompanyFactsOwnership(scopeFactory);
+        var ownership = await ownershipReader.Read(
+            stock,
+            stored
+                .Select(f => f.CompanyFactsAccession)
+                .Where(accession => accession != null)
+                .Distinct(StringComparer.Ordinal)
+                .ToList(),
+            cancellationToken
+        );
         var reportedAnnualPeriods = stored
+            .Where(f => !ownership.Withholds(f.CompanyFactsAccession))
             .Select(f => (Start: f.PeriodStart, End: f.PeriodEnd))
             .Concat(
                 incomingAnnualPeriods.Where(p =>
@@ -282,7 +302,7 @@ public class FiscalCalendarEvidenceReader(
         var eras =
             stock.FiscalYearEndMonth == null
             && (namesYearsForTheirEnd ?? stock.FilingFiscalYearLabelOffset == 0)
-                ? (await StoredAnnualReports(db, stock.Id, cancellationToken))
+                ? (await StoredAnnualReports(db, stock, ownershipReader, cancellationToken))
                     .With(incomingAnnualReports ?? AnnualReportEvidence.None)
                     .Eras()
                 : [];
@@ -301,7 +321,8 @@ public class FiscalCalendarEvidenceReader(
     // calendar the whole history shows.
     private static async Task<AnnualReportEvidence> StoredAnnualReports(
         EquiblesFinancialDbContext db,
-        Guid issuerId,
+        EquityIssuer issuer,
+        CompanyFactsOwnership ownershipReader,
         CancellationToken cancellationToken
     )
     {
@@ -309,7 +330,7 @@ public class FiscalCalendarEvidenceReader(
         var stored = await db.Set<FinancialFact>()
             .AsNoTracking()
             .Where(f =>
-                f.EquityIssuerId == issuerId
+                f.EquityIssuerId == issuer.Id
                 && f.DimensionsKey == ""
                 && f.Source == FinancialFactSource.CompanyFacts
                 && (
@@ -328,20 +349,38 @@ public class FiscalCalendarEvidenceReader(
                     )
                 )
             )
-            .Select(f => new AnnualReportFigure(
-                f.FinancialConcept.Tag,
-                f.Unit,
-                f.PeriodStart,
-                f.PeriodEnd,
-                f.Value,
-                f.AccessionNumber,
-                f.FiledDate,
-                f.Form == DocumentType.TenKa
-                    || f.Form == DocumentType.TwentyFa
-                    || f.Form == DocumentType.FortyFa
-            ))
+            .Select(f => new
+            {
+                Domestic = f.Form == DocumentType.TenK || f.Form == DocumentType.TenKa,
+                Figure = new AnnualReportFigure(
+                    f.FinancialConcept.Tag,
+                    f.Unit,
+                    f.PeriodStart,
+                    f.PeriodEnd,
+                    f.Value,
+                    f.AccessionNumber,
+                    f.FiledDate,
+                    f.Form == DocumentType.TenKa
+                        || f.Form == DocumentType.TwentyFa
+                        || f.Form == DocumentType.FortyFa
+                ),
+            })
             .ToListAsync(cancellationToken);
-        return new AnnualReportEvidence(stored);
+        var ownership = await ownershipReader.Read(
+            issuer,
+            stored
+                .Where(row => row.Domestic && row.Figure.Accession != null)
+                .Select(row => row.Figure.Accession)
+                .Distinct(StringComparer.Ordinal)
+                .ToList(),
+            cancellationToken
+        );
+        return new AnnualReportEvidence(
+            stored
+                .Where(row => !row.Domestic || !ownership.Withholds(row.Figure.Accession))
+                .Select(row => row.Figure)
+                .ToList()
+        );
     }
 
     // None from an envelope above the size limit.

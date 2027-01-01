@@ -44,4 +44,9 @@ public sealed record FinancialFactCaptureRow(
     // Which report the value comes from when the earliest available ones were asked for; null in the latest reading and
     // for a calculated figure, which no filing states.
     public SourceReport SourceReport { get; init; }
+
+    // What a bank's yearly revenue is, as its row prints it: before interest expense, after it, after the loan-loss
+    // provision as well, or unconfirmed. Null for a year without interest expense, unless its report files a
+    // loan-loss provision of zero, and for every other row.
+    public string RevenueMeasure { get; init; }
 }

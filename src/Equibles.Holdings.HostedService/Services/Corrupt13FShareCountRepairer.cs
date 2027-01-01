@@ -121,7 +121,7 @@ internal static class Corrupt13FShareCountRepairer
         return new Corrupt13FRepairOutcome(repaired, dropped);
     }
 
-    private static bool IsDuplicatedRow(BufferedHoldingRow row) =>
+    internal static bool IsDuplicatedRow(BufferedHoldingRow row) =>
         row.Holding.ShareType == ShareType.Shares
         && row.Holding.Shares > 0
         && row.Holding.Shares == row.ReportedValue;

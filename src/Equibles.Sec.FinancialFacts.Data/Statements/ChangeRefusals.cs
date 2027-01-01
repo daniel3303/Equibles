@@ -27,6 +27,12 @@ public sealed class ChangeRefusals(
     /// <summary>The selected annual bank revenue basis, using the same evidence as the series.</summary>
     public Func<FinancialFact, BankRevenueBasis?> AnnualRevenueBasis { get; init; }
 
+    /// <summary>
+    /// What a bank's filings prove of its annual totals. Given, it decides instead of <see cref="AnnualRevenueBasis"/>,
+    /// and also refuses a change whose two ends nothing confirms to be one measure.
+    /// </summary>
+    public BankAnnualMeasures AnnualMeasures { get; init; }
+
     private readonly bool _refusesNothing =
         totals.Claims.Count == 0
         && breaks.Count == 0
@@ -42,7 +48,10 @@ public sealed class ChangeRefusals(
         if (
             _refusesNothing
             && ShareBasisChanges.Count == 0
-            && (row.FiscalPeriod != SecFiscalPeriod.FullYear || AnnualRevenueBasis == null)
+            && (
+                row.FiscalPeriod != SecFiscalPeriod.FullYear
+                || AnnualRevenueBasis == null && AnnualMeasures == null
+            )
         )
             return null;
         // Two spans can carry one year's label; a reader may set the row against either.
@@ -74,14 +83,24 @@ public sealed class ChangeRefusals(
             ? ChangeRefusal.YearRestatedByLaterReport
         : (row.AsFirstFiled || earlier.AsFirstFiled) && !OneReportStates(row, earlier)
             ? ChangeRefusal.FourthQuarterAsFirstFiled
+        // Last, since every reason above is a proven one.
+        : HasUnconfirmedRevenueBasis(row, earlier) ? ChangeRefusal.BankRevenueBasisUnconfirmed
         : null;
+
+    private bool HasUnconfirmedRevenueBasis(FinancialFact row, FinancialFact earlier) =>
+        row.FiscalPeriod == SecFiscalPeriod.FullYear
+        && AnnualMeasures?.Compare(row, earlier) == BankMeasureComparison.Unconfirmed;
 
     private bool ChangesAnnualRevenueBasis(FinancialFact row, FinancialFact earlier) =>
         row.FiscalPeriod == SecFiscalPeriod.FullYear
         && row.EquityIssuerId == earlier.EquityIssuerId
-        && AnnualRevenueBasis?.Invoke(row) is { } basis
-        && AnnualRevenueBasis(earlier) is { } previous
-        && basis != previous;
+        && (
+            AnnualMeasures != null
+                ? AnnualMeasures.Compare(row, earlier) == BankMeasureComparison.Changed
+                : AnnualRevenueBasis?.Invoke(row) is { } basis
+                    && AnnualRevenueBasis(earlier) is { } previous
+                    && basis != previous
+        );
 
     // Whether one annual report states both years at the figures the two fourth quarters come from: then
     // they stand on one basis, whichever report first filed them.

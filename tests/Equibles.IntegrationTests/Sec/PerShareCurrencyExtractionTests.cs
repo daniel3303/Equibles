@@ -170,7 +170,7 @@ public partial class PerShareCurrencyExtractionTests : ParadeDbMcpTestBase
         await DbContext.Entry(json).ReloadAsync();
         // Only a copy that stores the currency decided against is read again.
         json.XbrlFactsVersion.Should()
-            .Be(jsonFirst ? 0 : XbrlFactExtractionService.CurrentVersion - 1);
+            .Be(jsonFirst ? 0 : XbrlFactExtractionService.PerShareCurrencyVersion - 1);
         await ExtractTwice(json);
 
         (await Stored(report)).Should().Equal($"{Paid} 2025 0.29 EUR/shares");
@@ -655,7 +655,7 @@ public partial class PerShareCurrencyExtractionTests : ParadeDbMcpTestBase
             AccessionNumber = $"{lei}-{year}1231-{(int)type}{edition}",
             XbrlStatus = XbrlCaptureStatus.Captured,
             XbrlType = type,
-            XbrlFactsVersion = XbrlFactExtractionService.CurrentVersion - 1,
+            XbrlFactsVersion = XbrlFactExtractionService.PerShareCurrencyVersion - 1,
             XbrlContent = StoredFile(compressed),
             XbrlUncompressedSize = envelope.Length,
         };
