@@ -2138,6 +2138,8 @@ public class FinancialFactsTools
             {
                 BankRevenueBasis.Net => "after interest expense",
                 BankRevenueBasis.BeforeInterest => "before interest expense",
+                null when measures.IsAfterProvision(row) =>
+                    "after interest expense and loan-loss provision",
                 _ => "unconfirmed",
             };
 
