@@ -823,9 +823,9 @@ public class StockPriceTools
                     result.AppendLine(
                         "Note: a 52-week value marked \\* begins at the latest recorded split "
                             + "inside the requested year, because the bars before it are not "
-                            + "confirmed restated onto today's basis (GetStockSplits says which "
-                            + "splits are); the figures compare only the post-split interval. A "
-                            + "split confirmed restated does not shorten the range."
+                            + "confirmed restated onto today's basis; the figures compare only "
+                            + "the post-split interval. A split confirmed restated does not "
+                            + "shorten the range."
                     );
                 }
 
