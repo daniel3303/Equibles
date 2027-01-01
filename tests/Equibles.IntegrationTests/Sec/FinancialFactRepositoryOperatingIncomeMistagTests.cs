@@ -156,7 +156,9 @@ public class FinancialFactRepositoryOperatingIncomeMistagTests(ParadeDbFixture f
             "charge that is not the fact",
             "costs that are not the fact",
             "revenue that is not the fact",
-            "a segment's row",
+            "a segment's cost",
+            "a segment's revenue",
+            "a segment's result",
             "a subtotal between",
         ];
 
@@ -202,8 +204,14 @@ public class FinancialFactRepositoryOperatingIncomeMistagTests(ParadeDbFixture f
                 Row("RevenueFromContractsWithCustomers").Values[0] += 1;
                 Row("FinanceCosts").Values[0] += 1;
                 break;
-            case "a segment's row":
+            case "a segment's cost":
                 Row("FinanceCosts").PresentationContext = "rci_WirelessMember";
+                break;
+            case "a segment's revenue":
+                Row("RevenueFromContractsWithCustomers").PresentationContext = "rci_WirelessMember";
+                break;
+            case "a segment's result":
+                Row("ProfitLossBeforeTax").PresentationContext = "rci_WirelessMember";
                 break;
             case "a subtotal between":
                 payload.Rows.Insert(
@@ -219,6 +227,34 @@ public class FinancialFactRepositoryOperatingIncomeMistagTests(ParadeDbFixture f
             parenthetical: flaw == "parenthetical",
             issuer: flaw == "another issuer" ? other : null
         );
+        await SaveAsync();
+
+        (await Incomes(seed.Issuer)).Should().ContainSingle();
+    }
+
+    // Without a charge the figure is the operating income as much as the result before depreciation,
+    // and a statement that adds up to the unit tells the two apart no better than the facts do.
+    [Fact]
+    public async Task Consolidated_StatementWithAChargeOfZero_KeepsIt()
+    {
+        var seed = await Seed("RCI");
+        seed.Ifrs(
+            Rogers2026,
+            2025,
+            ("RevenueFromContractsWithCustomers", 21_712_000),
+            ("CostOfSales", 11_892_000),
+            ("ProfitLossFromOperatingActivities", 9_820_000),
+            ("DepreciationAndAmortisationExpense", 0),
+            ("AdjustmentsForDepreciationAndAmortisationExpense", 0),
+            ("ExpenseOfRestructuringActivities", 439_000),
+            ("FinanceCosts", 2_043_000),
+            ("OtherOperatingIncomeExpense", 5_021_000),
+            ("ProfitLossBeforeTax", 12_428_000)
+        );
+        var payload = RogersStatement();
+        payload.Rows.Single(r => r.Concept == "DepreciationAndAmortisationExpense").Values[0] = 0;
+        payload.Rows.Single(r => r.Concept == "ProfitLossBeforeTax").Values[0] = 12_428;
+        seed.Statement(Rogers2026, payload);
         await SaveAsync();
 
         (await Incomes(seed.Issuer)).Should().ContainSingle();

@@ -310,10 +310,12 @@ public class FinancialFactRepository : BaseRepository<FinancialFact>
                     count(*) FILTER (WHERE b.is_between AND b.is_cost) AS cost_rows,
                     count(*) FILTER (WHERE b.is_between AND b.is_charge) AS charge_rows,
                     count(*) FILTER (WHERE b.is_between AND b.is_total) AS total_rows,
-                    count(b.member) FILTER (WHERE b.is_between) AS member_rows
+                    count(b.member) FILTER (WHERE b.is_within) AS member_rows
                 FROM (
                     SELECT x.*, x.n > min(x.n) FILTER (WHERE x.is_revenue) OVER ()
-                        AND x.n < min(x.n) FILTER (WHERE x.is_pretax) OVER () AS is_between
+                        AND x.n < min(x.n) FILTER (WHERE x.is_pretax) OVER () AS is_between,
+                        x.n BETWEEN min(x.n) FILTER (WHERE x.is_revenue) OVER ()
+                            AND min(x.n) FILTER (WHERE x.is_pretax) OVER () AS is_within
                     FROM (
                         SELECT r.n, (r.v->'Values'->>k.i)::numeric AS a, (r.v->>'IsTotal')::boolean AS is_total,
                             r.v->>'PresentationContext' AS member,
@@ -332,7 +334,7 @@ public class FinancialFactRepository : BaseRepository<FinancialFact>
                 AND NOT s."IsLimitedScope" AND NOT s."IsParenthetical"
                 AND l.revenue_rows = 1 AND l.pretax_rows = 1 AND l.cost_rows = 1 AND l.charge_rows = 1
                 AND l.total_rows = 0 AND l.member_rows = 0
-                AND l.revenue - l.deducted = l.pretax
+                AND l.charge <> 0 AND l.revenue - l.deducted = l.pretax
             """;
     }
 
