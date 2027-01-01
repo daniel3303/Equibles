@@ -775,7 +775,7 @@ public sealed class BankAnnualEvidenceTests : IDisposable
             .ToDictionary(year => year.Key, year => year.MaxBy(f => f.FiledDate));
         return new BankTopLineFacts.Components(Of("NII"), Of("NONII"), [.. Of("IE"), .. Of("IEO")])
             .With(
-                new(
+                new BankTopLineFacts.ProofReading(
                     BankSumProof.None,
                     [.. recorded.Where(f => BankProvisionLines.Tags.Contains(f.Tag))]
                 )
