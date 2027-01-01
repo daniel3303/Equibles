@@ -3,12 +3,13 @@ using Microsoft.EntityFrameworkCore;
 
 namespace Equibles.Holdings.Data.Models;
 
-// Per-(stock, quarter) materialisation of the cross-sectional 13F activity that
-// powers /holdings/conviction-heat-map. Deriving these live meant scanning two
+// Per-(stock, quarter) materialisation of the cross-sectional 13F activity of a whole
+// issuer; a market-wide ranking reads StockQuarterlyRankingActivity, one row per
+// security, instead. Deriving these live meant scanning two
 // quarters of InstitutionalHolding (~3.4M rows) plus ~3.4M correlated NOT-EXISTS
 // probes for the new/sold-out filer counts — ~30s on a cache miss, holding a
 // pooled connection the whole time (#1262). This table holds the same numbers
-// (one row per stock per quarter) so the heat map reads ~6k pre-aggregated rows
+// (one row per stock per quarter) so a reader takes ~6k pre-aggregated rows
 // in quarter order instead.
 //
 // Rebuilt by HoldingsAggregateRefreshService.RebuildQuarter (drain worker), the

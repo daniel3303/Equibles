@@ -204,7 +204,8 @@ public class BankSumProofTests
             [],
             [],
             null,
-            exclusions
+            yearsFromReports: false,
+            withheld: exclusions
         );
 
         shown

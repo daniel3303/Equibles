@@ -1064,6 +1064,245 @@ public class FinancialToolsNetInterestIncomeTests : ParadeDbMcpTestBase
         fy2012Latest.Should().Contain("| Net Interest Income | $397,022,000 | USD | Reported |");
     }
 
+    [Theory]
+    [InlineData(false, false, false)]
+    [InlineData(true, false, false)]
+    [InlineData(true, true, false)]
+    [InlineData(true, true, true)]
+    public async Task GetFinancialFact_NormalizedAnnualEvidencePlacesDerivedFourthQuarters(
+        bool yearsFromReports,
+        bool hasOwnReport,
+        bool vetoedFourth
+    )
+    {
+        await SeedNormalizedYearEvidence(
+            yearsFromReports,
+            hasOwnReport,
+            vetoedFourth ? "unproved" : null
+        );
+
+        var history = await FactsSut().GetFinancialFact("NII", "net-interest-income");
+        history
+            .Should()
+            .Contain(
+                "| 2018-01-01 | 2018-12-31 | 2018 | FY | $130,000,000 | USD | 10-K | 2020-03-01 |"
+            )
+            .And.Contain("| 2018-07-01 | 2018-09-30 | 2019 | Q3 | $33,000,000 |")
+            .And.NotContain("$39,370,000");
+        if (hasOwnReport)
+            history
+                .Should()
+                .Contain(
+                    "| 2019-01-01 | 2019-12-31 | 2019 | FY | $135,276,000 (calculated) | USD | 10-K | 2020-03-01 |"
+                );
+        else
+            history.Should().NotContain("| 2019 | FY |");
+        if (!vetoedFourth && (!yearsFromReports || hasOwnReport))
+            history
+                .Should()
+                .Contain("| 2018-10-01 | 2018-12-31 | 2018 | Q4 | $35,000,000 (derived) |");
+        else
+            history.Should().NotContain("| 2018 | Q4 |");
+    }
+
+    [Theory]
+    [InlineData(false, false, false)]
+    [InlineData(true, false, false)]
+    [InlineData(true, true, false)]
+    [InlineData(true, true, true)]
+    public async Task GetFinancialFact_NormalizationKeepsTheFilingYearOfPromotedQuarters(
+        bool yearsFromReports,
+        bool hasOwnReport,
+        bool hasLabelledFourth
+    )
+    {
+        await SeedNormalizedYearEvidence(
+            yearsFromReports,
+            hasOwnReport,
+            hasLabelledFourth ? "labelled" : "calculated"
+        );
+
+        foreach (var original in new[] { false, true })
+        {
+            foreach (var form in new[] { null, "10-K" })
+            {
+                var history = await FactsSut()
+                    .GetFinancialFact(
+                        "NII",
+                        "net-interest-income",
+                        form: form,
+                        asOriginallyReported: original
+                    );
+                history
+                    .Should()
+                    .Contain("| 2018 | FY | $130,000,000 |")
+                    .And.NotContain("$39,370,000");
+                if (hasLabelledFourth)
+                    history
+                        .Should()
+                        .Contain(
+                            "| 2018-10-01 | 2018-12-31 | 2018 | Q4 | $35,000,000 | USD | 10-K | 2019-03-01 |"
+                        );
+                else if (!yearsFromReports || hasOwnReport)
+                    history
+                        .Should()
+                        .Contain(
+                            "| 2018-10-01 | 2018-12-31 | 2018 | Q4 | $33,819,000 (calculated) | USD | 10-K | 2020-03-01 |"
+                        );
+                else
+                    history.Should().NotContain("| 2018 | Q4 |");
+            }
+        }
+    }
+
+    private async Task SeedNormalizedYearEvidence(
+        bool yearsFromReports,
+        bool hasOwnReport,
+        string fourth
+    )
+    {
+        var bank = EquityIssuerSeed.Create(Ticker: "NII", Name: "Regional Bank");
+        bank.FiscalYearEndMonth = 12;
+        bank.FiscalYearEndDay = 31;
+        if (yearsFromReports)
+            bank.FiscalYearEndMonthChangedAt = DateTime.UtcNow;
+        bank.FiscalYearsFromReports.Should().Be(yearsFromReports);
+        DbContext.Add(bank);
+
+        const string nii = "InterestIncomeExpenseNet";
+        const string ie = "InterestExpense";
+        const string after = "InterestIncomeExpenseAfterProvisionForLoanLoss";
+        const string provision = "ProvisionForLoanAndLeaseLosses";
+        const string secondProvision = "ProvisionForLoanLeaseAndOtherLosses";
+        const string later = "0000900001-20-000001";
+        const string own = "0000900001-19-000001";
+        AddColumn(
+            bank,
+            "0000900001-18-000001",
+            DocumentType.TenQ,
+            "2018-05-10",
+            "2018-01-01",
+            "2018-03-31",
+            2018,
+            SecFiscalPeriod.Q1,
+            (nii, 30_000)
+        );
+        AddColumn(
+            bank,
+            "0000900001-18-000002",
+            DocumentType.TenQ,
+            "2018-08-10",
+            "2018-04-01",
+            "2018-06-30",
+            2018,
+            SecFiscalPeriod.Q2,
+            (nii, 32_000)
+        );
+        AddColumn(
+            bank,
+            "0000900001-19-000002",
+            DocumentType.TenQ,
+            "2019-11-10",
+            "2018-07-01",
+            "2018-09-30",
+            2019,
+            SecFiscalPeriod.Q3,
+            (nii, 33_000)
+        );
+        AddColumn(
+            bank,
+            later,
+            DocumentType.TenK,
+            "2020-03-01",
+            "2018-01-01",
+            "2018-12-31",
+            2018,
+            SecFiscalPeriod.FullYear,
+            (nii, 130_000)
+        );
+
+        // The recorded gross-as-net column is unproved when the second provision disagrees.
+        // Place it in the own report or the later report to exercise both directions of the guard.
+        AddColumn(
+            bank,
+            hasOwnReport ? own : later,
+            DocumentType.TenK,
+            hasOwnReport ? "2019-03-01" : "2020-03-01",
+            hasOwnReport ? "2018-01-01" : "2019-01-01",
+            hasOwnReport ? "2018-12-31" : "2019-12-31",
+            hasOwnReport ? 2018 : 2019,
+            SecFiscalPeriod.FullYear,
+            (nii, 39_370),
+            (ie, 5_551),
+            (after, 26_796),
+            (provision, 7_023),
+            (secondProvision, 7_500)
+        );
+        if (hasOwnReport)
+            AddColumn(
+                bank,
+                later,
+                DocumentType.TenK,
+                "2020-03-01",
+                "2019-01-01",
+                "2019-12-31",
+                2019,
+                SecFiscalPeriod.FullYear,
+                (nii, 157_480),
+                (ie, 22_204),
+                (after, 107_184),
+                (provision, 28_092)
+            );
+
+        if (fourth == "labelled")
+        {
+            AddColumn(
+                bank,
+                own,
+                DocumentType.TenK,
+                "2019-03-01",
+                "2018-10-01",
+                "2018-12-31",
+                2018,
+                SecFiscalPeriod.Q4,
+                (nii, 35_000)
+            );
+            AddColumn(
+                bank,
+                later,
+                DocumentType.TenK,
+                "2020-03-01",
+                "2018-10-01",
+                "2018-12-31",
+                2019,
+                SecFiscalPeriod.FullYear,
+                (nii, 35_000)
+            );
+        }
+        else if (fourth != null)
+        {
+            (string Tag, decimal Thousands)[] lines =
+            [
+                (nii, 39_370),
+                (ie, 5_551),
+                (after, 26_796),
+                (provision, 7_023),
+            ];
+            AddColumn(
+                bank,
+                later,
+                DocumentType.TenK,
+                "2020-03-01",
+                "2018-10-01",
+                "2018-12-31",
+                2019,
+                SecFiscalPeriod.FullYear,
+                fourth == "unproved" ? [.. lines, (secondProvision, 7_500)] : lines
+            );
+        }
+        await DbContext.SaveChangesAsync();
+    }
+
     [Fact]
     public async Task RawRepositoryRead_MistaggedNetInterest_ReturnsUntouchedAsFiledValues()
     {
