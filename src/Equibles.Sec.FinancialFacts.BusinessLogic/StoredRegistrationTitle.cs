@@ -21,4 +21,14 @@ public static class StoredRegistrationTitle
     /// <summary>The same for the title selected for a line; none names no kind.</summary>
     public static ListedSecurityType Classify(UsLineTitle line) =>
         line == null ? ListedSecurityType.Other : Classify(line.Title, line.IsReadInFull);
+
+    /// <summary>
+    /// Whether a stored title can still represent a competing common class when summing insider holdings.
+    /// A newer, incomplete cover can leave a previously classified common title with an open kind.
+    /// </summary>
+    public static bool MayNameCommonClass(ListedSecurityType kind, string title) =>
+        kind == ListedSecurityType.CommonShares
+        || BareCommonTitle.Is(title)
+        || kind == ListedSecurityType.Other
+            && ListedSecurityClassifier.Classify(title) == ListedSecurityType.CommonShares;
 }

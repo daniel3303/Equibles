@@ -848,10 +848,9 @@ public class StockOwnershipReader
     private async Task<bool> IsMultiClass(EquityIssuer stock, CancellationToken cancellationToken)
     {
         var registeredClasses = stock.Securities.Count(security =>
-            (
-                security.RegistrationType == ListedSecurityType.CommonShares
-                || ListedSecurityClassifier.Classify(security.RegistrationTitle)
-                    == ListedSecurityType.CommonShares
+            StoredRegistrationTitle.MayNameCommonClass(
+                security.RegistrationType,
+                security.RegistrationTitle
             )
             && security.Listings.Any(listing => listing.MarketCountryCode == "US" && listing.Active)
         );

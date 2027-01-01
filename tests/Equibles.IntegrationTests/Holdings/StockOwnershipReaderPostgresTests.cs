@@ -33,6 +33,7 @@ using Equibles.Sec.FinancialFacts.HostedService.Services;
 using Equibles.Sec.FinancialFacts.Repositories;
 using Equibles.Sec.HostedService.Services;
 using Equibles.Sec.Repositories;
+using FluentAssertions.Execution;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Caching.Memory;
@@ -360,8 +361,13 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
 
     // A whole title whose kind is open, because the newer row under its symbol is an unproven "Common", still names a
     // possible class.
-    [Fact]
-    public async Task ClassWhoseWholeTitleIsInDoubt_KeepsInsidersUnsummed()
+    [Theory]
+    [InlineData(ListedSecurityType.Other, false)]
+    [InlineData(ListedSecurityType.PreferredShares, true)]
+    public async Task ClassWhoseWholeTitleIsInDoubt_RespectsTheStoredKind(
+        ListedSecurityType kind,
+        bool summed
+    )
     {
         AddCoverCount(DbContext);
         Equibles.TestSupport.EquityIssuerSeed.SetSecondaryTickers(_nvda, ["NVDAB"]);
@@ -369,7 +375,7 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
         main.RegistrationType = ListedSecurityType.CommonShares;
         main.RegistrationTitle = "Class A Common Stock";
         var classB = _nvda.Securities.Single(security => security.Id != main.Id);
-        classB.RegistrationType = ListedSecurityType.CommonShares;
+        classB.RegistrationType = kind;
         classB.RegistrationTitle = "Class B Common Stock";
         classB.Listings.Single().Active = true;
         DbContext.Add(classB);
@@ -385,11 +391,8 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
         );
         await DbContext.SaveChangesAsync();
 
-        (await RegistrationTypeRestamp.Apply(DbContext)).Should().Be(1);
-
-        await DbContext.Entry(classB).ReloadAsync();
-        classB.RegistrationType.Should().Be(ListedSecurityType.Other);
-        await AssertInsidersSummed(false);
+        using var assertions = new AssertionScope();
+        await AssertInsidersSummed(summed);
     }
 
     private async Task AssertInsidersSummed(bool summed)

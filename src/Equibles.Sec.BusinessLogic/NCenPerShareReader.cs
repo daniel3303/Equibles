@@ -178,10 +178,15 @@ public class NCenPerShareReader(
             var savedBare = BareCommonTitle.Is(line.RegistrationTitle);
             var rows = bySymbol[symbol];
             var bare = savedBare || rows.Any(row => BareCommonTitle.Is(row.Title));
+            var title = selected.GetValueOrDefault(line.Id);
             var staleType =
-                bare
-                && line.RegistrationTitle != null
-                && line.RegistrationType == ListedSecurityType.Other;
+                line.RegistrationType == ListedSecurityType.Other
+                && (
+                    savedBare
+                    || BareCommonTitle.Is(title?.Title)
+                    && ListedSecurityClassifier.Classify(line.RegistrationTitle)
+                        == ListedSecurityType.CommonShares
+                );
             if (
                 !staleType && ContradictsCommon(line.RegistrationType)
                 || ContradictsCommon(line.RegistrationTitle)
@@ -192,13 +197,12 @@ public class NCenPerShareReader(
                 .Any(other => other.EquitySecurityId != line.EquitySecurityId && other.Active);
             // "Other" can be what is left while the title is unresolved. It still vetoes
             // this line, but cannot rule out a competing class until then.
-            var title = selected[line.Id];
             if (
                 bare
                 && (
                     staleType
                     || rows.Count() != 1
-                    || title.RegistrationId == null
+                    || title?.RegistrationId == null
                     || !title.IsReadInFull
                 )
             )

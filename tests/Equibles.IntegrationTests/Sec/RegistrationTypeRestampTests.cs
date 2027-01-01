@@ -418,6 +418,7 @@ public class RegistrationTypeRestampTests : ParadeDbMcpTestBase
     [InlineData("Common Stock, no par value", ListedSecurityType.CommonShares, false)]
     [InlineData("Common Stock, no par value", ListedSecurityType.CommonShares, true)]
     [InlineData("Common Units", ListedSecurityType.Units, true)]
+    [InlineData("Common Units", ListedSecurityType.Units, false)]
     public async Task Apply_WholeStoredTitle_YieldsToANewerUnprovenCommon(
         string stored,
         ListedSecurityType kind,
@@ -453,7 +454,7 @@ public class RegistrationTypeRestampTests : ParadeDbMcpTestBase
         (await RegistrationTypeRestamp.Apply(DbContext)).Should().Be(1);
         (await RegistrationTypeRestamp.Apply(DbContext)).Should().Be(0);
         var security = await securities.SingleAsync();
-        security.RegistrationType.Should().Be(kind);
+        security.RegistrationType.Should().Be(rowGoes ? kind : ListedSecurityType.CommonShares);
         security.RegistrationTitle.Should().Be(stored);
     }
 

@@ -131,7 +131,8 @@ internal static class StockHolderSignalsInputsLoader
     private static async Task<HashSet<Guid>> MultiClassIssuers(
         EquiblesFinancialDbContext dbContext,
         CancellationToken cancellationToken
-    ) => (
+    ) =>
+        (
             await dbContext
                 .Set<EquitySecurity>()
                 .AsNoTracking()
@@ -139,6 +140,10 @@ internal static class StockHolderSignalsInputsLoader
                     (
                         security.RegistrationType == ListedSecurityType.CommonShares
                         || security.RegistrationTitle != null
+                        && (
+                            security.RegistrationType == ListedSecurityType.Other
+                            || security.RegistrationTitle.Trim().ToLower() == "common"
+                        )
                     )
                     && security.Listings.Any(listing =>
                         listing.MarketCountryCode == "US" && listing.Active
@@ -151,7 +156,16 @@ internal static class StockHolderSignalsInputsLoader
                     security.RegistrationTitle,
                 })
                 .ToListAsync(cancellationToken)
-        ).Where(security => security.RegistrationType == ListedSecurityType.CommonShares || ListedSecurityClassifier.Classify(security.RegistrationTitle) == ListedSecurityType.CommonShares).GroupBy(security => security.EquityIssuerId).Where(group => group.Count() > 1).Select(group => group.Key).ToHashSet();
+        ).Where(security =>
+                StoredRegistrationTitle.MayNameCommonClass(
+                    security.RegistrationType,
+                    security.RegistrationTitle
+                )
+            )
+            .GroupBy(security => security.EquityIssuerId)
+            .Where(group => group.Count() > 1)
+            .Select(group => group.Key)
+            .ToHashSet();
 
     // Each issuer's effective splits on its primary series dated in the window up to the quarter
     // end, so counts dated earlier restate onto the quarter's basis.
