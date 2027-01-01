@@ -176,15 +176,35 @@ internal sealed class BankAnnualBasis(
     }
 
     /// <summary>
-    /// Whether the report's interest line is one amount before and after the loan-loss provision, so that a net total is
-    /// one after the provision too.
+    /// Whether the report's interest line is one amount before and after the loan-loss provision, so that the net total
+    /// equals one after it. That is no proof that there was no provision (<see cref="StatesNoProvision"/>).
     /// </summary>
-    internal bool HasNoProvision(FinancialFact annual, ILookup<Column, FinancialFact> after)
+    internal bool HasEqualInterestLines(
+        FinancialFact annual,
+        ILookup<Column, FinancialFact> after
+    )
     {
         var column = new Column(annual);
-        return after[column].Any()
-            && after[column].Concat(_interest[column]).Select(f => f.Value).Distinct().Count() == 1
-            && _interest[column].Any();
+        return _interest[column].Any()
+            && after[column].Any()
+            && after[column].Concat(_interest[column]).Select(f => f.Value).Distinct().Count() == 1;
+    }
+
+    /// <summary>
+    /// Whether the report files the year's loan-loss provision, and at zero under every tag it files one. A report without
+    /// a provision line says nothing of it.
+    /// </summary>
+    /// <param name="provisions">The provisions themselves.</param>
+    internal static bool StatesNoProvision(
+        FinancialFact annual,
+        ILookup<Column, FinancialFact> after,
+        ILookup<Column, FinancialFact> provisions
+    )
+    {
+        var column = new Column(annual);
+        return after[column].FirstOrDefault() is { } line
+            && Single(provisions[column], line) == 0m
+            && IsOneDocument([line, .. provisions[column]]);
     }
 
     /// <summary>
