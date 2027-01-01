@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using Equibles.CommonStocks.Data;
 using Equibles.CommonStocks.Repositories;
 using Equibles.CorporateActions.Data;
@@ -404,10 +405,11 @@ public sealed class BankAnnualEvidenceTests : IDisposable
 
     private const string AfterProvision = "after interest expense and loan-loss provision";
 
-    // First Horizon's reports with another provision than their lines make. Such a report does not settle that its total is
-    // the line after the provision, so the total stays as tagged, on a measure of its own.
-    private static readonly string UnsettledProvision = RecordedBankQuarters.FirstHorizon.Replace(
-        "PROV2=",
+    // First Horizon's reports with another provision than their lines make, where they state one at all. Such a report does
+    // not settle that its total is the line after the provision, so the total stays as tagged, on a measure of its own.
+    private static readonly string UnsettledProvision = Regex.Replace(
+        RecordedBankQuarters.FirstHorizon,
+        "PROV2=(?=[1-9])",
         "PROV2=9"
     );
 
@@ -547,6 +549,115 @@ public sealed class BankAnnualEvidenceTests : IDisposable
         rows[2023].FiveYearChangeRefusal.Should().Be(ChangeRefusal.BankRevenueBasisChanged);
     }
 
+    // Its provision misses the lines by one, so the tagged total stays.
+    private const string AfterAlone =
+        "0000000001-22-000001 10-K 2022-03-05 2021-01-01 2021-12-31 2021 FY REV=760 NII=700 NONII=100 IE=50 AFTER=660 PROV=41\n";
+
+    // The history holds no second measure. The other year still proves none, and a total after the provision is one that
+    // few banks state, so nothing says that the two go together.
+    [Theory]
+    [InlineData("2022-01-01 2022-12-31 2022 FY REV=820 NII=700")]
+    [InlineData("2020-01-01 2020-12-31 2020 FY REV=820 NII=700")]
+    public void Compare_ATotalAfterTheProvisionBesideAnUnprovenOne_IsUnconfirmed(string other)
+    {
+        var (measures, revenue) = Measures(
+            AfterAlone + "0000000001-23-000001 10-K 2023-03-05 " + other,
+            out _
+        );
+
+        measures.Compare(revenue[0], revenue[1]).Should().Be(BankMeasureComparison.Unconfirmed);
+        measures.Compare(revenue[1], revenue[0]).Should().Be(BankMeasureComparison.Unconfirmed);
+    }
+
+    [Fact]
+    public async Task AnUnprovenYearAfterATotalAfterTheProvision_ShowsNoGrowthAndNamesTheMeasure()
+    {
+        await Seed(
+            AfterAlone
+                + "0000000001-23-000001 10-K 2023-03-05 2022-01-01 2022-12-31 2022 FY REV=820 NII=700"
+        );
+
+        (await Years())[2022]
+            .YearChangeRefusal.Should()
+            .Be(ChangeRefusal.BankRevenueBasisUnconfirmed);
+        (await Text())
+            .Should()
+            .Contain(
+                "on one basis, before interest expense, after it, or after the loan-loss provision as well"
+            );
+    }
+
+    // 700 + 100 + 50 is before interest expense.
+    [Theory]
+    [InlineData(
+        "REV=760 NII=700 NONII=100 IE=50 AFTER=660 PROV=40",
+        "REV=850 NII=700 NONII=100 IE=50 AFTER=660 PROV=40"
+    )]
+    [InlineData(
+        "REV=850 NII=700 NONII=100 IE=50 AFTER=660 PROV=40",
+        "REV=760 NII=700 NONII=100 IE=50 AFTER=660 PROV=40"
+    )]
+    public void Compare_ATotalAfterTheProvisionBesideOneBeforeInterestExpense_IsAChange(
+        string first,
+        string second
+    )
+    {
+        var (measures, _) = Measures(
+            $"""
+            0000000001-22-000001 10-K 2022-03-05 2021-01-01 2021-12-31 2021 FY {first}
+            0000000001-23-000001 10-K 2023-03-05 2022-01-01 2022-12-31 2022 FY {second}
+            """,
+            out var years
+        );
+
+        measures.Compare(years[2022], years[2021]).Should().Be(BankMeasureComparison.Changed);
+    }
+
+    // Equal interest lines before and after the provision say nothing by themselves: one recorded report states no
+    // provision beside them, and BOK Financial's for 2014 states 858 thousand under one tag and zero under another. Only an
+    // undisputed zero of the same report makes the net total one after the provision too.
+    [Theory]
+    [InlineData("NII=700 AFTER=700 PROV=0", "after interest expense, no loan-loss provision", true)]
+    [InlineData(
+        "NII=700 AFTER=700 PROV=0 PROV2=0",
+        "after interest expense, no loan-loss provision",
+        true
+    )]
+    [InlineData("NII=700 AFTER=700", "after interest expense", false)]
+    [InlineData("NII=700 AFTER=700 PROV=1 PROV2=0", "after interest expense", false)]
+    [InlineData("NII=700 AFTER=700 PROV=0 PROV=1", "after interest expense", false)]
+    public async Task ANetTotal_IsAfterTheProvisionTooOnlyWhereItsReportStatesAZeroOne(
+        string lines,
+        string label,
+        bool isBoth
+    )
+    {
+        await Seed(
+            AfterAlone
+                + $"0000000001-23-000001 10-K 2023-03-05 2022-01-01 2022-12-31 2022 FY REV=800 NONII=100 IE=50 {lines}"
+        );
+
+        var row = (await Years())[2022];
+
+        row.RevenueMeasure.Should().Be(label);
+        row.YearChangeRefusal.Should().Be(isBoth ? null : ChangeRefusal.BankRevenueBasisChanged);
+    }
+
+    // No net interest line anywhere in the history, and a year whose total is every measure at once.
+    [Theory]
+    [InlineData("REV=760 AFTER=660 NONII=100", AfterProvision)]
+    [InlineData(
+        "REV=800 NII=700 NONII=100 IE=0 AFTER=700 PROV=0",
+        "after interest expense, no loan-loss provision"
+    )]
+    [InlineData("REV=800 NII=700 NONII=100 IE=0", null)]
+    public async Task AYearlyRow_IsLabelledByWhatItsReportStates(string lines, string label)
+    {
+        await Seed("0000000001-22-000001 10-K 2022-03-05 2021-01-01 2021-12-31 2021 FY " + lines);
+
+        (await Years())[2021].RevenueMeasure.Should().Be(label);
+    }
+
     // One thousand off is no proof of any measure.
     [Fact]
     public async Task ATotalThatOnlyComesNearTheLineAfterTheProvision_StaysUnconfirmed()
@@ -666,7 +777,7 @@ public sealed class BankAnnualEvidenceTests : IDisposable
             .With(
                 new(
                     BankSumProof.None,
-                    [.. Of("AFTER").Select(f => (BankProvisionLines.AfterProvisionTag, f))]
+                    [.. recorded.Where(f => BankProvisionLines.Tags.Contains(f.Tag))]
                 )
             )
             .ReadAnnualMeasures(

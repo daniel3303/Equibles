@@ -254,7 +254,7 @@ public class FinancialFactsTools
         )]
             bool asOriginallyReported = false,
         [Description(
-            "'FY', 'Q1' to 'Q4', or 'H1'/'H2' where the company reported half-years. For additive income and cash-flow lines, a missing fourth quarter or second half is shown as (derived) when one compatible set of figures supports the year and its earlier quarters or first half; form-filtered and originally reported reads show filed figures only"
+            "'FY', 'Q1' to 'Q4', or 'H1'/'H2' where the company reported half-years. A quarterly reporter's year-end balance answers 'Q4' too. For additive income and cash-flow lines, a missing fourth quarter or second half is shown as (derived) when one compatible set of figures supports the year and its earlier quarters or first half; form-filtered and originally reported reads show filed figures only"
         )]
             string fiscalPeriod = null
     )
@@ -855,6 +855,20 @@ public class FinancialFactsTools
                     picked = BalancesAtEndOf(periodFilter.Value, picked);
                     notedRows = BalancesAtEndOf(periodFilter.Value, notedRows);
                 }
+                else if (
+                    periodFilter == SecFiscalPeriod.Q4
+                    && FinancialConceptAliases.IsInstant(concept)
+                )
+                    picked = WithFourthQuarterBalances(
+                        picked,
+                        await QuarterlyBalanceDates.Load(issuerFacts),
+                        PickInstantRows(
+                            facts.FindAll(f => f.FiscalPeriod == SecFiscalPeriod.Q4),
+                            conceptPriority,
+                            asOriginallyReported,
+                            formFilter
+                        )
+                    );
                 else
                     picked = [.. picked, .. halfYears];
                 var aliasLatestPeriodEnd =
@@ -1073,7 +1087,7 @@ public class FinancialFactsTools
                     facts
                 )
                 {
-                    AnnualMeasures = bank is { StatesBothParts: true }
+                    AnnualMeasures = bank is { StatesAnnualMeasures: true }
                         ? bank.ReadAnnualMeasures(
                             conceptsById,
                             filedFacts,
@@ -1132,17 +1146,20 @@ public class FinancialFactsTools
                     table += $"\n_{note}_\n";
                     notes.Add(note);
                 }
+                var hasAfterProvision = picked.Exists(f =>
+                    changeRefusals.AnnualMeasures?.BasisOf(f) == BankRevenueBasis.AfterProvision
+                );
                 NoteRefusal(
                     ChangeRefusal.BankRevenueBasisChanged,
-                    picked.Exists(f =>
-                        changeRefusals.AnnualMeasures?.BasisOf(f) == BankRevenueBasis.AfterProvision
-                    )
+                    hasAfterProvision
                         ? "Growth comparisons are withheld between annual revenue on different bases: before interest expense, after it, or after the loan-loss provision as well."
                         : "Growth comparisons are withheld between annual revenue before and after interest expense."
                 );
                 NoteRefusal(
                     ChangeRefusal.BankRevenueBasisUnconfirmed,
-                    "Growth comparisons are withheld where the filings do not confirm that both years state revenue on one basis, before or after interest expense."
+                    hasAfterProvision
+                        ? "Growth comparisons are withheld where the filings do not confirm that both years state revenue on one basis, before interest expense, after it, or after the loan-loss provision as well."
+                        : "Growth comparisons are withheld where the filings do not confirm that both years state revenue on one basis, before or after interest expense."
                 );
                 table += DepreciationFootnotes(shown, notes);
                 var shownStandIns = AnchoredStandIns
@@ -1476,6 +1493,29 @@ public class FinancialFactsTools
             )
             .Select(f => f.Restamped(f.FiscalYear, halfYear))
             .ToList();
+
+    // The rows with each fourth quarter's balance settled (QuarterlyBalanceDates), for a read of that quarter alone.
+    // A balance filed as the quarter's own can share its date with the year's, whose stamp the picked row then carries.
+    private static List<FinancialFact> WithFourthQuarterBalances(
+        IReadOnlyCollection<FinancialFact> picked,
+        IReadOnlyDictionary<(Guid Issuer, int Year), DateOnly> closes,
+        IReadOnlyCollection<FinancialFact> filedFourthQuarters
+    )
+    {
+        var filed = filedFourthQuarters.ToDictionary(f => (f.FiscalYear, f.PeriodEnd));
+        var rows = picked
+            .Select(f => filed.GetValueOrDefault((f.FiscalYear, f.PeriodEnd)) ?? f)
+            .ToList();
+        var quarters = QuarterlyBalanceDates.FourthQuarterBalances(rows, closes);
+        var dates = quarters.Select(f => f.PeriodEnd).ToHashSet();
+        return
+        [
+            .. rows.Where(f =>
+                f.FiscalPeriod != SecFiscalPeriod.Q4 && !dates.Contains(f.PeriodEnd)
+            ),
+            .. quarters,
+        ];
+    }
 
     // A balance or share count is one row per as-of date, so a cover-page count and the quarter-end
     // balance-sheet count both publish. The date and fiscal-period filters then apply to the rows.
@@ -2164,17 +2204,20 @@ public class FinancialFactsTools
         );
     }
 
-    // Null where the year has no interest expense, so that its total is both, and for anything but a bank's year.
+    // Null for a year without interest expense, whose total is the same before and after it, and for anything but a bank's
+    // year.
     private static string MeasureLabel(BankAnnualMeasures measures, FinancialFact row) =>
-        measures == null || row.FiscalPeriod != SecFiscalPeriod.FullYear || measures.IsEither(row)
+        measures == null || row.FiscalPeriod != SecFiscalPeriod.FullYear
             ? null
             : measures.BasisOf(row) switch
             {
-                BankRevenueBasis.Net when measures.IsAfterProvision(row) =>
+                BankRevenueBasis.AfterProvision => "after interest expense and loan-loss provision",
+                // A filed provision of zero is worth saying, also in a year without interest expense.
+                _ when measures.IsAfterProvision(row) =>
                     "after interest expense, no loan-loss provision",
+                _ when measures.IsEither(row) => null,
                 BankRevenueBasis.Net => "after interest expense",
                 BankRevenueBasis.BeforeInterest => "before interest expense",
-                BankRevenueBasis.AfterProvision => "after interest expense and loan-loss provision",
                 _ => "unconfirmed",
             };
 

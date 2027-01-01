@@ -1,0 +1,11 @@
+@using System.Globalization
+@using Equibles.Web.ViewModels.Holdings
+@model (string Action, QuarterlySelectionViewModel Quarter)
+@if (Model.Quarter.PendingDate is { } pending) {
+    <div class="text-sm text-base-content/60 mb-4" data-testid="pending-quarter">
+        The ranking for @pending.ToString("MMM dd, yyyy", CultureInfo.InvariantCulture) is not computed yet: the quarter's first 13Fs have only just arrived.
+        @if (Model.Quarter.IsPendingSelected && Model.Quarter.AvailableDates.Count > 0) {
+            <a asp-action="@Model.Action" class="link">See the newest quarter available</a>
+        }
+    </div>
+}

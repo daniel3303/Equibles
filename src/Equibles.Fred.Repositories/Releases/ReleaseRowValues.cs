@@ -6,5 +6,7 @@ public sealed record ReleaseRowValues(
     IReadOnlyList<ReleaseReading> Readings
 )
 {
+    public IReadOnlyList<ReleaseForwardFigure> ForwardFigures { get; init; } = [];
+
     public ReleaseReading Headline => Readings.FirstOrDefault(reading => reading.IsHeadline);
 }

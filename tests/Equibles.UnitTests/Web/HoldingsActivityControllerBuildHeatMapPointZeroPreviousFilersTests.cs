@@ -1,5 +1,6 @@
 using System.Reflection;
-using Equibles.Holdings.Data.Models;
+using Equibles.Holdings.BusinessLogic;
+using Equibles.Holdings.Repositories.Models;
 using Equibles.Web.Controllers;
 using Equibles.Web.ViewModels.Holdings;
 
@@ -15,31 +16,31 @@ public class HoldingsActivityControllerBuildHeatMapPointZeroPreviousFilersTests
     [Fact]
     public void BuildHeatMapPoint_ZeroPreviousFilersWithSoldOuts_RetentionIsZeroNotNegativeInfinity()
     {
-        var controllerType = typeof(HoldingsActivityController);
-        var stockLabelType = controllerType.GetNestedType("StockLabel", BindingFlags.NonPublic);
-        var iDictType = typeof(IDictionary<,>).MakeGenericType(typeof(Guid), stockLabelType!);
-        var dictType = typeof(Dictionary<,>).MakeGenericType(typeof(Guid), stockLabelType!);
-        var stocks = Activator.CreateInstance(dictType);
-
-        var method = controllerType.GetMethod(
+        var method = typeof(HoldingsActivityController).GetMethod(
             "BuildHeatMapPoint",
-            BindingFlags.NonPublic | BindingFlags.Static,
-            binder: null,
-            types: [typeof(StockQuarterlyActivity), typeof(int), iDictType],
-            modifiers: null
+            BindingFlags.NonPublic | BindingFlags.Static
         );
 
-        var activity = new StockQuarterlyActivity
+        var activity = new MarketWideStockActivity
         {
-            EquityIssuerId = Guid.NewGuid(),
+            CommonStockId = Guid.NewGuid(),
             CurrentFilerCount = 10,
             PreviousFilerCount = 0,
-            NewFilerCount = 10,
-            SoldOutFilerCount = 5,
             CurrentValue = 1_000_000,
         };
 
-        var point = (HeatMapPoint)method!.Invoke(null, [activity, 1000, stocks]);
+        var churn = new MarketWideStockChurn
+        {
+            CommonStockId = activity.CommonStockId,
+            NewFilerCount = 10,
+            SoldOutFilerCount = 5,
+        };
+
+        var point = (HeatMapPoint)
+            method!.Invoke(
+                null,
+                [activity, churn, 1000, new Dictionary<RankedSecurity, RankedSecurityLabel>()]
+            );
 
         point.RetentionPct.Should().Be(0.0);
     }

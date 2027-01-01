@@ -64,6 +64,15 @@ public static class BankTopLineFacts
         /// <summary>Whether the issuer states both parts of the sum, so that revenue can read it at all.</summary>
         public bool StatesBothParts => NetInterestIncome.Count > 0 && NoninterestIncome.Count > 0;
 
+        /// <summary>
+        /// Whether the issuer states the lines of some yearly measure (<see cref="ReadAnnualMeasures"/>): both parts of the
+        /// sum, or noninterest income beside an interest line that is already after the loan-loss provision.
+        /// </summary>
+        public bool StatesAnnualMeasures =>
+            StatesBothParts
+            || NoninterestIncome.Count > 0
+                && ProvisionLines.Any(line => line.Tag == BankProvisionLines.AfterProvisionTag);
+
         /// <summary>What the filings' other lines prove of the sums.</summary>
         public BankSumProof Proof { get; private init; } = BankSumProof.None;
 
@@ -155,11 +164,7 @@ public static class BankTopLineFacts
                 NetInterestIncome,
                 NoninterestIncome,
                 InterestExpense,
-                [
-                    .. ProvisionLines
-                        .Where(line => line.Tag == BankProvisionLines.AfterProvisionTag)
-                        .Select(line => line.Fact),
-                ],
+                ProvisionLines,
                 Proof,
                 Judge(concepts, revenue, asOriginallyReported),
                 concepts,

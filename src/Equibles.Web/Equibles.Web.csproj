@@ -47,6 +47,7 @@
     <ProjectReference Include="..\Equibles.Errors.Repositories\Equibles.Errors.Repositories.csproj" />
     <ProjectReference Include="..\Equibles.Media.Repositories\Equibles.Media.Repositories.csproj" />
     <ProjectReference Include="..\Equibles.Migrations\Equibles.Migrations.csproj" />
+    <ProjectReference Include="..\Equibles.Mcp\Equibles.Mcp.csproj" />
     <ProjectReference Include="..\Equibles.Plugins\Equibles.Plugins.csproj" />
     <ProjectReference Include="..\Equibles.Search\Equibles.Search.csproj" />
     <ProjectReference Include="..\Equibles.Search.Abstractions\Equibles.Search.Abstractions.csproj" />
