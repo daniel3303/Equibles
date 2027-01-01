@@ -812,16 +812,16 @@ public class InsiderFilingReprocessManager
             "application/gzip"
         );
 
-        if (filing == null)
-        {
-            filing = new InsiderFiling { AccessionNumber = accession };
-            _filingRepository.Add(filing);
-        }
+        var isNew = filing == null;
+        filing ??= new InsiderFiling { AccessionNumber = accession };
         filing.FilingForm = filingForm;
         filing.Content = file;
         filing.UncompressedSize = rawBytes.Length;
         filing.CaptureStatus = InsiderFilingCaptureStatus.Captured;
         InsiderFilingParser.StampHoldingAttribution(filing, root);
+        // Added once its file is attached: a file attached to a tracked row is taken for a stored one.
+        if (isNew)
+            _filingRepository.Add(filing);
     }
 
     private void RecordFailure(

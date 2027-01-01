@@ -302,6 +302,17 @@ public static class InsiderHoldings
         List<StockSplit> splits
     )
     {
+        var direct = balances
+            .Where(balance => balance.IsDirect)
+            .ToLookup(balance => balance.Shares);
+        // An unnamed vehicle whose balance another person reports directly ("By Spouse") is theirs to
+        // keep current: once its reporter drops it, their own reports say what it holds.
+        bool IsAnothersOwn(InsiderHoldingBalance balance) =>
+            !balance.IsDirect
+            && balance.Holder == null
+            && balance.Shares > 0
+            && Near(direct, balance.Shares).Any(other => other.Owner != balance.Owner);
+
         foreach (var person in balances.GroupBy(balance => balance.Owner))
         {
             var reports = person.ToList();
@@ -311,7 +322,10 @@ public static class InsiderHoldings
                 .Select(lane => lane.GroupBy(balance => balance.Filing).MaxBy(filing => filing.Key))
                 .Where(closing =>
                     closing.Key == newest
-                    || !IsReplaced(closing.ToList(), closing.Key, reports, splits)
+                    || (
+                        !closing.Any(IsAnothersOwn)
+                        && !IsReplaced(closing.ToList(), closing.Key, reports, splits)
+                    )
                 );
             foreach (var balance in closings.SelectMany(closing => closing))
                 yield return balance;

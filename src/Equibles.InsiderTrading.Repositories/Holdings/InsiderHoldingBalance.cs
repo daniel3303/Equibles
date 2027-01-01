@@ -35,12 +35,15 @@ internal sealed class InsiderHoldingBalance
 
     /// <summary>
     /// What a later filing by the same person restates: the direct balance, or one vehicle as
-    /// stated. Every balance known by its notes alone shares one, since a note's wording changes.
+    /// stated, whatever spaces a filer leaves out. Every balance known by its notes alone shares one,
+    /// since a note's wording changes.
     /// </summary>
     public (string Owner, bool Direct, string Vehicle) Lane =>
         (
             Owner,
             IsDirect,
-            InsiderHolderNames.PointsAtNotes(Vehicle) ? InsiderHoldings.NotedVehicle : Vehicle
+            InsiderHolderNames.PointsAtNotes(Vehicle)
+                ? InsiderHoldings.NotedVehicle
+                : Vehicle.Replace(" ", "")
         );
 }

@@ -203,6 +203,49 @@ public class InsiderHoldingsTests
     }
 
     [Fact]
+    public void Count_ANewerFilingLeavesOutTheSpouseWhoReportsToo_CountsTheSpousesOwnReport()
+    {
+        // Krystal Biotech: each spouse reports; the later filing drops the "By Spouse" line.
+        var count = Count(
+            Filing("1", "Krishnan Suma", "2026-02-27", Direct(1_428_155)),
+            Filing(
+                "2",
+                "Krishnan Krish S",
+                "2026-02-27",
+                Direct(1_500_253),
+                Indirect("By Spouse", 1_428_155)
+            ),
+            Filing("2", "Krishnan Krish S", "2026-09-04", Direct(1_347_543).Sold(152_710)),
+            Filing("1", "Krishnan Suma", "2026-09-04", Direct(1_302_145).Sold(126_010))
+        );
+
+        count.Should().Be(new InsiderHoldingsCount(2_649_688, 2_649_688));
+    }
+
+    [Fact]
+    public void Count_AVehicleIsLaterFiledWithoutItsSpaces_IsTheSameVehicle()
+    {
+        // AtaiBeckley: the vehicle's whole block left under the run-together name.
+        var count = Count(
+            Filing(
+                "1",
+                "Angermayer Christian",
+                "2026-04-10",
+                Direct(0),
+                Indirect("By Apeiron Investment Group Ltd.", 53_412_414)
+            ),
+            Filing(
+                "1",
+                "Angermayer Christian",
+                "2026-09-14",
+                Indirect("By ApeironInvestmentGroupLtd", 0).Sold(55_211_716)
+            )
+        );
+
+        count.Shares.Should().Be(0);
+    }
+
+    [Fact]
     public void Count_ANewerFilingMovesAVehicleToAnotherName_CountsOnlyTheNewName()
     {
         // P.A.M. Transport: the trust is spelled another way and bought the other trust's shares.
