@@ -1,14 +1,16 @@
 using Equibles.CommonStocks.Data.Models;
 using Equibles.Holdings.HostedService.Services.Signals;
 using Equibles.InsiderTrading.Data.Models;
+using Equibles.InsiderTrading.Repositories.Holdings.Models;
 using Equibles.IntegrationTests.Helpers;
 
 namespace Equibles.IntegrationTests.Holdings;
 
 /// <summary>
 /// Insiders' shares as of a quarter end, read on the production context shape (Postgres with
-/// lazy-loading proxies, which validate every type a raw SQL query materialises): each insider's
-/// newest filing by the date counts at its closing balance, a stale insider and a 13F filer do not.
+/// lazy-loading proxies): each insider's newest filing known by the date counts at its closing
+/// balance, a stale insider and a 13F filer do not, and the signers and notes stored on a filing
+/// join two insiders' reports of one holding.
 /// </summary>
 [Collection(ParadeDbCollection.Name)]
 public class InsiderSharesAsOfLoaderTests : IAsyncLifetime
@@ -34,6 +36,8 @@ public class InsiderSharesAsOfLoaderTests : IAsyncLifetime
             Row(chief, new DateOnly(2025, 6, 2), "0001197649-25-000001", ownedAfter: 900_000),
             Row(chief, new DateOnly(2026, 2, 10), "0001197649-26-000001", ownedAfter: 1_000_000),
             Row(chief, new DateOnly(2026, 4, 15), "0001197649-26-000002", ownedAfter: 1_200_000),
+            // Traded inside the quarter, filed after it: not known on its last day.
+            Row(chief, new DateOnly(2026, 3, 30), "0001197649-26-000003", ownedAfter: 1_100_000),
             // Silent for more than two years before the quarter end.
             Row(stale, new DateOnly(2023, 12, 1), "0001000001-23-000001", ownedAfter: 50_000),
             // An insider that files 13F books is an institution, not float.
@@ -53,12 +57,66 @@ public class InsiderSharesAsOfLoaderTests : IAsyncLifetime
             context,
             Quarter,
             [_issuer.Id],
-            new HashSet<string> { "315066" },
+            new Dictionary<string, string> { ["315066"] = "Owner 0000315066" },
             new Dictionary<Guid, List<Equibles.CorporateActions.Data.Models.StockSplit>>(),
             CancellationToken.None
         );
 
-        shares.Should().ContainSingle().Which.Value.Should().Be(1_000_000);
+        shares
+            .Should()
+            .ContainSingle()
+            .Which.Value.Should()
+            .Be(new InsiderHoldingsCount(1_000_000, 1_000_000));
+    }
+
+    [Fact]
+    public async Task Load_StoredSignersAndNotesNameTheHolder_CountsTheBlockOnce()
+    {
+        await using (var seed = _fixture.CreateDbContext())
+        {
+            var fund = Owner("0002048403");
+            var manager = Owner("0001512762");
+            seed.AddRange(fund, manager);
+            var reported = Row(
+                manager,
+                new DateOnly(2026, 2, 2),
+                "0001512762-26-000001",
+                ownedAfter: 5_000_000
+            );
+            reported.OwnershipNature = OwnershipNature.Indirect;
+            reported.NatureOfOwnership = "See footnote";
+            reported.OwnershipNatureFootnoteIds = ["F1"];
+            seed.AddRange(
+                Row(fund, new DateOnly(2026, 2, 2), "0002048403-26-000001", ownedAfter: 5_000_000),
+                reported,
+                new InsiderFiling
+                {
+                    AccessionNumber = "0001512762-26-000001",
+                    ReportingOwners =
+                    [
+                        new InsiderFilingOwner { Cik = "1512762", Name = "Invus Global" },
+                        new InsiderFilingOwner { Cik = "2048403", Name = "Artal Participations SA" },
+                    ],
+                    HoldingNotes = new Dictionary<string, string>
+                    {
+                        ["F1"] = "Directly held by Artal Participations S.A.",
+                    },
+                }
+            );
+            await seed.SaveChangesAsync();
+        }
+        await using var context = _fixture.CreateDbContext();
+
+        var shares = await InsiderSharesAsOfLoader.Load(
+            context,
+            Quarter,
+            [_issuer.Id],
+            new Dictionary<string, string> { ["315066"] = "Owner 0000315066" },
+            new Dictionary<Guid, List<Equibles.CorporateActions.Data.Models.StockSplit>>(),
+            CancellationToken.None
+        );
+
+        shares[_issuer.Id].Should().Be(new InsiderHoldingsCount(6_000_000, 6_000_000));
     }
 
     private static InsiderOwner Owner(string cik) =>

@@ -1,0 +1,150 @@
+using System.Globalization;
+using System.Text;
+using System.Text.RegularExpressions;
+
+namespace Equibles.InsiderTrading.Repositories.Holdings;
+
+/// <summary>
+/// Reads the names filings give record holders. Two names are one only when they are the same legal
+/// designation: case, punctuation, accents and the spelling of the legal form aside, every word must
+/// agree, so "Fund II" never meets "Fund III" or "Fund II-A".
+/// </summary>
+public static partial class InsiderHolderNames
+{
+    private static readonly (Regex Spelled, string Short)[] LegalForms =
+    [
+        (new(@"\bLIMITED LIABILITY COMPANY\b"), "LLC"),
+        (new(@"\bLIMITED PARTNERSHIP\b"), "LP"),
+        (new(@"\bINCORPORATED\b"), "INC"),
+        (new(@"\bCORPORATION\b"), "CORP"),
+        (new(@"\bCOMPANY\b"), "CO"),
+        (new(@"\bLIMITED\b"), "LTD"),
+    ];
+
+    // Words that describe a kind of holder. A vehicle made of these alone ("By Family Trust") is a
+    // different one for each insider who writes it.
+    private static readonly HashSet<string> GenericWords =
+    [
+        .. (
+            "LEGACY HERITAGE A AN AND AS BY FOR OF IN THE TO WITH OR HIS HER THEIR ITS HIM SELF MY "
+            + "TRUST TRUSTS TTEE TRUSTEE TRUSTEES COTRUSTEE CO FAMILY SPOUSE SPOUSES SPOUSAL WIFE "
+            + "WIFES HUSBAND CHILD CHILDREN CHILDRENS SON SONS DAUGHTER DAUGHTERS MINOR MINORS PARENT "
+            + "PARENTS MOTHER FATHER BROTHER SISTER SIBLING HOUSEHOLD MEMBER MEMBERS IMMEDIATE "
+            + "GRANDCHILD GRANDCHILDREN GRANDSON GRANDDAUGHTER IRA IRAS ROTH SEP KEOGH 401K PLAN PLANS "
+            + "ESOP ESPP ESPPS SAVINGS RETIREMENT PENSION PROFIT SHARING EMPLOYEE EMPLOYEES STOCK "
+            + "OWNERSHIP PURCHASE DEFERRED COMPENSATION ACCOUNT ACCOUNTS BROKERAGE LLC LP LLP INC CORP "
+            + "LTD PARTNERSHIP COMPANY ENTITY ENTITIES AFFILIATE AFFILIATES FUND FUNDS FOUNDATION "
+            + "CHARITABLE CORPORATION LIMITED REVOCABLE IRREVOCABLE LIVING GRANTOR RETAINED ANNUITY "
+            + "GRAT GRATS GST CRT CRUT GRUT ESTATE MARITAL DYNASTY GIFT TESTAMENTARY EXEMPT BENEFIT "
+            + "OWNED HELD CUSTODIAN CUSTODIAL UTMA UGMA UNDER JOINT JOINTLY TENANTS TENANCY COMMON "
+            + "COMMUNITY PROPERTY REPORTING PERSON PERSONS OWNER CONTROLLED MANAGED INDIRECT INDIRECTLY "
+            + "DIRECT DIRECTLY SHARES SHARE THROUGH VIA SEE NOTE FAMILIES DATED DTD FBO UA UTA "
+            + "INDIVIDUAL PERSONAL BENEFICIARY BENEFICIAL OTHER VARIOUS INVESTMENT INVESTMENTS II III IV"
+        ).Split(' '),
+    ];
+
+    /// <summary>Upper-case words with accents, punctuation and thousands separators removed.</summary>
+    public static string Words(string text)
+    {
+        var folded = new StringBuilder();
+        foreach (var letter in (text ?? "").ToUpperInvariant().Normalize(NormalizationForm.FormD))
+            if (CharUnicodeInfo.GetUnicodeCategory(letter) != UnicodeCategory.NonSpacingMark)
+                folded.Append(letter);
+        var joined = ThousandsSeparator()
+            .Replace(WordInnerMark().Replace(folded.ToString(), ""), "");
+        return string.Join(
+            ' ',
+            NotWord().Replace(joined, " ").Split(' ', StringSplitOptions.RemoveEmptyEntries)
+        );
+    }
+
+    /// <summary>A name or note as comparable words: legal forms shortened, a leading "the" dropped.</summary>
+    public static string Normalize(string name)
+    {
+        var words = string.Join(
+            ' ',
+            Words(StateSuffix().Replace((name ?? "").Trim(), ""))
+                .Replace("&", " AND ")
+                .Split(' ', StringSplitOptions.RemoveEmptyEntries)
+        );
+        foreach (var (spelled, shortened) in LegalForms)
+            words = spelled.Replace(words, shortened);
+        return words.StartsWith("THE ", StringComparison.Ordinal) ? words[4..] : words;
+    }
+
+    /// <summary>
+    /// The ways filings write a registered name. EDGAR registers a person last name first, while
+    /// filers write the last name last.
+    /// </summary>
+    public static IEnumerable<string> Forms(string registeredName)
+    {
+        var name = Normalize(registeredName);
+        if (name.Length == 0)
+            yield break;
+        yield return name;
+        var words = name.Split(' ');
+        if (words.Length is >= 2 and <= 4 && !Entity().IsMatch(name))
+            yield return string.Join(' ', words[1..].Append(words[0]));
+    }
+
+    /// <summary>The holder a nature of ownership names: "Held by Fund II, L.P. (1)" is "FUND II LP".</summary>
+    public static string Vehicle(string natureOfOwnership) =>
+        Leading()
+            .Replace(
+                Normalize(FootnoteMark().Replace(natureOfOwnership ?? "", "")) + " ",
+                ""
+            )
+            .Trim();
+
+    /// <summary>Whether a nature of ownership only points at the footnotes.</summary>
+    public static bool PointsAtNotes(string vehicle) => NotePointer().IsMatch(vehicle);
+
+    /// <summary>Whether a vehicle or name can identify one holder, not just a kind of holder.</summary>
+    public static bool IsSpecific(string vehicle) =>
+        !PointsAtNotes(vehicle)
+        && vehicle
+            .Split(' ', StringSplitOptions.RemoveEmptyEntries)
+            .Any(word =>
+                word.Length > 1 && !word.All(char.IsAsciiDigit) && !GenericWords.Contains(word)
+            );
+
+    /// <summary>Whether the name carries a legal form, so it is an entity's full designation.</summary>
+    public static bool HasLegalForm(string name) => LegalForm().IsMatch(name);
+
+    [GeneratedRegex("[.'’]")]
+    private static partial Regex WordInnerMark();
+
+    [GeneratedRegex("(?<=[0-9]),(?=[0-9]{3}\\b)")]
+    private static partial Regex ThousandsSeparator();
+
+    [GeneratedRegex("[^A-Z0-9&]+")]
+    private static partial Regex NotWord();
+
+    // EDGAR's state of incorporation after a name, as in "ACME CORP /DE/".
+    [GeneratedRegex("/[A-Za-z]{2,3}/?$")]
+    private static partial Regex StateSuffix();
+
+    [GeneratedRegex(
+        @"[(\[]\s*(F|FN|NOTE|FOOTNOTE|SEE[^)]*?)?\s*[0-9, ]+\s*[)\]]",
+        RegexOptions.IgnoreCase
+    )]
+    private static partial Regex FootnoteMark();
+
+    [GeneratedRegex(
+        "^((SHARES|STOCK|SECURITIES|COMMON|ARE|IS|HELD|OWNED|OWNERSHIP|DIRECTLY|INDIRECTLY|INDIRECT|BENEFICIALLY|OF RECORD) )*(BY|THROUGH|VIA)( AND THROUGH)?( THE)? "
+    )]
+    private static partial Regex Leading();
+
+    [GeneratedRegex(@"\b(FOOT ?NOTES?|NOTES?|FN|FNS|EXPLANATION|REMARKS?)\b")]
+    private static partial Regex NotePointer();
+
+    [GeneratedRegex(
+        @"\b(LLC|LP|LLP|LLLP|INC|CORP|LTD|FUND|FUNDS|PARTNERS|HOLDINGS?|TRUST|CO|CAPITAL|MANAGEMENT|INVESTMENTS?|INVESTORS|VENTURES?|GROUP|PARTNERSHIP|SARL|SA|NV|BV|AG|GMBH|PLC|FOUNDATION|ESTATE|ASSOCIATES|ADVISORS?|ADVISERS?|EQUITY|GP|MASTER|BANK|ENTERPRISES?|FAMILY|II|III|IV|PLAN|AGGREGATOR|SCA|SPA)\b"
+    )]
+    private static partial Regex Entity();
+
+    [GeneratedRegex(
+        @"\b(LLC|LP|LLP|LLLP|INC|CORP|LTD|CO|SARL|SA|NV|BV|AG|GMBH|PLC|SCA|TRUST|FUND|HOLDINGS?|II|III|IV|V)\b"
+    )]
+    private static partial Regex LegalForm();
+}

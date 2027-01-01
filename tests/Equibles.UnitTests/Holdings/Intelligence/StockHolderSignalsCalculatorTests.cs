@@ -132,6 +132,55 @@ public class StockHolderSignalsCalculatorTests
     }
 
     [Fact]
+    public void Build_GivesNoFloatWhereInsidersAreUnresolvedOrHoldEveryShare()
+    {
+        var unresolved = new HolderSecurityKey(Guid.NewGuid(), null);
+        var closelyHeld = new HolderSecurityKey(Guid.NewGuid(), null);
+        var floating = new HolderSecurityKey(Guid.NewGuid(), null);
+        var calculator = new StockHolderSignalsCalculator();
+        calculator.Add(
+            Holder(3_000, [new(unresolved, 1, 1), new(closelyHeld, 1, 1), new(floating, 1, 1)])
+        );
+
+        var rows = calculator
+            .Build(
+                Quarter,
+                Counts(
+                    (unresolved, 1_000, Quarter, SharesOutstandingBasis.Consolidated),
+                    (closelyHeld, 1_000, Quarter, SharesOutstandingBasis.Consolidated),
+                    (floating, 1_000, Quarter, SharesOutstandingBasis.Consolidated)
+                ) with
+                {
+                    InsiderShares = new Dictionary<Guid, long>
+                    {
+                        [closelyHeld.IssuerId] = 1_000,
+                        [floating.IssuerId] = 400,
+                    },
+                    UnresolvedInsiders = new HashSet<Guid> { unresolved.IssuerId },
+                }
+            )
+            .ToDictionary(row => row.EquityIssuerId);
+
+        rows[unresolved.IssuerId].InsiderShares.Should().BeNull();
+        rows[unresolved.IssuerId]
+            .FreeFloatUnavailableReason.Should()
+            .Be(FreeFloatUnavailableReason.InsiderHoldingsUnresolved);
+        rows[closelyHeld.IssuerId]
+            .FreeFloatUnavailableReason.Should()
+            .Be(FreeFloatUnavailableReason.InsidersHoldEveryShare);
+        foreach (var key in new[] { unresolved, closelyHeld })
+        {
+            StockHolderSignalsMath.EstimatedFreeFloat(rows[key.IssuerId]).Should().BeNull();
+            StockHolderSignalsMath
+                .FreeFloatNotGivenReason(rows[key.IssuerId])
+                .Should()
+                .NotBeNullOrEmpty();
+        }
+        rows[floating.IssuerId].FreeFloatUnavailableReason.Should().BeNull();
+        StockHolderSignalsMath.EstimatedFreeFloat(rows[floating.IssuerId]).Should().Be(600);
+    }
+
+    [Fact]
     public void Build_ACountMoreThanTwoQuartersOldDividesNothing()
     {
         var stale = new HolderSecurityKey(Guid.NewGuid(), null);

@@ -291,8 +291,10 @@ public class HolderSignalsTools
                 ? $"Shares outstanding {McpFormat.WholeNumber(current.SharesOutstanding ?? 0)} (the issuer's reported count of common shares at {FormatDate(asOf)})"
                 : "Shares outstanding is the issuer's reported count of common shares";
             notes.Add(
-                current.InsiderShares is { } insiders
-                    ? $"{floatNote}; estimated free float subtracts {McpFormat.WholeNumber(insiders)} insider shares (Forms 3, 4, 5 within two years, 13F filers excluded)."
+                StockHolderSignalsMath.FreeFloatNotGivenReason(current) is { } floatReason
+                    ? $"{floatNote}. No estimated free float: {floatReason}."
+                : current.InsiderShares is { } insiders
+                    ? $"{floatNote}; estimated free float subtracts {McpFormat.WholeNumber(insiders)} insider shares (Forms 3, 4, 5 within two years, each holding once, 13F filers excluded)."
                     : $"{floatNote}."
             );
         }

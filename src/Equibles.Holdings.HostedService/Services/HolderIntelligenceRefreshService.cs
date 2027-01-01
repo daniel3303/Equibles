@@ -15,6 +15,7 @@ using Equibles.Holdings.HostedService.Models;
 using Equibles.Holdings.HostedService.Services.Benchmarks;
 using Equibles.Holdings.HostedService.Services.Signals;
 using Equibles.Holdings.Repositories;
+using Equibles.InsiderTrading.Repositories.Holdings;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.BusinessLogic;
 using FlexLabs.EntityFrameworkCore.Upsert;
@@ -50,8 +51,10 @@ public class HolderIntelligenceRefreshService
     /// 7: each position's estimated cost per share is carried quarter to quarter
     /// (<see cref="HolderCostBasisCalculator"/>), and per-security holder signals and holder-overlap
     /// peers are published with the quarter (<see cref="HolderCostBasisCalculator.FirstVersion"/>).
+    /// 8: an insider holding several insiders report counts once in the free float, and a float the
+    /// filings leave open is withheld with its reason (<see cref="InsiderHoldings"/>).
     /// </summary>
-    public const int CalculationVersion = 7;
+    public const int CalculationVersion = 8;
 
     /// <summary>
     /// Holder-overlap peers are computed and kept for this many newest closed quarters only; the

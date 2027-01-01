@@ -31,6 +31,17 @@ public static class InsiderPositionBalances
     }
 
     /// <summary>
+    /// The same balances with every row behind each, for a reader that follows a balance from one
+    /// filing to the next.
+    /// </summary>
+    internal static List<InsiderPositionBalance> ResolveBalances(
+        IEnumerable<InsiderTransaction> rows
+    ) =>
+        Split(rows)
+            .Balances.Select(balance => new InsiderPositionBalance(balance.Closing, balance.Rows))
+            .ToList();
+
+    /// <summary>
     /// The holding each row belongs to among the balances <see cref="Resolve"/> closes, by row id,
     /// for one owner's rows of one filing. A security held directly, and indirect rows that name no
     /// vehicle, are one holding each, named null. Any other holding is named by its vehicle as filed
@@ -210,7 +221,7 @@ public static class InsiderPositionBalances
     private static bool Opens(InsiderTransaction trade) =>
         Math.Abs(BalanceBefore(trade)) <= RoundingTolerance;
 
-    private static long BalanceBefore(InsiderTransaction row) =>
+    internal static long BalanceBefore(InsiderTransaction row) =>
         row.AcquiredDisposed == AcquiredDisposed.Acquired
             ? row.SharesOwnedAfter - row.Shares
             : row.SharesOwnedAfter + row.Shares;

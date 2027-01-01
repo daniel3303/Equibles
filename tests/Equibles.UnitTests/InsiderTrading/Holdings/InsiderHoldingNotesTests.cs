@@ -1,0 +1,45 @@
+using Equibles.InsiderTrading.Repositories.Holdings;
+
+namespace Equibles.UnitTests.InsiderTrading.Holdings;
+
+// Notes of filed Forms 4, shortened: a note joins two reports only when it names one holder.
+public class InsiderHoldingNotesTests
+{
+    private static readonly InsiderHolderDirectory Persons =
+        InsiderHolderDirectory.OfReportingPersons([
+            ("1", "Artal Participations S.a r.l."),
+            ("2", "GOLDSMITH GEORGE JAY"),
+            ("3", "GREGOIRE SYLVIE"),
+            ("4", "Gibson Daniel Patrick"),
+            ("5", "TCO GROUP HOLDINGS, L.P."),
+            ("6", "IGNITE AGGREGATOR LP"),
+            ("7", "EMG Holdings, L.P."),
+            ("8", "Sylebra Capital LLC"),
+        ]);
+
+    [Theory]
+    [InlineData("These securities are directly held by Artal Participations S.à r.l.", "1")]
+    [InlineData("Securities held by George Jay Goldsmith, the Reporting Person's spouse.", "2")]
+    [InlineData("On June 3, 2026 TCO Group Holdings, L.P. directly holds 5,000 shares.", "5")]
+    // The name goes on: the account is not the person.
+    [InlineData("Shares held by the Sylvie Gregoire Roth IRA.", null)]
+    // Two subjects, so the note leaves the holder open.
+    [InlineData(
+        "Held directly by TCO Group Holdings, L.P. if Ignite Aggregator LP consents.",
+        null
+    )]
+    // The count beside the holder is another block's.
+    [InlineData("Consists of 35,971 shares held directly by Daniel Patrick Gibson.", null)]
+    [InlineData(
+        "Of these 5,000 shares, 842,221 shares are owned directly by EMG Holdings, L.P.",
+        null
+    )]
+    // Named in another role.
+    [InlineData("Sylebra Capital LLC is the investment manager of the fund.", null)]
+    [InlineData("May be deemed to be beneficially owned by Sylebra Capital LLC.", null)]
+    public void Holder_NeedsOneSubjectThatHoldsTheRowsShares(string note, string expected) =>
+        InsiderHoldingNotes
+            .Holder(note, [Persons], reporter: null, filedBalance: 5_000)
+            .Should()
+            .Be(expected);
+}

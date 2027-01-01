@@ -4,6 +4,7 @@ using Equibles.Holdings.BusinessLogic.Intelligence;
 using Equibles.Holdings.Data.Models;
 using Equibles.Holdings.HostedService.Services;
 using Equibles.Holdings.Repositories;
+using Equibles.InsiderTrading.Data.Models;
 using FlexLabs.EntityFrameworkCore.Upsert;
 using Microsoft.EntityFrameworkCore;
 
@@ -39,6 +40,11 @@ public class HolderIntelligenceDrainWorker : BackgroundService
     // window outlasts a full pass, so it only bounds one that stalls.
     protected virtual TimeSpan HistoricalPassWindow => TimeSpan.FromHours(12);
     protected virtual TimeSpan HistoricalPassInterval => TimeSpan.FromHours(24);
+
+    // The newest calculation reads who signed each insider filing, which a parser-version reprocess
+    // stores over hours or days. Above this many unread rows that pass is still running; fewer are
+    // the filings that fail it, which must not keep the history on the old calculation.
+    protected virtual int UnreadInsiderRowsAllowed => 10_000;
 
     private DateTime? _heldForReplayQueuedAt;
     private DateTime? _restLoggedUntil;
@@ -87,7 +93,8 @@ public class HolderIntelligenceDrainWorker : BackgroundService
             var quarters = ComputableQuarters(refresh, today);
             if (quarters.Count == 0)
                 return;
-            await EnsureQuarters(dbContext, quarters, cancellationToken);
+            var version = await ReachableVersion(dbContext, cancellationToken);
+            await EnsureQuarters(dbContext, quarters, version, cancellationToken);
             var now = DateTime.UtcNow;
             var cutoff = now - Cooldown;
             var first = quarters[0];
@@ -117,8 +124,7 @@ public class HolderIntelligenceDrainWorker : BackgroundService
                     && (
                         state.ReportDate == latest
                         || state.ComputedAt == null
-                        || state.CalculationVersion
-                            < HolderIntelligenceRefreshService.CalculationVersion
+                        || state.CalculationVersion < version
                         || (pass != null && state.PassStartedAt != pass)
                     )
                 )
@@ -209,6 +215,7 @@ public class HolderIntelligenceDrainWorker : BackgroundService
         try
         {
             await BeforeRebuild(reportDate);
+            var version = await ReachableVersion(dbContext, cancellationToken);
             var rebuilt = await scope
                 .ServiceProvider.GetRequiredService<HolderIntelligenceRefreshService>()
                 .RebuildQuarter(reportDate, today, cancellationToken);
@@ -221,10 +228,7 @@ public class HolderIntelligenceDrainWorker : BackgroundService
                         setters
                             .SetProperty(state => state.DirtyAt, (DateTime?)null)
                             .SetProperty(state => state.ComputedAt, DateTime.UtcNow)
-                            .SetProperty(
-                                state => state.CalculationVersion,
-                                HolderIntelligenceRefreshService.CalculationVersion
-                            )
+                            .SetProperty(state => state.CalculationVersion, version)
                             .SetProperty(state => state.FailureCount, 0)
                             .SetProperty(state => state.LastError, (string)null),
                     cancellationToken
@@ -265,6 +269,29 @@ public class HolderIntelligenceDrainWorker : BackgroundService
         }
     }
 
+    /// <summary>
+    /// The calculation version a rebuild can claim now: the one before the newest while insider
+    /// filings still wait to be read for their signers, so every quarter is rebuilt once they are.
+    /// </summary>
+    private async Task<int> ReachableVersion(
+        EquiblesFinancialDbContext dbContext,
+        CancellationToken cancellationToken
+    )
+    {
+        var unread = await dbContext
+            .Set<InsiderTransaction>()
+            .IgnoreQueryFilters()
+            .Where(row =>
+                row.ParserVersion < InsiderTransaction.HoldingAttributionParserVersion
+                && row.TransactionCode != TransactionCode.IngestMarker
+            )
+            .Take(UnreadInsiderRowsAllowed + 1)
+            .CountAsync(cancellationToken);
+        return unread > UnreadInsiderRowsAllowed
+            ? HolderIntelligenceRefreshService.CalculationVersion - 1
+            : HolderIntelligenceRefreshService.CalculationVersion;
+    }
+
     // Test seam for a stamp written between reading it and rebuilding.
     protected virtual Task BeforeRebuild(DateOnly reportDate) => Task.CompletedTask;
 
@@ -272,6 +299,7 @@ public class HolderIntelligenceDrainWorker : BackgroundService
     private static async Task EnsureQuarters(
         EquiblesFinancialDbContext dbContext,
         List<DateOnly> quarters,
+        int version,
         CancellationToken cancellationToken
     )
     {
@@ -290,8 +318,7 @@ public class HolderIntelligenceDrainWorker : BackgroundService
         await dbContext
             .Set<HolderIntelligenceQuarterState>()
             .Where(state =>
-                state.DirtyAt == null
-                && state.CalculationVersion < HolderIntelligenceRefreshService.CalculationVersion
+                state.DirtyAt == null && state.CalculationVersion < version
             )
             .ExecuteUpdateAsync(
                 setters => setters.SetProperty(state => state.DirtyAt, DateTime.UnixEpoch),

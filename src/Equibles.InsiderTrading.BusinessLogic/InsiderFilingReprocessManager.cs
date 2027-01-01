@@ -455,7 +455,10 @@ public class InsiderFilingReprocessManager
             .GetByAccessionNumber(accession)
             .FirstOrDefaultAsync();
         if (storedFiling != null)
+        {
             storedFiling.FilingForm = filingForm;
+            InsiderFilingParser.StampHoldingAttribution(storedFiling, root);
+        }
 
         // Retain rejected source rows while reconstructing the filing's original positions.
         var parsed = InsiderFilingParser.ParseTransactionsForReplay(
@@ -811,24 +814,14 @@ public class InsiderFilingReprocessManager
 
         if (filing == null)
         {
-            _filingRepository.Add(
-                new InsiderFiling
-                {
-                    AccessionNumber = accession,
-                    FilingForm = filingForm,
-                    Content = file,
-                    UncompressedSize = rawBytes.Length,
-                    CaptureStatus = InsiderFilingCaptureStatus.Captured,
-                }
-            );
+            filing = new InsiderFiling { AccessionNumber = accession };
+            _filingRepository.Add(filing);
         }
-        else
-        {
-            filing.FilingForm = filingForm;
-            filing.Content = file;
-            filing.UncompressedSize = rawBytes.Length;
-            filing.CaptureStatus = InsiderFilingCaptureStatus.Captured;
-        }
+        filing.FilingForm = filingForm;
+        filing.Content = file;
+        filing.UncompressedSize = rawBytes.Length;
+        filing.CaptureStatus = InsiderFilingCaptureStatus.Captured;
+        InsiderFilingParser.StampHoldingAttribution(filing, root);
     }
 
     private void RecordFailure(

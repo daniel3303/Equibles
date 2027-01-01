@@ -211,6 +211,10 @@ public sealed class StockHolderSignalsCalculator
                         && inputs.InsiderShares.TryGetValue(security.IssuerId, out var insiders)
                             ? insiders
                             : null,
+                    FreeFloatUnavailableReason =
+                        security.ListedTicker == null
+                            ? FloatUnavailable(security.IssuerId, shares?.Item1, inputs)
+                            : null,
                     Schedule13DFilers = counts?.Schedule13D ?? 0,
                     Schedule13GFilers = counts?.Schedule13G ?? 0,
                     Schedule13GQualifiedInstitutions = counts?.QualifiedInstitutions ?? 0,
@@ -221,6 +225,20 @@ public sealed class StockHolderSignalsCalculator
         }
         RankCrowding(rows);
         return rows;
+    }
+
+    private static FreeFloatUnavailableReason? FloatUnavailable(
+        Guid issuerId,
+        long? sharesOutstanding,
+        StockHolderSignalsQuarterInputs inputs
+    )
+    {
+        if (inputs.UnresolvedInsiders.Contains(issuerId))
+            return FreeFloatUnavailableReason.InsiderHoldingsUnresolved;
+        return inputs.InsiderShares.TryGetValue(issuerId, out var insiders)
+            && insiders >= sharesOutstanding
+            ? FreeFloatUnavailableReason.InsidersHoldEveryShare
+            : null;
     }
 
     /// <summary>

@@ -1,0 +1,342 @@
+using Equibles.CorporateActions.Data.Models;
+using Equibles.InsiderTrading.Data.Models;
+using Equibles.InsiderTrading.Repositories.Holdings;
+using Equibles.InsiderTrading.Repositories.Holdings.Models;
+
+namespace Equibles.UnitTests.InsiderTrading.Holdings;
+
+// The rows are those of the recorded filings behind the stored totals of 30 September 2026, where
+// one holding was counted once per insider who reported it.
+public class InsiderHoldingsTests
+{
+    private const string Common = "Common Stock";
+
+    [Fact]
+    public void Count_FamilyMembersReportThePartnershipsBlock_CountsItOnce()
+    {
+        // HCA: the partnership files directly, its members "By Hercules Holding II".
+        var count = Count(
+            Filing("1392780", "HERCULES HOLDING II", "2026-02-10", Direct(32_282_889)),
+            Filing(
+                "900596",
+                "FRIST THOMAS F JR",
+                "2026-02-10",
+                Direct(478_955),
+                Indirect("By Hercules Holding II", 32_282_889)
+            ),
+            Filing(
+                "1510966",
+                "Elcan Patricia F",
+                "2026-02-10",
+                Direct(41_052),
+                Indirect("By Hercules Holding II", 32_282_889)
+            )
+        );
+
+        count.Should().Be(new InsiderHoldingsCount(32_802_896, 32_802_896));
+    }
+
+    [Fact]
+    public void Count_SpousesNamedInEachOthersNotes_CountsEachDirectBalanceOnce()
+    {
+        // Hour Loop.
+        var count = Count(
+            Filing(
+                "1904116",
+                "Lai Sam",
+                "2026-07-02",
+                Direct(16_681_657),
+                Indirect("By spouse", 16_681_657, "F1")
+            )
+                .With(notes: new() { ["F1"] = HourLoopNote("Sau Kuen Yu, Mr. Lai's") }),
+            Filing(
+                "1903992",
+                "Yu Sau Kuen",
+                "2026-07-02",
+                Direct(16_681_657),
+                Indirect("By spouse", 16_681_657, "F1")
+            )
+                .With(notes: new() { ["F1"] = HourLoopNote("Sam Lai, Ms. Yu's") })
+        );
+
+        count.Should().Be(new InsiderHoldingsCount(33_363_314, 33_363_314));
+    }
+
+    [Fact]
+    public void Count_SpousesWhoseNotesWereNotRead_LeavesTheFloatOpen()
+    {
+        var count = Count(
+            Filing(
+                "1904116",
+                "Lai Sam",
+                "2026-07-02",
+                Direct(16_681_657),
+                Indirect("By spouse", 16_681_657)
+            ),
+            Filing(
+                "1903992",
+                "Yu Sau Kuen",
+                "2026-07-02",
+                Direct(16_681_657),
+                Indirect("By spouse", 16_681_657)
+            )
+        );
+
+        count.Shares.Should().Be(66_726_628, "nothing read proves the repeat");
+        count.LeavesFloatOpen(35_199_820).Should().BeTrue();
+    }
+
+    [Fact]
+    public void Count_JointFilingsNameOneHolderAtTwoDates_CountsTheNewestClosing()
+    {
+        // Lexicon: the February filers and the April filers both report Artal's block.
+        var note = "These securities are directly held by Artal Participations S.a r.l.";
+        var artal = ("2048403", "Artal Participations S.a r.l.");
+        var count = Count(
+            Filing(
+                "1512762",
+                "Invus Global Management, LLC",
+                "2026-02-04",
+                Indirect("See Footnotes", 154_734_327, "F4")
+            )
+                .With(notes: new() { ["F4"] = note }, signers: [artal]),
+            Filing(
+                "2048403",
+                artal.Item2,
+                "2026-05-08",
+                Indirect("See Footnotes", 175_156_062, "F2").Bought(20_421_735)
+            )
+                .With(notes: new() { ["F2"] = note }, signers: [("1053890", "DEBBANE RAYMOND")])
+        );
+
+        count.Should().Be(new InsiderHoldingsCount(175_156_062, 175_156_062));
+    }
+
+    [Fact]
+    public void Count_NotesNameSeveralHolders_KeepsBothAndLeavesTheFloatOpen()
+    {
+        // InnovAge: the note names the record holder and the filer's own affiliates, so it proves
+        // no single holder, but both filings report the same block.
+        var count = Count(
+            Filing("1844765", "TCO GROUP HOLDINGS, L.P.", "2026-09-28", Direct(102_576_555)),
+            Filing(
+                "1850001",
+                "IGNITE AGGREGATOR LP",
+                "2026-09-28",
+                Indirect("See Footnotes", 102_576_555, "F2")
+            )
+                .With(
+                    notes: new()
+                    {
+                        ["F2"] =
+                            "Represents shares of common stock held directly by TCO Group Holdings, L.P. "
+                            + "Ignite GP, Inc. serves as the general partner of Ignite Aggregator LP.",
+                    },
+                    signers: [("1850002", "Ignite GP, Inc.")]
+                )
+        );
+
+        count.Shares.Should().Be(205_153_110);
+        count.LowestShares.Should().Be(102_576_555);
+    }
+
+    [Fact]
+    public void Count_DirectorsWithEqualGrants_AreSeparateHoldings()
+    {
+        var count = Count(
+            Filing("1", "Smith Jane", "2026-06-01", Direct(53_696)),
+            Filing("2", "Jones Robert", "2026-06-01", Direct(53_696)),
+            Filing("3", "Brown Mary", "2026-06-01", Indirect("By Trust", 53_696)),
+            Filing("4", "White Peter", "2026-06-01", Indirect("By Trust", 53_696))
+        );
+
+        count.Should().Be(new InsiderHoldingsCount(214_784, 214_784));
+    }
+
+    [Fact]
+    public void Count_ADirectorReportsA13FFilersBlock_LeavesItOutButKeepsTheDirectorsOwn()
+    {
+        // Qorvo.
+        var count = Count(
+            Filing(
+                "1362697",
+                "Feld Peter A",
+                "2026-08-12",
+                Direct(12_500),
+                Indirect("By Starboard Value LP(1)", 5_611_526)
+            )
+        );
+
+        count.Shares.Should().Be(12_500);
+    }
+
+    [Fact]
+    public void Count_ASplitFallsBetweenTwoReportsOfOneBlock_CountsItOnceOnTheLaterBasis()
+    {
+        var count = Count(
+            [
+                new StockSplit
+                {
+                    EffectiveDate = new DateOnly(2026, 6, 10),
+                    Numerator = 10,
+                    Denominator = 1,
+                },
+            ],
+            Filing("10", "Acme Holdings LLC", "2026-06-01", Direct(1_000)),
+            Filing("11", "Smith Jane", "2026-07-01", Indirect("By Acme Holdings, L.L.C.", 10_000))
+        );
+
+        count.Should().Be(new InsiderHoldingsCount(10_000, 10_000));
+    }
+
+    [Fact]
+    public void Count_ANewerFilingLeavesAVehicleOut_KeepsItsBalance()
+    {
+        // InnSuites: the gift filing lists only the direct balance it changed.
+        var count = Count(
+            Filing("935419", "WIRTH JAMES F", "2026-08-31", Indirect("By Spouse", 7_983_386)),
+            Filing("935419", "WIRTH JAMES F", "2026-09-01", Direct(1_000_000))
+        );
+
+        count.Shares.Should().Be(8_983_386);
+    }
+
+    [Fact]
+    public void Count_ANewerFilingMovesAVehicleToAnotherName_CountsOnlyTheNewName()
+    {
+        // P.A.M. Transport: the trust is spelled another way and bought the other trust's shares.
+        var count = Count(
+            Filing(
+                "1420867",
+                "MOROUN MATTHEW T",
+                "2026-05-12",
+                Indirect("By Moroun Grantor Trust", 3_268_000),
+                Indirect("By 2020 Lindsay Moroun Trust", 12_427_848)
+            ),
+            Filing(
+                "1420867",
+                "MOROUN MATTHEW T",
+                "2026-09-08",
+                Direct(0).Sold(3_268_000),
+                Indirect("By Lindsay S. Moroun Trust", 15_695_848).Bought(3_268_000)
+            )
+        );
+
+        count.Shares.Should().Be(15_695_848);
+    }
+
+    [Fact]
+    public void Count_TheNewestReportOfABlockIsItsSale_CountsNone()
+    {
+        // Rollins: one trust still shows LOR's shares from the year before.
+        var count = Count(
+            Filing("1212243", "LOR INC", "2025-11-12", Direct(145_284_066)),
+            Filing(
+                "84271",
+                "R. Randall Rollins Voting Trust",
+                "2025-11-12",
+                Indirect("Held indirectly through LOR, Inc.", 145_284_066)
+            ),
+            Filing(
+                "84272",
+                "Gary W. Rollins Voting Trust",
+                "2025-11-12",
+                Indirect("Held indirectly through LOR, Inc.", 145_284_066)
+            ),
+            Filing(
+                "84272",
+                "Gary W. Rollins Voting Trust",
+                "2026-09-17",
+                Indirect("Held indirectly through LOR, Inc.", 0).Sold(145_284_066)
+            )
+        );
+
+        count.Shares.Should().Be(0);
+    }
+
+    [Fact]
+    public void Count_ASharedVehicleOutsideTheReportingPersons_IsSuspectedNotMerged()
+    {
+        var count = Count(
+            Filing("1", "Smith Jane", "2026-06-01", Indirect("By Smith Ventures LLC", 400_000)),
+            Filing("2", "Smith Robert", "2026-07-01", Indirect("By: Smith Ventures, LLC", 300_000))
+        );
+
+        count.Should().Be(new InsiderHoldingsCount(700_000, 300_000));
+    }
+
+    [Fact]
+    public void Count_PreferredSharesAndUnits_StayOutOfTheCommonTotal()
+    {
+        var count = Count(
+            Filing(
+                "1",
+                "Smith Jane",
+                "2026-06-01",
+                Direct(23_527),
+                Titled("Series C Depositary Shares", 2_000),
+                Titled("7.00% Series A Preferred Stock", 3_000),
+                Titled("Restricted Stock Units", 4_000)
+            )
+        );
+
+        count.Shares.Should().Be(23_527);
+    }
+
+    [Theory]
+    // 99 or 95 held of 100 shares: a float of one or of five.
+    [InlineData(99, 95, 100, true)]
+    [InlineData(204, 200, 1_000, false)]
+    [InlineData(100, 100, 100, false)]
+    public void LeavesFloatOpen_IsMeasuredOnTheSmallestFloat(
+        long shares,
+        long lowest,
+        long outstanding,
+        bool open
+    ) => new InsiderHoldingsCount(shares, lowest).LeavesFloatOpen(outstanding).Should().Be(open);
+
+    private static string HourLoopNote(string spouse) =>
+        $"Represents shares owned by {spouse} spouse. Together, Mr. Lai and Ms. Yu beneficially own "
+        + "33,363,314 shares of the issuer's common stock.";
+
+    private static InsiderHoldingsCount Count(params TestFiling[] filings) => Count([], filings);
+
+    private static InsiderHoldingsCount Count(
+        List<StockSplit> splits,
+        params TestFiling[] filings
+    ) =>
+        InsiderHoldings.Count(
+            filings.Select((filing, index) => filing.Build(index)).ToList(),
+            InsiderHolderDirectory.OfInstitutions([("1517137", "Starboard Value LP")]),
+            new HashSet<string> { "1517137" },
+            splits
+        );
+
+    private static TestFiling Filing(
+        string cik,
+        string name,
+        string filed,
+        params InsiderTransaction[] rows
+    ) => new(cik, name, DateOnly.Parse(filed), rows);
+
+    private static InsiderTransaction Titled(string title, long owned) =>
+        new()
+        {
+            SecurityTitle = title,
+            SharesOwnedAfter = owned,
+            Shares = owned,
+            TransactionCode = TransactionCode.Holding,
+            OwnershipNature = OwnershipNature.Direct,
+        };
+
+    private static InsiderTransaction Direct(long owned) => Titled(Common, owned);
+
+    private static InsiderTransaction Indirect(string nature, long owned, params string[] notes)
+    {
+        var row = Titled(Common, owned);
+        row.OwnershipNature = OwnershipNature.Indirect;
+        row.NatureOfOwnership = nature;
+        row.OwnershipNatureFootnoteIds = [.. notes];
+        return row;
+    }
+}

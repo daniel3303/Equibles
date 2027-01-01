@@ -1068,7 +1068,10 @@ public class InsiderTradingFilingProcessor : IFilingProcessor
             .GetByAccessionNumber(filing.AccessionNumber)
             .FirstOrDefaultAsync();
         if (stored is { CaptureStatus: InsiderFilingCaptureStatus.Captured, ContentId: not null })
+        {
+            InsiderFilingParser.StampHoldingAttribution(stored, root);
             return;
+        }
 
         var rawBytes = Encoding.UTF8.GetBytes(root.ToString(SaveOptions.DisableFormatting));
         var compressed = GzipCompressor.Compress(rawBytes);
@@ -1081,24 +1084,14 @@ public class InsiderTradingFilingProcessor : IFilingProcessor
 
         if (stored == null)
         {
-            filingRepository.Add(
-                new InsiderFiling
-                {
-                    AccessionNumber = filing.AccessionNumber,
-                    FilingForm = InsiderFilingParser.ParseOwnershipForm(filing.Form),
-                    Content = file,
-                    UncompressedSize = rawBytes.Length,
-                    CaptureStatus = InsiderFilingCaptureStatus.Captured,
-                }
-            );
+            stored = new InsiderFiling { AccessionNumber = filing.AccessionNumber };
+            filingRepository.Add(stored);
         }
-        else
-        {
-            stored.FilingForm = InsiderFilingParser.ParseOwnershipForm(filing.Form);
-            stored.Content = file;
-            stored.UncompressedSize = rawBytes.Length;
-            stored.CaptureStatus = InsiderFilingCaptureStatus.Captured;
-        }
+        stored.FilingForm = InsiderFilingParser.ParseOwnershipForm(filing.Form);
+        stored.Content = file;
+        stored.UncompressedSize = rawBytes.Length;
+        stored.CaptureStatus = InsiderFilingCaptureStatus.Captured;
+        InsiderFilingParser.StampHoldingAttribution(stored, root);
     }
 
     // Returns the parsed ownership root, or (null, reason) when the content is

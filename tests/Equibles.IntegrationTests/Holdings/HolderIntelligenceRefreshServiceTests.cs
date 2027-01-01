@@ -16,6 +16,7 @@ using Equibles.Holdings.HostedService.Extensions;
 using Equibles.Holdings.HostedService.Services;
 using Equibles.Holdings.HostedService.Services.Benchmarks;
 using Equibles.Holdings.Repositories;
+using Equibles.InsiderTrading.Data.Models;
 using Equibles.IntegrationTests.Helpers;
 using Equibles.Prices.Data.Models;
 using Equibles.Sec.Data.Models;
@@ -850,6 +851,56 @@ public class HolderIntelligenceRefreshServiceTests : IAsyncLifetime
         (await read.Set<HolderQuarterlyMetrics>().CountAsync(row => row.ReportDate == Q1))
             .Should()
             .Be(1);
+    }
+
+    [Fact]
+    public async Task DrainOnce_InsiderFilingsNotYetReadForTheirSigners_KeepTheOldVersion()
+    {
+        var owner = new InsiderOwner { OwnerCik = "0000000002", Name = "Insider Jane" };
+        await Seed(seed =>
+            seed.AddRange(
+                Filing(_holder, Q1),
+                Holding(_apple, _holder, Q1, 100, 10_000),
+                owner,
+                new InsiderTransaction
+                {
+                    EquityIssuerId = _apple.Id,
+                    InsiderOwnerId = owner.Id,
+                    FilingDate = Q1,
+                    TransactionDate = Q1,
+                    AccessionNumber = "0000000002-24-000001",
+                    SecurityTitle = "Common Stock",
+                    SecurityKind = InsiderSecurityKind.NonDerivative,
+                    ParserVersion = InsiderTransaction.HoldingAttributionParserVersion - 1,
+                }
+            )
+        );
+
+        await Drain().DrainOnce(Today, CancellationToken.None);
+
+        await using (var read = _fixture.CreateDbContext())
+        {
+            var state = await read.Set<HolderIntelligenceQuarterState>()
+                .SingleAsync(s => s.ReportDate == Q1);
+            state.ComputedAt.Should().NotBeNull("the quarter's other figures do not wait");
+            state
+                .CalculationVersion.Should()
+                .Be(HolderIntelligenceRefreshService.CalculationVersion - 1);
+            await read.Set<InsiderTransaction>()
+                .ExecuteUpdateAsync(setters =>
+                    setters.SetProperty(
+                        row => row.ParserVersion,
+                        InsiderTransaction.CurrentParserVersion
+                    )
+                );
+        }
+
+        await Drain().DrainOnce(Today, CancellationToken.None);
+
+        await using var after = _fixture.CreateDbContext();
+        (await after.Set<HolderIntelligenceQuarterState>().SingleAsync(s => s.ReportDate == Q1))
+            .CalculationVersion.Should()
+            .Be(HolderIntelligenceRefreshService.CalculationVersion);
     }
 
     [Fact]
@@ -1990,6 +2041,8 @@ public class HolderIntelligenceRefreshServiceTests : IAsyncLifetime
             _beforeRebuild = beforeRebuild;
 
         protected override TimeSpan Cooldown => TimeSpan.Zero;
+
+        protected override int UnreadInsiderRowsAllowed => 0;
 
         protected override Task BeforeRebuild(DateOnly reportDate) =>
             _beforeRebuild?.Invoke(reportDate) ?? Task.CompletedTask;
