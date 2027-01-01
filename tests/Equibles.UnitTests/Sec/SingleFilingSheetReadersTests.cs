@@ -310,6 +310,89 @@ public sealed class SingleFilingSheetReadersTests : IDisposable
     }
 
     [Fact]
+    public async Task CurrentReaders_NewerWholeSheetBalances_UseItsInclusiveEquityForTheAlias()
+    {
+        const string ticker = "BSFIXTURE";
+        const string earlier = "0000000001-17-000001";
+        const string complete = "0000000001-17-000002";
+        const string later = "0000000001-17-000003";
+        const string totalTag =
+            "StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest";
+        var issuer = EquityIssuerSeed.Create(
+            Id: Guid.NewGuid(),
+            Ticker: ticker,
+            Name: "Balance Sheet Fixture",
+            Cik: "1"
+        );
+        var total = Concept(totalTag);
+        _db.Add(issuer);
+        _db.AddRange(
+            Fact(issuer.Id, _concepts["Assets"], 90, earlier, "2017-02-01"),
+            Fact(issuer.Id, _concepts["Liabilities"], 70, earlier, "2017-02-01"),
+            Fact(issuer.Id, _concepts["StockholdersEquity"], 20, earlier, "2017-02-01"),
+            Fact(issuer.Id, total, 20, earlier, "2017-02-01"),
+            Fact(issuer.Id, _concepts["Assets"], 100, complete, "2017-05-01"),
+            Fact(issuer.Id, _concepts["Liabilities"], 50, complete, "2017-05-01"),
+            Fact(issuer.Id, total, 50, complete, "2017-05-01"),
+            Fact(issuer.Id, Concept("MinorityInterest"), 10, complete, "2017-05-01"),
+            Fact(issuer.Id, total, 50, later, "2017-08-01")
+        );
+        await _db.SaveChangesAsync();
+
+        using var _ = new AssertionScope();
+        var comparison = new FinancialFactComparisonReader(
+            new StatementFactRepository(_db),
+            new FinancialConceptRepository(_db)
+        );
+        (string Alias, decimal Value)[] lines =
+        [
+            ("total-assets", 100_000_000m),
+            ("total-liabilities", 50_000_000m),
+            ("stockholders-equity", 50_000_000m),
+        ];
+        foreach (var (alias, value) in lines)
+        {
+            FinancialConceptAliases.TryResolveReported(alias, out var concepts);
+            var result = await comparison.Compare(
+                concepts,
+                [issuer],
+                2016,
+                SecFiscalPeriod.FullYear,
+                calendar: false
+            );
+            var fact = result.BestByIssuer.Should().ContainKey(issuer.Id).WhoseValue;
+            (fact.Value, fact.AccessionNumber).Should().Be((value, complete));
+            if (alias == "stockholders-equity")
+                fact.FinancialConceptId.Should().Be(total.Id);
+        }
+
+        var owners = await comparison.Compare(
+            [new(FactTaxonomy.UsGaap, "StockholdersEquity")],
+            [issuer],
+            2016,
+            SecFiscalPeriod.FullYear,
+            calendar: false
+        );
+        var ownerFact = owners.BestByIssuer.Should().ContainKey(issuer.Id).WhoseValue;
+        (ownerFact.Value, ownerFact.AccessionNumber).Should().Be((20_000_000m, earlier));
+
+        var current = await Statements().GetFinancialStatement(ticker, "balance", 2016, "FY");
+        var dated = await Statements()
+            .GetFinancialStatement(ticker, "balance", 2016, "FY", "2017-08-01");
+        var history = await Facts().GetFinancialFact(ticker, "stockholders-equity");
+        var byForm = await Facts().GetFinancialFact(ticker, "stockholders-equity", form: "10-K");
+
+        current
+            .Should()
+            .Contain("100,000,000")
+            .And.Contain("50,000,000")
+            .And.NotContain("20,000,000");
+        history.Should().Contain("50,000,000").And.Contain(complete);
+        dated.Should().Contain("20,000,000");
+        byForm.Should().Contain("20,000,000").And.Contain(earlier);
+    }
+
+    [Fact]
     public async Task FinancialsPage_ReadsTheSheetThatBalances()
     {
         var page = new StockTabService(

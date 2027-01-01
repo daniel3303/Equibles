@@ -355,6 +355,57 @@ public class SingleFilingSheetsTests
             ),
         ]);
 
+    [Theory]
+    [InlineData(50, "newest-complete")]
+    [InlineData(54, null)]
+    public void Read_NewerWholeSheets_OnlyTheNewestMatchingCompleteFilingCanReplaceStaleEquity(
+        int newestEquity,
+        string accession
+    )
+    {
+        List<FinancialFact> facts =
+        [
+            .. Filing(
+                "predecessor",
+                "2017-02-01",
+                ("Assets", 90),
+                ("Liabilities", 70),
+                ("StockholdersEquity", 20),
+                (TotalEquity, 20)
+            ),
+            .. Filing(
+                "earlier-complete",
+                "2017-05-01",
+                ("Assets", 100),
+                ("Liabilities", 50),
+                (TotalEquity, 50)
+            ),
+            .. Filing(
+                "newest-complete",
+                "2017-08-01",
+                ("Assets", 100),
+                ("Liabilities", 50),
+                (TotalEquity, newestEquity),
+                ("MinorityInterest", 10)
+            ),
+            .. Filing("later-repeat", "2017-11-01", (TotalEquity, newestEquity)),
+        ];
+
+        Sheets(facts).AccessionFor(facts[0]).Should().Be(accession);
+    }
+
+    [Fact]
+    public void Read_NewerWholeSheetBesideEquityWithinAdjustedTolerance_KeepsTheShownLines()
+    {
+        List<FinancialFact> facts =
+        [
+            .. Filing("2017-02-01", ("StockholdersEquity", 46), ("MinorityInterest", 3)),
+            .. Filing("2017-08-01", ("Assets", 100), ("Liabilities", 50), (TotalEquity, 50)),
+        ];
+
+        Sheets(facts).AccessionFor(facts[0]).Should().BeNull();
+    }
+
     // The same whole sheet with its owners' equity, or its total, restated by a later filing: that line is what no longer
     // fits, however large the sheets before it were.
     [Theory]

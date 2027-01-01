@@ -7,9 +7,9 @@ namespace Equibles.Sec.FinancialFacts.Data.Statements;
 /// The balance sheet dates read from one filing. Each line of a date normally reads its own newest filing, so a later
 /// filing that restates some lines leaves a sheet that no longer balances: Microsoft's annual report of August 2018
 /// restates only the equity of 30 June 2016 (83,090M, beside assets of 193,468M and liabilities of 121,471M filed a year
-/// before). Such a date reads the newest filing that states assets, liabilities and equity and balances. Any other date
-/// is left as it is: the lines shown balance, one filing states them together, a newer whole sheet only looks mixed beside
-/// an older equity, or no filing balances.
+/// before). Such a date can read one filing that states assets, liabilities and equity and balances. When a newer
+/// complete filing states the assets and liabilities shown, only the highest-ranked matching filing can supply the
+/// sheet.
 /// </summary>
 /// <remarks>
 /// The cost is accepted: the later figure of a line restated alone is not shown for that date. Only balance sheet lines
@@ -330,8 +330,7 @@ public sealed class SingleFilingSheets
     private static Dictionary<Guid, int> Ranks(IReadOnlyList<Guid> line) =>
         line.Select((id, rank) => (id, rank)).ToDictionary(item => item.id, item => item.rank);
 
-    // The newest filing of a date that states all three totals and balances. Null where the totals a reader shows come
-    // from one filing or balance, or where no filing balances.
+    // The filing that can supply an unbalanced mix of totals, if any.
     private static string ChosenFiling(IEnumerable<StatedSheetTotal> date)
     {
         var filings = date.GroupBy(total => total.AccessionNumber)
@@ -371,13 +370,16 @@ public sealed class SingleFilingSheets
             )
         )
             return null;
-        // Nor is a whole sheet mixed because an older filing's owners' equity is shown before its total: only an equity
-        // filed after it restates it. The older filing can be another company's, a shell the filer was merged into.
-        if (whole.Exists(filing => filings.IndexOf(filing) < filings.IndexOf(equity)))
+        if (ShownBalances(filings, shownAssets, shownLiabilities, equity, shownEquity))
             return null;
-        return ShownBalances(filings, shownAssets, shownLiabilities, equity, shownEquity)
-            ? null
-            : filings.Find(filing => filing.Balances())?.AccessionNumber;
+        // Stale equity can belong to a predecessor. Falling back past the newest complete filing risks replacing
+        // the assets and liabilities the current filer already states.
+        if (
+            whole.FirstOrDefault() is { } newest
+            && filings.IndexOf(newest) < filings.IndexOf(equity)
+        )
+            return newest.Balances() ? newest.AccessionNumber : null;
+        return filings.Find(filing => filing.Balances())?.AccessionNumber;
     }
 
     // Whether the lines shown add up. What the equity's own filing states beside it applies; an adjustment only another
