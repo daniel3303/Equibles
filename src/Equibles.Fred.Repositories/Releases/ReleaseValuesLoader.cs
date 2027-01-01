@@ -43,15 +43,11 @@ public static class ReleaseValuesLoader
                 ? []
                 : await seriesRepository
                     .GetAll()
-                    .Where(s =>
-                        s.FredReleaseId != null
-                        && valued.Contains(s.FredReleaseId.Value)
-                        && !s.Discontinued
-                    )
+                    .Where(s => valued.Contains(s.FredRelease.Id) && !s.Discontinued)
                     .OrderBy(s => s.SeriesId)
                     .Select(s => new ReleaseSeries(
                         s.Id,
-                        s.FredReleaseId.Value,
+                        s.FredRelease.Id,
                         s.SeriesId,
                         s.Title,
                         s.Units,
