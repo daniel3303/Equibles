@@ -319,6 +319,27 @@ public class ShareCountScaleGateTests : ParadeDbMcpTestBase
         (await Ledger()).Select(Row).Should().BeEquivalentTo(before);
     }
 
+    // A price that was wrong and is stored anew is other evidence, though it says the same.
+    [Fact]
+    public async Task Settle_TheCloseItselfChanges_DecidesAgain()
+    {
+        await FileRepurchases();
+        await Settle(Both);
+        await DbContext
+            .Set<EquityDailyStockPrice>()
+            .ExecuteUpdateAsync(setters => setters.SetProperty(bar => bar.Close, 71m));
+
+        (await Settle(Both)).Should().Be(2);
+
+        (await Ledger())
+            .Select(row => (row.Outcome, Ended: row.EndedAt != null))
+            .Should()
+            .BeEquivalentTo([
+                (ShareCountScaleOutcome.Refused, true),
+                (ShareCountScaleOutcome.Refused, false),
+            ]);
+    }
+
     private static object Row(ShareCountScaleDecision row) =>
         new
         {

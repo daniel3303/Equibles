@@ -599,6 +599,25 @@ public class ShareCountScaleTests
         verdict.Proofs.Should().ContainSingle();
     }
 
+    // CompX's 10-Q for September 2026 tags 1.5 to three places for basic earnings and to two for diluted, beside one count.
+    // 18,471,000 over 12,330,000 is 1.498: within a cent's rounding and not within a tenth of one.
+    [Theory]
+    [InlineData(3, false)]
+    [InlineData(2, true)]
+    public void Judge_EarningsPerShareStatedFinerThanTheyFit_ProveNothing(int decimals, bool fits)
+    {
+        const string filing = "0001104659-26-122705 2026-11-04";
+        const string nineMonths = "2026-01-01 2026-09-30";
+        List<ShareCountFigure> figures =
+        [
+            Figure(Basic, filing, nineMonths, 12_330m, 0),
+            Figure(BasicEps, filing, nineMonths, 1.5m, decimals, "USD/shares"),
+            Figure(NetIncome, filing, nineMonths, 18_471_000m, -3, "USD"),
+        ];
+
+        Judge(figures).Should().HaveCount(fits ? 1 : 0);
+    }
+
     // 10,000 stated to the share is no 10.4 million rounded. Only without a precision may its zeros be rounding.
     [Theory]
     [InlineData(0, false)]

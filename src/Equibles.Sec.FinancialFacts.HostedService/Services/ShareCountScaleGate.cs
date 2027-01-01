@@ -511,33 +511,24 @@ public class ShareCountScaleGate
         )
             return false;
         var (left, right) = (JsonNode.Parse(old.Evidence), JsonNode.Parse(decision.Evidence));
-        return SameClose(left, right, "storedClose")
-            && SameClose(left, right, "close")
-            && JsonNode.DeepEquals(left, right);
+        return IsSameClose(TakeClose(left), TakeClose(right)) && JsonNode.DeepEquals(left, right);
     }
 
-    // Adjusting a close for another split and taking it out again moves it by a rounding step. That is the same close; one
-    // further away is new evidence. Takes the close out of both, so the rest compares exactly. The stored close and what was
-    // taken out of it change together with such a split and are compared through the close of the filing's day.
-    private static bool SameClose(JsonNode left, JsonNode right, string name)
+    // The stored close and the splits taken out of it change together whenever the prices are adjusted for another split,
+    // and the close on the filing's basis stays, but for a rounding step. So only that one is compared, and not to the cent.
+    private static decimal? TakeClose(JsonNode evidence)
     {
-        decimal? Take(JsonNode node)
-        {
-            var guard = node["guard"].AsObject();
-            var close = guard[name]?.GetValue<decimal>();
-            guard.Remove(name);
-            guard.Remove("takenOut");
-            return close;
-        }
-        var (before, after) = (Take(left), Take(right));
-        return name == "storedClose"
-            || (before, after) switch
-            {
-                (null, null) => true,
-                ({ } was, { } now) => Math.Abs(was - now) <= MostCloseDrift * now,
-                _ => false,
-            };
+        var guard = evidence["guard"].AsObject();
+        var close = guard["close"]?.GetValue<decimal>();
+        guard.Remove("close");
+        guard.Remove("storedClose");
+        guard.Remove("takenOut");
+        return close;
     }
+
+    private static bool IsSameClose(decimal? was, decimal? now) =>
+        was == now
+        || was != null && now != null && Math.Abs(was.Value - now.Value) <= MostCloseDrift * now;
 
     private static ShareCountScaleDecision Decision(
         FinancialFact fact,
