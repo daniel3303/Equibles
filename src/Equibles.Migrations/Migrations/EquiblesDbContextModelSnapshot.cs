@@ -3423,6 +3423,77 @@ namespace Equibles.Migrations.Migrations
                     b.ToTable("ShortInterestSettlement");
                 });
 
+            modelBuilder.Entity("Equibles.Fred.Data.Models.FredForwardFigure", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateOnly>("AnnouncementDate")
+                        .HasColumnType("date");
+
+                    b.Property<string>("EvidenceFingerprint")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
+
+                    b.Property<Guid>("FredReleaseId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("FredSeriesId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("Kind")
+                        .HasColumnType("integer");
+
+                    b.Property<bool>("MatchesSeriesMeasureAndUnits")
+                        .HasColumnType("boolean");
+
+                    b.Property<int>("Measure")
+                        .HasColumnType("integer");
+
+                    b.Property<DateOnly>("PublishedOn")
+                        .HasColumnType("date");
+
+                    b.Property<DateTimeOffset>("ReadAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("ReleaseStage")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<bool>("Retrospective")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("SourceKey")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<DateOnly>("TargetPeriod")
+                        .HasColumnType("date");
+
+                    b.Property<string>("Units")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
+
+                    b.Property<decimal>("Value")
+                        .HasColumnType("numeric");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("FredSeriesId");
+
+                    b.HasIndex("FredReleaseId", "FredSeriesId", "TargetPeriod", "ReleaseStage", "Kind", "SourceKey", "Measure", "PublishedOn", "EvidenceFingerprint")
+                        .IsUnique()
+                        .HasDatabaseName("IX_FredForwardFigure_Identity");
+
+                    NpgsqlIndexBuilderExtensions.AreNullsDistinct(b.HasIndex("FredReleaseId", "FredSeriesId", "TargetPeriod", "ReleaseStage", "Kind", "SourceKey", "Measure", "PublishedOn", "EvidenceFingerprint"), false);
+
+                    b.ToTable("FredForwardFigure");
+                });
+
             modelBuilder.Entity("Equibles.Fred.Data.Models.FredObservation", b =>
                 {
                     b.Property<Guid>("Id")
@@ -11770,6 +11841,25 @@ namespace Equibles.Migrations.Migrations
                         .IsRequired();
 
                     b.Navigation("Listing");
+                });
+
+            modelBuilder.Entity("Equibles.Fred.Data.Models.FredForwardFigure", b =>
+                {
+                    b.HasOne("Equibles.Fred.Data.Models.FredRelease", "FredRelease")
+                        .WithMany()
+                        .HasForeignKey("FredReleaseId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Equibles.Fred.Data.Models.FredSeries", "FredSeries")
+                        .WithMany()
+                        .HasForeignKey("FredSeriesId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("FredRelease");
+
+                    b.Navigation("FredSeries");
                 });
 
             modelBuilder.Entity("Equibles.Fred.Data.Models.FredObservation", b =>

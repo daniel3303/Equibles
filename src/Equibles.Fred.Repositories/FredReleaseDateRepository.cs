@@ -5,8 +5,13 @@ namespace Equibles.Fred.Repositories;
 
 public class FredReleaseDateRepository : BaseRepository<FredReleaseDate>
 {
+    internal FredForwardFigureRepository ForwardFigures { get; }
+
     public FredReleaseDateRepository(EquiblesFinancialDbContext dbContext)
-        : base(dbContext) { }
+        : base(dbContext)
+    {
+        ForwardFigures = new FredForwardFigureRepository(dbContext);
+    }
 
     public IQueryable<FredReleaseDate> GetInRange(DateOnly startDate, DateOnly endDate)
     {
