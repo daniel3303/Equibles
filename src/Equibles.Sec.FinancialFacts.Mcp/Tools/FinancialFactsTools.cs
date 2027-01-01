@@ -254,7 +254,7 @@ public class FinancialFactsTools
         )]
             bool asOriginallyReported = false,
         [Description(
-            "'FY', 'Q1' to 'Q4', or 'H1'/'H2' where the company reported half-years. For additive income and cash-flow lines, a missing fourth quarter or second half is shown as (derived) when one compatible set of figures supports the year and its earlier quarters or first half; form-filtered and originally reported reads show filed figures only"
+            "'FY', 'Q1' to 'Q4', or 'H1'/'H2' where the company reported half-years. A quarterly reporter's year-end balance answers 'Q4' too. For additive income and cash-flow lines, a missing fourth quarter or second half is shown as (derived) when one compatible set of figures supports the year and its earlier quarters or first half; form-filtered and originally reported reads show filed figures only"
         )]
             string fiscalPeriod = null
     )
@@ -843,6 +843,20 @@ public class FinancialFactsTools
                     picked = BalancesAtEndOf(periodFilter.Value, picked);
                     notedRows = BalancesAtEndOf(periodFilter.Value, notedRows);
                 }
+                else if (
+                    periodFilter == SecFiscalPeriod.Q4
+                    && FinancialConceptAliases.IsInstant(concept)
+                )
+                    picked = WithYearEndBalances(
+                        picked,
+                        await QuarterlyBalanceDates.Load(issuerFacts),
+                        PickInstantRows(
+                            facts.FindAll(f => f.FiscalPeriod == SecFiscalPeriod.Q4),
+                            conceptPriority,
+                            asOriginallyReported,
+                            formFilter
+                        )
+                    );
                 else
                     picked = [.. picked, .. halfYears];
                 var aliasLatestPeriodEnd =
@@ -1389,6 +1403,40 @@ public class FinancialFactsTools
             )
             .Select(f => f.Restamped(f.FiscalYear, halfYear))
             .ToList();
+
+    // The balance at a quarterly reporter's year end answers for its fourth quarter, in a year without a balance filed
+    // as that quarter's own. Such a balance can share its date with a year's, whose stamp the picked row then carries.
+    private static List<FinancialFact> WithYearEndBalances(
+        IReadOnlyCollection<FinancialFact> picked,
+        IReadOnlyDictionary<(Guid Issuer, int Year), DateOnly> closes,
+        IReadOnlyCollection<FinancialFact> filedFourthQuarters
+    )
+    {
+        var stated = picked
+            .Where(f => f.FiscalPeriod == SecFiscalPeriod.Q4)
+            .Select(f => f.FiscalYear)
+            .ToHashSet();
+        var balances = new List<FinancialFact>();
+        foreach (var balance in picked)
+        {
+            var year = balance.FiscalYear;
+            var closesYear =
+                balance.FiscalPeriod == SecFiscalPeriod.FullYear
+                && !stated.Contains(year)
+                && closes.TryGetValue((balance.EquityIssuerId, year), out var close)
+                && close == balance.PeriodEnd;
+            if (!closesYear)
+            {
+                balances.Add(balance);
+                continue;
+            }
+            var filed = filedFourthQuarters.FirstOrDefault(f =>
+                f.FiscalYear == year && f.PeriodEnd == balance.PeriodEnd
+            );
+            balances.Add(filed ?? balance.Restamped(year, SecFiscalPeriod.Q4));
+        }
+        return balances;
+    }
 
     // A balance or share count is one row per as-of date, so a cover-page count and the quarter-end
     // balance-sheet count both publish. The date and fiscal-period filters then apply to the rows.

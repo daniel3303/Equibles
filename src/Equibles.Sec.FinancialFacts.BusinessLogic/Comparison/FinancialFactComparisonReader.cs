@@ -377,6 +377,9 @@ public class FinancialFactComparisonReader
 
             if (includeFullYearForQ4)
             {
+                var yearEndBalances = FinancialConceptAliases.IsInstant(conceptRefs)
+                    ? await YearEndBalances(facts, conceptPriority)
+                    : [];
                 // Promote per company: only a quarter-span row ending exactly
                 // where the company's own year does is that year's fourth
                 // quarter — comparative re-filings in the slice end earlier
@@ -389,6 +392,7 @@ public class FinancialFactComparisonReader
                             .GroupBy(f => f.EquityIssuerId)
                             .SelectMany(ReportedQuarterPromotion.PromotedFourthQuartersForYearSlice)
                     )
+                    .Concat(yearEndBalances)
                     .ToList();
             }
 
@@ -715,6 +719,40 @@ public class FinancialFactComparisonReader
                 hostNetIncome.Values
             ),
         };
+    }
+
+    // The year's balances that answer for the fourth quarter of the issuers that state none of their own, as
+    // GetFinancialFact shows them (QuarterlyBalanceDates).
+    private async Task<List<FinancialFact>> YearEndBalances(
+        IReadOnlyCollection<FinancialFact> facts,
+        IReadOnlyDictionary<Guid, int> conceptPriority
+    )
+    {
+        var own = facts.Where(f => conceptPriority.ContainsKey(f.FinancialConceptId)).ToList();
+        var stated = own.Where(f => f.FiscalPeriod == SecFiscalPeriod.Q4)
+            .Select(f => f.EquityIssuerId)
+            .ToHashSet();
+        var balances = own.Where(f =>
+                f.FiscalPeriod == SecFiscalPeriod.FullYear
+                && f.PeriodStart == f.PeriodEnd
+                && !stated.Contains(f.EquityIssuerId)
+            )
+            .ToList();
+        if (balances.Count == 0)
+            return [];
+        var issuerIds = balances.Select(f => f.EquityIssuerId).Distinct().ToList();
+        var closes = await QuarterlyBalanceDates.Load(
+            _financialFactRepository.GetConsolidatedByIssuerIds(issuerIds)
+        );
+        return
+        [
+            .. balances
+                .Where(f =>
+                    closes.TryGetValue((f.EquityIssuerId, f.FiscalYear), out var close)
+                    && close == f.PeriodEnd
+                )
+                .Select(f => f.Restamped(f.FiscalYear, SecFiscalPeriod.Q4)),
+        ];
     }
 
     // The period's total of each bank left without one, where its own statement proves it, as GetFinancialFact shows it.
