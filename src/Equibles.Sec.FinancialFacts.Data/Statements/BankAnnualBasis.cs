@@ -165,7 +165,10 @@ internal sealed class BankAnnualBasis(
     {
         var column = new Column(annual);
         // The bank sum can carry the year of another report's stamp, so only its amounts are compared.
-        var filed = annual.FinancialConceptId == BankTopLine.ConceptId ? after[column].FirstOrDefault() : FiledTotal(annual);
+        var filed =
+            annual.FinancialConceptId == BankTopLine.ConceptId
+                ? after[column].FirstOrDefault()
+                : FiledTotal(annual);
         return filed != null
             && IsFiledYear(annual)
             && Single(after[column], filed) + Single(_other[column], filed) == annual.Value

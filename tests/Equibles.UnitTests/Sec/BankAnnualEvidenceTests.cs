@@ -451,8 +451,7 @@ public sealed class BankAnnualEvidenceTests : IDisposable
             .Be(BankMeasureComparison.Changed);
     }
 
-    private const string NoInterest =
-        "REV=830 NII=720 NONII=110 IE=0 AFTER=700 PROV=20|";
+    private const string NoInterest = "REV=830 NII=720 NONII=110 IE=0 AFTER=700 PROV=20|";
     private const string NoExpenseLine =
         "REV=810 NII=720 NONII=110 AFTER=700 PROV=20|" + AfterProvision;
     private const string NetYear =
@@ -472,18 +471,19 @@ public sealed class BankAnnualEvidenceTests : IDisposable
         string second
     )
     {
+        var (earlier, later) = (first.Split('|'), second.Split('|'));
         await Seed(
             $"""
-            0000000001-22-000001 10-K 2022-03-05 2021-01-01 2021-12-31 2021 FY {first.Split('|')[0]}
-            0000000001-23-000001 10-K 2023-03-05 2022-01-01 2022-12-31 2022 FY {second.Split('|')[0]}
+            0000000001-22-000001 10-K 2022-03-05 2021-01-01 2021-12-31 2021 FY {earlier[0]}
+            0000000001-23-000001 10-K 2023-03-05 2022-01-01 2022-12-31 2022 FY {later[0]}
             """
         );
 
         var rows = await Years();
 
         rows[2022].YearChangeRefusal.Should().Be(ChangeRefusal.BankRevenueBasisChanged);
-        (rows[2021].RevenueMeasure ?? "").Should().Be(first.Split('|')[1]);
-        (rows[2022].RevenueMeasure ?? "").Should().Be(second.Split('|')[1]);
+        (rows[2021].RevenueMeasure ?? "").Should().Be(earlier[1]);
+        (rows[2022].RevenueMeasure ?? "").Should().Be(later[1]);
     }
 
     // One thousand off is no proof of any measure.
@@ -593,11 +593,7 @@ public sealed class BankAnnualEvidenceTests : IDisposable
         years = revenue
             .GroupBy(f => f.FiscalYear)
             .ToDictionary(year => year.Key, year => year.MaxBy(f => f.FiledDate));
-        return new BankTopLineFacts.Components(
-            Of("NII"),
-            Of("NONII"),
-            [.. Of("IE"), .. Of("IEO")]
-        )
+        return new BankTopLineFacts.Components(Of("NII"), Of("NONII"), [.. Of("IE"), .. Of("IEO")])
             .WithReading(
                 new(
                     BankSumProof.None,
@@ -605,14 +601,14 @@ public sealed class BankAnnualEvidenceTests : IDisposable
                 )
             )
             .ReadAnnualMeasures(
-            ids.ToDictionary(
-                pair => pair.Value,
-                pair => new FinancialConceptAliases.ConceptRef(FactTaxonomy.UsGaap, pair.Key)
-            ),
-            revenue,
-            [.. years.Values],
-            original
-        );
+                ids.ToDictionary(
+                    pair => pair.Value,
+                    pair => new FinancialConceptAliases.ConceptRef(FactTaxonomy.UsGaap, pair.Key)
+                ),
+                revenue,
+                [.. years.Values],
+                original
+            );
     }
 
     private async Task<List<FinancialFactCaptureRow>> Rows(
