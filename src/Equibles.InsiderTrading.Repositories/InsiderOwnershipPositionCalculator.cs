@@ -194,10 +194,16 @@ public class InsiderOwnershipPositionCalculator
         var balances = InsiderFamilyBalances.Resolve(rows);
         long direct = 0;
         long indirect = 0;
+        long inDoubt = 0;
         foreach (var closing in balances.Rows)
         {
             var adjusted = SplitAdjustment.AdjustShareCount(
                 closing.SharesOwnedAfter,
+                closing.TransactionDate,
+                splits
+            );
+            inDoubt += SplitAdjustment.AdjustShareCount(
+                balances.InDoubt.GetValueOrDefault(closing.Id),
                 closing.TransactionDate,
                 splits
             );
@@ -210,6 +216,7 @@ public class InsiderOwnershipPositionCalculator
         return new InsiderOwnershipPosition(ordered[0], direct, indirect)
         {
             IndirectBalancesAmbiguous = balances.IndirectAmbiguous,
+            SharesInDoubt = inDoubt,
             LastTransaction = ordered.FirstOrDefault(row =>
                 row.TransactionCode != TransactionCode.Holding
                 && row.TransactionCode != TransactionCode.IngestMarker

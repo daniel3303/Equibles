@@ -4,22 +4,6 @@ using Equibles.InsiderTrading.Repositories.Models;
 namespace Equibles.InsiderTrading.Repositories;
 
 /// <summary>
-/// Which filed balance closes a holding when an amendment's balance and a row it left standing in
-/// the original disagree. Balances are never recomputed, so one of the filed ones has to be read.
-/// </summary>
-internal enum ContradictedBalance
-{
-    /// <summary>The row of the newest transaction day; on the same day the later filing's.</summary>
-    NewestDayAsFiled,
-
-    /// <summary>The last row the amendment left standing on the newest day, unless the amended one follows it.</summary>
-    LastUnrestatedRow,
-
-    /// <summary>Neither: the holding stays out until a later filing states it.</summary>
-    Withheld,
-}
-
-/// <summary>
 /// The balances an original ownership report and its amendments close together. Each filing's rows
 /// are split on their own (<see cref="InsiderPositionBalances"/>), since footnote ids mean something
 /// only inside one document, and an amendment's balances then answer for the same holdings: an
@@ -29,10 +13,7 @@ internal static class InsiderFamilyBalances
 {
     private const long RoundingTolerance = 1;
 
-    public static InsiderPositionClosings Resolve(
-        IReadOnlyCollection<InsiderTransaction> rows,
-        ContradictedBalance contradicted = ContradictedBalance.NewestDayAsFiled
-    )
+    public static InsiderPositionClosings Resolve(IReadOnlyCollection<InsiderTransaction> rows)
     {
         var filings = rows.GroupBy(row => row.AccessionNumber)
             .Select(filing => filing.ToList())
@@ -47,6 +28,7 @@ internal static class InsiderFamilyBalances
         var ambiguous = first.IndirectAmbiguous;
         var closings = first.Rows;
         var earlier = new List<InsiderTransaction>(filings[0]);
+        var inDoubt = new Dictionary<Guid, long>();
         foreach (var amendment in filings.Skip(1))
         {
             var amended = InsiderPositionBalances.Resolve(amendment);
@@ -82,41 +64,35 @@ internal static class InsiderFamilyBalances
                 }
                 var original = candidates[0];
                 open.Remove(original);
-                closings.Remove(original);
-                if (ChooseBalance(original, row, contradicted) is { } closingRow)
-                    closings.Add(closingRow);
+                if (AmendmentCloses(original, row))
+                {
+                    closings.Remove(original);
+                    closings.Add(row);
+                    inDoubt.Remove(original.Id);
+                }
+                else
+                {
+                    inDoubt[original.Id] = Math.Max(
+                        inDoubt.GetValueOrDefault(original.Id),
+                        Math.Abs(original.SharesOwnedAfter - row.SharesOwnedAfter)
+                    );
+                }
             }
             earlier.AddRange(amendment);
         }
-        return new InsiderPositionClosings(closings, ambiguous);
+        return new InsiderPositionClosings(closings, ambiguous) { InDoubt = inDoubt };
     }
 
-    // The one place that decides between an amendment's balance and the original's for one holding.
-    // The options differ only where the original's row is of a later or the same day; the recorded
-    // cases that separate them are in InsiderFamilyBalancesTests.
-    internal static InsiderTransaction ChooseBalance(
-        InsiderTransaction original,
-        InsiderTransaction amended,
-        ContradictedBalance contradicted
-    )
-    {
-        if (
-            amended.TransactionDate > original.TransactionDate
-            || original.SharesOwnedAfter == amended.SharesOwnedAfter
-        )
-            return amended;
-        return contradicted switch
-        {
-            ContradictedBalance.NewestDayAsFiled => amended.TransactionDate
-            == original.TransactionDate
-                ? amended
-                : original,
-            ContradictedBalance.LastUnrestatedRow => StartsFrom(amended, original)
-                ? amended
-                : original,
-            _ => StartsFrom(amended, original) ? amended : null,
-        };
-    }
+    // Decides between an amendment's filed balance and the original's for one holding. The last row of
+    // the newest day the amendment left standing counts, and the amendment's balance only where no
+    // later such row exists: when it is of a later day, when its trade starts from that row, or when it
+    // is a holding line, which states the position after every trade its report covers. A row left
+    // standing keeps the difference beside it as shares in doubt.
+    internal static bool AmendmentCloses(InsiderTransaction original, InsiderTransaction amended) =>
+        original.SharesOwnedAfter == amended.SharesOwnedAfter
+        || amended.TransactionDate > original.TransactionDate
+        || amended.TransactionCode == TransactionCode.Holding
+        || StartsFrom(amended, original);
 
     // The trade's own arithmetic says it began where the other row ended, on the same day or later.
     private static bool StartsFrom(InsiderTransaction trade, InsiderTransaction balance) =>

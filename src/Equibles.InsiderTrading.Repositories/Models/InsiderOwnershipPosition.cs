@@ -30,4 +30,10 @@ public sealed record InsiderOwnershipPosition(
     /// compared with another filing's. One vehicle traded several times is not ambiguous.
     /// </summary>
     public bool IndirectBalancesAmbiguous { get; init; }
+
+    /// <summary>
+    /// How far the balances counted here lie from the ones an amendment files for the same holdings,
+    /// on the same split basis; 0 where the filings agree.
+    /// </summary>
+    public long SharesInDoubt { get; init; }
 }

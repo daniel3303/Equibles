@@ -9,7 +9,8 @@
   (`InsiderFamilyReconciliation`); an amended trade that no original trade can be told for is stored but never counted.
 - Read an insider's position from the newest filing together with the report it amends and that report's other
   amendments, in `GetInsiderOwnership`, the holder list and the quarter-end count behind the free float. An amendment of
-  one trade no longer hides the vehicles only the original lists.
+  one trade no longer hides the vehicles only the original lists. Where the two file different balances for one holding,
+  the last row the amendment left standing counts, and the difference is kept beside it (`SharesInDoubt`).
 
 ### Changed
 

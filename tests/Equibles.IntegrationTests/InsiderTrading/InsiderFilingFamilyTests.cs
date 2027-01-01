@@ -286,7 +286,8 @@ public class InsiderFilingFamilyTests(ParadeDbFixture fixture) : ParadeDbMcpTest
             new InsiderTransactionRepository(context)
         );
         var position = (await calculator.GetCurrentPositions(issuer, [])).Should().ContainSingle();
-        position.Which.DirectShares.Should().Be(131_332);
+        position.Which.DirectShares.Should().Be(110_496);
+        position.Which.SharesInDoubt.Should().Be(20_836);
         position.Which.IndirectShares.Should().Be(1_152_070, "the amendment names no trust");
         (await calculator.GetPreviousPositions(issuer, [position.Which], []))
             .Should()
@@ -300,7 +301,7 @@ public class InsiderFilingFamilyTests(ParadeDbFixture fixture) : ParadeDbMcpTest
             new Dictionary<Guid, List<Equibles.CorporateActions.Data.Models.StockSplit>>(),
             CancellationToken.None
         );
-        shares[issuer.Id].Should().Be(131_332 + 1_152_070);
+        shares[issuer.Id].Should().Be(110_496 + 1_152_070);
     }
 
     [Fact]
