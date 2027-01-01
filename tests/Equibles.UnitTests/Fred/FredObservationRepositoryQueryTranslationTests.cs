@@ -44,4 +44,24 @@ public class FredObservationRepositoryQueryTranslationTests
                 );
         }
     }
+
+    // The calendar reads a whole page's series in one statement; a shape Npgsql cannot translate throws here.
+    [Fact]
+    public void ForReleaseValues_ReadsTheGivenSeriesInOneStatement()
+    {
+        var options = new DbContextOptionsBuilder<EquiblesFinancialDbContext>()
+            .UseNpgsql("Host=localhost;Database=translation-only")
+            .Options;
+        using var context = new EquiblesFinancialDbContext(
+            options,
+            new IModuleConfiguration[] { new FredModuleConfiguration() }
+        );
+
+        var sql = new FredObservationRepository(context)
+            .GetForReleaseValues([Guid.NewGuid()])
+            .ToQueryString();
+
+        Regex.Matches(sql, "UNION ALL").Should().HaveCount(2);
+        Regex.Matches(sql, "LIMIT 1").Should().HaveCount(3);
+    }
 }
