@@ -85,6 +85,12 @@ public class InsiderHoldingAdvisersTests
         "Shares held by Stoney Lonesome HF LP. CDC Financial, Inc. is the managing member of the general partner of Stoney Lonesome HF LP."
     )]
     [InlineData(
+        "Held of record by Catalys Pacific Fund, LP. Madison Avenue Partners, LP is the general partner of Catalys Pacific Fund GP, LP."
+    )]
+    [InlineData(
+        "Held by Persian Road I, LP. Madison Avenue Partners, LP is the manager of Persian GP LLC, the general partner of Persian Road I, LP."
+    )]
+    [InlineData(
         "Atairos Partners GP, Inc. may be deemed to share beneficial ownership of the shares held by A-PQ Holdings."
     )]
     // Advice that leaves these shares out.

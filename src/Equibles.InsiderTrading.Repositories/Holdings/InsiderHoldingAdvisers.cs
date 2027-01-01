@@ -433,14 +433,15 @@ internal static partial class InsiderHoldingAdvisers
     )]
     private static partial Regex AnotherEntity();
 
-    // A vehicle a note does not name: "private funds", "the partnership", "these shares".
+    // A vehicle a note does not name: "private funds", "the partnership", "these shares". A fund's
+    // general partner or manager is no fund.
     [GeneratedRegex(
-        @"\b(?:FUNDS?|ACCOUNTS?|CLIENTS?|INVESTMENT VEHICLES?|(?:THE|SUCH|THIS|THESE|THOSE) (?:PARTNERSHIPS?|ENTITY|ENTITIES|TRUSTS?|VEHICLES?|SHARES|SECURITIES|HOLDERS?))\b"
+        @"\b(?:FUNDS?(?! (?:[IVX0-9]+ )?(?:GP|GENPAR|GENERAL|MANAGEMENT|MANAGERS?|ADVIS[EO]RS?)\b)|ACCOUNTS?|CLIENTS?|INVESTMENT VEHICLES?|(?:THE|SUCH|THIS|THESE|THOSE) (?:PARTNERSHIPS?|ENTITY|ENTITIES|TRUSTS?|VEHICLES?|SHARES|SECURITIES|HOLDERS?))\b"
     )]
     private static partial Regex Pool();
 
     [GeneratedRegex(
-        $@" (?:PURSUANT|IS|ARE|WAS|HAS|HAVE|MAY|WHICH|WHO|WHOM|WHOSE|DISCLAIMS?|EXERCISES?|POSSESS(?:ES)?|AS SUCH|MR|MS|DR|{Filer})\b"
+        $@" (?:(?:THE |ITS )?(?:SOLE |ULTIMATE )*(?:GENERAL PARTNER|MANAGING MEMBER|MANAGER|SOLE MEMBER) OF|PURSUANT|IS|ARE|WAS|HAS|HAVE|MAY|WHICH|WHO|WHOM|WHOSE|DISCLAIMS?|EXERCISES?|POSSESS(?:ES)?|AS SUCH|MR|MS|DR|{Filer})\b"
     )]
     private static partial Regex NextClause();
 
