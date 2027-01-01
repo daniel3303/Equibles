@@ -12,8 +12,8 @@ namespace Equibles.Holdings.HostedService.Services;
 
 /// <summary>
 /// Stores the 13F filings of the quarterly archives that name a candidate number, and those that
-/// name the numbers after it at the quarter-ends around the change. It stores evidence only: no position, no rescan
-/// request and no recovery row.
+/// name the numbers after it at the quarter-ends around the change and at the later ones that still have
+/// the candidate. It stores evidence only: no position, no rescan request and no recovery row.
 /// </summary>
 [Service]
 public class CusipArchiveEvidenceService(
@@ -41,9 +41,7 @@ public class CusipArchiveEvidenceService(
         if (wanted.Count == 0)
             return null;
         var archives = await ReadableArchives(oldestArchive, cancellationToken);
-        var stored = await reads
-            .GetAll()
-            .ToDictionaryAsync(row => (row.Cusip, row.ReportDate), cancellationToken);
+        var stored = await LoadReads(cancellationToken);
         var minReportDate = DateOnly.FromDateTime(oldestArchive);
 
         bool Needs((string Cusip, DateOnly? ReportDate) key, DateOnly end) =>
@@ -52,10 +50,21 @@ public class CusipArchiveEvidenceService(
             && (!stored.TryGetValue(key, out var read) || read.ReadThrough < end);
         var due = archives.Where(archive => wanted.Any(key => Needs(key, archive.End))).ToList();
 
-        var (done, added) = (0, 0);
-        foreach (var archive in due.Take(ArchivesPerPass))
+        // A number's progress is one day, so after an archive that could not be read only those read past
+        // it before go on. One needed for a late quarter-end alone then never holds back a window.
+        DateOnly? failed = null;
+        bool GoesOn((string Cusip, DateOnly? ReportDate) key) =>
+            failed == null || (stored.TryGetValue(key, out var read) && read.ReadThrough >= failed);
+
+        var (tried, done, added) = (0, 0, 0);
+        foreach (var archive in due)
         {
-            var batch = wanted.Where(key => Needs(key, archive.End)).ToList();
+            if (tried == ArchivesPerPass)
+                break;
+            var batch = wanted.Where(key => Needs(key, archive.End) && GoesOn(key)).ToList();
+            if (batch.Count == 0)
+                continue;
+            tried++;
             try
             {
                 var named = await ReadArchive(
@@ -68,10 +77,12 @@ public class CusipArchiveEvidenceService(
             }
             catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
             {
-                // The later archives wait for this one, as a number's progress is one day.
+                // The rollback leaves the progress tracked, and any later save would store it without
+                // the filings.
+                reads.ClearChangeTracker();
                 logger.LogError(
                     exception,
-                    "CUSIP archive evidence: {Archive} could not be read, stopping this pass",
+                    "CUSIP archive evidence: {Archive} could not be read, only the numbers read past it go on",
                     archive.Name
                 );
                 await errorReporter.Report(
@@ -80,7 +91,9 @@ public class CusipArchiveEvidenceService(
                     exception,
                     archive.Name
                 );
-                break;
+                failed = archive.End;
+                stored = await LoadReads(cancellationToken);
+                continue;
             }
             done++;
             // A pass takes many minutes, and a restart can end it before its own line.
@@ -101,18 +114,36 @@ public class CusipArchiveEvidenceService(
         return done > 0 && due.Count > done;
     }
 
+    private Task<Dictionary<(string Cusip, DateOnly? ReportDate), CusipArchiveRead>> LoadReads(
+        CancellationToken cancellationToken
+    ) => reads.GetAll().ToDictionaryAsync(row => (row.Cusip, row.ReportDate), cancellationToken);
+
+    /// <summary>
+    /// The last day of the newest archive there is to read; null before the import has read any.
+    /// </summary>
+    public async Task<DateOnly?> NewestArchive(
+        DateTime oldestArchive,
+        CancellationToken cancellationToken
+    ) =>
+        (await ReadableArchives(oldestArchive, cancellationToken))
+            .Select(archive => (DateOnly?)archive.End)
+            .LastOrDefault();
+
     // Every report that names a candidate, and for the numbers it is compared with the quarters around the
-    // change only.
+    // change, then those at which a filer still reports shares under the candidate after another number
+    // took over. The later ones come from the filings stored so far, so a pass can add some for the next.
     private async Task<HashSet<(string Cusip, DateOnly? ReportDate)>> LoadWanted(
         CancellationToken cancellationToken
     )
     {
-        var open = await candidates
+        var evidenced = candidates
             .GetAll()
             .AsNoTracking()
-            .Where(row => row.ClosedOn == null && !row.IsNotCommon)
+            .Where(row => row.ClosedOn == null && !row.IsNotCommon);
+        var open = await evidenced
             .Select(row => new
             {
+                row.Id,
                 row.Cusip,
                 row.ComparedCusips,
                 row.QuarterBefore,
@@ -120,19 +151,43 @@ public class CusipArchiveEvidenceService(
                 row.QuarterAfter,
             })
             .ToListAsync(cancellationToken);
+        var late = (
+            await evidenced
+                .Where(row => row.NextCusip != null)
+                .Join(
+                    filings.GetAll().Where(filing => filing.PositionsRead && filing.Shares != null),
+                    row => row.Cusip,
+                    filing => filing.Cusip,
+                    (row, filing) =>
+                        new
+                        {
+                            row.Id,
+                            row.LastSettledOn,
+                            filing.ReportDate,
+                        }
+                )
+                .Where(row => row.ReportDate > row.LastSettledOn)
+                .Select(row => new { row.Id, row.ReportDate })
+                .Distinct()
+                .ToListAsync(cancellationToken)
+        ).ToLookup(row => row.Id, row => row.ReportDate);
         var whole = open.Select(row => row.Cusip).ToHashSet(StringComparer.Ordinal);
         return open.SelectMany(row =>
-                row.ComparedCusips.Where(cusip => !whole.Contains(cusip))
+            {
+                var window = UnrecordedCusipRule.ComparedQuarters(
+                    row.QuarterBefore,
+                    row.LastSettledOn,
+                    row.QuarterAfter
+                );
+                var quarters = window
+                    .Concat(late[row.Id].Where(quarter => quarter > window[^1]))
+                    .ToList();
+                return row
+                    .ComparedCusips.Where(cusip => !whole.Contains(cusip))
                     .SelectMany(cusip =>
-                        UnrecordedCusipRule
-                            .ComparedQuarters(
-                                row.QuarterBefore,
-                                row.LastSettledOn,
-                                row.QuarterAfter
-                            )
-                            .Select<DateOnly, (string, DateOnly?)>(quarter => (cusip, quarter))
-                    )
-            )
+                        quarters.Select<DateOnly, (string, DateOnly?)>(quarter => (cusip, quarter))
+                    );
+            })
             .Concat(whole.Select<string, (string, DateOnly?)>(cusip => (cusip, null)))
             .ToHashSet();
     }

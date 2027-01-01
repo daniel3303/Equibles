@@ -1423,7 +1423,7 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
         var filedCurrent = DbContext.Filed13FHolderIds(current);
         var filedPrevious = DbContext.Filed13FHolderIds(previous);
         return BothQuarters(current, previous)
-            // One OR per side keeps each filer set a hashed subplan (see BuildChurnQuery).
+            // One OR per side keeps each filer set a hashed subplan (see IssuerChurnQueries).
             .Where(h =>
                 (h.ReportDate == current || filedCurrent.Contains(h.InstitutionalHolderId))
                 && (h.ReportDate == previous || filedPrevious.Contains(h.InstitutionalHolderId))
@@ -1464,8 +1464,8 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
     }
 
     // Precomputed per-stock activity + churn for a quarter, maintained by
-    // HoldingsAggregateRefreshService. The conviction heat map reads this instead
-    // of deriving GetQuarterlyActivity + GetQuarterlyNewSoldOutPositions live.
+    // HoldingsAggregateRefreshService, for readers that ask about whole issuers. A
+    // market-wide ranking reads GetMarketRanking.
     public IQueryable<StockQuarterlyActivity> GetStockActivitySnapshots(DateOnly reportDate) =>
         DbContext
             .Set<StockQuarterlyActivity>()
@@ -2119,8 +2119,17 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
             return activity;
         }
 
+        return await InOneSnapshot(Load, cancellationToken);
+    }
+
+    // Several statements over one repeatable snapshot, so no filing import lands between them.
+    private async Task<T> InOneSnapshot<T>(
+        Func<CancellationToken, Task<T>> read,
+        CancellationToken cancellationToken
+    )
+    {
         if (!DbContext.Database.IsRelational() || DbContext.Database.CurrentTransaction != null)
-            return await Load(cancellationToken);
+            return await read(cancellationToken);
 
         var strategy = DbContext.Database.CreateExecutionStrategy();
         return await strategy.ExecuteAsync(
@@ -2130,11 +2139,236 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
                     System.Data.IsolationLevel.RepeatableRead,
                     operationCancellationToken
                 );
-                var result = await Load(operationCancellationToken);
+                var result = await read(operationCancellationToken);
                 await transaction.CommitAsync(operationCancellationToken);
                 return result;
             },
             cancellationToken
+        );
+    }
+
+    /// <summary>
+    /// The quarters a market-wide ranking answers for. A new quarter joins with its first import,
+    /// and the worker ranks it only after its cooldown, about an hour later: computing the open
+    /// window live meanwhile takes longer than a request lives, so until then the quarter is
+    /// <see cref="MarketRankingQuarters.Pending"/>. Closed quarters nobody ranked stay available,
+    /// since <see cref="GetMarketRanking"/> computes them.
+    /// </summary>
+    public async Task<MarketRankingQuarters> Get13FRankingQuarters(
+        CancellationToken cancellationToken = default
+    )
+    {
+        var dates = await Get13FAvailableReportDatesCached(cancellationToken);
+        if (dates.Count == 0 || !CombinedQuarterHelper.IsFilingWindowOpen(dates[0]))
+            return new MarketRankingQuarters(dates, null);
+        // Its first pass writes both lanes and this mark in one transaction.
+        var newest = dates[0];
+        var isRanked = await DbContext
+            .Set<AumQuarterlySnapshot>()
+            .AnyAsync(
+                quarter => quarter.ReportDate == newest && quarter.RankedAt != null,
+                cancellationToken
+            );
+        return isRanked
+            ? new MarketRankingQuarters(dates, null)
+            : new MarketRankingQuarters(dates.Skip(1).ToList(), newest);
+    }
+
+    /// <summary>
+    /// The stored rows of one quarter's ranking, one per exchange-traded product and one for each
+    /// issuer's other lines. Empty as well for a quarter not ranked yet; a market-wide surface
+    /// reads <see cref="GetMarketRanking"/>.
+    /// </summary>
+    public IQueryable<StockQuarterlyRankingActivity> Get13FRankingRows(
+        DateOnly reportDate,
+        bool combined
+    ) =>
+        DbContext
+            .Set<StockQuarterlyRankingActivity>()
+            .Where(row => row.ReportDate == reportDate && row.IsCombined == combined);
+
+    /// <summary>
+    /// How many exchange-traded products each of these issuers has ever listed, by the rule that
+    /// ranks them. Ended ones count: a trust's name or count is not its last fund's.
+    /// </summary>
+    public async Task<IReadOnlyDictionary<Guid, int>> Get13FProductCounts(
+        IReadOnlyCollection<Guid> issuerIds,
+        CancellationToken cancellationToken = default
+    ) =>
+        await DbContext
+            .ProductListings()
+            .Where(listing => issuerIds.Contains(listing.Security.EquityIssuerId))
+            .GroupBy(listing => listing.Security.EquityIssuerId)
+            .Select(issuer => new
+            {
+                issuer.Key,
+                Products = issuer.Select(listing => listing.EquitySecurityId).Distinct().Count(),
+            })
+            .ToDictionaryAsync(issuer => issuer.Key, issuer => issuer.Products, cancellationToken);
+
+    /// <summary>
+    /// The market-wide 13F ranking of a quarter against an earlier one, one security at a time:
+    /// each exchange-traded product on its own, an issuer's other lines together, each filer once
+    /// per row. The stored rows answer for the quarter pair they compare; a quarter not ranked yet,
+    /// an open window whose lane is empty and any other pair are computed live into the same rows,
+    /// never taken from the issuer rows. It holds every security ranked at the time: who still
+    /// ranks is the caller's to check against the current directory. A caller picks its quarters
+    /// from <see cref="Get13FRankingQuarters"/>.
+    /// </summary>
+    /// <param name="previous">Null when no earlier 13F quarter is on record.</param>
+    public Task<MarketRanking> GetMarketRanking(
+        DateOnly current,
+        DateOnly? previous,
+        bool combined,
+        CancellationToken cancellationToken = default
+    ) =>
+        InOneSnapshot(
+            async operationCancellationToken =>
+                await ReadStoredRanking(current, previous, combined, operationCancellationToken)
+                ?? await ComputeRanking(current, previous, combined, operationCancellationToken),
+            cancellationToken
+        );
+
+    // Null when the stored rows cannot answer for this pair.
+    private async Task<MarketRanking> ReadStoredRanking(
+        DateOnly current,
+        DateOnly? previous,
+        bool combined,
+        CancellationToken cancellationToken
+    )
+    {
+        if (
+            !combined
+            && !await DbContext
+                .Set<AumQuarterlySnapshot>()
+                .AnyAsync(
+                    quarter => quarter.ReportDate == current && quarter.RankedAt != null,
+                    cancellationToken
+                )
+        )
+            return null;
+
+        // The rows compare with the quarter that came right before when they were written. One that
+        // arrived in between since leaves them naming a pair whose earlier side nothing rebuilds
+        // them for, so the pair must also be adjacent now.
+        if (previous != await PreviousQuarterOnRecord(current, combined, cancellationToken))
+            return null;
+        var rows = await Get13FRankingRows(current, combined)
+            .AsNoTracking()
+            .ToListAsync(cancellationToken);
+        if (rows.Count == 0)
+            return combined ? null : new MarketRanking([], []);
+        if (rows.Any(row => row.PreviousReportDate != previous))
+            return null;
+
+        return MarketRankingAssembly.ToRanking(
+            rows,
+            await GetStockListingActivitySnapshots(current, combined)
+                .AsNoTracking()
+                .ToListAsync(cancellationToken),
+            await DbContext.LoadProductSymbols(cancellationToken),
+            await ReusedListingSymbols.LoadCompanySymbols(DbContext, cancellationToken)
+        );
+    }
+
+    // The quarter the worker compares with today, by the rule of each of its lanes.
+    private Task<DateOnly?> PreviousQuarterOnRecord(
+        DateOnly current,
+        bool combined,
+        CancellationToken cancellationToken
+    ) =>
+        (
+            combined
+                ? InstitutionalHoldingReportDateQueries.Get13FReportDates(DbContext)
+                : GetAll().Where(Is13F).Select(holding => holding.ReportDate)
+        )
+            .Where(date => date < current)
+            .OrderByDescending(date => date)
+            .Select(date => (DateOnly?)date)
+            .FirstOrDefaultAsync(cancellationToken);
+
+    private async Task<MarketRanking> ComputeRanking(
+        DateOnly current,
+        DateOnly? previous,
+        bool combined,
+        CancellationToken cancellationToken
+    )
+    {
+        // No row carries the default date, so without an earlier quarter every comparison is empty.
+        var compared = previous.GetValueOrDefault();
+        var issuers = await GetQuarterlyActivity(current, compared, combined)
+            .ToListAsync(cancellationToken);
+        var churn = await (
+            combined
+                ? GetQuarterlyNewSoldOutPositionsCombined(current, compared)
+                : DbContext.IssuerChurn(current, compared)
+        ).ToDictionaryAsync(row => row.CommonStockId, cancellationToken);
+        var listings = await GetLiveListingShareActivity(
+            current,
+            compared,
+            combined,
+            issuers.Select(row => row.CommonStockId).ToArray(),
+            cancellationToken
+        );
+        var computedAt = DateTime.UtcNow;
+        foreach (var listing in listings)
+            listing.ComputedAt = computedAt;
+        if (combined)
+            MarketRankingAssembly.TakeListingTotals(issuers, listings);
+        var products = await DbContext.LoadProductActivity(
+            current,
+            compared,
+            combined,
+            cancellationToken
+        );
+        return MarketRankingAssembly.ToRanking(
+            MarketRankingAssembly.Rank(
+                issuers.Select(row => (row, churn.GetValueOrDefault(row.CommonStockId))),
+                listings,
+                products,
+                current,
+                previous,
+                combined,
+                computedAt
+            ),
+            listings,
+            products.Symbols,
+            await ReusedListingSymbols.LoadCompanySymbols(DbContext, cancellationToken)
+        );
+    }
+
+    /// <summary>
+    /// The generation <see cref="GetMarketRanking"/> would read, for process-local caches. A
+    /// change of the directory alone does not move it, so a cached ranking is still checked
+    /// against the current directory.
+    /// </summary>
+    public async Task<MarketRankingState> GetMarketRankingState(
+        DateOnly current,
+        DateOnly? previous,
+        bool combined,
+        CancellationToken cancellationToken = default
+    )
+    {
+        var quarters = await DbContext
+            .Set<AumQuarterlySnapshot>()
+            .Where(quarter => quarter.ReportDate == current || quarter.ReportDate == previous)
+            .Select(quarter => new
+            {
+                quarter.ReportDate,
+                quarter.DirtyAt,
+                quarter.RankedAt,
+            })
+            .ToListAsync(cancellationToken);
+        var computedAt = await Get13FRankingRows(current, combined)
+            .MaxAsync(row => (DateTime?)row.ComputedAt, cancellationToken);
+        return new MarketRankingState(
+            quarters.Any(quarter => quarter.DirtyAt != null),
+            new MarketRankingVersion(
+                combined,
+                computedAt,
+                quarters.FirstOrDefault(quarter => quarter.ReportDate == current)?.RankedAt,
+                quarters.FirstOrDefault(quarter => quarter.ReportDate == previous)?.RankedAt
+            )
         );
     }
 

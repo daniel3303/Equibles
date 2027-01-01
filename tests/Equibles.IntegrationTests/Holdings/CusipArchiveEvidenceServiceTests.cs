@@ -1,4 +1,5 @@
 using System.IO.Compression;
+using Equibles.Data;
 using Equibles.Errors.BusinessLogic;
 using Equibles.Holdings.Data.Models;
 using Equibles.Holdings.HostedService.Services;
@@ -20,9 +21,14 @@ public class CusipArchiveEvidenceServiceTests(ParadeDbFixture fixture) : IAsyncL
     private const string First = "2023q1_form13f.zip";
     private const string Second = "2023q2_form13f.zip";
     private const string Ninth = "2023q4_form13f.zip";
+    private const string SummerOf2024 = "01jun2024-31aug2024_form13f.zip";
+    private const string LastOf2024 = "01sep2024-30nov2024_form13f.zip";
     private const string Old = "000001100";
     private const string Next = "000009100";
     private const string Later = "000004100";
+    private static readonly DateOnly WindowEnd = new(2023, 9, 30);
+    private static readonly DateOnly FourthEnd = new(2023, 12, 31);
+    private static readonly DateOnly SeventhEnd = new(2024, 9, 30);
     private static readonly DateTime Oldest = new(2021, 12, 31, 0, 0, 0, DateTimeKind.Utc);
 
     private readonly ISecEdgarClient _edgar = Substitute.For<ISecEdgarClient>();
@@ -256,6 +262,20 @@ public class CusipArchiveEvidenceServiceTests(ParadeDbFixture fixture) : IAsyncL
     }
 
     [Fact]
+    public async Task Read_ProgressCannotBeSaved_LeavesNoneForALaterSave()
+    {
+        await using var context = fixture.CreateDbContext(options =>
+            options.AddInterceptors(new FailedArchiveProgressSave { At = 1 })
+        );
+
+        await Read(context);
+        await context.SaveChangesAsync();
+
+        (await Filings()).Should().BeEmpty();
+        (await context.Set<CusipArchiveRead>().CountAsync()).Should().Be(0);
+    }
+
+    [Fact]
     public async Task Read_NoOpenCandidate_AsksForNothing()
     {
         await using (var context = fixture.CreateDbContext())
@@ -266,6 +286,214 @@ public class CusipArchiveEvidenceServiceTests(ParadeDbFixture fixture) : IAsyncL
         (await Read()).Should().BeNull();
 
         await _edgar.DidNotReceiveWithAnyArgs().DownloadStream(default);
+    }
+
+    // The window ends on 30 September 2023, the third quarter-end after the change.
+    [Fact]
+    public async Task Read_OldNumberReportedAfterTheWindow_StoresTheNextOneAtThoseQuarterEndsOnly()
+    {
+        await SeedLateReports();
+        await ReadAll();
+
+        (await Reads())
+            .Where(row => row.Cusip == Next && row.ReportDate > WindowEnd)
+            .Select(row => (row.ReportDate, row.ReadThrough))
+            .Should()
+            .BeEquivalentTo([
+                ((DateOnly?)FourthEnd, new DateOnly(2024, 11, 30)),
+                ((DateOnly?)SeventhEnd, new DateOnly(2024, 11, 30)),
+            ]);
+        (await Filings())
+            .Where(row => row.Cusip == Next && row.ReportDate > WindowEnd)
+            .GroupBy(row => row.ReportDate)
+            .Select(quarter => (quarter.Key, quarter.Count()))
+            .Should()
+            .BeEquivalentTo([(FourthEnd, 6), (SeventhEnd, 6)]);
+    }
+
+    [Fact]
+    public async Task Read_LateQuarterEndsAreRead_DownloadsNothingAndLeavesNoArchive()
+    {
+        await SeedLateReports();
+        await ReadAll();
+        _edgar.ClearReceivedCalls();
+
+        (await Read()).Should().Be(false);
+
+        await _edgar.DidNotReceiveWithAnyArgs().DownloadStream(default);
+    }
+
+    [Theory]
+    [InlineData("no next number")]
+    [InlineData("not common")]
+    [InlineData("closed")]
+    public async Task Read_CandidateIsNotFollowed_AddsNoLateQuarterEnd(string state)
+    {
+        await SeedLateReports();
+        await ReadWindow();
+        await using (var context = fixture.CreateDbContext())
+        {
+            var candidate = await context.Set<CusipHandoverCandidate>().SingleAsync();
+            if (state == "no next number")
+                candidate.NextCusip = null;
+            else if (state == "not common")
+                candidate.IsNotCommon = true;
+            else
+                candidate.ClosedOn = new(2024, 12, 1);
+            await context.SaveChangesAsync();
+        }
+        _edgar.ClearReceivedCalls();
+
+        await Read();
+
+        await _edgar.DidNotReceiveWithAnyArgs().DownloadStream(default);
+        (await Reads()).Should().NotContain(row => row.ReportDate > WindowEnd);
+    }
+
+    [Fact]
+    public async Task Refresh_LateQuarterEndsUnreadThenPartlyThenRead_GivesTheSameContinuity()
+    {
+        await SeedLateReports();
+        await ReadWindow();
+        (await Reads()).Should().NotContain(row => row.ReportDate > WindowEnd);
+        await Refresh();
+        var before = await Continuities();
+        var row = before.Should().ContainSingle().Subject;
+        (row.Before, row.After, row.SameCount, row.LateFilers).Should().Be((6, 6, 6, 6));
+        row.ArchivesReadThrough.Should().Be(new DateOnly(2024, 11, 30));
+
+        // Stopped by an archive in the middle, which leaves the later quarter-end unread.
+        _edgar
+            .DownloadStream(Arg.Is<string>(url => url.EndsWith(SummerOf2024)))
+            .Returns<Task<Stream>>(_ => throw new IOException("unavailable"));
+        await Read();
+        (await Reads())
+            .Where(read => read.ReportDate > WindowEnd)
+            .Select(read => (read.ReportDate, read.ReadThrough))
+            .Should()
+            .BeEquivalentTo([((DateOnly?)FourthEnd, new DateOnly(2024, 5, 31))]);
+        await SameAsBefore();
+
+        Serve(SummerOf2024, [], Array.Empty<string>());
+        await ReadAll();
+        (await Filings()).Should().Contain(filing => IsLateNext(filing, SeventhEnd));
+        await SameAsBefore();
+
+        // As the stored rows stay, and as they are computed anew from everything stored.
+        async Task SameAsBefore()
+        {
+            await Refresh();
+            (await Continuities()).Should().BeEquivalentTo(before);
+            await using (var context = fixture.CreateDbContext())
+                await context.Set<CusipHolderContinuity>().ExecuteDeleteAsync();
+            await Refresh();
+            var anew = await Continuities();
+            anew.Should()
+                .BeEquivalentTo(before, options => options.Excluding(stored => stored.ComputedAt));
+            before = anew;
+        }
+    }
+
+    // The archive is needed for a late quarter-end alone: the window was read past it.
+    [Fact]
+    public async Task Read_ArchiveOfALateQuarterEndIsUnavailable_StillReadsTheNewestForTheWindow()
+    {
+        await SeedLateReports();
+        await ReadWindow();
+        _edgar
+            .DownloadStream(Arg.Is<string>(url => url.EndsWith(SummerOf2024)))
+            .Returns<Task<Stream>>(_ => throw new IOException("unavailable"));
+        await using (var context = fixture.CreateDbContext())
+        {
+            context.Add(Processed("01dec2024-28feb2025_form13f.zip"));
+            await context.SaveChangesAsync();
+        }
+
+        await Read();
+        await Refresh();
+
+        var newest = new DateOnly(2025, 2, 28);
+        (await Reads())
+            .Where(read => read.ReportDate == null || read.ReportDate <= WindowEnd)
+            .Should()
+            .HaveCount(8)
+            .And.OnlyContain(read => read.ReadThrough == newest);
+        (await Continuities()).Should().ContainSingle(row => row.ArchivesReadThrough == newest);
+        (await Reads())
+            .Single(read => read.ReportDate == FourthEnd)
+            .ReadThrough.Should()
+            .Be(new DateOnly(2024, 5, 31), "its own later archives still wait for the missing one");
+    }
+
+    private static bool IsLateNext(CusipArchiveFiling filing, DateOnly quarter) =>
+        filing.Cusip == Next && filing.ReportDate == quarter;
+
+    // Six filers move from the old number to the next one. Two quarter-ends after the window still have
+    // shares under the old number; at the two between them it has options, or quantities not read.
+    private async Task SeedLateReports()
+    {
+        ServeQuarter(First, "FEB-2023", "31-DEC-2022", (Next, "", 103));
+        ServeQuarter("2022q4_form13f.zip", "NOV-2022", "30-SEP-2022", (Old, "", 103));
+        ServeQuarter(Second, "MAY-2023", "31-MAR-2023", (Next, "", 103));
+        ServeQuarter(
+            "01jan2024-29feb2024_form13f.zip",
+            "FEB-2024",
+            "31-DEC-2023",
+            (Old, "", 10),
+            (Next, "", 90)
+        );
+        ServeQuarter(
+            "01mar2024-31may2024_form13f.zip",
+            "MAY-2024",
+            "31-MAR-2024",
+            (Old, "Call", 10),
+            (Next, "", 90)
+        );
+        // The archive states a value of 5000 for every row, so these shares are not read.
+        ServeQuarter(SummerOf2024, "AUG-2024", "30-JUN-2024", (Old, "", 5000), (Next, "", 90));
+        ServeQuarter(LastOf2024, "NOV-2024", "30-SEP-2024", (Old, "", 10), (Next, "", 90));
+        await using var context = fixture.CreateDbContext();
+        context.Add(Processed(LastOf2024));
+        (await context.Set<CusipHandoverCandidate>().SingleAsync()).NextCusip = Next;
+        await context.SaveChangesAsync();
+    }
+
+    private void ServeQuarter(
+        string name,
+        string filed,
+        string period,
+        params (string Cusip, string PutCall, long Amount)[] held
+    )
+    {
+        var filers = Enumerable.Range(1, 6).ToList();
+        Serve(
+            name,
+            filers
+                .Select(filer =>
+                    ($"{period}-{filer}", $"{filer}", $"0{filer}-{filed}", period, "13F-HR")
+                )
+                .ToArray(),
+            filers
+                .SelectMany(filer =>
+                    held.Select(row =>
+                        ($"{period}-{filer}", row.Cusip, "COM", row.PutCall, row.Amount)
+                    )
+                )
+                .ToArray()
+        );
+    }
+
+    // Thirteen archives are two passes, and the late quarter-ends are known after the second.
+    private async Task ReadWindow()
+    {
+        (await Read()).Should().Be(true);
+        (await Read()).Should().Be(false);
+    }
+
+    private async Task ReadAll()
+    {
+        for (var pass = 0; pass < 4; pass++)
+            await Read();
     }
 
     private static ProcessedDataSet Processed(string name) =>
@@ -352,7 +580,27 @@ public class CusipArchiveEvidenceServiceTests(ParadeDbFixture fixture) : IAsyncL
     private async Task<bool?> Read()
     {
         await using var context = fixture.CreateDbContext();
-        return await new CusipArchiveEvidenceService(
+        return await Read(context);
+    }
+
+    private Task<bool?> Read(EquiblesFinancialDbContext context) =>
+        Service(context).Read(Oldest, CancellationToken.None);
+
+    private async Task Refresh()
+    {
+        await using var context = fixture.CreateDbContext();
+        await new CusipHolderContinuityService(
+            Service(context),
+            new CusipHandoverCandidateRepository(context),
+            new CusipHolderContinuityRepository(context),
+            new CusipArchiveReadRepository(context),
+            new CusipArchiveFilingRepository(context),
+            NullLogger<CusipHolderContinuityService>.Instance
+        ).Refresh(Oldest, CancellationToken.None);
+    }
+
+    private CusipArchiveEvidenceService Service(EquiblesFinancialDbContext context) =>
+        new(
             new CusipHandoverCandidateRepository(context),
             new CusipArchiveReadRepository(context),
             new CusipArchiveFilingRepository(context),
@@ -363,7 +611,20 @@ public class CusipArchiveEvidenceServiceTests(ParadeDbFixture fixture) : IAsyncL
                 NullLogger<ErrorReporter>.Instance
             ),
             NullLogger<CusipArchiveEvidenceService>.Instance
-        ).Read(Oldest, CancellationToken.None);
+        );
+
+    private async Task<List<CusipArchiveRead>> Reads()
+    {
+        await using var context = fixture.CreateDbContext();
+        return await context.Set<CusipArchiveRead>().AsNoTracking().ToListAsync();
+    }
+
+    private async Task<List<CusipHolderContinuity>> Continuities()
+    {
+        await using var context = fixture.CreateDbContext(options =>
+            options.UseLazyLoadingProxies(false)
+        );
+        return await context.Set<CusipHolderContinuity>().AsNoTracking().ToListAsync();
     }
 
     private async Task<List<CusipArchiveFiling>> Filings()

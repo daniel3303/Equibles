@@ -16,4 +16,7 @@ public enum CusipHandoverProof
 
     [Display(Name = "Successor registration")]
     SuccessionNotice = 4,
+
+    [Display(Name = "Named by ownership filings")]
+    OwnershipFilings = 5,
 }

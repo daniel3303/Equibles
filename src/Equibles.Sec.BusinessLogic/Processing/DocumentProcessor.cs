@@ -7,6 +7,7 @@ using Equibles.Sec.BusinessLogic.FundSections;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.Data.Models.Chunks;
 using Equibles.Sec.Repositories;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -91,6 +92,46 @@ public class DocumentProcessor : IDocumentProcessor
 
     public Task ProcessDocument(Document document, CancellationToken cancellationToken = default) =>
         ChunkDocument(document);
+
+    public async Task<ChunkComparison> CompareChunks(
+        Document document,
+        IReadOnlyList<ChunkInfo> stored
+    )
+    {
+        var text = await GetDocumentContent(document);
+        var passages = _chunkingStrategy.SplitIntoChunks(text);
+        if (stored.SequenceEqual(passages))
+            return new ChunkComparison(ChunkDifference.None, passages);
+
+        var difference = _chunkingStrategy.HoldTheirText(text, stored)
+            ? ChunkDifference.CutPoints
+            : ChunkDifference.Damaged;
+        return new ChunkComparison(
+            difference,
+            passages,
+            _chunkingStrategy.FindFault(text, passages)
+        );
+    }
+
+    public async Task ReplaceChunks(
+        Document document,
+        List<ChunkInfo> passages,
+        CancellationToken cancellationToken = default
+    )
+    {
+        await _chunkRepository
+            .GetAll()
+            .Where(chunk => chunk.DocumentId == document.Id)
+            .ExecuteDeleteAsync(cancellationToken);
+        AddChunks(document, passages);
+        await KeepChunks(document, Document.CurrentChunkerVersion);
+    }
+
+    public Task KeepChunks(Document document, int chunkerVersion)
+    {
+        StampVersion(document, chunkerVersion);
+        return _chunkRepository.SaveChanges();
+    }
 
     public async Task GenerateEmbeddings(List<Chunk> chunks, CancellationToken cancellationToken)
     {
@@ -185,13 +226,15 @@ public class DocumentProcessor : IDocumentProcessor
         if (string.IsNullOrWhiteSpace(content))
         {
             _logger.LogWarning("Document {DocumentId} has no content", document.Id);
+            StampVersion(document);
             await MarkChunked(document);
             return;
         }
 
-        var chunks = CreateChunks(document, content);
+        var chunks = AddChunks(document, _chunkingStrategy.SplitIntoChunks(content));
         // Positions speak of this text, so the funds' sections are found wherever its chunks are cut.
         DocumentFunds.Locate(document, content);
+        StampVersion(document);
         await MarkChunked(document);
         _logger.LogInformation(
             "Created {ChunkCount} chunks for document {DocumentId}",
@@ -210,12 +253,11 @@ public class DocumentProcessor : IDocumentProcessor
         return Encoding.UTF8.GetString(await _fileManager.GetContent(document.Content));
     }
 
-    private List<Chunk> CreateChunks(Document document, string content)
+    private List<Chunk> AddChunks(Document document, List<ChunkInfo> chunkInfos)
     {
         var allChunks = new List<Chunk>();
         var currentTime = DateTime.UtcNow;
 
-        var chunkInfos = _chunkingStrategy.SplitIntoChunks(content);
         for (var i = 0; i < chunkInfos.Count; i++)
         {
             var chunk = new Chunk
@@ -244,6 +286,15 @@ public class DocumentProcessor : IDocumentProcessor
         }
 
         return allChunks;
+    }
+
+    private static void StampVersion(
+        Document document,
+        int chunkerVersion = Document.CurrentChunkerVersion
+    )
+    {
+        document.ChunkerVersion = chunkerVersion;
+        document.ChunkReplayFailedAt = null;
     }
 
     private async Task MarkChunked(Document document)

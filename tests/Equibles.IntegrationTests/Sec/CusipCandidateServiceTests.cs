@@ -47,6 +47,7 @@ public class CusipCandidateServiceTests(ParadeDbFixture fixture) : IAsyncLifetim
         services.AddScoped<BackfillStateRepository>();
         services.AddScoped<CusipHandoverCandidateRepository>();
         services.AddScoped<CusipHandoverEvidenceLoader>();
+        services.AddScoped<CusipCandidateReader>();
         services.AddScoped<CusipCandidateService>();
         services.AddSingleton<CusipHandoverFilingLists>();
         services.AddSingleton(Substitute.For<ISecEdgarClient>());

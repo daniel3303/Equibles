@@ -59,7 +59,14 @@ public sealed class BankStatedTotals
             .Select(p => p.Total)
             .Where(total => IsMissing(total, rows, asOriginallyReported))
             .ToList();
-        var additions = FlowFactRows.Pick(missing, Priority, asOriginallyReported, formFilter);
+        // BankStatedCandidates.IsLabelledAsItsSpan already requires annual spans or explicitly labelled quarters.
+        var additions = FlowFactRows.Pick(
+            missing,
+            Priority,
+            asOriginallyReported,
+            formFilter,
+            yearsFromReports: false
+        );
         if (additions.Count == 0)
             return rows;
 

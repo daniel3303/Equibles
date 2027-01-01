@@ -17,6 +17,9 @@ public enum CusipHandoverReason
     [Display(Name = "Successor registration")]
     SuccessionNotice = 4,
 
+    [Display(Name = "Named by ownership filings")]
+    OwnershipFilings = 5,
+
     [Display(Name = "The old number is not a common share")]
     OldNotCommon = 10,
 
@@ -46,6 +49,15 @@ public enum CusipHandoverReason
 
     [Display(Name = "Two predecessors end together")]
     TwoPredecessors = 19,
+
+    [Display(Name = "Proven for two companies")]
+    TwoClaimants = 20,
+
+    [Display(Name = "The earlier registrant is still listed")]
+    PredecessorStillListed = 21,
+
+    [Display(Name = "An earlier verdict gives the number to another security")]
+    AnotherSecurity = 22,
 
     [Display(Name = "The archive never states the number under the symbol")]
     NoArchiveSpan = 30,
@@ -79,4 +91,49 @@ public enum CusipHandoverReason
 
     [Display(Name = "Several common classes traded")]
     SeveralCommonClasses = 40,
+
+    [Display(Name = "The cover page that would name the symbol is unread")]
+    CoverPageUnread = 41,
+
+    [Display(Name = "The earlier registrant is unknown")]
+    PredecessorUnknown = 42,
+
+    [Display(Name = "The earlier registrant did not leave the market")]
+    PredecessorNotEnded = 43,
+
+    [Display(Name = "The number it leads to is another security's")]
+    SuccessorMoved = 44,
+
+    [Display(Name = "The chain of numbers does not settle")]
+    ChainUnsettled = 45,
+
+    [Display(Name = "The search for ownership filings is not read whole")]
+    SubjectUnread = 46,
+
+    [Display(Name = "Only a text search names the company")]
+    SubjectUnverified = 47,
+
+    [Display(Name = "The holders are unread")]
+    ContinuityUnread = 48,
+
+    [Display(Name = "The holders do not continue")]
+    HoldersDoNotContinue = 49,
+
+    [Display(Name = "The holders do not tie the two registrants")]
+    SuccessorUnlinked = 50,
+
+    [Display(Name = "The ratio between the holders' quantities is unexplained")]
+    RatioUnexplained = 51,
+
+    [Display(Name = "Holders report the old number long after the change")]
+    LateUse = 52,
+
+    [Display(Name = "Both numbers are held side by side")]
+    HeldTogether = 53,
+
+    [Display(Name = "A bankruptcy earlier in the number's life")]
+    BankruptcyOlder = 54,
+
+    [Display(Name = "No filing says whether the share was cancelled")]
+    NoInsolvencySource = 55,
 }

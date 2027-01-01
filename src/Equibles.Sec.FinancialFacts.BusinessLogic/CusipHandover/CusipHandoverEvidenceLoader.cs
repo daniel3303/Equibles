@@ -261,6 +261,39 @@ public partial class CusipHandoverEvidenceLoader
         );
     }
 
+    /// <summary>
+    /// The titles 13F filers give the numbers the issuers hold, and the issuers' stored 8-Ks: all
+    /// that the verdicts on unrecorded numbers need beside the directory and the cover pages.
+    /// </summary>
+    public async Task<IReadOnlyDictionary<Guid, CusipHandoverEvidence>> LoadOwnEvidence(
+        CusipHandoverDirectory directory,
+        IReadOnlyCollection<Guid> issuerIds,
+        CancellationToken cancellationToken
+    )
+    {
+        var titles = await LoadFiledTitles(
+            issuerIds.ToDictionary(
+                id => id,
+                id => directory.OwnCusips[id].ToHashSet(StringComparer.Ordinal)
+            ),
+            cancellationToken
+        );
+        var eightKs = await LoadEightKs(issuerIds, cancellationToken);
+        return issuerIds.ToDictionary(
+            id => id,
+            id =>
+                directory.Evidence(id) with
+                {
+                    FiledTitles = titles[id].ToLookup(title => title.Cusip, StringComparer.Ordinal),
+                    StoredEightKs = eightKs[id].Select(filing => filing.On).ToList(),
+                    StoredBankruptcies = eightKs[id]
+                        .Where(filing => filing.Bankruptcy)
+                        .Select(filing => filing.On)
+                        .ToList(),
+                }
+        );
+    }
+
     // The numbers a handover of this issuer can pass through: its own, those that traded under its
     // main symbol, and those of the same issuer number under any symbol either traded under.
     private static HashSet<string> ReachableNumbers(CusipHandoverEvidence evidence)
@@ -381,11 +414,16 @@ public partial class CusipHandoverEvidenceLoader
                 row.EquityIssuerId,
                 row.HandoverOn,
                 row.ReleasedCusip,
+                row.SuccessorCik,
             })
             .ToListAsync(cancellationToken);
         return rows.ToLookup(
             row => row.EquityIssuerId,
-            row => new RegistrantSuccession(row.HandoverOn, row.ReleasedCusip?.ToUpperInvariant())
+            row => new RegistrantSuccession(
+                row.HandoverOn,
+                row.ReleasedCusip?.ToUpperInvariant(),
+                row.SuccessorCik?.TrimStart('0')
+            )
         );
     }
 

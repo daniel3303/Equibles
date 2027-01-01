@@ -40,6 +40,23 @@ public class SecModuleConfiguration : Equibles.Data.IFinancialModule
                 .HasDatabaseName("IX_Document_PendingChunking")
                 .HasFilter("\"ChunkedAt\" IS NULL")
                 .IsCreatedConcurrently();
+            // The chunk replay seeks one form's documents of one chunker version, newest filing first.
+            b.HasIndex(e => new
+                {
+                    e.DocumentType,
+                    e.ChunkerVersion,
+                    e.ReportingDate,
+                    e.Id,
+                })
+                .IsDescending(false, false, true, false)
+                .HasDatabaseName("IX_Document_ChunkReplay")
+                .HasFilter("\"ChunkedAt\" IS NOT NULL")
+                .IsCreatedConcurrently();
+            // The few replaced documents whose new chunks still wait for embeddings, counted every cycle.
+            b.HasIndex(e => e.Id)
+                .HasDatabaseName("IX_Document_ChunkReplayAwaitingEmbedding")
+                .HasFilter("\"ChunkReplayAwaitingEmbeddingAt\" IS NOT NULL")
+                .IsCreatedConcurrently();
             // The trading-arrangement reader seeks one report form's unread documents, newest
             // first. Built concurrently because the scraper writes this table continuously.
             b.HasIndex(e => new
@@ -157,6 +174,33 @@ public class SecModuleConfiguration : Equibles.Data.IFinancialModule
                 .OnDelete(DeleteBehavior.Restrict);
             b.Property(row => row.ClosedReason).HasConversion<string>().HasMaxLength(32);
         });
+        builder.Entity<CusipHolderContinuity>(b =>
+        {
+            // The figures go with their candidate, also when an issuer merge drops it.
+            b.HasOne(row => row.Candidate)
+                .WithMany()
+                .HasForeignKey(row => row.CandidateId)
+                .OnDelete(DeleteBehavior.Cascade);
+            b.Property(row => row.CancelledShare).HasConversion<string>().HasMaxLength(16);
+            b.Property(row => row.MovedCancelledShare).HasConversion<string>().HasMaxLength(16);
+        });
+        builder.Entity<CusipCandidateVerdict>(b =>
+        {
+            b.HasOne(row => row.Candidate)
+                .WithMany()
+                .HasForeignKey(row => row.CandidateId)
+                .OnDelete(DeleteBehavior.Cascade);
+            b.Property(row => row.Verdict).HasConversion<string>().HasMaxLength(16);
+            b.Property(row => row.Reason).HasConversion<string>().HasMaxLength(32);
+            b.Property(row => row.ProofKind).HasConversion<string>().HasMaxLength(32);
+            b.Property(row => row.WaitsFor).HasConversion<string>().HasMaxLength(96);
+            b.Property(row => row.Bar).HasConversion<string>().HasMaxLength(16);
+            b.Property(row => row.ReasonIfShown).HasConversion<string>().HasMaxLength(32);
+            b.Property(row => row.ReasonIfNotShown).HasConversion<string>().HasMaxLength(32);
+            b.Property(row => row.RatioExplainedBy).HasConversion<string>().HasMaxLength(16);
+            b.Property(row => row.Unread).HasConversion<string>().HasMaxLength(96);
+        });
+        builder.Entity<RegistrantFilingListRead>();
         builder
             .Entity<CusipSubjectRead>()
             .Property(row => row.Status)
