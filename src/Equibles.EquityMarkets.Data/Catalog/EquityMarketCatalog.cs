@@ -88,7 +88,8 @@ public static class EquityMarketCatalog
         ) with
         {
             ExtendedSessionCodes = ["MTAH"],
-            SecondLineCodes = ["BGEM", "ETLX"],
+            // ETLX lines carry no price history of their own and repeat BGEM's, so only BGEM admits second lines.
+            SecondLineCodes = ["BGEM"],
             OperatingCode = "XMIL",
         },
         Euronext(
