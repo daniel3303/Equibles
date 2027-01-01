@@ -292,6 +292,7 @@ public partial class LatePositionImportTests
         );
         var scan = new HoldingsCusipRescanService(
             null,
+            new HoldingsReplayBatchRepository(db),
             null,
             null,
             null,
@@ -315,7 +316,7 @@ public partial class LatePositionImportTests
             new HoldingsRealtimeReplaySignal(),
             NullLogger<HoldingsArchiveCoverageService>.Instance
         );
-        await audit.Audit(source, Min, default);
+        (await audit.Audit(source, Min, default)).Should().BeTrue("no replay batch is open");
         (await failures.GetAll().CountAsync()).Should().Be(0);
     }
 

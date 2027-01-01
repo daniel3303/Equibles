@@ -1,5 +1,6 @@
 using System.Data.Common;
 using Equibles.CommonStocks.Data.Models;
+using Equibles.CommonStocks.Repositories;
 using Equibles.Data;
 using Equibles.Errors.BusinessLogic;
 using Equibles.Integrations.Sec.Contracts;
@@ -59,6 +60,9 @@ public class FinancialFactsImportRetryTests(ParadeDbFixture fixture) : IAsyncLif
                 provider
                     .GetService(typeof(FinancialFactsSyncStatusRepository))
                     .Returns(new FinancialFactsSyncStatusRepository(db));
+                provider
+                    .GetService(typeof(EquityIssuerRepository))
+                    .Returns(new EquityIssuerRepository(db));
                 provider.GetService(typeof(DocumentRepository)).Returns(new DocumentRepository(db));
                 var scope = Substitute.For<IServiceScope>();
                 scope.ServiceProvider.Returns(provider);

@@ -714,10 +714,10 @@ public partial class LatePositionImportTests(ParadeDbFixture fixture, ITestOutpu
             NullLogger<HoldingsArchiveCoverageService>.Instance
         );
         using var source = Filing(parts);
-        await audit.Audit(source, Min, default);
+        (await audit.Audit(source, Min, default)).Should().BeTrue("no replay batch is open");
         (await failures.GetAll().CountAsync()).Should().Be(0);
         await db.Set<InstitutionalHolding>().ExecuteDeleteAsync();
-        await audit.Audit(source, Min, default);
+        (await audit.Audit(source, Min, default)).Should().BeTrue("no replay batch is open");
         (await failures.GetAll().SingleAsync())
             .Reason.Should()
             .Be(HoldingsImportFailureReason.MissingSourcePosition);
@@ -1132,6 +1132,7 @@ public partial class LatePositionImportTests(ParadeDbFixture fixture, ITestOutpu
         );
         var scan = new HoldingsCusipRescanService(
             null,
+            new HoldingsReplayBatchRepository(db),
             null,
             null,
             null,

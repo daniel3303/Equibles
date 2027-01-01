@@ -59,4 +59,32 @@ public static class StockActivitySnapshotMapping
             NewFilerCount = s.NewFilerCount,
             SoldOutFilerCount = s.SoldOutFilerCount,
         };
+
+    public static MarketWideStockActivity ToActivity(this StockQuarterlyRankingActivity s) =>
+        new()
+        {
+            CommonStockId = s.EquityIssuerId,
+            EquityListingId = s.EquityListingId,
+            ProductTicker = s.ProductTicker,
+            CurrentShares = s.CurrentShares,
+            PreviousShares = s.PreviousShares,
+            CurrentValue = s.CurrentValue,
+            PreviousValue = s.PreviousValue,
+            UnmatchedCurrentShares = s.UnmatchedCurrentShares,
+            UnmatchedPreviousShares = s.UnmatchedPreviousShares,
+            UnmatchedCurrentValue = s.UnmatchedCurrentValue,
+            UnmatchedPreviousValue = s.UnmatchedPreviousValue,
+            CurrentFilerCount = s.CurrentFilerCount,
+            PreviousFilerCount = s.PreviousFilerCount,
+        };
+
+    public static MarketWideStockChurn ToChurn(this StockQuarterlyRankingActivity s) =>
+        new()
+        {
+            CommonStockId = s.EquityIssuerId,
+            EquityListingId = s.EquityListingId,
+            ProductTicker = s.ProductTicker,
+            NewFilerCount = s.NewFilerCount,
+            SoldOutFilerCount = s.SoldOutFilerCount,
+        };
 }

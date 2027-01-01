@@ -384,6 +384,8 @@ public class DocumentPersistenceService : IDocumentPersistenceService
         // about the content being replaced or the chunks being reset, not the new state.
         document.ChunkedAt = null;
         document.ChunkAttempts = 0;
+        // The replaced chunks that waited for embeddings go with the reset.
+        document.ChunkReplayAwaitingEmbeddingAt = null;
         await _documentRepository
             .GetAll()
             .Where(d => d.Id == document.Id)
@@ -391,7 +393,8 @@ public class DocumentPersistenceService : IDocumentPersistenceService
                 setters =>
                     setters
                         .SetProperty(d => d.ChunkedAt, (DateTime?)null)
-                        .SetProperty(d => d.ChunkAttempts, 0),
+                        .SetProperty(d => d.ChunkAttempts, 0)
+                        .SetProperty(d => d.ChunkReplayAwaitingEmbeddingAt, (DateTime?)null),
                 cancellationToken
             );
     }

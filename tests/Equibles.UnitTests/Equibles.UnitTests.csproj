@@ -22,6 +22,9 @@
     <None Update="Fred/Fixtures/*.html">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
+    <None Update="Fred/Fixtures/*.ics.gz;Fred/Fixtures/*.xlsx">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
     <None Update="Fred/Fixtures/*.pdf">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
@@ -156,6 +159,7 @@
     />
     <Compile Include="../Shared/CareTrustRelease.cs" Link="Helpers/CareTrustRelease.cs" />
     <Compile Include="../Shared/YearEndReleases.cs" Link="Helpers/YearEndReleases.cs" />
+    <Compile Include="../Shared/YearEndFigureReleases.cs" Link="Helpers/YearEndFigureReleases.cs" />
     <Compile Include="../Shared/RecordedHalfYears.cs" Link="Helpers/RecordedHalfYears.cs" />
     <Compile Include="../Shared/RecordedBankQuarters.cs" Link="Helpers/RecordedBankQuarters.cs" />
     <Compile
