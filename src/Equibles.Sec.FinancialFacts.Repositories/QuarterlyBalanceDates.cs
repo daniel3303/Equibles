@@ -197,9 +197,9 @@ public static class QuarterlyBalanceDates
     }
 
     /// <summary>
-    /// The balances that answer for a fourth quarter, stamped as one: of a year with a proven close, those of that
-    /// date alone, the ones filed as the quarter's own before the year's. Of any other year, or one with no balance at
-    /// its close, those filed as the quarter's own. Every other balance is left out.
+    /// The balances that answer for a fourth quarter, stamped as one. A year with a proven close gives those of that
+    /// date alone, the ones filed as the quarter's own before the year's, and none where no balance has that date. Any
+    /// other year gives those filed as the quarter's own. Every other balance is left out.
     /// </summary>
     /// <param name="balances">The balances of one line, before or after the pick among its versions.</param>
     /// <param name="closes">What <see cref="Load"/> gave for their issuers.</param>
@@ -215,15 +215,16 @@ public static class QuarterlyBalanceDates
                 var filed = year.Where(f => f.FiscalPeriod == SecFiscalPeriod.Q4).ToList();
                 if (!closes.TryGetValue(year.Key, out var close))
                     return filed;
+                // An annual report can stamp the year before's comparative as its own fourth quarter, so a stamp on
+                // another day never stands in for a missing year-end balance.
                 var atClose = filed.FindAll(f => f.PeriodEnd == close);
-                if (atClose.Count > 0)
-                    return atClose;
-                var yearEnd = year.Where(f =>
-                        f.FiscalPeriod == SecFiscalPeriod.FullYear && f.PeriodEnd == close
-                    )
-                    .Select(f => f.Restamped(f.FiscalYear, SecFiscalPeriod.Q4))
-                    .ToList();
-                return yearEnd.Count > 0 ? yearEnd : filed;
+                return atClose.Count > 0
+                    ? atClose
+                    : year.Where(f =>
+                            f.FiscalPeriod == SecFiscalPeriod.FullYear && f.PeriodEnd == close
+                        )
+                        .Select(f => f.Restamped(f.FiscalYear, SecFiscalPeriod.Q4))
+                        .ToList();
             })
             .ToList();
 
