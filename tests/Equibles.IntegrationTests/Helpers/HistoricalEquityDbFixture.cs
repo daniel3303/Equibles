@@ -1,4 +1,5 @@
 using Equibles.Data;
+using Equibles.Sec.Data.Models;
 using Equibles.TestSupport;
 using Xunit;
 
@@ -26,14 +27,17 @@ public sealed class HistoricalEquityDbFixture : ParadeDbFixture
     // filters on it), by RecordSupersededDividendExDate, AddCashDividendKinds, AddCashDividendInKind, AddCashDividendConversion
     // and AddCashDividendRefusal (current
     // dividend inserts write them), by AddGovernmentContractCountry (every contract insert writes it) and by
-    // AddEquityListingWasReferenceListed (the issuer merge carries the mark over in SQL); AddEquityIssuerSuccession's table
+    // AddEquityListingWasReferenceListed (the issuer merge carries the mark over in SQL), as do
+    // AddFiscalYearLabelOffset and AddFiscalYearNamingSource (it carries the naming over); AddEquityIssuerSuccession's table
     // is read by the fails-to-deliver CUSIP seeder and every CUSIP write; MarkRepeatedInsiderReports' column is written by
     // every insider trade insert; AddCrowdfundingOfferingsAndMarketWideFormD's FormDFiling columns are written by every
     // Form D insert; AddEquityIssuerPreviousPresentation's column is read by every US ticker lookup;
     // AddInsiderTradingPlans' Document columns are written by every document insert;
+    // AddDocumentStatedPeriod's column is read back by every document insert and update;
     // AddReportedStatementKindVersion's columns are written by every statement insert.
     // Current XBRL cover extraction checks SecArchiveDocument when it compares filing copies.
     // Every 13F import records its filings in Form13FSubmission (AddForm13FSubmission).
+    // Every SEC cover extraction stores its evidence and the dimension sets it names (AddIssuerCoverEvidence).
     // The FTD sweep reads and writes its claim dates and span table on the same historical schema.
     protected override string PostMigrationSql =>
         "ALTER TABLE \"CashDividend\" ADD COLUMN \"PriceAdjustmentUnservedTime\" timestamp with time zone NULL;"
@@ -48,6 +52,10 @@ public sealed class HistoricalEquityDbFixture : ParadeDbFixture
         + "ALTER TABLE \"CashDividend\" ADD COLUMN \"InKindPerShare\" numeric NULL;"
         + "ALTER TABLE \"GovernmentContract\" ADD COLUMN \"CountryCode\" character varying(2) NOT NULL DEFAULT 'US';"
         + "ALTER TABLE \"EquityListing\" ADD COLUMN \"WasReferenceListed\" boolean NOT NULL DEFAULT false;"
+        + "ALTER TABLE \"EquityIssuer\" ADD COLUMN \"FiscalYearLabelOffset\" integer NULL;"
+        + "ALTER TABLE \"EquityIssuer\" ADD COLUMN \"FiscalYearLabelOffsetSource\" integer NULL;"
+        + "ALTER TABLE \"EquityIssuer\" ADD COLUMN \"FilingFiscalYearLabelOffset\" integer NULL;"
+        + "ALTER TABLE \"EquityIssuer\" ADD COLUMN \"FilingMajorityFiscalYearLabelOffset\" integer NULL;"
         + "CREATE TABLE \"EquityIssuerSuccession\" (\"Id\" uuid PRIMARY KEY, \"EquityIssuerId\" uuid NOT NULL REFERENCES \"EquityIssuer\" (\"Id\"), "
         + "\"PredecessorCik\" character varying(10) NOT NULL, \"SuccessorCik\" character varying(10) NOT NULL, "
         + "\"Ticker\" character varying(32) NOT NULL, \"HandoverOn\" date NOT NULL, \"ReleasedCusip\" character varying(9) NULL, "
@@ -65,6 +73,8 @@ public sealed class HistoricalEquityDbFixture : ParadeDbFixture
         + "ALTER TABLE \"Document\" ADD COLUMN \"TradingPlansAttempts\" integer NOT NULL DEFAULT 0;"
         + "ALTER TABLE \"Document\" ADD COLUMN \"TradingPlansVersion\" integer NOT NULL DEFAULT 0;"
         + "ALTER TABLE \"Document\" ADD COLUMN \"XbrlFactsAttemptVersion\" integer NOT NULL DEFAULT 0;"
+        + "ALTER TABLE \"Document\" ADD COLUMN \"StatedReportingForDate\" date "
+        + $"GENERATED ALWAYS AS ({Document.StatedPeriodSql}) VIRTUAL;"
         + "ALTER TABLE \"FinancialFact\" ADD COLUMN \"Decimals\" integer NULL;"
         + "ALTER TABLE \"FinancialFact\" ADD COLUMN \"Source\" integer NOT NULL DEFAULT 0;"
         + "ALTER TABLE \"ReportedFinancialStatement\" ADD COLUMN \"KindVersion\" integer NOT NULL DEFAULT 0;"
@@ -92,6 +102,71 @@ public sealed class HistoricalEquityDbFixture : ParadeDbFixture
             CREATE UNIQUE INDEX "IX_Form13FSubmission_AccessionNumber" ON "Form13FSubmission" ("AccessionNumber");
             CREATE INDEX "IX_Form13FSubmission_DataSetFileName" ON "Form13FSubmission" ("DataSetFileName");
             CREATE INDEX "IX_Form13FSubmission_FilerCik_ReportDate" ON "Form13FSubmission" ("FilerCik", "ReportDate");
+            CREATE TABLE "FinancialDimensionSet" (
+                "Key" character varying(64) PRIMARY KEY,
+                "CreationTime" timestamp with time zone NOT NULL
+            );
+            CREATE TABLE "FinancialDimensionSetMember" (
+                "DimensionSetKey" character varying(64) NOT NULL REFERENCES "FinancialDimensionSet" ("Key") ON DELETE CASCADE,
+                "Axis" character varying(256) NOT NULL,
+                "Member" character varying(256) NOT NULL,
+                PRIMARY KEY ("DimensionSetKey", "Axis", "Member")
+            );
+            CREATE TABLE "IssuerCoverEvidence" (
+                "Id" uuid PRIMARY KEY,
+                "EquityIssuerId" uuid NOT NULL REFERENCES "EquityIssuer" ("Id"),
+                "DocumentId" uuid UNIQUE NOT NULL REFERENCES "Document" ("Id") ON DELETE CASCADE,
+                "XbrlContentId" uuid NOT NULL REFERENCES "File" ("Id") ON DELETE CASCADE,
+                "AccessionNumber" character varying(32) NOT NULL,
+                "Form" text NOT NULL,
+                "FiledDate" date NOT NULL,
+                "ReaderVersion" integer NOT NULL,
+                "Attempts" integer NOT NULL,
+                "AttemptVersion" integer NOT NULL,
+                "AttemptedAt" timestamp with time zone NULL
+            );
+            CREATE TABLE "IssuerCoverRegistration" (
+                "Id" uuid PRIMARY KEY,
+                "IssuerCoverEvidenceId" uuid NOT NULL REFERENCES "IssuerCoverEvidence" ("Id") ON DELETE CASCADE,
+                "RowNumber" integer NOT NULL,
+                "ContextId" character varying(512) NULL,
+                "PeriodStart" date NULL,
+                "PeriodEnd" date NULL,
+                "DimensionsKey" character varying(64) NULL,
+                "ClassEvidence" integer NOT NULL,
+                "ClassAxis" character varying(256) NULL,
+                "ClassMember" character varying(256) NULL,
+                "RegistrantEvidence" integer NOT NULL,
+                "RegistrantCik" character varying(16) NULL,
+                "FilerCik" character varying(16) NULL,
+                "LegalEntityMember" character varying(256) NULL,
+                "Conflicts" integer NOT NULL,
+                "Title" character varying(500) NOT NULL,
+                "TradingSymbol" character varying(32) NULL,
+                "FiledTradingSymbol" character varying(100) NULL,
+                "ExchangeName" character varying(100) NULL
+            );
+            CREATE TABLE "IssuerCoverShareCount" (
+                "Id" uuid PRIMARY KEY,
+                "IssuerCoverEvidenceId" uuid NOT NULL REFERENCES "IssuerCoverEvidence" ("Id") ON DELETE CASCADE,
+                "RowNumber" integer NOT NULL,
+                "ContextId" character varying(512) NULL,
+                "PeriodStart" date NULL,
+                "PeriodEnd" date NULL,
+                "DimensionsKey" character varying(64) NULL,
+                "ClassEvidence" integer NOT NULL,
+                "ClassAxis" character varying(256) NULL,
+                "ClassMember" character varying(256) NULL,
+                "RegistrantEvidence" integer NOT NULL,
+                "RegistrantCik" character varying(16) NULL,
+                "FilerCik" character varying(16) NULL,
+                "LegalEntityMember" character varying(256) NULL,
+                "Conflicts" integer NOT NULL,
+                "Value" numeric NULL,
+                "Unit" character varying(32) NULL,
+                "Decimals" integer NULL,
+                "AsOfDate" date NULL
+            );
             """;
 }
 

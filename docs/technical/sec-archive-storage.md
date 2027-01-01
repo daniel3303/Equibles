@@ -25,6 +25,12 @@ The enumerator charges complete-submission attempts and decoded bytes. Its docum
 even with a larger remaining byte budget. Listing metadata and fresh listing verification follow the
 enumerator's existing rules.
 
+The report forms EDGAR has retired, 10-K405, 10-KSB and 10-QSB with their amendments, can be selected like
+any other form. The filing scraper does not sync them by default.
+
+Stored reports contribute financial facts only when the worker is told to read them, see
+`ArchivedReportsPerCycle` in [Scrapers](scrapers.md).
+
 `SecArchiveSelection.RequiredItemsByForm` restricts an exact form to filings whose listing states any
 of the given item codes. A form without an entry has no item restriction. The codes come only from the
 listing: a restricted form whose item list is absent or malformed is a reported gap, never a guess from

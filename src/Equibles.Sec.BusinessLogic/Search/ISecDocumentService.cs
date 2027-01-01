@@ -13,7 +13,8 @@ public interface ISecDocumentService
         int page = 1,
         DocumentType documentType = null,
         string itemNumber = null,
-        bool includeFirstSeen = false
+        bool includeFirstSeen = false,
+        CancellationToken cancellationToken = default
     );
 
     /// <summary>
@@ -27,7 +28,8 @@ public interface ISecDocumentService
         DateTime? endDate = null,
         DocumentType documentType = null,
         string itemNumber = null,
-        bool includeFirstSeen = false
+        bool includeFirstSeen = false,
+        CancellationToken cancellationToken = default
     );
 
     /// <summary>
@@ -36,7 +38,7 @@ public interface ISecDocumentService
     /// <c>includeFirstSeen</c> is set and their type is asked for, by a caller that words their date as
     /// first seen; they are then ordered and bounded by the period they cover, never by that day.
     /// </summary>
-    Task<int> CountFirstSeen(string ticker);
+    Task<int> CountFirstSeen(string ticker, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Counts what a filtered text search for <paramref name="ticker"/> covered, every document type included
@@ -47,6 +49,7 @@ public interface ISecDocumentService
         string ticker,
         DateTime? startDate,
         DateTime? endDate,
-        IReadOnlyCollection<DocumentType> documentTypes
+        IReadOnlyCollection<DocumentType> documentTypes,
+        CancellationToken cancellationToken = default
     );
 }

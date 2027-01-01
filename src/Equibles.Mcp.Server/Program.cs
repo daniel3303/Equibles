@@ -29,6 +29,7 @@ using Equibles.Prices.Data.Extensions;
 using Equibles.Prices.Mcp.Extensions;
 using Equibles.Sec.Data.Extensions;
 using Equibles.Sec.FinancialFacts.Mcp.Extensions;
+using Equibles.Sec.FinancialFacts.Repositories.Extensions;
 using Equibles.Sec.Mcp.Extensions;
 using ModelContextProtocol.AspNetCore;
 using Serilog;
@@ -105,6 +106,7 @@ public partial class Program
             modules => modules.AddAllModules()
         );
         builder.Services.AddAllRepositories();
+        builder.Services.AddFinancialConceptCatalog();
 
         builder.Services.AutoWireServicesFrom<Equibles.Errors.BusinessLogic.ErrorManager>();
         builder.Services.AutoWireServicesFrom<Equibles.Sec.BusinessLogic.Search.RagManager>();

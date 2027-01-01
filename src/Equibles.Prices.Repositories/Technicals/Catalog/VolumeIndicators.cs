@@ -36,6 +36,7 @@ internal static class VolumeIndicators
             ShortName = "ADL",
             Family = TechnicalIndicatorFamily.Volume,
             UsesVolume = true,
+            UsesRange = true,
             Reading =
                 "A running total of each day's volume weighted by where the close sits in its range; read its slope, not its level.",
             Aliases = ["ad", "accumulationdistribution", "accumulationdistributionline", "adline"],
@@ -68,6 +69,7 @@ internal static class VolumeIndicators
             ShortName = "CHO",
             Family = TechnicalIndicatorFamily.Volume,
             UsesVolume = true,
+            UsesRange = true,
             Reading =
                 "The fast EMA of the accumulation/distribution line minus the slow one; above 0 reads as buying pressure building.",
             Aliases = ["chaikinosc", "chaikinoscillator"],
@@ -96,6 +98,7 @@ internal static class VolumeIndicators
             ShortName = "MFI",
             Family = TechnicalIndicatorFamily.Volume,
             UsesVolume = true,
+            UsesRange = true,
             Reading =
                 "A volume-weighted RSI of the typical price, 0 to 100; above 80 reads overbought, below 20 oversold.",
             Aliases = ["moneyflowindex"],
@@ -121,6 +124,7 @@ internal static class VolumeIndicators
             ShortName = "CMF",
             Family = TechnicalIndicatorFamily.Volume,
             UsesVolume = true,
+            UsesRange = true,
             Reading =
                 "Volume weighted by where each close sits in its day's range, from -1 to 1; above 0 reads as buying pressure.",
             Aliases = ["chaikinmoneyflow"],
@@ -179,6 +183,7 @@ internal static class VolumeIndicators
             ShortName = "EOM",
             Family = TechnicalIndicatorFamily.Volume,
             UsesVolume = true,
+            UsesRange = true,
             Reading =
                 "How far the price moved for the volume traded, averaged; above 0 reads as the price rising easily, near 0 as heavy trading for little move.",
             Aliases = ["emv", "easeofmovement"],

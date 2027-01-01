@@ -1,5 +1,6 @@
 using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
+using Equibles.CommonStocks.Repositories.Models;
 using Equibles.Core.AutoWiring;
 using Equibles.CorporateActions.Data;
 using Equibles.CorporateActions.Data.Models;
@@ -35,22 +36,27 @@ public class FundOwnershipReader
     /// <summary>
     /// The listing's last <paramref name="periods"/> computed quarters, oldest first. An ETF series
     /// or sibling class reads its exact listing; a primary operating company reads every class, as
-    /// its 13F holder mix does.
+    /// its 13F holder mix does. A <paramref name="line"/> named by its ID keeps to its own quarters.
     /// </summary>
     public async Task<FundOwnershipHistory> ReadRecent(
         EquityIssuer stock,
         string requestedTicker,
         int periods = DefaultPeriods,
-        CancellationToken cancellationToken = default
+        CancellationToken cancellationToken = default,
+        NamedUsLine line = null
     )
     {
         var listedTicker = SecondaryTickerPolicy.ResolveListedTicker(stock, requestedTicker);
         var exactListing = SecondaryTickerPolicy.RequiresExactListingScope(stock, listedTicker);
         var primaryTicker = UsEquityDirectory.MainLine(stock).Ticker;
-        var states = await _repository
+        line = HoldingsLineScope.Bounding(line, listedTicker, exactListing);
+        var computed = _repository
             .GetQuarterStates()
             .AsNoTracking()
-            .Where(state => state.ComputedAt != null)
+            .Where(state => state.ComputedAt != null);
+        if (line != null)
+            computed = line.Days.OwnAlone(computed, state => state.ReportDate);
+        var states = await computed
             .OrderByDescending(state => state.ReportDate)
             .Take(Math.Clamp(periods, 1, MaxPeriods))
             .Select(state => new { state.ReportDate, state.ComputedAt })
@@ -61,7 +67,9 @@ public class FundOwnershipReader
                 ListedTicker = listedTicker,
                 ExactListing = exactListing,
                 Unavailable =
-                    "Registered-fund ownership is not computed yet; it is built from Form NPORT-P reports once each quarter's filing window closes.",
+                    line == null
+                        ? "Registered-fund ownership is not computed yet; it is built from Form NPORT-P reports once each quarter's filing window closes."
+                        : $"No quarter with computed registered-fund ownership falls in the dates of this {listedTicker} listing.",
             };
 
         var dates = states.Select(state => state.ReportDate).ToList();
@@ -81,16 +89,29 @@ public class FundOwnershipReader
         var rows = await query.ToListAsync(cancellationToken);
 
         var today = DateOnly.FromDateTime(DateTime.UtcNow);
-        var splits = await _stockSplitRepository
-            .GetEffectiveByStock(stock.Id, today)
-            .AsNoTracking()
-            .ToListAsync(cancellationToken);
+        var splits = HoldingsLineScope.Splits(
+            line,
+            await _stockSplitRepository
+                .GetEffectiveByStock(stock.Id, today)
+                .AsNoTracking()
+                .ToListAsync(cancellationToken)
+        );
+        // The line itself stands for its ticker, which can name two listings of the company.
+        Guid? SeriesListingId(string ticker) =>
+            line != null
+            && string.Equals(
+                ticker ?? primaryTicker,
+                line.Listing.Ticker,
+                StringComparison.OrdinalIgnoreCase
+            )
+                ? line.Listing.Id
+                : ListingId(stock, ticker);
         // Shares outstanding counts the whole company, so a sibling class or another fund of the
         // trust read on its own shows share counts only, as the holder list does.
         var otherListing = exactListing && listingKey != null;
         var sharesOutstanding = otherListing
             ? null
-            : UsEquityDirectory.MainLine(stock).Security?.SharesOutstanding;
+            : (line?.Listing ?? UsEquityDirectory.MainLine(stock)).Security?.SharesOutstanding;
         var outstanding = sharesOutstanding > 0 ? sharesOutstanding : null;
 
         var quarters = states
@@ -102,7 +123,7 @@ public class FundOwnershipReader
                     .Select(row => row.ListedTicker)
                     .Distinct()
                     .Any(ticker =>
-                        ListingId(stock, ticker) is { } listingId
+                        SeriesListingId(ticker) is { } listingId
                         && ShareCountSplitScope.HasUnresolvedBasis(
                             splits,
                             listingId,
@@ -302,7 +323,8 @@ public class FundOwnershipReader
         bool exactListing,
         DateOnly reportDate,
         IReadOnlyCollection<Guid> holderIds,
-        CancellationToken cancellationToken = default
+        CancellationToken cancellationToken = default,
+        NamedUsLine line = null
     )
     {
         if (holderIds.Count == 0)
@@ -326,10 +348,13 @@ public class FundOwnershipReader
         var rows = await query.ToListAsync(cancellationToken);
         if (rows.Count == 0)
             return [];
-        var splits = await _stockSplitRepository
-            .GetEffectiveByStock(stock.Id, DateOnly.FromDateTime(DateTime.UtcNow))
-            .AsNoTracking()
-            .ToListAsync(cancellationToken);
+        var splits = HoldingsLineScope.Splits(
+            line,
+            await _stockSplitRepository
+                .GetEffectiveByStock(stock.Id, DateOnly.FromDateTime(DateTime.UtcNow))
+                .AsNoTracking()
+                .ToListAsync(cancellationToken)
+        );
         long Restate(long shares, string ticker) =>
             SplitAdjustment.AdjustShareCount(
                 shares,

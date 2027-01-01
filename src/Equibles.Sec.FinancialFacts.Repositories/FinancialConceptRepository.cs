@@ -1,19 +1,48 @@
 using System.Collections.Concurrent;
+using System.Transactions;
 using Equibles.Data;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Equibles.Sec.FinancialFacts.Repositories;
 
 public class FinancialConceptRepository : BaseRepository<FinancialConcept>
 {
+    private static readonly FactTaxonomy[] CustomOnly = [FactTaxonomy.Custom];
+
     // The pairs read together so far, null where no concept is stored.
     private readonly Dictionary<(FactTaxonomy Taxonomy, string Tag), ConceptKey> _read = [];
+    private readonly FinancialConceptCatalog _catalog;
+    private readonly bool _allowNonNpgsqlCatalog;
     private ConcurrentDictionary<(FactTaxonomy Taxonomy, string Tag), byte> _askedTogether;
+
+    internal FinancialConceptCatalog Catalog => _catalog;
 
     public FinancialConceptRepository(EquiblesFinancialDbContext dbContext)
         : base(dbContext) { }
+
+    [ActivatorUtilitiesConstructor]
+    public FinancialConceptRepository(
+        EquiblesFinancialDbContext dbContext,
+        FinancialConceptCatalog catalog = null
+    )
+        : base(dbContext)
+    {
+        _catalog = catalog;
+    }
+
+    internal FinancialConceptRepository(
+        EquiblesFinancialDbContext dbContext,
+        FinancialConceptCatalog catalog,
+        bool allowNonNpgsqlCatalog
+    )
+        : base(dbContext)
+    {
+        _catalog = catalog;
+        _allowNonNpgsqlCatalog = allowNonNpgsqlCatalog;
+    }
 
     /// <summary>
     /// Concepts whose taxonomy and tag fall within the given sets. The caller
@@ -94,7 +123,77 @@ public class FinancialConceptRepository : BaseRepository<FinancialConcept>
             ))
             .ToListAsync(cancellationToken);
 
-    private Task<List<ConceptKey>> ReadKeys(
+    private async Task<List<ConceptKey>> ReadKeys(
+        IReadOnlyCollection<FactTaxonomy> taxonomies,
+        IReadOnlyCollection<string> tags,
+        CancellationToken cancellationToken
+    )
+    {
+        if (!CanUseCatalog())
+            return await QueryDatabaseKeys(taxonomies, tags, cancellationToken);
+
+        if (taxonomies.Count == 0 || tags.Count == 0)
+            return [];
+
+        var hasCustom = false;
+        List<FactTaxonomy> standardTaxonomies = null;
+        foreach (var taxonomy in taxonomies)
+        {
+            if (taxonomy == FactTaxonomy.Custom)
+            {
+                hasCustom = true;
+            }
+            else
+            {
+                standardTaxonomies ??= [];
+                if (!standardTaxonomies.Contains(taxonomy))
+                    standardTaxonomies.Add(taxonomy);
+            }
+        }
+
+        var distinctTags = new HashSet<string>(tags, StringComparer.Ordinal);
+        if (standardTaxonomies == null)
+        {
+            return hasCustom
+                ? await QueryDatabaseKeys(CustomOnly, distinctTags.ToList(), cancellationToken)
+                : [];
+        }
+
+        var snapshot = await _catalog.GetSnapshotAsync(cancellationToken);
+        if (snapshot == null)
+            return await QueryDatabaseKeys(taxonomies, tags, cancellationToken);
+
+        var results = new List<ConceptKey>();
+        foreach (var taxonomy in standardTaxonomies)
+        {
+            foreach (var tag in distinctTags)
+            {
+                if (snapshot.TryGetValue((taxonomy, tag), out var key))
+                    results.Add(key);
+            }
+        }
+
+        if (hasCustom)
+        {
+            var customKeys = await QueryDatabaseKeys(
+                CustomOnly,
+                distinctTags.ToList(),
+                cancellationToken
+            );
+            results.AddRange(customKeys);
+        }
+
+        return results;
+    }
+
+    private bool CanUseCatalog() =>
+        _catalog != null
+        && DbContext != null
+        && (_allowNonNpgsqlCatalog || DbContext.Database.IsNpgsql())
+        && DbContext.Database.CurrentTransaction == null
+        && Transaction.Current == null;
+
+    private Task<List<ConceptKey>> QueryDatabaseKeys(
         IReadOnlyCollection<FactTaxonomy> taxonomies,
         IReadOnlyCollection<string> tags,
         CancellationToken cancellationToken

@@ -54,7 +54,7 @@ public class FinancialFactsToolsBuildComparisonRowsDuplicateStockTests
         );
         var bestByStock = new Dictionary<Guid, FinancialFact> { [AlphabetId] = Fact() };
         return ((List<(string Ticker, string Name, FinancialFact Fact)>, List<string>))
-            method.Invoke(null, [requested, stockByTicker, bestByStock]);
+            method.Invoke(null, [requested, stockByTicker, bestByStock, new HashSet<Guid>()]);
     }
 
     [Fact]

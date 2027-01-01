@@ -6,6 +6,7 @@ using System.Net.Sockets;
 using System.Security.Authentication;
 using System.Security.Cryptography;
 using Equibles.Core.AutoWiring;
+using Equibles.Core.Contracts;
 using Equibles.Integrations.Common.RateLimiter;
 using Equibles.Integrations.Sec.Contracts;
 using Equibles.Integrations.Sec.Models;
@@ -47,6 +48,7 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
     private readonly ILogger<SecEdgarClient> _logger;
     private readonly ISecRateLimitNotifier _rateLimitNotifier;
     private readonly CancellationToken _hostStopping;
+    private readonly TimeProvider _clock = TimeProvider.System;
     private readonly ISecTickerDirectoryCaptureSink _tickerDirectorySink;
 
     // Caches the current company's submissions artifacts (main CIK*.json plus its
@@ -57,10 +59,15 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
     // shared rate-limit budget. The cache is scoped to one company: a main-URL
     // change clears it, so it never grows past a single filer's pages.
     private readonly Lock _submissionsCacheLock = new();
-    private Dictionary<string, string> _submissionsCache = new();
+    private Dictionary<string, SubmissionsCacheEntry> _submissionsCache = new();
     private string _submissionsCacheMainUrl;
+    private int _mainSubmissionsParseCount;
+    private int _archiveSubmissionsParseCount;
     private const string BaseUrl = "https://data.sec.gov";
     private const string FilesBaseUrl = "https://www.sec.gov";
+
+    internal int MainSubmissionsParseCount => Volatile.Read(ref _mainSubmissionsParseCount);
+    internal int ArchiveSubmissionsParseCount => Volatile.Read(ref _archiveSubmissionsParseCount);
 
     // Optional: the worker supplies a publishing implementation so rate-limit
     // blocks surface on the bus; everywhere else (and in tests) it stays no-op.
@@ -110,11 +117,14 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
         RateLimiter rateLimiter,
         HttpClient httpClient,
         ILogger<SecEdgarClient> logger,
-        IConfiguration configuration
+        IConfiguration configuration,
+        IHostApplicationLifetime hostLifetime = null,
+        TimeProvider clock = null
     )
-        : this(httpClient, logger, configuration)
+        : this(httpClient, logger, configuration, hostLifetime: hostLifetime)
     {
         _rateLimiter = rateLimiter;
+        _clock = clock ?? TimeProvider.System;
     }
 
     public async Task<List<CompanyInfo>> GetActiveCompanies()
@@ -128,6 +138,10 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
                 companies.Count
             );
             return companies;
+        }
+        catch (OperationCanceledException) when (IsStopping(CancellationToken.None))
+        {
+            throw;
         }
         catch (Exception ex)
         {
@@ -146,9 +160,9 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
     private async Task<CompanyTickersResponse> ReadTickerDirectory()
     {
         var url = $"{FilesBaseUrl}/files/company_tickers_exchange.json";
-        _logger.LogInformation("Requesting: {Url}", url);
+        _logger.LogDebug("Requesting: {Url}", url);
 
-        var capture = new SecTickerDirectoryCapture(new Uri(url), DateTime.UtcNow);
+        var capture = new SecTickerDirectoryCapture(new Uri(url), _clock.GetUtcNow().UtcDateTime);
         CompanyTickersResponse directory;
         try
         {
@@ -159,7 +173,7 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
                     capture = capture with
                     {
                         RequestsSent = capture.RequestsSent + 1,
-                        LastRequestSentAt = DateTime.UtcNow,
+                        LastRequestSentAt = _clock.GetUtcNow().UtcDateTime,
                     }
             );
             response.EnsureSuccessStatusCode();
@@ -167,7 +181,7 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
             var content = await response.Content.ReadAsStringAsync();
             capture = capture with
             {
-                CompletedAt = DateTime.UtcNow,
+                CompletedAt = _clock.GetUtcNow().UtcDateTime,
                 Sha256 = Convert.ToHexString(SHA256.HashData(bytes)),
                 LastModified = HeaderAsSent(response.Content.Headers, "Last-Modified"),
                 ETag = HeaderAsSent(response.Headers, "ETag"),
@@ -179,10 +193,10 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
             await _tickerDirectorySink.Captured(
                 capture with
                 {
-                    CompletedAt = capture.CompletedAt ?? DateTime.UtcNow,
+                    CompletedAt = capture.CompletedAt ?? _clock.GetUtcNow().UtcDateTime,
                     Failure = exception,
                     Abandoned =
-                        _hostStopping.IsCancellationRequested
+                        IsStopping(CancellationToken.None)
                         && exception
                             is OperationCanceledException { InnerException: not TimeoutException },
                 }
@@ -240,7 +254,7 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
         try
         {
             var url = $"{FilesBaseUrl}/files/company_tickers_mf.json";
-            _logger.LogInformation("Requesting: {Url}", url);
+            _logger.LogDebug("Requesting: {Url}", url);
 
             var content = await FetchStringAsync(url);
             var response = JsonConvert.DeserializeObject<CompanyTickersResponse>(content);
@@ -251,6 +265,10 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
                 tickers.Count
             );
             return tickers;
+        }
+        catch (OperationCanceledException) when (IsStopping(CancellationToken.None))
+        {
+            throw;
         }
         catch (Exception ex)
         {
@@ -311,23 +329,25 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
             var url = BuildUrl($"/submissions/CIK{formattedCik}.json");
 
             var content = await FetchStringAsync(url);
-            var apiResponse = JsonConvert.DeserializeObject<SecApiResponse>(content);
+            var apiResponse = DeserializeMainSubmissions(content);
 
             if (apiResponse == null)
                 return null;
 
-            // Cache the submissions payload keyed by URL so an immediately
-            // following GetCompanyFilings(cik) — which hits the same
-            // /submissions/CIK*.json URL — reuses it instead of re-fetching.
-            // This keeps fiscal-year detection in the scraper net-zero extra
-            // SEC requests on the common path.
+            var parsedMain = ParseMainSubmissions(apiResponse);
+
+            // Cache the submissions payload and its parsed representation keyed by URL so an
+            // immediately following GetCompanyFilings(cik) — which hits the same
+            // /submissions/CIK*.json URL — reuses both instead of re-fetching or re-parsing.
+            // This keeps fiscal-year detection in the scraper net-zero extra SEC requests on
+            // the common path.
             lock (_submissionsCacheLock)
             {
                 SelectSubmissionsCache(url);
-                _submissionsCache[url] = content;
+                _submissionsCache[url] = new SubmissionsCacheEntry(content, parsedMain);
             }
 
-            var recentFilings = MapToFilingData(apiResponse.Filings?.Recent, cik);
+            var recentFilings = MaterializeFilings(parsedMain.RecentRows, cik);
 
             return new CompanyMetadata
             {
@@ -371,7 +391,7 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
             _logger.LogError(ex, "HTTP error retrieving metadata for CIK: {Cik}", cik);
             throw;
         }
-        catch (OperationCanceledException) when (_hostStopping.IsCancellationRequested)
+        catch (OperationCanceledException) when (IsStopping(CancellationToken.None))
         {
             throw;
         }
@@ -393,14 +413,17 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
         }
     }
 
-    public async Task<CompanyFactsResponse> GetCompanyFacts(string cik)
+    public async Task<CompanyFactsResponse> GetCompanyFacts(
+        string cik,
+        CancellationToken cancellationToken = default
+    )
     {
         try
         {
             var formattedCik = FormatCik(cik);
             var url = BuildUrl($"/api/xbrl/companyfacts/CIK{formattedCik}.json");
 
-            using var response = await SendWithRetryAsync(url);
+            using var response = await SendWithRetryAsync(url, cancellationToken);
 
             // Companies with no XBRL facts return 404 — a normal "nothing to
             // ingest" outcome, not an error.
@@ -409,7 +432,7 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
 
             response.EnsureSuccessStatusCode();
 
-            var content = await response.Content.ReadAsStringAsync();
+            var content = await response.Content.ReadAsStringAsync(cancellationToken);
             return JsonConvert.DeserializeObject<CompanyFactsResponse>(content);
         }
         catch (HttpRequestException ex)
@@ -418,14 +441,14 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
             _logger.LogError(ex, "HTTP error retrieving company facts for CIK: {Cik}", cik);
             throw;
         }
-        catch (OperationCanceledException) when (_hostStopping.IsCancellationRequested)
+        catch (OperationCanceledException) when (IsStopping(cancellationToken))
         {
             throw;
         }
         catch (OperationCanceledException ex)
         {
-            // No caller token reaches this read, so any other cancellation is the HttpClient timeout: a
-            // failed read like any HTTP error, never the "not found" a null stands for.
+            // Neither the caller nor the host is stopping, so this cancellation is the HttpClient
+            // timeout: a failed read like any HTTP error, never the "not found" a null stands for.
             _logger.LogError(ex, "Timed out retrieving company facts for CIK: {Cik}", cik);
             throw new HttpRequestException(
                 $"SEC EDGAR timed out reading company facts for CIK {cik}",
@@ -448,13 +471,19 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
         string url,
         bool logCacheHit = false,
         CancellationToken cancellationToken = default
+    ) => (await GetCachedSubmissionsEntry(url, logCacheHit, cancellationToken)).RawJson;
+
+    private async Task<SubmissionsCacheEntry> GetCachedSubmissionsEntry(
+        string url,
+        bool logCacheHit = false,
+        CancellationToken cancellationToken = default
     )
     {
         cancellationToken.ThrowIfCancellationRequested();
         lock (_submissionsCacheLock)
             SelectSubmissionsCache(url);
 
-        return await GetCachedSubmissionsArtifact(url, url, logCacheHit, cancellationToken);
+        return await GetCachedSubmissionsArtifactEntry(url, url, logCacheHit, cancellationToken);
     }
 
     private void SelectSubmissionsCache(string url)
@@ -482,11 +511,21 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
         string url,
         bool logCacheHit = false,
         CancellationToken cancellationToken = default
+    ) =>
+        (
+            await GetCachedSubmissionsArtifactEntry(mainUrl, url, logCacheHit, cancellationToken)
+        ).RawJson;
+
+    private async Task<SubmissionsCacheEntry> GetCachedSubmissionsArtifactEntry(
+        string mainUrl,
+        string url,
+        bool logCacheHit = false,
+        CancellationToken cancellationToken = default
     )
     {
         cancellationToken.ThrowIfCancellationRequested();
-        Dictionary<string, string> cache = null;
-        string cached = null;
+        Dictionary<string, SubmissionsCacheEntry> cache = null;
+        SubmissionsCacheEntry cached = null;
         lock (_submissionsCacheLock)
         {
             if (_submissionsCacheMainUrl == mainUrl)
@@ -499,19 +538,24 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
         if (cached != null)
         {
             if (logCacheHit)
-                _logger.LogInformation("Using cached content for URL: {Url}", url);
+                _logger.LogDebug("Using cached content for URL: {Url}", url);
             return cached;
         }
 
         var content = await FetchStringAsync(url, cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
+        var entry = new SubmissionsCacheEntry(content);
         lock (_submissionsCacheLock)
         {
             // A read finishing after a CIK switch must leave the new filer's cache alone.
             if (cache != null && ReferenceEquals(cache, _submissionsCache))
-                cache[url] = content;
+            {
+                if (cache.TryGetValue(url, out var existing))
+                    return existing;
+                cache[url] = entry;
+            }
         }
-        return content;
+        return entry;
     }
 
     public async Task<List<CompanyFormerName>> GetFormerCompanyNames(
@@ -543,7 +587,8 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
         string cik,
         string edgarForm = null,
         DateOnly? fromDate = null,
-        DateOnly? toDate = null
+        DateOnly? toDate = null,
+        CancellationToken cancellationToken = default
     )
     {
         try
@@ -551,33 +596,49 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
             var formattedCik = FormatCik(cik);
             var url = BuildUrl($"/submissions/CIK{formattedCik}.json");
 
-            var content = await GetCachedSubmissions(url, logCacheHit: true);
+            var mainEntry = await GetCachedSubmissionsEntry(
+                url,
+                logCacheHit: true,
+                cancellationToken: cancellationToken
+            );
+            var parsedMain = GetOrParseMainSubmissions(mainEntry);
 
-            var apiResponse = JsonConvert.DeserializeObject<SecApiResponse>(content);
+            var filteredFilings = new List<FilingData>();
+            var seenAccessions = new HashSet<string>(parsedMain.RecentRows.Length);
 
-            var filings = MapToFilingData(apiResponse?.Filings?.Recent, cik);
+            AppendFilteredFilings(
+                parsedMain.RecentRows,
+                cik,
+                edgarForm,
+                fromDate,
+                toDate,
+                seenAccessions,
+                filteredFilings
+            );
 
             // Fetch older filings from archive files (SEC paginates older filings into separate JSON files)
-            var archiveFilings = await GetArchiveFilings(
-                apiResponse?.Filings,
+            await AppendArchiveFilings(
+                parsedMain.ArchiveFiles,
                 cik,
                 url,
+                edgarForm,
                 fromDate,
-                toDate
+                toDate,
+                seenAccessions,
+                filteredFilings,
+                cancellationToken
             );
-            filings.AddRange(archiveFilings);
 
-            // Deduplicate in case recent and archive ranges overlap
-            filings = filings.DistinctBy(f => f.AccessionNumber).ToList();
-
-            var filteredFilings = FilterFilings(filings, edgarForm, fromDate, toDate);
-
-            _logger.LogInformation(
+            _logger.LogDebug(
                 "Successfully retrieved {Count} filings for CIK: {Cik}",
                 filteredFilings.Count,
                 formattedCik
             );
             return filteredFilings;
+        }
+        catch (OperationCanceledException) when (IsStopping(cancellationToken))
+        {
+            throw;
         }
         catch (Exception ex)
         {
@@ -593,18 +654,25 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
             var formattedCik = FormatCik(cik);
             var url = BuildUrl($"/submissions/CIK{formattedCik}.json");
 
-            var content = await GetCachedSubmissions(url);
+            var mainEntry = await GetCachedSubmissionsEntry(url);
+            var parsedMain = GetOrParseMainSubmissions(mainEntry);
 
-            var apiResponse = JsonConvert.DeserializeObject<SecApiResponse>(content);
-            var recentFilings = MapToFilingData(apiResponse?.Filings?.Recent, cik);
+            DateOnly? mostRecent = null;
+            foreach (var row in parsedMain.RecentRows)
+            {
+                if (
+                    row.Form == edgarForm
+                    && row.ReportDate != DateOnly.MinValue
+                    && (!mostRecent.HasValue || row.ReportDate > mostRecent.Value)
+                )
+                {
+                    mostRecent = row.ReportDate;
+                }
+            }
 
-            return recentFilings
-                .Where(f => f.Form == edgarForm && f.ReportDate != DateOnly.MinValue)
-                .OrderByDescending(f => f.ReportDate)
-                .Select(f => (DateOnly?)f.ReportDate)
-                .FirstOrDefault();
+            return mostRecent;
         }
-        catch (OperationCanceledException) when (_hostStopping.IsCancellationRequested)
+        catch (OperationCanceledException) when (IsStopping(CancellationToken.None))
         {
             throw;
         }
@@ -624,28 +692,27 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
         }
     }
 
-    private async Task<List<FilingData>> GetArchiveFilings(
-        FilingsContainer filings,
+    private async Task AppendArchiveFilings(
+        ParsedArchiveFile[] archiveFiles,
         string cik,
         string mainUrl,
+        string edgarForm,
         DateOnly? fromDate,
-        DateOnly? toDate
+        DateOnly? toDate,
+        HashSet<string> seenAccessions,
+        List<FilingData> filteredFilings,
+        CancellationToken cancellationToken
     )
     {
-        if (filings?.Files == null || filings.Files.Count == 0)
-            return [];
+        if (archiveFiles == null || archiveFiles.Length == 0)
+            return;
 
-        var result = new List<FilingData>();
-
-        foreach (var archiveFile in filings.Files)
+        foreach (var archiveFile in archiveFiles)
         {
             // Skip archive files whose date range is entirely outside the requested window.
             // MaxValue/MinValue fallbacks make an unparseable date never trigger a skip,
             // matching the prior behavior where a failed parse left the archive included.
-            if (
-                fromDate.HasValue
-                && ParseInvariantDateOr(archiveFile.FilingTo, DateOnly.MaxValue) < fromDate.Value
-            )
+            if (fromDate.HasValue && archiveFile.FilingToOrMax < fromDate.Value)
             {
                 _logger.LogDebug(
                     "Skipping archive {File} — all filings before {FromDate}",
@@ -655,10 +722,7 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
                 continue;
             }
 
-            if (
-                toDate.HasValue
-                && ParseInvariantDateOr(archiveFile.FilingFrom, DateOnly.MinValue) > toDate.Value
-            )
+            if (toDate.HasValue && archiveFile.FilingFromOrMin > toDate.Value)
             {
                 _logger.LogDebug(
                     "Skipping archive {File} — all filings after {ToDate}",
@@ -669,7 +733,7 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
             }
 
             var archiveUrl = BuildUrl($"/submissions/{archiveFile.Name}");
-            _logger.LogInformation(
+            _logger.LogDebug(
                 "Loading archive filings from {File} ({Count} filings)",
                 archiveFile.Name,
                 archiveFile.FilingCount
@@ -677,9 +741,75 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
 
             // Cached within the current company scope: the scraper re-enumerates
             // the same archives once per synced document type.
-            var content = await GetCachedSubmissionsArtifact(mainUrl, archiveUrl);
-            var archiveFilings = JsonConvert.DeserializeObject<RecentFilings>(content);
-            result.AddRange(MapToFilingData(archiveFilings, cik));
+            var archiveEntry = await GetCachedSubmissionsArtifactEntry(
+                mainUrl,
+                archiveUrl,
+                cancellationToken: cancellationToken
+            );
+            var archiveRows = GetOrParseArchiveSubmissions(archiveEntry);
+            AppendFilteredFilings(
+                archiveRows,
+                cik,
+                edgarForm,
+                fromDate,
+                toDate,
+                seenAccessions,
+                filteredFilings
+            );
+        }
+    }
+
+    private ParsedMainSubmissions GetOrParseMainSubmissions(SubmissionsCacheEntry entry) =>
+        entry.GetOrParseMain(ParseMainSubmissionsJson);
+
+    private ParsedMainSubmissions ParseMainSubmissionsJson(string content) =>
+        ParseMainSubmissions(DeserializeMainSubmissions(content));
+
+    private SecApiResponse DeserializeMainSubmissions(string content)
+    {
+        Interlocked.Increment(ref _mainSubmissionsParseCount);
+        return JsonConvert.DeserializeObject<SecApiResponse>(content);
+    }
+
+    private ParsedFilingRow[] GetOrParseArchiveSubmissions(SubmissionsCacheEntry entry) =>
+        entry.GetOrParseArchive(ParseArchiveSubmissionsJson);
+
+    private ParsedFilingRow[] ParseArchiveSubmissionsJson(string content)
+    {
+        Interlocked.Increment(ref _archiveSubmissionsParseCount);
+        var archiveFilings = JsonConvert.DeserializeObject<RecentFilings>(content);
+        return ParseFilingRows(archiveFilings);
+    }
+
+    private static ParsedMainSubmissions ParseMainSubmissions(SecApiResponse apiResponse)
+    {
+        if (apiResponse == null)
+            return ParsedMainSubmissions.Empty;
+
+        return new ParsedMainSubmissions(
+            ParseFilingRows(apiResponse.Filings?.Recent),
+            ParseArchiveFiles(apiResponse.Filings?.Files)
+        );
+    }
+
+    private static ParsedArchiveFile[] ParseArchiveFiles(List<FilingsArchiveFile> files)
+    {
+        if (files == null || files.Count == 0)
+            return [];
+
+        var result = new ParsedArchiveFile[files.Count];
+        for (var i = 0; i < files.Count; i++)
+        {
+            var file = files[i];
+            result[i] =
+                file == null
+                    ? null
+                    : new ParsedArchiveFile(
+                        file.Name,
+                        file.FilingCount,
+                        ParseInvariantDateOr(file.FilingFrom, DateOnly.MinValue),
+                        ParseInvariantDateOr(file.FilingTo, DateOnly.MaxValue)
+                    );
         }
 
         return result;
@@ -706,19 +836,17 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
         {
             var url = GetDocumentUrl(cik, accessionNumber);
 
-            _logger.LogInformation("Requesting document: {Url}", url);
+            _logger.LogDebug("Requesting document: {Url}", url);
 
             var content = await FetchStringAsync(url, cancellationToken);
 
-            _logger.LogInformation(
+            _logger.LogDebug(
                 "Successfully retrieved document content ({Length} characters)",
                 content.Length
             );
             return content;
         }
-        catch (OperationCanceledException)
-            when (cancellationToken.IsCancellationRequested || _hostStopping.IsCancellationRequested
-            )
+        catch (OperationCanceledException) when (IsStopping(cancellationToken))
         {
             throw;
         }
@@ -765,7 +893,7 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
 
         var url = BuildArchiveUrl(cik, accessionNumber, Uri.EscapeDataString(filename));
 
-        _logger.LogInformation("Requesting filing artifact: {Url}", url);
+        _logger.LogDebug("Requesting filing artifact: {Url}", url);
 
         using var response = await SendWithRetryAsync(
             url,
@@ -831,7 +959,7 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
     {
         var url =
             $"{FilesBaseUrl}/cgi-bin/browse-edgar?action=getcurrent&type=&company=&dateb=&owner=include&start={start}&count={count}&output=atom";
-        var content = await FetchStringAsync(url);
+        var content = await FetchStringAsync(url, cancellationToken);
         return ParseRecentFilingsAtom(content);
     }
 
@@ -1215,6 +1343,29 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
         CancellationToken cancellationToken = default
     ) => SendWithRetryAsync(url, HttpCompletionOption.ResponseContentRead, cancellationToken);
 
+    // Inside a background worker, chain off the worker's linked stopping token rather than
+    // registering directly on ApplicationStopping: .NET invokes CTS callbacks LIFO, so a direct
+    // per-request link would fire before the worker's own token flips to cancelled.
+    private CancellationTokenSource LinkShutdownToken(CancellationToken cancellationToken)
+    {
+        var shutdown = WorkerLane.StoppingToken.CanBeCanceled
+            ? WorkerLane.StoppingToken
+            : _hostStopping;
+        return ActiveBackoffWork is { } scope
+            ? CancellationTokenSource.CreateLinkedTokenSource(
+                cancellationToken,
+                shutdown,
+                scope.Stopping
+            )
+            : CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, shutdown);
+    }
+
+    private bool IsStopping(CancellationToken cancellationToken) =>
+        cancellationToken.IsCancellationRequested
+        || WorkerLane.StoppingToken.IsCancellationRequested
+        || _hostStopping.IsCancellationRequested
+        || ActiveBackoffWork?.Stopping.IsCancellationRequested == true;
+
     private async Task<HttpResponseMessage> SendWithRetryAsync(
         string url,
         HttpCompletionOption completionOption,
@@ -1225,22 +1376,21 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
         bool behindOthers = false
     )
     {
-        // Many callers pass no token, so without the host's stop a backoff (up to five minutes)
+        // Many callers pass no token, so without the shutdown link a backoff (up to five minutes)
         // or a rate-limit pause would hold the whole host's shutdown open until it is killed.
-        using var stopOrCaller = CancellationTokenSource.CreateLinkedTokenSource(
-            cancellationToken,
-            _hostStopping
-        );
+        using var stopOrCaller = LinkShutdownToken(cancellationToken);
         cancellationToken = stopOrCaller.Token;
 
         // Inside an archive slice every request, retries included, waits behind all others and
         // under the background ceiling, whatever the caller asked for.
         using var archive = ArchiveLane.Value?.Start(url, completionOption);
         Task Pause(TimeSpan delay) =>
-            archive?.Pause(delay, cancellationToken) ?? Task.Delay(delay, cancellationToken);
+            archive?.Pause(delay, cancellationToken)
+            ?? Task.Delay(delay, _clock, cancellationToken);
 
         for (var attempt = 0; attempt <= MaxRetries; attempt++)
         {
+            var waitStarted = System.Diagnostics.Stopwatch.GetTimestamp();
             await (
                 archive?.Admit(_rateLimiter, cancellationToken)
                 ?? _rateLimiter.WaitAsync(urgent: !behindOthers, cancellationToken)
@@ -1251,7 +1401,7 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
             try
             {
                 // A request message is single-use, so each attempt builds its own.
-                var request = new HttpRequestMessage(HttpMethod.Get, url);
+                var request = SecRequestTiming.Get(url, waitStarted);
                 configureRequest?.Invoke(request);
                 response = await _httpClient.SendAsync(
                     request,
@@ -1274,7 +1424,7 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
                     attempt + 1,
                     MaxRetries
                 );
-                await Pause(delay);
+                await PauseTransient(archive, delay, cancellationToken);
                 continue;
             }
             sw.Stop();
@@ -1381,7 +1531,7 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
                 );
 
                 response.Dispose();
-                await Pause(delay);
+                await PauseTransient(archive, delay, cancellationToken);
                 continue;
             }
 
@@ -1412,7 +1562,7 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
 
         if (response.Headers.RetryAfter?.Date is { } date)
         {
-            var wait = date - DateTimeOffset.UtcNow;
+            var wait = date - _clock.GetUtcNow();
             if (wait <= TimeSpan.Zero)
             {
                 return TimeSpan.Zero;
@@ -1433,7 +1583,7 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
 
         if (response.Headers.RetryAfter?.Date is { } date)
         {
-            var wait = date - DateTimeOffset.UtcNow;
+            var wait = date - _clock.GetUtcNow();
             if (wait > TimeSpan.Zero)
             {
                 return wait > MaxRetryDelay ? MaxRetryDelay : wait;
@@ -1646,20 +1796,56 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
         return true;
     }
 
-    private static List<FilingData> MapToFilingData(RecentFilings recent, string cik)
+    private static List<FilingData> MapToFilingData(RecentFilings recent, string cik) =>
+        MaterializeFilings(ParseFilingRows(recent), cik);
+
+    private static List<FilingData> MaterializeFilings(ParsedFilingRow[] rows, string cik)
+    {
+        if (rows.Length == 0)
+            return [];
+
+        var filings = new List<FilingData>(rows.Length);
+        foreach (var row in rows)
+            filings.Add(row.ToFilingData(cik));
+        return filings;
+    }
+
+    private static void AppendFilteredFilings(
+        ParsedFilingRow[] rows,
+        string cik,
+        string edgarForm,
+        DateOnly? fromDate,
+        DateOnly? toDate,
+        HashSet<string> seenAccessions,
+        List<FilingData> destination
+    )
+    {
+        foreach (var row in rows)
+        {
+            // Deduplicate recent-first before applying form/date filters so a stale
+            // duplicate in an archive never leaks through when the newer row is filtered out.
+            if (!seenAccessions.Add(row.AccessionNumber))
+                continue;
+
+            if (MatchesFilingFilter(row.Form, row.FilingDate, edgarForm, fromDate, toDate))
+                destination.Add(row.ToFilingData(cik));
+        }
+    }
+
+    private static ParsedFilingRow[] ParseFilingRows(RecentFilings recent)
     {
         if (recent == null || recent.AccessionNumber.Count == 0)
             return [];
 
-        var filings = new List<FilingData>();
+        var rows = new List<ParsedFilingRow>(recent.AccessionNumber.Count);
 
         for (var i = 0; i < recent.AccessionNumber.Count; i++)
         {
-            if (TryBuildFilingDataAt(recent, cik, i, out var filing))
-                filings.Add(filing);
+            if (TryParseFilingRowAt(recent, i, out var row))
+                rows.Add(row);
         }
 
-        return filings;
+        return [.. rows];
     }
 
     private static bool TryBuildFilingDataAt(
@@ -1669,7 +1855,19 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
         out FilingData filing
     )
     {
-        filing = null;
+        if (!TryParseFilingRowAt(recent, i, out var row))
+        {
+            filing = null;
+            return false;
+        }
+
+        filing = row.ToFilingData(cik);
+        return true;
+    }
+
+    private static bool TryParseFilingRowAt(RecentFilings recent, int i, out ParsedFilingRow row)
+    {
+        row = null;
 
         // SEC can emit a ragged payload where a secondary array is shorter
         // than AccessionNumber. Skip rows missing a genuinely required field
@@ -1685,29 +1883,23 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
         )
             return false;
 
-        var accessionNumber = recent.AccessionNumber[i];
-        filing = new FilingData
-        {
-            Cik = cik,
-            AccessionNumber = accessionNumber,
-            FilingDate = ParseInvariantDateOr(recent.FilingDate[i], DateOnly.MinValue),
-            ReportDate = ParseInvariantDateOr(recent.ReportDate[i], DateOnly.MinValue),
-            Form = recent.Form[i],
-            PrimaryDocument = recent.PrimaryDocument[i],
-            Description =
-                i < recent.PrimaryDocDescription.Count ? recent.PrimaryDocDescription[i] : null,
-            DocumentUrl = GetDocumentUrl(cik, accessionNumber),
-            // Items is a parallel optional array — SEC populates it only for 8-Ks and omits
-            // trailing empties — so index defensively and normalise blanks to null.
-            Items =
-                i < recent.Items.Count && !string.IsNullOrWhiteSpace(recent.Items[i])
-                    ? recent.Items[i]
-                    : null,
-            FileNumber =
-                i < recent.FileNumber.Count && !string.IsNullOrWhiteSpace(recent.FileNumber[i])
-                    ? recent.FileNumber[i].Trim()
-                    : null,
-        };
+        row = new ParsedFilingRow(
+            AccessionNumber: recent.AccessionNumber[i],
+            FilingDate: ParseInvariantDateOr(recent.FilingDate[i], DateOnly.MinValue),
+            ReportDate: ParseInvariantDateOr(recent.ReportDate[i], DateOnly.MinValue),
+            Form: recent.Form[i],
+            PrimaryDocument: recent.PrimaryDocument[i],
+            Description: i < recent.PrimaryDocDescription.Count
+                ? recent.PrimaryDocDescription[i]
+                : null,
+            Items: i < recent.Items.Count && !string.IsNullOrWhiteSpace(recent.Items[i])
+                ? recent.Items[i]
+                : null,
+            FileNumber: i < recent.FileNumber.Count
+            && !string.IsNullOrWhiteSpace(recent.FileNumber[i])
+                ? recent.FileNumber[i].Trim()
+                : null
+        );
         return true;
     }
 
@@ -1732,12 +1924,102 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
     )
     {
         return filings
-            .Where(f =>
-                (edgarForm == null || f.Form == edgarForm)
-                && (!fromDate.HasValue || f.FilingDate >= fromDate.Value)
-                && (!toDate.HasValue || f.FilingDate <= toDate.Value)
-            )
+            .Where(f => MatchesFilingFilter(f.Form, f.FilingDate, edgarForm, fromDate, toDate))
             .ToList();
+    }
+
+    private static bool MatchesFilingFilter(
+        string form,
+        DateOnly filingDate,
+        string edgarForm,
+        DateOnly? fromDate,
+        DateOnly? toDate
+    ) =>
+        (edgarForm == null || form == edgarForm)
+        && (!fromDate.HasValue || filingDate >= fromDate.Value)
+        && (!toDate.HasValue || filingDate <= toDate.Value);
+
+    private sealed class SubmissionsCacheEntry
+    {
+        private ParsedMainSubmissions _parsedMain;
+        private ParsedFilingRow[] _parsedArchive;
+
+        public SubmissionsCacheEntry(
+            string rawJson,
+            ParsedMainSubmissions parsedMain = null,
+            ParsedFilingRow[] parsedArchive = null
+        )
+        {
+            RawJson = rawJson;
+            _parsedMain = parsedMain;
+            _parsedArchive = parsedArchive;
+        }
+
+        public string RawJson { get; }
+
+        // Parses outside any lock and publishes via lock-free swap so concurrent callers
+        // share one immutable representation without holding _submissionsCacheLock during JSON work.
+        public ParsedMainSubmissions GetOrParseMain(Func<string, ParsedMainSubmissions> parse)
+        {
+            var parsed = Volatile.Read(ref _parsedMain);
+            if (parsed != null)
+                return parsed;
+
+            parsed = parse(RawJson);
+            return Interlocked.CompareExchange(ref _parsedMain, parsed, null) ?? parsed;
+        }
+
+        public ParsedFilingRow[] GetOrParseArchive(Func<string, ParsedFilingRow[]> parse)
+        {
+            var parsed = Volatile.Read(ref _parsedArchive);
+            if (parsed != null)
+                return parsed;
+
+            parsed = parse(RawJson);
+            return Interlocked.CompareExchange(ref _parsedArchive, parsed, null) ?? parsed;
+        }
+    }
+
+    private sealed record ParsedMainSubmissions(
+        ParsedFilingRow[] RecentRows,
+        ParsedArchiveFile[] ArchiveFiles
+    )
+    {
+        public static readonly ParsedMainSubmissions Empty = new([], []);
+    }
+
+    private sealed record ParsedArchiveFile(
+        string Name,
+        int FilingCount,
+        DateOnly FilingFromOrMin,
+        DateOnly FilingToOrMax
+    );
+
+    private sealed record ParsedFilingRow(
+        string AccessionNumber,
+        DateOnly FilingDate,
+        DateOnly ReportDate,
+        string Form,
+        string PrimaryDocument,
+        string Description,
+        string Items,
+        string FileNumber
+    )
+    {
+        public FilingData ToFilingData(string cik) =>
+            new()
+            {
+                Cik = cik,
+                AccessionNumber = AccessionNumber,
+                FilingDate = FilingDate,
+                ReportDate = ReportDate,
+                Form = Form,
+                PrimaryDocument = PrimaryDocument,
+                Description = Description,
+                DocumentUrl = GetDocumentUrl(cik, AccessionNumber),
+                Items = Items,
+                FileNumber = FileNumber,
+            };
     }
 
     private static string GetDocumentUrl(string cik, string accessionNumber)

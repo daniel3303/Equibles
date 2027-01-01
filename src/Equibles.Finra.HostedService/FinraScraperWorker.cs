@@ -61,15 +61,18 @@ public class FinraScraperWorker : BaseScraperWorker
         return true;
     }
 
+    private static readonly TimeSpan EveningWindowLeadBuffer = TimeSpan.FromMinutes(15);
+
     protected override async Task DoWork(CancellationToken stoppingToken)
     {
         _pollWaitRequested = false;
 
-        // Short volume is always attempted first — its importer scans [floor, today] and
-        // stores nothing for a day FINRA hasn't published, so an unpublished day leaves the
-        // DB short of today's session and ShortVolumeOutstanding stays true.
-        await RunShortVolumeImport(stoppingToken);
-        var shortVolumeOutstanding = await ShortVolumeOutstanding(stoppingToken);
+        var etDate = EveningWindowDate();
+        var inTradingEveningWindow = etDate != null && UsMarketCalendar.IsTradingDay(etDate.Value);
+        if (inTradingEveningWindow)
+            await EnsureLegacyPartitionsAdopted(stoppingToken);
+        var shortVolumeOutstanding =
+            inTradingEveningWindow && await ShortVolumeOutstanding(etDate.Value, stoppingToken);
 
         // On one of the ~24 publication evenings a year, the semi-monthly short-interest file is
         // what we are waiting for, so it is imported even while today's short-volume file is
@@ -82,39 +85,56 @@ public class FinraScraperWorker : BaseScraperWorker
             publishingCycle != null
             && !await SettlementDateStored(publishingCycle.SettlementDate, stoppingToken);
 
-        if (awaitingPublication || !shortVolumeOutstanding)
-            await RunShortInterestImport(stoppingToken);
-
-        var shortInterestOutstanding =
-            awaitingPublication
-            && !await SettlementDateStored(publishingCycle.SettlementDate, stoppingToken);
-
-        if (shortVolumeOutstanding || shortInterestOutstanding)
+        if (shortVolumeOutstanding || awaitingPublication)
         {
-            Logger.LogInformation(
-                "FINRA has not published {Pending} yet; polling again in {Minutes} min",
-                PendingDescription(
-                    shortVolumeOutstanding,
-                    shortInterestOutstanding,
-                    publishingCycle
-                ),
-                _options.ShortVolumePollIntervalMinutes
-            );
-            _pollWaitRequested = true;
-            RequestRetrySoon();
-            await RefreshListingSymbols(stoppingToken);
-            // Skip the slow-cadence import while minute-polling so we don't hammer it.
-            return;
+            if (shortVolumeOutstanding)
+            {
+                await RunShortVolumeImportToday(stoppingToken);
+                shortVolumeOutstanding = await ShortVolumeOutstanding(etDate.Value, stoppingToken);
+            }
+
+            if (awaitingPublication)
+                await RunShortInterestImport(stoppingToken);
+
+            var shortInterestOutstanding =
+                awaitingPublication
+                && !await SettlementDateStored(publishingCycle.SettlementDate, stoppingToken);
+
+            if (shortVolumeOutstanding || shortInterestOutstanding)
+            {
+                Logger.LogInformation(
+                    "FINRA has not published {Pending} yet; polling again in {Minutes} min",
+                    PendingDescription(
+                        shortVolumeOutstanding,
+                        shortInterestOutstanding,
+                        publishingCycle
+                    ),
+                    _options.ShortVolumePollIntervalMinutes
+                );
+                _pollWaitRequested = true;
+                RequestRetrySoon();
+                await RefreshListingSymbols(stoppingToken);
+                // Keep evening minute-polling strictly isolated from historical backfill and
+                // slow-cadence imports.
+                return;
+            }
         }
 
+        await RunShortVolumeReconcileRecent(stoppingToken);
+        if (!awaitingPublication)
+            await RunShortInterestImport(stoppingToken);
         await RunOffExchangeVolumeImport(stoppingToken);
         await RefreshListingSymbols(stoppingToken);
+        // After the refresh, so the backfill reads the symbol starts and former symbols just recorded.
+        await RunRetiredShortVolumeBackfill(stoppingToken);
         if (_options.DailyListEnabled)
         {
             await using var scope = ScopeFactory.CreateAsyncScope();
             var service = scope.ServiceProvider.GetRequiredService<FinraDailyListImportService>();
             await service.Import(stoppingToken);
         }
+
+        await RunShortVolumeDrainOwed(stoppingToken);
     }
 
     // What the poll is still waiting on, for the log line. shortInterestOutstanding implies a
@@ -136,7 +156,7 @@ public class FinraScraperWorker : BaseScraperWorker
     // After the imports, so no refresh failure holds one back; the next cycle's imports read the new
     // starts and former symbols. The attempt is stamped first, so a refresh that keeps failing
     // retries daily, not every cycle, and a database failure keeps the recorded ones. Each refresh
-    // fails alone, so one failing never skips the other.
+    // fails alone, so one failing never skips the others.
     private async Task RefreshListingSymbols(CancellationToken stoppingToken)
     {
         var now = UtcNow();
@@ -144,34 +164,53 @@ public class FinraScraperWorker : BaseScraperWorker
             return;
 
         _symbolStartsRefreshedAt = now;
-        try
-        {
-            await using var scope = ScopeFactory.CreateAsyncScope();
-            var service = scope.ServiceProvider.GetRequiredService<ListingSymbolStartService>();
-            var count = await service.Refresh(stoppingToken);
-            Logger.LogInformation("{Count} listings carry a recorded symbol start", count);
-        }
-        catch (Exception ex)
-            when (ex
-                    is DbException
-                        or DbUpdateException
-                        or InvalidOperationException
-                        or TimeoutException
-            )
-        {
-            Logger.LogError(
-                ex,
-                "Refreshing listing symbol starts failed; keeping the recorded ones"
-            );
-            await ErrorReporter.Report(ErrorSource, "SymbolStarts.Refresh", ex);
-        }
+        // Adopt any legacy partition markers before symbol-start or former-symbol refreshes can
+        // write coverage rows.
+        await EnsureLegacyPartitionsAdopted(stoppingToken);
+        // First, so a fund's rows that belong to a known earlier company move there before the symbol
+        // starts could withdraw them.
+        await RefreshAlone(
+            "fund symbol starts",
+            "FundSymbolStarts.Refresh",
+            async services =>
+            {
+                var service = services.GetRequiredService<ReusedFundSymbolService>();
+                var count = await service.Refresh(stoppingToken);
+                Logger.LogInformation("{Count} fund listings carry a recorded start", count);
+            }
+        );
+        await RefreshAlone(
+            "listing symbol starts",
+            "SymbolStarts.Refresh",
+            async services =>
+            {
+                var service = services.GetRequiredService<ListingSymbolStartService>();
+                var count = await service.Refresh(stoppingToken);
+                Logger.LogInformation("{Count} listings carry a recorded symbol start", count);
+            }
+        );
+        await RefreshAlone(
+            "listing former symbols",
+            "FormerSymbols.Refresh",
+            async services =>
+            {
+                var service = services.GetRequiredService<ListingFormerSymbolService>();
+                var count = await service.Refresh(stoppingToken);
+                Logger.LogInformation("{Count} former symbol spans recorded", count);
+            }
+        );
+    }
 
+    private async Task RefreshAlone(
+        string refreshed,
+        string context,
+        Func<IServiceProvider, Task> refresh
+    )
+    {
         try
         {
             await using var scope = ScopeFactory.CreateAsyncScope();
-            var service = scope.ServiceProvider.GetRequiredService<ListingFormerSymbolService>();
-            var count = await service.Refresh(stoppingToken);
-            Logger.LogInformation("{Count} former symbol spans recorded", count);
+            await refresh(scope.ServiceProvider);
         }
         catch (Exception ex)
             when (ex
@@ -183,18 +222,57 @@ public class FinraScraperWorker : BaseScraperWorker
         {
             Logger.LogError(
                 ex,
-                "Refreshing listing former symbols failed; keeping the recorded ones"
+                "Refreshing {Refreshed} failed; keeping the recorded ones",
+                refreshed
             );
-            await ErrorReporter.Report(ErrorSource, "FormerSymbols.Refresh", ex);
+            await ErrorReporter.Report(ErrorSource, context, ex);
         }
     }
 
-    private async Task RunShortVolumeImport(CancellationToken stoppingToken)
+    private async Task EnsureLegacyPartitionsAdopted(CancellationToken stoppingToken)
     {
-        Logger.LogInformation("Starting daily short volume import");
+        await using var scope = ScopeFactory.CreateAsyncScope();
+        var shortVolume = scope.ServiceProvider.GetService<ShortVolumeImportService>();
+        if (shortVolume != null)
+            await shortVolume.EnsureAdoptedIfLegacyExists(stoppingToken);
+        var offExchange = scope.ServiceProvider.GetService<OffExchangeVolumeImportService>();
+        if (offExchange != null)
+            await offExchange.EnsureAdoptedIfLegacyExists(stoppingToken);
+    }
+
+    private async Task RunShortVolumeImportToday(CancellationToken stoppingToken)
+    {
+        Logger.LogInformation("Polling today's daily short volume file");
         await using var scope = ScopeFactory.CreateAsyncScope();
         var service = scope.ServiceProvider.GetRequiredService<ShortVolumeImportService>();
-        await service.Import(stoppingToken);
+        await service.ImportToday(stoppingToken);
+    }
+
+    private async Task RunShortVolumeReconcileRecent(CancellationToken stoppingToken)
+    {
+        Logger.LogInformation("Starting recent daily short volume reconciliation");
+        await using var scope = ScopeFactory.CreateAsyncScope();
+        var service = scope.ServiceProvider.GetRequiredService<ShortVolumeImportService>();
+        await service.ReconcileRecent(stoppingToken);
+    }
+
+    private async Task RunShortVolumeDrainOwed(CancellationToken stoppingToken)
+    {
+        DateTimeOffset? stopBeforeUtc = null;
+        if (_options.EveningPollEnabled)
+        {
+            var now = UtcNow();
+            var untilWindow = UsMarketCalendar.TimeUntilNextWindowStart(
+                now,
+                TimeSpan.FromHours(_options.WindowStartHourEt)
+            );
+            stopBeforeUtc = now + untilWindow - EveningWindowLeadBuffer;
+        }
+
+        Logger.LogInformation("Starting daily short volume owed backfill drain");
+        await using var scope = ScopeFactory.CreateAsyncScope();
+        var service = scope.ServiceProvider.GetRequiredService<ShortVolumeImportService>();
+        await service.DrainOwed(stoppingToken, stopBeforeUtc);
     }
 
     private async Task RunShortInterestImport(CancellationToken stoppingToken)
@@ -213,18 +291,41 @@ public class FinraScraperWorker : BaseScraperWorker
         await service.Import(stoppingToken);
     }
 
-    // True while we should keep minute-polling for today's short-volume file: ET-now is inside
-    // the post-close window on an NYSE trading day and today's session row is not yet stored.
-    private async Task<bool> ShortVolumeOutstanding(CancellationToken stoppingToken)
+    // History only, so a failure is reported and the rest of the cycle goes on.
+    private async Task RunRetiredShortVolumeBackfill(CancellationToken stoppingToken)
     {
-        var etDate = EveningWindowDate();
-        if (etDate == null || !UsMarketCalendar.IsTradingDay(etDate.Value))
-            return false;
+        if (!_options.RetiredShortVolumeBackfillEnabled)
+            return;
 
+        try
+        {
+            await using var scope = ScopeFactory.CreateAsyncScope();
+            var service =
+                scope.ServiceProvider.GetRequiredService<RetiredShortVolumeImportService>();
+            await service.Import(stoppingToken);
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Backfilling the short volume of retired listings failed");
+            await ErrorReporter.Report(ErrorSource, "RetiredShortVolume.Import", ex);
+        }
+    }
+
+    // True while today's exact scope partition marker is still missing during the post-close
+    // trading-day window.
+    private async Task<bool> ShortVolumeOutstanding(
+        DateOnly etDate,
+        CancellationToken stoppingToken
+    )
+    {
         await using var scope = ScopeFactory.CreateAsyncScope();
-        var repo = scope.ServiceProvider.GetRequiredService<DailyShortVolumeRepository>();
-        var alreadyStored = await repo.GetByDate(etDate.Value).AnyAsync(stoppingToken);
-        return !alreadyStored;
+        var service = scope.ServiceProvider.GetRequiredService<ShortVolumeImportService>();
+        var completed = await service.IsDateCompleted(etDate, stoppingToken);
+        return !completed;
     }
 
     // The short-interest cycle FINRA publishes today, when ET-now is inside the post-close

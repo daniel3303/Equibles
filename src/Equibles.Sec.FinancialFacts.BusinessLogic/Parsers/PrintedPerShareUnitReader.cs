@@ -16,7 +16,7 @@ namespace Equibles.Sec.FinancialFacts.BusinessLogic.Parsers;
 /// line in another unit), running text, a line naming another per-share measure (a dividend, net assets), and a minor
 /// unit on a line that says more than the names of the figure's own line do (Remuneration in cents).
 /// </remarks>
-internal static class PrintedPerShareUnitReader
+internal static partial class PrintedPerShareUnitReader
 {
     private const int MaxTexts = 40;
     private const int MaxNodes = 2000;
@@ -26,16 +26,16 @@ internal static class PrintedPerShareUnitReader
     private const string FactName = "ix:nonfraction";
     private static readonly string[] Unprinted = ["style", "script", "title"];
 
-    private const string Minor = "(?:US )?(?:pence|cents?)";
-    private const string Main = @"(?:US\$|£|€|\$|euros?\b|pounds?\b|dollars?\b|CURRENCY\b)";
+    private const string Minor = "(?<unit>(?:US )?(?:pence|cents?))";
+    private const string Main = @"(?<unit>US\$|£|€|\$|euros?\b|pounds?\b|dollars?\b|CURRENCY\b)";
 
     // A lone letter that opens a line is a list or footnote mark, "(p) Prior year", unless it is the whole line. The
     // letter c is never read: it marks more lists than cents.
     private static readonly Regex MinorSuffix = Pattern(
-        $@"^\)?\s*(?:(?:{Minor}|¢)(?![\w.])|p\s*\)?$)"
+        $@"^\)?\s*(?:(?:{Minor}|(?<unit>¢))(?![\w.])|(?<unit>p)\s*\)?$)"
     );
     private static readonly Regex MinorInLine = Pattern(
-        $@"\(\s*(?:expressed )?(?:in |as )?(?:{Minor}|¢|(?:(?<!^\W*)|(?=p\s*\)$))p)(?: per (?:ordinary )?share)?\s*\)"
+        $@"\(\s*(?:expressed )?(?:in |as )?(?:{Minor}|(?<unit>¢)|(?:(?<!^\W*)|(?=p\s*\)$))(?<unit>p))(?: per (?:ordinary )?share)?\s*\)"
             + $@"|\b{Minor} per (?:\w+ )?share|\b(?:in|as) {Minor}\b"
     );
 
@@ -50,14 +50,43 @@ internal static class PrintedPerShareUnitReader
 
     public static PrintedPerShareUnit Read(IElement figure, string concept, string unit)
     {
+        // Extraction has always preferred the main unit. The observation keeps both witnesses.
+        var evidence = Find(figure, concept, unit, visibleOnly: false);
+        return evidence.Main != null ? PrintedPerShareUnit.Main
+            : evidence.Minor != null ? PrintedPerShareUnit.Minor
+            : PrintedPerShareUnit.None;
+    }
+
+    private readonly record struct Witness(string Text, bool Mismatch);
+
+    internal static (string Main, string Minor, bool Mismatch) Find(
+        IElement figure,
+        string concept,
+        string unit,
+        bool visibleOnly
+    )
+    {
         var currency = Regex.Escape(unit.Split('/')[0]);
         string With(string pattern) => pattern.Replace("CURRENCY", currency);
-        bool Matches(string text, string pattern) =>
-            Regex.IsMatch(
-                text,
-                With(pattern),
-                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant
-            );
+        const RegexOptions Options = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant;
+        Match Search(string text, string pattern) =>
+            visibleOnly
+                ? Regex.Match(text, With(pattern), Options, PrintedMoneyUnitReader.PatternTimeout)
+                : Regex.Match(text, With(pattern), Options);
+
+        void Keep(
+            Dictionary<PrintedPerShareUnit, Witness> units,
+            PrintedPerShareUnit kind,
+            string text,
+            Match match
+        )
+        {
+            if (!match.Success)
+                return;
+            var mismatch = visibleOnly && !MatchesCurrency(text, match.Groups["unit"], currency);
+            if (mismatch || !units.ContainsKey(kind))
+                units[kind] = new Witness(text, mismatch);
+        }
 
         // Whether the line says nothing beside its unit but words of the names the tagged line goes by.
         bool IsOwnLabel(string text)
@@ -73,20 +102,21 @@ internal static class PrintedPerShareUnitReader
                 .All(word => words.Contains(word.Value));
         }
 
-        var found = new HashSet<PrintedPerShareUnit>();
-        if (Following(figure) is { } after)
+        var found = new Dictionary<PrintedPerShareUnit, Witness>();
+        if (
+            Following(figure, visibleOnly) is { } after
+            && (!visibleOnly || after.Length <= MaxLineLength)
+        )
         {
-            if (MinorSuffix.IsMatch(after))
-                found.Add(PrintedPerShareUnit.Minor);
-            if (Matches(after, $@"^\)?\s*{Main}"))
-                found.Add(PrintedPerShareUnit.Main);
+            Keep(found, PrintedPerShareUnit.Minor, after, MinorSuffix.Match(after));
+            Keep(found, PrintedPerShareUnit.Main, after, Search(after, $@"^\)?\s*{Main}"));
         }
 
         var isDividend = concept.StartsWith("Dividend", StringComparison.Ordinal);
         var ownRow = true;
-        var above = new HashSet<PrintedPerShareUnit>();
+        var above = new Dictionary<PrintedPerShareUnit, Witness>();
         var first = true;
-        foreach (var (text, fact) in Preceding(figure).Take(MaxTexts))
+        foreach (var (text, fact) in Preceding(figure, visibleOnly).Take(MaxTexts))
         {
             if (fact != null)
             {
@@ -99,17 +129,19 @@ internal static class PrintedPerShareUnitReader
                 first = false;
                 continue;
             }
-            if (first && Matches(text, $@"{Main}\s*\(?$"))
-                found.Add(PrintedPerShareUnit.Main);
+            if (visibleOnly && text.Length > MaxLineLength)
+                break;
+            if (first)
+                Keep(found, PrintedPerShareUnit.Main, text, Search(text, $@"{Main}\s*\(?$"));
             first = false;
             if (
                 text.Length > MaxLineLength
                 || text.Split(' ').Length > MaxLineWords
                 || UntaggedFigure.IsMatch(text)
-                || Matches(
+                || Search(
                     text,
                     $@"{Main}\s*[’'`´]?\s*(?:000|k\b|mn?\b|bn\b|million|thousand)|[’'`´]000|\bin (?:thousand|million)"
-                )
+                ).Success
             )
                 break;
             var namesMeasure = PerShareLine.IsMatch(text);
@@ -120,28 +152,61 @@ internal static class PrintedPerShareUnitReader
             )
                 break;
             var units = ownRow ? found : above;
-            if (MinorInLine.IsMatch(text) || namesMeasure && MinorAtEnd.IsMatch(text))
+            var minor = MinorInLine.Match(text);
+            if (!minor.Success && namesMeasure)
+                minor = MinorAtEnd.Match(text);
+            if (minor.Success)
             {
                 if (!namesMeasure && !(isDividend && Dividend.IsMatch(text)) && !IsOwnLabel(text))
                     break;
-                units.Add(PrintedPerShareUnit.Minor);
+                Keep(units, PrintedPerShareUnit.Minor, text, minor);
             }
-            if (
-                Matches(
-                    text,
-                    $@"\(\s*(?:in )?{Main}(?:\s*(?:/|per)\s*(?:ordinary )?share)?\s*\)|\bin {Main}"
-                        + $@"|{Main}\s*(?:/|per)\s*(?:\w+ )?share|^\W*(?:US)?[£€$]\W*$"
-                )
-            )
-                units.Add(PrintedPerShareUnit.Main);
+            var main = Search(
+                text,
+                $@"\(\s*(?:in )?{Main}(?:\s*(?:/|per)\s*(?:ordinary )?share)?\s*\)|\bin {Main}"
+                    + $@"|{Main}\s*(?:/|per)\s*(?:\w+ )?share|^\W*(?<unit>(?:US)?[£€$])\W*$"
+            );
+            Keep(units, PrintedPerShareUnit.Main, text, main);
             if (!namesMeasure)
                 continue;
-            found.UnionWith(above);
+            foreach (var (kind, witness) in above)
+                if (witness.Mismatch || !found.ContainsKey(kind))
+                    found[kind] = witness;
             break;
         }
-        return found.Contains(PrintedPerShareUnit.Main) ? PrintedPerShareUnit.Main
-            : found.Count > 0 || PolishCentsRow(figure, concept, unit) ? PrintedPerShareUnit.Minor
-            : PrintedPerShareUnit.None;
+        // The Polish proof already requires a recognised currency, heading and row.
+        if (found.Count == 0 && PolishCentsRow(figure, concept, unit))
+            return (null, figure.Closest("tr").Children[0].TextContent.Trim(), false);
+        var mainUnit = found.GetValueOrDefault(PrintedPerShareUnit.Main);
+        var minorUnit = found.GetValueOrDefault(PrintedPerShareUnit.Minor);
+        return (mainUnit.Text, minorUnit.Text, mainUnit.Mismatch || minorUnit.Mismatch);
+    }
+
+    // Only the matched unit, never a substring elsewhere in the label, can settle the filed scale.
+    private static bool MatchesCurrency(string text, Group unit, string currency)
+    {
+        if (!unit.Success)
+            return false;
+        var token = unit.Value.ToUpperInvariant();
+        var prefix = text.AsSpan(0, unit.Index);
+        // A preceding line can end in "US dollars" even though only "dollars" matched.
+        if (
+            prefix.EndsWith("US ", StringComparison.OrdinalIgnoreCase)
+            && (prefix.Length == 3 || !char.IsLetterOrDigit(prefix[^4]))
+        )
+            return currency == "USD" && token is "DOLLAR" or "DOLLARS" or "$" or "¢";
+        if (prefix.Length > 0 && char.IsLetter(prefix[^1]))
+            return false;
+        return token switch
+        {
+            "£" or "POUND" or "POUNDS" or "P" or "PENCE" => currency == "GBP",
+            "€" or "EURO" or "EUROS" => currency == "EUR",
+            "US$" or "US CENT" or "US CENTS" => currency == "USD",
+            "$" or "DOLLAR" or "DOLLARS" => PrintedMoneyUnitReader.IsDollar(currency),
+            "CENT" or "CENTS" or "¢" => currency == "EUR"
+                || PrintedMoneyUnitReader.IsDollar(currency),
+            _ => token == currency,
+        };
     }
 
     private const string PolishPerShare = "na 1 akcję";
@@ -228,7 +293,7 @@ internal static class PrintedPerShareUnitReader
         return false;
     }
 
-    private static bool Hidden(IElement element) =>
+    internal static bool Hidden(IElement element) =>
         IsUnprinted(element)
         || IsNamed(element, "ix:hidden")
         || IsNamed(element, "ix:exclude")
@@ -247,7 +312,7 @@ internal static class PrintedPerShareUnitReader
         );
 
     // The printed text right after the figure, before any other figure.
-    private static string Following(IElement figure)
+    private static string Following(IElement figure, bool visibleOnly)
     {
         INode node = figure;
         for (var visited = 0; visited < MaxNodes; visited++)
@@ -262,7 +327,7 @@ internal static class PrintedPerShareUnitReader
             while (!IsFact(node) && !IsUnprinted(node))
             {
                 if (node is IText text && Line(text) is { } line)
-                    return line;
+                    return visibleOnly && !Visible(text.ParentElement) ? null : line;
                 if (node.FirstChild == null)
                     break;
                 node = node.FirstChild;
@@ -273,7 +338,10 @@ internal static class PrintedPerShareUnitReader
         return null;
     }
 
-    private static IEnumerable<(string Text, IElement Fact)> Preceding(IElement figure)
+    private static IEnumerable<(string Text, IElement Fact)> Preceding(
+        IElement figure,
+        bool visibleOnly
+    )
     {
         INode node = figure;
         for (var visited = 0; visited < MaxNodes; visited++)
@@ -290,16 +358,28 @@ internal static class PrintedPerShareUnitReader
             if (IsFact(node))
                 yield return (null, (IElement)node);
             else if (node is IText text && !IsUnprinted(node.Parent) && Line(text) is { } line)
+            {
+                if (visibleOnly && !Visible(text.ParentElement))
+                    yield break;
                 yield return (line, null);
+            }
         }
     }
 
-    private static bool IsFact(INode node) => IsNamed(node, FactName);
+    internal static bool Visible(IElement element)
+    {
+        for (; element != null; element = element.ParentElement)
+            if (Hidden(element))
+                return false;
+        return true;
+    }
+
+    internal static bool IsFact(INode node) => IsNamed(node, FactName);
 
     private static bool IsUnprinted(INode node) =>
         IsNamed(node, "ix:header") || Unprinted.Any(name => IsNamed(node, name));
 
-    private static bool IsNamed(INode node, string name) =>
+    internal static bool IsNamed(INode node, string name) =>
         node is IElement element
         && string.Equals(element.LocalName, name, StringComparison.OrdinalIgnoreCase);
 

@@ -129,7 +129,7 @@ public class NportFilingProcessor : IssuerFeedFilingProcessor<NportFiling, Nport
         // Every bounded column is truncated to its MaxLength — a single malformed EDGAR line must
         // surface as clipped text, not as a deterministic 22001 that fails the filing's insert on
         // every reprocess attempt.
-        return new NportHolding
+        var holding = new NportHolding
         {
             Name = Truncate(name, 512),
             Title = Truncate(Clean(Val(element, "title")), 512),
@@ -148,6 +148,8 @@ public class NportFilingProcessor : IssuerFeedFilingProcessor<NportFiling, Nport
             LendingCashCollateralValue = ParseCashCollateral(element),
             Derivatives = NportDerivativeParser.Parse(element, position),
         };
+        NportDebtSectionParser.Read(element, holding);
+        return holding;
     }
 
     // A holding with no cash collateral carries <isCashCollateral>N</isCashCollateral>; one that has
