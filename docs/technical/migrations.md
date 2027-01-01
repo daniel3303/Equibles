@@ -86,7 +86,7 @@ The `Equibles.ParadeDB.EntityFrameworkCore` package provides the `UseParadeDb()`
 
 The SEC `Chunk` table carries a BM25 index over `(Id, Content, DocumentType, DocumentId, Ticker, ReportingDate)`:
 
-- Declared in `Equibles.Sec.Data.Models.ChunkConfiguration` via the extension method `HasMethod("bm25")` from the ParadeDB EF provider.
+- Declared on the [`Chunk`](../../src/Equibles.Sec.Data/Models/Chunks/Chunk.cs) entity with the `[Bm25Index(...)]` attribute from `Equibles.ParadeDB.EntityFrameworkCore`; a field's tokenizer options sit on the property with `[Bm25Text(...)]` (the `Ticker` field uses the `raw` tokenizer with `Fast = true`, so a class-share ticker such as `BRK-B` stays one token for exact filters).
 - `RagSearchTools` queries it for vector-free keyword search; `SearchDocument(searchMode: "exact")` performs in-document literal search.
 - First creation is slow (multi-minute on a fully-populated table); subsequent migrations that touch the index incur the same cost.
 
