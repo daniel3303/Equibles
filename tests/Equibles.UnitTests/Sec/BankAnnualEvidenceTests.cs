@@ -306,10 +306,10 @@ public sealed class BankAnnualEvidenceTests : IDisposable
 
     private static string Rounded(string total) =>
         $"""
-        0000000001-20-000001 10-K 2020-04-14 2018-01-01 2018-12-31 2018 FY {total} {RoundedLines} GROSS=22437@-3
-        0000000001-21-000001 10-K 2021-03-29 2019-01-01 2019-12-31 2019 FY REV=49684 NII=21368 NONII=18796 IE=9520
-        0000000001-24-000001 10-K 2024-03-15 2021-01-01 2021-12-31 2021 FY NII=92481 NONII=86988 IE=11065
-        """;
+            0000000001-20-000001 10-K 2020-04-14 2018-01-01 2018-12-31 2018 FY {total} {RoundedLines} GROSS=22437@-3
+            0000000001-21-000001 10-K 2021-03-29 2019-01-01 2019-12-31 2019 FY REV=49684 NII=21368 NONII=18796 IE=9520
+            0000000001-24-000001 10-K 2024-03-15 2021-01-01 2021-12-31 2021 FY NII=92481 NONII=86988 IE=11065
+            """;
 
     [Theory]
     [InlineData(false)]
@@ -337,7 +337,10 @@ public sealed class BankAnnualEvidenceTests : IDisposable
     }
 
     [Theory]
-    [InlineData("REV=32561@-3 NII=17285@-3 NONII=10123@-3 IE=5151@-3", BankRevenueBasis.BeforeInterest)]
+    [InlineData(
+        "REV=32561@-3 NII=17285@-3 NONII=10123@-3 IE=5151@-3",
+        BankRevenueBasis.BeforeInterest
+    )]
     // Any amount that takes part without a stated precision leaves only exact equality.
     [InlineData("REV=32561 NII=17285@-3 NONII=10123@-3 IE=5151@-3", null)]
     [InlineData("REV=32561@-3 NII=17285 NONII=10123@-3 IE=5151@-3", null)]
