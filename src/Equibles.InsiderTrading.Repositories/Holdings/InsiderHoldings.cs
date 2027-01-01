@@ -313,9 +313,9 @@ public static class InsiderHoldings
             && balance.Shares > 0
             && Near(direct, balance.Shares).Any(other => other.Owner != balance.Owner);
 
-        foreach (var person in balances.GroupBy(balance => balance.Owner))
+        var persons = balances.GroupBy(balance => balance.Owner).Select(person => person.ToList());
+        foreach (var reports in persons)
         {
-            var reports = person.ToList();
             var newest = reports.Max(balance => balance.Filing);
             var closings = reports
                 .GroupBy(balance => balance.Lane)
