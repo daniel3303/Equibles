@@ -1093,6 +1093,15 @@ public class FinancialFactsTools
                     .ToList();
                 table += string.Concat(shownStandIns.Select(StandInFootnote));
                 notes.AddRange(shownStandIns.Select(StandInFootnoteCardText));
+                if (
+                    (asOriginallyReported || formFilter != null)
+                    && FinancialConceptAliases.Canonical(concept) == "operating-cash-flow"
+                    && RepeatedHalfYearNote(facts, conceptPriority.Keys, shown) is { } repeatedNote
+                )
+                {
+                    table += $"\n_{repeatedNote}_\n";
+                    notes.Add(repeatedNote);
+                }
                 // A quarter derived from a negated cumulative figure carries the proven sign too.
                 if (
                     shown.Any(f =>
@@ -1217,6 +1226,25 @@ public class FinancialFactsTools
         );
     }
 
+    // An as-filed reading keeps the figure a filing states for the second quarter, also where it is the half-year's.
+    private static string RepeatedHalfYearNote(
+        List<FinancialFact> facts,
+        IEnumerable<Guid> conceptIds,
+        IEnumerable<FinancialFact> shown
+    )
+    {
+        var cashFlow = OperatingCashFlowQuarterEvidence.Read(facts, conceptIds.ToHashSet());
+        var ends = shown
+            .Where(cashFlow.IsRepeatedHalfYear)
+            .Select(f => f.PeriodEnd.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture))
+            .Distinct()
+            .ToList();
+        return ends.Count == 0
+            ? null
+            : $"The filing reports the half-year amount under the second quarter ended {string.Join(", ", ends)}: "
+                + "that figure covers six months, not three.";
+    }
+
     private const string OwnersProfitSignCardNote =
         "Net income takes the sign the filing's own totals prove.";
 
@@ -1266,8 +1294,10 @@ public class FinancialFactsTools
                 filedFacts,
                 derived,
                 firstFiled,
-                withheld,
-                bankPeriods
+                withheld: withheld,
+                bankPeriods: bankPeriods,
+                operatingCashFlow: FinancialConceptAliases.Canonical(concept)
+                    == "operating-cash-flow"
             );
         return withheld.KeepPlaces(
             withheld.Filter(
