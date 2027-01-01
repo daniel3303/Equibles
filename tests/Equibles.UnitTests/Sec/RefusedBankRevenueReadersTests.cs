@@ -414,6 +414,79 @@ public sealed class RefusedBankRevenueReadersTests : IDisposable
             .NotContain("| Revenue |");
     }
 
+    // S&T's 10-K for 2012 tags the quarter's interest income as net. The next one repeats both amounts and shows it, so a
+    // figure that is its own two lines added up is no proven total, in the comparison as in the history.
+    [Fact]
+    public async Task ARepeatThatProvesGrossInterest_IsReadByEveryReader()
+    {
+        await Seed(
+            """
+            0001193125-13-072185 10-K 2013-02-25 2012-01-01 2012-03-31 2012 Q1 NII=39140 NONII=12229 IE=5819 REV=51369
+            0001193125-14-063033 10-K 2014-02-21 2012-01-01 2012-03-31 2012 Q1 NII=39140 NONII=12229 IE=5819 AFTER=24049 PROV2=9272
+            """
+        );
+
+        await ShouldShow(2012, "Q1", null);
+    }
+
+    // The report stamps the year before into its own year. Leaving the year's tag out must not turn that year into it.
+    [Theory]
+    [InlineData("REV=600000", null, 600000)]
+    [InlineData("REV=50000", null, null)]
+    [InlineData("REV=514889", 514889, 514889)]
+    public async Task AnOlderComparative_NeverTakesTheLabelOfARefusedYear(
+        string tagged,
+        int? current,
+        int? original
+    )
+    {
+        await Seed(
+            $"""
+            {Refused} {tagged}
+            0001200836-11-000020 10-K 2011-11-18 2008-10-01 2009-09-30 2010 FY REV=400000
+            """
+        );
+
+        await ShouldShow(2010, "FY", current, original);
+    }
+
+    // The tag that cannot stand is no measure to call the proven total a slice by.
+    [Fact]
+    public async Task AProvenTotal_IsNoSliceOfATagThatCannotStand()
+    {
+        await Seed(
+            """
+            0000000001-12-000001 10-Q 2012-05-08 2012-01-01 2012-03-31 2012 Q1 NII=100 NONII=25 IE=20 AFTER=70 PROV=10 REV=180 NETREV=105
+            0000000001-13-000001 10-K 2013-02-25 2012-01-01 2012-12-31 2012 FY REV=720
+            """
+        );
+
+        await ShouldShow(2012, "Q1", 105);
+    }
+
+    // The year is reported before interest expense, and so gets no net quarter in place of a tag left out.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ARestoredSum_NeverJoinsAYearBeforeInterestExpense(bool asOriginallyReported)
+    {
+        await Seed(
+            """
+            0000000001-12-000001 10-Q 2012-08-08 2012-04-01 2012-06-30 2012 Q2 NII=80 NONII=25
+            0000000001-12-000002 10-Q 2012-09-08 2012-04-01 2012-06-30 2012 Q2 NII=100 NONII=25 IE=20 AFTER=70 PROV=10 REV=45
+            0000000001-13-000001 10-K 2013-02-25 2012-01-01 2012-12-31 2012 FY NII=320 NONII=100 IE=80 REV=500
+            """
+        );
+
+        (
+            await Facts()
+                .GetFinancialFact("BANK", "revenue", asOriginallyReported: asOriginallyReported)
+        )
+            .Should()
+            .Contain("| 2012 | FY | $500,000 |")
+            .And.NotContain("| 2012 | Q2 |");
+    }
+
     private async Task ShouldShow(int year, string period, int? current)
     {
         var history = await Facts().GetFinancialFact("BANK", "revenue", maxResults: 200);

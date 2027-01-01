@@ -559,7 +559,8 @@ public class FinancialFactComparisonReader
 
             // A net interest tag can hold gross interest, which refuses the period's sum, and only other lines tell. They
             // are not asked for where the figure is its own filing's two lines added up and every other filing repeats
-            // those. A tag that names net revenue also needs a line that shows the interest to be net.
+            // those. A tag that names net revenue also needs a line that shows the interest to be net, and so does a
+            // net interest line that another filing repeats: that filing can show it to be gross.
             bool IsUnexplained(FinancialFact candidate, List<FinancialFact> beside)
             {
                 if (beside.Count == 0)
@@ -575,8 +576,14 @@ public class FinancialFactComparisonReader
                                 : other
                         )
                     )
-                    || BankTopLine.IsNetOfInterest(
-                        conceptsById.GetValueOrDefault(candidate.FinancialConceptId)
+                    || (
+                        BankTopLine.IsNetOfInterest(
+                            conceptsById.GetValueOrDefault(candidate.FinancialConceptId)
+                        )
+                        || beside.Exists(f =>
+                            bankComponentIds.NetInterestIncome.Contains(f.FinancialConceptId)
+                            && !IsOneFiling(f, candidate)
+                        )
                     ) && !BankTopLine.StatesNetInterest(OwnColumn(candidate, read));
             }
             decimal? OwnLine(FinancialFact figure, List<FinancialFact> lines, string alias)
