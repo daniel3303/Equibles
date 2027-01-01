@@ -226,32 +226,62 @@ public class InsiderHoldingsTests
     }
 
     [Fact]
-    public void Count_TheNewestReportOfABlockIsItsSale_CountsNone()
+    public void Count_TheHoldersCoSignedSaleIsTheNewestReport_CountsNone()
     {
-        // Rollins: one trust still shows LOR's shares from the year before.
+        // Nature's Sunshine: the parent files the subsidiary's sale of the whole block.
         var count = Count(
-            Filing("1212243", "LOR INC", "2025-11-12", Direct(145_284_066)),
+            Filing("2071437", "Fosun Pharma USA Inc.", "2025-06-06", Direct(2_854_607)),
             Filing(
-                "84271",
-                "R. Randall Rollins Voting Trust",
-                "2025-11-12",
-                Indirect("Held indirectly through LOR, Inc.", 145_284_066)
-            ),
-            Filing(
-                "84272",
-                "Gary W. Rollins Voting Trust",
-                "2025-11-12",
-                Indirect("Held indirectly through LOR, Inc.", 145_284_066)
-            ),
-            Filing(
-                "84272",
-                "Gary W. Rollins Voting Trust",
-                "2026-09-17",
-                Indirect("Held indirectly through LOR, Inc.", 0).Sold(145_284_066)
+                "1557798",
+                "Shanghai Fosun Pharmaceutical (Group) Co., Ltd.",
+                "2025-06-30",
+                Indirect("by Fosun Pharma USA Inc.", 0).Sold(2_854_607)
             )
+                .With(notes: [], signers: [("2071437", "Fosun Pharma USA Inc.")])
         );
 
         count.Shares.Should().Be(0);
+    }
+
+    [Fact]
+    public void Count_OnePersonStopsReportingABlockItsHolderKeeps_StillCountsTheBlock()
+    {
+        // Rollins: one voting trust's interest in LOR ended; LOR sold nothing.
+        var ended = Indirect("Held indirectly through LOR, Inc.", 0).Sold(145_284_066);
+        ended.TransactionCode = TransactionCode.Other;
+        var count = Count(
+            Filing("1212243", "LOR INC", "2025-11-12", Direct(145_284_066)),
+            Filing("84272", "Gary W. Rollins Voting Trust", "2026-09-17", ended)
+        );
+
+        count.Shares.Should().Be(145_284_066);
+    }
+
+    [Fact]
+    public void Count_A13FFilerReportsABlockItsPartnersReportToo_LeavesItOutEverywhere()
+    {
+        // Bob's Discount Furniture: the sponsor's vehicle files no 13F, the sponsor does.
+        var note = "Represents shares held by BCPE BDF Investor, LP.";
+        var vehicle = ("2085166", "BCPE BDF Investor, LP");
+        var count = Count(
+            Filing(
+                "1517137",
+                "Starboard Value LP",
+                "2026-02-17",
+                Indirect("See Footnotes.", 95_370_751, "F1")
+            )
+                .With(notes: new() { ["F1"] = note }, signers: [vehicle]),
+            Filing(
+                "2100847",
+                "Kilgallon John Thomas",
+                "2026-02-17",
+                Direct(1_000),
+                Indirect("See Footnotes.", 95_370_751, "F1")
+            )
+                .With(notes: new() { ["F1"] = note })
+        );
+
+        count.Shares.Should().Be(1_000);
     }
 
     [Fact]
@@ -276,11 +306,29 @@ public class InsiderHoldingsTests
                 Direct(23_527),
                 Titled("Series C Depositary Shares", 2_000),
                 Titled("7.00% Series A Preferred Stock", 3_000),
-                Titled("Restricted Stock Units", 4_000)
+                Titled("Restricted Stock Units", 4_000),
+                Titled("Special Voting Shares", 23_527)
             )
         );
 
         count.Shares.Should().Be(23_527);
+    }
+
+    [Fact]
+    public void Count_OneSecuritySpelledTwoWaysInAFiling_IsOneBalance()
+    {
+        // Z Squared, accession 0001683168-26-001029.
+        var count = Count(
+            Filing(
+                "1846623",
+                "Mehalick David",
+                "2026-02-13",
+                Titled("Common stock", 330_192),
+                Titled("Common Stock", 330_192)
+            )
+        );
+
+        count.Shares.Should().Be(330_192);
     }
 
     [Theory]

@@ -4,7 +4,7 @@ namespace Equibles.InsiderTrading.Repositories.Holdings;
 
 /// <summary>
 /// Whether a row of the actual-share table reports common shares. Filers also list preferred stock,
-/// depositary shares over preferred stock and unvested units there, which are no part of the common
+/// depositary shares over preferred stock, special voting shares and unvested units there, which are no part of the common
 /// share count. The title is the filing's own statement of the class.
 /// </summary>
 public static partial class InsiderShareTitles
@@ -17,7 +17,7 @@ public static partial class InsiderShareTitles
             && !RightToShares().IsMatch(title);
     }
 
-    [GeneratedRegex(@"\b(PREFERRED|PREFERENCE|PFD|PREF)\b")]
+    [GeneratedRegex(@"\b(SPECIAL VOTING|PREFERRED|PREFERENCE|PFD|PREF)\b")]
     private static partial Regex Preferred();
 
     [GeneratedRegex(@"\bDEPOSIT[AO]RY\b")]

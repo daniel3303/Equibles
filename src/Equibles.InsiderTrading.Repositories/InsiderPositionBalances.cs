@@ -1,5 +1,6 @@
 using Equibles.InsiderTrading.Data.Extensions;
 using Equibles.InsiderTrading.Data.Models;
+using Equibles.InsiderTrading.Repositories.Holdings;
 using Equibles.InsiderTrading.Repositories.Models;
 
 namespace Equibles.InsiderTrading.Repositories;
@@ -61,7 +62,10 @@ public static class InsiderPositionBalances
         var balances = new List<Balance>();
         var ambiguous = false;
         foreach (
-            var security in rows.GroupBy(t => (Title: t.SecurityTitle ?? "", t.OwnershipNature))
+            // "Common stock" on one row and "Common Stock" on the next are one security.
+            var security in rows.GroupBy(t =>
+                (Title: InsiderHolderNames.Words(t.SecurityTitle), t.OwnershipNature)
+            )
         )
         {
             if (security.Key.OwnershipNature == OwnershipNature.Direct)

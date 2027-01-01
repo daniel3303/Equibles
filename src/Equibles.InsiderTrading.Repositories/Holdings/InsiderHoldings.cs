@@ -68,12 +68,16 @@ public static class InsiderHoldings
         AssignJointBlocks(balances);
 
         var groups = JoinReportsOfOneHolder(balances);
+        // A block a 13F filer reports as its own, or holds, is left out under every other name too.
         var holdings = Current(balances, splits)
-            .Where(balance =>
-                !institutionCiks.Contains(balance.Owner)
-                && (balance.Holder == null || !institutionCiks.Contains(balance.Holder))
-            )
+            .Where(balance => !IsInterestEnded(balance))
             .GroupBy(groups.Root)
+            .Where(block =>
+                !block.Any(balance =>
+                    institutionCiks.Contains(balance.Owner)
+                    || (balance.Holder != null && institutionCiks.Contains(balance.Holder))
+                )
+            )
             .SelectMany(Separate)
             .ToList();
 
@@ -299,6 +303,15 @@ public static class InsiderHoldings
             }
         }
     }
+
+    // A person can stop reporting a block its holder still owns (a trustee steps down), so a zero
+    // says the block is gone only when the holder signs the filing or the shares were sold.
+    private static bool IsInterestEnded(InsiderHoldingBalance balance) =>
+        balance.Shares == 0
+        && !balance.IsDirect
+        && balance.Holder != null
+        && !balance.Signers.Contains(balance.Holder)
+        && balance.Closing.TransactionCode != TransactionCode.Sale;
 
     private static bool IsReplaced(
         List<InsiderHoldingBalance> omitted,
