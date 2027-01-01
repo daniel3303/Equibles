@@ -168,7 +168,8 @@ internal sealed class BankAnnualBasis(
         List<FinancialFact> beside = [filed, .. named[column], .. interestIncome[column]];
         var namedAgrees = !named[column].Any() || Line(named)?.IsWithinPrecisionOf(net) == true;
         var incomeAgrees =
-            !interestIncome[column].Any()
+            expense == null
+            || !interestIncome[column].Any()
             || Line(interestIncome)?.IsWithinPrecisionOf(interest.Plus(expense)) == true;
         return !IsOneDocument(beside) || !namedAgrees || !incomeAgrees ? null
             : isNet ? BankRevenueBasis.Net
