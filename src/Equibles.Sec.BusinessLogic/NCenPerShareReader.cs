@@ -184,8 +184,8 @@ public class NCenPerShareReader(
                 && (
                     savedBare
                     || BareCommonTitle.Is(title?.Title)
-                    && ListedSecurityClassifier.Classify(line.RegistrationTitle)
-                        == ListedSecurityType.CommonShares
+                        && ListedSecurityClassifier.Classify(line.RegistrationTitle)
+                            == ListedSecurityType.CommonShares
                 );
             if (
                 !staleType && ContradictsCommon(line.RegistrationType)

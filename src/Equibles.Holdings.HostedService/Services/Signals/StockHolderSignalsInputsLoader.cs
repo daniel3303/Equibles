@@ -131,32 +131,34 @@ internal static class StockHolderSignalsInputsLoader
     private static async Task<HashSet<Guid>> MultiClassIssuers(
         EquiblesFinancialDbContext dbContext,
         CancellationToken cancellationToken
-    ) =>
-        (
-            await dbContext
-                .Set<EquitySecurity>()
-                .AsNoTracking()
-                .Where(security =>
-                    (
-                        security.RegistrationType == ListedSecurityType.CommonShares
-                        || security.RegistrationTitle != null
+    )
+    {
+        var candidates = await dbContext
+            .Set<EquitySecurity>()
+            .AsNoTracking()
+            .Where(security =>
+                (
+                    security.RegistrationType == ListedSecurityType.CommonShares
+                    || security.RegistrationTitle != null
                         && (
                             security.RegistrationType == ListedSecurityType.Other
                             || security.RegistrationTitle.Trim().ToLower() == "common"
                         )
-                    )
-                    && security.Listings.Any(listing =>
-                        listing.MarketCountryCode == "US" && listing.Active
-                    )
                 )
-                .Select(security => new
-                {
-                    security.EquityIssuerId,
-                    security.RegistrationType,
-                    security.RegistrationTitle,
-                })
-                .ToListAsync(cancellationToken)
-        ).Where(security =>
+                && security.Listings.Any(listing =>
+                    listing.MarketCountryCode == "US" && listing.Active
+                )
+            )
+            .Select(security => new
+            {
+                security.EquityIssuerId,
+                security.RegistrationType,
+                security.RegistrationTitle,
+            })
+            .ToListAsync(cancellationToken);
+
+        return candidates
+            .Where(security =>
                 StoredRegistrationTitle.MayNameCommonClass(
                     security.RegistrationType,
                     security.RegistrationTitle
@@ -166,6 +168,7 @@ internal static class StockHolderSignalsInputsLoader
             .Where(group => group.Count() > 1)
             .Select(group => group.Key)
             .ToHashSet();
+    }
 
     // Each issuer's effective splits on its primary series dated in the window up to the quarter
     // end, so counts dated earlier restate onto the quarter's basis.
