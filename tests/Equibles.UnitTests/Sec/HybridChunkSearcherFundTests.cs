@@ -533,14 +533,16 @@ public sealed class HybridChunkSearcherFundTests : IDisposable
     public async Task Search_NeitherLookEnds_StopsWithinOneBudget()
     {
         await OwnPassage("fee of growth");
-        _options.FundSearchTimeoutSeconds = 1;
+        // The first look may take half, so a loaded runner has two seconds to reach either one.
+        _options.FundSearchTimeoutSeconds = 4;
         _chunks.OnLook = (_, token) => Hang<List<Chunk>>(token);
         var elapsed = Stopwatch.StartNew();
 
         var search = () => Searcher().SearchDetailed("fee", 5, Trust, fundSeriesId: Growth);
 
         await search.Should().ThrowAsync<ChunkSearchTimeoutException>();
-        elapsed.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(5));
+        // A second look on a budget of its own would end at six seconds or later.
+        elapsed.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(6));
         _chunks.Looks.Should().Be(2);
     }
 

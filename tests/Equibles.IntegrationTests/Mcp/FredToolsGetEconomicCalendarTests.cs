@@ -497,4 +497,136 @@ public class FredToolsGetEconomicCalendarTests : ParadeDbMcpTestBase
             .And.NotContain("CA ")
             .And.NotContain("US Secured Overnight Financing Rate Data 2026-06-11");
     }
+
+    // Against the real engine: the latest release states its print, the next one the value before it, and only allSeries
+    // lists what stands behind the headline.
+    [Fact]
+    public async Task GetEconomicCalendar_LatestAndNextRelease_StateTheHeadlineValues()
+    {
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        var release = new FredRelease
+        {
+            CountryCode = "CA",
+            Source = IndicatorSource.StatisticsCanada,
+            SourceKey = "Consumer Price Index",
+            Name = "Canadian prices",
+            Importance = FredReleaseImportance.High,
+        };
+        FredSeries Series(string id, string title) =>
+            new()
+            {
+                SeriesId = id,
+                Title = title,
+                Units = "Index 2002=100",
+                Frequency = "M",
+                CountryCode = "CA",
+                FredRelease = release,
+            };
+        var allItems = Series("STATCAN-V41690973", "All items");
+        var adjusted = Series("STATCAN-V41690914", "Adjusted");
+        FredObservation Value(FredSeries series, int daysAgo, decimal value, int storedDaysAgo) =>
+            new()
+            {
+                FredSeries = series,
+                Date = today.AddDays(-daysAgo),
+                Value = value,
+                CreationTime = DateTime.UtcNow.AddDays(-storedDaysAgo),
+            };
+        DbContext.AddRange(
+            Value(allItems, 70, 168.5m, 40),
+            Value(allItems, 40, 170m, 2),
+            Value(adjusted, 70, 167m, 40)
+        );
+        DbContext
+            .Set<FredReleaseDate>()
+            .AddRange(
+                new[] { -33, -3, 27 }.Select(days => new FredReleaseDate
+                {
+                    FredRelease = release,
+                    Date = today.AddDays(days),
+                })
+            );
+        await DbContext.SaveChangesAsync();
+        var (start, end) = ($"{today.AddDays(-35):yyyy-MM-dd}", $"{today.AddDays(30):yyyy-MM-dd}");
+
+        var compact = await Sut().GetEconomicCalendar(start, end, country: "CA");
+        var detailed = await Sut().GetEconomicCalendar(start, end, country: "CA", allSeries: true);
+
+        var (newest, before) = (today.AddDays(-40), today.AddDays(-70));
+        const string Headline = "STATCAN-V41690973 (Index 2002=100)";
+        compact.Should().Contain("| Past | - | - | - |");
+        compact
+            .Should()
+            .Contain(
+                $"| Released | {Headline} | 170 ({newest:yyyy-MM-dd}) | 168.5 ({before:yyyy-MM-dd}) |"
+            );
+        compact.Should().Contain($"| Upcoming | {Headline} | - | 170 ({newest:yyyy-MM-dd}) |");
+        compact.Should().NotContain("| Adjusted |");
+        detailed
+            .Should()
+            .Contain(
+                $"| {today.AddDays(-3):yyyy-MM-dd} | Canadian prices | STATCAN-V41690914 | Adjusted | - | 167 ({before:yyyy-MM-dd}) | — | Index 2002=100 |"
+            )
+            .And.Contain("| +1.5 |");
+    }
+
+    // A rate takes effect the day after its decision, and a report that updates no series still states where it stands.
+    [Fact]
+    public async Task GetEconomicCalendar_RateDecisionAndReportWithoutSeries_StateTheirStatus()
+    {
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        var decision = today.AddDays(-4);
+        FredRelease Bank(string name) =>
+            new()
+            {
+                CountryCode = "CA",
+                Source = IndicatorSource.BankOfCanada,
+                SourceKey = name,
+                Name = name,
+                Importance = FredReleaseImportance.High,
+            };
+        var announcement = Bank("Rate announcement");
+        var report = Bank("Policy report");
+        var rate = new FredSeries
+        {
+            SeriesId = "BOC-V39079",
+            Title = "Overnight rate",
+            Frequency = "D",
+            CountryCode = "CA",
+            FredRelease = announcement,
+        };
+        DbContext.AddRange(
+            Enumerable
+                .Range(-2, 7)
+                .Select(day => new FredObservation
+                {
+                    FredSeries = rate,
+                    Date = decision.AddDays(day),
+                    Value = day > 0 ? 2.75m : 2.5m,
+                })
+        );
+        DbContext
+            .Set<FredReleaseDate>()
+            .AddRange(
+                new FredReleaseDate { FredRelease = announcement, Date = decision },
+                new FredReleaseDate { FredRelease = report, Date = decision },
+                new FredReleaseDate { FredRelease = report, Date = today.AddDays(20) }
+            );
+        await DbContext.SaveChangesAsync();
+
+        var result = await Sut()
+            .GetEconomicCalendar(
+                $"{decision:yyyy-MM-dd}",
+                $"{today.AddDays(30):yyyy-MM-dd}",
+                country: "CA"
+            );
+
+        result
+            .Should()
+            .Contain(
+                $"| Released | BOC-V39079 | 2.75 ({decision.AddDays(1):yyyy-MM-dd}) | 2.5 ({decision:yyyy-MM-dd}) |"
+            );
+        result.Should().Contain("| Policy report |  | High |  | Released | - | - | - |");
+        result.Should().Contain("| Policy report |  | High |  | Upcoming | - | - | - |");
+    }
 }

@@ -385,7 +385,19 @@ public class FinancialFactComparisonReader
                     ),
                 ];
 
-            if (includeFullYearForQ4)
+            if (includeFullYearForQ4 && FinancialConceptAliases.AreInstant(conceptRefs))
+            {
+                // A balance has no span to promote it by: the year's answers where the year closes on a
+                // fourth quarter, as GetFinancialFact shows it.
+                var issuerIds = facts.Select(f => f.EquityIssuerId).Distinct().ToList();
+                facts = QuarterlyBalanceDates.FourthQuarterBalances(
+                    facts,
+                    await QuarterlyBalanceDates.Load(
+                        _financialFactRepository.GetConsolidatedByIssuerIds(issuerIds)
+                    )
+                );
+            }
+            else if (includeFullYearForQ4)
             {
                 // Promote per company: only a quarter-span row ending exactly
                 // where the company's own year does is that year's fourth
