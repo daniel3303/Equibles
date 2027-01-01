@@ -32,6 +32,7 @@ internal static class HoldingsCusipArchiveScanner
     )
     {
         public bool IsAmendment { get; init; }
+        public bool IncompleteSource { get; init; }
 
         // The VALUE of each position as filed, summed over the same rows as its quantity. A filing is
         // in thousands of dollars or in dollars by its date. An unread CUSIP may have a partial sum.
@@ -65,6 +66,7 @@ internal static class HoldingsCusipArchiveScanner
             StringComparer.Ordinal
         );
         var values = new Dictionary<string, Dictionary<Position, long>>(StringComparer.Ordinal);
+        var incomplete = new HashSet<string>(StringComparer.Ordinal);
         var unread = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
         await foreach (
             var row in Read(
@@ -99,6 +101,13 @@ internal static class HoldingsCusipArchiveScanner
                     ParseShareType(GetValue(row, "SSHPRNAMTTYPE")),
                     ParseOptionType(GetValue(row, "PUTCALL"))
                 );
+                if (
+                    row.GetValueOrDefault("SSHPRNAMTTYPE") == null
+                    || row.GetValueOrDefault("PUTCALL") == null
+                    || !valueRead
+                    || !long.TryParse(row.GetValueOrDefault("SSHPRNAMT"), out _)
+                )
+                    incomplete.Add(accession);
                 if (
                     row.GetValueOrDefault("SSHPRNAMTTYPE") == null
                     || row.GetValueOrDefault("PUTCALL") == null
@@ -164,6 +173,7 @@ internal static class HoldingsCusipArchiveScanner
             )
             {
                 IsAmendment = form.IsAmendmentFormType(),
+                IncompleteSource = incomplete.Contains(accession),
                 FiledValues = values[accession],
                 UnreadCusips = unread.GetValueOrDefault(accession) ?? [],
                 ClassTitles = titles.TryGetValue(accession, out var stated)

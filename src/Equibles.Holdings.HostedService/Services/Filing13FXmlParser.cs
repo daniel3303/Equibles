@@ -213,6 +213,10 @@ public class Filing13FXmlParser
                     // Raw comma list, not plucked here: the one shared interpretation lives
                     // in the bulk reader, which this value round-trips into via the archive.
                     OtherManagers = Value(Child(info, "otherManager")),
+                    MissingValue = !IsQuantity(Child(info, "value")),
+                    MissingSole = !IsQuantity(Child(voting, "Sole")),
+                    MissingShared = !IsQuantity(Child(voting, "Shared")),
+                    MissingNone = !IsQuantity(Child(voting, "None")),
                     HasExplicitZeroQuantities =
                         IsExplicitZero(Child(info, "value"))
                         && IsExplicitZero(Child(amount, "sshPrnamt"))
@@ -296,6 +300,14 @@ public class Filing13FXmlParser
             ? general
             : DateOnly.MinValue;
     }
+
+    private static bool IsQuantity(XElement field) =>
+        long.TryParse(
+            Value(field)?.Replace(",", string.Empty),
+            NumberStyles.Integer,
+            CultureInfo.InvariantCulture,
+            out _
+        );
 
     private static long ParseLong(string raw) =>
         long.TryParse(

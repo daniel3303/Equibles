@@ -967,7 +967,11 @@ public class Realtime13FIngestionService
         // the missing-BlackRock gap). Treat it as transient so the sweep retries
         // and holds the watermark back. Amendments legitimately remove holdings,
         // so they are exempt.
-        if (!IsAmendmentForm(filing) && importResult.InsertedHoldings == 0)
+        if (
+            !IsAmendmentForm(filing)
+            && importResult.InsertedHoldings == 0
+            && !importResult.IntentionalExclusion
+        )
         {
             _logger.LogWarning(
                 "13F-HR {Accession} (CIK {Cik}) imported as complete but inserted no holdings; not recording so a later cycle retries",
@@ -1505,6 +1509,45 @@ public class Realtime13FIngestionService
             .ToListAsync(cancellationToken);
 
         return new HashSet<string>(processed, StringComparer.OrdinalIgnoreCase);
+    }
+
+    // A surviving holding can name only the last addition to a manager's book. Read the
+    // earlier submissions too, without marking them processed or entering the import path.
+    internal async Task<List<Parsed13FFiling>> ReadLateBook(
+        string cik,
+        DateOnly report,
+        DateOnly through,
+        CancellationToken token
+    )
+    {
+        var listed = await _edgarClient.GetCompanyFilings(cik, null, report, through);
+        var result = new List<Parsed13FFiling>();
+        foreach (
+            var source in listed
+                .Where(f => f.Form is "13F-HR" or "13F-HR/A")
+                .Where(f => f.ReportDate == report || f.ReportDate == default)
+                .DistinctBy(f => f.AccessionNumber)
+                .OrderBy(f => f.FilingDate)
+                .ThenBy(f => f.AccessionNumber, StringComparer.Ordinal)
+        )
+        {
+            token.ThrowIfCancellationRequested();
+            var filing = await ParseFiling(
+                new EdgarDailyIndexEntry
+                {
+                    Cik = cik,
+                    AccessionNumber = source.AccessionNumber,
+                    DateFiled = source.FilingDate,
+                    FormType = source.Form,
+                },
+                token
+            );
+            if (filing == null)
+                throw new InvalidDataException("A filing in the 13F evidence book is unreadable.");
+            if (filing.PeriodOfReport == report)
+                result.Add(filing);
+        }
+        return result;
     }
 
     internal async Task<Parsed13FFiling> ParseFiling(

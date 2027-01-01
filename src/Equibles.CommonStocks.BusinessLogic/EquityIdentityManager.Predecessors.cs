@@ -83,7 +83,7 @@ public partial class EquityIdentityManager
         )
             return false;
 
-        _commonStockRepository.DeleteCusipAlias(alias);
+        await RemoveCusipAlias(alias);
         _commonStockRepository.AddListedCusip(claim);
         await SaveAndAnnounce(issuer, transaction, cancellationToken);
         return true;
@@ -150,6 +150,8 @@ public partial class EquityIdentityManager
         {
             foreach (var alias in held.Aliases)
                 _commonStockRepository.DeleteCusipAlias(alias);
+            // An open candidate can become the main number without ever having been an alias.
+            await EndLateSeries(issuer.Id, cusip);
             return null;
         }
 
@@ -158,12 +160,14 @@ public partial class EquityIdentityManager
             ?? _commonStockRepository.AddCusipAlias(
                 new EquityIssuerCusipAlias { EquityIssuerId = issuer.Id, Cusip = cusip }
             );
+        var previousLast = kept.LastSettledOn;
         kept.EquitySecurityId = main.Id;
         kept.FirstSettledOn = predecessor.FirstSettledOn;
         kept.LastSettledOn = predecessor.LastSettledOn;
         kept.ProofKind = predecessor.Proof;
         kept.ProofSource = predecessor.ProofSource;
         kept.RuleVersion = ruleVersion;
+        await StageLateSeries(kept, previousLast, main.Cusip, predecessor);
         return null;
     }
 
