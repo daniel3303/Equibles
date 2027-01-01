@@ -46,6 +46,14 @@ One section per module. Each tool name is exactly what the MCP client sees; the 
 - `GetOwnershipSummary` — shares and % of shares outstanding held by 13F institutions, insiders (single-class issuers only, leaving out 13F filers, contained holders and the filers and persons of any 13D or 13G naming a 13F filer, followed through filings naming one another), 13D/G-only blocks (uncontained, naming no such covered CIK, not filed by a counted insider, filings naming one another's filers counted once) and the remainder, flagged when negative, with no shares outstanding, % or remainder for a foreign private issuer, whose count is in ordinary shares; funds are shown, never summed. Splits the 13F shares by holder type, style and location; `view=ultimate` adds the largest ultimate parents.
 - `GetBeneficialOwnership` — each filer's latest Schedule 13D or 13G for a listing, largest block first, with its change since the filer's previous 13D or 13G and every reporting person's amount, percent and voting and dispositive powers, plus a 13D's Item 4 purpose when the deployment describes it; persons are never additive.
 
+`HolderFlowTools` (read through `HolderFlowReader`):
+
+- `GetHolderTypeFlows` — market-wide 13F money flows for a closed quarter, split by one `dimension` (`type`, the default, `style`, `turnover`, `horizon`, `aum`, `client`, `pf`, `country`): what each bucket bought and sold, net flow, net flow as a percentage of its prior 13F book, and net buyers against sellers, with ETFs apart. Trades are priced at quarter-average prices, and a filer with no 13F the quarter before adds no flow. `groupBy=sector` splits each bucket's flow by sector; `bucket` lists one bucket's flow by sector and implies it. `reportDate` defaults to the newest computed quarter; a later date reads that quarter and an earlier off-quarter date the computed quarter before it, each with a note.
+
+`LatestFilingsTools`:
+
+- `GetLatest13FFilings` — the newest 13F-HR filings loaded, newest filing day first: filer, CIK, report quarter, SEC filing date, load time (UTC), original or amendment, tracked positions and value. It opens with the filings loaded on each of up to five recent filing days (within 14 days of the newest) and when the newest was loaded, so a caller can tell whether a quarter's filings are in before reading a filer's holdings. `reportDate` keeps one calendar quarter end, `filedSince` sets the earliest filing date, and `maxResults` (default 20, at most 500) and `offset` page the list.
+
 ### `mcp.AddInsiderTrading()` — Forms 3 / 4 / 5
 
 `InsiderTradingTools`:
