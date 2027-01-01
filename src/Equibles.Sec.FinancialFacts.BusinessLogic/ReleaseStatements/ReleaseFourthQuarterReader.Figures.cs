@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.RegularExpressions;
 
 namespace Equibles.Sec.FinancialFacts.BusinessLogic.ReleaseStatements;
@@ -17,13 +18,13 @@ public static partial class ReleaseFourthQuarterReader
     private static partial Regex NamedQuarterPattern();
 
     [GeneratedRegex(
-        @"^((the )?(full |total |fiscal |full fiscal )?years?( ended| ending)?|fy|ty|(twelve|12) months?( ended| ending)?|(52|53|fifty (two|three)) weeks?( ended| ending)?)$"
+        @"^((the )?(full |total |fiscal |full fiscal )?years?( ended| ending)?|fy|ty|((twelve|12) months?|(52|53|fifty (two|three)) weeks?)( period)?( ended| ending)?)$"
     )]
     private static partial Regex NamedYearPattern();
 
     // Words that leave the period as it is.
     [GeneratedRegex(
-        @"^((three months?|quarters?|quarterly|(13|14|thirteen|fourteen) weeks?)( ended| ending)?|(as )?reported|actual|gaap|unaudited|audited|preliminary|(us )?dollars|(dollars |amounts )?in (millions|thousands|billions))?$"
+        @"^((((three|3) months?|(13|14|thirteen|fourteen) weeks?)( period)?|(fiscal )?quarters?|quarterly)( ended| ending)?|(as )?reported|actual|gaap|unaudited|audited|preliminary|(us )?dollars|(dollars |amounts )?in (millions|thousands|billions))?$"
     )]
     private static partial Regex NeutralHeadingPattern();
 
@@ -34,7 +35,7 @@ public static partial class ReleaseFourthQuarterReader
     private static partial Regex ShortYearPattern();
 
     [GeneratedRegex(
-        @"\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.? ?\d{1,2}(?!\d),?"
+        @"\b(?<month>jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.? ?(?<day>\d{1,2})(?!\d),?"
     )]
     private static partial Regex DayPattern();
 
@@ -42,8 +43,11 @@ public static partial class ReleaseFourthQuarterReader
     [GeneratedRegex(@"\((\d{1,2}|[a-z])\)|[^a-z0-9'’]")]
     private static partial Regex HeadingNoisePattern();
 
-    [GeneratedRegex(@"\b(un)?audited\b|(?<!\bnon )\bgaap\b")]
+    [GeneratedRegex(@"\b(un)?audited\b|(?<!\bnon )\bgaap\b|\bas reported\b")]
     private static partial Regex BasisWordPattern();
+
+    [GeneratedRegex(@"^((as of|at) (and|or) )?for (the )?")]
+    private static partial Regex LeadInPattern();
 
     [GeneratedRegex(
         @"^(consolidated |total )?net (income|loss|earnings|profit)( (or )?(income|loss|earnings))?( and (total )?comprehensive (income|loss))?( including (non ?controlling|minority) interests?| attributable to .+)?$"
@@ -52,7 +56,7 @@ public static partial class ReleaseFourthQuarterReader
 
     // The holders of one class, or a part of the company: not the line the income statement files as net income.
     [GeneratedRegex(
-        @"attributable to .*\b(non ?controlling|noncontrolling|minority|common|ordinary|preferred|preference|participating|redeemable|unitholders?|units?|partners|continuing|discontinued)\b"
+        @"attributable to .*\b(non ?controlling|noncontrolling|minority|common|ordinary|preferred|preference|participating|redeemable|unitholders?|units?|class(es)?|series|partners|continuing|discontinued)\b"
     )]
     private static partial Regex OtherHoldersPattern();
 
@@ -133,22 +137,26 @@ public static partial class ReleaseFourthQuarterReader
                 && !row.Is(PerSharePattern(), null)
                 && !row.Is(ShareCountPattern(), null)
             )
-            .Select(row => (Row: row, Line: LineOf(row)))
-            .Where(read => read.Line != null)
-            .Select(read => new ReleaseFourthQuarterFigure(
-                read.Line.Value,
-                fiscalYearEnd,
-                read.Row.Quarter.Value,
-                read.Row.Year.Value,
-                read.Row.Quarter.HalfUnit,
-                read.Row.Year.HalfUnit,
-                Words(read.Row.Source.Label) == "total"
-                    ? $"{read.Row.Heading}: {read.Row.Source.Label}"
-                    : read.Row.Source.Label,
-                read.Row.Source.Line,
-                Quote(read.Row.Source, null)
-            ));
+            .Select(row => FigureOf(row, fiscalYearEnd))
+            .Where(figure => figure != null);
     }
+
+    private static ReleaseFourthQuarterFigure FigureOf(Row row, DateOnly fiscalYearEnd) =>
+        LineOf(row) is { } line
+            ? new ReleaseFourthQuarterFigure(
+                line,
+                fiscalYearEnd,
+                row.Quarter.Value,
+                row.Year.Value,
+                row.Quarter.HalfUnit,
+                row.Year.HalfUnit,
+                Words(row.Source.Label) == "total"
+                    ? $"{row.Heading}: {row.Source.Label}"
+                    : row.Source.Label,
+                row.Source.Line,
+                Quote(row.Source, null)
+            )
+            : null;
 
     private static ReleaseFourthQuarterLine? LineOf(Row row)
     {
@@ -266,9 +274,8 @@ public static partial class ReleaseFourthQuarterReader
                 && yearless.Count(heading => !heading.Period.IsQuarter) == 1;
             return headings
                 .Where(heading =>
-                    heading.Period.IsDated
-                    || heading.Period.Years.SequenceEqual([fiscalYear])
-                    || heading.Period.Years.Count == 0 && fixedByTable
+                    heading.Period.Years.SequenceEqual([fiscalYear])
+                    || heading.Period.Years.Count == 0 && (heading.Period.IsDated || fixedByTable)
                 )
                 .Select(heading => new PeriodHeading(
                     heading.Period.IsQuarter,
@@ -303,7 +310,10 @@ public static partial class ReleaseFourthQuarterReader
 
     private sealed record HeaderCell(int Row, int Index, string Text);
 
-    /// <summary>The fourth quarter or the full year a column's header cells name, and the years they state.</summary>
+    /// <summary>
+    /// The fourth quarter or the full year a column's header cells name, and the years they state beside the
+    /// date it ends on.
+    /// </summary>
     private sealed record ColumnPeriod(bool IsQuarter, bool IsDated, List<int> Years)
     {
         /// <summary>Null where the cells name another period, two, none, or anything beside a period.</summary>
@@ -316,17 +326,57 @@ public static partial class ReleaseFourthQuarterReader
             bool pluralNamesOne
         )
         {
+            if (!all.TrueForAll(part => StatesNoOtherDay(part, fiscalYearEnd)))
+                return null;
+
             var dated = ColumnHeader.Read(0, all);
             if (dated.End is { } end && dated.IsQuarter != dated.IsYear)
+            {
+                // A cell over every column that gives this one its period answers for its words too.
+                var alone = ColumnHeader.Read(0, own);
+                var naming =
+                    (alone.IsQuarter, alone.IsYear) == (dated.IsQuarter, dated.IsYear) ? own : all;
                 return
                     (pluralNamesOne || !dated.IsPluralQuarter)
-                    && Math.Abs(end.DayNumber - fiscalYearEnd.DayNumber)
-                        <= ReleaseFourthQuarterRevenue.YearEndToleranceDays
-                    ? new ColumnPeriod(dated.IsQuarter, true, [])
+                    && IsYearEnd(end, fiscalYearEnd)
+                    && naming.Select(NameOf).All(name => IsPeriod(name, dated.IsQuarter))
+                    ? new ColumnPeriod(
+                        dated.IsQuarter,
+                        true,
+                        [.. own.SelectMany(YearsIn).Distinct().Where(year => year != end.Year)]
+                    )
                     : null;
+            }
 
             return Named(own) ?? Named(all);
         }
+
+        private static bool IsPeriod(string name, bool isQuarter) =>
+            NeutralHeadingPattern().IsMatch(name)
+            || (isQuarter ? NamedQuarterPattern() : NamedYearPattern()).IsMatch(name);
+
+        private static bool IsYearEnd(DateOnly day, DateOnly fiscalYearEnd) =>
+            Math.Abs(day.DayNumber - fiscalYearEnd.DayNumber)
+            <= ReleaseFourthQuarterRevenue.YearEndToleranceDays;
+
+        // "Q4 September 30" is not the quarter a year ended in December closes with. The day can stand without
+        // its year, and the year's end can fall on either side of New Year.
+        private static bool StatesNoOtherDay(string text, DateOnly fiscalYearEnd) =>
+            DayPattern()
+                .Matches(Plain(text))
+                .All(stated =>
+                    Enumerable
+                        .Range(fiscalYearEnd.Year - 1, 3)
+                        .Any(year =>
+                            DateOnly.TryParseExact(
+                                $"{stated.Groups["month"].Value} {stated.Groups["day"].Value} {year}",
+                                "MMM d yyyy",
+                                CultureInfo.InvariantCulture,
+                                DateTimeStyles.None,
+                                out var day
+                            ) && IsYearEnd(day, fiscalYearEnd)
+                        )
+                );
 
         private static ColumnPeriod Named(List<string> parts)
         {
@@ -353,9 +403,10 @@ public static partial class ReleaseFourthQuarterReader
         private static string NameOf(string text)
         {
             var name = ShortYearPattern().Replace(Plain(text), "${period}");
-            foreach (Regex aside in (Regex[])[DayPattern(), YearPattern(), BasisWordPattern()])
-                name = aside.Replace(name, " ");
-            return SpacePattern().Replace(name, " ").Trim();
+            name = DayPattern().Replace(name, " ");
+            name = YearPattern().Replace(name, " ");
+            name = BasisWordPattern().Replace(name, " ");
+            return LeadInPattern().Replace(SpacePattern().Replace(name, " ").Trim(), "");
         }
 
         private static string Plain(string text) =>

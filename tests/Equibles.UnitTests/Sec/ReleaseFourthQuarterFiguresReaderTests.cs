@@ -97,6 +97,32 @@ public class ReleaseFourthQuarterFiguresReaderTests
     [InlineData("Qtr 4 2025", "Qtr 3 2025", "TY 2025")]
     [InlineData("Fourth Quarter 2025 (unaudited)", "Q4 2024", "Twelve Months 2025 (1)")]
     [InlineData("Q4 2025", "Q4 2024", "Year Ended December 31, 2025")]
+    [InlineData("Q4 December 31, 2025", "Q3 September 30, 2025", "FY December 31, 2025")]
+    [InlineData(
+        "For the Three Months Ended December 31, 2025",
+        "For the Three Months Ended December 31, 2024",
+        "For the Year Ended December 31, 2025"
+    )]
+    [InlineData(
+        "Three-Month Period Ended Dec. 31, 2025 (unaudited)",
+        "Three-Month Period Ended Dec. 31, 2024 (unaudited)",
+        "Twelve-Month Period Ended Dec. 31, 2025 (1)"
+    )]
+    [InlineData(
+        "As of and for the Fiscal Quarter Ended December 31, 2025",
+        "As of and for the Fiscal Quarter Ended December 31, 2024",
+        "As of and for the Fiscal Year Ended December 31, 2025"
+    )]
+    [InlineData(
+        "Three Months Ended December 31, 2025 As Reported",
+        "Three Months Ended December 31, 2024 As Reported",
+        "Year Ended December 31, 2025 As Reported"
+    )]
+    [InlineData(
+        "Fourth Quarter Ended January 3, 2026",
+        "Fourth Quarter Ended December 28, 2024",
+        "53 Weeks Ended January 3, 2026"
+    )]
     public void ReadFigures_QuarterNamedInOtherWords_ReadsIt(
         string quarter,
         string before,
@@ -144,6 +170,16 @@ public class ReleaseFourthQuarterFiguresReaderTests
     [InlineData("Q4 2025", "Q3 2025", "Pro Forma Full Year 2025")]
     [InlineData("Consumer Q4 2025", "Q3 2025", "FY 2025")]
     [InlineData("Q4 2025", "Fourth Quarter 2025", "FY 2025")]
+    // A date is no licence for another word beside it.
+    [InlineData("Consumer Three Months Ended December 31, 2025", "Q3 2025", "FY 2025")]
+    [InlineData("Q4 2025", "Q3 2025", "Consumer Year Ended December 31, 2025")]
+    [InlineData("Three Months Ended December 31, 2025 Restated", "Q3 2025", "FY 2025")]
+    [InlineData("Predecessor Fourth Quarter Ended December 31, 2025", "Q3 2025", "FY 2025")]
+    // The date or the year beside the period's name is another one.
+    [InlineData("Q4 September 30, 2025", "Q3 2025", "FY 2025")]
+    [InlineData("Q4 2025", "Q3 2025", "FY September 30, 2025")]
+    [InlineData("Q4 2025 (June 30)", "Q3 2025", "FY 2025")]
+    [InlineData("Fourth Quarter 2024 Ended December 31, 2025", "Q3 2025", "FY 2025")]
     public void ReadFigures_HeadingThatIsNotThePeriodAlone_ReadsNone(
         string quarter,
         string before,
@@ -151,6 +187,79 @@ public class ReleaseFourthQuarterFiguresReaderTests
     )
     {
         Read(Table(quarter, before, year)).Should().BeEmpty();
+    }
+
+    /// <summary>The name of a part in a header row of its own stands over dated columns as over named ones.</summary>
+    [Fact]
+    public void ReadFigures_DatedColumnsUnderThePartOfACompany_ReadsNone()
+    {
+        Read(
+                """
+                | | Consumer | | Corporate | |
+                | --- | --- | --- | --- | --- |
+                | | Three Months Ended December 31, 2025 | Nine Months Ended September 30, 2025 | Nine Months Ended September 30, 2025 | Year Ended December 31, 2025 |
+                | Net sales | 100 | 300 | 700 | 900 |
+                | Net earnings | 10 | 30 | 70 | 90 |
+                """
+            )
+            .Should()
+            .BeEmpty();
+    }
+
+    /// <summary>A cell over every column that gives the quarter its span cannot name a part of the company.</summary>
+    [Theory]
+    [InlineData("Three Months Ended", 2)]
+    [InlineData("Consumer Three Months Ended", 0)]
+    public void ReadFigures_SpanOverEveryColumn_IsReadOnlyWhereItNamesThePeriodAlone(
+        string span,
+        int figures
+    )
+    {
+        Read(
+                $"""
+                | | {span} | | |
+                | --- | --- | --- | --- |
+                | | December 31, 2025 | September 30, 2025 | Year Ended December 31, 2025 |
+                | Net sales | 100 | 90 | 400 |
+                | Net earnings | 10 | 9 | 40 |
+                """
+            )
+            .Should()
+            .HaveCount(figures);
+    }
+
+    /// <summary>A company whose year ends in September names its quarters by that date.</summary>
+    [Fact]
+    public void ReadFigures_NamedQuarterDatedAtTheCompanysOwnYearEnd_ReadsIt()
+    {
+        ReleaseFourthQuarterReader
+            .ReadFigures(
+                Table("Q4 September 30, 2025", "Q3 June 30, 2025", "FY September 30, 2025"),
+                new(2025, 11, 12),
+                new(2025, 9, 30),
+                2025
+            )
+            .Should()
+            .HaveCount(2);
+    }
+
+    /// <summary>A year named for the calendar year it starts in ends on a date of the next one.</summary>
+    [Fact]
+    public void ReadFigures_FiscalYearBesideADateInTheNextCalendarYear_ReadsIt()
+    {
+        ReleaseFourthQuarterReader
+            .ReadFigures(
+                Table(
+                    "Fourth Quarter 2025 Ended January 31, 2026",
+                    "Fourth Quarter 2024 Ended February 1, 2025",
+                    "Fiscal Year 2025 Ended January 31, 2026"
+                ),
+                new(2026, 3, 4),
+                new(2026, 1, 31),
+                2025
+            )
+            .Should()
+            .HaveCount(2);
     }
 
     /// <summary>A year row's last cell belongs to the group it stands under, not to the quarters beside it.</summary>
@@ -174,6 +283,9 @@ public class ReleaseFourthQuarterFiguresReaderTests
     [InlineData("Net income attributable to common stockholders", false)]
     [InlineData("Net income applicable to common shareholders", false)]
     [InlineData("Net income attributable to noncontrolling interests", false)]
+    [InlineData("Net income attributable to Class A shareholders", false)]
+    [InlineData("Net income attributable to holders of Class B shares", false)]
+    [InlineData("Net income attributable to Series A shareholders", false)]
     [InlineData("Net income from continuing operations", false)]
     [InlineData("Net income per share", false)]
     [InlineData("Adjusted net income", false)]
