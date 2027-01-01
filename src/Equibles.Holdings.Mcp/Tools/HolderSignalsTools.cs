@@ -294,10 +294,17 @@ public class HolderSignalsTools
                 StockHolderSignalsMath.FreeFloatNotGivenReason(current) is { } floatReason
                     ? $"{floatNote}. No estimated free float: {floatReason}."
                 : current.InsiderShares is { } insiders
-                    ? $"{floatNote}; estimated free float subtracts {McpFormat.WholeNumber(insiders)} insider shares (Forms 3, 4, 5 within two years, each holding once, 13F filers excluded)."
+                    ? $"{floatNote}; estimated free float subtracts {McpFormat.WholeNumber(insiders)} insider shares (Forms 3, 4, 5 within two years, {(view.CountsInsiderHoldingsOnce ? "each holding once" : "as each insider reports them")}, 13F filers excluded)."
                 : $"{floatNote}."
             );
         }
+        if (
+            previous != null
+            && StockHolderSignalsMath.FreeFloatNotGivenReason(previous) is { } previousFloatReason
+        )
+            notes.Add(
+                $"No estimated free float for {FormatDate(previous.ReportDate)}: {previousFloatReason}."
+            );
         if (current.TopScoreNetBuyValue == null)
             notes.Add(
                 "Top-scored managers' buying is measured for the newest closed quarter only."

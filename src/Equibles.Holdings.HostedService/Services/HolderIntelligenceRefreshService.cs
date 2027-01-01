@@ -54,7 +54,7 @@ public class HolderIntelligenceRefreshService
     /// 8: an insider holding several insiders report counts once in the free float, and a float the
     /// filings leave open is withheld with its reason (<see cref="InsiderHoldings"/>).
     /// </summary>
-    public const int CalculationVersion = 8;
+    public const int CalculationVersion = StockHolderSignalsCalculator.OneHoldingVersion;
 
     /// <summary>
     /// Holder-overlap peers are computed and kept for this many newest closed quarters only; the
@@ -304,17 +304,24 @@ public class HolderIntelligenceRefreshService
             );
         }
 
+        var insidersPending =
+            (
+                await PendingInsiderFilings.Quarters(_dbContext, [reportDate], cancellationToken)
+            ).Count > 0;
         var inputs = await StockHolderSignalsInputsLoader.LoadQuarter(
             _dbContext,
             _sharesReader,
             reportDate,
             filers,
             measuresTopScored,
+            !insidersPending,
             cancellationToken
         );
         var signalRows = signals.Build(reportDate, inputs);
         if (reportDate == latest && !measuresTopScored)
             await KeepTopScoreFigures(signalRows, reportDate, cancellationToken);
+        if (insidersPending)
+            await KeepInsiderFigures(signalRows, reportDate, cancellationToken);
         var overlapRows = overlap?.Build(reportDate) ?? [];
 
         await BeforePublish(reportDate);
@@ -884,6 +891,44 @@ public class HolderIntelligenceRefreshService
             row.TopScoreNetBuyValue = stored.TopScoreNetBuyValue;
             row.TopScoreBuyers = stored.TopScoreBuyers;
             row.TopScoreSellers = stored.TopScoreSellers;
+        }
+    }
+
+    // While one of the quarter's insider filings waits to be read again, its published insider
+    // figures stay as they are, all from one reading; a security that had none says why.
+    private async Task KeepInsiderFigures(
+        List<StockQuarterlyHolderSignals> rows,
+        DateOnly reportDate,
+        CancellationToken cancellationToken
+    )
+    {
+        var published = await _dbContext
+            .Set<StockQuarterlyHolderSignals>()
+            .AsNoTracking()
+            .Where(row => row.ReportDate == reportDate && row.ListedTicker == null)
+            .Select(row => new
+            {
+                row.EquityIssuerId,
+                row.InsiderShares,
+                row.FreeFloatUnavailableReason,
+            })
+            .ToDictionaryAsync(row => row.EquityIssuerId, cancellationToken);
+        foreach (
+            var row in rows.Where(row =>
+                row.ListedTicker == null
+                && row.SharesOutstandingBasis == SharesOutstandingBasis.Consolidated
+            )
+        )
+        {
+            if (published.TryGetValue(row.EquityIssuerId, out var kept))
+            {
+                row.InsiderShares = kept.InsiderShares;
+                row.FreeFloatUnavailableReason = kept.FreeFloatUnavailableReason;
+            }
+            else
+            {
+                row.FreeFloatUnavailableReason = FreeFloatUnavailableReason.InsiderFilingsPending;
+            }
         }
     }
 

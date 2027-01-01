@@ -24,23 +24,26 @@ internal static partial class InsiderHoldingNotes
     /// <summary>
     /// The one holder the note proves, or null. The note must name a single subject of the closed
     /// set, leaving <paramref name="reporter"/> aside, and say that subject holds the shares; a
-    /// share count it states there must be the row's own.
+    /// share count or a class it states there must be the row's own. A name registered to several
+    /// holders proves none.
     /// </summary>
     public static string Holder(
         string note,
         IReadOnlyList<InsiderHolderDirectory> holders,
         string reporter,
-        long filedBalance
+        long filedBalance,
+        string designation
     )
     {
         var words = Split(note);
         var mentions = Mentions(words, holders)
-            .Where(mention => reporter == null || !mention.Ciks.Contains(reporter))
+            .Where(mention => reporter == null || !mention.Ciks.SetEquals([reporter]))
             .ToList();
-        if (mentions.Select(mention => mention.Cik).Distinct().Count() != 1)
-            return null;
-        return mentions.Any(mention => HoldsTheShares(words, mention, filedBalance))
-            ? mentions[0].Cik
+        var named = mentions.SelectMany(mention => mention.Ciks).ToHashSet();
+        return
+            named.Count == 1
+            && mentions.Any(mention => HoldsTheShares(words, mention, filedBalance, designation))
+            ? named.Single()
             : null;
     }
 
@@ -58,6 +61,26 @@ internal static partial class InsiderHoldingNotes
             .Select(match => match.Groups[1].Value)
             .Where(InsiderHolderNames.IsSpecific);
 
+    /// <summary>The full legal names of the entities the note says hold the shares.</summary>
+    public static IEnumerable<string> StatedEntities(string note) =>
+        HeldByEntity()
+            .Matches(InsiderHolderNames.Normalize(note) + " ")
+            .Select(match => match.Groups[1].Value)
+            .Where(InsiderHolderNames.IsSpecific);
+
+    /// <summary>
+    /// How the note words its holder, in no set and proving nothing: two rows of one joint filing
+    /// whose notes word it differently are two allocations.
+    /// </summary>
+    public static IEnumerable<string> HolderWordings(string note)
+    {
+        var words = InsiderHolderNames.Normalize(note) + " ";
+        return HeldByAnyone()
+            .Matches(words)
+            .Concat(AnyoneHolds().Matches(words))
+            .Select(match => match.Groups[1].Value.Trim());
+    }
+
     private static string[] Split(string note) =>
         InsiderHolderNames.Normalize(note).Split(' ', StringSplitOptions.RemoveEmptyEntries);
 
@@ -74,10 +97,8 @@ internal static partial class InsiderHoldingNotes
             for (; length > 1; length--)
             {
                 var name = string.Join(' ', words, start, length);
-                var ciks = holders
-                    .Select(directory => directory.Find(name))
-                    .FirstOrDefault(found => found.Count > 0);
-                if (ciks == null)
+                var ciks = holders.SelectMany(directory => directory.Find(name)).ToHashSet();
+                if (ciks.Count == 0)
                     continue;
                 mentions.Add(new Mention(start, start + length, ciks));
                 break;
@@ -87,7 +108,12 @@ internal static partial class InsiderHoldingNotes
         return mentions;
     }
 
-    private static bool HoldsTheShares(string[] words, Mention mention, long filedBalance)
+    private static bool HoldsTheShares(
+        string[] words,
+        Mention mention,
+        long filedBalance,
+        string designation
+    )
     {
         if (
             mention.End < words.Length
@@ -103,14 +129,19 @@ internal static partial class InsiderHoldingNotes
         // "May be deemed to be owned by" attributes an interest, not the record holding.
         if (words[Math.Max(0, mention.Start - 9)..mention.Start].Contains("DEEMED"))
             return false;
-        long? stated;
+        string clause;
+        bool last;
         if (HeldBy().IsMatch($" {before} "))
-            stated = ShareCount(before, last: true);
+            (clause, last) = (before, true);
         else if (Holds().IsMatch($" {after} "))
-            stated = ShareCount(after, last: false);
+            (clause, last) = (after, false);
         else
             return false;
-        return stated is not { } count || Math.Abs(count - filedBalance) <= 1;
+        if (ShareCount(clause, last) is { } count && Math.Abs(count - filedBalance) > 1)
+            return false;
+        var classes = InsiderShareTitles.Designations(clause);
+        return classes.Count == 0
+            || (designation.Length > 0 && designation.Split(' ').All(classes.Contains));
     }
 
     private static long? ShareCount(string words, bool last)
@@ -118,6 +149,8 @@ internal static partial class InsiderHoldingNotes
         // A number that reads as a year is a date in the sentence, not a count.
         var counts = Count()
             .Matches(words)
+            .Concat(SmallCount().Matches(words))
+            .OrderBy(match => match.Index)
             .Select(match => long.Parse(match.Value, CultureInfo.InvariantCulture))
             .Where(count => count is < 1900 or > 2100)
             .ToList();
@@ -135,17 +168,34 @@ internal static partial class InsiderHoldingNotes
     [GeneratedRegex(HeldByPhrase + "((?:[A-Z0-9]+ ){2}[A-Z0-9]+)")]
     private static partial Regex HeldByVehicle();
 
+    [GeneratedRegex(HeldByPhrase + "((?:[A-Z0-9]+ ){0,2}[A-Z0-9]+)")]
+    private static partial Regex HeldByAnyone();
+
+    [GeneratedRegex(
+        @"((?:[A-Z0-9]+ ){1,3})(?:DIRECTLY |BENEFICIALLY |CURRENTLY )*(?:HOLDS|OWNS|IS THE (?:DIRECT |RECORD |REGISTERED )?(?:HOLDER|OWNER)|IS THE HOLDER OF RECORD)\b"
+    )]
+    private static partial Regex AnyoneHolds();
+
+    [GeneratedRegex(
+        HeldByPhrase
+            + "((?:[A-Z0-9]+ ){1,11}?(?:LLC|LP|LLP|LLLP|INC|CORP|LTD|CO|SARL|SA|NV|BV|AG|GMBH|PLC|SCA|TRUST))(?= )"
+    )]
+    private static partial Regex HeldByEntity();
+
     [GeneratedRegex(
         @"^ (?:DIRECTLY |BENEFICIALLY |CURRENTLY )*(?:HOLDS|OWNS|HELD|OWNED|IS THE (?:DIRECT |RECORD |REGISTERED )?(?:HOLDER|OWNER)|IS THE HOLDER OF RECORD)\b"
     )]
     private static partial Regex Holds();
 
-    // Four digits or more, so a date's day or a rule's number is no share count.
+    // Fewer than four digits are a count only where the words name the shares counted, so a date's
+    // day or a rule's number is none.
+    [GeneratedRegex(
+        @"(?<![A-Z0-9])[0-9]{1,3}(?= (?:[A-Z][A-Z0-9]* ){0,5}?(?:SHARES|UNITS|STOCK)\b)"
+    )]
+    private static partial Regex SmallCount();
+
     [GeneratedRegex("(?<![A-Z0-9])[0-9]{4,12}(?![A-Z0-9])(?! (?:TRUST|PLAN))")]
     private static partial Regex Count();
 
-    private sealed record Mention(int Start, int End, IReadOnlySet<string> Ciks)
-    {
-        public string Cik { get; } = Ciks.Min(StringComparer.Ordinal);
-    }
+    private sealed record Mention(int Start, int End, HashSet<string> Ciks);
 }

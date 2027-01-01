@@ -4,8 +4,9 @@ namespace Equibles.InsiderTrading.Repositories.Holdings;
 
 /// <summary>
 /// Finds holdings that may be one without proof. Each sign is a structure in the filings: a vehicle
-/// two persons both name, a note that names the other's holder, two persons who each report the
-/// other's balance, a trade both report. Equal balances alone are no sign.
+/// two persons both name, in the nature of ownership or in a note and whatever the balances; a note
+/// that names the other's holder; two persons who each report the other's balance; a trade both
+/// report. Equal balances alone are no sign.
 /// </summary>
 internal static class InsiderHoldingSuspicions
 {
@@ -28,7 +29,8 @@ internal static class InsiderHoldingSuspicions
     public static long Surplus(
         IReadOnlyList<List<InsiderHoldingBalance>> holdings,
         IReadOnlyList<List<InsiderHoldingBalance>> institutional,
-        InsiderHolderDirectory persons
+        InsiderHolderDirectory persons,
+        IReadOnlySet<string> institutionCiks
     )
     {
         var held = Read(holdings);
@@ -42,22 +44,28 @@ internal static class InsiderHoldingSuspicions
                     sets.Join(held[left].Newest, held[right].Newest);
         }
 
-        var leftOut = held.Skip(counted).Select(holding => sets.Root(holding.Newest)).ToHashSet();
+        // A 13F filer that co-signs without leading the filing proves no overlap, but the block may be
+        // in its own report.
+        var leftOut = held.Skip(counted)
+            .Concat(held.Take(counted).Where(holding => holding.MayBeOf(institutionCiks, persons)))
+            .Select(holding => sets.Root(holding.Newest))
+            .ToHashSet();
         return held.Take(counted)
-            .Select(holding => holding.Newest)
-            .GroupBy(sets.Root)
+            .GroupBy(holding => sets.Root(holding.Newest))
             .Sum(set =>
-                set.Sum(balance => balance.Shares)
-                - (
-                    leftOut.Contains(set.Key)
-                        ? 0
-                        : set.OrderByDescending(balance => balance.Closing.TransactionDate)
-                            .ThenByDescending(balance => balance.Closing.FilingDate)
-                            .ThenByDescending(balance => balance.Shares)
-                            .First()
-                            .Shares
-                )
+                set.Sum(holding => holding.Newest.Shares)
+                - (leftOut.Contains(set.Key) ? 0 : Certain(set))
             );
+
+        // The newest closing of a set is the one that counts, less what of it is itself in doubt.
+        static long Certain(IEnumerable<Holding> set)
+        {
+            var kept = set.OrderByDescending(holding => holding.Newest.Closing.TransactionDate)
+                .ThenByDescending(holding => holding.Newest.Closing.FilingDate)
+                .ThenByDescending(holding => holding.Newest.Shares)
+                .First();
+            return kept.Newest.Shares - kept.SharesInDoubt;
+        }
 
         List<Holding> Read(IReadOnlyList<List<InsiderHoldingBalance>> reported) =>
             reported
@@ -69,14 +77,17 @@ internal static class InsiderHoldingSuspicions
     private static bool MayBeOne(Holding left, Holding right, List<Holding> all)
     {
         var (a, b) = (left.Newest, right.Newest);
-        if (a.Lane == b.Lane)
+        if (left.Lane == right.Lane)
             return false;
-        if (left.Vehicles.Overlaps(right.Vehicles))
+        // Two stated classes are two securities, whoever holds them.
+        if (a.ShareClass.Length > 0 && b.ShareClass.Length > 0 && a.ShareClass != b.ShareClass)
+            return false;
+        if (a.Filing != b.Filing && left.Vehicles.Overlaps(right.Vehicles))
+            return true;
+        // One named holder, but balances that never agreed.
+        if (a.Holder != null && a.Holder == b.Holder)
             return true;
         var anyIndirect = !a.IsDirect || !b.IsDirect;
-        // One named holder, but balances that never agreed.
-        if (anyIndirect && a.Holder != null && a.Holder == b.Holder)
-            return true;
         if (!InsiderHoldings.Agrees(a.Shares, b.Shares))
             return false;
         if (a.Owner != b.Owner && a.IsDirect != b.IsDirect && Reciprocal(a, b, all))
@@ -115,12 +126,22 @@ internal static class InsiderHoldingSuspicions
 
     private sealed class Holding
     {
+        private readonly List<InsiderHoldingBalance> _reports;
+
         public Holding(List<InsiderHoldingBalance> reports, InsiderHolderDirectory persons)
         {
             Newest = reports[0];
+            Lane = Newest.Lane;
+            _reports = reports;
+            SharesInDoubt = reports.Min(report => report.SharesInDoubt);
             Vehicles = reports
                 .Where(report => InsiderHolderNames.IsSpecific(report.Vehicle))
                 .Select(report => report.Vehicle)
+                .Concat(
+                    reports
+                        .SelectMany(report => report.Notes)
+                        .SelectMany(InsiderHoldingNotes.StatedEntities)
+                )
                 .ToHashSet();
             Persons = reports.Select(report => report.Owner).ToHashSet();
             Persons.UnionWith(Newest.Signers);
@@ -152,7 +173,19 @@ internal static class InsiderHoldingSuspicions
                 .ToHashSet();
         }
 
+        /// <summary>
+        /// Whether a 13F filer signs one of its joint reports and nothing shows it is a person's own.
+        /// </summary>
+        public bool MayBeOf(IReadOnlySet<string> institutions, InsiderHolderDirectory persons) =>
+            _reports.Any(report => report.IsJoint && report.Signers.Overlaps(institutions))
+            && !(Newest.Holder != null && persons.IsPerson(Newest.Holder))
+            && !InsiderHolderNames.IsPersonal(Newest.Vehicle);
+
         public InsiderHoldingBalance Newest { get; }
+        public InsiderHoldingLane Lane { get; }
+        public long SharesInDoubt { get; }
+
+        /// <summary>The entities its natures of ownership and notes say hold it.</summary>
         public HashSet<string> Vehicles { get; }
         public HashSet<string> Persons { get; }
 

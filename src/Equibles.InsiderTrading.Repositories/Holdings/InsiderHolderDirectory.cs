@@ -8,6 +8,8 @@ public sealed class InsiderHolderDirectory
 {
     private readonly Dictionary<string, HashSet<string>> _byName = new(StringComparer.Ordinal);
 
+    private readonly HashSet<string> _persons = new(StringComparer.Ordinal);
+
     private InsiderHolderDirectory() { }
 
     /// <summary>Adds no name that could be a kind of holder, since 13F filers are matched market-wide.</summary>
@@ -34,10 +36,16 @@ public sealed class InsiderHolderDirectory
     )
     {
         var directory = new InsiderHolderDirectory();
-        foreach (var (cik, registered) in persons)
+        foreach (var registrations in persons.GroupBy(person => person.Cik, person => person.Name))
         {
-            foreach (var form in InsiderHolderNames.Forms(registered))
-                directory.Add(form, cik);
+            foreach (var form in registrations.SelectMany(InsiderHolderNames.Forms))
+                directory.Add(form, registrations.Key);
+            if (
+                registrations.All(name =>
+                    !InsiderHolderNames.IsEntity(InsiderHolderNames.Normalize(name))
+                )
+            )
+                directory._persons.Add(registrations.Key);
         }
         return directory;
     }
@@ -45,6 +53,9 @@ public sealed class InsiderHolderDirectory
     /// <summary>The CIKs registered under exactly this normalized name; empty when there are none.</summary>
     public IReadOnlySet<string> Find(string normalizedName) =>
         _byName.TryGetValue(normalizedName, out var ciks) ? ciks : EmptySet;
+
+    /// <summary>Whether the CIK is registered here to a natural person.</summary>
+    public bool IsPerson(string cik) => _persons.Contains(cik);
 
     private static readonly HashSet<string> EmptySet = [];
 

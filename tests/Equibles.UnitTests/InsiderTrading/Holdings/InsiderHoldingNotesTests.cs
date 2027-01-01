@@ -15,6 +15,9 @@ public class InsiderHoldingNotesTests
             ("6", "IGNITE AGGREGATOR LP"),
             ("7", "EMG Holdings, L.P."),
             ("8", "Sylebra Capital LLC"),
+            ("9", "Alpha Fund LP"),
+            ("10", "Beta Fund LP"),
+            ("11", "BETA FUND, L.P."),
         ]);
 
     [Theory]
@@ -34,12 +37,19 @@ public class InsiderHoldingNotesTests
         "Of these 5,000 shares, 842,221 shares are owned directly by EMG Holdings, L.P.",
         null
     )]
+    // Another class, or a count too short for a number in a date or a name, is another block's.
+    [InlineData("5,000 Class A shares held by Alpha Fund LP.", "9")]
+    [InlineData("5,000 Class B shares held by Alpha Fund LP.", null)]
+    [InlineData("500 Class B shares held by Alpha Fund LP.", null)]
+    [InlineData("500 shares held by Alpha Fund LP.", null)]
+    // Two filers are registered under the name.
+    [InlineData("Shares held by Beta Fund LP.", null)]
     // Named in another role.
     [InlineData("Sylebra Capital LLC is the investment manager of the fund.", null)]
     [InlineData("May be deemed to be beneficially owned by Sylebra Capital LLC.", null)]
     public void Holder_NeedsOneSubjectThatHoldsTheRowsShares(string note, string expected) =>
         InsiderHoldingNotes
-            .Holder(note, [Persons], reporter: null, filedBalance: 5_000)
+            .Holder(note, [Persons], reporter: null, filedBalance: 5_000, designation: "A")
             .Should()
             .Be(expected);
 }

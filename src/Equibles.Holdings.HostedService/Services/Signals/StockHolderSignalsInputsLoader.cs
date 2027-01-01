@@ -31,6 +31,7 @@ internal static class StockHolderSignalsInputsLoader
         DateOnly reportDate,
         IReadOnlyCollection<Guid> filers,
         bool measuresTopScored,
+        bool countsInsiders,
         CancellationToken cancellationToken
     )
     {
@@ -72,7 +73,7 @@ internal static class StockHolderSignalsInputsLoader
         var insiders = await InsiderSharesAsOfLoader.Load(
             dbContext,
             reportDate,
-            divisible,
+            countsInsiders ? divisible : [],
             institutions,
             splits,
             cancellationToken

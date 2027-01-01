@@ -23,14 +23,8 @@ namespace Equibles.InsiderTrading.Repositories.Holdings;
 /// </summary>
 public static class InsiderHoldings
 {
-    internal const string NotedVehicle = "NOTE";
-
     // Filers round fractional shares on their own, and a split restates each balance apart.
     private const long RoundingTolerance = 1;
-
-    // A later filing that gains this much of an omitted vehicle's balance, other than by buying or
-    // by award, may hold that vehicle's shares under another name.
-    private const decimal AbsorbedShare = 0.1m;
 
     /// <summary>
     /// The issuer's insider total with every proven repeat removed, and the lowest it could be.
@@ -62,17 +56,24 @@ public static class InsiderHoldings
         var persons = InsiderHolderDirectory.OfReportingPersons(
             ordered.SelectMany(filing => Signers(filing.Filing))
         );
+        var classes = ordered
+            .SelectMany(filing => filing.Rows)
+            .Select(row => InsiderShareTitles.Designation(row.SecurityTitle))
+            .Where(stated => stated.Length > 0)
+            .Distinct()
+            .Count();
         var balances = ordered
             .SelectMany(
                 (filing, index) =>
-                    Read(filing.Filing, filing.Rows, index, persons, institutions, splits)
+                    Read(filing.Filing, filing.Rows, index, persons, institutions, splits, classes)
             )
             .ToList();
         AssignJointBlocks(balances);
 
         var groups = JoinReportsOfOneHolder(balances);
         // A block a 13F filer reports as its own, or holds, is left out under every other name too.
-        var blocks = Current(balances, splits)
+        var blocks = InsiderOmittedHoldings
+            .Current(balances, splits)
             .Where(balance => !IsInterestEnded(balance))
             .GroupBy(groups.Root)
             .ToLookup(block =>
@@ -87,7 +88,8 @@ public static class InsiderHoldings
         var surplus = InsiderHoldingSuspicions.Surplus(
             holdings,
             blocks[true].SelectMany(Separate).ToList(),
-            persons
+            persons,
+            institutionCiks
         );
         return new InsiderHoldingsCount(shares, shares - surplus);
     }
@@ -103,20 +105,31 @@ public static class InsiderHoldings
         int index,
         InsiderHolderDirectory persons,
         InsiderHolderDirectory institutions,
-        List<StockSplit> splits
+        List<StockSplit> splits,
+        int classes
     )
     {
         var signers = Signers(filing).Select(signer => signer.Cik).ToHashSet();
         // An indirect row of a person who files alone is never held by that person.
         var reporter = signers.Count == 1 ? filing.OwnerCik : null;
-        foreach (var balance in InsiderPositionBalances.ResolveBalances(rows))
+        // One person's direct shares are one balance; a joint filing's are its signers' several.
+        var resolved =
+            reporter != null
+                ? InsiderPositionBalances.ResolveBalances(rows)
+                :
+                [
+                    .. InsiderPositionBalances.ResolveBalances(rows.Where(row => !IsDirect(row))),
+                    .. InsiderJointAllocations.Split(rows.Where(IsDirect), filing.Notes),
+                ];
+        foreach (var balance in resolved)
         {
             var closing = balance.Closing;
             var first = balance
                 .Rows.OrderBy(row => row.TransactionDate)
                 .ThenBy(row => row.TransactionOrder)
                 .First();
-            var direct = closing.OwnershipNature == OwnershipNature.Direct;
+            var direct = IsDirect(closing);
+            var designation = InsiderShareTitles.Designation(closing.SecurityTitle);
             var vehicle = direct ? "" : InsiderHolderNames.Vehicle(closing.NatureOfOwnership);
             var notes = BoundNotes(closing, filing.Notes);
             yield return new InsiderHoldingBalance
@@ -131,14 +144,17 @@ public static class InsiderHoldings
                     first.TransactionCode == TransactionCode.Holding
                         ? null
                         : Adjusted(InsiderPositionBalances.BalanceBefore(first), first, splits),
+                // With one class on record, a title that leaves it out means that class.
+                ShareClass = classes > 1 ? designation : "",
                 Vehicle = vehicle,
                 Notes = notes,
                 Holder =
                     direct && reporter != null
                         ? reporter
-                        : NamedHolder(vehicle, reporter, filing.OwnerCik, persons, institutions)
+                        : NamedHolder(vehicle, reporter, persons, institutions)
                             ?? NotedHolder(
                                 closing,
+                                designation,
                                 vehicle,
                                 notes,
                                 reporter,
@@ -148,6 +164,9 @@ public static class InsiderHoldings
             };
         }
     }
+
+    private static bool IsDirect(InsiderTransaction row) =>
+        row.OwnershipNature == OwnershipNature.Direct;
 
     // Only the notes the row itself cites on its ownership nature, or on its balance when the nature
     // cites none: a note pooled from a price says nothing about the holder.
@@ -164,28 +183,24 @@ public static class InsiderHoldings
         return ids.Where(notes.ContainsKey).Select(id => notes[id]).ToList();
     }
 
+    // A name registered to several holders selects none.
     private static string NamedHolder(
         string vehicle,
         string reporter,
-        string owner,
         InsiderHolderDirectory persons,
         InsiderHolderDirectory institutions
     )
     {
         if (vehicle.Length == 0)
             return null;
-        var named = persons.Find(vehicle);
-        if (named.Count == 0)
-            named = institutions.Find(vehicle);
-        if (named.Count == 0 || (reporter != null && named.Contains(reporter)))
-            return null;
-        return named.Where(cik => cik != owner).Min(StringComparer.Ordinal)
-            ?? named.Min(StringComparer.Ordinal);
+        var named = persons.Find(vehicle).Concat(institutions.Find(vehicle)).ToHashSet();
+        return named.Count == 1 && !named.Contains(reporter) ? named.Single() : null;
     }
 
     // A vehicle stated in full is the filer's own answer; notes are read only where it states none.
     private static string NotedHolder(
         InsiderTransaction row,
+        string designation,
         string vehicle,
         List<string> notes,
         string reporter,
@@ -201,7 +216,8 @@ public static class InsiderHoldings
                     note,
                     [persons, institutions],
                     reporter,
-                    row.SharesOwnedAfter
+                    row.SharesOwnedAfter,
+                    designation
                 )
             )
             .Where(holder => holder != null)
@@ -217,24 +233,37 @@ public static class InsiderHoldings
         var named = balances
             .Where(balance => !balance.IsDirect && balance.Holder != null)
             .ToLookup(balance => balance.Holder);
-        var blocks = balances
+        var unassigned = balances
             .Where(balance => balance.IsDirect && balance.IsJoint && balance.Holder == null)
             .GroupBy(balance =>
-                (balance.Owner, string.Join(',', balance.Signers.Order(StringComparer.Ordinal)))
-            );
-        foreach (var block in blocks)
-        {
-            var holders = block
-                .First()
-                .Signers.Where(signer =>
-                    named[signer].Any(report => block.Any(balance => SameBlock(report, balance)))
+                (
+                    balance.Owner,
+                    balance.ShareClass,
+                    string.Join(',', balance.Signers.Order(StringComparer.Ordinal))
                 )
-                .ToList();
-            if (holders.Count != 1)
-                continue;
-            foreach (var balance in block)
-                balance.Holder = holders[0];
-        }
+            )
+            // One allocation a filing is one block over time; several are judged each alone.
+            .SelectMany(series =>
+                series.GroupBy(balance => balance.Filing).All(filing => filing.Count() == 1)
+                    ? [series.ToList()]
+                    : series.Select(balance => new List<InsiderHoldingBalance> { balance })
+            );
+        var assigned = unassigned
+            .Select(block =>
+                (
+                    Block: block,
+                    Holders: block[0]
+                        .Signers.Where(signer =>
+                            named[signer]
+                                .Any(report => block.Any(balance => SameBlock(report, balance)))
+                        )
+                        .ToList()
+                )
+            )
+            .Where(block => block.Holders.Count == 1)
+            .ToList();
+        foreach (var (block, holders) in assigned)
+            block.ForEach(balance => balance.Holder = holders[0]);
     }
 
     private static InsiderHoldingGroups JoinReportsOfOneHolder(List<InsiderHoldingBalance> balances)
@@ -243,7 +272,7 @@ public static class InsiderHoldings
         foreach (
             var reports in balances
                 .Where(balance => balance.Holder != null)
-                .GroupBy(balance => balance.Holder)
+                .GroupBy(balance => (balance.Holder, balance.ShareClass))
         )
         {
             // One person's successive reports of one vehicle follow the same block, unless a filing
@@ -283,9 +312,12 @@ public static class InsiderHoldings
     ) => byShares[shares - 1].Concat(byShares[shares]).Concat(byShares[shares + 1]);
 
     private static bool SameBlock(InsiderHoldingBalance left, InsiderHoldingBalance right) =>
-        (left.Shares > 0 && Agrees(left.Shares, right.Shares))
-        || Continues(left, right)
-        || Continues(right, left);
+        left.ShareClass == right.ShareClass
+        && (
+            (left.Shares > 0 && Agrees(left.Shares, right.Shares))
+            || Continues(left, right)
+            || Continues(right, left)
+        );
 
     private static bool Continues(InsiderHoldingBalance later, InsiderHoldingBalance earlier) =>
         later.Opening is > 0 and var opening
@@ -295,43 +327,6 @@ public static class InsiderHoldings
     internal static bool Agrees(long left, long right) =>
         Math.Abs(left - right) <= RoundingTolerance;
 
-    // Each person's newest word on each lane. A lane the newest filing leaves out keeps its last
-    // balance only while nothing in the later filings could be those shares.
-    private static IEnumerable<InsiderHoldingBalance> Current(
-        List<InsiderHoldingBalance> balances,
-        List<StockSplit> splits
-    )
-    {
-        var direct = balances
-            .Where(balance => balance.IsDirect)
-            .ToLookup(balance => balance.Shares);
-        // An unnamed vehicle whose balance another person reports directly ("By Spouse") is theirs to
-        // keep current: once its reporter drops it, their own reports say what it holds.
-        bool IsAnothersOwn(InsiderHoldingBalance balance) =>
-            !balance.IsDirect
-            && balance.Holder == null
-            && balance.Shares > 0
-            && Near(direct, balance.Shares).Any(other => other.Owner != balance.Owner);
-
-        var persons = balances.GroupBy(balance => balance.Owner).Select(person => person.ToList());
-        foreach (var reports in persons)
-        {
-            var newest = reports.Max(balance => balance.Filing);
-            var closings = reports
-                .GroupBy(balance => balance.Lane)
-                .Select(lane => lane.GroupBy(balance => balance.Filing).MaxBy(filing => filing.Key))
-                .Where(closing =>
-                    closing.Key == newest
-                    || (
-                        !closing.Any(IsAnothersOwn)
-                        && !IsReplaced(closing.ToList(), closing.Key, reports, splits)
-                    )
-                );
-            foreach (var balance in closings.SelectMany(closing => closing))
-                yield return balance;
-        }
-    }
-
     // A person can stop reporting a block its holder still owns (a trustee steps down), so a zero
     // says the block is gone only when the holder signs the filing or the shares were sold.
     private static bool IsInterestEnded(InsiderHoldingBalance balance) =>
@@ -340,78 +335,6 @@ public static class InsiderHoldings
         && balance.Holder != null
         && !balance.Signers.Contains(balance.Holder)
         && balance.Closing.TransactionCode != TransactionCode.Sale;
-
-    private static bool IsReplaced(
-        List<InsiderHoldingBalance> omitted,
-        int stated,
-        List<InsiderHoldingBalance> reports,
-        List<StockSplit> splits
-    )
-    {
-        var total = omitted.Sum(balance => balance.Shares);
-        // A lane closed at nothing still says its block is gone.
-        if (total <= 0)
-            return false;
-        var amounts = omitted
-            .Where(balance => balance.Shares > 0)
-            .Select(balance => balance.Shares)
-            .Append(total)
-            .ToList();
-        bool Matches(long shares) => amounts.Any(amount => Agrees(amount, shares));
-
-        var lane = omitted[0].Lane;
-        var others = reports.Where(balance => balance.Lane != lane).ToList();
-        // A row that starts from the omitted balance, or a later one that closes at it, continues it.
-        bool StartsFrom(InsiderTransaction row) =>
-            row.TransactionCode != TransactionCode.Holding
-            && Matches(Adjusted(InsiderPositionBalances.BalanceBefore(row), row, splits));
-        if (
-            others
-                .Where(balance => balance.Filing >= stated)
-                .Any(balance =>
-                    balance.Rows.Any(row =>
-                        StartsFrom(row)
-                        || (
-                            balance.Filing > stated
-                            && Matches(Adjusted(row.SharesOwnedAfter, row, splits))
-                        )
-                    )
-                )
-        )
-            return true;
-
-        foreach (var other in others.GroupBy(balance => balance.Lane))
-        {
-            long known = 0;
-            long unexplained = 0;
-            foreach (
-                var filing in other.GroupBy(balance => balance.Filing).OrderBy(filing => filing.Key)
-            )
-            {
-                var closing = filing.Sum(balance => balance.Shares);
-                if (filing.Key > stated)
-                    unexplained +=
-                        closing
-                        - known
-                        - filing
-                            .SelectMany(balance => balance.Rows)
-                            .Where(IsEarned)
-                            .Sum(row => Adjusted(row.Shares, row, splits));
-                known = closing;
-            }
-            if (unexplained >= AbsorbedShare * total)
-                return true;
-        }
-        return false;
-    }
-
-    private static bool IsEarned(InsiderTransaction row) =>
-        row.AcquiredDisposed == AcquiredDisposed.Acquired
-        && row.TransactionCode
-            is TransactionCode.Purchase
-                or TransactionCode.Award
-                or TransactionCode.Conversion
-                or TransactionCode.Exercise;
 
     // One holding per group, its newest closing first. Several balances one person files in one lane
     // are that many holdings, whatever joined their earlier reports.
@@ -438,6 +361,6 @@ public static class InsiderHoldings
         ];
     }
 
-    private static long Adjusted(long shares, InsiderTransaction row, List<StockSplit> splits) =>
+    internal static long Adjusted(long shares, InsiderTransaction row, List<StockSplit> splits) =>
         SplitAdjustment.AdjustShareCount(shares, row.TransactionDate, splits);
 }

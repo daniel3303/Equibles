@@ -21,6 +21,8 @@ using Equibles.IntegrationTests.Helpers;
 using Equibles.Prices.Data.Models;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.BusinessLogic;
+using Equibles.Sec.FinancialFacts.Data.Enums;
+using Equibles.Sec.FinancialFacts.Data.Models;
 using Equibles.Sec.FinancialFacts.Repositories;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Memory;
@@ -854,38 +856,48 @@ public class HolderIntelligenceRefreshServiceTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task DrainOnce_InsiderFilingsNotYetReadForTheirSigners_KeepTheOldVersion()
+    public async Task DrainOnce_OnePendingInsiderFiling_KeepsItsQuartersFiguresUntilItIsRead()
     {
         var owner = new InsiderOwner { OwnerCik = "0000000002", Name = "Insider Jane" };
+        var published = new StockQuarterlyHolderSignals
+        {
+            EquityIssuerId = _apple.Id,
+            ReportDate = Q2,
+            InsiderShares = 777,
+        };
         await Seed(seed =>
             seed.AddRange(
                 Filing(_holder, Q1),
                 Holding(_apple, _holder, Q1, 100, 10_000),
+                Filing(_holder, Q2),
+                Holding(_apple, _holder, Q2, 100, 10_000),
+                Holding(_microsoft, _holder, Q2, 100, 10_000),
                 owner,
-                new InsiderTransaction
-                {
-                    EquityIssuerId = _apple.Id,
-                    InsiderOwnerId = owner.Id,
-                    FilingDate = Q1,
-                    TransactionDate = Q1,
-                    AccessionNumber = "0000000002-24-000001",
-                    SecurityTitle = "Common Stock",
-                    SecurityKind = InsiderSecurityKind.NonDerivative,
-                    ParserVersion = InsiderTransaction.HoldingAttributionParserVersion - 1,
-                }
+                published,
+                // Filed in the second quarter, so the first has nothing pending.
+                InsiderRow(owner, new DateOnly(2024, 5, 2), "0000000002-24-000001", read: true),
+                InsiderRow(owner, new DateOnly(2024, 5, 3), "0000000002-24-000002", read: false)
             )
         );
+        await StateShareCount(Q2, _apple, _microsoft);
 
         await Drain().DrainOnce(Today, CancellationToken.None);
 
+        (await Version(Q1)).Should().Be(HolderIntelligenceRefreshService.CalculationVersion);
+        (await Version(Q2))
+            .Should()
+            .Be(HolderIntelligenceRefreshService.CalculationVersion - 1, "a filing is pending");
+        var waiting = await Signals(Q2);
+        waiting[_apple.Id].Filers.Should().Be(1, "the quarter's other figures do not wait");
+        waiting[_apple.Id].InsiderShares.Should().Be(777, "no total mixes two readings");
+        waiting[_apple.Id].FreeFloatUnavailableReason.Should().BeNull();
+        waiting[_microsoft.Id].InsiderShares.Should().BeNull();
+        waiting[_microsoft.Id]
+            .FreeFloatUnavailableReason.Should()
+            .Be(FreeFloatUnavailableReason.InsiderFilingsPending);
+
+        // Nothing but the last filing's own read makes the quarter due again.
         await using (var read = _fixture.CreateDbContext())
-        {
-            var state = await read.Set<HolderIntelligenceQuarterState>()
-                .SingleAsync(s => s.ReportDate == Q1);
-            state.ComputedAt.Should().NotBeNull("the quarter's other figures do not wait");
-            state
-                .CalculationVersion.Should()
-                .Be(HolderIntelligenceRefreshService.CalculationVersion - 1);
             await read.Set<InsiderTransaction>()
                 .ExecuteUpdateAsync(setters =>
                     setters.SetProperty(
@@ -893,15 +905,84 @@ public class HolderIntelligenceRefreshServiceTests : IAsyncLifetime
                         InsiderTransaction.CurrentParserVersion
                     )
                 );
-        }
-
         await Drain().DrainOnce(Today, CancellationToken.None);
 
-        await using var after = _fixture.CreateDbContext();
-        (await after.Set<HolderIntelligenceQuarterState>().SingleAsync(s => s.ReportDate == Q1))
-            .CalculationVersion.Should()
-            .Be(HolderIntelligenceRefreshService.CalculationVersion);
+        (await Version(Q2)).Should().Be(HolderIntelligenceRefreshService.CalculationVersion);
+        var counted = await Signals(Q2);
+        counted[_apple.Id].InsiderShares.Should().Be(4_000);
+        counted[_microsoft.Id].FreeFloatUnavailableReason.Should().BeNull();
     }
+
+    private async Task StateShareCount(DateOnly asOf, params EquityIssuer[] issuers)
+    {
+        await using var seed = _fixture.CreateDbContext();
+        var cover = new FinancialConcept
+        {
+            Taxonomy = FactTaxonomy.Dei,
+            Tag = "EntityCommonStockSharesOutstanding",
+        };
+        seed.Add(cover);
+        await seed.SaveChangesAsync();
+        seed.AddRange(
+            issuers.Select(issuer => new FinancialFact
+            {
+                EquityIssuerId = issuer.Id,
+                FinancialConceptId = cover.Id,
+                Unit = "shares",
+                Value = 10_000,
+                PeriodType = FactPeriodType.Instant,
+                PeriodStart = asOf,
+                PeriodEnd = asOf,
+                FiscalYear = asOf.Year,
+                FiscalPeriod = SecFiscalPeriod.Q2,
+                Form = DocumentType.TenQ,
+                FiledDate = asOf,
+                AccessionNumber = "0000000009-24-000001",
+                DimensionsKey = "",
+            })
+        );
+        await seed.SaveChangesAsync();
+    }
+
+    private async Task<int> Version(DateOnly quarter)
+    {
+        await using var read = _fixture.CreateDbContext();
+        return await read.Set<HolderIntelligenceQuarterState>()
+            .Where(state => state.ReportDate == quarter)
+            .Select(state => state.CalculationVersion)
+            .SingleAsync();
+    }
+
+    private async Task<Dictionary<Guid, StockQuarterlyHolderSignals>> Signals(DateOnly quarter)
+    {
+        await using var read = _fixture.CreateDbContext();
+        return await read.Set<StockQuarterlyHolderSignals>()
+            .AsNoTracking()
+            .Where(row => row.ReportDate == quarter && row.ListedTicker == null)
+            .ToDictionaryAsync(row => row.EquityIssuerId);
+    }
+
+    private InsiderTransaction InsiderRow(
+        InsiderOwner owner,
+        DateOnly filed,
+        string accession,
+        bool read
+    ) =>
+        new()
+        {
+            EquityIssuerId = _apple.Id,
+            InsiderOwnerId = owner.Id,
+            FilingDate = filed,
+            TransactionDate = filed,
+            TransactionCode = TransactionCode.Holding,
+            AccessionNumber = accession,
+            SharesOwnedAfter = 4_000,
+            SecurityTitle = "Common Stock",
+            SecurityKind = InsiderSecurityKind.NonDerivative,
+            ParserVersion = read
+                ? InsiderTransaction.CurrentParserVersion
+                : InsiderTransaction.HoldingAttributionParserVersion - 1,
+        };
 
     [Fact]
     public async Task DrainOnce_WaitsWhileABulkReplayIsPending()
@@ -2041,8 +2122,6 @@ public class HolderIntelligenceRefreshServiceTests : IAsyncLifetime
             _beforeRebuild = beforeRebuild;
 
         protected override TimeSpan Cooldown => TimeSpan.Zero;
-
-        protected override int UnreadInsiderRowsAllowed => 0;
 
         protected override Task BeforeRebuild(DateOnly reportDate) =>
             _beforeRebuild?.Invoke(reportDate) ?? Task.CompletedTask;

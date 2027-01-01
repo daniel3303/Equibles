@@ -15,4 +15,10 @@ public enum FreeFloatUnavailableReason
     /// <summary>Insiders report at least every share the company counts.</summary>
     [Display(Name = "Insiders hold every counted share")]
     InsidersHoldEveryShare = 2,
+
+    /// <summary>
+    /// Some of the quarter's insider filings are still to be read, and no earlier total is on record.
+    /// </summary>
+    [Display(Name = "Insider filings still being read")]
+    InsiderFilingsPending = 3,
 }

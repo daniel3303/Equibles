@@ -203,11 +203,18 @@ public class InsiderHoldingsTests
     }
 
     [Fact]
-    public void Count_ANewerFilingLeavesOutTheSpouseWhoReportsToo_CountsTheSpousesOwnReport()
+    public void Count_ANewerFilingLeavesOutASpouseWhoReportsToo_KeepsTheLineInDoubt()
     {
-        // Krystal Biotech: each spouse reports; the later filing drops the "By Spouse" line.
+        // Krystal Biotech: each spouse reported both balances, and the later filings drop the
+        // "By Spouse" lines.
         var count = Count(
-            Filing("1", "Krishnan Suma", "2026-02-27", Direct(1_428_155)),
+            Filing(
+                "1",
+                "Krishnan Suma",
+                "2026-02-27",
+                Direct(1_428_155),
+                Indirect("By Spouse", 1_500_253)
+            ),
             Filing(
                 "2",
                 "Krishnan Krish S",
@@ -219,7 +226,7 @@ public class InsiderHoldingsTests
             Filing("1", "Krishnan Suma", "2026-09-04", Direct(1_302_145).Sold(126_010))
         );
 
-        count.Should().Be(new InsiderHoldingsCount(2_649_688, 2_649_688));
+        count.Should().Be(new InsiderHoldingsCount(5_578_096, 2_649_688));
     }
 
     [Fact]
@@ -411,6 +418,232 @@ public class InsiderHoldingsTests
     }
 
     [Fact]
+    public void Count_AJointFilingAssignsFourDirectBalances_CountsAllFour()
+    {
+        // Big Digital Energy, accession 0000912282-26-001310.
+        var count = Count(
+            Filing(
+                    "2101945",
+                    "Endeavor Blockchain, LLC",
+                    "2026-09-28",
+                    Noted(28_850, "F3"),
+                    Noted(8_000, "F4"),
+                    Noted(105_000, "F5"),
+                    Noted(2_092_899, "F6")
+                )
+                .With(
+                    notes: new()
+                    {
+                        ["F3"] =
+                            "These shares are owned solely by PM Squared, LLC, which is a member of a group "
+                            + "with Endeavor Blockchain, LLC.",
+                        ["F4"] =
+                            "These shares are owned solely by Joshua Kilgore, who is a member of a group "
+                            + "with Endeavor Blockchain, LLC.",
+                        ["F5"] =
+                            "These shares are owned solely by Cody Smith, who is a member of a group with "
+                            + "Endeavor Blockchain, LLC.",
+                        ["F6"] =
+                            "These shares are owned solely by Endeavor Blockchain, LLC. Joshua Kilgore is "
+                            + "the sole member and manager of Endeavor Blockchain, LLC.",
+                    },
+                    signers:
+                    [
+                        ("1972752", "PM Squared LLC"),
+                        ("2106415", "Smith Cody"),
+                        ("2105932", "Kilgore Joshua Allen"),
+                    ]
+                )
+        );
+
+        count.Should().Be(new InsiderHoldingsCount(2_234_749, 2_234_749));
+    }
+
+    [Fact]
+    public void Count_TwoSignersHoldEqualDirectBalances_CountsBoth()
+    {
+        // BeOne Medicines: each Baker brother holds 10,418 shares directly.
+        var count = Count(
+            Filing("1", "Baker Felix", "2026-06-11", Noted(10_418, "F14"), Noted(10_418, "F15"))
+                .With(
+                    notes: new()
+                    {
+                        ["F14"] = "Ordinary Shares held directly by Felix J. Baker.",
+                        ["F15"] = "Ordinary Shares held directly by Julian C. Baker.",
+                    },
+                    signers: [("2", "Baker Julian")]
+                )
+        );
+
+        count.Shares.Should().Be(20_836);
+    }
+
+    [Fact]
+    public void Count_TradesOfTwoSignersInOneTable_FollowsEachOnesOwnBalance()
+    {
+        // St. Joe and Life Time: each row sells from another holder's block.
+        var count = Count(
+            Filing(
+                    "1",
+                    "Green LTF Holdings II LP",
+                    "2026-05-05",
+                    Noted(22_004_267, "F2").Sold(2_447_621),
+                    Noted(20_846_918, "F2").Sold(1_157_349),
+                    Noted(37_270, "F8").Sold(4_145),
+                    Noted(35_310, "F8").Sold(1_960)
+                )
+                .With(
+                    notes: new()
+                    {
+                        ["F2"] = "Represents shares of Common Stock held by Green LTF.",
+                        ["F8"] = "Represents shares of Common Stock held by Associates VI-A.",
+                    },
+                    signers: [("2", "Green VI-A Holdings LLC")]
+                )
+        );
+
+        count.Shares.Should().Be(20_882_228);
+    }
+
+    [Fact]
+    public void Count_OneHoldersTwoClasses_AreTwoHoldings()
+    {
+        var count = Count(
+            Filing("1", "Alpha Fund LP", "2026-06-01", Titled("Class A Common Stock", 5_000)),
+            Filing(
+                "2",
+                "Smith Jane",
+                "2026-06-01",
+                IndirectOf("Class B Common Stock", "By Alpha Fund LP", 5_000)
+            )
+        );
+
+        count.Should().Be(new InsiderHoldingsCount(10_000, 10_000));
+    }
+
+    [Fact]
+    public void Count_TheVehiclesNameIsRegisteredTwice_ProvesNoHolder()
+    {
+        var count = Count(
+            Filing("1", "Alpha Fund LP", "2026-06-01", Direct(5_000)),
+            Filing("2", "ALPHA FUND, L.P.", "2026-06-02", Direct(7_000)),
+            Filing("3", "Smith Jane", "2026-06-03", Indirect("By Alpha Fund LP", 5_000))
+        );
+
+        count.Shares.Should().Be(17_000);
+    }
+
+    [Theory]
+    // An unrelated person once held as many shares directly.
+    [InlineData(500, 1_000)]
+    // The same person's direct balance grew by 50 shares without a reason given.
+    [InlineData(700, 1_050)]
+    public void Count_AnOmittedTrustWithoutEvidenceOfContinuity_IsKept(
+        long othersDirect,
+        long laterDirect
+    )
+    {
+        var later = Direct(laterDirect);
+        var count = Count(
+            Filing("1", "Smith Jane", "2026-01-05", Direct(1_000), Indirect("By Trust", 500)),
+            Filing("2", "Jones Robert", "2026-01-05", Direct(othersDirect)),
+            Filing("1", "Smith Jane", "2026-06-01", later),
+            Filing("2", "Jones Robert", "2026-06-01", Direct(0).Sold(othersDirect))
+        );
+
+        count.Shares.Should().Be(laterDirect + 500);
+        count
+            .LowestShares.Should()
+            .Be(laterDirect + 500 - (laterDirect - 1_000), "only the gain is in doubt");
+    }
+
+    [Fact]
+    public void Count_PhantomStock_IsNoCommonStock()
+    {
+        // Methode, accession 0001599394-26-000011.
+        var count = Count(
+            Filing(
+                "1599394",
+                "Cadwallader Brian J",
+                "2026-09-26",
+                IndirectOf("Phantom Stock", "In Deferred Comp. Plan", 47_142),
+                Indirect("In Trust", 6_800)
+            )
+        );
+
+        count.Shares.Should().Be(6_800);
+    }
+
+    [Fact]
+    public void Count_NotesNameOneOutsideVehicleAtTwoBalances_LeavesTheFloatOpen()
+    {
+        var count = Count(
+            Filing("1", "Smith Jane", "2026-06-01", Indirect("See footnote", 400_000, "F1"))
+                .With(notes: new() { ["F1"] = "Shares held by Smith Ventures, LLC." }),
+            Filing("2", "Smith Robert", "2026-07-01", Indirect("See footnote", 300_000, "F1"))
+                .With(notes: new() { ["F1"] = "Held directly by Smith Ventures LLC." })
+        );
+
+        count.Should().Be(new InsiderHoldingsCount(700_000, 300_000));
+        count.LeavesFloatOpen(1_000_000).Should().BeTrue();
+    }
+
+    [Fact]
+    public void Count_A13FFilerCoSignsWithoutLeading_CountsTheBlockButLeavesItOpen()
+    {
+        // Sinda, accession 0001193125-26-283082: the adviser signs; its own 13F may hold the block.
+        var count = Count(
+            Filing(
+                    "1564994",
+                    "ELECTRUM GLOBAL HOLDINGS L.P.",
+                    "2026-06-25",
+                    Direct(110_435_087),
+                    Indirect("By Spouse", 1_000)
+                )
+                .With(notes: [], signers: [("1517137", "Starboard Value LP")])
+        );
+
+        count.Should().Be(new InsiderHoldingsCount(110_436_087, 1_000));
+    }
+
+    [Fact]
+    public void Count_A13FFilerCoSignsAPersonsOwnShares_KeepsThemCertain()
+    {
+        var count = Count(
+            Filing("1", "Singer Eric", "2026-09-11", Noted(112_001, "F5"))
+                .With(
+                    notes: new() { ["F5"] = "Securities held directly by Mr. Eric Singer." },
+                    signers: [("1517137", "Starboard Value LP")]
+                )
+        );
+
+        count.Should().Be(new InsiderHoldingsCount(112_001, 112_001));
+    }
+
+    [Fact]
+    public void Count_ALineHeldThroughAnEntityByATrust_IsRestatedByTheEntitysName()
+    {
+        // HCA: the family's stakes in Hercules were filed apart in 2025 and as one block in 2026.
+        var count = Count(
+            Filing(
+                "1",
+                "Frist William R",
+                "2025-04-29",
+                Indirect("Held indirectly through Hercules Holding II by Frisco, Inc.", 7_072_827)
+            ),
+            Filing("1392780", "HERCULES HOLDING II", "2026-02-10", Direct(32_282_889)),
+            Filing(
+                "1",
+                "Frist William R",
+                "2026-04-28",
+                Indirect("By Hercules Holding II", 32_282_889)
+            )
+        );
+
+        count.Should().Be(new InsiderHoldingsCount(32_282_889, 32_282_889));
+    }
+
+    [Fact]
     public void Count_OneSecuritySpelledTwoWaysInAFiling_IsOneBalance()
     {
         // Z Squared, accession 0001683168-26-001029.
@@ -475,9 +708,24 @@ public class InsiderHoldingsTests
 
     private static InsiderTransaction Direct(long owned) => Titled(Common, owned);
 
-    private static InsiderTransaction Indirect(string nature, long owned, params string[] notes)
+    private static InsiderTransaction Noted(long owned, string note)
     {
-        var row = Titled(Common, owned);
+        var row = Direct(owned);
+        row.OwnershipNatureFootnoteIds = [note];
+        return row;
+    }
+
+    private static InsiderTransaction Indirect(string nature, long owned, params string[] notes) =>
+        IndirectOf(Common, nature, owned, notes);
+
+    private static InsiderTransaction IndirectOf(
+        string title,
+        string nature,
+        long owned,
+        params string[] notes
+    )
+    {
+        var row = Titled(title, owned);
         row.OwnershipNature = OwnershipNature.Indirect;
         row.NatureOfOwnership = nature;
         row.OwnershipNatureFootnoteIds = [.. notes];

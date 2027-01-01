@@ -122,6 +122,8 @@ public static class StockHolderSignalsMath
                     "insiders may report the same shares more than once, and their filings do not show whether they do",
                 FreeFloatUnavailableReason.InsidersHoldEveryShare =>
                     "insiders report at least as many shares as the company counts",
+                FreeFloatUnavailableReason.InsiderFilingsPending =>
+                    "some of the quarter's insider filings are still being read",
                 _ => null,
             };
 

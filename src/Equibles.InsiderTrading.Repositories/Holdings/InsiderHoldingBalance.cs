@@ -21,6 +21,9 @@ internal sealed class InsiderHoldingBalance
     /// <summary>The balance the first trade started from; null when the rows only state a holding.</summary>
     public long? Opening { get; init; }
 
+    /// <summary>The share class its title states where the issuer has several; else empty.</summary>
+    public string ShareClass { get; init; } = "";
+
     /// <summary>The holder the nature of ownership names; empty for a direct balance.</summary>
     public string Vehicle { get; init; } = "";
 
@@ -28,22 +31,48 @@ internal sealed class InsiderHoldingBalance
     public IReadOnlyList<string> Notes { get; init; } = [];
 
     /// <summary>The CIK of the proven record holder; null when the filing proves none.</summary>
-    public string Holder { get; set; }
+    public string Holder
+    {
+        get;
+        set
+        {
+            field = value;
+            _lane = null;
+        }
+    }
+
+    /// <summary>
+    /// Shares of an omitted balance that the same person's later filings could hold under another
+    /// name, without proof that they do.
+    /// </summary>
+    public long SharesInDoubt { get; set; }
 
     public bool IsDirect => Closing.OwnershipNature == OwnershipNature.Direct;
     public bool IsJoint => Signers.Count > 1;
 
     /// <summary>
-    /// What a later filing by the same person restates: the direct balance, or one vehicle as
-    /// stated, whatever spaces a filer leaves out. Every balance known by its notes alone shares one,
-    /// since a note's wording changes.
+    /// What a later filing by the same person restates: one class held directly or through one
+    /// vehicle. A proven holder names the vehicle however the filing words it; otherwise its stated
+    /// name does, spaces aside, or the one entity its notes name.
     /// </summary>
-    public (string Owner, bool Direct, string Vehicle) Lane =>
-        (
-            Owner,
-            IsDirect,
-            InsiderHolderNames.PointsAtNotes(Vehicle)
-                ? InsiderHoldings.NotedVehicle
-                : Vehicle.Replace(" ", "")
-        );
+    public InsiderHoldingLane Lane => _lane ??= new(Owner, ShareClass, IsDirect, Name());
+
+    // Kept until the holder changes, since naming a lane reads its notes.
+    private InsiderHoldingLane? _lane;
+
+    private string Name()
+    {
+        if (Holder != null)
+            return "=" + Holder;
+        if (IsDirect)
+            return "";
+        if (Vehicle.Length > 0 && !InsiderHolderNames.PointsAtNotes(Vehicle))
+            return Vehicle.Replace(" ", "");
+        var stated = Notes.SelectMany(InsiderHoldingNotes.StatedEntities).ToHashSet();
+        if (stated.Count == 1)
+            return stated.Single().Replace(" ", "");
+        return Vehicle.Length > 0 ? NotedVehicle : "";
+    }
+
+    private const string NotedVehicle = "NOTE";
 }

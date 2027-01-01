@@ -10,6 +10,12 @@ namespace Equibles.Holdings.BusinessLogic.Intelligence;
 /// </summary>
 public sealed class StockHolderSignalsCalculator
 {
+    /// <summary>
+    /// The <c>CalculationVersion</c> that first counted an insider holding once however many
+    /// insiders report it.
+    /// </summary>
+    public const int OneHoldingVersion = 8;
+
     /// <summary>Tenure under this many quarters is short.</summary>
     public const int MediumTenureQuarters = 4;
 

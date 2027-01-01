@@ -90,11 +90,19 @@ public static partial class InsiderHolderNames
             yield return string.Join(' ', words[1..].Append(words[0]));
     }
 
-    /// <summary>The holder a nature of ownership names: "Held by Fund II, L.P. (1)" is "FUND II LP".</summary>
-    public static string Vehicle(string natureOfOwnership) =>
-        Leading()
-            .Replace(Normalize(FootnoteMark().Replace(natureOfOwnership ?? "", "")) + " ", "")
-            .Trim();
+    /// <summary>
+    /// The holder a nature of ownership names: "Held by Fund II, L.P. (1)" is "FUND II LP". In "held
+    /// through X by Y" X holds the shares and Y an interest in X.
+    /// </summary>
+    public static string Vehicle(string natureOfOwnership)
+    {
+        var words = Normalize(FootnoteMark().Replace(natureOfOwnership ?? "", "")) + " ";
+        var leading = Leading().Match(words);
+        var vehicle = leading.Success ? words[leading.Length..].Trim() : words.Trim();
+        return leading.Success && EndsInThrough().IsMatch(leading.Value)
+            ? vehicle.Split(" BY ")[0]
+            : vehicle;
+    }
 
     /// <summary>Whether a nature of ownership only points at the footnotes.</summary>
     public static bool PointsAtNotes(string vehicle) => NotePointer().IsMatch(vehicle);
@@ -107,6 +115,12 @@ public static partial class InsiderHolderNames
             .Any(word =>
                 word.Length > 1 && !word.All(char.IsAsciiDigit) && !GenericWords.Contains(word)
             );
+
+    /// <summary>Whether a registered name is an entity's rather than a person's.</summary>
+    public static bool IsEntity(string normalizedName) => Entity().IsMatch(normalizedName);
+
+    /// <summary>Whether a vehicle is a family member's or a retirement account.</summary>
+    public static bool IsPersonal(string vehicle) => Personal().IsMatch(vehicle);
 
     /// <summary>Whether the name carries a legal form, so it is an entity's full designation.</summary>
     public static bool HasLegalForm(string name) => LegalForm().IsMatch(name);
@@ -134,6 +148,14 @@ public static partial class InsiderHolderNames
         "^((SHARES|STOCK|SECURITIES|COMMON|ARE|IS|HELD|OWNED|OWNERSHIP|DIRECTLY|INDIRECTLY|INDIRECT|BENEFICIALLY|OF RECORD) )*(BY|THROUGH|VIA)( AND THROUGH)?( THE)? "
     )]
     private static partial Regex Leading();
+
+    [GeneratedRegex("(THROUGH|VIA)( THE)? $")]
+    private static partial Regex EndsInThrough();
+
+    [GeneratedRegex(
+        @"\b(SPOUSES?|WIFE|WIFES|HUSBAND|CHILD|CHILDREN|CHILDRENS|SONS?|DAUGHTERS?|IRAS?|401K|PARENTS?|MOTHER|FATHER)\b"
+    )]
+    private static partial Regex Personal();
 
     [GeneratedRegex(@"\b(FOOT ?NOTES?|NOTES?|FN|FNS|EXPLANATION|REMARKS?)\b")]
     private static partial Regex NotePointer();

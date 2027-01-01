@@ -15,6 +15,12 @@ public sealed record StockHolderSignalsView
     public StockQuarterlyHolderSignals Current { get; init; }
     public StockQuarterlyHolderSignals Previous { get; init; }
 
+    /// <summary>
+    /// Whether <see cref="Current"/> counts an insider holding once; false while the quarter still
+    /// shows the earlier calculation, which adds up every insider's report.
+    /// </summary>
+    public bool CountsInsiderHoldingsOnce { get; init; }
+
     /// <summary>The quarter the peers were measured in; peers are kept for the newest quarters only.</summary>
     public DateOnly? PeersAsOf { get; init; }
 
