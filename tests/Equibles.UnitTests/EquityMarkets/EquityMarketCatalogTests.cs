@@ -75,7 +75,6 @@ public class EquityMarketCatalogTests
 
     [Theory]
     [InlineData("XJSE", false)]
-    [InlineData("XKLS", false)]
     [InlineData("XBKK", false)]
     [InlineData("XMEX", false)]
     [InlineData("XNZE", false)]
@@ -100,6 +99,26 @@ public class EquityMarketCatalogTests
             market.IsRegularTradingDay(new DateOnly(2026, 8, 2)).Should().Be(sunday);
             market.IsRegularTradingDay(new DateOnly(2026, 7, 31)).Should().Be(!sunday);
         }
+    }
+
+    [Fact]
+    public void BursaMalaysia_IsOpenOnItsRegularWeekAndStatesNoHours()
+    {
+        var market = EquityMarketCatalog.ByMarketIdentifierCode("XKLS");
+
+        market.AwaitsPrices.Should().BeFalse();
+        EquityMarketCatalog.CodesAwaitingPrices.Should().NotContain("XKLS");
+        EquityMarketCatalog.IssuingCountriesHomedOutsideFirds.Should().NotContain("MY");
+        market.HasSessionTimes.Should().BeFalse();
+        market.UseRegularWeekOutsideCalendar.Should().BeTrue();
+        market.IsRegularTradingDay(new DateOnly(2026, 7, 31)).Should().BeTrue();
+        market.IsRegularTradingDay(new DateOnly(2026, 8, 1)).Should().BeFalse();
+        market.IsRegularTradingDay(new DateOnly(2026, 8, 2)).Should().BeFalse();
+        // Friday ends in Kuala Lumpur at midnight, whatever time the caller allows after a stated close.
+        market
+            .LocalDailySettlement(new DateOnly(2026, 7, 31), TimeSpan.FromMinutes(30))
+            .Should()
+            .Be(new DateTime(2026, 8, 1));
     }
 
     [Fact]
@@ -182,10 +201,9 @@ public class EquityMarketCatalogTests
             );
         foreach (var market in EquityMarketCatalog.All)
         {
-            // Jakarta is already catalogued with session hours. Only the staged metadata entries
-            // that have neither a register authority nor hours carry an empty register-code list.
-            var catalogOnly =
-                market is { AwaitsPrices: true, FirdsAuthority: null, HasSessionTimes: false };
+            // Jakarta is already catalogued with session hours. Only the entries that have neither a
+            // register authority nor hours, open or not, carry an empty register-code list.
+            var catalogOnly = market is { FirdsAuthority: null, HasSessionTimes: false };
             if (catalogOnly)
                 market.FirdsVenueCodes.Should().BeEmpty();
             else
