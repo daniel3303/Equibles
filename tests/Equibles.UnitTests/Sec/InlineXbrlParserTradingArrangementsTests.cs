@@ -194,6 +194,41 @@ public class InlineXbrlParserTradingArrangementsTests
         new InlineXbrlParser().ParseTradingArrangements(html).Should().BeEmpty();
     }
 
+    [Theory]
+    [InlineData(
+        "<ix:continuation id=\"t1\">until May 2027.</ix:continuation>",
+        "Sells shares until May 2027."
+    )]
+    [InlineData("", null)]
+    [InlineData(
+        "<ix:continuation id=\"t1\">until May.</ix:continuation><ix:continuation id=\"t1\">until June.</ix:continuation>",
+        null
+    )]
+    [InlineData(
+        "<ix:continuation id=\"t1\" continuedAt=\"t1\">until May 2027.</ix:continuation>",
+        null
+    )]
+    public void Terms_split_across_the_page_are_joined_or_left_out(string rest, string terms)
+    {
+        var html =
+            DocOpen
+            + EcdNamespace
+            + "><body><ix:header><ix:resources>"
+            + Context("A", "abc:AnnLeeMember")
+            + "</ix:resources></ix:header>"
+            + Adoption("A", "Ann Lee", "August 3, 2026")
+            + "<ix:nonNumeric name=\"ecd:MtrlTermsOfTrdArrTextBlock\" contextRef=\"A\" continuedAt=\"t1\">Sells shares</ix:nonNumeric>"
+            + rest
+            + "</body></html>";
+
+        new InlineXbrlParser()
+            .ParseTradingArrangements(html)
+            .Should()
+            .ContainSingle()
+            .Which.Terms.Should()
+            .Be(terms);
+    }
+
     private static string Context(string id, string individual) =>
         $"<xbrli:context id=\"{id}\"><xbrli:entity>"
         + "<xbrli:identifier scheme=\"http://www.sec.gov/CIK\">0000000001</xbrli:identifier>"

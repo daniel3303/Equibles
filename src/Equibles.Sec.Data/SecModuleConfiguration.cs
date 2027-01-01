@@ -174,6 +174,67 @@ public class SecModuleConfiguration : Equibles.Data.IFinancialModule
                 .OnDelete(DeleteBehavior.Restrict);
             b.Property(row => row.ClosedReason).HasConversion<string>().HasMaxLength(32);
         });
+        builder.Entity<CusipHolderContinuity>(b =>
+        {
+            // The figures go with their candidate, also when an issuer merge drops it.
+            b.HasOne(row => row.Candidate)
+                .WithMany()
+                .HasForeignKey(row => row.CandidateId)
+                .OnDelete(DeleteBehavior.Cascade);
+            b.Property(row => row.CancelledShare).HasConversion<string>().HasMaxLength(16);
+            b.Property(row => row.MovedCancelledShare).HasConversion<string>().HasMaxLength(16);
+        });
+        builder.Entity<LateCusipQuarter>(b =>
+        {
+            b.HasOne(row => row.Series)
+                .WithMany()
+                .HasForeignKey(row => row.SeriesId)
+                .OnDelete(DeleteBehavior.Cascade);
+            b.Property(row => row.UntestedReason).HasConversion<string>().HasMaxLength(16);
+        });
+        builder.Entity<CusipCandidateVerdict>(b =>
+        {
+            b.HasOne(row => row.Candidate)
+                .WithMany()
+                .HasForeignKey(row => row.CandidateId)
+                .OnDelete(DeleteBehavior.Cascade);
+            b.Property(row => row.Verdict).HasConversion<string>().HasMaxLength(16);
+            b.Property(row => row.Reason).HasConversion<string>().HasMaxLength(32);
+            b.Property(row => row.ProofKind).HasConversion<string>().HasMaxLength(32);
+            b.Property(row => row.WaitsFor).HasConversion<string>().HasMaxLength(96);
+            b.Property(row => row.Bar).HasConversion<string>().HasMaxLength(16);
+            b.Property(row => row.ReasonIfShown).HasConversion<string>().HasMaxLength(32);
+            b.Property(row => row.ReasonIfNotShown).HasConversion<string>().HasMaxLength(32);
+            b.Property(row => row.RatioExplainedBy).HasConversion<string>().HasMaxLength(16);
+            b.Property(row => row.Unread).HasConversion<string>().HasMaxLength(96);
+        });
+        builder.Entity<CusipReorgExchangeEvidence>(b =>
+        {
+            b.HasOne(row => row.Issuer)
+                .WithMany()
+                .HasForeignKey(row => row.EquityIssuerId)
+                .OnDelete(DeleteBehavior.Restrict);
+            b.Property(row => row.Status).HasConversion<string>().HasMaxLength(32);
+        });
+        builder.Entity<CusipOneForOneShadow>(b =>
+        {
+            b.HasOne(row => row.Candidate)
+                .WithMany()
+                .HasForeignKey(row => row.CandidateId)
+                .OnDelete(DeleteBehavior.Cascade);
+            b.Property(row => row.BaselineVerdict).HasConversion<string>().HasMaxLength(16);
+            b.Property(row => row.BaselineReason).HasConversion<string>().HasMaxLength(32);
+            b.Property(row => row.Predecessor).HasConversion<string>().HasMaxLength(16);
+            b.Property(row => row.MarketExit).HasConversion<string>().HasMaxLength(16);
+            b.Property(row => row.OwnNumbers).HasConversion<string>().HasMaxLength(16);
+            b.Property(row => row.Solvency).HasConversion<string>().HasMaxLength(16);
+            b.Property(row => row.Holders).HasConversion<string>().HasMaxLength(16);
+            b.Property(row => row.LatePositions).HasConversion<string>().HasMaxLength(16);
+            b.Property(row => row.LateSequence).HasConversion<string>().HasMaxLength(16);
+            b.Property(row => row.Exchange).HasConversion<string>().HasMaxLength(16);
+            b.Property(row => row.Outcome).HasConversion<string>().HasMaxLength(16);
+        });
+        builder.Entity<RegistrantFilingListRead>();
         builder
             .Entity<CusipSubjectRead>()
             .Property(row => row.Status)

@@ -34,7 +34,8 @@ namespace Equibles.IntegrationTests.Sec;
 /// as a record kept after a merger does.
 /// </summary>
 [Collection(ParadeDbCollection.Name)]
-public class ArchivedReportExtractionTests(ParadeDbFixture fixture) : ParadeDbMcpTestBase(fixture)
+public partial class ArchivedReportExtractionTests(ParadeDbFixture fixture)
+    : ParadeDbMcpTestBase(fixture)
 {
     private const string Cik = "0000001801";
     private static readonly DateOnly YearStart = new(2011, 7, 1);

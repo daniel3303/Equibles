@@ -256,30 +256,7 @@ public class XbrlFactExtractionServiceExtractTests : ParadeDbMcpTestBase
             unresolved.Value.Should().Be(123m);
             unresolved.FiscalPeriod.Should().Be(originalUnresolvedPeriod);
 
-            var scopes = ServiceScopeSubstitute.Create(
-                (typeof(EquiblesFinancialDbContext), DbContext),
-                (typeof(DocumentRepository), new DocumentRepository(DbContext)),
-                (typeof(XbrlFactExtractionService), BuildSut(true)),
-                (
-                    typeof(BalanceSheetRefusalGate),
-                    new BalanceSheetRefusalGate(
-                        ServiceScopeSubstitute.Create(
-                            (typeof(EquiblesFinancialDbContext), DbContext)
-                        ),
-                        NullLogger<BalanceSheetRefusalGate>()
-                    )
-                )
-            );
-            var worker = new XbrlFactsExtractionWorker(
-                NullLogger<XbrlFactsExtractionWorker>(),
-                scopes,
-                new ErrorReporter(scopes, NullLogger<ErrorReporter>()),
-                Options.Create(new XbrlFactsExtractionOptions { BatchSize = 1 })
-            );
-            await (Task)
-                typeof(XbrlFactsExtractionWorker)
-                    .GetMethod("DoWork", BindingFlags.Instance | BindingFlags.NonPublic)!
-                    .Invoke(worker, [CancellationToken.None])!;
+            await RunWorker(BuildSut(true));
             document.XbrlFactsAttempts.Should().Be(Document.MaxXbrlFactsAttempts);
             document.XbrlFactsVersion.Should().BeLessThan(XbrlFactExtractionService.CurrentVersion);
             (await DbContext.Set<Error>().CountAsync()).Should().Be(0);
@@ -306,6 +283,79 @@ public class XbrlFactExtractionServiceExtractTests : ParadeDbMcpTestBase
         fact.FiscalYear.Should().Be(2025);
         fact.FiscalPeriod.Should().Be(SecFiscalPeriod.Q1);
         document.Issuer.FiscalYearEndMonth.Should().Be(6);
+    }
+
+    [Theory]
+    [InlineData(24, 0, 29)]
+    [InlineData(24, Document.MaxXbrlFactsAttempts, 24)]
+    [InlineData(25, 0, 29)]
+    [InlineData(25, Document.MaxXbrlFactsAttempts, 25)]
+    [InlineData(26, 0, 29)]
+    [InlineData(26, Document.MaxXbrlFactsAttempts, 26)]
+    [InlineData(27, 0, 29)]
+    [InlineData(27, Document.MaxXbrlFactsAttempts, 27)]
+    [InlineData(28, 0, 29)]
+    [InlineData(28, Document.MaxXbrlFactsAttempts, 28)]
+    public async Task Worker_MissingCover_CannotProveCommonEvenWithATerminalStamp(
+        int version,
+        int attempts,
+        int expectedVersion
+    )
+    {
+        var issuer = Equibles.TestSupport.EquityIssuerSeed.Create(Ticker: "PLAIN");
+        var filing = CoverFilingSeed.Create(issuer.Id, Accession, version);
+        filing.XbrlContent = null;
+        filing.XbrlContentId = null;
+        filing.XbrlFactsAttempts = attempts;
+        filing.XbrlFactsAttemptVersion = version;
+        DbContext.AddRange(
+            issuer,
+            filing,
+            new IssuerSecurityRegistration
+            {
+                EquityIssuerId = issuer.Id,
+                TradingSymbol = "PLAIN",
+                Title = "Common",
+                FiledDate = filing.ReportingDate,
+                AccessionNumber = Accession,
+            }
+        );
+        await DbContext.SaveChangesAsync();
+
+        await RunWorker(BuildSut());
+
+        await DbContext.Entry(filing).ReloadAsync();
+        filing.XbrlFactsVersion.Should().Be(expectedVersion);
+        filing.XbrlFactsAttempts.Should().Be(attempts);
+        var registrations = new IssuerSecurityRegistrationRepository(DbContext);
+        (await registrations.GetAll().SingleAsync()).Title.Should().Be("Common");
+        (await registrations.GetCommonTitlesReadInFull().AnyAsync()).Should().BeFalse();
+    }
+
+    private async Task RunWorker(XbrlFactExtractionService service)
+    {
+        var scopes = ServiceScopeSubstitute.Create(
+            (typeof(EquiblesFinancialDbContext), DbContext),
+            (typeof(DocumentRepository), new DocumentRepository(DbContext)),
+            (typeof(XbrlFactExtractionService), service),
+            (
+                typeof(BalanceSheetRefusalGate),
+                new BalanceSheetRefusalGate(
+                    ServiceScopeSubstitute.Create((typeof(EquiblesFinancialDbContext), DbContext)),
+                    NullLogger<BalanceSheetRefusalGate>()
+                )
+            )
+        );
+        var worker = new XbrlFactsExtractionWorker(
+            NullLogger<XbrlFactsExtractionWorker>(),
+            scopes,
+            new ErrorReporter(scopes, NullLogger<ErrorReporter>()),
+            Options.Create(new XbrlFactsExtractionOptions { BatchSize = 1 })
+        );
+        await (Task)
+            typeof(XbrlFactsExtractionWorker)
+                .GetMethod("DoWork", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .Invoke(worker, [CancellationToken.None])!;
     }
 
     private XbrlFactExtractionService BuildSut(
@@ -626,7 +676,10 @@ public class XbrlFactExtractionServiceExtractTests : ParadeDbMcpTestBase
         document.XbrlFactsVersion = XbrlFactExtractionService.CurrentVersion - 1;
         document.XbrlCalendarEvidenceFingerprint = "before";
         await DbContext.SaveChangesAsync();
-        XbrlFactExtractionService.BeginAttempt(document, "after");
+        XbrlFactExtractionService.BeginAttempt(document, "after", AttemptEntitlement.NotDue);
+        (await ExtractionAttempt.TryClaim(DbContext, document, CancellationToken.None))
+            .Should()
+            .BeTrue();
 
         await using var other = Fixture.CreateDbContext();
         await using var correction = await other.Database.BeginTransactionAsync();
@@ -650,12 +703,13 @@ public class XbrlFactExtractionServiceExtractTests : ParadeDbMcpTestBase
         (await other.Set<FinancialDimensionSetMember>().AnyAsync()).Should().BeFalse();
 
         document.XbrlFactsVersion = XbrlFactExtractionService.CurrentVersion;
-        (await EsefExtractionAttempt.TrySave(DbContext, document, limit.Token)).Should().BeFalse();
+        (await ExtractionAttempt.TrySave(DbContext, document, limit.Token)).Should().BeFalse();
         await DbContext.SaveChangesAsync();
         var saved = await other.Set<Document>().SingleAsync(d => d.Id == document.Id);
         saved.XbrlFactsVersion.Should().Be(0);
         saved.XbrlFactsAttempts.Should().Be(0);
-        saved.XbrlCalendarEvidenceFingerprint.Should().Be("before");
+        // The claim recorded the new calendar before the correction; the report is unread either way.
+        saved.XbrlCalendarEvidenceFingerprint.Should().Be("after");
         saved.ReportingForDate.Should().Be(period);
     }
 
@@ -665,7 +719,10 @@ public class XbrlFactExtractionServiceExtractTests : ParadeDbMcpTestBase
         var document = await SeedEuropeanReport(false, true);
         document.XbrlFactsVersion = XbrlFactExtractionService.CurrentVersion - 1;
         await DbContext.SaveChangesAsync();
-        XbrlFactExtractionService.BeginAttempt(document, "new-calendar");
+        XbrlFactExtractionService.BeginAttempt(document, null, AttemptEntitlement.NotDue);
+        (await ExtractionAttempt.TryClaim(DbContext, document, CancellationToken.None))
+            .Should()
+            .BeTrue();
         await using var reader = Fixture.CreateDbContext();
         await BuildSut(context: reader).Extract(document, CancellationToken.None);
         document.XbrlFactsVersion = XbrlFactExtractionService.CurrentVersion;
@@ -677,7 +734,7 @@ public class XbrlFactExtractionServiceExtractTests : ParadeDbMcpTestBase
             .Where(d => d.Id == document.Id)
             .ExecuteUpdateAsync(setters => setters.SetProperty(d => d.XbrlFactsVersion, 0));
         using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-        var pending = EsefExtractionAttempt.TrySave(DbContext, document, limit.Token);
+        var pending = ExtractionAttempt.TrySave(DbContext, document, limit.Token);
         await correction.CommitAsync(limit.Token);
         (await pending).Should().BeFalse();
         var saved = await other.Set<Document>().SingleAsync(d => d.Id == document.Id);
@@ -704,9 +761,12 @@ public class XbrlFactExtractionServiceExtractTests : ParadeDbMcpTestBase
     public async Task TrySave_OnlyUnchangedReportKeepsAttemptFingerprint(int attempts)
     {
         var document = await SeedEuropeanReport(true, true);
-        XbrlFactExtractionService.BeginAttempt(document, "current");
+        XbrlFactExtractionService.BeginAttempt(document, "current", AttemptEntitlement.NotDue);
+        (await ExtractionAttempt.TryClaim(DbContext, document, CancellationToken.None))
+            .Should()
+            .BeTrue();
         document.XbrlFactsAttempts = attempts;
-        (await EsefExtractionAttempt.TrySave(DbContext, document, CancellationToken.None))
+        (await ExtractionAttempt.TrySave(DbContext, document, CancellationToken.None))
             .Should()
             .BeTrue();
         var saved = await DbContext
@@ -718,20 +778,27 @@ public class XbrlFactExtractionServiceExtractTests : ParadeDbMcpTestBase
         saved.XbrlFactsVersion.Should().Be(0);
 
         await using var other = Fixture.CreateDbContext();
+        XbrlFactExtractionService.BeginAttempt(saved, "late", AttemptEntitlement.NotDue);
+        (await ExtractionAttempt.TryClaim(DbContext, saved, CancellationToken.None))
+            .Should()
+            .BeTrue();
         await other
             .Set<Document>()
             .Where(d => d.Id == saved.Id)
             .ExecuteUpdateAsync(setters =>
-                setters.SetProperty(d => d.XbrlContentId, saved.ContentId)
+                setters
+                    .SetProperty(d => d.XbrlContentId, saved.ContentId)
+                    .SetProperty(d => d.XbrlFactsVersion, 0)
+                    .SetProperty(d => d.XbrlFactsAttempts, 0)
             );
-        XbrlFactExtractionService.BeginAttempt(saved, "late");
         saved.XbrlFactsAttempts++;
-        (await EsefExtractionAttempt.TrySave(DbContext, saved, CancellationToken.None))
+        (await ExtractionAttempt.TrySave(DbContext, saved, CancellationToken.None))
             .Should()
             .BeFalse();
         var current = await other.Set<Document>().SingleAsync(d => d.Id == saved.Id);
-        current.XbrlFactsAttempts.Should().Be(attempts);
-        current.XbrlCalendarEvidenceFingerprint.Should().Be("current");
+        // The new capture keeps its full budget. The claim had already recorded the newer calendar, which is the company's.
+        current.XbrlFactsAttempts.Should().Be(0);
+        current.XbrlCalendarEvidenceFingerprint.Should().Be("late");
     }
 
     private async Task<Document> SeedEuropeanReport(bool json, bool proof)

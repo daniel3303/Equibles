@@ -20,6 +20,8 @@ internal static class PerShareCurrencyReplay
 
     private static readonly TimeSpan ScanTimeout = TimeSpan.FromMinutes(10);
 
+    private const string ScanTag = "Per-share currency replay";
+
     /// <summary>
     /// The day facts version 14 began to restate per-share figures. A row it restated was stored since, and no other
     /// stored trace tells it from a figure filed in that currency.
@@ -32,9 +34,44 @@ internal static class PerShareCurrencyReplay
     /// <see cref="RestatedSince"/>, or that stores the same amount for the same line and period in another currency than
     /// another report of the company does.
     /// </summary>
-    public static async Task<List<Guid>> Due(
+    public static Task<List<Guid>> Due(
         EquiblesFinancialDbContext dbContext,
         IQueryable<Document> documents,
+        CancellationToken cancellationToken
+    ) => Due(dbContext, documents, Unread(documents), ScanTag, cancellationToken);
+
+    /// <summary>
+    /// Those of <paramref name="asked"/> that <see cref="Due(EquiblesFinancialDbContext, IQueryable{Document}, CancellationToken)"/>
+    /// lists. A report is only ever compared with others of its company, so it reads no more than theirs.
+    /// </summary>
+    public static async Task<List<Guid>> DueAmong(
+        EquiblesFinancialDbContext dbContext,
+        IQueryable<Document> documents,
+        IReadOnlyCollection<Guid> asked,
+        CancellationToken cancellationToken
+    )
+    {
+        var unread = Unread(documents).Where(document => asked.Contains(document.Id));
+        var issuerIds = await unread
+            .Select(document => document.EquityIssuerId)
+            .Distinct()
+            .ToListAsync(cancellationToken);
+        return issuerIds.Count == 0
+            ? []
+            : await Due(
+                dbContext,
+                documents.Where(document => issuerIds.Contains(document.EquityIssuerId)),
+                unread,
+                AttemptEntitlementReader.QueryTag,
+                cancellationToken
+            );
+    }
+
+    private static async Task<List<Guid>> Due(
+        EquiblesFinancialDbContext dbContext,
+        IQueryable<Document> documents,
+        IQueryable<Document> candidates,
+        string tag,
         CancellationToken cancellationToken
     )
     {
@@ -42,7 +79,7 @@ internal static class PerShareCurrencyReplay
         dbContext.Database.SetCommandTimeout(ScanTimeout);
         try
         {
-            var unread = await Unread(documents)
+            var unread = await candidates
                 .Select(document => document.Id)
                 .ToHashSetAsync(cancellationToken);
             if (unread.Count == 0)
@@ -61,6 +98,7 @@ internal static class PerShareCurrencyReplay
             {
                 var facts = dbContext
                     .Set<FinancialFact>()
+                    .TagWith(tag)
                     .AsNoTracking()
                     .Where(EsefXbrlOwnership.Fact)
                     .Where(fact =>

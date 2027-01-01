@@ -28,6 +28,7 @@ public record ImportResult(
     IReadOnlyList<DateOnly> VacatedDates = null
 )
 {
+    public bool IntentionalExclusion { get; init; }
     public IReadOnlyList<string> ConflictedFilings { get; init; } = ConflictedFilings ?? [];
     public IReadOnlyList<DateOnly> VacatedDates { get; init; } = VacatedDates ?? [];
 }

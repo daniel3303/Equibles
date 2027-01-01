@@ -233,6 +233,8 @@ public class MovedSymbolTransferTests : IAsyncLifetime
         var edgar = await SeedIssuer("Quality EDGAR Solutions, LLC", "1387131", gone: "GRNY");
         var tidal = await SeedIssuer("Tidal Trust III", "1722388", lists: "GRNY");
         await Save(new EquityIssuerCusipAlias { EquityIssuerId = edgar, Cusip = "886364231" });
+        await Save(Watched(edgar, "886364231"));
+        await Save(Watched(edgar, "000001100"));
         await SeedSpan("886364231", "GRNY", new(2024, 11, 8), new(2026, 11, 23));
         await SeedReport(
             "GRNY",
@@ -251,7 +253,28 @@ public class MovedSymbolTransferTests : IAsyncLifetime
             .EquityIssuerId.Should()
             .Be(tidal);
         (await Reload(holding)).EquityIssuerId.Should().Be(tidal);
+        var watched = await read.Set<LateCusipSeries>().ToDictionaryAsync(row => row.Cusip);
+        (watched["886364231"].IsActive, watched["886364231"].IsConverted)
+            .Should()
+            .Be((false, false));
+        watched["886364231"].DecisionVersion.Should().Be(2);
+        (watched["000001100"].IsActive, watched["000001100"].DecisionVersion)
+            .Should()
+            .Be((true, 1L));
+        // The number is free for the row of the issuer it went to.
+        await Save(Watched(tidal, "886364231"));
     }
+
+    private static LateCusipSeries Watched(Guid issuerId, string cusip) =>
+        new()
+        {
+            EquityIssuerId = issuerId,
+            Cusip = cusip,
+            IsActive = true,
+            IsConverted = true,
+            LastSettledOn = new(2026, 11, 23),
+            ChainStatus = LateCusipChainStatus.Unproven,
+        };
 
     [Fact]
     public async Task Transfer_NewNumberStartsTheDayAfterTheListersLast_MovesNothing()

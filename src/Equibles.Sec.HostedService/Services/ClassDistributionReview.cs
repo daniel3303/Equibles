@@ -1,3 +1,4 @@
+using System.Diagnostics.Metrics;
 using Equibles.CommonStocks.BusinessLogic.CusipHandover;
 using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
@@ -6,15 +7,18 @@ using Equibles.Core.AutoWiring;
 using Equibles.Core.Configuration;
 using Equibles.CorporateActions.Data.Models;
 using Equibles.CorporateActions.Repositories;
+using Equibles.Data;
 using Equibles.Prices.Repositories;
 using Equibles.Sec.BusinessLogic;
 using Equibles.Sec.FinancialFacts.BusinessLogic;
+using Equibles.Sec.FinancialFacts.Data.Registrations;
 using Microsoft.EntityFrameworkCore;
 
 namespace Equibles.Sec.HostedService.Services;
 
 [Service]
 public class ClassDistributionReview(
+    EquiblesFinancialDbContext dbContext,
     CashDividendRepository dividends,
     EquityIssuerRepository issuers,
     EquityListingRepository listings,
@@ -26,11 +30,15 @@ public class ClassDistributionReview(
 )
 {
     internal const int BatchSize = 8;
+    private static readonly Meter Meter = new("Equibles.Sec");
+    private static readonly Counter<long> TitleDeferrals = Meter.CreateCounter<long>(
+        "equibles.class_distribution.bare_common.deferrals"
+    );
 
     // An unresolved event stays eligible. Continue beyond it on the next pass.
     public async Task<Guid?> Run(Guid? after, CancellationToken token)
     {
-        var candidates = await Candidates(after, null).ToListAsync(token);
+        var candidates = await Candidates(after, null, token);
         foreach (var candidate in candidates)
         {
             token.ThrowIfCancellationRequested();
@@ -98,7 +106,52 @@ public class ClassDistributionReview(
                 && row.PriceAdjustmentAppliedAmountPerShare == row.AmountPerShare
             );
 
-    private IQueryable<Candidate> Candidates(Guid? after, Guid? id)
+    // Keep every ordinary line in the third-line veto. Only the pair we act on needs affirmative
+    // proof. Read bounded pages so a run of unproven pairs cannot take up the batch.
+    private async Task<List<Candidate>> Candidates(Guid? after, Guid? id, CancellationToken token)
+    {
+        const int pageSize = 4 * BatchSize;
+        var selected = new List<Candidate>();
+        while (true)
+        {
+            var page = await CandidatePairs(after, id).Take(pageSize).ToListAsync(token);
+            var matches = await BareCommonTitle.MatchSecurities(
+                dbContext,
+                page.Where(pair => pair.OriginalNeedsProof || pair.NewNeedsProof)
+                    .Select(pair => pair.IssuerId)
+                    .Distinct()
+                    .ToList(),
+                token
+            );
+            foreach (var pair in page)
+            {
+                // Count a dividend only at the first failing leg. Only a pair that passed this
+                // check can reach the locked recheck, where its symbol may have been retired.
+                var match = pair.OriginalNeedsProof
+                    ? matches.GetValueOrDefault((pair.IssuerId, pair.OriginalSecurityId))
+                    : BareCommonTitleMatch.Active;
+                if (match == BareCommonTitleMatch.Active && pair.NewNeedsProof)
+                    match = matches.GetValueOrDefault((pair.IssuerId, pair.NewSecurityId));
+                if (match != BareCommonTitleMatch.Active)
+                {
+                    TitleDeferrals.Add(
+                        1,
+                        new KeyValuePair<string, object>("reason", match.ToString())
+                    );
+                    continue;
+                }
+
+                selected.Add(pair);
+                if (selected.Count == BatchSize)
+                    return selected;
+            }
+            if (page.Count < pageSize)
+                return selected;
+            after = page[^1].Id;
+        }
+    }
+
+    private IQueryable<Candidate> CandidatePairs(Guid? after, Guid? id)
     {
         var ordinary = listings
             .GetAll()
@@ -194,6 +247,10 @@ public class ClassDistributionReview(
                 row.Issuer.Cik,
                 before.ListingId,
                 first.ListingId,
+                original.EquitySecurityId,
+                issued.EquitySecurityId,
+                original.Security.SecurityType,
+                issued.Security.SecurityType,
                 original.Security.RegistrationTitle,
                 issued.Security.RegistrationTitle,
                 row.ExDate,
@@ -203,7 +260,7 @@ public class ClassDistributionReview(
                 first.Open,
                 first.Close
             )
-        ).Take(BatchSize);
+        );
     }
 
     private async Task Apply(
@@ -218,7 +275,7 @@ public class ClassDistributionReview(
             token
         );
         if (
-            await Candidates(null, candidate.Id).SingleOrDefaultAsync(token) != candidate
+            (await Candidates(null, candidate.Id, token)).SingleOrDefault() != candidate
             || !await filings.StillCurrent(candidate.IssuerId, candidate.ExDate, report, token)
         )
             return;
@@ -253,6 +310,10 @@ public class ClassDistributionReview(
         string Cik,
         Guid OriginalId,
         Guid NewId,
+        Guid OriginalSecurityId,
+        Guid NewSecurityId,
+        EquitySecurityKind OriginalKind,
+        EquitySecurityKind NewKind,
         string OriginalTitle,
         string NewTitle,
         DateOnly ExDate,
@@ -263,6 +324,11 @@ public class ClassDistributionReview(
         decimal Close
     )
     {
+        public bool OriginalNeedsProof =>
+            OriginalKind == EquitySecurityKind.Unknown && BareCommonTitle.Is(OriginalTitle);
+        public bool NewNeedsProof =>
+            NewKind == EquitySecurityKind.Unknown && BareCommonTitle.Is(NewTitle);
+
         // Allow intraday movement, but only near a whole-share ratio and a matching drop on the original line.
         public int? ShareCount
         {

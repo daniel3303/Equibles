@@ -4,6 +4,7 @@ using Equibles.CommonStocks.Repositories;
 using Equibles.Core.AutoWiring;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.BusinessLogic;
+using Equibles.Sec.FinancialFacts.Data.Registrations;
 using Equibles.Sec.FinancialFacts.Repositories;
 using Equibles.Sec.Repositories;
 using Equibles.Sec.Repositories.Models;
@@ -131,13 +132,12 @@ public class NCenPerShareReader(
         var lines = await issuers
             .GetListings()
             .Where(line =>
-                line.Active
-                && line.Security.EquityIssuerId == issuerId
-                && line.MarketCountryCode == "US"
+                line.Security.EquityIssuerId == issuerId && line.MarketCountryCode == "US"
             )
             .Select(line => new
             {
                 line.Id,
+                line.Active,
                 line.Ticker,
                 line.EquitySecurityId,
                 line.Security.SecurityType,
@@ -145,47 +145,96 @@ public class NCenPerShareReader(
                 line.Security.RegistrationTitle,
             })
             .ToListAsync(cancellationToken);
+        var proven = registrations
+            .GetCommonTitlesReadInFull()
+            .Where(row => row.EquityIssuerId == issuerId);
         var titles = await registrations
             .GetByIssuerId(issuerId)
-            .Select(row => new { row.TradingSymbol, row.Title })
-            .ToDictionaryAsync(row => row.TradingSymbol, row => row.Title, cancellationToken);
+            .Select(row => new
+            {
+                row.TradingSymbol,
+                row.Title,
+                ReadInFull = proven.Any(proof => proof.Id == row.Id),
+            })
+            .ToListAsync(cancellationToken);
 
-        // RegistrationType is copied to the presented security. Only the exact filed symbol
-        // can affirm a class, and separator folding must not lend that proof to a sibling.
+        // A security can have several aliases. Only the requested line's symbol can prove its
+        // bare title, and even a retired sibling can make that symbol ambiguous.
+        var bySymbol = titles.ToLookup(row =>
+            TickerNormalizer.NormalizeIdentity(row.TradingSymbol)
+        );
         var symbols = lines.ToLookup(line => TickerNormalizer.NormalizeIdentity(line.Ticker));
         var common = new HashSet<Guid>();
-        var eligible = false;
-        foreach (var line in lines)
+        var unresolved = new HashSet<Guid>();
+        Guid? requested = null;
+        var needsProof = false;
+        foreach (var line in lines.Where(line => line.Active))
         {
             var symbol = TickerNormalizer.NormalizeIdentity(line.Ticker);
             if (
                 symbol == null
-                || ContradictsCommon(line.RegistrationType)
-                || ContradictsCommon(ListedSecurityClassifier.Classify(line.RegistrationTitle))
-            )
-                continue;
-
-            var type = ListedSecurityClassifier.Classify(titles.GetValueOrDefault(symbol));
-            if (
-                ContradictsCommon(type)
-                || symbols[symbol].Any(other => other.EquitySecurityId != line.EquitySecurityId)
-            )
-                continue;
-
-            if (
-                line.SecurityType == EquitySecurityKind.ClosedEndFund
                 || line.SecurityType
-                    is EquitySecurityKind.OrdinaryShare
+                    is not (
+                        EquitySecurityKind.ClosedEndFund
+                        or EquitySecurityKind.OrdinaryShare
                         or EquitySecurityKind.Unknown
-                    && type == ListedSecurityType.CommonShares
+                    )
             )
+                continue;
+
+            var savedBare = BareCommonTitle.Is(line.RegistrationTitle);
+            var staleType = savedBare && line.RegistrationType == ListedSecurityType.Other;
+            if (
+                !staleType && ContradictsCommon(line.RegistrationType)
+                || ContradictsCommon(line.RegistrationTitle)
+            )
+                continue;
+
+            var rows = bySymbol[symbol];
+            var bare = savedBare || rows.Any(row => BareCommonTitle.Is(row.Title));
+            var shared = symbols[symbol]
+                .Any(other =>
+                    other.EquitySecurityId != line.EquitySecurityId && (other.Active || bare)
+                );
+            // "Other" can be the old classification of the saved fragment. It still vetoes
+            // this line, but cannot rule out a competing class while its title is unresolved.
+            if (bare && (staleType || shared || rows.Count() != 1 || !rows.Single().ReadInFull))
             {
-                common.Add(line.EquitySecurityId);
-                eligible |= line.Id == listingId;
+                if (!rows.Any(row => ContradictsCommon(row.Title)))
+                    unresolved.Add(line.EquitySecurityId);
+                continue;
+            }
+
+            var filed = bare
+                ? rows.Single()
+                : rows.SingleOrDefault(row => row.TradingSymbol == symbol);
+            var type = StoredRegistrationTitle.Classify(filed?.Title, filed?.ReadInFull == true);
+            if (
+                shared
+                || ContradictsCommon(type)
+                || line.SecurityType != EquitySecurityKind.ClosedEndFund
+                    && type != ListedSecurityType.CommonShares
+            )
+                continue;
+
+            common.Add(line.EquitySecurityId);
+            if (line.Id == listingId)
+            {
+                requested = line.EquitySecurityId;
+                needsProof = bare;
             }
         }
-        return eligible && common.Count == 1;
+
+        // An unresolved class cannot displace an independently identified fund, but it
+        // prevents a new match based on a bare title until the competing cover is settled.
+        return requested.HasValue
+            && common.Count == 1
+            && (!needsProof || !unresolved.Any(id => id != requested));
     }
+
+    private static bool ContradictsCommon(string title) =>
+        !BareCommonTitle.Is(title)
+        && ContradictsCommon(StoredRegistrationTitle.Classify(title, false));
 
     private static bool ContradictsCommon(ListedSecurityType type) =>
         type is not (ListedSecurityType.Unknown or ListedSecurityType.CommonShares);

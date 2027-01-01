@@ -30,6 +30,16 @@ public enum ChangeRefusal
     /// <summary>One end is a directly verified negative bank revenue figure, available for display.</summary>
     VerifiedNegativeBankRevenue = 8,
 
-    /// <summary>Annual bank revenue before interest expense is paired with revenue after interest expense.</summary>
+    /// <summary>
+    /// Two annual bank revenue figures are proven to be two measures: before interest expense, after it, or after the
+    /// loan-loss provision as well (<see cref="BankRevenueBasis"/>).
+    /// </summary>
     BankRevenueBasisChanged = 9,
+
+    /// <summary>
+    /// Nothing filed confirms that the two annual bank revenue figures are one measure, before or after interest expense:
+    /// a figure's own report contradicts both, or the bank's history holds both (<see cref="Statements.BankAnnualMeasures"/>).
+    /// It does not say that the measure changed.
+    /// </summary>
+    BankRevenueBasisUnconfirmed = 10,
 }

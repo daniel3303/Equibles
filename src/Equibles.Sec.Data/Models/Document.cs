@@ -262,6 +262,11 @@ public class Document
     public long? XbrlUncompressedSize { get; set; }
 
     /// <summary>
+    /// The uncompressed size above which the extractor passes over an envelope, stamping its version all the same.
+    /// </summary>
+    public const long MaxParseableXbrlBytes = 50 * 1024 * 1024;
+
+    /// <summary>
     /// How many times the backfill has tried (and failed to reach a terminal result) to
     /// capture this document's XBRL. The backfill stops selecting a document once this hits
     /// its retry ceiling, so a permanently-unfetchable filing can't starve the rest of the

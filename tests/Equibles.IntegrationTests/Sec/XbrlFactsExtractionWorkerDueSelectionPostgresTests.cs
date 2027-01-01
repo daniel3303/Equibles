@@ -3,6 +3,7 @@ using Equibles.IntegrationTests.Helpers;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
+using Equibles.Sec.FinancialFacts.Data.Registrations;
 using Equibles.Sec.FinancialFacts.HostedService;
 using Equibles.Sec.FinancialFacts.HostedService.Services;
 using Equibles.Sec.HostedService;
@@ -206,17 +207,19 @@ public class XbrlFactsExtractionWorkerDueSelectionPostgresTests : ParadeDbMcpTes
             .BeEquivalentTo([annual.Id, interim.Id, untyped.Id, listed.Id]);
     }
 
-    // The title test translates, and picks an 8-K no other replay reaches while its neighbours stay put.
+    // The title tests translate, and pick 8-Ks no other replay reaches while their neighbours stay put.
     [Fact]
-    public async Task SelectDueDocuments_FilingBehindAStoredRightTitle_IsDue()
+    public async Task SelectDueDocuments_FilingBehindAStoredTitleToReadAgain_IsDue()
     {
         var right = await SeedCapturedFiling("RIGHT", "0000000009-26-000001");
         var share = await SeedCapturedFiling("SHARE", "0000000010-26-000001");
+        var common = await SeedCapturedFiling("PLAIN", "0000000011-26-000001");
         foreach (
             var (document, title) in new[]
             {
                 (right, "Rights to Purchase Preferred Stock"),
                 (share, "Common Stock"),
+                (common, "COMMON"),
             }
         )
         {
@@ -241,7 +244,209 @@ public class XbrlFactsExtractionWorkerDueSelectionPostgresTests : ParadeDbMcpTes
             DbContext.Set<FinancialFact>()
         );
 
-        (await due.Select(d => d.Id).ToListAsync()).Should().Equal(right.Id);
+        (await due.Select(d => d.Id).ToListAsync()).Should().BeEquivalentTo([right.Id, common.Id]);
+    }
+
+    // Earlier readers could store only the first word of "Common Units". Exhaustion stops
+    // the replay but cannot turn that fragment into proof of a share.
+    [Theory]
+    [InlineData(24, Document.MaxXbrlFactsAttempts - 1, false, true, false)]
+    [InlineData(24, Document.MaxXbrlFactsAttempts, false, false, false)]
+    [InlineData(24, 0, true, true, false)]
+    [InlineData(25, 0, false, true, false)]
+    [InlineData(25, Document.MaxXbrlFactsAttempts - 1, true, true, false)]
+    [InlineData(25, Document.MaxXbrlFactsAttempts, true, false, false)]
+    [InlineData(26, 0, false, true, false)]
+    [InlineData(26, Document.MaxXbrlFactsAttempts - 1, true, true, false)]
+    [InlineData(26, Document.MaxXbrlFactsAttempts, true, false, false)]
+    [InlineData(27, 0, false, true, false)]
+    [InlineData(27, Document.MaxXbrlFactsAttempts - 1, true, true, false)]
+    [InlineData(27, Document.MaxXbrlFactsAttempts, true, false, false)]
+    [InlineData(28, 0, false, true, false)]
+    [InlineData(28, Document.MaxXbrlFactsAttempts - 1, true, true, false)]
+    [InlineData(28, Document.MaxXbrlFactsAttempts, true, false, false)]
+    [InlineData(29, 0, false, false, false)]
+    [InlineData(29, 0, true, false, true)]
+    [InlineData(30, 0, true, false, true)]
+    public async Task SelectDueDocuments_StoredCommonTitle_RequiresAFullReadForProof(
+        int version,
+        int attempts,
+        bool read,
+        bool due,
+        bool proven
+    )
+    {
+        var filing = await SeedCapturedFiling("PLAIN", "0000000011-26-000001");
+        filing.XbrlFactsVersion = version;
+        filing.XbrlFactsAttempts = attempts;
+        filing.XbrlFactsAttemptVersion = version;
+        var registrations = DbContext.Set<IssuerSecurityRegistration>();
+        registrations.Add(
+            new IssuerSecurityRegistration
+            {
+                EquityIssuerId = filing.EquityIssuerId,
+                TradingSymbol = "PLAIN",
+                Title = "Common",
+                FullTitleDocumentId = read ? filing.Id : null,
+                FullTitleXbrlContentId = read ? filing.XbrlContentId : null,
+                AccessionNumber = filing.AccessionNumber,
+                FiledDate = filing.ReportingDate,
+            }
+        );
+        await DbContext.SaveChangesAsync();
+
+        var selected = XbrlFactsExtractionWorker.SelectDueDocuments(
+            new DocumentRepository(DbContext),
+            DbContext.Set<FinancialFactsSyncStatus>(),
+            registrations,
+            DbContext.Set<FinancialFact>()
+        );
+        var readInFull = BareCommonTitle.ReadInFull(registrations, DbContext);
+
+        (await selected.AnyAsync(d => d.Id == filing.Id)).Should().Be(due);
+        (await readInFull.AnyAsync()).Should().Be(proven);
+    }
+
+    [Theory]
+    [InlineData("issuer")]
+    [InlineData("accession")]
+    [InlineData("no accession")]
+    [InlineData("empty accession")]
+    [InlineData("reset")]
+    [InlineData("deleted")]
+    [InlineData("replaced capture")]
+    [InlineData("no capture")]
+    [InlineData("not captured")]
+    [InlineData("standalone")]
+    [InlineData("oversized")]
+    [InlineData("european")]
+    [InlineData("no recorded capture")]
+    [InlineData("no recorded document")]
+    [InlineData("archived")]
+    public async Task ReadInFull_AnotherCurrentCopy_CannotStandInForTheDocumentThatReadTheRow(
+        string change
+    )
+    {
+        var filing = await SeedCapturedFiling("PLAIN", "0000000011-26-000001");
+        filing.XbrlFactsVersion = 29;
+        // The copy holds the same file, so neither the file nor the accession alone names the document that was read.
+        var copy = CoverFilingSeed.Create(filing.EquityIssuerId, filing.AccessionNumber, 29);
+        copy.XbrlContent = filing.XbrlContent;
+        copy.XbrlContentId = filing.XbrlContentId;
+        DbContext.Add(copy);
+        var row = new IssuerSecurityRegistration
+        {
+            EquityIssuerId = filing.EquityIssuerId,
+            TradingSymbol = "PLAIN",
+            Title = "Common",
+            FullTitleDocumentId = filing.Id,
+            FullTitleXbrlContentId = filing.XbrlContentId,
+            AccessionNumber = filing.AccessionNumber,
+            FiledDate = filing.ReportingDate,
+        };
+        DbContext.Add(row);
+        await DbContext.SaveChangesAsync();
+        var proven = BareCommonTitle.ReadInFull(
+            DbContext.Set<IssuerSecurityRegistration>(),
+            DbContext
+        );
+        (await proven.AnyAsync()).Should().BeTrue();
+
+        switch (change)
+        {
+            case "issuer":
+                var other = await SeedCapturedFiling("OTHER", filing.AccessionNumber);
+                filing.EquityIssuerId = other.EquityIssuerId;
+                break;
+            case "accession":
+                filing.AccessionNumber = "0000000011-26-000002";
+                break;
+            case "no accession":
+                row.AccessionNumber = filing.AccessionNumber = null;
+                break;
+            case "empty accession":
+                row.AccessionNumber = filing.AccessionNumber = "";
+                break;
+            case "reset":
+                filing.XbrlFactsVersion = 0;
+                break;
+            case "deleted":
+                DbContext.Remove(filing);
+                break;
+            case "replaced capture":
+                filing.XbrlContent = Capture();
+                DbContext.Add(filing.XbrlContent);
+                break;
+            case "no capture":
+                filing.XbrlContent = null;
+                break;
+            case "not captured":
+                filing.XbrlStatus = XbrlCaptureStatus.NotPresent;
+                break;
+            case "standalone":
+                filing.XbrlType = XbrlType.StandaloneXbrl;
+                break;
+            case "oversized":
+                filing.XbrlUncompressedSize = Document.MaxParseableXbrlBytes + 1;
+                break;
+            case "european":
+                filing.DocumentType = DocumentType.EsefAnnualReport;
+                break;
+            case "no recorded capture":
+                row.FullTitleXbrlContentId = null;
+                break;
+            case "no recorded document":
+                row.FullTitleDocumentId = null;
+                break;
+            case "archived":
+                DbContext.Add(
+                    new SecArchiveDocument
+                    {
+                        DocumentId = filing.Id,
+                        AccessionNumber = filing.AccessionNumber,
+                        FilingDate = filing.ReportingDate,
+                        Form = filing.DocumentType.DisplayName,
+                        FilerCik = "11",
+                    }
+                );
+                break;
+        }
+        await DbContext.SaveChangesAsync();
+
+        (await proven.AnyAsync()).Should().BeFalse();
+    }
+
+    // An older capture has no recorded type or size.
+    [Theory]
+    [InlineData(null, null)]
+    [InlineData(XbrlType.InlineIxbrl, Document.MaxParseableXbrlBytes)]
+    public async Task ReadInFull_CaptureTheReaderTakes_IsProof(XbrlType? type, long? size)
+    {
+        var filing = await SeedCapturedFiling("PLAIN", "0000000011-26-000001");
+        filing.XbrlFactsVersion = 29;
+        filing.XbrlType = type;
+        filing.XbrlUncompressedSize = size;
+        DbContext.Add(
+            new IssuerSecurityRegistration
+            {
+                EquityIssuerId = filing.EquityIssuerId,
+                TradingSymbol = "PLAIN",
+                Title = "Common",
+                FullTitleDocumentId = filing.Id,
+                FullTitleXbrlContentId = filing.XbrlContentId,
+                AccessionNumber = filing.AccessionNumber,
+                FiledDate = filing.ReportingDate,
+            }
+        );
+        await DbContext.SaveChangesAsync();
+
+        (
+            await BareCommonTitle
+                .ReadInFull(DbContext.Set<IssuerSecurityRegistration>(), DbContext)
+                .AnyAsync()
+        )
+            .Should()
+            .BeTrue();
     }
 
     [Fact]
@@ -315,6 +520,14 @@ public class XbrlFactsExtractionWorkerDueSelectionPostgresTests : ParadeDbMcpTes
         (await due.Select(d => d.Id).ToListAsync()).Should().Equal(live.Id);
     }
 
+    private static Equibles.Media.Data.Models.File Capture() =>
+        new()
+        {
+            Name = "xbrl-envelope",
+            Extension = "gz",
+            ContentType = "application/gzip",
+        };
+
     // An 8-K read at the periodic replay version is due only as a co-registrant copy.
     private async Task<Document> SeedCapturedFiling(string ticker, string accession)
     {
@@ -339,6 +552,7 @@ public class XbrlFactsExtractionWorkerDueSelectionPostgresTests : ParadeDbMcpTes
             AccessionNumber = accession,
             XbrlStatus = XbrlCaptureStatus.Captured,
             XbrlType = XbrlType.InlineIxbrl,
+            XbrlContent = Capture(),
             XbrlFactsVersion = XbrlFactExtractionService.PeriodicReplayVersion,
         };
         DbContext.Set<EquityIssuer>().Add(issuer);

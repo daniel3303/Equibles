@@ -335,8 +335,11 @@ public sealed class EquityReferenceRekeyer
             _staged.Add(new StagedRows(table, column, stage, inserted));
             return;
         }
+        var assignments = new List<string> { $"{Quote(column)} = @to" };
+        foreach (var reset in rule?.MoveResets ?? [])
+            assignments.Add($"{Quote(reset)} = DEFAULT");
         await Execute(
-            $"UPDATE {Quote(table)} SET {Quote(column)} = @to WHERE {Quote(column)} = @from",
+            $"UPDATE {Quote(table)} SET {string.Join(", ", assignments)} WHERE {Quote(column)} = @from",
             cancellationToken,
             ("to", to),
             ("from", from)

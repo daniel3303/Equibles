@@ -136,6 +136,14 @@ public class CusipHandoverConversionServiceTests : IAsyncLifetime
         change.CommonStockId.Should().Be(company.Id);
         change.Ticker.Should().Be("NEW1");
         change.ChangedCusips.Should().Contain(company.Old);
+        var series = await read.Set<LateCusipSeries>().SingleAsync();
+        (series.EquityIssuerId, series.Cusip).Should().Be((company.Id, company.Old));
+        (series.IsActive, series.IsConverted, series.DecisionVersion).Should().Be((true, true, 1L));
+        series.LastSettledOn.Should().Be(OldLast);
+        series.ChainStatus.Should().Be(LateCusipChainStatus.Complete);
+        series.ChainCusips.Should().Equal(company.New);
+        series.ChainStartsOn.Should().Equal(NewFirst);
+        series.StopsBefore.Should().Be(new DateOnly(2020, 3, 31), "nothing is read for it yet");
         await AssertASecondPassWritesNothing();
     }
 
@@ -151,6 +159,7 @@ public class CusipHandoverConversionServiceTests : IAsyncLifetime
         await using var read = Read();
         (await read.Set<EquityListingCusipEvidence>().AnyAsync()).Should().BeFalse();
         (await read.Set<EquityIssuerCusipAlias>().AnyAsync()).Should().BeFalse();
+        (await read.Set<LateCusipSeries>().AnyAsync()).Should().BeFalse();
         (await MainCusip(company)).Should().Be(company.Old);
         _published.Should().ContainSingle().Which.Cusip.Should().Be(company.Old);
         await AssertASecondPassWritesNothing();
@@ -437,6 +446,13 @@ public class CusipHandoverConversionServiceTests : IAsyncLifetime
             .Should()
             .BeEquivalentTo([company.Old, company.Middle]);
         _published.Should().ContainSingle("one company moves in one transaction");
+        var series = await read.Set<LateCusipSeries>().ToDictionaryAsync(row => row.Cusip);
+        series[company.Old].ChainCusips.Should().Equal(company.Middle, company.New);
+        series[company.Middle].ChainCusips.Should().Equal(company.New);
+        series
+            .Values.Should()
+            .HaveCount(2)
+            .And.OnlyContain(row => row.ChainStatus == LateCusipChainStatus.Complete);
         await AssertASecondPassWritesNothing();
     }
 
