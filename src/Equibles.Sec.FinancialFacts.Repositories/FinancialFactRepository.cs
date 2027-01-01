@@ -174,7 +174,12 @@ public class FinancialFactRepository : BaseRepository<FinancialFact>
             if (TryGetOperatingIncomeMistagConceptIds(out var conceptIds))
             {
                 var incomeIds = conceptIds.IncomeIds;
-                var mistagged = OperatingIncomeMistag.Ids(consolidated, GetAll(), conceptIds);
+                var mistagged = OperatingIncomeMistag.Ids(
+                    consolidated,
+                    GetAll(),
+                    conceptIds,
+                    GetPresentedCharges()
+                );
                 facts = facts.Where(f =>
                     incomeIds.Contains(f.FinancialConceptId) ? !mistagged.Contains(f.Id) : true
                 );
@@ -182,7 +187,12 @@ public class FinancialFactRepository : BaseRepository<FinancialFact>
             else
             {
                 var incomeIds = OperatingIncomeMistag.IncomeConceptIds(GetConcepts());
-                var mistagged = OperatingIncomeMistag.Ids(consolidated, GetAll(), GetConcepts());
+                var mistagged = OperatingIncomeMistag.Ids(
+                    consolidated,
+                    GetAll(),
+                    GetConcepts(),
+                    GetPresentedCharges()
+                );
                 facts = facts.Where(f =>
                     incomeIds.Contains(f.FinancialConceptId) ? !mistagged.Contains(f.Id) : true
                 );
@@ -246,8 +256,93 @@ public class FinancialFactRepository : BaseRepository<FinancialFact>
 
     private IQueryable<Guid> OperatingIncomeMistagIds(IQueryable<FinancialFact> consolidated) =>
         TryGetOperatingIncomeMistagConceptIds(out var conceptIds)
-            ? OperatingIncomeMistag.Ids(consolidated, GetAll(), conceptIds)
-            : OperatingIncomeMistag.Ids(consolidated, GetAll(), GetConcepts());
+            ? OperatingIncomeMistag.Ids(consolidated, GetAll(), conceptIds, GetPresentedCharges())
+            : OperatingIncomeMistag.Ids(
+                consolidated,
+                GetAll(),
+                GetConcepts(),
+                GetPresentedCharges()
+            );
+
+    // The columns of the filed income statements OperatingIncomeMistag may read a charge's place
+    // from, over the JSON the statements are stored as. Null where the database has no jsonb. The
+    // verdict asks for one filing's column at a time, which the issuer index serves.
+    private IQueryable<PresentedCharge> GetPresentedCharges()
+    {
+        if (DbContext == null || !DbContext.Database.IsNpgsql())
+            return null;
+        // A statement is filed with its facts, so a read as of a day needs no date of its own: the
+        // facts it must match are already left out.
+        return DbContext.Database.SqlQueryRaw<PresentedCharge>(PresentedChargesSql);
+    }
+
+    private static readonly string PresentedChargesSql = BuildPresentedChargesSql();
+
+    private static string BuildPresentedChargesSql()
+    {
+        var revenue = TagList(IfrsTags(OperatingIncomeMistag.RevenueAlias));
+        var costs = TagList(OperatingIncomeMistag.OperatingCostTags);
+        var charge = TagList(OperatingIncomeMistag.ChargeTags);
+        var pretax = TagList(OperatingIncomeMistag.PretaxTags);
+        var income = (int)ReportedStatementKind.Income;
+        var comprehensiveIncome = (int)ReportedStatementKind.ComprehensiveIncome;
+        return $"""
+            SELECT s."EquityIssuerId", s."AccessionNumber", k."PeriodStart", k."PeriodEnd", k."Currency",
+                l.revenue * k.scale AS "Revenue", l.costs * k.scale AS "Costs", l.charge * k.scale AS "Charge"
+            FROM "ReportedFinancialStatement" AS s
+            CROSS JOIN LATERAL (
+                SELECT (o.n - 1)::int AS i, o.v->>'Currency' AS "Currency", (o.v->>'Scale')::numeric AS scale,
+                    (o.v->>'PeriodEnd')::date AS "PeriodEnd",
+                    ((o.v->>'PeriodEnd')::date + 1 - make_interval(months =>
+                        substring(o.v->>'Duration' from '^([0-9]+) Months Ended$')::int))::date AS "PeriodStart"
+                FROM jsonb_array_elements(
+                    CASE jsonb_typeof(s."Payload"->'Columns') WHEN 'array' THEN s."Payload"->'Columns' END
+                ) WITH ORDINALITY AS o(v, n)
+            ) AS k
+            CROSS JOIN LATERAL (
+                SELECT max(b.a) FILTER (WHERE b.is_revenue) AS revenue,
+                    max(b.a) FILTER (WHERE b.is_between AND b.is_cost) AS costs,
+                    max(b.a) FILTER (WHERE b.is_between AND b.is_charge) AS charge,
+                    max(b.a) FILTER (WHERE b.is_pretax) AS pretax,
+                    sum(b.a) FILTER (WHERE b.is_between) AS deducted,
+                    count(*) FILTER (WHERE b.is_revenue) AS revenue_rows,
+                    count(*) FILTER (WHERE b.is_pretax) AS pretax_rows,
+                    count(*) FILTER (WHERE b.is_between AND b.is_cost) AS cost_rows,
+                    count(*) FILTER (WHERE b.is_between AND b.is_charge) AS charge_rows,
+                    count(*) FILTER (WHERE b.is_between AND b.is_total) AS total_rows,
+                    count(b.member) FILTER (WHERE b.is_between) AS member_rows
+                FROM (
+                    SELECT x.*, x.n > min(x.n) FILTER (WHERE x.is_revenue) OVER ()
+                        AND x.n < min(x.n) FILTER (WHERE x.is_pretax) OVER () AS is_between
+                    FROM (
+                        SELECT r.n, (r.v->'Values'->>k.i)::numeric AS a, (r.v->>'IsTotal')::boolean AS is_total,
+                            r.v->>'PresentationContext' AS member,
+                            r.v->>'Taxonomy' = 'ifrs-full' AND r.v->>'Concept' IN ({revenue}) AS is_revenue,
+                            r.v->>'Taxonomy' = 'ifrs-full' AND r.v->>'Concept' IN ({costs}) AS is_cost,
+                            r.v->>'Taxonomy' = 'ifrs-full' AND r.v->>'Concept' IN ({charge}) AS is_charge,
+                            r.v->>'Taxonomy' = 'ifrs-full' AND r.v->>'Concept' IN ({pretax}) AS is_pretax
+                        FROM jsonb_array_elements(
+                            CASE jsonb_typeof(s."Payload"->'Rows') WHEN 'array' THEN s."Payload"->'Rows' END
+                        ) WITH ORDINALITY AS r(v, n)
+                        WHERE NOT (r.v->>'IsAbstract')::boolean
+                    ) AS x
+                ) AS b
+            ) AS l
+            WHERE s."Kind" IN ({income}, {comprehensiveIncome})
+                AND NOT s."IsLimitedScope" AND NOT s."IsParenthetical"
+                AND l.revenue_rows = 1 AND l.pretax_rows = 1 AND l.cost_rows = 1 AND l.charge_rows = 1
+                AND l.total_rows = 0 AND l.member_rows = 0
+                AND l.revenue - l.deducted = l.pretax
+            """;
+    }
+
+    private static IEnumerable<string> IfrsTags(string alias) =>
+        FinancialConceptAliases.TryResolve(alias, out var concepts)
+            ? concepts.Where(c => c.Taxonomy == FactTaxonomy.IfrsFull).Select(c => c.Tag)
+            : [];
+
+    private static string TagList(IEnumerable<string> tags) =>
+        string.Join(", ", tags.Select(tag => $"'{tag}'"));
 
     private bool TryGetOperatingIncomeMistagConceptIds(
         out OperatingIncomeMistagConceptIds conceptIds

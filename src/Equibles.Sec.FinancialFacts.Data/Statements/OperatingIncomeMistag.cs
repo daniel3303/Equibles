@@ -28,23 +28,30 @@ namespace Equibles.Sec.FinancialFacts.Data.Statements;
 /// amortization is refused the same way: Rogers' 40-Fs tag their adjusted EBITDA
 /// ProfitLossFromOperatingActivities (FY2024: 9,617M, which is revenue of 20,604M less operating
 /// costs of 10,987M, with 4,616M of depreciation and amortization stated below it). Refused when
-/// all of these hold, again inside the same filing, consolidated, for one span and unit at a time:
+/// all of these hold, again inside the same filing, consolidated, for the fact's exact span and
+/// unit, where two sums agree only within the precision their figures declare:
 /// </para>
 /// <list type="bullet">
-/// <item>the figure is positive, and is the revenue less the operating costs the filing states, in
-/// every column that states them: agreement in one column only is a coincidence. The costs are one
-/// line, or the lines of a statement by nature of expense, net of other income (PharmaNutra FY2025:
-/// 131.687M and 2.281M less 99.756M in five lines is the 34.212M it tags, before 3.900M of
-/// depreciation);</item>
-/// <item>the filing states a depreciation and amortization charge for the fact's span;</item>
-/// <item>in a column of the filing, the figure less the charge, less every cost the filing states
-/// below it (<see cref="BelowFigureCostTags"/>) and plus every gain
-/// (<see cref="BelowFigureGainTags"/>), is its profit before tax. One column proves the tag for the
-/// others, as above: Rogers' FY2025 also holds a 69M gain under its own tag, which no stored line
-/// states, beside a FY2024 that reconciles to the unit;</item>
-/// <item>in no column does the figure reach the profit before tax without the charge. That is an
-/// operating profit whose costs already hold the depreciation, the usual IFRS case.</item>
+/// <item>the figure is positive, and is the revenue less the operating costs the filing states.
+/// The costs are one line, or the lines of a statement by nature of expense, net of other income
+/// (PharmaNutra FY2025: 131.687M and 2.281M less 99.756M in five lines is the 34.212M it tags,
+/// before 3.900M of depreciation);</item>
+/// <item>no other column of the filing states those lines and a different figure, as above;</item>
+/// <item>the filing states a depreciation and amortization charge;</item>
+/// <item>the charge is shown to stand apart from those costs, by the column's facts or by its
+/// filed income statement. Another column never stands in for this one.</item>
 /// </list>
+/// <para>
+/// The facts show it when the figure less the charge, less <see cref="BelowFigureCostTags"/> and
+/// plus <see cref="BelowFigureGainTags"/>, is the profit before tax. A concept does not say where
+/// its line stands, though, so a gain the figure already holds can pass for the charge. The facts
+/// prove nothing when the lines of uncertain place, <see cref="UnplacedTags"/> and those gains,
+/// together reach the size of the charge: only then could some of them explain the gap without it.
+/// </para>
+/// <para>
+/// The income statement shows it by its rows (<see cref="PresentedCharge"/>). Rogers' FY2025 needs
+/// this: its facts miss by a 69M gain under its own tag, which the statement prints.
+/// </para>
 /// Every reader takes this one verdict from the fact repository's consolidated reads, never its own
 /// test.
 /// </summary>
@@ -111,20 +118,42 @@ public static class OperatingIncomeMistag
         "GainsOnDisposalsOfPropertyPlantAndEquipment",
     ];
 
-    private static readonly string[] ChargeTags =
+    /// <summary>
+    /// The lines the sum above leaves out that a filing may yet state between the figure and its
+    /// profit before tax.
+    /// </summary>
+    public static readonly IReadOnlyList<string> UnplacedTags =
+    [
+        "FinanceIncomeCost",
+        "InterestExpense",
+        "OtherFinanceIncomeCost",
+        "OtherGainsLosses",
+        "OtherExpenseByFunction",
+        "GainsLossesOnDisposalsOfPropertyPlantAndEquipment",
+        "GainsLossesOnDisposalsOfNoncurrentAssets",
+        "ImpairmentLossRecognisedInProfitOrLoss",
+        "ImpairmentLossReversalOfImpairmentLossRecognisedInProfitOrLoss",
+        "ShareOfProfitLossOfAssociatesAccountedForUsingEquityMethod",
+        "ShareOfProfitLossOfAssociatesAndJointVenturesAccountedForUsingEquityMethod",
+    ];
+
+    /// <summary>The depreciation and amortization charge.</summary>
+    public static readonly IReadOnlyList<string> ChargeTags =
     [
         "DepreciationAndAmortisationExpense",
         "AdjustmentsForDepreciationAndAmortisationExpense",
     ];
 
-    private static readonly string[] PretaxTags = ["ProfitLossBeforeTax"];
+    /// <summary>The result both proofs reach.</summary>
+    public static readonly IReadOnlyList<string> PretaxTags = ["ProfitLossBeforeTax"];
 
-    // Each stated figure is rounded to the filing's unit, so a sum of them misses by a few units:
-    // half a thousandth of the figure is five units on Rogers' 9,820M.
-    private const decimal Rounding = 0.0005m;
-
-    // Below a hundredth of the figure, a charge is too close to that rounding to prove anything.
-    private const decimal LeastCharge = 0.01m;
+    private static readonly string[] BridgeTags =
+    [
+        .. PretaxTags,
+        .. BelowFigureCostTags,
+        .. BelowFigureGainTags,
+        .. UnplacedTags,
+    ];
 
     private static readonly (FactTaxonomy Taxonomy, string Tag)[] OperatingIncomePairs = Pairs([
         OperatingIncomeAlias,
@@ -170,8 +199,12 @@ public static class OperatingIncomeMistag
         PretaxTags
     );
 
-    private static readonly (FactTaxonomy Taxonomy, string Tag)[] BelowFigurePairs = IfrsPairs(
-        BelowFigureCostTags.Concat(BelowFigureGainTags)
+    private static readonly (FactTaxonomy Taxonomy, string Tag)[] BridgePairs = IfrsPairs(
+        BridgeTags
+    );
+
+    private static readonly (FactTaxonomy Taxonomy, string Tag)[] BelowFigureCostPairs = IfrsPairs(
+        BelowFigureCostTags
     );
 
     private static readonly (FactTaxonomy Taxonomy, string Tag)[] BelowFigureGainPairs = IfrsPairs(
@@ -191,8 +224,7 @@ public static class OperatingIncomeMistag
             .Concat(OperatingCostPairs)
             .Concat(NaturePairs)
             .Concat(ChargePairs)
-            .Concat(PretaxPairs)
-            .Concat(BelowFigurePairs)
+            .Concat(BridgePairs)
             .Distinct()
             .ToArray();
 
@@ -210,7 +242,8 @@ public static class OperatingIncomeMistag
     public static IQueryable<Guid> Ids(
         IQueryable<FinancialFact> consolidated,
         IQueryable<FinancialFact> all,
-        IQueryable<FinancialConcept> concepts
+        IQueryable<FinancialConcept> concepts,
+        IQueryable<PresentedCharge> presentedCharges = null
     )
     {
         return ExpenseTotalIds(consolidated, all, concepts)
@@ -221,6 +254,7 @@ public static class OperatingIncomeMistag
                     // subqueries can scan the whole table.
                     consolidated,
                     all,
+                    presentedCharges,
                     IfrsConceptIds(concepts, [IfrsOperatingIncomeTag]),
                     ConceptIds(concepts, [RevenueAlias]),
                     IfrsConceptIds(concepts, OperatingCostTags.Concat(NatureAnchorTags)),
@@ -228,8 +262,9 @@ public static class OperatingIncomeMistag
                     IfrsConceptIds(concepts, NatureCostTags.Concat(NatureIncomeTags)),
                     IfrsConceptIds(concepts, NatureIncomeTags),
                     IfrsConceptIds(concepts, ChargeTags),
+                    IfrsConceptIds(concepts, BridgeTags),
                     IfrsConceptIds(concepts, PretaxTags),
-                    IfrsConceptIds(concepts, BelowFigureCostTags.Concat(BelowFigureGainTags)),
+                    IfrsConceptIds(concepts, BelowFigureCostTags),
                     IfrsConceptIds(concepts, BelowFigureGainTags)
                 )
             );
@@ -329,7 +364,8 @@ public static class OperatingIncomeMistag
     public static IQueryable<Guid> Ids(
         IQueryable<FinancialFact> consolidated,
         IQueryable<FinancialFact> all,
-        OperatingIncomeMistagConceptIds conceptIds
+        OperatingIncomeMistagConceptIds conceptIds,
+        IQueryable<PresentedCharge> presentedCharges = null
     )
     {
         return ExpenseTotalIds(consolidated, all, conceptIds)
@@ -338,6 +374,7 @@ public static class OperatingIncomeMistag
                     consolidated,
                     all,
                     all,
+                    presentedCharges,
                     conceptIds.IfrsIncomeIds ?? [],
                     conceptIds.RevenueIds ?? [],
                     conceptIds.OperatingCostIds ?? [],
@@ -345,8 +382,9 @@ public static class OperatingIncomeMistag
                     conceptIds.NatureIds ?? [],
                     conceptIds.NatureIncomeIds ?? [],
                     conceptIds.ChargeIds ?? [],
+                    conceptIds.BridgeIds ?? [],
                     conceptIds.PretaxIds ?? [],
-                    conceptIds.BelowFigureIds ?? [],
+                    conceptIds.BelowFigureCostIds ?? [],
                     conceptIds.BelowFigureGainIds ?? []
                 )
             );
@@ -435,6 +473,7 @@ public static class OperatingIncomeMistag
         IQueryable<FinancialFact> consolidated,
         IQueryable<FinancialFact> firstProbe,
         IQueryable<FinancialFact> all,
+        IQueryable<PresentedCharge> presentedCharges,
         IEnumerable<Guid> incomeIds,
         IEnumerable<Guid> revenueIds,
         IEnumerable<Guid> costIds,
@@ -442,167 +481,233 @@ public static class OperatingIncomeMistag
         IEnumerable<Guid> natureIds,
         IEnumerable<Guid> natureIncomeIds,
         IEnumerable<Guid> chargeIds,
+        IEnumerable<Guid> bridgeIds,
         IEnumerable<Guid> pretaxIds,
-        IEnumerable<Guid> belowIds,
+        IEnumerable<Guid> belowCostIds,
         IEnumerable<Guid> belowGainIds
     )
     {
-        // Each cost line with the operating costs it stands for.
+        var facts = Stated(all);
         var costs = CostsOf(
             firstProbe.Where(k => k.DimensionsKey == "" && costIds.Contains(k.FinancialConceptId))
         );
         // Matched on one cost line's own concept: naming the set again made Postgres expect next to
         // no rows, and read every filer's for the date (9 ms a column on prod).
         var otherCosts = CostsOf(all.Where(k => k.DimensionsKey == ""));
-        // What each column's figure holds beyond its profit before tax once every other line the
-        // filing states between them is counted: the charge for a result before depreciation, and
-        // nothing for one after it.
-        var columns = all.Where(o =>
-                o.DimensionsKey == "" && incomeIds.Contains(o.FinancialConceptId)
-            )
-            .SelectMany(
-                o =>
-                    all.Where(p =>
-                        p.EquityIssuerId == o.EquityIssuerId
-                        && p.AccessionNumber == o.AccessionNumber
-                        && p.PeriodStart == o.PeriodStart
-                        && p.PeriodEnd == o.PeriodEnd
-                        && p.Unit == o.Unit
-                        && p.DimensionsKey == ""
-                        && pretaxIds.Contains(p.FinancialConceptId)
-                    ),
-                (o, p) =>
-                    new
-                    {
-                        Income = o,
-                        Unexplained = o.Value
-                            - p.Value
-                            + all.Where(l =>
-                                    l.EquityIssuerId == o.EquityIssuerId
-                                    && l.AccessionNumber == o.AccessionNumber
-                                    && l.PeriodStart == o.PeriodStart
-                                    && l.PeriodEnd == o.PeriodEnd
-                                    && l.Unit == o.Unit
-                                    && l.DimensionsKey == ""
-                                    && belowIds.Contains(l.FinancialConceptId)
-                                )
-                                .Sum(l =>
-                                    belowGainIds.Contains(l.FinancialConceptId)
-                                        ? l.Value
-                                        : -Math.Abs(l.Value)
-                                ),
-                    }
-            );
-        return consolidated
-            .Where(c => c.Value > 0 && incomeIds.Contains(c.FinancialConceptId))
+        var presented =
+            presentedCharges ?? all.Where(f => false).Select(f => new PresentedCharge());
+        return Stated(consolidated)
+            .Where(c => c.Fact.Value > 0 && incomeIds.Contains(c.Fact.FinancialConceptId))
             .Where(c =>
                 costs.Any(cost =>
-                    cost.Line.EquityIssuerId == c.EquityIssuerId
-                    && cost.Line.AccessionNumber == c.AccessionNumber
-                    && cost.Line.PeriodStart == c.PeriodStart
-                    && cost.Line.PeriodEnd == c.PeriodEnd
-                    && cost.Line.Unit == c.Unit
-                    && all.Any(r =>
-                        r.EquityIssuerId == c.EquityIssuerId
-                        && r.AccessionNumber == c.AccessionNumber
-                        && r.PeriodStart == c.PeriodStart
-                        && r.PeriodEnd == c.PeriodEnd
-                        && r.Unit == c.Unit
-                        && r.DimensionsKey == ""
-                        && revenueIds.Contains(r.FinancialConceptId)
-                        && Math.Abs(r.Value - cost.Amount - c.Value) <= c.Value * Rounding
-                        // In one column the charge alone parts the figure from the profit before
-                        // tax (1), and in none does the figure reach it without the charge (2).
-                        // Correlated on the revenue, so it runs only after the difference holds:
-                        // on the figure, Postgres ran it for every operating income.
-                        && columns
-                            .Where(x =>
-                                x.Income.EquityIssuerId == r.EquityIssuerId
-                                && x.Income.AccessionNumber == r.AccessionNumber
-                                && x.Income.Unit == r.Unit
-                            )
-                            .Max(x =>
-                                (int?)(
-                                    Math.Abs(x.Unexplained) <= Math.Abs(x.Income.Value) * Rounding
-                                        ? 2
-                                    : all.Any(charge =>
-                                        charge.EquityIssuerId == x.Income.EquityIssuerId
-                                        && charge.AccessionNumber == x.Income.AccessionNumber
-                                        && charge.PeriodStart == x.Income.PeriodStart
-                                        && charge.PeriodEnd == x.Income.PeriodEnd
-                                        && charge.Unit == x.Income.Unit
-                                        && charge.DimensionsKey == ""
-                                        && chargeIds.Contains(charge.FinancialConceptId)
-                                        && Math.Abs(charge.Value)
-                                            > Math.Abs(x.Income.Value) * LeastCharge
-                                        && Math.Abs(x.Unexplained - Math.Abs(charge.Value))
-                                            <= Math.Abs(x.Income.Value) * Rounding
-                                    )
-                                        ? 1
-                                    : 0
-                                )
-                            ) == 1
-                        // Every column of the filing that states the three lines agrees.
-                        && !all.Any(o =>
-                            o.EquityIssuerId == c.EquityIssuerId
-                            && o.AccessionNumber == c.AccessionNumber
-                            && o.DimensionsKey == ""
-                            && o.FinancialConceptId == c.FinancialConceptId
+                    cost.Line.EquityIssuerId == c.Fact.EquityIssuerId
+                    && cost.Line.AccessionNumber == c.Fact.AccessionNumber
+                    && cost.Line.PeriodStart == c.Fact.PeriodStart
+                    && cost.Line.PeriodEnd == c.Fact.PeriodEnd
+                    && cost.Line.Unit == c.Fact.Unit
+                    && facts.Any(r =>
+                        r.Fact.EquityIssuerId == c.Fact.EquityIssuerId
+                        && r.Fact.AccessionNumber == c.Fact.AccessionNumber
+                        && r.Fact.PeriodStart == c.Fact.PeriodStart
+                        && r.Fact.PeriodEnd == c.Fact.PeriodEnd
+                        && r.Fact.Unit == c.Fact.Unit
+                        && r.Fact.DimensionsKey == ""
+                        && revenueIds.Contains(r.Fact.FinancialConceptId)
+                        && Math.Abs(r.Fact.Value - cost.Amount - c.Fact.Value)
+                            <= r.HalfUnit + cost.HalfUnit + c.HalfUnit
+                        // No column of the filing states the three lines and disagrees.
+                        && !facts.Any(o =>
+                            o.Fact.EquityIssuerId == c.Fact.EquityIssuerId
+                            && o.Fact.AccessionNumber == c.Fact.AccessionNumber
+                            && o.Fact.DimensionsKey == ""
+                            && o.Fact.FinancialConceptId == c.Fact.FinancialConceptId
                             && otherCosts.Any(otherCost =>
-                                otherCost.Line.EquityIssuerId == o.EquityIssuerId
-                                && otherCost.Line.AccessionNumber == o.AccessionNumber
-                                && otherCost.Line.PeriodStart == o.PeriodStart
-                                && otherCost.Line.PeriodEnd == o.PeriodEnd
-                                && otherCost.Line.Unit == o.Unit
+                                otherCost.Line.EquityIssuerId == o.Fact.EquityIssuerId
+                                && otherCost.Line.AccessionNumber == o.Fact.AccessionNumber
+                                && otherCost.Line.PeriodStart == o.Fact.PeriodStart
+                                && otherCost.Line.PeriodEnd == o.Fact.PeriodEnd
+                                && otherCost.Line.Unit == o.Fact.Unit
                                 && otherCost.Line.FinancialConceptId == cost.Line.FinancialConceptId
-                                && all.Any(otherRevenue =>
-                                    otherRevenue.EquityIssuerId == o.EquityIssuerId
-                                    && otherRevenue.AccessionNumber == o.AccessionNumber
-                                    && otherRevenue.PeriodStart == o.PeriodStart
-                                    && otherRevenue.PeriodEnd == o.PeriodEnd
-                                    && otherRevenue.Unit == o.Unit
-                                    && otherRevenue.DimensionsKey == ""
-                                    && otherRevenue.FinancialConceptId == r.FinancialConceptId
-                                    && Math.Abs(otherRevenue.Value - otherCost.Amount - o.Value)
-                                        > Math.Abs(o.Value) * Rounding
+                                && facts.Any(otherRevenue =>
+                                    otherRevenue.Fact.EquityIssuerId == o.Fact.EquityIssuerId
+                                    && otherRevenue.Fact.AccessionNumber == o.Fact.AccessionNumber
+                                    && otherRevenue.Fact.PeriodStart == o.Fact.PeriodStart
+                                    && otherRevenue.Fact.PeriodEnd == o.Fact.PeriodEnd
+                                    && otherRevenue.Fact.Unit == o.Fact.Unit
+                                    && otherRevenue.Fact.DimensionsKey == ""
+                                    && otherRevenue.Fact.FinancialConceptId
+                                        == r.Fact.FinancialConceptId
+                                    && Math.Abs(
+                                        otherRevenue.Fact.Value - otherCost.Amount - o.Fact.Value
+                                    )
+                                        > otherRevenue.HalfUnit + otherCost.HalfUnit + o.HalfUnit
                                 )
                             )
                         )
-                    )
-                    // The filing states the charge for this span.
-                    && all.Any(charge =>
-                        charge.EquityIssuerId == c.EquityIssuerId
-                        && charge.AccessionNumber == c.AccessionNumber
-                        && charge.PeriodStart == c.PeriodStart
-                        && charge.PeriodEnd == c.PeriodEnd
-                        && charge.Unit == c.Unit
-                        && charge.DimensionsKey == ""
-                        && chargeIds.Contains(charge.FinancialConceptId)
-                        && Math.Abs(charge.Value) > c.Value * LeastCharge
+                        && facts.Any(charge =>
+                            charge.Fact.EquityIssuerId == c.Fact.EquityIssuerId
+                            && charge.Fact.AccessionNumber == c.Fact.AccessionNumber
+                            && charge.Fact.PeriodStart == c.Fact.PeriodStart
+                            && charge.Fact.PeriodEnd == c.Fact.PeriodEnd
+                            && charge.Fact.Unit == c.Fact.Unit
+                            && charge.Fact.DimensionsKey == ""
+                            && chargeIds.Contains(charge.Fact.FinancialConceptId)
+                            // A CASE: Postgres reads the statement only where the facts fall short.
+                            && (
+                                facts
+                                    .Where(l =>
+                                        l.Fact.EquityIssuerId == charge.Fact.EquityIssuerId
+                                        && l.Fact.AccessionNumber == charge.Fact.AccessionNumber
+                                        && l.Fact.PeriodStart == charge.Fact.PeriodStart
+                                        && l.Fact.PeriodEnd == charge.Fact.PeriodEnd
+                                        && l.Fact.Unit == charge.Fact.Unit
+                                        && l.Fact.DimensionsKey == ""
+                                        && bridgeIds.Contains(l.Fact.FinancialConceptId)
+                                    )
+                                    .Select(l => new
+                                    {
+                                        l.Fact.EquityIssuerId,
+                                        IsPretax = pretaxIds.Contains(l.Fact.FinancialConceptId)
+                                            ? 1
+                                            : 0,
+                                        // What the line takes from the figure on the way down.
+                                        Deducted = pretaxIds.Contains(l.Fact.FinancialConceptId)
+                                            ? l.Fact.Value
+                                        : belowCostIds.Contains(l.Fact.FinancialConceptId)
+                                            ? Math.Abs(l.Fact.Value)
+                                        : belowGainIds.Contains(l.Fact.FinancialConceptId)
+                                            ? -l.Fact.Value
+                                        : 0m,
+                                        HalfUnit = pretaxIds.Contains(l.Fact.FinancialConceptId)
+                                            ? l.HalfUnit
+                                        : belowCostIds.Contains(l.Fact.FinancialConceptId)
+                                            ? l.HalfUnit
+                                        : belowGainIds.Contains(l.Fact.FinancialConceptId)
+                                            ? l.HalfUnit
+                                        : 0m,
+                                        Unplaced = pretaxIds.Contains(l.Fact.FinancialConceptId)
+                                            ? 0m
+                                        : belowCostIds.Contains(l.Fact.FinancialConceptId) ? 0m
+                                        : Math.Abs(l.Fact.Value) + l.WidestHalfUnit,
+                                    })
+                                    .GroupBy(l => l.EquityIssuerId)
+                                    .Any(g =>
+                                        g.Sum(l => l.IsPretax) == 1
+                                        && Math.Abs(
+                                            c.Fact.Value
+                                                - Math.Abs(charge.Fact.Value)
+                                                - g.Sum(l => l.Deducted)
+                                        )
+                                            <= c.HalfUnit + charge.HalfUnit + g.Sum(l => l.HalfUnit)
+                                        // Wide enough to hold the charge, the rounding would let
+                                        // the figure reach the result with it and without it.
+                                        && Math.Abs(charge.Fact.Value)
+                                            > 2
+                                                * (
+                                                    c.HalfUnit
+                                                    + charge.HalfUnit
+                                                    + g.Sum(l => l.HalfUnit)
+                                                )
+                                        && Math.Abs(charge.Fact.Value) - charge.WidestHalfUnit
+                                            > g.Sum(l => l.Unplaced)
+                                    )
+                                    ? 1
+                                : presented.Any(p =>
+                                    p.EquityIssuerId == charge.Fact.EquityIssuerId
+                                    && p.AccessionNumber == charge.Fact.AccessionNumber
+                                    && p.PeriodStart == charge.Fact.PeriodStart
+                                    && p.PeriodEnd == charge.Fact.PeriodEnd
+                                    && p.Currency == charge.Fact.Unit
+                                    && p.Revenue == r.Fact.Value
+                                    && p.Costs == cost.Line.Value
+                                    && p.Charge == charge.Fact.Value
+                                )
+                                    ? 1
+                                : 0
+                            ) == 1
+                        )
                     )
                 )
             )
-            .Select(c => c.Id);
+            .Select(c => c.Fact.Id);
 
+        // Each cost line with the operating costs it stands for.
         IQueryable<OperatingCostLine> CostsOf(IQueryable<FinancialFact> source) =>
-            source.Select(k => new OperatingCostLine
-            {
-                Line = k,
-                Amount = natureAnchorIds.Contains(k.FinancialConceptId)
-                    ? all.Where(l =>
-                            l.EquityIssuerId == k.EquityIssuerId
-                            && l.AccessionNumber == k.AccessionNumber
-                            && l.PeriodStart == k.PeriodStart
-                            && l.PeriodEnd == k.PeriodEnd
-                            && l.Unit == k.Unit
-                            && l.DimensionsKey == ""
-                            && natureIds.Contains(l.FinancialConceptId)
-                        )
-                        .Sum(l =>
-                            natureIncomeIds.Contains(l.FinancialConceptId) ? -l.Value : l.Value
-                        )
-                    : Math.Abs(k.Value),
-            });
+            Stated(source)
+                .Select(k => new OperatingCostLine
+                {
+                    Line = k.Fact,
+                    Amount = natureAnchorIds.Contains(k.Fact.FinancialConceptId)
+                        ? facts
+                            .Where(l =>
+                                l.Fact.EquityIssuerId == k.Fact.EquityIssuerId
+                                && l.Fact.AccessionNumber == k.Fact.AccessionNumber
+                                && l.Fact.PeriodStart == k.Fact.PeriodStart
+                                && l.Fact.PeriodEnd == k.Fact.PeriodEnd
+                                && l.Fact.Unit == k.Fact.Unit
+                                && l.Fact.DimensionsKey == ""
+                                && natureIds.Contains(l.Fact.FinancialConceptId)
+                            )
+                            .Sum(l =>
+                                natureIncomeIds.Contains(l.Fact.FinancialConceptId)
+                                    ? -l.Fact.Value
+                                    : l.Fact.Value
+                            )
+                        : Math.Abs(k.Fact.Value),
+                    HalfUnit = natureAnchorIds.Contains(k.Fact.FinancialConceptId)
+                        ? facts
+                            .Where(l =>
+                                l.Fact.EquityIssuerId == k.Fact.EquityIssuerId
+                                && l.Fact.AccessionNumber == k.Fact.AccessionNumber
+                                && l.Fact.PeriodStart == k.Fact.PeriodStart
+                                && l.Fact.PeriodEnd == k.Fact.PeriodEnd
+                                && l.Fact.Unit == k.Fact.Unit
+                                && l.Fact.DimensionsKey == ""
+                                && natureIds.Contains(l.Fact.FinancialConceptId)
+                            )
+                            .Sum(l => l.HalfUnit)
+                        : k.HalfUnit,
+                });
+    }
+
+    /// <summary>
+    /// Each fact with half the last place it is stated to, as <see cref="CostSign.HalfUnit"/> reads
+    /// its decimals. Where they are unknown, that method infers a unit from the trailing zeros,
+    /// which is a guess: here it only widens what may explain a figure away
+    /// (<see cref="StatedFact.WidestHalfUnit"/>), and never lets two sums agree.
+    /// </summary>
+    private static IQueryable<StatedFact> Stated(IQueryable<FinancialFact> facts) =>
+        facts.Select(f => new StatedFact
+        {
+            Fact = f,
+            HalfUnit =
+                f.Decimals == null ? 0m
+                : f.Decimals.Value >= 28 ? 0m
+                : f.Decimals.Value < -27 ? 0m
+                : 0.5m * (decimal)Math.Pow(10.0, -(double)f.Decimals.Value),
+            WidestHalfUnit =
+                f.Decimals == null
+                    ? (
+                        f.Value % 1_000_000m == 0m ? 500_000m
+                        : f.Value % 100_000m == 0m ? 50_000m
+                        : f.Value % 10_000m == 0m ? 5_000m
+                        : f.Value % 1_000m == 0m ? 500m
+                        : f.Value % 100m == 0m ? 50m
+                        : f.Value % 10m == 0m ? 5m
+                        : 0.5m
+                    )
+                : f.Decimals.Value >= 28 ? 0m
+                : f.Decimals.Value < -27 ? 0m
+                : 0.5m * (decimal)Math.Pow(10.0, -(double)f.Decimals.Value),
+        });
+
+    private sealed class StatedFact
+    {
+        public FinancialFact Fact { get; init; }
+
+        public decimal HalfUnit { get; init; }
+
+        public decimal WidestHalfUnit { get; init; }
     }
 
     private sealed class OperatingCostLine
@@ -610,6 +715,8 @@ public static class OperatingIncomeMistag
         public FinancialFact Line { get; init; }
 
         public decimal Amount { get; init; }
+
+        public decimal HalfUnit { get; init; }
     }
 
     /// <summary>
@@ -642,8 +749,9 @@ public static class OperatingIncomeMistag
         var natureIds = ResolvePairs(NaturePairs, snapshot, idSelector);
         var natureIncomeIds = ResolvePairs(NatureIncomePairs, snapshot, idSelector);
         var chargeIds = ResolvePairs(ChargePairs, snapshot, idSelector);
+        var bridgeIds = ResolvePairs(BridgePairs, snapshot, idSelector);
         var pretaxIds = ResolvePairs(PretaxPairs, snapshot, idSelector);
-        var belowFigureIds = ResolvePairs(BelowFigurePairs, snapshot, idSelector);
+        var belowFigureCostIds = ResolvePairs(BelowFigureCostPairs, snapshot, idSelector);
         var belowFigureGainIds = ResolvePairs(BelowFigureGainPairs, snapshot, idSelector);
         if (
             incomeIds.Length != OperatingIncomePairs.Length
@@ -656,8 +764,9 @@ public static class OperatingIncomeMistag
             || natureIds.Length != NaturePairs.Length
             || natureIncomeIds.Length != NatureIncomePairs.Length
             || chargeIds.Length != ChargePairs.Length
+            || bridgeIds.Length != BridgePairs.Length
             || pretaxIds.Length != PretaxPairs.Length
-            || belowFigureIds.Length != BelowFigurePairs.Length
+            || belowFigureCostIds.Length != BelowFigureCostPairs.Length
             || belowFigureGainIds.Length != BelowFigureGainPairs.Length
         )
         {
@@ -676,8 +785,9 @@ public static class OperatingIncomeMistag
             natureIds,
             natureIncomeIds,
             chargeIds,
+            bridgeIds,
             pretaxIds,
-            belowFigureIds,
+            belowFigureCostIds,
             belowFigureGainIds
         );
         return true;

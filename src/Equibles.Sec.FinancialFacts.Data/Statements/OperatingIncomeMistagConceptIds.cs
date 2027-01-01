@@ -16,7 +16,8 @@ public readonly record struct OperatingIncomeMistagConceptIds(
     Guid[] NatureIds,
     Guid[] NatureIncomeIds,
     Guid[] ChargeIds,
+    Guid[] BridgeIds,
     Guid[] PretaxIds,
-    Guid[] BelowFigureIds,
+    Guid[] BelowFigureCostIds,
     Guid[] BelowFigureGainIds
 );
