@@ -2132,9 +2132,7 @@ public class FinancialFactsTools
 
     // Null where the year has no interest expense, so that its total is both, and for anything but a bank's year.
     private static string MeasureLabel(BankAnnualMeasures measures, FinancialFact row) =>
-        measures == null
-        || row.FiscalPeriod != SecFiscalPeriod.FullYear
-        || measures.IsEither(row)
+        measures == null || row.FiscalPeriod != SecFiscalPeriod.FullYear || measures.IsEither(row)
             ? null
             : measures.BasisOf(row) switch
             {
