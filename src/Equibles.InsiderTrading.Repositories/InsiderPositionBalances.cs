@@ -159,9 +159,9 @@ public static class InsiderPositionBalances
         ref int undecided
     )
     {
-        var byDay = InsiderFilingOrder.Of(rows).Rows;
+        var byDay = InsiderFilingOrder.ByDay(rows);
         var ordered = byDay.ToArray();
-        foreach (var cited in byDay.GroupBy(AllFootnotes).ToList())
+        foreach (var cited in byDay.GroupBy(InsiderFilingOrder.SetOf).ToList())
         {
             var own = InsiderFilingOrder.Of(cited);
             if (own.IsUndecided)
@@ -182,19 +182,11 @@ public static class InsiderPositionBalances
         ref int undecided
     )
     {
-        var all = rows.ToList();
-        if (all.Select(AllFootnotes).Distinct().Skip(1).Any())
-            return null;
-        var order = InsiderFilingOrder.Of(all);
+        var order = InsiderFilingOrder.Of(rows);
         if (order.IsUndecided)
             undecided++;
         return order.FollowsForm ? order.Rows : null;
     }
-
-    private static string AllFootnotes(InsiderTransaction row) =>
-        FootnoteKey(row)
-        + "|"
-        + string.Join(',', (row.BalanceFootnoteIds ?? []).Order(StringComparer.Ordinal));
 
     // "By Trust" and "Trust" are one holder on any rows; "Trust (1)" and "Trust (2)" are two in the
     // filing that numbers them.
