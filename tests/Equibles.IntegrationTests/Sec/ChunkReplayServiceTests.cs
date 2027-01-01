@@ -670,6 +670,54 @@ public class ChunkReplayServiceTests : ParadeDbMcpTestBase
         stored.ChunkReplayAwaitingEmbeddingAt.Should().BeNull();
     }
 
+    // A host may take away only some of them, or be halfway through taking all.
+    [Fact]
+    public async Task Replay_OnePassageRemovedBeforeTheClaim_IsNotGivenBack()
+    {
+        var document = await Seed();
+        var kept = (await Chunks(document.Id))[0].Id;
+        var watch = new BeforeClaim(() => RemovePassages(document.Id, from: 1));
+        await using var context = Fixture.CreateDbContext(options =>
+            options.AddInterceptors(watch)
+        );
+
+        var cycle = await Service(context).Replay(Plenty, CancellationToken.None);
+
+        cycle.Compared.Should().Be(1);
+        cycle.LeftToOthers.Should().Equal(document.Id);
+        cycle.ChunksWritten.Should().Be(0);
+        (await Chunks(document.Id)).Select(chunk => chunk.Id).Should().Equal(kept);
+        var stored = await Reload(document.Id);
+        stored.ChunkerVersion.Should().Be(0);
+        stored.ChunkReplayAwaitingEmbeddingAt.Should().BeNull();
+    }
+
+    // The removal has not committed when the replay claims the document, so the passage still reads
+    // as stored.
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    public async Task Replay_PassagesBeingRemovedAtTheClaim_AreLeftToTheRemoval(int from)
+    {
+        var document = await Seed();
+        await using var remover = Fixture.CreateDbContext();
+        await using var removal = await remover.Database.BeginTransactionAsync();
+        var watch = new BeforeClaim(() => RemovePassages(document.Id, from, remover));
+        await using var context = Fixture.CreateDbContext(options =>
+            options.AddInterceptors(watch)
+        );
+        using var patience = new CancellationTokenSource(TimeSpan.FromMinutes(1));
+
+        var cycle = await Service(context).Replay(Plenty, patience.Token);
+        await removal.CommitAsync();
+
+        cycle.LeftToOthers.Should().Equal(document.Id);
+        cycle.ChunksWritten.Should().Be(0);
+        cycle.WithoutPassages.Should().Be(0);
+        (await Chunks(document.Id)).Should().HaveCount(from);
+        (await Reload(document.Id)).ChunkerVersion.Should().Be(0);
+    }
+
     // The embedding lane's walk may pass a chunk it could not embed; the document still waits.
     [Fact]
     public async Task Replay_EmbeddingWalkPassedAnUnembeddedPassage_StillCountsItsDocument()
@@ -1125,12 +1173,16 @@ public class ChunkReplayServiceTests : ParadeDbMcpTestBase
             ),
         ];
 
-    private async Task RemovePassages(Guid documentId)
+    private async Task RemovePassages(
+        Guid documentId,
+        int from = 0,
+        EquiblesFinancialDbContext remover = null
+    )
     {
-        await using var writer = Fixture.CreateDbContext();
-        await writer
+        await using var writer = remover == null ? Fixture.CreateDbContext() : null;
+        await (remover ?? writer)
             .Set<Chunk>()
-            .Where(chunk => chunk.DocumentId == documentId)
+            .Where(chunk => chunk.DocumentId == documentId && chunk.Index >= from)
             .ExecuteDeleteAsync();
     }
 

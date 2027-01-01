@@ -7,6 +7,8 @@ namespace Equibles.Sec.HostedService.Configuration;
 /// </summary>
 public class ChunkReplayOptions
 {
+    public const string SectionName = "ChunkReplay";
+
     public bool Enabled { get; set; } = true;
 
     public int IntervalMinutes { get; set; } = 5;

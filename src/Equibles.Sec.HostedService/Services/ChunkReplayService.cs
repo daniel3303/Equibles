@@ -300,21 +300,38 @@ public class ChunkReplayService(
                 .GetAll()
                 .Where(chunk => chunk.DocumentId == documentId)
                 .OrderBy(chunk => chunk.Index)
-                .Select(chunk => new ChunkInfo(
-                    chunk.StartPosition,
-                    chunk.EndPosition,
-                    chunk.StartLineNumber,
-                    chunk.Content
-                ))
+                .Select(chunk => new
+                {
+                    chunk.Id,
+                    Passage = new ChunkInfo(
+                        chunk.StartPosition,
+                        chunk.EndPosition,
+                        chunk.StartLineNumber,
+                        chunk.Content
+                    ),
+                })
                 .ToListAsync(cancellationToken);
+            var storedIds = stored.Select(chunk => chunk.Id).ToList();
             if (stored.Count == 0)
             {
                 documentRepository.ClearChangeTracker();
-                await Settle(documentId, contentId, null, false, cycle, attempt, cancellationToken);
+                await Settle(
+                    documentId,
+                    contentId,
+                    storedIds,
+                    null,
+                    false,
+                    cycle,
+                    attempt,
+                    cancellationToken
+                );
                 return true;
             }
 
-            var comparison = await documentProcessor.CompareChunks(document, stored);
+            var comparison = await documentProcessor.CompareChunks(
+                document,
+                stored.Select(chunk => chunk.Passage).ToList()
+            );
             documentRepository.ClearChangeTracker();
             cycle.Compared++;
             cycle.PassagesCompared += Math.Max(stored.Count, comparison.Passages.Count);
@@ -342,6 +359,7 @@ public class ChunkReplayService(
             await Settle(
                 documentId,
                 contentId,
+                storedIds,
                 comparison,
                 replaces,
                 cycle,
@@ -381,6 +399,7 @@ public class ChunkReplayService(
     private async Task Settle(
         Guid documentId,
         Guid contentId,
+        IReadOnlyCollection<Guid> storedIds,
         ChunkComparison comparison,
         bool replaces,
         ChunkReplayCycle cycle,
@@ -407,11 +426,14 @@ public class ChunkReplayService(
 
         if (comparison == null || replaces)
         {
-            // Asked in a statement of its own, begun with the lock held: the one that took the lock may
-            // have begun before a removal committed.
-            var hasPassages = await chunkRepository
-                .GetAll()
-                .AnyAsync(chunk => chunk.DocumentId == documentId, cancellationToken);
+            // Asked in statements of their own, begun with the lock held: the one that took the lock
+            // may have begun before a removal committed.
+            var current = await chunkRepository.LockByDocument(documentId, cancellationToken);
+            var hasPassages =
+                current.Count > 0
+                || await chunkRepository
+                    .GetAll()
+                    .AnyAsync(chunk => chunk.DocumentId == documentId, cancellationToken);
             if (!hasPassages)
             {
                 await documentProcessor.KeepChunks(document, Document.CurrentChunkerVersion);
@@ -420,7 +442,9 @@ public class ChunkReplayService(
                 cycle.WithoutPassages++;
                 return;
             }
-            if (comparison == null)
+            // Today's passages cover the whole text, so they would give back one that was removed, or
+            // is being removed, since the stored ones were compared.
+            if (comparison == null || !current.ToHashSet().SetEquals(storedIds))
             {
                 cycle.LeftToOthers.Add(documentId);
                 return;

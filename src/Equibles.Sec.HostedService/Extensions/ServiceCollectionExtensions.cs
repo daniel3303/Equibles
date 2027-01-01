@@ -4,6 +4,7 @@ using Equibles.Core.AutoWiring;
 using Equibles.Integrations.Sec.Contracts;
 using Equibles.Integrations.XbrlFilings;
 using Equibles.Sec.FinancialFacts.BusinessLogic.CusipHandover;
+using Equibles.Sec.HostedService.Configuration;
 using Equibles.Sec.HostedService.Contracts;
 using Equibles.Sec.HostedService.Services;
 using Microsoft.Extensions.DependencyInjection;
@@ -59,6 +60,7 @@ public static class ServiceCollectionExtensions
         services.AddScoped<InsiderTradingPlanReadService>();
         services.AddScoped<ChunkTickerConvergenceService>();
         services.AddScoped<ChunkReplayService>();
+        services.AddOptions<ChunkReplayOptions>().BindConfiguration(ChunkReplayOptions.SectionName);
         services.AddScoped<IDocumentScraper, DocumentScraper>();
         services.AddScoped<IFilingDiscoveryService, FilingDiscoveryService>();
         // Primary IWebsiteSource (consumed by the CommonStocks website discovery
