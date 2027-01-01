@@ -53,6 +53,7 @@ public class UnrecordedCusipRuleTests
             return;
         (found[0].IsStated, found[0].IsContinued).Should().Be((true, false));
         found[0].NextCusip.Should().BeNull();
+        found[0].Chain.Should().BeEmpty();
         found[0].QuarterBefore.Should().Be(new DateOnly(2020, 12, 31));
         found[0].QuarterAfter.Should().Be(new DateOnly(2021, 3, 31));
         found[0].ComparedCusips.Should().Equal(Main);
@@ -89,6 +90,9 @@ public class UnrecordedCusipRuleTests
         found.NextStartsOn.Should().Be(new DateOnly(2024, 10, 2));
         found.NextCusipAtQuarterAfter.Should().Be(Main);
         found.ComparedCusips.Should().Equal(Main);
+        found
+            .Chain.Should()
+            .Equal(new(Middle, new(2024, 10, 2)), new ChainedCusip(Main, new(2024, 11, 20)));
     }
 
     [Fact]
@@ -109,7 +113,10 @@ public class UnrecordedCusipRuleTests
         _spans[0] = new(Main, "CO", new(2025, 10, 1), new(2026, 11, 30));
         _spans.Add(new(Middle, "CO", new(2024, 10, 2), new(2025, 9, 30)));
 
-        Find().Single(row => row.Cusip == Old).ComparedCusips.Should().Equal(Middle);
+        var found = Find().Single(row => row.Cusip == Old);
+
+        found.ComparedCusips.Should().Equal(Middle);
+        found.Chain.Select(next => next.Cusip).Should().Equal(Middle, Main);
     }
 
     [Fact]

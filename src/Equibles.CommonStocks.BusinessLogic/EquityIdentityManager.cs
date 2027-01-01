@@ -707,7 +707,7 @@ public partial class EquityIdentityManager
             if (promotesOwnAlias)
             {
                 foreach (var alias in claims.Aliases)
-                    _commonStockRepository.DeleteCusipAlias(alias);
+                    await RemoveCusipAlias(alias);
             }
             await StageRetiredCusip(commonStock, previousCusip);
         }
@@ -716,6 +716,9 @@ public partial class EquityIdentityManager
         if (releasedHolder != null)
             releasedHolder.Cusip = null;
         UsEquityDirectory.MainLine(commonStock).Security.Cusip = normalizedCusip;
+        if (normalizedCusip != null)
+            await EndLateSeries(commonStock.Id, normalizedCusip);
+        await AdvanceOwnLateSeries(commonStock.Id);
 
         var resolvedBefore = await ResolveCusips(commonStock.Id);
         await _commonStockRepository.SaveChanges();
@@ -1137,7 +1140,7 @@ public partial class EquityIdentityManager
         if (previousCusip == null)
         {
             foreach (var alias in promotedAliases)
-                _commonStockRepository.DeleteCusipAlias(alias);
+                await RemoveCusipAlias(alias);
             foreach (var listing in promotedListings)
                 _commonStockRepository.DeleteListedCusip(listing);
             return true;
@@ -1176,11 +1179,11 @@ public partial class EquityIdentityManager
             return false;
 
         foreach (var alias in promotedAliases)
-            _commonStockRepository.DeleteCusipAlias(alias);
+            await RemoveCusipAlias(alias);
         foreach (var listing in promotedListings)
             _commonStockRepository.DeleteListedCusip(listing);
         foreach (var alias in claims.Aliases)
-            _commonStockRepository.DeleteCusipAlias(alias);
+            await RemoveCusipAlias(alias);
         if (claims.Listings.Count == 0)
         {
             _commonStockRepository.AddListedCusip(

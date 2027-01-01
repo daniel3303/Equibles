@@ -48,6 +48,13 @@ public class HoldingsArchiveCoverageService(
             .FirstOrDefault();
         if (latest == null || latest.End < minReportDate)
             return null;
+        if (await rescans.IsReplayBatchUnread(DateTime.UtcNow, cancellationToken))
+        {
+            logger.LogInformation(
+                "13F source coverage waits for what a CUSIP replay batch converted"
+            );
+            return null;
+        }
         if (await CurrentUntil(cancellationToken) is { } due)
         {
             logger.LogInformation(
@@ -56,9 +63,15 @@ public class HoldingsArchiveCoverageService(
             );
             return due;
         }
-        await processed.QueueCoverageAudit(cancellationToken);
+        var queued = await processed.QueueCoverageAudit(cancellationToken) != 0;
         using var archive = await dataSets.DownloadDataSet(latest.Name, cancellationToken);
-        await Audit(archive, minReportDate, cancellationToken);
+        if (!await Audit(archive, minReportDate, cancellationToken))
+        {
+            // The marker shows on every issuer, for as long as the batch would keep the audit waiting.
+            if (queued)
+                await processed.WithdrawCoverageAudit(cancellationToken);
+            return null;
+        }
         await processed.CompleteCoverageAudit(cancellationToken);
         return null;
     }
@@ -85,13 +98,18 @@ public class HoldingsArchiveCoverageService(
         return at + AuditInterval;
     }
 
-    internal async Task Audit(
+    // Returns false, having judged nothing, when a replay batch began before the numbers were read.
+    internal async Task<bool> Audit(
         ZipArchive archive,
         DateOnly minReportDate,
         CancellationToken cancellationToken
     )
     {
         var context = await importer.ReadCoverageContext(archive, minReportDate, cancellationToken);
+        // Asked again once the numbers are mapped: one the batch converted has no scan to queue its
+        // filings yet, and each would be recorded as missing and withheld for every issuer.
+        if (await rescans.IsReplayBatchUnread(DateTime.UtcNow, cancellationToken))
+            return false;
         var dated = context
             .Submissions.Values.Where(row =>
                 TryParseDateOnly(row.PeriodOfReport, out var date)
@@ -141,6 +159,12 @@ public class HoldingsArchiveCoverageService(
             .Where(row => row.ResolvedAt == null)
             .Select(row => row.AccessionNumber)
             .ToHashSetAsync(cancellationToken);
+        var applied = await LateCoverage.Load(
+            holdings,
+            selected.Keys,
+            importer.EnforcesLatePositions,
+            cancellationToken
+        );
         var additions = await ReadAdditionKeys(context, selected, cancellationToken);
         var expected = new Dictionary<PositionKey, HashSet<string>>();
         var expectedShares = new Dictionary<PositionKey, decimal?>();
@@ -232,6 +256,39 @@ public class HoldingsArchiveCoverageService(
                 var matches = cusips
                     .SelectMany(cusip => actual[(key.Issuer, cusip, key.Shares, key.Option)])
                     .ToList();
+                var decisions = applied[accession]
+                    .Where(p =>
+                        key.ListedTicker == null
+                        && key.Shares == ShareType.Shares
+                        && key.Option == null
+                        && p.Issuer == key.Issuer
+                        && p.Report == reportDate
+                    )
+                    .ToList();
+                if (decisions.Count > 0)
+                {
+                    if (
+                        !cusips.SetEquals(decisions.Select(p => p.Cusip))
+                        || expectedShares[key] != decisions.Sum(p => (decimal)p.Raw)
+                    )
+                        complete = false;
+                    var active = decisions.Where(p => !p.Superseded).ToList();
+                    var published = active.Sum(p => p.Published);
+                    if (published == 0)
+                    {
+                        if (matches.Any(h => h.AccessionNumber == accession))
+                            complete = false;
+                        continue;
+                    }
+                    if (
+                        matches.Count == 1
+                        && (
+                            matches[0].Shares != published
+                            || !active.Any(p => p.Stored == matches[0].Cusip)
+                        )
+                    )
+                        complete = false;
+                }
                 if (matches.Count > 1 || (matches.Count == 1 && !matched.Add(matches[0].Id)))
                     ambiguous = true;
                 if (matches.Count != 1)
@@ -240,7 +297,11 @@ public class HoldingsArchiveCoverageService(
                     // A later filing rollup cannot certify that its positions replaced the old
                     // book. Preserve source-side quantity repairs, but require current provenance.
                     complete = false;
-                else if (cusips.Count > 1 && matches[0].Shares != expectedShares[key])
+                else if (
+                    decisions.Count == 0
+                    && cusips.Count > 1
+                    && matches[0].Shares != expectedShares[key]
+                )
                     // Presence of just one source leg does not prove that the importer combined
                     // the group. Unknown or altered counts remain pending for investigation.
                     complete = false;
@@ -319,6 +380,7 @@ public class HoldingsArchiveCoverageService(
                 $"13F source coverage remains incomplete: {ambiguousFilings} filing(s) have "
                     + "ambiguous retained security identities and require identity reconciliation before replay."
             );
+        return true;
     }
 
     private readonly record struct PositionKey(

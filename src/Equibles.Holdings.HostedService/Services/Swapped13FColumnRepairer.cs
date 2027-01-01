@@ -49,10 +49,7 @@ internal static class Swapped13FColumnRepairer
         Action<BufferedHoldingRow> revalue
     )
     {
-        var swappedRows = rows.Where(row =>
-                HasBothColumns(row) && Classify(row, filingBasisPrice) != Fit.AsFiled
-            )
-            .ToList();
+        var swappedRows = rows.Where(row => NeedsSwap(row, filingBasisPrice)).ToList();
         foreach (var row in swappedRows)
         {
             // The share column holds whole dollars whatever the filing's era: the detection read
@@ -65,6 +62,11 @@ internal static class Swapped13FColumnRepairer
         }
         return swappedRows.Count;
     }
+
+    internal static bool NeedsSwap(
+        BufferedHoldingRow row,
+        Func<InstitutionalHolding, decimal?> filingBasisPrice
+    ) => HasBothColumns(row) && Classify(row, filingBasisPrice) != Fit.AsFiled;
 
     private enum Fit
     {

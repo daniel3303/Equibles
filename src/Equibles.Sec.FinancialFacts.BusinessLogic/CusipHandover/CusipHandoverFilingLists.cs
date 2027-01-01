@@ -38,11 +38,26 @@ public class CusipHandoverFilingLists
         "485",
     ];
 
-    private readonly ISecEdgarClient _secEdgarClient;
+    private static readonly string[] PeriodicForms =
+    [
+        "10-K",
+        "10-KT",
+        "10-Q",
+        "20-F",
+        "40-F",
+        "N-CSR",
+        "N-CSRS",
+    ];
 
-    public CusipHandoverFilingLists(ISecEdgarClient secEdgarClient)
+    private static readonly string[] SuccessionForms = ["8-K12B", "8-K12G3"];
+
+    private readonly ISecEdgarClient _secEdgarClient;
+    private readonly TimeProvider _timeProvider;
+
+    public CusipHandoverFilingLists(ISecEdgarClient secEdgarClient, TimeProvider timeProvider)
     {
         _secEdgarClient = secEdgarClient;
+        _timeProvider = timeProvider;
     }
 
     public async Task<BankruptcyListRead> ReadBankruptcies(
@@ -51,7 +66,7 @@ public class CusipHandoverFilingLists
     )
     {
         // Taken before the reads: a filing made during them is not covered.
-        var through = DateOnly.FromDateTime(DateTime.UtcNow).AddDays(-1);
+        var through = DateOnly.FromDateTime(_timeProvider.GetUtcNow().UtcDateTime).AddDays(-1);
         var dates = new List<DateOnly>();
         foreach (var cik in ciks)
         {
@@ -77,6 +92,33 @@ public class CusipHandoverFilingLists
         }
         return new(ciks, first);
     }
+
+    /// <summary>One registrant's list, read back to its first filing.</summary>
+    public async Task<RegistrantFilingList> ReadWhole(string cik)
+    {
+        // Taken before the read: a filing made during it is not covered.
+        var through = DateOnly.FromDateTime(_timeProvider.GetUtcNow().UtcDateTime).AddDays(-1);
+        var filings = await _secEdgarClient.GetCompanyFilings(cik);
+        IReadOnlyCollection<DateOnly> Dates(Func<FilingData, bool> filter) =>
+            filings.Where(filter).Select(filing => filing.FilingDate).Distinct().Order().ToList();
+        return new(
+            cik,
+            DateOnly.MinValue,
+            through,
+            Dates(IsCurrentReport),
+            Dates(filing => IsCurrentReport(filing) && ReportsBankruptcy(filing)),
+            Dates(filing => SuccessionForms.Contains(filing.Form)),
+            Dates(filing => StartsWith(filing, "25") || StartsWith(filing, "15-")),
+            filings
+                .Where(filing => PeriodicForms.Contains(filing.Form?.Split('/')[0]))
+                .Min(filing => (DateOnly?)filing.FilingDate)
+        );
+    }
+
+    private static bool IsCurrentReport(FilingData filing) => StartsWith(filing, "8-K");
+
+    private static bool StartsWith(FilingData filing, string form) =>
+        filing.Form?.StartsWith(form, StringComparison.Ordinal) == true;
 
     private static bool ReportsBankruptcy(FilingData filing) =>
         (filing.Items ?? string.Empty)

@@ -1,0 +1,3 @@
+### Added
+
+- Check 13F positions still reported under a former CUSIP (`LateCusipRule`) and store the quarterly results in `LateCusipQuarter`. When reported prices cluster away from the issuer's price, the positions may represent another company's shares, as when a parent keeps the number after a spin-off. The rule flags the quarter and tracks whether two consecutive tests come back clean. It checks stored splits and tests filed values twice, using the unit for the filing date and the unit nearer the live price. The archive reader uses the dated chain in a current `CusipHandoverCandidate` to find the CUSIP in use at each late quarter-end. These flags do not change security identities or holdings.
