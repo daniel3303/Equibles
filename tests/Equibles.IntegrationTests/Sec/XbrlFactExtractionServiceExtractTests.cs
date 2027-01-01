@@ -318,7 +318,8 @@ public class XbrlFactExtractionServiceExtractTests : ParadeDbMcpTestBase
         var scopeFactory = ServiceScopeSubstitute.Create(
             (typeof(EquiblesFinancialDbContext), context),
             (typeof(FinancialConceptRepository), new FinancialConceptRepository(context)),
-            (typeof(EquityListingRepository), new EquityListingRepository(context))
+            (typeof(EquityListingRepository), new EquityListingRepository(context)),
+            (typeof(IssuerCoverStatementRepository), new IssuerCoverStatementRepository(context))
         );
         var fileManager = Substitute.For<IFileManager>();
         fileManager.GetContent(Arg.Any<File>()).Returns(ci => ((File)ci[0]).FileContent.Bytes);
