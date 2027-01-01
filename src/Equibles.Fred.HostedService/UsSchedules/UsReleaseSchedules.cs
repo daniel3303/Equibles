@@ -7,5 +7,6 @@ namespace Equibles.Fred.HostedService.UsSchedules;
 public sealed record UsReleaseSchedules(
     IReadOnlyDictionary<int, ReleaseScheduleStatement> Agencies,
     IReadOnlySet<int> UnreadReleases,
-    IReadOnlyDictionary<int, ReleaseScheduleStatement> BudgetOffice
+    IReadOnlyDictionary<int, ReleaseScheduleStatement> BudgetOffice,
+    BeaGdpReleaseCalendar GdpCalendar = null
 );

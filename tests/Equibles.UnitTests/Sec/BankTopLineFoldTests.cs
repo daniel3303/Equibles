@@ -140,7 +140,7 @@ public class BankTopLineFoldTests
             FeeConcepts,
             RevenueTotals.None
         );
-        var shown = FlowFactRows.Pick(facts, priority, false, null);
+        var shown = FlowFactRows.Pick(facts, priority, false, null, yearsFromReports: false);
         var total = shown.Single(f =>
             f.FiscalYear == 2025 && f.FiscalPeriod == SecFiscalPeriod.FullYear
         );
@@ -180,7 +180,7 @@ public class BankTopLineFoldTests
         );
 
         FlowFactRows
-            .Pick(facts, priority, false, null)
+            .Pick(facts, priority, false, null, yearsFromReports: false)
             .Single(f => f.FiscalYear == 2025 && f.FiscalPeriod == SecFiscalPeriod.Q1)
             .Value.Should()
             .Be(883_224_000m);
@@ -308,7 +308,8 @@ public class BankTopLineFoldTests
                 revenue,
                 new HashSet<FinancialFact>(ReferenceEqualityComparer.Instance),
                 null,
-                withheld
+                yearsFromReports: false,
+                withheld: withheld
             )
             .Where(f => f.FiscalYear == 2025)
             .ToDictionary(f => f.FiscalPeriod, f => f.Value / 1_000_000m);
@@ -690,7 +691,7 @@ public class BankTopLineFoldTests
         );
 
         FlowFactRows
-            .Pick(facts, priority, false, null)
+            .Pick(facts, priority, false, null, yearsFromReports: false)
             .Where(f => f.FiscalPeriod == SecFiscalPeriod.FullYear)
             .OrderBy(f => f.FiscalYear)
             .Select(f => f.Value)

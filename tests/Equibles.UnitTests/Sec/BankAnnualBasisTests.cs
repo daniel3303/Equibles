@@ -66,6 +66,33 @@ public sealed class BankAnnualBasisTests
         BankTopLine.ReadAnnualBasis([interest], [noninterest], expenses)(gross).Should().BeNull();
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Read_OnlyAnAnnualExpenseMayKeepTheComparativeFilingsYearLabel(bool sameDocument)
+    {
+        var expense = Fact(5_200_000m);
+        expense.FiscalYear++;
+        if (!sameDocument)
+            expense.DocumentId = Guid.NewGuid();
+        var gross = Fact(81_200_000m);
+        var interest = Fact(51_247_000m);
+        var other = Fact(24_753_000m);
+        var basis = BankTopLine.ReadAnnualBasis([interest], [other], [expense]);
+
+        basis(gross).Should().Be(sameDocument ? BankRevenueBasis.BeforeInterest : null);
+        BankTopLine
+            .IsReportedBeforeInterest(gross, [interest], [other], [expense])
+            .Should()
+            .Be(sameDocument);
+        expense.FiscalPeriod = SecFiscalPeriod.Q4;
+        basis(gross).Should().BeNull();
+        BankTopLine
+            .IsReportedBeforeInterest(gross, [interest], [other], [expense])
+            .Should()
+            .BeFalse();
+    }
+
     [Fact]
     public void Read_OnlyTheSelectedNetSumCanUseAnAnnualEarningsRelease()
     {

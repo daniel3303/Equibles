@@ -604,8 +604,9 @@ public class FinancialFactsTools
                         formFilter,
                         derived,
                         firstFiled,
-                        withheld,
-                        bank?.Proof.Periods
+                        yearsFromReports: stock.FiscalYearsFromReports,
+                        withheld: withheld,
+                        bankPeriods: bank?.Proof.Periods
                     )
                 );
                 // A year a later annual report restates under another tag shows that report's figure
@@ -697,8 +698,9 @@ public class FinancialFactsTools
                             null,
                             derived,
                             firstFiled: null,
-                            withheld,
-                            bank?.Proof.Periods
+                            yearsFromReports: stock.FiscalYearsFromReports,
+                            withheld: withheld,
+                            bankPeriods: bank?.Proof.Periods
                         )
                     );
                     return DerivedFourthQuarter.WithoutReplacedYears([
@@ -777,19 +779,26 @@ public class FinancialFactsTools
                             asOriginallyReported: asOriginallyReported
                         );
                 var filled = bankTotals.Fill(finished, asOriginallyReported, formFilter);
+                Func<FinancialFact, bool> keepingSignedInputs = _ => true;
                 if (bank != null)
-                    filled = bank.Proof.FillVerifiedNegativeRevenue(
-                        filled,
-                        conceptsById,
-                        asOriginallyReported,
-                        formFilter,
-                        figure =>
-                            InRequestedSpan(figure)
-                            && (
+                {
+                    var dependents = filled
+                        .Concat(picked.Where(row => row.AsFirstFiled))
+                        .Where(InRequestedSpan);
+                    (filled, keepingSignedInputs) =
+                        bank.Proof.FillVerifiedNegativeRevenueForPeriods(
+                            filled,
+                            filled,
+                            dependents,
+                            conceptsById,
+                            asOriginallyReported,
+                            formFilter,
+                            inScope: InRequestedSpan,
+                            eligible: figure =>
                                 figure.FiscalPeriod != SecFiscalPeriod.FullYear
                                 || statedAnnual == null
-                            )
-                    );
+                        );
+                }
                 var current = withoutFirstFiled;
                 if (!ReferenceEquals(finished, filled))
                 {
@@ -829,12 +838,13 @@ public class FinancialFactsTools
                             )
                             .ToList()
                         : [];
+                var keepingInputs = BankStatedTotals.KeepingInputs(finished, filled);
                 picked = BesideNoted(
                     picked,
                     current,
                     halfYears,
                     releaseFigures,
-                    BankStatedTotals.KeepingInputs(finished, filled)
+                    row => keepingInputs(row) && keepingSignedInputs(row)
                 );
                 // Every row is chosen and worked out by here. The noted rows keep to a list of their own, which only
                 // the table and its notes read. A stored fact comes first even where this reading shows none for its
@@ -927,8 +937,9 @@ public class FinancialFactsTools
                             null,
                             new HashSet<FinancialFact>(ReferenceEqualityComparer.Instance),
                             firstFiled,
-                            reasonWithheld,
-                            bank.Proof.Periods
+                            yearsFromReports: stock.FiscalYearsFromReports,
+                            withheld: reasonWithheld,
+                            bankPeriods: bank.Proof.Periods
                         ),
                     ];
                     // A period none of whose figures is on the form is missing because of the filter.
@@ -1013,11 +1024,12 @@ public class FinancialFactsTools
                                 null,
                                 new HashSet<FinancialFact>(ReferenceEqualityComparer.Instance),
                                 firstFiled,
+                                yearsFromReports: stock.FiscalYearsFromReports,
                                 // The filters asked for the original reading; what is on record is the current one.
-                                bank == null
+                                withheld: bank == null
                                     ? withheld
                                     : withheld.JudgedBy(bank.Judge(conceptsById)),
-                                bank?.Proof.Periods
+                                bankPeriods: bank?.Proof.Periods
                             )
                         );
                         var without = ReadWithoutFirstFiled(onRecord);
@@ -1254,7 +1266,12 @@ public class FinancialFactsTools
                 // operating income is named, and the statement shows the derived figure.
                 var tagWarning = GrossProfitMistag.IsGrossProfit(conceptRefs)
                     ? GrossProfitMistag.Warning(
-                        await MistaggedGrossProfitRows(issuerFacts, shown, asOriginallyReported),
+                        await MistaggedGrossProfitRows(
+                            issuerFacts,
+                            shown,
+                            asOriginallyReported,
+                            stock.FiscalYearsFromReports
+                        ),
                         stock.FiscalYearLabelOffset
                     )
                     : null;
@@ -1332,17 +1349,31 @@ public class FinancialFactsTools
         DocumentType formFilter,
         HashSet<FinancialFact> derived,
         FirstFiledReleaseChecks firstFiled,
+        bool yearsFromReports,
         WithheldBankRevenue withheld,
         BankPeriodEvidence bankPeriods
     )
     {
         if (FinancialConceptAliases.IsInstant(concept))
             return PickInstantRows(facts, conceptPriority, asOriginallyReported, formFilter);
+
+        var alias = FinancialConceptAliases.Canonical(concept);
+        // A vetoed interest amount can still date the report that stated it. Only the normalized
+        // line can supply a value, a quarter to promote or an input to a calculation.
+        var reportYearEvidence =
+            yearsFromReports && alias == NormalizedNetInterestIncome.Alias ? filedFacts : null;
         if (hostNetIncome != null)
         {
             // The host's own worked-out quarters stand for the ones this tool would work
             // out, so a quarter the host holds back stays absent; a form filter drops them.
-            var picked = FlowFactRows.Pick(facts, conceptPriority, false, formFilter);
+            var picked = FlowFactRows.Pick(
+                facts,
+                conceptPriority,
+                false,
+                formFilter,
+                yearsFromReports,
+                reportYearEvidence
+            );
             derived.UnionWith(picked.Where(hostNetIncome.Derived.Contains));
             return picked;
         }
@@ -1354,21 +1385,27 @@ public class FinancialFactsTools
             return FlowFactRows.PickWithDerivedQuarters(
                 facts,
                 conceptPriority,
-                StatementQuarterDerivation.IsNonNegative(
-                    FinancialConceptAliases.Canonical(concept)
-                ),
+                StatementQuarterDerivation.IsNonNegative(alias),
                 revenueTotals,
                 filedFacts,
                 derived,
                 firstFiled,
+                yearsFromReports: yearsFromReports,
                 withheld: withheld,
                 bankPeriods: bankPeriods,
-                operatingCashFlow: FinancialConceptAliases.Canonical(concept)
-                    == "operating-cash-flow"
+                reportYearEvidence: reportYearEvidence,
+                operatingCashFlow: alias == "operating-cash-flow"
             );
         return withheld.KeepPlaces(
             withheld.Filter(
-                FlowFactRows.Pick(facts, conceptPriority, asOriginallyReported, formFilter),
+                FlowFactRows.Pick(
+                    facts,
+                    conceptPriority,
+                    asOriginallyReported,
+                    formFilter,
+                    yearsFromReports,
+                    reportYearEvidence
+                ),
                 facts
             ),
             facts
@@ -2640,7 +2677,8 @@ public class FinancialFactsTools
     private async Task<List<FinancialFact>> MistaggedGrossProfitRows(
         IQueryable<FinancialFact> issuerFacts,
         List<FinancialFact> shown,
-        bool asOriginallyReported
+        bool asOriginallyReported,
+        bool yearsFromReports
     )
     {
         var components = await ResolveGrossProfitComponents();
@@ -2655,7 +2693,8 @@ public class FinancialFactsTools
                     facts.Where(f => c.Ids.Contains(f.FinancialConceptId)).ToList(),
                     c.Priority,
                     asOriginallyReported,
-                    formFilter: null
+                    formFilter: null,
+                    yearsFromReports
                 )
             )
             .ToList();

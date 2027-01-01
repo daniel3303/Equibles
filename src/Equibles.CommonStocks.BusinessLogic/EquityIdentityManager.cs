@@ -1584,11 +1584,28 @@ public partial class EquityIdentityManager
     /// Sets the company's fiscal year-end (month 1-12, optional day 1-31),
     /// stored in its recorded form (<see cref="FiscalCalendar.RecordedYearEnd"/>). A
     /// no-op change persists nothing; a change of an already recorded month is stamped, since
-    /// everything labelled under the old month has to be labelled again. Saves directly via the
+    /// everything labelled under the old month has to be labelled again. A year end that was read
+    /// from the annual reports is a recorded one from here on, whatever date is stated, one read from them since
+    /// <paramref name="commonStock"/> was loaded included. Saves directly via the
     /// repository — like <see cref="SetCusip"/>, this mutates non-key fields and must not
     /// re-run the full ticker/CIK uniqueness validation.
     /// </summary>
-    public async Task SetFiscalYearEnd(EquityIssuer commonStock, int month, int? day)
+    public Task SetFiscalYearEnd(EquityIssuer commonStock, int month, int? day) =>
+        WriteFiscalYearEnd(commonStock, month, day, fillOnly: false);
+
+    /// <summary>
+    /// Records a missing or recovered fiscal year end. A recorded month takes precedence even if
+    /// another writer set it after this issuer was loaded.
+    /// </summary>
+    public Task FillFiscalYearEnd(EquityIssuer commonStock, int month, int? day) =>
+        WriteFiscalYearEnd(commonStock, month, day, fillOnly: true);
+
+    private async Task WriteFiscalYearEnd(
+        EquityIssuer commonStock,
+        int month,
+        int? day,
+        bool fillOnly
+    )
     {
         ArgumentNullException.ThrowIfNull(commonStock);
 
@@ -1612,11 +1629,20 @@ public partial class EquityIdentityManager
         }
 
         (month, day) = FiscalCalendar.RecordedYearEnd(month, day);
-        if (commonStock.FiscalYearEndMonth == month && commonStock.FiscalYearEndDay == day)
+        if (ShouldSkipWrite())
         {
             return;
         }
 
+        await using var transaction = await _commonStockRepository.BeginFiscalYearEndWrite(
+            commonStock
+        );
+        if (ShouldSkipWrite())
+        {
+            return;
+        }
+
+        var fromReports = commonStock.FiscalYearEndFromReports;
         if (commonStock.FiscalYearEndMonth is { } recorded)
         {
             // An early-January year end reads as December, so a move between the two changes
@@ -1627,11 +1653,27 @@ public partial class EquityIdentityManager
                 commonStock.FiscalYearEndMonthChangedAt = DateTime.UtcNow;
                 commonStock.FiscalYearEndMonthBeforeChange = before;
             }
+            else if (fromReports)
+            {
+                // No label moves with the month, so the stamp stays: as-reported statements parsed before the
+                // year end was filled in still wait for it. The month it replaces ends the reports' reading.
+                commonStock.FiscalYearEndMonthBeforeChange = before;
+            }
         }
 
         commonStock.FiscalYearEndMonth = month;
         commonStock.FiscalYearEndDay = day;
         await _commonStockRepository.SaveChanges();
+        if (transaction != null)
+        {
+            await transaction.CommitAsync();
+        }
+
+        // The same year end is news where the stored one was only read from the annual reports.
+        bool ShouldSkipWrite() =>
+            commonStock.FiscalYearEndMonth is { } recorded
+            && !commonStock.FiscalYearEndFromReports
+            && (fillOnly || recorded == month && commonStock.FiscalYearEndDay == day);
     }
 
     /// <summary>

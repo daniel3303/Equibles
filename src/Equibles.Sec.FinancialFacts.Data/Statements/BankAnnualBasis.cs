@@ -67,14 +67,20 @@ internal sealed class BankAnnualBasis(
     public bool IsBeforeInterest(FinancialFact fact) =>
         IsAnnualReport(fact) && Sum(fact) is { } sum && BeforeInterest(fact, sum);
 
-    internal bool IsReportedBeforeInterest(FinancialFact fact) =>
-        FiledBankRevenue.IsFiled(fact)
-        && new Column(fact).IsPeriodic
-        && CurrencyUnits.IsCurrency(fact.Unit)
-        && Sum(fact) is { } sum
-        && Single(_expense[new Column(fact)], fact) is > 0m and var expense
-        && fact.Value > sum
-        && FiledBankRevenue.SameWithinRounding(sum + expense, fact.Value);
+    internal bool IsReportedBeforeInterest(FinancialFact fact)
+    {
+        if (!IsFiledInCurrency(fact) || !new Column(fact).IsPeriodic || Sum(fact) is not { } sum)
+            return false;
+
+        var expenses = _expense[new Column(fact)];
+        if (Single(expenses, fact) is > 0m and var expense)
+            return fact.Value > sum
+                && FiledBankRevenue.SameWithinRounding(sum + expense, fact.Value);
+
+        return fact.FiscalPeriod == SecFiscalPeriod.FullYear
+            && expenses.Any(part => part.FiscalYear != fact.FiscalYear)
+            && Classify(fact) == BankRevenueBasis.BeforeInterest;
+    }
 
     internal BankRevenueBasis? Classify(FinancialFact fact)
     {
@@ -85,9 +91,20 @@ internal sealed class BankAnnualBasis(
         if (fact.FinancialConceptId == BankTopLine.ConceptId)
             return BankRevenueBasis.Net;
 
-        if (FiledTotal(fact) is not { } filed || !StatesOneSplit(filed))
+        if (FiledTotal(fact) is not { } filed)
             return null;
-        return IsReportedBeforeInterest(filed) ? BankRevenueBasis.BeforeInterest
+
+        var expenses = _expense[new Column(filed)];
+        var expense = AnnualExpense(expenses, filed);
+        if (!IsOneDocument(filed) || expenses.Any() && expense == null)
+            return null;
+
+        // The comparative fallback calls Classify, so use the proved annual expense directly.
+        return Sum(filed) is { } net
+            && expense is > 0m
+            && filed.Value > net
+            && FiledBankRevenue.SameWithinRounding(net + expense.Value, filed.Value)
+                ? BankRevenueBasis.BeforeInterest
             : Matches(filed) ? BankRevenueBasis.Net
             : null;
     }
@@ -115,10 +132,33 @@ internal sealed class BankAnnualBasis(
 
     private bool StatesOneSplit(FinancialFact filed)
     {
+        var expenses = _expense[new Column(filed)];
+        return IsOneDocument(filed) && (!expenses.Any() || Single(expenses, filed) != null);
+    }
+
+    private bool IsOneDocument(FinancialFact filed)
+    {
         var column = new Column(filed);
-        var expenses = _expense[column];
-        return IsOneDocument([filed, .. _interest[column], .. _other[column], .. expenses])
-            && (!expenses.Any() || Single(expenses, filed) != null);
+        return IsOneDocument([filed, .. _interest[column], .. _other[column], .. _expense[column]]);
+    }
+
+    private static decimal? AnnualExpense(IEnumerable<FinancialFact> expenses, FinancialFact filed)
+    {
+        if (Single(expenses, filed) is { } stamped)
+            return stamped;
+
+        // A recovery can hold a retagged expense at the filing's year while its other
+        // annual figures move. It still proves the basis of this exact filing column.
+        return
+            filed.FiscalPeriod == SecFiscalPeriod.FullYear
+            && expenses.All(fact =>
+                fact.FiscalYear > 0
+                && fact.FiscalPeriod == SecFiscalPeriod.FullYear
+                && StatementQuarterDerivation.OneBasis(fact, filed)
+            )
+            && expenses.Select(fact => fact.Value).Distinct().ToList() is [var value]
+            ? value
+            : null;
     }
 
     private static bool IsOneDocument(IEnumerable<FinancialFact> facts) =>
