@@ -6912,6 +6912,12 @@ namespace Equibles.Migrations.Migrations
                     b.Property<Guid>("EquityIssuerId")
                         .HasColumnType("uuid");
 
+                    b.Property<decimal?>("FiledShares")
+                        .HasColumnType("numeric");
+
+                    b.Property<decimal?>("FiledSharesAfter")
+                        .HasColumnType("numeric");
+
                     b.Property<DateOnly>("FilingDate")
                         .HasColumnType("date");
 

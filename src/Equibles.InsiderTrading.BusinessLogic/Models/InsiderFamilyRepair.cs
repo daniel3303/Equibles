@@ -1,7 +1,9 @@
 using System.Security.Cryptography;
 using System.Text;
 using Equibles.Core.Extensions;
+using Equibles.InsiderTrading.Data.Extensions;
 using Equibles.InsiderTrading.Data.Models;
+using Equibles.InsiderTrading.Repositories;
 
 namespace Equibles.InsiderTrading.BusinessLogic.Models;
 
@@ -49,6 +51,18 @@ public sealed record InsiderRepairReplacement(
     InsiderRepairRow Amended
 );
 
+/// <summary>
+/// One holding whose exact amounts now prove the order its filing lists the trades in, which closes it
+/// at another trade than the last day's.
+/// </summary>
+public sealed record InsiderRepairOrder(
+    string AccessionNumber,
+    string Security,
+    string Holder,
+    long ClosingByDay,
+    long ClosingAsListed
+);
+
 /// <summary>What the re-read changes in one original report and its amendments.</summary>
 public sealed class InsiderFamilyRepair
 {
@@ -66,6 +80,16 @@ public sealed class InsiderFamilyRepair
 
     /// <summary>Stored rows that stay and change in what tells them from others.</summary>
     public List<InsiderRepairCorrection> Corrected { get; init; } = [];
+
+    /// <summary>Holdings read in the form's order from now on. No row changes, but a balance does.</summary>
+    public List<InsiderRepairOrder> Reordered { get; init; } = [];
+
+    /// <summary>
+    /// Stored rows that gain the exact amounts their document states and had none. Told only, like the
+    /// footnotes and the other values every re-read brings up to date: what it alters is in
+    /// <see cref="Reordered"/>.
+    /// </summary>
+    public int RowsGainingFiledAmounts { get; init; }
 
     /// <summary>Every amended trade that no original could be told for, stored but never counted.</summary>
     public List<InsiderRepairRow> Unresolved { get; init; } = [];
@@ -94,7 +118,13 @@ public sealed class InsiderFamilyRepair
     public decimal ValueSoldChange { get; init; }
 
     public bool ChangesRows =>
-        Added.Count + Removed.Count + Withheld.Count + Released.Count + Corrected.Count > 0;
+        Added.Count
+            + Removed.Count
+            + Withheld.Count
+            + Released.Count
+            + Corrected.Count
+            + Reordered.Count
+        > 0;
 
     /// <summary>It changes rows, or a person should read how its amendment was paired.</summary>
     public bool NeedsALook =>
@@ -124,6 +154,11 @@ public sealed class InsiderFamilyRepair
     private static IEnumerable<string> Identities(IEnumerable<InsiderStoredRow> rows) =>
         rows.Where(row => row.IsReported).Select(row => row.Identity).Order(StringComparer.Ordinal);
 
+    private static IEnumerable<string> FiledAmounts(IEnumerable<InsiderStoredRow> rows) =>
+        rows.Where(row => row.IsReported)
+            .Select(row => row.FiledAmounts)
+            .Order(StringComparer.Ordinal);
+
     private static string DigestOf(InsiderFamilyChange change, IEnumerable<string> totals)
     {
         var lines = Identities(change.Before)
@@ -132,6 +167,8 @@ public sealed class InsiderFamilyRepair
             .Concat(
                 Identities(change.Counterparts.Select(InsiderStoredRow.Of)).Select(row => "=" + row)
             )
+            .Concat(FiledAmounts(change.Before).Select(row => "<amounts " + row))
+            .Concat(FiledAmounts(RowsAfter(change)).Select(row => ">amounts " + row))
             .Concat(totals);
         return Convert.ToHexString(
             SHA256.HashData(Encoding.UTF8.GetBytes(string.Join('\n', lines)))
@@ -167,6 +204,7 @@ public sealed class InsiderFamilyRepair
         var withheld = new List<InsiderRepairRow>();
         var released = new List<InsiderRepairRow>();
         var corrected = new List<InsiderRepairCorrection>();
+        var gaining = new HashSet<Guid>();
         foreach (var row in after.Where(row => before.ContainsKey(row.Id)))
         {
             var was = before[row.Id];
@@ -192,13 +230,29 @@ public sealed class InsiderFamilyRepair
                 now.IsReported
                 && (
                     sameCounting.Identity != was.Identity
+                    || now.ContradictsAmountsOf(was)
                     // Another filing is now the one it repeats.
                     || (
                         was.RepeatOf != null && now.RepeatOf != null && was.RepeatOf != now.RepeatOf
                     )
                 )
             )
-                corrected.Add(new InsiderRepairCorrection(was.Identity, now.Identity));
+                corrected.Add(
+                    now.ContradictsAmountsOf(was)
+                        ? new InsiderRepairCorrection(
+                            $"{was.Identity} as filed {was.FiledAmounts}",
+                            $"{now.Identity} as filed {now.FiledAmounts}"
+                        )
+                        : new InsiderRepairCorrection(was.Identity, now.Identity)
+                );
+            if (
+                now.IsReported
+                && (
+                    (was.FiledShares == null && now.FiledShares != null)
+                    || (was.FiledSharesAfter == null && now.FiledSharesAfter != null)
+                )
+            )
+                gaining.Add(row.Id);
         }
         withheld.AddRange(
             change.MarkedElsewhere.Select(row => Row(row, InsiderRepairCause.RepeatedReport))
@@ -271,6 +325,8 @@ public sealed class InsiderFamilyRepair
                 .ToList(),
             Digest = DigestOf(change, totals),
             Corrected = corrected,
+            Reordered = change.After.Values.SelectMany(rows => Reordered(rows, gaining)).ToList(),
+            RowsGainingFiledAmounts = gaining.Count,
             Withheld = withheld,
             Released = released,
             Unresolved = change
@@ -307,6 +363,39 @@ public sealed class InsiderFamilyRepair
             ValueBoughtChange = Value(TransactionCode.Purchase),
             ValueSoldChange = Value(TransactionCode.Sale),
         };
+
+        // Of the rows a position read sees. Every trade of a holding has to prove its order, so the
+        // order is new where one of them just gained its amounts.
+        IEnumerable<InsiderRepairOrder> Reordered(
+            List<InsiderTransaction> rows,
+            HashSet<Guid> gaining
+        ) =>
+            InsiderPositionBalances
+                .ReadAsListed(
+                    rows.Where(row =>
+                        row.SecurityKind == InsiderSecurityKind.NonDerivative
+                        && InsiderStoredRow.Of(row).IsReported
+                        && InsiderFilingParser.IsPlausibleTransactionDate(
+                            row.TransactionDate,
+                            row.FilingDate
+                        )
+                        && !(
+                            row.RepeatOfAccessionNumber != null
+                            && members.ContainsKey(row.RepeatOfAccessionNumber)
+                        )
+                    )
+                )
+                .Where(order => order.Exists(row => gaining.Contains(row.Id)))
+                .Select(order =>
+                    order.Where(row => row.TransactionCode != TransactionCode.Holding).ToList()
+                )
+                .Select(trades => new InsiderRepairOrder(
+                    trades[0].AccessionNumber,
+                    trades[0].SecurityTitle,
+                    trades[0].NatureOfOwnership,
+                    trades.OrderOldestFirst().Last().SharesOwnedAfter,
+                    trades[^1].SharesOwnedAfter
+                ));
 
         static InsiderRepairRow Restated(InsiderTransaction row) =>
             Row(row, InsiderRepairCause.RestatedByAmendment);

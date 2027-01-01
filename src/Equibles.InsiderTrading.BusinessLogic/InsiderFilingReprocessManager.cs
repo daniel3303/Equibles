@@ -96,8 +96,9 @@ public class InsiderFilingReprocessManager
     /// </summary>
     /// <param name="plan">
     /// What a dry run (<see cref="DryRun"/>) showed. A family whose rows change in number, identity or
-    /// what they count for is committed only when it ends exactly as the plan says; any other is left
-    /// untouched, still due, and counted as held. Without a plan no such change is made.
+    /// what they count for, or whose balances will be read in another order, is committed only when it
+    /// ends exactly as the plan says; any other is left untouched, still due, and counted as held.
+    /// Without a plan no such change is made.
     /// </param>
     /// <param name="batchPause">
     /// Waited after each committed batch, so a drain of every stored filing leaves the database room
@@ -506,13 +507,14 @@ public class InsiderFilingReprocessManager
         if (!plan.Approves(repair))
         {
             _logger.LogWarning(
-                "Insider reprocess: family of {AccessionNumber} held, its change is not the one a dry run showed: {Added} row(s) to add, {Removed} to remove, {Withheld} to stop counting, {Released} to count again, {Corrected} to correct",
+                "Insider reprocess: family of {AccessionNumber} held, its change is not the one a dry run showed: {Added} row(s) to add, {Removed} to remove, {Withheld} to stop counting, {Released} to count again, {Corrected} to correct, {Reordered} holding(s) to read in the form's order",
                 repair.Family,
                 repair.Added.Count,
                 repair.Removed.Count,
                 repair.Withheld.Count,
                 repair.Released.Count,
-                repair.Corrected.Count
+                repair.Corrected.Count,
+                repair.Reordered.Count
             );
             // Nothing staged may reach a later save.
             _dbContext.ChangeTracker.Clear();
@@ -676,6 +678,9 @@ public class InsiderFilingReprocessManager
             row.NatureOfOwnership = reparsed.NatureOfOwnership;
             row.OwnershipNatureFootnoteIds = reparsed.OwnershipNatureFootnoteIds;
             row.BalanceFootnoteIds = reparsed.BalanceFootnoteIds;
+            // The exact amounts (parser v18), which can prove the order the form lists its trades in.
+            row.FiledShares = reparsed.FiledShares;
+            row.FiledSharesAfter = reparsed.FiledSharesAfter;
         }
     }
 

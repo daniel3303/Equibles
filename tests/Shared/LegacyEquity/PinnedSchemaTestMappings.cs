@@ -91,6 +91,10 @@ internal class PinnedSchemaTestMappings : IModuleConfiguration
         // Added by 20261020075430_AddInsiderBalanceFootnotes.
         builder.Entity<InsiderTransaction>().Ignore(transaction => transaction.BalanceFootnoteIds);
 
+        // Added by 20270101215946_AddInsiderFiledAmounts.
+        builder.Entity<InsiderTransaction>().Ignore(transaction => transaction.FiledShares);
+        builder.Entity<InsiderTransaction>().Ignore(transaction => transaction.FiledSharesAfter);
+
         // Added by 20261014150246_SplitShareCountEvidence.
         builder.Entity<StockSplit>().Ignore(split => split.ShareCountEvidence);
         builder.Entity<StockSplit>().Ignore(split => split.ShareCountEvidenceAsOf);

@@ -34,6 +34,35 @@ public class InsiderNotedVehicleTests
     }
 
     [Theory]
+    // A second fund's sales cite the first fund's note but run on from the second fund's balance.
+    [InlineData("LENZ Therapeutics", 1_742_969)]
+    // Two trusts of one size each receive a gift of no shares.
+    [InlineData("SiTime", 62_699)]
+    public void Resolve_RecordedPointerRows_BothReadersCloseAlike(string company, long indirect)
+    {
+        var filing = RecordedInsiderFilings.Of(company).Filings.Single().Build();
+        var rows = filing.Rows.Where(row => row.OwnershipNature == OwnershipNature.Indirect);
+
+        InsiderPositionBalances
+            .Resolve(rows)
+            .Rows.Sum(row => row.SharesOwnedAfter)
+            .Should()
+            .Be(indirect);
+        RecordedInsiderFilings
+            .Count([filing])
+            .Shares.Should()
+            .Be(
+                indirect
+                    + filing
+                        .Rows.Where(row => row.OwnershipNature == OwnershipNature.Direct)
+                        .OrderBy(row => row.TransactionDate)
+                        .ThenBy(row => row.TransactionOrder)
+                        .Last()
+                        .SharesOwnedAfter
+            );
+    }
+
+    [Theory]
     // One of two trusts whose names differ only behind the word "trust".
     [InlineData("MaxLinear", "0001288469-25-000015", 295_727)]
     // One person's trust of two with one name, for different beneficiaries.
@@ -352,6 +381,7 @@ public class InsiderNotedVehicleTests
             Held(9_000, "F1").Sold(1_000)
         );
         filing.Rows[1].TransactionDate = filing.Rows[0].TransactionDate.AddDays(-1);
+        StateAmounts(filing);
 
         Count(filing).Should().Be(new InsiderHoldingsCount(8_000, 8_000));
     }
@@ -392,6 +422,7 @@ public class InsiderNotedVehicleTests
             Held(700, "F1").Sold(200)
         );
         later.Rows[1].TransactionDate = new DateOnly(2025, 12, 5);
+        StateAmounts(later);
         var count = Count(
             Filing(
                 "2025-11-01",
@@ -459,6 +490,7 @@ public class InsiderNotedVehicleTests
     {
         var filing = SoldDownThePage("The shares are held by a family trust.");
         filing.Rows[1].Shares -= 1;
+        StateAmounts(filing);
 
         var count = Count(filing);
         var closings = InsiderPositionBalances.Resolve(filing.Rows);
@@ -467,6 +499,55 @@ public class InsiderNotedVehicleTests
         closings.UndecidedOrders.Should().Be(1);
         count.Shares.Should().Be(closings.Rows.Sum(row => row.SharesOwnedAfter));
         count.Shares.Should().Be(2_123_273);
+    }
+
+    [Theory]
+    // Amounts that meet do not make two named trusts one.
+    [InlineData(false, 2_700)]
+    // Nor do direct shares under that note: the trade must also start from the first one's balance.
+    [InlineData(true, 2_700 + 5_000)]
+    public void Count_TwoNamedTrustsMeetByAmount_StayTwoBalances(bool heldDirectly, long shares)
+    {
+        var notes = new Dictionary<string, string>
+        {
+            ["F1"] = "The shares are held by the Alder Family Trust.",
+            ["F2"] = "The shares are held by the Birch Family Trust.",
+        };
+        var rows = new List<InsiderTransaction>
+        {
+            Held(1_500, "F1").Sold(100),
+            Held(1_200, "F2").Sold(heldDirectly ? 400 : 300),
+        };
+        if (heldDirectly)
+        {
+            var direct = Row(OwnershipNature.Direct, null, 5_000);
+            direct.OwnershipNatureFootnoteIds = ["F2"];
+            rows.Add(direct);
+        }
+
+        Count(Filing("2026-05-01", notes, [.. rows])).Shares.Should().Be(shares);
+    }
+
+    [Fact]
+    public void Count_TheExactAmountsWereNeverRead_BothReadersGoByDay()
+    {
+        // Stored before they were kept: whole numbers that would chain are no proof.
+        var filing = SoldDownThePage("The shares are held by a family trust.");
+        foreach (var row in filing.Rows)
+            row.FiledShares = row.FiledSharesAfter = null;
+
+        var count = Count(filing);
+        var closings = InsiderPositionBalances.Resolve(filing.Rows);
+
+        count.Shares.Should().Be(2_123_273);
+        closings.Rows.Single().SharesOwnedAfter.Should().Be(2_123_273);
+        (count.UndecidedOrders, closings.UndecidedOrders).Should().Be((1, 1));
+    }
+
+    private static void StateAmounts(InsiderHoldingsFiling filing)
+    {
+        foreach (var row in filing.Rows)
+            (row.FiledShares, row.FiledSharesAfter) = (row.Shares, row.SharesOwnedAfter);
     }
 
     private static InsiderHoldingsFiling SoldDownThePage(string note)
@@ -480,6 +561,7 @@ public class InsiderNotedVehicleTests
         );
         filing.Rows[0].TransactionDate = new DateOnly(2025, 12, 5);
         filing.Rows[2].TransactionDate = new DateOnly(2025, 12, 5);
+        StateAmounts(filing);
         return filing;
     }
 

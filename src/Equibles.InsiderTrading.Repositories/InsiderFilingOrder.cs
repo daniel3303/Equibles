@@ -75,20 +75,14 @@ public static class InsiderFilingOrder
                 InsiderPositionBalances.BalanceBefore(step.Second) == step.First.SharesOwnedAfter
             );
 
-    // Whether the stored amounts are the filed ones. An amount that is missing is stored as 0, as is a
-    // stated 0, so neither proves anything, read from the document or from the database alike. A row
-    // still carrying its document's amounts (FiledTerms) must state both, without a fraction: storing
-    // cuts one off. That last one cannot be told from a stored row.
+    // The whole numbers every reader counts with must be the amounts filed. One that is not stated, or
+    // whose document was not read since it is kept, proves nothing, and neither does a fraction, which
+    // the whole number cuts off. A stated closing of 0 is as good as any other; a trade of 0 is none.
     private static bool StatesWholeAmounts(InsiderTransaction trade) =>
-        trade.Shares > 0
-        && trade.SharesOwnedAfter > 0
-        && (
-            trade.FiledTerms == null
-            || (
-                trade.FiledShares == trade.Shares
-                && trade.FiledSharesAfter == trade.SharesOwnedAfter
-            )
-        );
+        trade.FiledShares > 0
+        && trade.FiledShares == trade.Shares
+        && trade.FiledSharesAfter >= 0
+        && trade.FiledSharesAfter == trade.SharesOwnedAfter;
 
     private static bool IsHolding(InsiderTransaction row) =>
         row.TransactionCode == TransactionCode.Holding;

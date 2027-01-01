@@ -236,10 +236,17 @@ public static class InsiderHoldings
                 InsiderPointerBalances.Resolve(
                     pointers[true],
                     row => BoundNotes(row, filing.Notes),
-                    HolderOf
+                    HolderOf,
+                    (row, holder) =>
+                        rows.Exists(own =>
+                            IsDirect(own)
+                            && InsiderHolderNames.Words(own.SecurityTitle)
+                                == InsiderHolderNames.Words(row.SecurityTitle)
+                            && HolderOf(own) == holder
+                        )
                 )
             );
-        foreach (var (balance, named) in resolved)
+        foreach (var (balance, named, notedBy) in resolved)
         {
             var closing = balance.Closing;
             var first = balance.FollowsForm
@@ -251,10 +258,11 @@ public static class InsiderHoldings
             var direct = IsDirect(closing);
             var designation = InsiderShareTitles.Designation(closing.SecurityTitle);
             var vehicle = direct ? "" : InsiderHolderNames.Vehicle(closing.NatureOfOwnership);
-            var notes = BoundNotes(closing, filing.Notes);
+            var noting = notedBy ?? closing;
+            var notes = BoundNotes(noting, filing.Notes);
             var pointsAtNotes = PointsAtNotes(closing);
             var noted = pointsAtNotes
-                ? InsiderNotedVehicle.Read(notes, closing.SharesOwnedAfter, aliases)
+                ? InsiderNotedVehicle.Read(notes, noting.SharesOwnedAfter, aliases)
                 : null;
             var vehicleName = noted?.Name ?? named;
             yield return new InsiderHoldingBalance
@@ -291,7 +299,7 @@ public static class InsiderHoldings
                         ? reporter
                         : NamedHolder(vehicle, reporter, persons, institutions)
                             ?? NotedHolder(
-                                closing,
+                                noting,
                                 designation,
                                 vehicle,
                                 notes,

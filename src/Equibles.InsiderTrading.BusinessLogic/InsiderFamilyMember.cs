@@ -186,11 +186,11 @@ internal sealed class InsiderFamilyMember
                 )
             )
             .ToList();
+        // Values no column holds alone: a filing read only as another's possible relative is tracked
+        // too, and nothing of it may be saved that its own re-read did not show.
         foreach (var row in rows)
             if (matches.TryGetValue(row.Id, out var source))
             {
-                row.FiledShares = source.FiledShares;
-                row.FiledSharesAfter = source.FiledSharesAfter;
                 row.FiledTerms = source.FiledTerms;
                 row.UnderlyingShares = source.UnderlyingShares;
                 row.ExercisePrice = source.ExercisePrice;

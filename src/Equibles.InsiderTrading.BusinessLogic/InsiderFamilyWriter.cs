@@ -197,14 +197,12 @@ internal sealed class InsiderFamilyWriter
                 if (filed != null && !CanAmend(amendment, filed.Value))
                     continue;
                 var original = (await Assign(amendment)).Original;
-                // An original that arrives can end the only pairing of an amendment it never joins.
+                // An original that arrives can change the pairing of an amendment it never joins: end the
+                // only one possible, or be the filing of the date named, whose trades point elsewhere.
                 if (
                     original == accession
                     || (
-                        arriving
-                        && accession == seed.AccessionNumber
-                        && amendment.Claim != null
-                        && original != amendment.Claim
+                        arriving && accession == seed.AccessionNumber && original != amendment.Claim
                     )
                 )
                     Visit(amendment);
@@ -735,6 +733,8 @@ internal sealed class InsiderFamilyWriter
         row.PriceWasRepaired = false;
         row.AcquiredDisposed = default;
         row.SharesOwnedAfter = 0;
+        row.FiledShares = null;
+        row.FiledSharesAfter = null;
         row.OwnershipNature = default;
         row.NatureOfOwnership = null;
         row.OwnershipNatureFootnoteIds = [];

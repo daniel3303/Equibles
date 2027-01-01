@@ -62,6 +62,18 @@ public static class InsiderPositionBalances
             .Balances.SelectMany(balance => balance.Rows.Select(row => (row.Id, balance.Holding)))
             .ToDictionary(entry => entry.Id, entry => entry.Holding);
 
+    /// <summary>
+    /// The balances of one filing that are read in the order the form lists their trades, which its
+    /// exact amounts prove (<see cref="InsiderFilingOrder"/>), each with its rows in that order.
+    /// </summary>
+    public static List<List<InsiderTransaction>> ReadAsListed(
+        IEnumerable<InsiderTransaction> rows
+    ) =>
+        Split(rows)
+            .Balances.Where(balance => balance.FollowsForm)
+            .Select(balance => balance.Rows)
+            .ToList();
+
     /// <summary>How many holdings close differently by day and as listed, with no proof for one.</summary>
     internal static int UndecidedOrders(IEnumerable<InsiderTransaction> rows) =>
         Split(rows).UndecidedOrders;
@@ -173,8 +185,32 @@ public static class InsiderPositionBalances
                 ordered[places[index]] = own.Rows[index];
             asListed.UnionWith(own.Rows);
         }
-        return [.. ordered];
+        return WithOpeningLines([.. ordered]);
     }
+
+    // A holding line states what is left after the trades, so it stands behind them. One whose balance
+    // no trade ends at, and that a trade listed below it starts from, opened that trade's balance.
+    private static List<InsiderTransaction> WithOpeningLines(List<InsiderTransaction> rows)
+    {
+        var trades = rows.Where(row => row.TransactionCode != TransactionCode.Holding).ToList();
+        foreach (var line in rows.Except(trades).ToList())
+        {
+            if (trades.Exists(trade => IsClose(trade.SharesOwnedAfter, line.SharesOwnedAfter)))
+                continue;
+            var opened = trades.Find(trade =>
+                trade.TransactionOrder > line.TransactionOrder
+                && IsClose(BalanceBefore(trade), line.SharesOwnedAfter)
+            );
+            if (opened == null)
+                continue;
+            rows.Remove(line);
+            rows.Insert(rows.IndexOf(opened), line);
+        }
+        return rows;
+    }
+
+    private static bool IsClose(long first, long second) =>
+        Math.Abs(first - second) <= RoundingTolerance;
 
     // Shares held directly are one balance, so only an order proven for all of its rows closes it.
     private static List<InsiderTransaction> ProvenOrder(
@@ -251,7 +287,14 @@ public static class InsiderPositionBalances
             else
             {
                 var before = BalanceBefore(row);
-                var continued = chains.Where(chain => Continues(chain, before)).ToList();
+                // A trade of no shares starts where it ends, so an equal balance proves nothing: under
+                // another footnote it is another vehicle's (two trusts of one size, 0001339076-26-000024).
+                var continued = chains
+                    .Where(chain =>
+                        Continues(chain, before)
+                        && (row.Shares != 0 || chain.Exists(member => FootnoteKey(member) == key))
+                    )
+                    .ToList();
                 target =
                     continued.LastOrDefault(chain =>
                         chain.Any(member => FootnoteKey(member) == key)
@@ -300,7 +343,7 @@ public static class InsiderPositionBalances
     }
 
     private static bool Continues(List<InsiderTransaction> chain, long balance) =>
-        Math.Abs(chain[^1].SharesOwnedAfter - balance) <= RoundingTolerance;
+        IsClose(chain[^1].SharesOwnedAfter, balance);
 
     // A later trade starts from this balance, so it lived on beside the trade that jumped from it.
     // A new balance note alone is no proof: filers footnote one vehicle's jumps (plan accruals,
@@ -311,7 +354,7 @@ public static class InsiderPositionBalances
     ) =>
         later.Any(trade =>
             trade.TransactionCode != TransactionCode.Holding
-            && Math.Abs(BalanceBefore(trade) - balance.SharesOwnedAfter) <= RoundingTolerance
+            && IsClose(BalanceBefore(trade), balance.SharesOwnedAfter)
         );
 
     // The trade starts from no shares; a balance still holding some cannot be the one it opened.
