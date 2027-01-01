@@ -116,7 +116,7 @@ internal class PinnedSchemaTestMappings : IModuleConfiguration
         // Added by 20261014214216_DocumentAcceptedAt.
         builder.Entity<Document>().Ignore(document => document.AcceptedAt);
 
-        // Added by 20261224004400_AddReportedStatementOwnership.
+        // Added by AddReportedStatementOwnership.
         builder.Entity<Document>().Ignore(document => document.ReportedStatementsOwnershipKey);
         builder.Entity<ReportedFinancialStatement>().Ignore(statement => statement.OwnershipKey);
 
