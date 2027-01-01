@@ -24,8 +24,8 @@ public sealed class DelayedTradeDeliveryStore(string root)
         DelayedTradeImportPartition standing
     )
     {
-        var version = Version(file.SessionSha256, unreadCount);
-        var directory = Path.Combine(SessionDirectory(marketCode, sessionDate), version);
+        var version = DelayedTradeSessionFileStore.Safe(Version(file.SessionSha256, unreadCount));
+        var directory = Path.Join(SessionDirectory(marketCode, sessionDate), version);
         if (Directory.Exists(directory))
             foreach (var taken in Directory.GetFiles(directory, $"*{TakenSuffix}"))
                 File.Delete(taken);
@@ -83,7 +83,10 @@ public sealed class DelayedTradeDeliveryStore(string root)
     {
         var directory = VersionDirectory(marketCode, marker);
         foreach (var key in sinkKeys)
-            File.WriteAllBytes(Path.Combine(directory, key + TakenSuffix), []);
+        {
+            var name = DelayedTradeSessionFileStore.Safe(key) + TakenSuffix;
+            File.WriteAllBytes(Path.Join(directory, name), []);
+        }
     }
 
     // The sessions with a kept file, oldest first.
@@ -122,13 +125,13 @@ public sealed class DelayedTradeDeliveryStore(string root)
         $"{sessionSha256}-{unreadCount}";
 
     private string MarketDirectory(string marketCode) =>
-        Path.Combine(root, SubtreeName, DelayedTradeSessionFileStore.Safe(marketCode));
+        Path.Join(root, SubtreeName, DelayedTradeSessionFileStore.Safe(marketCode));
 
     private string SessionDirectory(string marketCode, DateOnly sessionDate) =>
-        Path.Combine(MarketDirectory(marketCode), sessionDate.ToString("yyyyMMdd"));
+        Path.Join(MarketDirectory(marketCode), sessionDate.ToString("yyyyMMdd"));
 
     private string VersionDirectory(string marketCode, DelayedTradeImportPartition marker) =>
-        Path.Combine(
+        Path.Join(
             SessionDirectory(marketCode, marker.PartitionDate),
             DelayedTradeSessionFileStore.Safe(Version(marker))
         );

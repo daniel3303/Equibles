@@ -248,16 +248,15 @@ public class DelayedTradeScraperWorker(
         IReadOnlySet<DateOnly> marked
     )
     {
-        foreach (var day in DaysSafe(store, market.Code))
+        bool IsNewKeptSession(DateOnly day) =>
+            day >= fromDate
+            && day <= throughDate
+            && !marked.Contains(day)
+            && !state.OwedSessions.Contains(day)
+            && ReadSafe(store, market.Code, day) != null;
+
+        foreach (var day in DaysSafe(store, market.Code).Where(IsNewKeptSession))
         {
-            if (
-                day < fromDate
-                || day > throughDate
-                || marked.Contains(day)
-                || state.OwedSessions.Contains(day)
-                || ReadSafe(store, market.Code, day) == null
-            )
-                continue;
             state.OwedSessions.Add(day);
             state.KeptOwedSessions.Add(day);
         }
@@ -908,13 +907,13 @@ public class DelayedTradeScraperWorker(
         try
         {
             var traded = await HasTraded(services, market, state, localDate, stoppingToken);
-            var nothingOfTheDay =
-                result != null
-                && (
-                    result.Outcome == DelayedTradeIntradayOutcome.NoSession
-                    || (result.SessionDate != null && result.SessionDate != localDate)
-                    || (result.SessionDate == null && result.PrintCount == 0)
-                );
+            var nothingOfTheDay = result switch
+            {
+                null => false,
+                { Outcome: DelayedTradeIntradayOutcome.NoSession } => true,
+                { SessionDate: null } => result.PrintCount == 0,
+                _ => result.SessionDate != localDate,
+            };
             if (nothingOfTheDay && !traded)
             {
                 state.ClosingPollResolvedDate = localDate;

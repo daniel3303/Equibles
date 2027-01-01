@@ -89,7 +89,7 @@ public sealed class DelayedTradeSessionFileStore(string root)
         gate.Wait();
         try
         {
-            using var lockStream = AcquireLockFile(Path.Combine(directory, LockFileName));
+            using var lockStream = AcquireLockFile(Path.Join(directory, LockFileName));
             if (
                 (!isWhole || lastPrints != null)
                 && ReadDirectory(directory, sessionDate) is { IsWhole: true } kept
@@ -110,7 +110,7 @@ public sealed class DelayedTradeSessionFileStore(string root)
                 primaryEntry,
                 companionEntries
             );
-            var manifestPath = Path.Combine(directory, ManifestName);
+            var manifestPath = Path.Join(directory, ManifestName);
             var temporary = $"{manifestPath}.{Guid.NewGuid():N}.tmp";
             try
             {
@@ -270,7 +270,7 @@ public sealed class DelayedTradeSessionFileStore(string root)
                 .Where(member => member.LastPrintUtc != null)
                 .ToDictionary(
                     member => member.SourceUrl,
-                    member => member.LastPrintUtc.Value,
+                    member => member.LastPrintUtc.GetValueOrDefault(),
                     StringComparer.Ordinal
                 ),
         };
@@ -278,7 +278,7 @@ public sealed class DelayedTradeSessionFileStore(string root)
 
     private static SessionManifest ReadManifest(string directory)
     {
-        var path = Path.Combine(directory, ManifestName);
+        var path = Path.Join(directory, ManifestName);
         if (!File.Exists(path))
             return null;
         try
@@ -296,7 +296,7 @@ public sealed class DelayedTradeSessionFileStore(string root)
 
     // Whether a file was kept in the directory to the end, its manifest being written last; its bytes are not checked.
     internal static bool HasManifest(string directory) =>
-        File.Exists(Path.Combine(directory, ManifestName));
+        File.Exists(Path.Join(directory, ManifestName));
 
     private static FileStream AcquireLockFile(string lockPath)
     {
@@ -331,7 +331,7 @@ public sealed class DelayedTradeSessionFileStore(string root)
         {
             sha = DelayedTradePartCache.Sha256(member.Content);
             bytes = member.Content.Length;
-            var contentPath = Path.Combine(directory, Safe(sha));
+            var contentPath = Path.Join(directory, Safe(sha));
             if (!HasValidContent(contentPath, sha, bytes))
             {
                 var temporary = $"{contentPath}.{Guid.NewGuid():N}.tmp";
@@ -385,7 +385,7 @@ public sealed class DelayedTradeSessionFileStore(string root)
         {
             if (!IsSha256(entry.Sha256))
                 return null;
-            var contentPath = Path.Combine(directory, entry.Sha256);
+            var contentPath = Path.Join(directory, entry.Sha256);
             if (!File.Exists(contentPath))
                 return null;
             content = File.ReadAllBytes(contentPath);
@@ -410,10 +410,10 @@ public sealed class DelayedTradeSessionFileStore(string root)
     }
 
     private string MarketDirectory(string marketCode) =>
-        Path.Combine(root, SubtreeName, Safe(marketCode));
+        Path.Join(root, SubtreeName, Safe(marketCode));
 
     private string SessionDirectory(string marketCode, DateOnly sessionDate) =>
-        Path.Combine(MarketDirectory(marketCode), sessionDate.ToString("yyyyMMdd"));
+        Path.Join(MarketDirectory(marketCode), sessionDate.ToString("yyyyMMdd"));
 
     private static bool IsSha256(string token) =>
         token is { Length: 64 } && token.All(char.IsAsciiHexDigitLower);
