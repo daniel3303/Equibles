@@ -1590,7 +1590,22 @@ public partial class EquityIdentityManager
     /// repository — like <see cref="SetCusip"/>, this mutates non-key fields and must not
     /// re-run the full ticker/CIK uniqueness validation.
     /// </summary>
-    public async Task SetFiscalYearEnd(EquityIssuer commonStock, int month, int? day)
+    public Task SetFiscalYearEnd(EquityIssuer commonStock, int month, int? day) =>
+        WriteFiscalYearEnd(commonStock, month, day, fillOnly: false);
+
+    /// <summary>
+    /// Records a missing or recovered fiscal year end. A recorded month takes precedence even if
+    /// another writer set it after this issuer was loaded.
+    /// </summary>
+    public Task FillFiscalYearEnd(EquityIssuer commonStock, int month, int? day) =>
+        WriteFiscalYearEnd(commonStock, month, day, fillOnly: true);
+
+    private async Task WriteFiscalYearEnd(
+        EquityIssuer commonStock,
+        int month,
+        int? day,
+        bool fillOnly
+    )
     {
         ArgumentNullException.ThrowIfNull(commonStock);
 
@@ -1614,7 +1629,7 @@ public partial class EquityIdentityManager
         }
 
         (month, day) = FiscalCalendar.RecordedYearEnd(month, day);
-        if (IsRecorded())
+        if (ShouldSkipWrite())
         {
             return;
         }
@@ -1622,7 +1637,7 @@ public partial class EquityIdentityManager
         await using var transaction = await _commonStockRepository.BeginFiscalYearEndWrite(
             commonStock
         );
-        if (IsRecorded())
+        if (ShouldSkipWrite())
         {
             return;
         }
@@ -1655,10 +1670,10 @@ public partial class EquityIdentityManager
         }
 
         // The same year end is news where the stored one was only read from the annual reports.
-        bool IsRecorded() =>
-            !commonStock.FiscalYearEndFromReports
-            && commonStock.FiscalYearEndMonth == month
-            && commonStock.FiscalYearEndDay == day;
+        bool ShouldSkipWrite() =>
+            commonStock.FiscalYearEndMonth is { } recorded
+            && !commonStock.FiscalYearEndFromReports
+            && (fillOnly || recorded == month && commonStock.FiscalYearEndDay == day);
     }
 
     /// <summary>

@@ -901,6 +901,67 @@ public class FinancialFactsImportYearEndRecoveryTests : IAsyncLifetime
         }
     }
 
+    [Fact]
+    public async Task FillFiscalYearEnd_AnotherSourceRecordedAYearEndSinceTheRead_KeepsIt()
+    {
+        var stock = await Seed();
+        await using var context = _fixture.CreateDbContext();
+        var repository = new EquityIssuerRepository(context);
+        var stale = await repository.GetByIds([stock.Id]).SingleAsync();
+        await using (var other = _fixture.CreateDbContext())
+        {
+            var otherRepository = new EquityIssuerRepository(other);
+            await new EquityIdentityManager(
+                otherRepository,
+                Substitute.For<IBus>()
+            ).SetFiscalYearEnd(await otherRepository.GetByIds([stock.Id]).SingleAsync(), 6, 30);
+        }
+        stale.FiscalYearEndMonth.Should().BeNull();
+
+        await new EquityIdentityManager(repository, Substitute.For<IBus>()).FillFiscalYearEnd(
+            stale,
+            12,
+            31
+        );
+
+        repository.HasActiveTransaction().Should().BeFalse();
+        foreach (var issuer in new[] { await StoredIssuer(stock), stale })
+        {
+            (issuer.FiscalYearEndMonth, issuer.FiscalYearEndDay).Should().Be((6, 30));
+            issuer.FiscalYearEndMonthChangedAt.Should().BeNull();
+            issuer.FiscalYearEndMonthBeforeChange.Should().BeNull();
+        }
+    }
+
+    [Fact]
+    public async Task FillFiscalYearEnd_RecoveredSinceTheRead_RecordsTheEarlyJanuaryDate()
+    {
+        var stock = await Seed();
+        await using var context = _fixture.CreateDbContext();
+        var repository = new EquityIssuerRepository(context);
+        var stale = await repository.GetByIds([stock.Id]).SingleAsync();
+        await Import(stock, Recorded(LabelledRight));
+        var filled = await StoredIssuer(stock);
+        (filled.FiscalYearEndMonth, filled.FiscalYearEndDay).Should().Be((12, 31));
+        filled.FiscalYearEndFromReports.Should().BeTrue();
+        stale.FiscalYearEndMonth.Should().BeNull();
+
+        await new EquityIdentityManager(repository, Substitute.For<IBus>()).FillFiscalYearEnd(
+            stale,
+            1,
+            3
+        );
+
+        repository.HasActiveTransaction().Should().BeFalse();
+        foreach (var issuer in new[] { await StoredIssuer(stock), stale })
+        {
+            (issuer.FiscalYearEndMonth, issuer.FiscalYearEndDay).Should().Be((1, 3));
+            issuer.FiscalYearEndFromReports.Should().BeFalse();
+            issuer.FiscalYearEndMonthChangedAt.Should().Be(filled.FiscalYearEndMonthChangedAt);
+            issuer.FiscalYearEndMonthBeforeChange.Should().Be(12);
+        }
+    }
+
     // The filing-XBRL lane reads the captured report again after the import that holds a comparative of it back,
     // and must leave that label: Optibase's 20-F/A for 2011 states 2010's net income a thousand times above the
     // next one, and a company that moved its year end (Charles & Colvard's reports, as 20-Fs) repeats a year
