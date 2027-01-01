@@ -202,6 +202,14 @@ public class FinancialFactComparisonReader
                 }
             }
         }
+        // A balance reads the filing its whole sheet reads, as GetFinancialFact and the statement show it.
+        var sheets = FinancialConceptAliases.AreInstant(conceptRefs)
+            ? await SingleFilingSheetFacts.Load(
+                _financialFactRepository,
+                _financialConceptRepository,
+                stockIds
+            )
+            : SingleFilingSheets.None;
         var partialRevenue = new HashSet<Guid>();
         var unprovenRevenue = new HashSet<Guid>();
         // One fiscal year's pick per company, and the companies whose gross profit that pick proves
@@ -336,7 +344,8 @@ public class FinancialFactComparisonReader
                     );
                     (folded, conceptPriority) = standIns.Fold(folded, conceptPriority);
                 }
-                facts = folded
+                facts = sheets
+                    .ReadLine(folded, conceptPriority)
                     .Where(f =>
                         f.FiscalYear == year
                         && (
@@ -346,6 +355,19 @@ public class FinancialFactComparisonReader
                     )
                     .ToList();
             }
+            // The slice can miss the sheet's filing, which may stamp the date with another year, so the line is read
+            // over its whole history.
+            else if (!sheets.IsEmpty)
+                facts = sheets
+                    .ReadLine(
+                        await _financialFactRepository
+                            .GetConsolidatedByIssuerIds(stockIds)
+                            .Where(f => loadedConceptIds.Contains(f.FinancialConceptId))
+                            .ToListAsync(),
+                        conceptPriority
+                    )
+                    .Where(f => f.FiscalYear == year && periods.Contains(f.FiscalPeriod))
+                    .ToList();
 
             // A foreign filer's owners' profit reads the sign its filing proves, as
             // GetFinancialFact reads it (OwnersProfitSign).

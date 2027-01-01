@@ -164,6 +164,7 @@ public static class FilerStatementLineFacts
         );
         var filerFacts = await FilerFacts(
             knownFacts,
+            financialConceptRepository,
             issuerId,
             fiscalPeriod,
             filerLines,
@@ -430,6 +431,7 @@ public static class FilerStatementLineFacts
 
     private static async Task<Dictionary<Guid, FinancialFact>> FilerFacts(
         FinancialFactRepository knownFacts,
+        FinancialConceptRepository financialConceptRepository,
         Guid issuerId,
         SecFiscalPeriod fiscalPeriod,
         IReadOnlyList<StatementLine> filerLines,
@@ -460,6 +462,17 @@ public static class FilerStatementLineFacts
                     f.PeriodStart >= yearFloor && f.PeriodEnd >= f.PeriodStart
                 )
         ).ToListAsync(cancellationToken);
+        // The filer's own balance lines read the filing the sheet's other lines read.
+        if (isPoint)
+            candidates = (
+                await SingleFilingSheetFacts.Load(
+                    knownFacts,
+                    financialConceptRepository,
+                    [issuerId],
+                    span.End,
+                    cancellationToken: cancellationToken
+                )
+            ).ReadStatement(candidates, filerLines, conceptIdByKey);
         return FilerStatementLines.PickFacts(
             isPoint
                 ? candidates

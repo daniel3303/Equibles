@@ -881,6 +881,17 @@ public class StockTabService
                 sources: _standInSources,
                 financialConceptCalculationRepository: _financialConceptCalculationRepository
             );
+        // A later filing that restates some lines leaves a sheet that no longer balances, so such a date reads one
+        // filing (SingleFilingSheets), judged after the folds so a figure they refuse never returns.
+        if (statementType == FinancialStatementType.BalanceSheet)
+            facts = (
+                await SingleFilingSheetFacts.Load(
+                    _financialFactRepository,
+                    _financialConceptRepository,
+                    [stock.Id],
+                    balanceSheetDate
+                )
+            ).ReadStatement(facts, statementLines, conceptIdByKey);
         // Diluted EPS reads a continuing operations' figure where its filing proves it the whole, the
         // figure the fact series shows for the period (ContinuingOperationsEps).
         if (statementLines.Any(line => ContinuingOperationsEps.IsFamily(line.Concepts)))

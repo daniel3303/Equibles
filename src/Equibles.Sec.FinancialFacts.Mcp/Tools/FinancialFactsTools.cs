@@ -427,6 +427,21 @@ public class FinancialFactsTools
                     );
                     (facts, conceptPriority) = history.Fold(facts, conceptPriority);
                 }
+                // A balance reads the filing its whole sheet reads (SingleFilingSheets), judged after the folds so a
+                // figure they refuse never returns. A form filter and the as-originally-reported reading ask for
+                // filed figures.
+                if (
+                    FinancialConceptAliases.IsInstant(concept)
+                    && formFilter == null
+                    && !asOriginallyReported
+                )
+                    facts = (
+                        await SingleFilingSheetFacts.Load(
+                            _financialFactRepository,
+                            _financialConceptRepository,
+                            [stock.Id]
+                        )
+                    ).ReadLine(facts, conceptPriority);
                 // The alias's rows as filed, before any reading below replaces one.
                 var filedFacts = facts;
                 var revenueTotals = ComparableRevenueTotals.None;
