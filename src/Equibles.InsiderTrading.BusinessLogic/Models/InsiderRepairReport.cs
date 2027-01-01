@@ -32,18 +32,22 @@ public sealed class InsiderRepairReport
     public int TradesWithheld { get; private set; }
     public int TradesReleased { get; private set; }
     public int UnresolvedTrades { get; private set; }
-    public int DayOrCodeCorrections { get; private set; }
-    public int HoldingsOfOtherSecurities { get; private set; }
-    public int DirectionOnlyDifferences { get; private set; }
+    public int HoldingsKept { get; private set; }
+    public int Redirects { get; private set; }
+
+    /// <summary>Replaced rows by rule, the plain restatements left out.</summary>
+    public SortedDictionary<InsiderReplacementRule, int> Replacements { get; } = [];
+
     public int HoldingsOnlyAmendments { get; private set; }
     public int HoldingsOnlyAmendmentsWithNotes { get; private set; }
 
     internal void Add(InsiderFamilyRepair repair)
     {
         UnresolvedTrades += repair.Unresolved.Count;
-        DayOrCodeCorrections += repair.DayOrCodeCorrections.Count;
-        HoldingsOfOtherSecurities += repair.HoldingsOfOtherSecurities.Count;
-        DirectionOnlyDifferences += repair.DirectionOnlyDifferences.Count;
+        HoldingsKept += repair.HoldingsKept.Count;
+        Redirects += repair.Redirects.Count;
+        foreach (var replacement in repair.Replacements)
+            Replacements[replacement.Rule] = Replacements.GetValueOrDefault(replacement.Rule) + 1;
         HoldingsOnlyAmendments += repair.HoldingsOnlyAmendments;
         HoldingsOnlyAmendmentsWithNotes += repair.HoldingsOnlyAmendmentsWithNotes;
         if (!repair.ChangesRows)
@@ -101,8 +105,10 @@ public sealed class InsiderRepairReport
             $"Changed: {FamiliesChanged:N0} families, {FilingsChanged:N0} filings; rows added {RowsAdded:N0}, removed {RowsRemoved:N0}; trades withheld {TradesWithheld:N0}, released {TradesReleased:N0}"
         );
         Line(
-            $"Unresolved amended trades: {UnresolvedTrades:N0}; day or code corrections: {DayOrCodeCorrections:N0}; holdings replaced by another security's: {HoldingsOfOtherSecurities:N0}; direction-only differences: {DirectionOnlyDifferences:N0}"
+            $"Unresolved amended trades: {UnresolvedTrades:N0}; amendments moved to the original their trades restate: {Redirects:N0}; holdings kept beside other holders' restated ones: {HoldingsKept:N0}"
         );
+        foreach (var (rule, count) in Replacements)
+            Line($"Replaced by rule {rule}: {count:N0}");
         Line(
             $"Holdings-only amendments beside kept trades: {HoldingsOnlyAmendments:N0}, with remarks or footnotes: {HoldingsOnlyAmendmentsWithNotes:N0}"
         );

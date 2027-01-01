@@ -268,5 +268,16 @@ public class InsiderTransaction
     [NotMapped]
     public decimal? FiledShares { get; set; }
 
+    /// <summary>
+    /// The balance after the trade as filed, read at parse time and null where none is stated, which
+    /// <see cref="SharesOwnedAfter"/> stores as 0; never stored.
+    /// </summary>
+    [NotMapped]
+    public decimal? FiledSharesAfter { get; set; }
+
+    /// <summary>The derivative row's expiration date, read at parse time; never stored.</summary>
+    [NotMapped]
+    public DateOnly? ExpirationDate { get; set; }
+
     public DateTime CreationTime { get; set; } = DateTime.UtcNow;
 }

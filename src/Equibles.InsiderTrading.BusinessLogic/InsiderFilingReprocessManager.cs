@@ -441,8 +441,8 @@ public class InsiderFilingReprocessManager
         }
 
         var seed = InsiderFamilyMember.FromStored(rows, root, renumber: true, _logger);
-        var family = await writer.FindFamily(seed, arriving: false);
-        var (change, due) = await StageFamily(seed, family, writer, result);
+        var families = await writer.FindFamilies(seed, arriving: false, renumber: true);
+        var (change, due) = await StageFamilies(families, writer, result);
         var repair = InsiderFamilyRepair.Of(change);
         if (!plan.Approves(repair))
         {
@@ -470,7 +470,7 @@ public class InsiderFilingReprocessManager
             await LeaveOldPositions(change);
             await _transactionRepository.SaveChanges();
             if (repair.ChangesRows || change.Renumbered.Count > 0)
-                await VerifyStored(change, seed, family);
+                await VerifyStored(change, seed);
             await transaction.CommitAsync();
         });
         return new FamilyStep(result, due);
@@ -478,18 +478,14 @@ public class InsiderFilingReprocessManager
 
     // Reads every filing of the family, brings the due ones up to date and stages the reconciliation.
     // Nothing is saved here, so the dry run shares it with the writing pass.
-    private async Task<(InsiderFamilyChange Change, List<string> Due)> StageFamily(
-        InsiderFamilyMember seed,
-        (string Original, List<string> Others) family,
+    private async Task<(InsiderFamilyChange Change, List<string> Due)> StageFamilies(
+        List<InsiderFilingFamily> families,
         InsiderFamilyWriter writer,
         InsiderFilingReprocessResult result,
         bool price = true
     )
     {
-        var members = new List<InsiderFamilyMember> { seed };
-        foreach (var other in family.Others)
-            if (await writer.LoadMember(other, renumber: true) is { } member)
-                members.Add(member);
+        var members = families.SelectMany(family => family.Members).ToList();
 
         // A filing without readable XML waits for its own turn, which may fetch it.
         var due = members.Where(member => member.IsStale && member.Root != null).ToList();
@@ -498,7 +494,7 @@ public class InsiderFilingReprocessManager
             LogDroppedTrades(member);
             await Refresh(member, result);
         }
-        var change = writer.Apply(family.Original, members);
+        var change = writer.Apply(families);
         if (change.Added.Count + change.Removed.Count > 0)
             await writer.MarkRepeats(change);
 
@@ -519,13 +515,9 @@ public class InsiderFilingReprocessManager
             .ToList();
         if (price && reread.Count > 0)
         {
-            var (ticker, secondaryTickers) = await LoadTickers(seed.IssuerId);
-            result.Repaired += await _pricing.Apply(
-                reread,
-                seed.IssuerId,
-                ticker,
-                secondaryTickers
-            );
+            var issuerId = members[0].IssuerId;
+            var (ticker, secondaryTickers) = await LoadTickers(issuerId);
+            result.Repaired += await _pricing.Apply(reread, issuerId, ticker, secondaryTickers);
         }
 
         foreach (var row in due.SelectMany(member => change.After[member]))
@@ -653,11 +645,7 @@ public class InsiderFilingReprocessManager
 
     // Before the commit, the database must hold what was there, less the planned removals, plus the
     // planned additions, each position once; and the family must still be the one that was read.
-    private async Task VerifyStored(
-        InsiderFamilyChange change,
-        InsiderFamilyMember seed,
-        (string Original, List<string> Others) family
-    )
+    private async Task VerifyStored(InsiderFamilyChange change, InsiderFamilyMember seed)
     {
         var accessions = change.Members.Select(member => member.AccessionNumber).ToList();
         var stored = (
@@ -697,17 +685,22 @@ public class InsiderFilingReprocessManager
             );
 
         // Asked of the database, as an amendment may have arrived since the pass began.
-        var (original, others) = await NewWriter(null)
-            .FindFamily(
+        var families = await NewWriter(null)
+            .FindFamilies(
                 InsiderFamilyMember.FromStored(
                     change.After[seed],
                     seed.Root,
                     renumber: true,
                     _logger
                 ),
-                arriving: false
+                arriving: false,
+                renumber: true
             );
-        if (original != family.Original || !others.ToHashSet().SetEquals(family.Others))
+        if (
+            families
+                .SelectMany(family => family.Members)
+                .Any(member => !accessions.Contains(member.AccessionNumber))
+        )
             throw new DbUpdateConcurrencyException(
                 $"Insider family of {seed.AccessionNumber} changed while it was read"
             );
@@ -788,10 +781,9 @@ public class InsiderFilingReprocessManager
         if (!seed.FromDocument)
             report.UnmatchedFilings++;
 
-        var family = await writer.FindFamily(seed, arriving: false);
-        var (change, _) = await StageFamily(
-            seed,
-            family,
+        var families = await writer.FindFamilies(seed, arriving: false, renumber: true);
+        var (change, _) = await StageFamilies(
+            families,
             writer,
             new InsiderFilingReprocessResult(),
             price: false

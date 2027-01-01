@@ -41,8 +41,15 @@ public sealed record InsiderRepairRow(
         );
 }
 
-/// <summary>An original trade replaced because only its day or its code differs.</summary>
-public sealed record InsiderRepairCorrection(InsiderRepairRow Original, InsiderRepairRow Amended);
+/// <summary>
+/// An original row replaced for another reason than the same trade or the same holder; the amended row
+/// is null for a holding.
+/// </summary>
+public sealed record InsiderRepairReplacement(
+    InsiderReplacementRule Rule,
+    InsiderRepairRow Original,
+    InsiderRepairRow Amended
+);
 
 /// <summary>What the re-read changes in one original report and its amendments.</summary>
 public sealed class InsiderFamilyRepair
@@ -61,11 +68,18 @@ public sealed class InsiderFamilyRepair
 
     /// <summary>Every amended trade that no original could be told for, stored but never counted.</summary>
     public List<InsiderRepairRow> Unresolved { get; init; } = [];
-    public List<InsiderRepairCorrection> DayOrCodeCorrections { get; init; } = [];
 
-    /// <summary>Holdings replaced by an amendment that lists other securities of their table only.</summary>
-    public List<InsiderRepairRow> HoldingsOfOtherSecurities { get; init; } = [];
-    public List<InsiderRepairRow> DirectionOnlyDifferences { get; init; } = [];
+    /// <summary>
+    /// Trades corrected in their day, code or another part of the key, trades folded into one holder's,
+    /// and holdings dropped for another reason than their holder being listed again.
+    /// </summary>
+    public List<InsiderRepairReplacement> Replacements { get; init; } = [];
+
+    /// <summary>Holdings that stay although an amendment lists that security for other holders.</summary>
+    public List<InsiderRepairRow> HoldingsKept { get; init; } = [];
+
+    /// <summary>Amendments moved to the original their trades restate.</summary>
+    public List<InsiderFamilyRedirect> Redirects { get; init; } = [];
 
     /// <summary>Amendments that report no trade although trades of the original stay.</summary>
     public int HoldingsOnlyAmendments { get; init; }
@@ -84,9 +98,9 @@ public sealed class InsiderFamilyRepair
     public bool NeedsALook =>
         ChangesRows
         || Unresolved.Count
-            + DayOrCodeCorrections.Count
-            + HoldingsOfOtherSecurities.Count
-            + DirectionOnlyDifferences.Count
+            + Replacements.Count
+            + HoldingsKept.Count
+            + Redirects.Count
             + HoldingsOnlyAmendmentsWithNotes
             > 0;
 
@@ -124,7 +138,6 @@ public sealed class InsiderFamilyRepair
             )
             .ToHashSet();
         var before = change.Before.ToDictionary(row => row.Id);
-        var unresolved = change.Reconciliation.Unresolved;
         var after = change
             .After.SelectMany(member => member.Value)
             .Where(row => row.TransactionCode != TransactionCode.IngestMarker)
@@ -216,20 +229,30 @@ public sealed class InsiderFamilyRepair
                 .ToList(),
             Withheld = withheld,
             Released = released,
-            Unresolved = unresolved.Select(Restated).ToList(),
-            DayOrCodeCorrections = change
-                .Reconciliation.Replacements.Where(replacement => replacement.CorrectsDayOrCode)
-                .Select(replacement => new InsiderRepairCorrection(
+            Unresolved = change
+                .Reconciliations.SelectMany(family => family.Unresolved)
+                .Select(Restated)
+                .ToList(),
+            Replacements = change
+                .Reconciliations.SelectMany(family => family.Replacements)
+                .Where(replacement =>
+                    replacement.Rule
+                        is not (
+                            InsiderReplacementRule.SameTrade
+                            or InsiderReplacementRule.SameHolder
+                        )
+                )
+                .Select(replacement => new InsiderRepairReplacement(
+                    replacement.Rule,
                     Restated(replacement.Original),
-                    Restated(replacement.Amended)
+                    replacement.Amended == null ? null : Restated(replacement.Amended)
                 ))
                 .ToList(),
-            HoldingsOfOtherSecurities = change
-                .Reconciliation.HoldingsOfOtherSecurities.Select(Restated)
+            HoldingsKept = change
+                .Reconciliations.SelectMany(family => family.HoldingsKept)
+                .Select(Restated)
                 .ToList(),
-            DirectionOnlyDifferences = change
-                .Reconciliation.DirectionOnlyDifferences.Select(Restated)
-                .ToList(),
+            Redirects = change.Redirects.ToList(),
             HoldingsOnlyAmendments = holdingsOnly.Count,
             HoldingsOnlyAmendmentsWithNotes = holdingsOnly.Count(member =>
                 !string.IsNullOrWhiteSpace(member.Root.Element("remarks")?.Value)

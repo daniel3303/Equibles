@@ -185,6 +185,8 @@ internal sealed class InsiderFamilyMember
             if (matches.TryGetValue(row.Id, out var source))
             {
                 row.FiledShares = source.FiledShares;
+                row.FiledSharesAfter = source.FiledSharesAfter;
+                row.ExpirationDate = source.ExpirationDate;
                 row.UnderlyingShares = source.UnderlyingShares;
                 row.ExercisePrice = source.ExercisePrice;
             }

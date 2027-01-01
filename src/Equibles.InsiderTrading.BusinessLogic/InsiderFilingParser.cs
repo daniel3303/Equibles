@@ -417,6 +417,7 @@ public static class InsiderFilingParser
             AcquiredDisposed =
                 adCode == "D" ? AcquiredDisposed.Disposed : AcquiredDisposed.Acquired,
             SharesOwnedAfter = ParseLong(sharesAfterStr),
+            FiledSharesAfter = ParseNullableDecimal(sharesAfterStr),
             OwnershipNature = ParseOwnershipNature(txElement),
             NatureOfOwnership = ParseNatureOfOwnership(txElement),
             OwnershipNatureFootnoteIds = ParseOwnershipNatureFootnoteIds(txElement),
@@ -429,6 +430,10 @@ public static class InsiderFilingParser
             Notes = ExtractNotes(txElement, footnotes),
             UnderlyingShares = underlyingShares,
             ExercisePrice = exercisePrice,
+            ExpirationDate =
+                isDerivative && TryParseTransactionDate(Wrapped("expirationDate"), out var expires)
+                    ? expires
+                    : null,
         };
     }
 

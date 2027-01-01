@@ -1,3 +1,4 @@
+using Equibles.InsiderTrading.Data;
 using Equibles.InsiderTrading.Data.Models;
 using Equibles.InsiderTrading.Repositories.Models;
 
@@ -99,17 +100,14 @@ internal static class InsiderFamilyBalances
         trade.TransactionCode != TransactionCode.Holding
         && trade.TransactionDate >= balance.TransactionDate
         && trade.OwnershipNature == balance.OwnershipNature
-        && Normalize(trade.NatureOfOwnership) == Normalize(balance.NatureOfOwnership)
+        && Holder(trade) == Holder(balance)
         && IsClose(BalanceBefore(trade), balance.SharesOwnedAfter);
 
     private static bool IsSameHolding(InsiderTransaction first, InsiderTransaction second) =>
         first.OwnershipNature == second.OwnershipNature
         && Normalize(first.SecurityTitle) == Normalize(second.SecurityTitle)
         // A security held directly is one balance, whatever its rows add in the nature field.
-        && (
-            first.OwnershipNature == OwnershipNature.Direct
-            || Normalize(first.NatureOfOwnership) == Normalize(second.NatureOfOwnership)
-        );
+        && (first.OwnershipNature == OwnershipNature.Direct || Holder(first) == Holder(second));
 
     private static bool IsClose(long first, long second) =>
         Math.Abs(first - second) <= RoundingTolerance;
@@ -118,6 +116,9 @@ internal static class InsiderFamilyBalances
         row.AcquiredDisposed == AcquiredDisposed.Acquired
             ? row.SharesOwnedAfter - row.Shares
             : row.SharesOwnedAfter + row.Shares;
+
+    private static string Holder(InsiderTransaction row) =>
+        InsiderOwnershipNature.Normalize(row.NatureOfOwnership);
 
     private static string Normalize(string text) =>
         string.Join(

@@ -26,8 +26,7 @@ namespace Equibles.InsiderTrading.BusinessLogic;
 /// </list>
 /// Filings of one family, an original and its amendments, are already reconciled row by row
 /// (<see cref="InsiderFamilyReconciliation"/>): equal rows left there are separate trades, such as two
-/// identical lots of which the amendment restated one. Only a direct row that differs from the
-/// other in the direction alone is still a repeat inside a family.
+/// identical lots of which the amendment restated one. They are never compared.
 /// The earliest-filed report stays (filing date, then accession number), whichever arrives first.
 /// Marks are only ever added: a later supersession that removes the earlier report leaves its
 /// repeats hidden, as the amendment now carries the trade.
@@ -66,14 +65,16 @@ public static class InsiderRepeatedReports
         for (var index = 1; index < filings.Count; index++)
         {
             var later = filings[index];
-            var earlier = filings.Take(index).ToList();
+            var earlier = filings
+                .Take(index)
+                .Where(filing => filing.Family != later.Family)
+                .ToList();
 
             // A report whose every row is itself a repeat anchors nothing: its own anchor may be
             // an original that the later filing, an amendment, has just superseded, and the
             // amendment must stay counted.
             var sameFiling = earlier.FirstOrDefault(filing =>
-                filing.Family != later.Family
-                && filing.Section == later.Section
+                filing.Section == later.Section
                 && filing.Rows.Any(row => row.RepeatOfAccessionNumber == null)
             );
             if (sameFiling != null)
@@ -94,21 +95,13 @@ public static class InsiderRepeatedReports
                             row.RepeatOfAccessionNumber == null
                             && row.OwnershipNature == OwnershipNature.Direct
                         )
-                        .Select(row => (Key: TradeKey(row), Filing: filing, row.AcquiredDisposed))
+                        .Select(row => (Key: TradeKey(row), filing.Accession))
                 )
-                .ToList();
-            int Match(InsiderTransaction row)
-            {
-                var key = TradeKey(row);
-                return available.FindIndex(entry =>
-                    entry.Key == key
-                    && (
-                        entry.Filing.Family != later.Family
-                        || entry.AcquiredDisposed != row.AcquiredDisposed
-                    )
+                .GroupBy(entry => entry.Key)
+                .ToDictionary(
+                    entry => entry.Key,
+                    entry => new Queue<string>(entry.Select(item => item.Accession))
                 );
-            }
-
             foreach (
                 var row in later
                     .Rows.Where(row =>
@@ -116,13 +109,14 @@ public static class InsiderRepeatedReports
                         && row.OwnershipNature == OwnershipNature.Direct
                     )
                     .OrderBy(row => row.TransactionOrder)
+                    // Checked as each row is reached, after the rows before it took their matches.
+                    .Where(row =>
+                        available.TryGetValue(TradeKey(row), out var accessions)
+                        && accessions.Count > 0
+                    )
             )
             {
-                var match = Match(row);
-                if (match < 0)
-                    continue;
-                row.RepeatOfAccessionNumber = available[match].Filing.Accession;
-                available.RemoveAt(match);
+                row.RepeatOfAccessionNumber = available[TradeKey(row)].Dequeue();
                 marked.Add(row);
             }
         }

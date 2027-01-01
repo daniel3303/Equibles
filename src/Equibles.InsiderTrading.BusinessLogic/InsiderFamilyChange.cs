@@ -2,13 +2,29 @@ using Equibles.InsiderTrading.Data.Models;
 
 namespace Equibles.InsiderTrading.BusinessLogic;
 
+/// <summary>An original's filings that are reconciled together.</summary>
+/// <param name="Original">The original's accession, null while it is not known.</param>
+/// <param name="Members">Its stored filings, the original included.</param>
+/// <param name="Redirects">Amendments here that name another original's date.</param>
+internal sealed record InsiderFilingFamily(
+    string Original,
+    List<InsiderFamilyMember> Members,
+    List<InsiderFamilyRedirect> Redirects
+);
+
+/// <summary>An amendment whose trades belong to another original than the date it names.</summary>
+public sealed record InsiderFamilyRedirect(string Amendment, string NamedOriginal, string Original);
+
 /// <summary>What reconciling one family does to the stored rows.</summary>
 internal sealed class InsiderFamilyChange
 {
-    /// <summary>The family's filings in filing order, the original first.</summary>
+    /// <summary>The filings in filing order, originals first.</summary>
     public IReadOnlyList<InsiderFamilyMember> Members { get; init; }
 
-    public InsiderFamilyReconciliation Reconciliation { get; init; }
+    /// <summary>One for each original the filings belong to.</summary>
+    public List<InsiderFamilyReconciliation> Reconciliations { get; } = [];
+
+    public IReadOnlyList<InsiderFamilyRedirect> Redirects { get; init; }
 
     /// <summary>Rows inserted, the incoming filing's own among them.</summary>
     public List<InsiderTransaction> Added { get; } = [];

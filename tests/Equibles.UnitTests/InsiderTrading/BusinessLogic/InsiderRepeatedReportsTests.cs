@@ -295,19 +295,16 @@ public class InsiderRepeatedReportsTests
         };
 
     [Theory]
-    [InlineData(AcquiredDisposed.Disposed, 0)]
-    [InlineData(AcquiredDisposed.Acquired, 1)]
-    public void Mark_InsideOneFamily_OnlyADirectionCorrectionRepeats(
-        AcquiredDisposed amended,
-        int marked
-    )
+    [InlineData(AcquiredDisposed.Disposed)]
+    [InlineData(AcquiredDisposed.Acquired)]
+    public void Mark_InsideOneFamily_NothingRepeats(AcquiredDisposed amended)
     {
         // Two identical lots, one restated by the amendment: reconciled, each filing holds one.
         var original = Lot("0000000001-26-000001", AcquiredDisposed.Disposed, 2);
         var amendment = Lot("0000000001-26-000002", amended, 9);
         amendment.SupersededAccessionNumber = original.AccessionNumber;
 
-        InsiderRepeatedReports.Mark([original, amendment]).Should().HaveCount(marked);
+        InsiderRepeatedReports.Mark([original, amendment]).Should().BeEmpty();
 
         // Between separate filings the same two rows are one trade reported twice.
         amendment.SupersededAccessionNumber = null;

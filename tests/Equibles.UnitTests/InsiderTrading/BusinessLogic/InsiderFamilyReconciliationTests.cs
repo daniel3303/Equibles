@@ -1,5 +1,6 @@
 using System.Xml.Linq;
 using Equibles.InsiderTrading.BusinessLogic;
+using Equibles.InsiderTrading.Data;
 using Equibles.InsiderTrading.Data.Models;
 using Equibles.TestSupport;
 
@@ -230,7 +231,7 @@ public class InsiderFamilyReconciliationTests
         Rows(family, SevenTrades).Should().NotContain("1:4158").And.HaveCount(6);
         family
             .Replacements.Should()
-            .ContainSingle(replacement => replacement.CorrectsDayOrCode)
+            .ContainSingle(replacement => replacement.Rule == InsiderReplacementRule.DayOrCode)
             .Which.Original.TransactionOrder.Should()
             .Be(1);
     }
@@ -266,7 +267,7 @@ public class InsiderFamilyReconciliationTests
         // The dry run lists the pair with both balances for that reason.
         var correction = family
             .Replacements.Should()
-            .ContainSingle(replacement => replacement.CorrectsDayOrCode)
+            .ContainSingle(replacement => replacement.Rule == InsiderReplacementRule.DayOrCode)
             .Subject;
         correction.Original.SharesOwnedAfter.Should().Be(50_387);
         correction.Amended.SharesOwnedAfter.Should().Be(50_471);
@@ -378,31 +379,49 @@ public class InsiderFamilyReconciliationTests
     }
 
     [Fact]
-    public void HoldingOfAnotherSecurityReplaced_IsReported()
+    public void HoldingOfAnotherSecurity_StaysAndIsNotReported()
     {
         var other = Row(1, 20, 20, TransactionCode.Holding);
         other.SecurityTitle = "Class B Common Stock";
         var original = Filing(false, Row(0, 10, 10, TransactionCode.Holding), other);
         var amendment = Filing(true, Row(0, 11, 11, TransactionCode.Holding));
 
-        InsiderFamilyReconciliation
-            .Reconcile([original, amendment])
-            .HoldingsOfOtherSecurities.Should()
-            .Equal(other);
+        var family = InsiderFamilyReconciliation.Reconcile([original, amendment]);
+
+        family.Kept.Should().BeEquivalentTo([other, amendment.Rows[0]]);
+        family.HoldingsKept.Should().BeEmpty("the amendment does not list that security");
     }
 
     [Fact]
-    public void DirectionAloneDiffering_IsReportedAndBothStay()
+    public void Coverage_TellsAnAmendmentOfAnotherOriginal()
     {
-        var original = Filing(false, Row(0, 10, 100));
-        var corrected = Row(0, 10, 100);
-        corrected.AcquiredDisposed = AcquiredDisposed.Acquired;
+        static InsiderTradeCoverage Of(string amendment, string original) =>
+            InsiderFamilyReconciliation.CoverageOf(
+                RecordedOwnershipFilings.FamilyFiling(amendment),
+                RecordedOwnershipFilings.FamilyFiling(original)
+            );
 
-        var family = InsiderFamilyReconciliation.Reconcile([original, Filing(true, corrected)]);
-
-        family.Kept.Should().HaveCount(2);
-        family.DirectionOnlyDifferences.Should().Equal(corrected);
+        // Five trades, one with its direction corrected, against the filing of the named date.
+        Of("0002117905-26-000023", "0002117905-26-000019").Should().Be(InsiderTradeCoverage.None);
+        Of("0002117905-26-000023", "0002117905-26-000020").Should().Be(InsiderTradeCoverage.Every);
+        Of("0001193125-26-494928", "0001193125-26-494795").Should().Be(InsiderTradeCoverage.None);
+        Of("0001403412-26-000019", "0001403412-26-000012")
+            .Should()
+            .Be(InsiderTradeCoverage.NoTrades);
     }
+
+    [Theory]
+    [InlineData("by HCWG LLC.", "HCWG LLC")]
+    [InlineData("By HCWG, L.L.C.", "HCWG LLC")]
+    [InlineData("SC  L1 LLC", "SC L1 LLC")]
+    [InlineData("See footnote (2)", "")]
+    [InlineData("See Footnotes(1)(3)", "")]
+    [InlineData("By Trust (See footnote 4)", "TRUST")]
+    [InlineData("By Trust (2)", "TRUST")]
+    [InlineData("The Tarang Amin 2025 GRAT", "THE TARANG AMIN 2025 GRAT")]
+    [InlineData(null, "")]
+    public void HolderNames_HaveOneSpelling(string filed, string expected) =>
+        InsiderOwnershipNature.Normalize(filed).Should().Be(expected);
 
     private static void SetShares(XElement trade, string shares)
     {

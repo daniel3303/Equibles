@@ -87,6 +87,156 @@ public class InsiderFilingFamilyTests(ParadeDbFixture fixture) : ParadeDbMcpTest
         }
     }
 
+    // The original of the date the amendment names, the one its trades restate, the amendment, and
+    // the positions each ends with.
+    public static TheoryData<string, string, string, string> Misnamed =>
+        new()
+        {
+            {
+                "0001214659-26-014038",
+                "0001214659-26-014168",
+                "0001214659-26-014514",
+                "0|marker|0"
+            },
+            {
+                "0002117905-26-000019",
+                "0002117905-26-000020",
+                "0002117905-26-000023",
+                "0 1|marker|0 1 2 3 4"
+            },
+            {
+                "0000939057-26-000260",
+                "0000939057-26-000254",
+                "0000939057-26-000261",
+                "0 1|marker|0 1"
+            },
+        };
+
+    [Theory]
+    [MemberData(nameof(Misnamed))]
+    public async Task Ingest_AmendmentNamingTheWrongOriginal_ReplacesTheOneItRestates(
+        string named,
+        string right,
+        string amendment,
+        string positions
+    )
+    {
+        foreach (
+            var order in new[]
+            {
+                new[] { named, right, amendment },
+                [right, named, amendment],
+                [named, amendment, right],
+                [right, amendment, named],
+                [amendment, named, right],
+                [amendment, right, named],
+            }
+        )
+        {
+            await Fixture.ResetAsync();
+            foreach (var accession in order)
+                await Ingest(accession);
+
+            string.Join(
+                    '|',
+                    await Positions(named),
+                    await Positions(right),
+                    await Positions(amendment)
+                )
+                .Should()
+                .Be(positions, string.Join(", ", order));
+            (await Rows(amendment))
+                .Should()
+                .OnlyContain(row =>
+                    row.SupersededAccessionNumber == right && row.RepeatOfAccessionNumber == null
+                );
+        }
+    }
+
+    [Theory]
+    [MemberData(nameof(Misnamed))]
+    public async Task Reread_AmendmentNamingTheWrongOriginal_RestoresThatOne(
+        string named,
+        string right,
+        string amendment,
+        string positions
+    )
+    {
+        foreach (var accession in new[] { named, right, amendment })
+            await Ingest(accession);
+        var expected = await Snapshot();
+        // The section rule had emptied the original of the named date and left the other one whole.
+        await Write(async context =>
+        {
+            context.RemoveRange(context.Set<InsiderTransaction>());
+            await context.SaveChangesAsync();
+            var (owner, issuer) = (
+                await context.Set<InsiderOwner>().SingleAsync(),
+                await context.Set<EquityIssuer>().SingleAsync()
+            );
+            foreach (var accession in new[] { named, right, amendment })
+            {
+                var rows = RecordedOwnershipFilings
+                    .FamilyFiling(accession, owner, issuer.Id)
+                    .Rows.ToList();
+                foreach (var row in rows)
+                {
+                    row.ParserVersion = InsiderTransaction.CurrentParserVersion - 1;
+                    if (accession == amendment)
+                        row.SupersededAccessionNumber = named;
+                }
+                if (accession == named)
+                {
+                    rows.RemoveAll(IsHolding);
+                    rows.RemoveRange(1, rows.Count - 1);
+                    ToMarker(rows[0]);
+                }
+                context.AddRange(rows);
+            }
+        });
+
+        var (report, plan) = await DryRun();
+        report.Redirects.Should().Be(1);
+        report.FamiliesChanged.Should().Be(1, "both originals change together");
+        var result = await Run(plan);
+
+        (result.Failed + result.FamiliesHeld).Should().Be(0);
+        string.Join('|', await Positions(named), await Positions(right), await Positions(amendment))
+            .Should()
+            .Be(positions);
+        (await Snapshot()).Select(WithoutDate).Should().Equal(expected.Select(WithoutDate));
+
+        await SetVersion(InsiderTransaction.CurrentParserVersion - 1);
+        var again = await Run(null);
+        (again.RowsAdded + again.RowsRemoved + again.FamiliesHeld + again.Failed).Should().Be(0);
+
+        // A marker made from another row of the filing may carry that row's day.
+        static string WithoutDate(string row) =>
+            row.Contains("|Marker|")
+                ? row[..row.IndexOf("|Marker|", StringComparison.Ordinal)]
+                : row;
+    }
+
+    [Fact]
+    public async Task Ingest_MisnamedAmendmentWithATradeTheOtherOriginalLacks_KeepsTheNamedOne()
+    {
+        const string named = "0002117905-26-000019";
+        const string right = "0002117905-26-000020";
+        const string amendment = "0002117905-26-000023";
+        await Ingest(named);
+        await Ingest(right);
+        await Ingest(
+            amendment,
+            xml =>
+                xml.Replace("<value>75084</value>", "<value>75085</value>")
+                    .Replace("<value>15520172</value>", "<value>15520171</value>")
+        );
+
+        (await Rows(amendment)).Should().OnlyContain(row => row.SupersededAccessionNumber == named);
+        (await Positions(named)).Should().Be("0 1");
+        (await Positions(right)).Should().Be("0 1 2 3 4");
+    }
+
     [Theory]
     [InlineData(ZonedTradesAndHoldings, "0 1 2 3")]
     [InlineData("0001477932-26-007309", "0 1 2 3 4 5 6 7")]
@@ -347,7 +497,7 @@ public class InsiderFilingFamilyTests(ParadeDbFixture fixture) : ParadeDbMcpTest
     private static bool IsHolding(InsiderTransaction row) =>
         row.TransactionCode == TransactionCode.Holding;
 
-    private async Task Ingest(string accession)
+    private async Task Ingest(string accession, Func<string, string> edit = null)
     {
         var filing = RecordedOwnershipFilings.Filing(accession);
         await using var context = Fixture.CreateDbContext();
@@ -364,7 +514,7 @@ public class InsiderFilingFamilyTests(ParadeDbFixture fixture) : ParadeDbMcpTest
             context.Add(issuer);
             await context.SaveChangesAsync();
         }
-        await Processor(context).Process(filing, issuer);
+        await Processor(context, edit).Process(filing, issuer);
     }
 
     // What the section rule and the refused zone stored: every trade gone once the amendment holds
@@ -527,12 +677,19 @@ public class InsiderFilingFamilyTests(ParadeDbFixture fixture) : ParadeDbMcpTest
 
     private InsiderTradingFilingProcessor Processor() => Processor(DbContext);
 
-    private static InsiderTradingFilingProcessor Processor(EquiblesFinancialDbContext context)
+    private static InsiderTradingFilingProcessor Processor(
+        EquiblesFinancialDbContext context,
+        Func<string, string> edit = null
+    )
     {
         var edgar = Substitute.For<ISecEdgarClient>();
         edgar
             .GetDocumentContent(Arg.Any<FilingData>())
-            .Returns(call => RecordedOwnershipFilings.Xml(call.Arg<FilingData>().AccessionNumber));
+            .Returns(call =>
+            {
+                var xml = RecordedOwnershipFilings.Xml(call.Arg<FilingData>().AccessionNumber);
+                return edit == null ? xml : edit(xml);
+            });
         var files = InsiderReprocessTestSupport.NewFileManager();
         files
             .SaveInternalFile(

@@ -90,14 +90,14 @@ var accessions = configuration["accessions"] is { Length: > 0 } list
     : null;
 var pause = TimeSpan.FromMilliseconds(configuration.GetValue("pause", 0));
 var started = DateTime.UtcNow;
-var corrections = new List<InsiderRepairCorrection>();
+var repairs = new List<InsiderFamilyRepair>();
 InsiderRepairReport report;
 await using (var plan = new StreamWriter(planPath))
     report = await manager.DryRun(
         async repair =>
         {
             await plan.WriteLineAsync(InsiderRepairPlan.ToLine(repair));
-            corrections.AddRange(repair.DayOrCodeCorrections);
+            repairs.Add(repair);
         },
         progress =>
         {
@@ -113,12 +113,21 @@ await using (var plan = new StreamWriter(planPath))
     );
 
 Console.WriteLine(report);
-Console.WriteLine("Trades replaced because only their day or code differs, original then amended:");
-foreach (var correction in corrections)
+Console.WriteLine("Amendments moved to the original their trades restate:");
+foreach (var redirect in repairs.SelectMany(repair => repair.Redirects))
+    Console.WriteLine(
+        $"  {redirect.Amendment} names {redirect.NamedOriginal}, restates {redirect.Original}"
+    );
+Console.WriteLine("Rows replaced by more than the same trade or holder, original then amended:");
+foreach (var replacement in repairs.SelectMany(repair => repair.Replacements))
 {
-    Console.WriteLine($"  {Describe(correction.Original)}");
-    Console.WriteLine($"    {Describe(correction.Amended)}");
+    Console.WriteLine($"  {replacement.Rule}: {Describe(replacement.Original)}");
+    if (replacement.Amended != null)
+        Console.WriteLine($"    {Describe(replacement.Amended)}");
 }
+Console.WriteLine("Holdings kept beside other holders' restated ones:");
+foreach (var holding in repairs.SelectMany(repair => repair.HoldingsKept))
+    Console.WriteLine($"  {Describe(holding)}");
 return report.Failed == 0 ? 0 : 1;
 
 static string Describe(InsiderRepairRow row) =>

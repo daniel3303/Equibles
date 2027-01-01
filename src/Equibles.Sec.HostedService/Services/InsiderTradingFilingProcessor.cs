@@ -274,23 +274,27 @@ public class InsiderTradingFilingProcessor : IFilingProcessor
             fileManager,
             _logger
         );
-        var (originalAccession, others) = await family.FindFamily(incoming, arriving: true);
-        var members = new List<InsiderFamilyMember> { incoming };
-        foreach (var accession in others)
-            if (await family.LoadMember(accession, renumber: false) is { } member)
-                members.Add(member);
-        var change = family.Apply(originalAccession, members);
-        if (members.Count > 1)
+        var families = await family.FindFamilies(incoming, arriving: true, renumber: false);
+        var change = family.Apply(families);
+        if (change.Members.Count > 1)
             _logger.LogInformation(
-                "{Form} {AccessionNumber} for {Ticker} reconciled with {Count} filing(s) of original {OriginalAccession}: {Replaced} stored row(s) replaced, {Restored} restored, {Unresolved} amended trade(s) unresolved",
+                "{Form} {AccessionNumber} for {Ticker} reconciled with {Count} filing(s) of original(s) {Originals}: {Replaced} stored row(s) replaced, {Restored} restored, {Unresolved} amended trade(s) unresolved",
                 filing.Form,
                 filing.AccessionNumber,
                 companyTicker,
-                members.Count - 1,
-                originalAccession,
+                change.Members.Count - 1,
+                string.Join(", ", families.Select(found => found.Original ?? "unknown")),
                 change.Removed.Count,
                 change.Added.Count(row => row.AccessionNumber != filing.AccessionNumber),
-                change.Reconciliation.Unresolved.Count
+                change.Reconciliations.Sum(reconciled => reconciled.Unresolved.Count)
+            );
+        foreach (var redirect in change.Redirects)
+            _logger.LogInformation(
+                "Amendment {AccessionNumber} for {Ticker} names original {NamedOriginal}, but its trades are those of {Original}",
+                redirect.Amendment,
+                companyTicker,
+                redirect.NamedOriginal,
+                redirect.Original
             );
 
         await new InsiderRowPricing(
