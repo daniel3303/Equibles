@@ -157,10 +157,23 @@ public class InsiderFamilyReconciliationTests
     }
 
     [Fact]
+    public void FiledZeroShares_CancelTheSaleAndKeepItsConversion()
+    {
+        // A broker sold 383,800 shares by mistake; the amendment restates the sale with zero shares
+        // and is silent on the conversion that supplied them.
+        var family = Reconcile("0001734563-26-000024", "0001734563-26-000026");
+
+        Rows(family, "0001734563-26-000024").Should().Equal("0:383800", "5:383800");
+        Rows(family, "0001734563-26-000024", holdings: true).Should().HaveCount(5);
+        Rows(family, "0001734563-26-000026").Should().Equal("0:0");
+        family.Unresolved.Should().BeEmpty();
+    }
+
+    [Fact]
     public void ZeroSharesAgainstSeveralTrades_NameNoPredecessorAndCancelNone()
     {
-        // A recorded 4/A cancels a broker's error with one zero row. Beside several sales of that
-        // day and holding it cannot be told which of them it cancels.
+        // The same zero row beside two sales of that day and holding: it cannot be told which of them
+        // it cancels.
         var cancelling = RecordedOwnershipFilings.FamilyFiling("0001734563-26-000026");
         cancelling.Rows.Should().ContainSingle().Which.FiledShares.Should().Be(0);
         var original = cancelling with
