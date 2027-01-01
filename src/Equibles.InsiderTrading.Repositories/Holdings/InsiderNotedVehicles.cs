@@ -32,14 +32,12 @@ internal static class InsiderNotedVehicles
                 person.SelectMany(balance => balance.Notes).Distinct()
             );
             var vehicles = new List<Vehicle>();
-            var filings = person
-                .OrderBy(balance => balance.Filing)
-                .ThenBy(balance => balance.Closing.TransactionOrder)
-                .Select(balance => new Row(balance))
-                .GroupBy(row => row.Balance.Filing)
-                .Select(filing => filing.ToList());
-            foreach (var rows in filings)
+            foreach (var filing in person.GroupBy(balance => balance.Filing).OrderBy(g => g.Key))
             {
+                var rows = filing
+                    .OrderBy(balance => balance.Closing.TransactionOrder)
+                    .Select(balance => new Row(balance))
+                    .ToList();
                 Follow(rows, vehicles, shortNames);
                 foreach (var vehicle in vehicles)
                     passed.UnionWith(vehicle.Close());

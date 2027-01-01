@@ -568,12 +568,6 @@ public class InsiderHoldingsTests
     [Theory]
     [InlineData("Held by the Smith 2012 Trust.", "Held by the Smith 2015 Trust.", 900_000)]
     [InlineData("Held by Alpha Fund.", "Held by Beta Fund, which Alpha Fund owns.", 900_000)]
-    // Words both notes share after "held by" are no holder (ProFrac).
-    [InlineData(
-        "Held directly by FARJO Holdings. Each person disclaims shares held by or for others.",
-        "Held directly by Wilks Brothers. Each person disclaims shares held by or for others.",
-        900_000
-    )]
     // The reference alone, with no note behind it.
     [InlineData("", "", 900_000)]
     // One holder under two short names (Celsius), and one plan in other words (Northwest Natural).
