@@ -371,12 +371,11 @@ public sealed class BankSumProof
         var byGross =
             evidence.Amount(column, GrossInterest) - evidence.Amount(column, InterestExpense);
         var byProvision = after != null && provisions.Contains(net - after.Value);
-        if (
-            byGross != null && byGross != net
-            || after != null && provisions.Count > 0 && !byProvision
-            || after == null && evidence.States(column, AfterProvision)
-            || byGross == null && !byProvision
-        )
+        var grossDisagrees = byGross != null && byGross != net;
+        var provisionDisagrees = after != null && provisions.Count > 0 && !byProvision;
+        var hasTwoLinesAfter = after == null && evidence.States(column, AfterProvision);
+        var hasNoRoute = byGross == null && !byProvision;
+        if (grossDisagrees || provisionDisagrees || hasTwoLinesAfter || hasNoRoute)
             return false;
         // Without a line after it, only one provision can close the statement. A lender without one states none, and then
         // its two lines less costs have to be the pre-tax income by themselves.
