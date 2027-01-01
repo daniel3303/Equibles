@@ -52,6 +52,7 @@ public class RegistrantGapReader(
                 row.Candidate.Cusip,
                 row.Candidate.Symbol,
                 row.Candidate.LastSettledOn,
+                row.Candidate.QuarterBefore,
                 row.NextCusip
             ))
             .ToListAsync(cancellationToken);
@@ -91,42 +92,6 @@ public class RegistrantGapReader(
         if (refused.Count == 0)
             return null;
 
-        var confirmed = await Confirmed(issuer, symbol, refused, cancellationToken);
-        if (confirmed.Count == 0)
-            return null;
-        var firstOwn = await holdings
-            .Get13FHistoryByListing(issuer, line.Ticker)
-            .OrderBy(row => row.ReportDate)
-            .Select(row => (DateOnly?)row.ReportDate)
-            .FirstOrDefaultAsync(cancellationToken);
-        if (firstOwn is not { } first)
-            return null;
-        var affected = await archiveFilings
-            .GetAll()
-            .Where(row => confirmed.Contains(row.Cusip) && row.ReportDate < first)
-            .Select(row => row.ReportDate)
-            .Distinct()
-            .CountAsync(cancellationToken);
-        return affected == 0 ? null : new RegistrantGapNotice(line.Ticker, first, affected);
-    }
-
-    // The numbers whose other registrant enough filers name, and no other company claims.
-    private async Task<List<string>> Confirmed(
-        EquityIssuer issuer,
-        string symbol,
-        IReadOnlyCollection<Refusal> refused,
-        CancellationToken cancellationToken
-    )
-    {
-        var numbers = refused.Select(row => row.Cusip).ToList();
-        var (filings, searched) = await CusipOwnershipFilings.Load(
-            ownershipFilings,
-            subjectFilings,
-            subjectReads,
-            numbers,
-            refused.ToDictionary(row => row.Cusip, row => row.LastSettledOn),
-            cancellationToken
-        );
         var archive = new CusipSpanArchive(
             await spans
                 .GetAll()
@@ -138,6 +103,73 @@ public class RegistrantGapReader(
                     span.LastSettledOn
                 ))
                 .ToListAsync(cancellationToken)
+        );
+        var confirmed = await Confirmed(issuer, symbol, refused, archive, cancellationToken);
+        if (confirmed.Count == 0)
+            return null;
+        var firstOwn = await holdings
+            .Get13FHistoryByListing(issuer, line.Ticker)
+            .OrderBy(row => row.ReportDate)
+            .Select(row => (DateOnly?)row.ReportDate)
+            .FirstOrDefaultAsync(cancellationToken);
+        if (firstOwn is not { } first)
+            return null;
+        var others = confirmed.Keys.ToList();
+        var reported = await archiveFilings
+            .GetAll()
+            .Where(row => others.Contains(row.Cusip) && row.ReportDate < first)
+            .Select(row => new { row.Cusip, row.ReportDate })
+            .Distinct()
+            .ToListAsync(cancellationToken);
+        var affected = reported
+            .Where(row =>
+                TradedAs(
+                    symbol,
+                    archive.OfCusip(row.Cusip),
+                    confirmed[row.Cusip].QuarterBefore,
+                    row.ReportDate
+                )
+            )
+            .Select(row => row.ReportDate)
+            .Distinct()
+            .Count();
+        return affected == 0 ? null : new RegistrantGapNotice(line.Ticker, first, affected);
+    }
+
+    // Filers also report a number under an earlier symbol of its own, and long after another one took
+    // its place. Neither says anything of the issuer's ticker.
+    private static bool TradedAs(
+        string symbol,
+        IReadOnlyList<CusipSpan> spans,
+        DateOnly lastQuarter,
+        DateOnly quarter
+    ) =>
+        quarter <= lastQuarter
+        && (
+            spans.Any(span =>
+                span.Symbol == symbol && span.First <= quarter && quarter <= span.Last
+            )
+            // Nothing fails on most days, so the symbol it was last seen under holds until another.
+            || spans.LastOrDefault(span => span.First <= quarter)?.Symbol == symbol
+        );
+
+    // The numbers whose other registrant enough filers name, and no other company claims.
+    private async Task<Dictionary<string, Refusal>> Confirmed(
+        EquityIssuer issuer,
+        string symbol,
+        IReadOnlyCollection<Refusal> refused,
+        CusipSpanArchive archive,
+        CancellationToken cancellationToken
+    )
+    {
+        var numbers = refused.Select(row => row.Cusip).ToList();
+        var (filings, searched) = await CusipOwnershipFilings.Load(
+            ownershipFilings,
+            subjectFilings,
+            subjectReads,
+            numbers,
+            refused.ToDictionary(row => row.Cusip, row => row.LastSettledOn),
+            cancellationToken
         );
         var stated = new SymbolStatements();
         foreach (
@@ -198,8 +230,7 @@ public class RegistrantGapReader(
                     )
                     .IsConfirmed
             )
-            .Select(row => row.Cusip)
-            .ToList();
+            .ToDictionary(row => row.Cusip, StringComparer.Ordinal);
     }
 
     private static IReadOnlySet<string> Ciks(string cik, IEnumerable<string> secondaryCiks) =>
@@ -212,6 +243,7 @@ public class RegistrantGapReader(
         string Cusip,
         string Symbol,
         DateOnly LastSettledOn,
+        DateOnly QuarterBefore,
         string NextCusip
     );
 }

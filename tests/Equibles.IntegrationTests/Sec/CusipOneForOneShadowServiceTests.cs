@@ -1,3 +1,4 @@
+using System.Globalization;
 using Equibles.CommonStocks.BusinessLogic.CusipHandover;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
@@ -828,6 +829,54 @@ public class CusipOneForOneShadowServiceTests(ParadeDbFixture fixture) : IAsyncL
         await Refresh();
 
         (await Notice()).Should().Be(new RegistrantGapNotice("CO", OwnFirst, 2));
+    }
+
+    // The issuer's own holders start two quarter-ends after the change here, so late reports of the old
+    // number fall before them; the seed has reports at 30 June and 30 September 2022.
+    [Theory]
+    // 2021-12-31 is the last quarter-end under the earlier symbol.
+    [InlineData("traded under another symbol before", "2021-12-31", 2)]
+    [InlineData("traded under another symbol before", "2022-03-31", 3)]
+    [InlineData("traded under another symbol before", "2017-12-31", 2)]
+    [InlineData("always under the ticker", "2021-12-31", 3)]
+    [InlineData("always under the ticker", "2017-12-31", 2)]
+    [InlineData("always under the ticker", "2023-03-31", 2)]
+    public async Task GetNotice_NumberReportedOutsideItsTimeUnderTheTicker_IsNotCounted(
+        string history,
+        string reported,
+        int expected
+    )
+    {
+        await Refresh();
+        await using (var context = fixture.CreateDbContext())
+        {
+            await context
+                .Set<InstitutionalHolding>()
+                .ExecuteUpdateAsync(set =>
+                    set.SetProperty(row => row.ReportDate, new DateOnly(2023, 6, 30))
+                );
+            if (history == "traded under another symbol before")
+            {
+                await context
+                    .Set<FailToDeliverCusipSpan>()
+                    .Where(row => row.Cusip == Old)
+                    .ExecuteUpdateAsync(set =>
+                        set.SetProperty(row => row.FirstSettledOn, new DateOnly(2022, 2, 1))
+                    );
+                var earlier = Span(Old, new(2018, 1, 2), new(2022, 1, 20));
+                earlier.Symbol = "PRIOR";
+                context.Add(earlier);
+            }
+            context.Add(
+                Filed(
+                    "0000000073-24-000001",
+                    DateOnly.Parse(reported, CultureInfo.InvariantCulture)
+                )
+            );
+            await context.SaveChangesAsync();
+        }
+
+        (await Notice()).Should().Be(new RegistrantGapNotice("CO", new(2023, 6, 30), expected));
     }
 
     [Theory]
