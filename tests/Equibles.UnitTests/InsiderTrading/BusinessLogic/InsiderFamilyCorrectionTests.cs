@@ -35,7 +35,6 @@ public class InsiderFamilyCorrectionTests
     ) =>
         rows.Where(row => IsHolding(row) && row.SecurityKind == InsiderSecurityKind.NonDerivative)
             .Select(row => (row.NatureOfOwnership ?? "Direct", row.SharesOwnedAfter))
-            .Order()
             .ToList();
 
     private static bool IsHolding(InsiderTransaction row) =>
@@ -94,7 +93,7 @@ public class InsiderFamilyCorrectionTests
 
         Trades(rows, "0001437749-26-038451").Should().BeEmpty();
         rows.Single(row => !IsHolding(row)).SharesOwnedAfter.Should().Be(1_976_347);
-        Holdings(rows).Should().Equal(("By LLC", 102_597));
+        Holdings(rows).Should().BeEquivalentTo([("By LLC", 102_597L)]);
     }
 
     [Fact]
@@ -135,7 +134,11 @@ public class InsiderFamilyCorrectionTests
     {
         Holdings(Kept("0002095785-26-000001", "0002095785-26-000003"))
             .Should()
-            .Equal(("By Daughter", 334), ("By Kesston Group, LLC", 28_811), ("By Son", 334));
+            .BeEquivalentTo([
+                ("By Daughter", 334L),
+                ("By Kesston Group, LLC", 28_811L),
+                ("By Son", 334L),
+            ]);
     }
 
     [Fact]
@@ -144,7 +147,7 @@ public class InsiderFamilyCorrectionTests
         // The direct holding rose by exactly the corporation's 70,360.
         Holdings(Kept("0002089133-26-000006", "0002089133-26-000008"))
             .Should()
-            .Equal(("By Beneficiary IRA", 6_143), ("Direct", 98_102));
+            .BeEquivalentTo([("By Beneficiary IRA", 6_143L), ("Direct", 98_102L)]);
     }
 
     [Fact]
@@ -152,7 +155,7 @@ public class InsiderFamilyCorrectionTests
     {
         Holdings(Kept("0001403412-26-000012", "0001403412-26-000019"))
             .Should()
-            .Equal(("Direct", 5_410_284));
+            .BeEquivalentTo([("Direct", 5_410_284L)]);
     }
 
     [Fact]
@@ -160,11 +163,11 @@ public class InsiderFamilyCorrectionTests
     {
         Holdings(Kept("0001628280-26-073770", "0001829238-26-000013"))
             .Should()
-            .Equal(
-                ("Direct", 105_838),
-                ("by Carriage Square", 4_769),
-                ("by Lester Family Holdings", 16_000)
-            );
+            .BeEquivalentTo([
+                ("Direct", 105_838L),
+                ("by Carriage Square", 4_769L),
+                ("by Lester Family Holdings", 16_000L),
+            ]);
     }
 
     [Fact]
@@ -177,7 +180,10 @@ public class InsiderFamilyCorrectionTests
         Trades(rows, "0001628280-26-078657").Should().Equal("0:1388521");
         Holdings(rows)
             .Should()
-            .Equal(("By Family Trusts", 24_753_252), ("By Limited Liability Companies", 6_381_734));
+            .BeEquivalentTo([
+                ("By Family Trusts", 24_753_252L),
+                ("By Limited Liability Companies", 6_381_734L),
+            ]);
     }
 
     [Fact]
