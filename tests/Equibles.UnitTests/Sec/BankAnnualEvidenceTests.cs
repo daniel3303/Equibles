@@ -278,17 +278,108 @@ public sealed class BankAnnualEvidenceTests : IDisposable
 
     // Lines in thousands can miss their total by two thousand. Only a stated precision says that they are in thousands.
     [Theory]
-    [InlineData("REV=1702111 NII=1200111 NONII=400111 IE=99887", true)]
-    [InlineData("REV=1702111@-3 NII=1200111@-3 NONII=400111@-3 IE=99887@-3", true)]
-    [InlineData("REV=1700111@-3 NII=1200111@-3 NONII=400111@-3 IE=99887@-3", false)]
-    [InlineData("REV=1700111@-3 NII=1200111@-3 NONII=400111@-3 IE=99887", true)]
-    public void IsContradicted_TakesOnlyAStatedPrecisionForRounding(string lines, bool contradicted)
+    [InlineData("REV=1702111 NII=1200111 NONII=400111 IE=99887", true, null)]
+    [InlineData("REV=1702111@-3 NII=1200111@-3 NONII=400111@-3 IE=99887@-3", true, null)]
+    [InlineData(
+        "REV=1700111@-3 NII=1200111@-3 NONII=400111@-3 IE=99887@-3",
+        false,
+        BankRevenueBasis.BeforeInterest
+    )]
+    [InlineData("REV=1700111@-3 NII=1200111@-3 NONII=400111@-3 IE=99887", true, null)]
+    public void IsContradicted_TakesOnlyAStatedPrecisionForRounding(
+        string lines,
+        bool contradicted,
+        BankRevenueBasis? expected
+    )
     {
         var (measures, selected) = Measures(
             "0000000001-24-000001 10-K 2024-03-05 2021-01-01 2021-12-31 2021 FY " + lines
         );
 
-        measures.BasisOf(selected).Should().BeNull();
+        measures.BasisOf(selected).Should().Be(expected);
+        measures.IsContradicted(selected).Should().Be(contradicted);
+    }
+
+    // Four amounts in thousands, each up to half a thousand off, can miss their sum by two. The net year makes the history
+    // hold both measures.
+    private const string RoundedLines = "NII=17285@-3 NONII=10123@-3 IE=5151@-3";
+
+    private static string Rounded(string total) =>
+        $"""
+        0000000001-20-000001 10-K 2020-04-14 2018-01-01 2018-12-31 2018 FY {total} {RoundedLines} GROSS=22437@-3
+        0000000001-21-000001 10-K 2021-03-29 2019-01-01 2019-12-31 2019 FY REV=49684 NII=21368 NONII=18796 IE=9520
+        0000000001-24-000001 10-K 2024-03-15 2021-01-01 2021-12-31 2021 FY NII=92481 NONII=86988 IE=11065
+        """;
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ATotalWithinTheStatedPrecisionOfItsLines_KeepsItsGrowth(bool original)
+    {
+        await Seed(Rounded("REV=32561@-3"));
+
+        var rows = await Years(original);
+
+        rows[2018].Value.Should().Be(32_561_000m);
+        rows[2018].RevenueMeasure.Should().Be("before interest expense");
+        rows[2019].YearChangeRefusal.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task ATotalOneUnitBeyondTheStatedPrecision_StaysUnconfirmed()
+    {
+        await Seed(Rounded("REV=32562@-3"));
+
+        var rows = await Years();
+
+        rows[2018].RevenueMeasure.Should().Be("unconfirmed");
+        rows[2019].YearChangeRefusal.Should().Be(ChangeRefusal.BankRevenueBasisUnconfirmed);
+    }
+
+    [Theory]
+    [InlineData("REV=32561@-3 NII=17285@-3 NONII=10123@-3 IE=5151@-3", BankRevenueBasis.BeforeInterest)]
+    // Any amount that takes part without a stated precision leaves only exact equality.
+    [InlineData("REV=32561 NII=17285@-3 NONII=10123@-3 IE=5151@-3", null)]
+    [InlineData("REV=32561@-3 NII=17285 NONII=10123@-3 IE=5151@-3", null)]
+    [InlineData("REV=32561@-3 NII=17285@-3 NONII=10123 IE=5151@-3", null)]
+    [InlineData("REV=32561@-3 NII=17285@-3 NONII=10123@-3 IE=5151", null)]
+    // QCR's total for 2016 misses its lines by 1,986 dollars, each stated to the dollar.
+    [InlineData("REV=137502.624@0 NII=94516.777@0 NONII=31036.875@0 IE=11950.958@0", null)]
+    // Interest expense takes no part in a net total, so its coarse precision allows that one nothing.
+    [InlineData("REV=1600522@-3 NII=1200111@-3 NONII=400111@-3 IE=5000000@-6", null)]
+    // An interest expense no larger than the allowance fits both measures.
+    [InlineData("REV=32561.111@-3 NII=17285.111@-3 NONII=15275.111@-3 IE=0.9@-3", null)]
+    // The gap is inside the allowance, and another line of the report says otherwise.
+    [InlineData("REV=32561@-3 NII=17285@-3 NONII=10123@-3 IE=5151@-3 IE=5152@-3", null)]
+    [InlineData("REV=32561@-3 NII=17285@-3 NONII=10123@-3 IE=5151@-3 GROSS=22500@-3", null)]
+    [InlineData("REV=32561@-3 NII=17285@-3 NONII=10123@-3 IE=5151@-3 NETREV=27500@-3", null)]
+    [InlineData(
+        "REV=32561@-3 NII=17285@-3 NONII=10123@-3 IE=5151@-3 GROSS=22437@-3 NETREV=27409@-3",
+        BankRevenueBasis.BeforeInterest
+    )]
+    public void ATotal_IsItsLinesOnlyWithinEachOnesStatedPrecision(
+        string lines,
+        BankRevenueBasis? expected
+    )
+    {
+        var (measures, selected) = Measures(
+            "0000000001-24-000001 10-K 2024-03-05 2021-01-01 2021-12-31 2021 FY " + lines
+        );
+
+        measures.BasisOf(selected).Should().Be(expected);
+    }
+
+    // Interest expense takes no part in the net sum, so its coarse precision explains nothing there.
+    [Theory]
+    [InlineData("IE=5000000@-6", true)]
+    [InlineData("IE=5000000@-3", true)]
+    public void IsContradicted_CountsOnlyTheLinesOfTheMeasure(string expense, bool contradicted)
+    {
+        var (measures, selected) = Measures(
+            "0000000001-24-000001 10-K 2024-03-05 2021-01-01 2021-12-31 2021 FY REV=1600522@-3 NII=1200111@-3 NONII=400111@-3 "
+                + expense
+        );
+
         measures.IsContradicted(selected).Should().Be(contradicted);
     }
 
@@ -709,6 +800,7 @@ public sealed class BankAnnualEvidenceTests : IDisposable
             .WithReading(
                 new(
                     BankSumProof.None,
+                    recorded,
                     [.. recorded.Where(f => BankProvisionLines.Tags.Contains(f.Tag))]
                 )
             )
