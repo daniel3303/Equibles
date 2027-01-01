@@ -574,9 +574,9 @@ public class DelayedTradeSinkDeliveryTests : IDisposable
                 {
                     Companions =
                     [
-                        TradesFixture.FundsFailing(
-                            new HttpRequestException("403 Forbidden")
-                        )(Marked()),
+                        TradesFixture.FundsFailing(new HttpRequestException("403 Forbidden"))(
+                            Marked()
+                        ),
                     ],
                 };
         (other.SessionSha256 == Marked().SessionSha256).Should().Be(!fundsServed);
