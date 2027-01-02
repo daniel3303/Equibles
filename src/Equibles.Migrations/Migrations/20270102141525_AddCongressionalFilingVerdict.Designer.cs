@@ -14,7 +14,7 @@ using Pgvector;
 namespace Equibles.Migrations.Migrations
 {
     [DbContext(typeof(EquiblesFinancialDbContext))]
-    [Migration("20270102030241_AddCongressionalFilingVerdict")]
+    [Migration("20270102141525_AddCongressionalFilingVerdict")]
     partial class AddCongressionalFilingVerdict
     {
         /// <inheritdoc />
@@ -2843,9 +2843,6 @@ namespace Equibles.Migrations.Migrations
 
                     b.Property<int>("DirectorySkippedCount")
                         .HasColumnType("integer");
-
-                    b.Property<bool>("Enabled")
-                        .HasColumnType("boolean");
 
                     b.Property<string>("LastError")
                         .HasMaxLength(1000)

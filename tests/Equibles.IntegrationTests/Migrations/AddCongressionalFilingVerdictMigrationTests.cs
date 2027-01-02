@@ -12,7 +12,7 @@ namespace Equibles.IntegrationTests.Migrations;
 [Collection(ParadeDbCollection.Name)]
 public class AddCongressionalFilingVerdictMigrationTests(ParadeDbFixture fixture)
 {
-    private const string BeforeMigration = "20270101220541_IndexLegacyCombinedStatementEvidence";
+    private const string BeforeMigration = "20270102024718_UnmapEquityMarketRegistrationEnabled";
     private const CongressionalFilingKind House =
         CongressionalFilingKind.HousePeriodicTransactionReport;
     private const CongressionalFilingKind Senate =
