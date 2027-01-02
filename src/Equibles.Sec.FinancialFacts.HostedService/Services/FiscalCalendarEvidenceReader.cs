@@ -126,7 +126,9 @@ public class FiscalCalendarEvidenceReader(
             .AsNoTracking()
             .SingleAsync(issuer => issuer.Id == issuerId, cancellationToken);
         var repository = new DocumentRepository(db);
-        var sources = (archived == null ? repository.GetLiveDocuments() : repository.GetAll())
+        var sources = (
+            archived == null ? repository.GetLiveDocuments() : repository.GetAll()
+        )
             .Where(d => d.ReportingForDate > DateOnly.MinValue);
         if (archivePeriodEnd is { } periodEnd)
         {
@@ -242,11 +244,7 @@ public class FiscalCalendarEvidenceReader(
                 .Select(d => new { d.Id, PeriodEnd = d.StatedReportingForDate.Value })
                 .ToListAsync(cancellationToken);
             var evidenceIds = candidates
-                .Where(d =>
-                    !annualPeriods.Any(p =>
-                        d.PeriodEnd >= p.Start && d.PeriodEnd <= p.End
-                    )
-                )
+                .Where(d => !annualPeriods.Any(p => d.PeriodEnd >= p.Start && d.PeriodEnd <= p.End))
                 .OrderBy(d => d.PeriodEnd)
                 .ThenBy(d => d.Id)
                 .Select(d => d.Id)

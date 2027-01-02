@@ -1038,11 +1038,7 @@ public class DocumentScraper : IDocumentScraper
                     (company.Presentation?.Listing?.Ticker ?? company.Cik),
                     periodEnd
                 );
-                await commonStockManager.SetFiscalYearEnd(
-                    company,
-                    periodEnd.Month,
-                    periodEnd.Day
-                );
+                await commonStockManager.SetFiscalYearEnd(company, periodEnd.Month, periodEnd.Day);
                 return;
             }
 

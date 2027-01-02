@@ -180,9 +180,9 @@ internal sealed class ArchivedReportExtraction(
         var documents = new DocumentRepository(dbContext);
         var departed = new EquityIssuerRepository(dbContext).GetDepartedSecFilers();
         var checkpoints = dbContext.Set<FinancialFactsSyncStatus>();
-        var held = documents.GetAll().Where(d =>
-            forms.Contains(d.DocumentType) && d.ReportingForDate > DateOnly.MinValue
-        );
+        var held = documents
+            .GetAll()
+            .Where(d => forms.Contains(d.DocumentType) && d.ReportingForDate > DateOnly.MinValue);
         return documents
             .GetArchivedDocuments()
             .Where(d =>

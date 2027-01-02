@@ -173,7 +173,9 @@ public class DocumentStatedPeriodPostgresTests(ParadeDbFixture fixture)
         SeedDocuments(
             "PERIOD",
             periods
-                .Select(period => (DocumentType.Def14A, (string)null, new DateOnly(2026, 3, 1), period))
+                .Select(period =>
+                    (DocumentType.Def14A, (string)null, new DateOnly(2026, 3, 1), period)
+                )
                 .ToArray()
         );
 

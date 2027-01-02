@@ -1265,11 +1265,17 @@ public class XbrlFactExtractionServiceExtractTests : ParadeDbMcpTestBase
             .Select(f => new { f.PeriodEnd, f.FiscalYear })
             .ToListAsync();
         if (independentlyPlaced)
-            counts.Should().ContainSingle().Which.Should().Be(new
-            {
-                PeriodEnd = new DateOnly(2026, 7, 24),
-                FiscalYear = 2026,
-            });
+            counts
+                .Should()
+                .ContainSingle()
+                .Which.Should()
+                .Be(
+                    new
+                    {
+                        PeriodEnd = new DateOnly(2026, 7, 24),
+                        FiscalYear = 2026,
+                    }
+                );
         else
             counts.Should().BeEmpty();
         (await DbContext.Set<FinancialFact>().CountAsync(f => f.DocumentId == document.Id))
