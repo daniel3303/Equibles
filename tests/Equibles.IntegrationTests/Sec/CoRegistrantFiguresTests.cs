@@ -1,3 +1,4 @@
+using System.Text;
 using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
@@ -610,6 +611,272 @@ public partial class CoRegistrantFiguresTests(ParadeDbFixture fixture) : IAsyncL
         (await LineFigures(subsidiary)).Should().Be((0L, 0d));
     }
 
+    // Before its shared filing was known as the parent's, the subsidiary held the parent's share figures: two US
+    // counts as filed, a loss per share negated and another withheld. Neither the store nor the ledger may bring one
+    // back.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ParentsNegatedAndWithheldShareFigures_LeaveTheSubsidiaryForGood(bool ownCopy)
+    {
+        var (parent, subsidiary) = await SeedCompanies();
+        await Import(subsidiary, ParentShareFigures());
+        (await ShareRefusals(subsidiary))
+            .Should()
+            .BeEquivalentTo([
+                (BasicEps, 2m, nameof(FiledShareRule.CorrectedLossPerShare)),
+                (DilutedEps, 0.6m, nameof(FiledShareRule.UnprovenLossPerShare)),
+            ]);
+        (await ShareFigures(subsidiary))
+            .Should()
+            .BeEquivalentTo([
+                (BasicShares, 50_000_000m),
+                (DilutedShares, 50_000m),
+                (BasicEps, -2m),
+            ]);
+
+        var copy = ownCopy ? await SeedCopy(subsidiary) : (Guid?)null;
+        await Extract(await SeedCopy(parent));
+        if (copy is { } read)
+            await Extract(read);
+
+        foreach (
+            var facts in new[]
+            {
+                ParentShareFigures(),
+                ParentShareFigures(),
+                new CompanyFactsResponse { Facts = [] },
+            }
+        )
+        {
+            await Import(subsidiary, facts);
+            if (copy is { } again)
+                await Extract(again);
+            (await ShareFigures(subsidiary)).Should().BeEmpty();
+            (await ShareRefusals(subsidiary)).Should().BeEmpty();
+        }
+    }
+
+    // The subsidiary tags its own losses per share positive, and its diluted count in thousands. The basic loss is
+    // stored negated, so a later read has to know the negated row for its own figure: taken for another company's, it
+    // would be deleted and written anew every time. The diluted count another filing proves too small stays as filed.
+    [Fact]
+    public async Task SubsidiarysOwnNegatedLoss_OutlivesEveryRepeatedReadAndImport()
+    {
+        var (parent, subsidiary) = await SeedCompanies();
+        await SeedQuarter(
+            subsidiary,
+            "0000201533-26-000021",
+            (Profit, "USD", -100_000_000m),
+            (BasicEps, "USD/shares", -2m),
+            (DilutedEps, "USD/shares", -2m),
+            (BasicShares, "shares", 50_000_000m),
+            (DilutedShares, "shares", 50_000_000m)
+        );
+        var own =
+            Own(Profit, "usd", -6, "100000000", "sign=\"-\"")
+            + Own(BasicEps, "usdPerShare", 2, "2")
+            + Own(DilutedEps, "usdPerShare", 2, "2")
+            + Own(BasicShares, "shares", 0, "50000000")
+            + Own(DilutedShares, "shares", 0, "50000");
+        var copy = await SeedCopy(
+            subsidiary,
+            edit: envelope =>
+                envelope
+                    .Replace("</ix:resources>", OwnLossQuarter + "</ix:resources>")
+                    .Replace("</body>", own + "</body>")
+        );
+        await SeedCopy(parent);
+
+        await Extract(copy);
+
+        await VerifyOwn();
+        var snapshot = await Snapshot(subsidiary);
+        var ledger = await ShareRefusalIds(subsidiary);
+
+        await Extract(copy);
+        await Import(subsidiary, ParentShareFigures(sharedOnly: true));
+        await Import(subsidiary, new CompanyFactsResponse { Facts = [] });
+        await Extract(copy);
+
+        await VerifyOwn();
+        (await Snapshot(subsidiary)).Should().Equal(snapshot);
+        (await ShareRefusalIds(subsidiary)).Should().Equal(ledger);
+
+        async Task VerifyOwn()
+        {
+            (await ShareFigures(subsidiary))
+                .Should()
+                .BeEquivalentTo([
+                    (BasicShares, 50_000_000m),
+                    (DilutedShares, 50_000m),
+                    (BasicEps, -2m),
+                ]);
+            (await ShareRefusals(subsidiary))
+                .Should()
+                .BeEquivalentTo([
+                    (BasicEps, 2m, nameof(FiledShareRule.CorrectedLossPerShare)),
+                    (DilutedEps, 2m, nameof(FiledShareRule.UnprovenLossPerShare)),
+                ]);
+        }
+
+        static string Own(string tag, string unit, int decimals, string value, string sign = "") =>
+            $"<ix:nonFraction name=\"us-gaap:{tag}\" contextRef=\"own-loss\" unitRef=\"{unit}\" "
+            + $"decimals=\"{decimals}\" {sign}>{value}</ix:nonFraction>";
+    }
+
+    private const string Profit = "NetIncomeLoss";
+    private const string BasicEps = "EarningsPerShareBasic";
+    private const string DilutedEps = "EarningsPerShareDiluted";
+    private const string BasicShares = "WeightedAverageNumberOfSharesOutstandingBasic";
+    private const string DilutedShares = "WeightedAverageNumberOfDilutedSharesOutstanding";
+
+    // A quarter of the subsidiary's own that the recorded filing has no context for, written as it writes the others.
+    private const string OwnLossQuarter =
+        "<xbrli:context id=\"own-loss\"><xbrli:entity>"
+        + "<xbrli:identifier scheme=\"http://www.sec.gov/CIK\">0000811156</xbrli:identifier>"
+        + "<xbrli:segment><xbrldi:explicitMember dimension=\"dei:LegalEntityAxis\">"
+        + "cms:ConsumersEnergyCompanyMember</xbrldi:explicitMember></xbrli:segment></xbrli:entity>"
+        + "<xbrli:period><xbrli:startDate>2026-04-01</xbrli:startDate>"
+        + "<xbrli:endDate>2026-06-30</xbrli:endDate></xbrli:period></xbrli:context>";
+
+    // A loss of 100 million over 50 million shares, the diluted ones counted in thousands in the shared filing alone.
+    private static CompanyFactsResponse ParentShareFigures(bool sharedOnly = false)
+    {
+        const string before = "0000811156-26-000021";
+        (string Tag, string Unit, decimal Shared, decimal Before)[] figures =
+        [
+            (Profit, "USD", -100_000_000m, -100_000_000m),
+            (BasicEps, "USD/shares", 2m, -2m),
+            (DilutedEps, "USD/shares", 0.6m, -2m),
+            (BasicShares, "shares", 50_000_000m, 50_000_000m),
+            (DilutedShares, "shares", 50_000m, 50_000_000m),
+        ];
+        return new CompanyFactsResponse
+        {
+            Facts = new()
+            {
+                ["us-gaap"] = figures.ToDictionary(
+                    figure => figure.Tag,
+                    figure => new CompanyFactConcept
+                    {
+                        Units = new()
+                        {
+                            [figure.Unit] =
+                            [
+                                .. sharedOnly ? [] : new[] { Value(before, 4, figure.Before) },
+                                Value(Accession, 7, figure.Shared),
+                            ],
+                        },
+                    }
+                ),
+            },
+        };
+
+        static CompanyFactValue Value(string accession, int month, decimal value)
+        {
+            var start = new DateOnly(2026, month, 1);
+            return new CompanyFactValue
+            {
+                Start = start,
+                End = start.AddMonths(3).AddDays(-1),
+                Val = value,
+                Accn = accession,
+                Fy = 2026,
+                Fp = month == 4 ? "Q2" : "Q3",
+                Form = "10-Q",
+                Filed = start.AddMonths(3).AddDays(26),
+            };
+        }
+    }
+
+    // The quarter to 30 June 2026 as a filing of the company's own stated it.
+    private async Task SeedQuarter(
+        Guid issuerId,
+        string accession,
+        params (string Tag, string Unit, decimal Value)[] figures
+    )
+    {
+        await using var db = fixture.CreateDbContext();
+        foreach (var (tag, unit, value) in figures)
+        {
+            var concept =
+                await db.Set<FinancialConcept>()
+                    .FirstOrDefaultAsync(row =>
+                        row.Taxonomy == FactTaxonomy.UsGaap && row.Tag == tag
+                    )
+                ?? new FinancialConcept { Taxonomy = FactTaxonomy.UsGaap, Tag = tag };
+            db.Add(
+                new FinancialFact
+                {
+                    EquityIssuerId = issuerId,
+                    FinancialConcept = concept,
+                    Unit = unit,
+                    PeriodType = FactPeriodType.Duration,
+                    PeriodStart = new(2026, 4, 1),
+                    PeriodEnd = new(2026, 6, 30),
+                    Value = value,
+                    FiscalYear = 2026,
+                    FiscalPeriod = SecFiscalPeriod.Q2,
+                    Form = DocumentType.TenQ,
+                    FiledDate = new(2026, 7, 27),
+                    AccessionNumber = accession,
+                    Source = FinancialFactSource.FilingXbrl,
+                }
+            );
+        }
+        await db.SaveChangesAsync();
+    }
+
+    private async Task<List<(string Tag, decimal Value)>> ShareFigures(Guid issuerId)
+    {
+        string[] tags = [BasicEps, DilutedEps, BasicShares, DilutedShares];
+        await using var db = fixture.CreateDbContext();
+        return (
+            await db.Set<FinancialFact>()
+                .Where(fact =>
+                    fact.EquityIssuerId == issuerId
+                    && fact.AccessionNumber == Accession
+                    && fact.DimensionsKey == ""
+                    && tags.Contains(fact.FinancialConcept.Tag)
+                )
+                .Select(fact => new { fact.FinancialConcept.Tag, fact.Value })
+                .ToListAsync()
+        )
+            .Select(fact => (fact.Tag, fact.Value))
+            .ToList();
+    }
+
+    private async Task<List<(string Tag, decimal Filed, string Rule)>> ShareRefusals(Guid issuerId)
+    {
+        await using var db = fixture.CreateDbContext();
+        return (
+            await db.Set<FinancialFactRefusal>()
+                .Where(row => row.EquityIssuerId == issuerId && row.AccessionNumber == Accession)
+                .Select(row => new
+                {
+                    row.FinancialConcept.Tag,
+                    row.Value,
+                    row.Rule,
+                })
+                .ToListAsync()
+        ).Select(row => (row.Tag, row.Value, row.Rule)).ToList();
+    }
+
+    private async Task<List<(Guid, DateTime)>> ShareRefusalIds(Guid issuerId)
+    {
+        await using var db = fixture.CreateDbContext();
+        return (
+            await db.Set<FinancialFactRefusal>()
+                .Where(row => row.EquityIssuerId == issuerId)
+                .OrderBy(row => row.Id)
+                .Select(row => new { row.Id, row.RefusedAt })
+                .ToListAsync()
+        )
+            .Select(row => (row.Id, row.RefusedAt))
+            .ToList();
+    }
+
     private async Task<(long Shares, double Cap)> LineFigures(Guid issuerId)
     {
         await using var db = fixture.CreateDbContext();
@@ -861,13 +1128,20 @@ public partial class CoRegistrantFiguresTests(ParadeDbFixture fixture) : IAsyncL
         Guid issuerId,
         DateOnly? reportDate = null,
         string accession = Accession,
-        XbrlCaptureStatus status = XbrlCaptureStatus.Captured
+        XbrlCaptureStatus status = XbrlCaptureStatus.Captured,
+        Func<string, string> edit = null
     )
     {
         var captured = status == XbrlCaptureStatus.Captured;
         var envelope = await System.IO.File.ReadAllBytesAsync(
             Path.Combine("TestAssets", "Sec", "CombinedCovers", "cms-10q-2026-09-30.htm.gz")
         );
+        if (edit != null)
+            envelope = GzipCompressor.Compress(
+                Encoding.UTF8.GetBytes(
+                    edit(Encoding.UTF8.GetString(GzipCompressor.Decompress(envelope)))
+                )
+            );
         var document = new Document
         {
             EquityIssuerId = issuerId,

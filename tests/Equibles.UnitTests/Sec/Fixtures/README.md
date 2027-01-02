@@ -135,3 +135,10 @@ The three USD observations in the transition report filed on 2026-02-26, wrapped
 | File | Source | SHA-256 |
 |---|---|---|
 | `companyfacts-transition-net-income.json` | `https://data.sec.gov/api/xbrl/companyconcept/CIK0000929351/us-gaap/NetIncomeLoss.json`, accession `0000929351-26-000011` | `747ea6138ee34f00a363f5975805bce40fe3e48ee12b6994a1ef3653b8a4172d` |
+
+Recorded 2027-01-01 UTC from facts stored by the Company Facts import, as filed, in the shape of that record, cut to the diluted share count, the diluted earnings per share and the profit lines beside them: filings that tag a count without its scale or a loss per share without its sign.
+
+| File | Source | SHA-256 |
+|---|---|---|
+| `companyfacts-royal-bank-of-canada-share-figures.json` | Royal Bank of Canada, CIK 1000275, fiscal years 2017 to 2019 | `a965331ce09fd0e40d4c3554d2cacd6309d3adf6adae922cab52b4eab652e661` |
+| `companyfacts-tmc-share-figures.json` | TMC the metals company, CIK 1798562, years 2020 to 2025 from its annual reports, and the second quarter of 2022 | `ff623d762ac85e5313dcca71c8dfa36295f9173d0d5b604555ce0b943336e0b4` |

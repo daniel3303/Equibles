@@ -1,4 +1,5 @@
 using System.Reflection;
+using System.Text.Json;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.Data;
@@ -11,6 +12,7 @@ using Equibles.Sec.FinancialFacts.BusinessLogic;
 using Equibles.Sec.FinancialFacts.BusinessLogic.Parsers;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
+using Equibles.Sec.FinancialFacts.Data.Statements;
 using Equibles.Sec.FinancialFacts.HostedService;
 using Equibles.Sec.FinancialFacts.HostedService.Configuration;
 using Equibles.Sec.FinancialFacts.HostedService.Services;
@@ -1548,6 +1550,40 @@ public class XbrlFactExtractionServiceExtractTests : ParadeDbMcpTestBase
             .Be(4);
     }
 
+    // A figure the ledger keeps as filed has no stored row of that value to take the precision, so the ledger takes it.
+    [Fact]
+    public async Task Extract_CoveredPeriodicReport_GivesTheLedgerThePrecisionOfARefusedFigure()
+    {
+        var document = await SeedSyntheticCoveredQuarter();
+        var refused = await SeedCompanyFactsTotal(document, "EarningsPerShareBasic", 0.05m);
+        DbContext.Add(
+            new FinancialFactRefusal
+            {
+                EquityIssuerId = refused.EquityIssuerId,
+                FinancialConceptId = refused.FinancialConceptId,
+                Unit = "USD/shares",
+                PeriodType = refused.PeriodType,
+                PeriodStart = refused.PeriodStart,
+                PeriodEnd = refused.PeriodEnd,
+                Value = 0.05m,
+                Form = refused.Form,
+                FiledDate = refused.FiledDate,
+                AccessionNumber = refused.AccessionNumber,
+                Rule = nameof(FiledShareRule.UnprovenLossPerShare),
+                Evidence = "{}",
+            }
+        );
+        DbContext.Remove(refused);
+        await DbContext.SaveChangesAsync();
+
+        await BuildSut().Extract(document, CancellationToken.None);
+
+        var ledger = await DbContext.Set<FinancialFactRefusal>().AsNoTracking().SingleAsync();
+        using var evidence = JsonDocument.Parse(ledger.Evidence);
+        evidence.RootElement.TryGetProperty("decimals", out var decimals).Should().BeTrue();
+        decimals.GetInt32().Should().Be(3);
+    }
+
     // A synthetic covered 10-Q: a consolidated total and one segment of it for the quarter, net income for the
     // quarter and total assets and liabilities at its end, all reported to the million.
     private async Task<Document> SeedSyntheticCoveredQuarter()
@@ -1576,7 +1612,9 @@ public class XbrlFactExtractionServiceExtractTests : ParadeDbMcpTestBase
             )
             + context("End", "", "<xbrli:instant>2025-03-31</xbrli:instant>")
             + "<xbrli:unit id=\"usd\"><xbrli:measure>iso4217:USD</xbrli:measure></xbrli:unit>"
+            + "<xbrli:unit id=\"eps\"><xbrli:divide><xbrli:unitNumerator><xbrli:measure>iso4217:USD</xbrli:measure></xbrli:unitNumerator><xbrli:unitDenominator><xbrli:measure>xbrli:shares</xbrli:measure></xbrli:unitDenominator></xbrli:divide></xbrli:unit>"
             + "</ix:resources></ix:header></div>"
+            + "<ix:nonFraction name=\"us-gaap:EarningsPerShareBasic\" contextRef=\"Q1\" unitRef=\"eps\" decimals=\"3\">0.050</ix:nonFraction>"
             + fact("Revenues", "Q1", "80")
             + fact("Revenues", "Widgets", "30")
             + fact("NetIncomeLoss", "Q1", "12")

@@ -112,7 +112,8 @@ internal sealed class CoRegistrantFacts(IServiceScopeFactory scopeFactory)
     /// <summary>
     /// Deletes what is stored for a co-registrant under the filing and is not one of <paramref name="own"/>: the
     /// other companies' figures, from Company Facts and from earlier reads alike, with the refusals that could restore
-    /// them. A row already holding its own figure stays, so a second read changes nothing.
+    /// them. A row already holding its own figure stays, at the value <see cref="FiledShareGate"/> corrected it to as
+    /// well, so a second read changes nothing.
     /// </summary>
     internal async Task RemoveOthers(
         Document document,
@@ -128,6 +129,25 @@ internal sealed class CoRegistrantFacts(IServiceScopeFactory scopeFactory)
 
         using var scope = scopeFactory.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
+        // The refusal ledger also holds other lanes' figures, which this cleanup does not own.
+        var refusals = await db.Set<FinancialFactRefusal>()
+            .Where(row =>
+                row.EquityIssuerId == document.EquityIssuerId
+                && row.AccessionNumber == document.AccessionNumber
+                && BalanceSheetRefusalGate.JudgedSources.Contains(row.Source)
+            )
+            .ToListAsync(cancellationToken);
+        var corrected = refusals
+            .Where(row => IsOwn(row.ToFact()))
+            .Select(row =>
+                (Key: FactKey.Of(row.ToFact()), Value: FiledShareGate.CorrectedValue(row))
+            )
+            .Where(row => row.Value != null)
+            .ToHashSet();
+        bool IsOwnCorrected(FinancialFact row) =>
+            row.Source == FinancialFactSource.FilingXbrl
+            && corrected.Contains((FactKey.Of(row), row.Value));
+
         var stored = await db.Set<FinancialFact>()
             .AsNoTracking()
             .Where(row =>
@@ -137,20 +157,15 @@ internal sealed class CoRegistrantFacts(IServiceScopeFactory scopeFactory)
             )
             .ToListAsync(cancellationToken);
         foreach (
-            var ids in stored.Where(row => !IsOwn(row)).Select(row => row.Id).Chunk(DeleteBatchSize)
+            var ids in stored
+                .Where(row => !IsOwn(row) && !IsOwnCorrected(row))
+                .Select(row => row.Id)
+                .Chunk(DeleteBatchSize)
         )
             await db.Set<FinancialFact>()
                 .Where(row => ids.Contains(row.Id))
                 .ExecuteDeleteAsync(cancellationToken);
 
-        // The refusal ledger also holds other lanes' figures, which this cleanup does not own.
-        var refusals = await db.Set<FinancialFactRefusal>()
-            .Where(row =>
-                row.EquityIssuerId == document.EquityIssuerId
-                && row.AccessionNumber == document.AccessionNumber
-                && BalanceSheetRefusalGate.JudgedSources.Contains(row.Source)
-            )
-            .ToListAsync(cancellationToken);
         db.RemoveRange(refusals.Where(row => !IsOwn(row.ToFact())));
         await db.SaveChangesAsync(cancellationToken);
     }
