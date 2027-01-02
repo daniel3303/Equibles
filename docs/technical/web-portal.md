@@ -80,6 +80,12 @@ Why the indirection through `ViewData` rather than a single `StockDetailViewMode
 - `MapHealthChecks("/healthz").AllowAnonymous()` opts out so Docker Compose health-check still passes when auth is enabled.
 - Data-protection keys persist to `/app/keys` (the `web-keys` Docker volume) so anti-forgery / session cookies survive container restarts.
 
+## Document visibility
+
+A custom host can register a scoped implementation of `Equibles.Sec.Repositories.IDocumentReadVisibility` in the web and MCP service collections. Its `Apply(IQueryable<Document>)` method adds database-translatable predicates to the query it receives. Without a registration, document readers use their normal filters.
+
+The stock filing tab, document page, global filing search, and MCP document lists, counts, text readers and searches honor the policy. Custom readers can use `DocumentRepository.GetVisibleDocuments()`, compose a query with `DocumentRepository.FilterVisible(...)`, or open a document with `DocumentRepository.GetVisibleWithContent(...)`. The policy is read-side only. Ingestion, corrections, and replacement use the stored document directly.
+
 ## Status dashboard
 
 `~/Status` (the StatusController) reads from three sources:

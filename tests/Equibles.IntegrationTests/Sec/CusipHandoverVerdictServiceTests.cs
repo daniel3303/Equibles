@@ -171,6 +171,41 @@ public class CusipHandoverVerdictServiceTests : IAsyncLifetime
         verdict.OldClass.Should().Be(expectedClass);
     }
 
+    // The title was read in full, but the symbol it is filed under was another security's too, so it may be that one's.
+    [Theory]
+    [InlineData("OLD-W")]
+    [InlineData("OTHER")]
+    public async Task Refresh_CommonTitleUnderASymbolTwoSecuritiesHad_NamesNoClass(string now)
+    {
+        await Seed(archiveRead: true);
+        await using (var context = _fixture.CreateDbContext())
+        {
+            var row = await context
+                .Set<IssuerSecurityRegistration>()
+                .SingleAsync(row => row.TradingSymbol == "OLDW");
+            row.Title = "Common";
+            var filing = CoverFilingSeed.Create(_issuerId, row.AccessionNumber, 29);
+            row.FullTitleDocumentId = filing.Id;
+            row.FullTitleXbrlContentId = filing.XbrlContentId;
+            var sibling = new EquitySecurity { EquityIssuerId = _issuerId };
+            var line = new EquityListing
+            {
+                EquitySecurityId = sibling.Id,
+                MarketCountryCode = "US",
+                Ticker = "OLD-W",
+            };
+            sibling.Listings.Add(line);
+            context.AddRange(filing, sibling);
+            await context.SaveChangesAsync();
+            line.Ticker = now;
+            await context.SaveChangesAsync();
+        }
+
+        await Refresh();
+
+        (await Verdicts()).Single(row => row.Cusip == WarrantCusip).OldClass.Should().BeNull();
+    }
+
     [Fact]
     public async Task Refresh_FilingListUnavailable_StaysOpenAndIsReadNextTime()
     {

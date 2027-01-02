@@ -2841,9 +2841,6 @@ namespace Equibles.Migrations.Migrations
                     b.Property<int>("DirectorySkippedCount")
                         .HasColumnType("integer");
 
-                    b.Property<bool>("Enabled")
-                        .HasColumnType("boolean");
-
                     b.Property<string>("LastError")
                         .HasMaxLength(1000)
                         .HasColumnType("character varying(1000)");

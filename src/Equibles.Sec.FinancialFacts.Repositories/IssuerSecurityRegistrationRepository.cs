@@ -3,6 +3,7 @@ using Equibles.Data;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.Data.Models;
 using Equibles.Sec.FinancialFacts.Data.Registrations;
+using Microsoft.EntityFrameworkCore;
 
 namespace Equibles.Sec.FinancialFacts.Repositories;
 
@@ -23,6 +24,36 @@ public class IssuerSecurityRegistrationRepository : BaseRepository<IssuerSecurit
     /// </summary>
     public IQueryable<IssuerSecurityRegistration> GetCommonTitlesReadInFull() =>
         BareCommonTitle.ReadInFull(GetAll(), DbContext);
+
+    /// <summary>
+    /// The ids of the rows of <see cref="GetCommonTitlesReadInFull"/> under a symbol no two US securities of the issuer
+    /// have or had. For a reader of rows whose symbol may be on no listing at all.
+    /// </summary>
+    public async Task<HashSet<Guid>> GetUnsharedCommonTitles(CancellationToken cancellationToken)
+    {
+        var rows = await GetCommonTitlesReadInFull()
+            .Select(row => new
+            {
+                row.Id,
+                row.EquityIssuerId,
+                row.TradingSymbol,
+            })
+            .ToListAsync(cancellationToken);
+        var shared = UsSecuritySymbol.Shared(
+            await UsSecuritySymbol.Load(
+                DbContext,
+                rows.Select(row => row.EquityIssuerId).Distinct().ToList(),
+                cancellationToken
+            )
+        );
+        return rows.Where(row =>
+                !shared.Contains(
+                    (row.EquityIssuerId, TickerNormalizer.NormalizeIdentity(row.TradingSymbol))
+                )
+            )
+            .Select(row => row.Id)
+            .ToHashSet();
+    }
 
     /// <summary>
     /// The title to classify each US listing of these issuers by and whether it is proven, by listing id. Pass both to

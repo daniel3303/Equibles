@@ -14,7 +14,8 @@ namespace Equibles.IntegrationTests.CorporateActions;
 /// Amounts, dates, closes and volumes are recorded ones of the lines each test names.
 /// </summary>
 [Collection(ParadeDbCollection.Name)]
-public class CashDividendPriceCheckTests(ParadeDbFixture fixture) : ParadeDbMcpTestBase(fixture)
+public partial class CashDividendPriceCheckTests(ParadeDbFixture fixture)
+    : ParadeDbMcpTestBase(fixture)
 {
     private EquityIssuer _issuer;
     private EquityListing _listing;

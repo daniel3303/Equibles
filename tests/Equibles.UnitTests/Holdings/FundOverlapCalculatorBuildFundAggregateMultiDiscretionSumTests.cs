@@ -50,7 +50,7 @@ public class FundOverlapCalculatorBuildFundAggregateMultiDiscretionSumTests
             "BuildFundAggregate",
             BindingFlags.NonPublic | BindingFlags.Static
         );
-        // The method takes a ValueTuple, build it via reflection on parameter type.
+        // Build the first argument's ValueTuple via reflection on its parameter type.
         var paramType = method.GetParameters()[0].ParameterType;
         var fund = Activator.CreateInstance(
             paramType,
@@ -58,7 +58,7 @@ public class FundOverlapCalculatorBuildFundAggregateMultiDiscretionSumTests
             (IReadOnlyList<InstitutionalHolding>)holdings
         );
 
-        var result = method.Invoke(null, [fund]);
+        var result = method.Invoke(null, [fund, true]);
 
         var perStock = result.GetType().GetProperty("PerStock").GetValue(result);
         // PerStock is keyed by (issuer, listed ticker); null is the primary listing.

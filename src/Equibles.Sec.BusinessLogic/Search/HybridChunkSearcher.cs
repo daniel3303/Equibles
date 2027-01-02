@@ -309,7 +309,17 @@ public partial class HybridChunkSearcher
     )
     {
         if (string.IsNullOrWhiteSpace(fundSeriesId) || _fundPassages == null)
-            return await SearchIn(fund: null, cancellationToken);
+        {
+            try
+            {
+                return await SearchIn(fund: null, cancellationToken);
+            }
+            catch (ChunkSearchTimeoutException exception)
+                when (_chunkRepository.HasReadVisibility && exception.PartialResults.Count > 0)
+            {
+                throw await WithVisiblePartials(exception, cancellationToken);
+            }
+        }
 
         // Both looks and the reads between them share one budget, so a fund costs no more time than a company.
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -370,8 +380,14 @@ public partial class HybridChunkSearcher
         }
         // The semantic arm swallows a cancellation, so the caller's own is looked for here.
         cancellationToken.ThrowIfCancellationRequested();
+        chunks = await RecheckVisibility(chunks, cancellationToken);
         if (chunks.Count == 0 && timeout != null)
+        {
+            if (_chunkRepository.HasReadVisibility && timeout.PartialResults.Count > 0)
+                throw await WithVisiblePartials(timeout, cancellationToken);
+
             ExceptionDispatchInfo.Capture(timeout).Throw();
+        }
         if (chunks.Count == 0 && unread)
             throw new FundPassagesUnreadException();
         if (chunks.Count == 0 && incomplete)
@@ -865,7 +881,12 @@ public partial class HybridChunkSearcher
                 catch (ChunkSearchTimeoutException exception)
                 {
                     if (evidence != null)
-                        results = Select(exception.PartialResults.DistinctBy(chunk => chunk.Id));
+                        results = Select(
+                            await RecheckVisibility(
+                                exception.PartialResults.DistinctBy(chunk => chunk.Id).ToList(),
+                                cancellationToken
+                            )
+                        );
                     _logger.LogWarning(exception, "Warm BM25 retry timed out");
                 }
             }
@@ -888,7 +909,9 @@ public partial class HybridChunkSearcher
         // nothing to work on; with the corpus arm safe (Table mode, any document scope, or
         // Auto + ticker scope) the vector ranking can carry the result alone.
         if (!semanticActive || (bm25.Count == 0 && !corpusArmSafe))
-            return await ThrowIfEmptyAfterTimeout(Select(bm25));
+            return await ThrowIfEmptyAfterTimeout(
+                Select(await RecheckVisibility(bm25, cancellationToken))
+            );
 
         // The corpus-wide vector arm scopes by a single document type; with several
         // requested it runs unscoped and the type filter is enforced post-fusion below.
@@ -906,7 +929,9 @@ public partial class HybridChunkSearcher
             evidence
         );
         if (vectorIds.Count == 0)
-            return await ThrowIfEmptyAfterTimeout(Select(bm25));
+            return await ThrowIfEmptyAfterTimeout(
+                Select(await RecheckVisibility(bm25, cancellationToken))
+            );
 
         var bm25Ids = bm25.Select(chunk => chunk.Id).ToList();
         // Fuse the full pool (not just maxResults): the pool controls below discard
@@ -1250,13 +1275,17 @@ public partial class HybridChunkSearcher
         CancellationToken cancellationToken
     )
     {
-        var byId = bm25Pool.ToDictionary(chunk => chunk.Id);
+        // Visibility can change between the ranked reads and fusion. Re-read all fused IDs
+        // when a host applies a policy, including hits already materialized by BM25.
+        var byId = _chunkRepository.HasReadVisibility
+            ? new Dictionary<Guid, Chunk>()
+            : bm25Pool.ToDictionary(chunk => chunk.Id);
 
         var missing = orderedIds.Where(id => !byId.ContainsKey(id)).ToList();
         if (missing.Count > 0)
         {
             var fetched = await _chunkRepository
-                .GetAll()
+                .GetVisibleChunks()
                 .Where(chunk => missing.Contains(chunk.Id))
                 .ToListAsync(cancellationToken);
             foreach (var chunk in fetched)
@@ -1264,6 +1293,35 @@ public partial class HybridChunkSearcher
         }
 
         return orderedIds.Where(id => byId.ContainsKey(id)).Select(id => byId[id]).ToList();
+    }
+
+    private async Task<ChunkSearchTimeoutException> WithVisiblePartials(
+        ChunkSearchTimeoutException exception,
+        CancellationToken cancellationToken
+    ) =>
+        new(
+            exception.Message,
+            exception.InnerException,
+            await RecheckVisibility(exception.PartialResults.ToList(), cancellationToken)
+        );
+
+    private async Task<List<Chunk>> RecheckVisibility(
+        List<Chunk> chunks,
+        CancellationToken cancellationToken
+    )
+    {
+        if (!_chunkRepository.HasReadVisibility || chunks.Count == 0)
+            return chunks;
+
+        // Fund excerpts carry trimmed text, so keep the original projection and check membership by ID.
+        var ids = chunks.Select(chunk => chunk.Id).ToList();
+        var visible = await _chunkRepository
+            .GetVisibleChunks()
+            .Where(chunk => ids.Contains(chunk.Id))
+            .Select(chunk => chunk.Id)
+            .ToListAsync(cancellationToken);
+        var visibleIds = visible.ToHashSet();
+        return chunks.Where(chunk => visibleIds.Contains(chunk.Id)).ToList();
     }
 
     private static DateTime? ToUtc(DateOnly? date)

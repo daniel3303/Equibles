@@ -13,7 +13,6 @@ using Equibles.Holdings.Data.Models;
 using Equibles.Holdings.Repositories;
 using Equibles.Holdings.Repositories.Models;
 using Equibles.Sec.FinancialFacts.BusinessLogic;
-using Equibles.Sec.FinancialFacts.Data.Registrations;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.DependencyInjection;
@@ -416,11 +415,22 @@ public class StockOwnershipReader
             "shares",
             async (reader, scope, token) =>
             {
+                var registeredMultiClass =
+                    !scope.ExactListing
+                    && await reader.HasMultipleRegisteredClasses(scope.Stock, token);
+
                 async Task<((long? Shares, string Unavailable) Shares, bool MultiClass)> Read()
                 {
                     var shares = await reader.SharesOutstanding(scope, token);
                     var multiClass =
-                        !scope.ExactListing && await reader.IsMultiClass(scope.Stock, token);
+                        registeredMultiClass
+                        || !scope.ExactListing
+                            && reader._sharesOutstandingProvider != null
+                            && await reader._sharesOutstandingProvider.GetSummedPerClassSharesOutstanding(
+                                scope.Stock,
+                                token
+                            )
+                                is > 0;
                     return (shares, multiClass);
                 }
 
@@ -440,6 +450,7 @@ public class StockOwnershipReader
                     gate = VersionHash.Of([
                         inputs,
                         ListingIdentity(scope.Stock),
+                        registeredMultiClass.ToString(),
                         VersionHash.OfScalars(scope.Splits),
                         scope.Today.ToString("O", CultureInfo.InvariantCulture),
                     ]);
@@ -843,26 +854,53 @@ public class StockOwnershipReader
     }
 
     // A second class of common stock, seen in the issuer's 12(b) registrations or its per-class
-    // cover-page counts, means Forms 3 to 5 balances cannot be summed against one class. A title of just "Common" counts
-    // without proof too: it may be a class, and only its kind is open until a cover of the main line states the whole title
-    // or the line stops trading.
-    private async Task<bool> IsMultiClass(EquityIssuer stock, CancellationToken cancellationToken)
+    // cover-page counts, means Forms 3 to 5 balances cannot be summed against one class. A title that names common
+    // shares, just "Common" too, counts while the security's kind is open: it may be a class until a cover of the main
+    // line states the whole title or the line stops trading. The current row can also leave a class open
+    // while the security carries an older title for units or preferred shares.
+    private async Task<bool> HasMultipleRegisteredClasses(
+        EquityIssuer stock,
+        CancellationToken cancellationToken
+    )
     {
-        var registeredClasses = stock.Securities.Count(security =>
-            (
-                security.RegistrationType == ListedSecurityType.CommonShares
-                || BareCommonTitle.Is(security.RegistrationTitle)
+        var active = stock
+            .Securities.Where(security =>
+                security.Listings.Any(listing =>
+                    listing.MarketCountryCode == "US" && listing.Active
+                )
             )
-            && security.Listings.Any(listing => listing.MarketCountryCode == "US" && listing.Active)
+            .ToList();
+        var registeredClasses = active.Count(security =>
+            StoredRegistrationTitle.MayNameCommonClass(
+                security.RegistrationType,
+                security.RegistrationTitle
+            )
         );
         if (registeredClasses > 1)
             return true;
-        return _sharesOutstandingProvider != null
-            && await _sharesOutstandingProvider.GetSummedPerClassSharesOutstanding(
-                stock,
-                cancellationToken
+        var candidates = active
+            .Where(security =>
+                StoredRegistrationTitle.CanHaveAnUnresolvedCommonClass(
+                    security.RegistrationType,
+                    security.SecurityType
+                )
+                && !StoredRegistrationTitle.MayNameCommonClass(
+                    security.RegistrationType,
+                    security.RegistrationTitle
+                )
             )
-                is > 0;
+            .ToList();
+        if (registeredClasses + candidates.Count < 2)
+            return false;
+
+        var unresolved = await _holdingRepository.GetUnprovenCurrentCommonListings(
+            stock.Id,
+            cancellationToken
+        );
+        var unresolvedClasses = candidates.Count(security =>
+            security.Listings.Any(listing => listing.Active && unresolved.Contains(listing.Id))
+        );
+        return registeredClasses + unresolvedClasses > 1;
     }
 
     // The CIKs each holder without a 13F row of the listing continues its 13F reports under,

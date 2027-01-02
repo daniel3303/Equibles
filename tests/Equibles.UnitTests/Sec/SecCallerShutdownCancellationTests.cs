@@ -14,6 +14,7 @@ using Equibles.Integrations.Sec.Models;
 using Equibles.Media.Data;
 using Equibles.Sec.BusinessLogic;
 using Equibles.Sec.Data.Models;
+using Equibles.Sec.FinancialFacts.Data;
 using Equibles.Sec.HostedService;
 using Equibles.Sec.HostedService.Configuration;
 using Equibles.Sec.HostedService.Contracts;
@@ -438,6 +439,8 @@ public class SecCallerShutdownCancellationTests
             {
                 new CommonStocksModuleConfiguration(),
                 new DocumentOnlyModuleConfiguration(),
+                // Company sync refreshes registration evidence before it reaches listing admission.
+                new FinancialFactsModuleConfiguration(),
                 new MediaModuleConfiguration(),
             }
         );

@@ -308,7 +308,7 @@ public class FundPassages
         cancellationToken.ThrowIfCancellationRequested();
         try
         {
-            var document = await _documents.GetWithContent(documentId, cancellationToken);
+            var document = await _documents.GetVisibleWithContent(documentId, cancellationToken);
             var bytes =
                 document?.Content == null ? null : await _fileManager.GetContent(document.Content);
             return bytes == null ? null : Encoding.UTF8.GetString(bytes);

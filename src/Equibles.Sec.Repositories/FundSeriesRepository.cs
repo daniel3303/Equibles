@@ -35,6 +35,30 @@ public class FundSeriesRepository : BaseRepository<FundSeries>
                 && s.ClassTickers.Any(ticker => tickers.Contains(ticker))
             );
 
+    /// <summary>Exchange listings reported on the newest unsuperseded N-CEN for each registrant and series.</summary>
+    public IQueryable<NCenFundExchangeListing> GetLatestExchangeListings(
+        IReadOnlyCollection<string> registrantCiks,
+        IReadOnlyCollection<string> seriesIds,
+        IReadOnlyCollection<string> dashListedTickers
+    )
+    {
+        var reports = DbContext.Set<NCenFundReport>().Where(report => !report.IsSuperseded);
+        return reports
+            .Where(report =>
+                registrantCiks.Contains(report.RegistrantCik)
+                && seriesIds.Contains(report.SeriesId)
+                && !reports.Any(newer =>
+                    newer.RegistrantCik == report.RegistrantCik
+                    && newer.SeriesId == report.SeriesId
+                    && newer.ReportEndingPeriod > report.ReportEndingPeriod
+                )
+            )
+            .SelectMany(report => report.ExchangeListings)
+            .Where(listing =>
+                dashListedTickers.Contains(listing.Ticker.ToUpper().Replace(".", "-"))
+            );
+    }
+
     /// <summary>
     /// Finds fund series by punctuation-independent tokens across series name, registrant, and
     /// ticker. Exact stored identifiers win, followed by a verified share-class alias, all-token

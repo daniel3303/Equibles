@@ -1,21 +1,23 @@
 using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
+using Equibles.Sec.FinancialFacts.Data.Models;
 using Equibles.Sec.FinancialFacts.Data.Registrations;
 using Microsoft.EntityFrameworkCore;
 
 namespace Equibles.Sec.FinancialFacts.BusinessLogic;
 
 /// <summary>
-/// Takes back the kind a security got from a registered title of just "Common" once nothing proves that title any more.
+/// Takes back the kind of a security whose line is titled just "Common" while nothing proves that to be the whole title.
 /// Readers go by the stored kind alone, so a kind that outlived its proof would keep a "Common Units" cut to its first
 /// word among the common shares.
 /// </summary>
 public static class UnprovenCommonKind
 {
     /// <summary>
-    /// Checks every security stamped as common shares from that title. Its kind stays only while the title selected for
-    /// the line it came from (<see cref="UsLineTitle.LoadForSecurities"/>) names common shares, so the stored kind never
-    /// says more than a reader of that line is told. Returns how many lost it.
+    /// Checks every security whose stored title, or a row of its issuer, is that one word, against the title selected for
+    /// the line it is titled by (<see cref="UsLineTitle.LoadForSecurities"/>), so the stored kind never says more than a
+    /// reader of that line is told. A kind from a whole title goes too while the newer row under the line's symbol is an
+    /// unproven "Common": the line can keep its symbol when its shares are reclassified. Returns how many lost it.
     /// </summary>
     public static async Task<int> TakeBack(
         DbContext dbContext,
@@ -75,15 +77,12 @@ public static class UnprovenCommonKind
         var takenBack = 0;
         foreach (var security in stamped)
         {
-            if (
-                StoredRegistrationTitle.Classify(titles.GetValueOrDefault(security.Id))
-                == ListedSecurityType.CommonShares
-            )
+            var line = titles.GetValueOrDefault(security.Id);
+            var keepsItsKind = BareCommonTitle.Is(security.RegistrationTitle)
+                ? StoredRegistrationTitle.Classify(line) == ListedSecurityType.CommonShares
+                : line?.IsUnprovenCommon != true;
+            if (keepsItsKind)
                 continue;
-            var unproven = StoredRegistrationTitle.Classify(
-                security.RegistrationTitle,
-                isReadInFull: false
-            );
             // Conditioned on the values just read, so a filing extracted meanwhile keeps its own stamp.
             takenBack += await dbContext
                 .Set<EquitySecurity>()
@@ -93,7 +92,8 @@ public static class UnprovenCommonKind
                     && row.RegistrationType == security.RegistrationType
                 )
                 .ExecuteUpdateAsync(
-                    update => update.SetProperty(row => row.RegistrationType, unproven),
+                    update =>
+                        update.SetProperty(row => row.RegistrationType, ListedSecurityType.Other),
                     cancellationToken
                 );
         }
@@ -106,8 +106,17 @@ public static class UnprovenCommonKind
             .Set<EquitySecurity>()
             .AsNoTracking()
             .Where(security =>
-                security.RegistrationType == ListedSecurityType.CommonShares
-                && security.RegistrationTitle != null
-                && security.RegistrationTitle.Trim().ToLower() == "common"
+                security.RegistrationTitle != null
+                && security.RegistrationType != ListedSecurityType.Other
+                && (
+                    security.RegistrationTitle.Trim().ToLower() == "common"
+                        ? security.RegistrationType == ListedSecurityType.CommonShares
+                        : dbContext
+                            .Set<IssuerSecurityRegistration>()
+                            .Any(row =>
+                                row.EquityIssuerId == security.EquityIssuerId
+                                && row.Title.Trim().ToLower() == "common"
+                            )
+                )
             );
 }

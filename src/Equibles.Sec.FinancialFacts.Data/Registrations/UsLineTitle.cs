@@ -28,6 +28,37 @@ public sealed record UsLineTitle(
     BareCommonTitleMatch Match
 )
 {
+    /// <summary>A bare "Common" that may be the start of a longer title, so it names no kind.</summary>
+    public bool IsUnprovenCommon => !IsReadInFull && BareCommonTitle.Is(Title);
+
+    /// <summary>
+    /// Current-symbol rows can leave a class open even while the security still carries an older whole title.
+    /// Limit the full selection to candidate issuers that actually have a bare row.
+    /// </summary>
+    public static async Task<HashSet<Guid>> LoadUnprovenCurrentCommonListings(
+        DbContext dbContext,
+        IReadOnlyCollection<Guid> issuerIds,
+        CancellationToken cancellationToken
+    )
+    {
+        if (issuerIds.Count == 0)
+            return [];
+
+        var candidates = await dbContext
+            .Set<IssuerSecurityRegistration>()
+            .Where(row =>
+                issuerIds.Contains(row.EquityIssuerId) && row.Title.Trim().ToLower() == "common"
+            )
+            .Select(row => row.EquityIssuerId)
+            .Distinct()
+            .ToListAsync(cancellationToken);
+        var titles = await Load(dbContext, candidates, cancellationToken);
+        return titles
+            .Values.Where(title => title.RegistrationId != null && title.IsUnprovenCommon)
+            .Select(title => title.EquityListingId)
+            .ToHashSet();
+    }
+
     /// <summary>
     /// Every US listing of these issuers by its id, retired ones included. Proofs are read only for the issuers with a
     /// bare "Common" row, so a call over every issuer costs two queries and at most three small ones more.

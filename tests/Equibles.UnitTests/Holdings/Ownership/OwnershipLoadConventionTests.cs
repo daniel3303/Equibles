@@ -20,6 +20,17 @@ public class OwnershipLoadConventionTests
         "GetWithheldBooksHash",
     ];
 
+    // The title selector lives in FinancialFacts.Data. Only the exact delegation qualifies as a
+    // registration read, so adding a holdings query here brings the method back under the filing rule.
+    private static readonly string RegistrationTitleRead = WithoutWhitespace(
+        """
+        public Task<HashSet<Guid>> GetUnprovenCurrentCommonListings(
+            Guid issuerId,
+            CancellationToken cancellationToken
+        ) => UsLineTitle.LoadUnprovenCurrentCommonListings(DbContext, [issuerId], cancellationToken);
+        """
+    );
+
     [Fact]
     public void OwnershipHoldingLoads_NameTheirFilingType()
     {
@@ -42,6 +53,9 @@ public class OwnershipLoadConventionTests
         foreach (var method in calls)
         {
             var body = MethodBody(repository, method);
+            if (WithoutWhitespace(body) == RegistrationTitleRead)
+                continue;
+
             var namesFilingType =
                 body.Contains("Is13F")
                 || body.Contains("FilingType.Form13F")
@@ -116,6 +130,8 @@ public class OwnershipLoadConventionTests
         var end = next.Success ? start.Index + start.Length + next.Index : source.Length;
         return source[start.Index..end];
     }
+
+    private static string WithoutWhitespace(string source) => Regex.Replace(source, @"\s+", "");
 
     private static string RepositoryRoot()
     {

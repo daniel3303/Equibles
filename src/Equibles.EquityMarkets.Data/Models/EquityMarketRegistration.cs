@@ -8,9 +8,6 @@ public class EquityMarketRegistration
     [Key, MaxLength(32)]
     public string Code { get; set; }
 
-    // Retired: nothing reads it since the per-market switch went away; a later migration drops the column.
-    public bool Enabled { get; set; }
-
     public DateTime? DirectoryRefreshRequestedAt { get; set; }
     public DateTime? DirectoryRefreshedAt { get; set; }
     public int DirectoryListingCount { get; set; }
