@@ -552,7 +552,9 @@ public partial class ArchivedReportExtractionTests
     {
         var scopes = CreateFreshScopeFactory();
         var files = Substitute.For<IFileManager>();
-        files.GetContent(Arg.Any<File>()).Returns(call => ((File)call[0]).FileContent.Bytes);
+        files
+            .OpenRead(Arg.Any<File>())
+            .Returns(call => new MemoryStream(call.Arg<File>().FileContent.Bytes, writable: false));
         return new XbrlFactExtractionService(
             scopes,
             new InlineXbrlParser(),

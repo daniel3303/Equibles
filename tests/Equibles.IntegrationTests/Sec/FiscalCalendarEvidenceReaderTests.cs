@@ -41,7 +41,7 @@ public class FiscalCalendarEvidenceReaderTests(ParadeDbFixture fixture)
         );
 
         calendar.RefusesCalendar(start, end).Should().BeTrue();
-        await files.DidNotReceive().GetContent(Arg.Any<File>());
+        await files.DidNotReceive().OpenRead(Arg.Any<File>());
     }
 
     [Theory]
@@ -192,12 +192,13 @@ public class FiscalCalendarEvidenceReaderTests(ParadeDbFixture fixture)
         }
         await DbContext.SaveChangesAsync();
         var files = Substitute.For<IFileManager>();
-        files.GetContent(Arg.Any<File>()).Returns(GzipCompressor.Compress(bytes));
+        var compressed = GzipCompressor.Compress(bytes);
+        files.OpenRead(Arg.Any<File>()).Returns(_ => new MemoryStream(compressed, writable: false));
         if (hasUndatedReport)
         {
             files
-                .GetContent(Arg.Is<File>(file => file.Id == undatedContent.Id))
-                .Returns<Task<byte[]>>(_ => throw new IOException("Missing envelope"));
+                .OpenRead(Arg.Is<File>(file => file.Id == undatedContent.Id))
+                .Returns<Task<Stream>>(_ => throw new IOException("Missing envelope"));
         }
         var scopes = ServiceScopeSubstitute.Create((typeof(EquiblesFinancialDbContext), DbContext));
         var sut = new FiscalCalendarEvidenceReader(scopes, files, new InlineXbrlParser());
@@ -210,7 +211,7 @@ public class FiscalCalendarEvidenceReaderTests(ParadeDbFixture fixture)
         {
             calendar.RequiresHistoricalEvidence.Should().BeFalse();
             calendar.RefusesCalendar(new(2026, 1, 1), quarterEnd).Should().BeFalse();
-            await files.DidNotReceive().GetContent(Arg.Any<File>());
+            await files.DidNotReceive().OpenRead(Arg.Any<File>());
         }
         else if (unavailable != null)
         {
@@ -232,7 +233,10 @@ public class FiscalCalendarEvidenceReaderTests(ParadeDbFixture fixture)
             var completeBytes = Encoding.UTF8.GetBytes(completeEnvelope);
             quarter.XbrlUncompressedSize = completeBytes.Length;
             await DbContext.SaveChangesAsync();
-            files.GetContent(Arg.Any<File>()).Returns(GzipCompressor.Compress(completeBytes));
+            var completeCompressed = GzipCompressor.Compress(completeBytes);
+            files
+                .OpenRead(Arg.Any<File>())
+                .Returns(_ => new MemoryStream(completeCompressed, writable: false));
             var recovered = await sut.Read(
                 stock.Id,
                 [(new(2025, 1, 1), oldEnd), (new(2026, 7, 1), newEnd)],

@@ -541,7 +541,7 @@ public class XbrlFactExtractionService
                 await ClearSkippedTitleProof(document, null, cancellationToken);
             return 0;
         }
-        var (envelope, refusedCapture) = await ReadEnvelope(document);
+        var (envelope, refusedCapture) = await ReadEnvelope(document, cancellationToken);
         if (envelope == null)
         {
             if (archived == null)
@@ -1032,7 +1032,10 @@ public class XbrlFactExtractionService
 
     // The captured envelope's text, or null when it is above the parse ceiling. Only a capture that was opened is
     // named as refused: a recorded size can belong to one that has been replaced.
-    private async Task<(string Text, Guid? RefusedCapture)> ReadEnvelope(Document document)
+    private async Task<(string Text, Guid? RefusedCapture)> ReadEnvelope(
+        Document document,
+        CancellationToken cancellationToken
+    )
     {
         if (document.XbrlUncompressedSize > MaxParseableEnvelopeBytes)
         {
@@ -1047,24 +1050,19 @@ public class XbrlFactExtractionService
             return (null, null);
         }
 
-        var content = GzipCompressor.Decompress(
-            await _fileManager.GetContent(document.XbrlContent)
+        var content = await GzipCompressor.ReadBounded(
+            _fileManager,
+            document.XbrlContent,
+            MaxParseableEnvelopeBytes,
+            cancellationToken
         );
-
-        // XbrlUncompressedSize is nullable and populated at capture time, so a row that never
-        // recorded it (legacy/backfilled captures) slips past the pre-decompress check above.
-        // Re-check the actual decompressed length — the authoritative value that size approximates —
-        // before the parse materialises the envelope string (2x) and the DOM (many x) that OOM the
-        // worker on a nine-figure envelope. A skipped document completes its sweep normally, exactly
-        // as the size pre-check does.
-        if (content.LongLength > MaxParseableEnvelopeBytes)
+        if (content == null)
         {
             _logger.LogWarning(
                 "Skipping dimensional-fact extraction for document {DocumentId} ({Accession}): "
-                    + "decompressed envelope is {Size} bytes, above the {Limit}-byte parse ceiling.",
+                    + "decompressed envelope exceeds the {Limit}-byte parse ceiling.",
                 document.Id,
                 document.AccessionNumber,
-                content.LongLength,
                 MaxParseableEnvelopeBytes
             );
             return (null, document.XbrlContentId);
@@ -1079,7 +1077,7 @@ public class XbrlFactExtractionService
     /// </summary>
     internal async Task ReadCoverEvidence(Document document, CancellationToken cancellationToken)
     {
-        var (envelope, refusedCapture) = await ReadEnvelope(document);
+        var (envelope, refusedCapture) = await ReadEnvelope(document, cancellationToken);
         if (envelope == null)
         {
             await WithdrawCoverEvidence(document, refusedCapture, cancellationToken);

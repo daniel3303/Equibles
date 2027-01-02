@@ -27,7 +27,7 @@ public class InsiderTradingPlanReadService
 
     // The parse materialises the whole envelope and its DOM; a nine-figure envelope can exhaust
     // the worker's memory, and the fact extraction refuses the same documents.
-    internal const long MaxParseableEnvelopeBytes = 50 * 1024 * 1024;
+    internal const long MaxParseableEnvelopeBytes = Document.MaxParseableXbrlBytes;
 
     // Constructed here, as the European report reader does: the host registers the parser only
     // with the financial-facts worker, which this reader must not need.
@@ -71,7 +71,7 @@ public class InsiderTradingPlanReadService
         if (document.StatedReportingForDate is not { } periodEnd)
             return 0;
 
-        var plans = await ReadPlans(document, periodEnd);
+        var plans = await ReadPlans(document, periodEnd, cancellationToken);
 
         var stored = await _plans
             .GetByIssuerPeriod(document.EquityIssuerId, periodEnd)
@@ -89,18 +89,24 @@ public class InsiderTradingPlanReadService
         return plans.Count;
     }
 
-    private async Task<List<InsiderTradingPlan>> ReadPlans(Document document, DateOnly periodEnd)
+    private async Task<List<InsiderTradingPlan>> ReadPlans(
+        Document document,
+        DateOnly periodEnd,
+        CancellationToken cancellationToken
+    )
     {
         if (document.XbrlContent == null || string.IsNullOrEmpty(document.AccessionNumber))
             return [];
         if (document.XbrlUncompressedSize > MaxParseableEnvelopeBytes)
             return [];
 
-        var content = GzipCompressor.Decompress(
-            await _fileManager.GetContent(document.XbrlContent)
+        var content = await GzipCompressor.ReadBounded(
+            _fileManager,
+            document.XbrlContent,
+            MaxParseableEnvelopeBytes,
+            cancellationToken
         );
-        // The recorded size is null on older captures, so the real length is checked too.
-        if (content.LongLength > MaxParseableEnvelopeBytes)
+        if (content == null)
             return [];
 
         var issuerCik = document.Issuer?.Cik?.TrimStart('0');

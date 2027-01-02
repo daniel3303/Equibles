@@ -33,21 +33,18 @@ public class XbrlFactExtractionServiceOversizedEnvelopeTests
     /// Minimal valid gzipped envelope: parses cleanly to zero facts, so Extract only asks the store for
     /// titles and cover evidence an earlier capture left, which is none.
     /// </summary>
-    private sealed class RecordingFileManager : IFileManager
+    private sealed class RecordingFileManager(byte[] uncompressedContent) : IFileManager
     {
-        private readonly byte[] _uncompressedContent;
-
-        public RecordingFileManager(byte[] uncompressedContent = null)
-        {
-            _uncompressedContent = uncompressedContent ?? "<html></html>"u8.ToArray();
-        }
-
         public bool ContentLoaded { get; private set; }
 
-        public Task<byte[]> GetContent(File file)
+        public Task<byte[]> GetContent(File file) => throw new NotSupportedException();
+
+        public Task<Stream> OpenRead(File file)
         {
             ContentLoaded = true;
-            return Task.FromResult(GzipCompressor.Compress(_uncompressedContent));
+            return Task.FromResult<Stream>(
+                new MemoryStream(GzipCompressor.Compress(uncompressedContent), writable: false)
+            );
         }
 
         public Task<File> SaveFile(byte[] content, string fileName, bool protect = false) =>
@@ -61,8 +58,6 @@ public class XbrlFactExtractionServiceOversizedEnvelopeTests
             string tier = null
         ) => throw new NotSupportedException();
 
-        public Task<Stream> OpenRead(File file) => throw new NotSupportedException();
-
         public void DeleteFile(File file) => throw new NotSupportedException();
     }
 
@@ -70,7 +65,7 @@ public class XbrlFactExtractionServiceOversizedEnvelopeTests
         byte[] uncompressedContent = null
     )
     {
-        var files = new RecordingFileManager(uncompressedContent);
+        var files = new RecordingFileManager(uncompressedContent ?? "<html></html>"u8.ToArray());
         var service = new XbrlFactExtractionService(
             scopeFactory: EmptyStore(),
             new InlineXbrlParser(),
@@ -149,10 +144,6 @@ public class XbrlFactExtractionServiceOversizedEnvelopeTests
     [Fact]
     public async Task Extract_UnknownSizeButDecompressedContentAboveCeiling_SkipsBeforeParsing()
     {
-        // A row with no recorded size slips past the pre-decompress guard, so the actual
-        // decompressed length is the safety net: an unknown-size envelope that turns out to be
-        // nine-figure must still be refused (returning 0, terminal) rather than OOM the parse.
-        // The bytes compress to almost nothing, so the fixture stays cheap.
         var oversized = new byte[XbrlFactExtractionService.MaxParseableEnvelopeBytes + 1];
         var (service, _) = BuildService(oversized);
         var document = CapturedDocument(uncompressedSize: null);

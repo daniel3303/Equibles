@@ -27,7 +27,7 @@ public class FiscalCalendarEvidenceReader(
 )
 {
     private const int CalendarDocumentBatchSize = 16;
-    private const long MaxCalendarEnvelopeBytes = 50 * 1024 * 1024;
+    private const long MaxCalendarEnvelopeBytes = Document.MaxParseableXbrlBytes;
 
     // How far an archived report's own evidence is looked for: the three years an annual report compares with their
     // opening balances, and the later reports of its own fiscal year. ArchivedReportExtraction watches the same range.
@@ -279,7 +279,7 @@ public class FiscalCalendarEvidenceReader(
                     IReadOnlyCollection<ParsedFiscalYearEnd> evidence;
                     try
                     {
-                        evidence = await DeclaredYearEnds(document);
+                        evidence = await DeclaredYearEnds(document, cancellationToken);
                     }
                     // The archived report being read proves its own year; another one's broken file only withholds what
                     // that file would have declared.
@@ -403,10 +403,18 @@ public class FiscalCalendarEvidenceReader(
     }
 
     // None from an envelope above the size limit.
-    private async Task<IReadOnlyCollection<ParsedFiscalYearEnd>> DeclaredYearEnds(Document document)
+    private async Task<IReadOnlyCollection<ParsedFiscalYearEnd>> DeclaredYearEnds(
+        Document document,
+        CancellationToken cancellationToken
+    )
     {
-        var bytes = GzipCompressor.Decompress(await fileManager.GetContent(document.XbrlContent));
-        if (bytes.LongLength > MaxCalendarEnvelopeBytes)
+        var bytes = await GzipCompressor.ReadBounded(
+            fileManager,
+            document.XbrlContent,
+            MaxCalendarEnvelopeBytes,
+            cancellationToken
+        );
+        if (bytes == null)
             return [];
         var envelope = Encoding.UTF8.GetString(bytes);
         return document.XbrlType == XbrlType.StandaloneXbrl

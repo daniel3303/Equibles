@@ -802,13 +802,13 @@ public partial class CoRegistrantFiguresTests(ParadeDbFixture fixture) : IAsyncL
     {
         var files = Substitute.For<IFileManager>();
         files
-            .GetContent(Arg.Any<File>())
-            .Returns(async call =>
+            .OpenRead(Arg.Any<File>())
+            .Returns<Task<Stream>>(async call =>
             {
                 reads.Add(((File)call[0]).Id);
                 if (onOpen != null)
                     await onOpen();
-                return ((File)call[0]).FileContent.Bytes;
+                return new MemoryStream(call.Arg<File>().FileContent.Bytes, writable: false);
             });
         var scopes = Substitute.For<IServiceScopeFactory>();
         scopes
@@ -993,7 +993,9 @@ public partial class CoRegistrantFiguresTests(ParadeDbFixture fixture) : IAsyncL
         await using var db = fixture.CreateDbContext();
         var document = await db.Set<Document>().SingleAsync(row => row.Id == documentId);
         var files = Substitute.For<IFileManager>();
-        files.GetContent(Arg.Any<File>()).Returns(call => ((File)call[0]).FileContent.Bytes);
+        files
+            .OpenRead(Arg.Any<File>())
+            .Returns(call => new MemoryStream(call.Arg<File>().FileContent.Bytes, writable: false));
         await new XbrlFactExtractionService(
             Scopes(),
             new InlineXbrlParser(),

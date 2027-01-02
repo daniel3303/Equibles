@@ -94,12 +94,12 @@ public partial class PerShareScaleGateTests
         var second = Worker(secondReader, FailingFor(filing, () => opened++), sweep: secondSweep);
         var files = Substitute.For<IFileManager>();
         files
-            .GetContent(Arg.Any<File>())
-            .Returns(async _ =>
+            .OpenRead(Arg.Any<File>())
+            .Returns<Task<Stream>>(async _ =>
             {
                 if (opened++ == 0)
                     await second.Run();
-                return [1, 2, 3];
+                return new MemoryStream([1, 2, 3], writable: false);
             });
 
         await Worker(firstReader, files, sweep: firstSweep).Run();
@@ -599,8 +599,8 @@ public partial class PerShareScaleGateTests
         using var stop = new CancellationTokenSource();
         var files = Substitute.For<IFileManager>();
         files
-            .GetContent(Arg.Any<File>())
-            .Returns<Task<byte[]>>(_ =>
+            .OpenRead(Arg.Any<File>())
+            .Returns<Task<Stream>>(_ =>
             {
                 stop.Cancel();
                 throw new OperationCanceledException(stop.Token);
@@ -633,8 +633,8 @@ public partial class PerShareScaleGateTests
         var replaced = false;
         var files = Substitute.For<IFileManager>();
         files
-            .GetContent(Arg.Any<File>())
-            .Returns(async call =>
+            .OpenRead(Arg.Any<File>())
+            .Returns<Task<Stream>>(async call =>
             {
                 if (!replaced)
                 {
@@ -658,7 +658,10 @@ public partial class PerShareScaleGateTests
                         }
                     );
                 }
-                return fails ? [1, 2, 3] : ((File)call[0]).FileContent.Bytes;
+                return new MemoryStream(
+                    fails ? [1, 2, 3] : call.Arg<File>().FileContent.Bytes,
+                    writable: false
+                );
             });
         await using var reader = Fixture.CreateDbContext();
 
@@ -667,7 +670,7 @@ public partial class PerShareScaleGateTests
         (await Attempts(filing))
             .Should()
             .Be((change == "reset" ? 7 : 0, Max, XbrlFactExtractionService.CurrentVersion));
-        await files.Received(1).GetContent(Arg.Any<File>());
+        await files.Received(1).OpenRead(Arg.Any<File>());
     }
 
     // Company Facts has no checkpoint for the issuer. That is no new calendar: the attempts and the evidence of the
@@ -738,16 +741,16 @@ public partial class PerShareScaleGateTests
         var reads = 0;
         var files = Substitute.For<IFileManager>();
         files
-            .GetContent(Arg.Any<File>())
-            .Returns(async call =>
+            .OpenRead(Arg.Any<File>())
+            .Returns<Task<Stream>>(async call =>
             {
                 if (((File)call[0]).Id == listed.XbrlContentId)
                 {
                     reads++;
-                    return [1, 2, 3];
+                    return new MemoryStream([1, 2, 3], writable: false);
                 }
                 await SettleCurrency(listed, "EUR");
-                return [1, 2, 3];
+                return new MemoryStream([1, 2, 3], writable: false);
             });
         await using var sweep = Fixture.CreateDbContext();
         await using var reader = Fixture.CreateDbContext();

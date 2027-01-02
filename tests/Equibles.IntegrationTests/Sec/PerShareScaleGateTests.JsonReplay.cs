@@ -102,7 +102,7 @@ public partial class PerShareScaleGateTests
         await worker.Run();
         await Worker(reader, files).Run();
 
-        await files.Received(1).GetContent(Arg.Any<File>());
+        await files.Received(1).OpenRead(Arg.Any<File>());
         (await JsonDue()).Should().BeEmpty();
         (await ReadVersion(json)).Should().Be(XbrlFactExtractionService.CurrentVersion);
         (await Stored(json))
@@ -134,7 +134,7 @@ public partial class PerShareScaleGateTests
         await using var reader = Fixture.CreateDbContext();
         var files = StoredFiles();
         await Worker(reader, files).Run();
-        await files.Received(1).GetContent(Arg.Any<File>());
+        await files.Received(1).OpenRead(Arg.Any<File>());
         (await ReadVersion(json)).Should().Be(XbrlFactExtractionService.CurrentVersion);
         (await JsonDue()).Should().BeEmpty();
         (await Stored(json))
@@ -155,16 +155,17 @@ public partial class PerShareScaleGateTests
     {
         var json = await PreviousJsonRead();
         var files = Substitute.For<IFileManager>();
-        files
-            .GetContent(Arg.Any<File>())
-            .Returns(GzipCompressor.Compress(System.Text.Encoding.UTF8.GetBytes(Json(2030, "60"))));
+        var compressed = GzipCompressor.Compress(
+            System.Text.Encoding.UTF8.GetBytes(Json(2030, "60"))
+        );
+        files.OpenRead(Arg.Any<File>()).Returns(_ => new MemoryStream(compressed, writable: false));
         await using var reader = Fixture.CreateDbContext();
         var worker = Worker(reader, files);
 
         await worker.Run();
         await worker.Run();
 
-        await files.Received(1).GetContent(Arg.Any<File>());
+        await files.Received(1).OpenRead(Arg.Any<File>());
         (await Ledger()).Should().HaveCount(1);
         (await ReadVersion(json)).Should().Be(XbrlFactExtractionService.CurrentVersion);
         (await JsonDue()).Should().BeEmpty();
@@ -206,13 +207,13 @@ public partial class PerShareScaleGateTests
             (await Due()).Should().Equal(larger.Id);
 
         var files = Substitute.For<IFileManager>();
-        files.GetContent(Arg.Any<File>()).Returns(new byte[] { 1, 2, 3 });
+        files.OpenRead(Arg.Any<File>()).Returns(_ => new MemoryStream([1, 2, 3], writable: false));
         await using var reader = Fixture.CreateDbContext();
 
         await Worker(reader, files).Run();
         await Worker(reader, files).Run();
 
-        await files.Received(reads).GetContent(Arg.Any<File>());
+        await files.Received(reads).OpenRead(Arg.Any<File>());
         (await Due()).Should().BeEmpty();
         (await ReadVersion(larger)).Should().Be(23);
     }
@@ -245,13 +246,13 @@ public partial class PerShareScaleGateTests
             await SettleCurrency(json, "EUR");
         (await CurrencyDue()).Contains(json.Id).Should().Be(currencyInDoubt && reads > 0);
         var files = Substitute.For<IFileManager>();
-        files.GetContent(Arg.Any<File>()).Returns(new byte[] { 1, 2, 3 });
+        files.OpenRead(Arg.Any<File>()).Returns(_ => new MemoryStream([1, 2, 3], writable: false));
         await using var reader = Fixture.CreateDbContext();
 
         await Worker(reader, files).Run();
         await Worker(reader, files).Run();
 
-        await files.Received(reads).GetContent(Arg.Any<File>());
+        await files.Received(reads).OpenRead(Arg.Any<File>());
         (await JsonDue()).Should().BeEmpty();
         (await ReadVersion(json)).Should().Be(version);
     }
@@ -571,13 +572,13 @@ public partial class PerShareScaleGateTests
     {
         var version = report.XbrlFactsVersion;
         var files = Substitute.For<IFileManager>();
-        files.GetContent(Arg.Any<File>()).Returns(new byte[] { 1, 2, 3 });
+        files.OpenRead(Arg.Any<File>()).Returns(_ => new MemoryStream([1, 2, 3], writable: false));
         await using var reader = Fixture.CreateDbContext();
 
         await Worker(reader, files).Run();
         await Worker(reader, files).Run();
 
-        await files.Received(reads).GetContent(Arg.Any<File>());
+        await files.Received(reads).OpenRead(Arg.Any<File>());
         await DbContext.Entry(report).ReloadAsync();
         report.XbrlFactsVersion.Should().Be(version);
         report.XbrlFactsAttempts.Should().Be(Document.MaxXbrlFactsAttempts);
@@ -609,7 +610,7 @@ public partial class PerShareScaleGateTests
         await Worker(reader, files).Run();
         await Worker(reader, files).Run();
 
-        await files.Received(1).GetContent(Arg.Any<File>());
+        await files.Received(1).OpenRead(Arg.Any<File>());
         (await ReadVersion(json)).Should().Be(29);
         (await JsonDue()).Should().BeEmpty();
         var registrations = new IssuerSecurityRegistrationRepository(DbContext);
@@ -621,7 +622,7 @@ public partial class PerShareScaleGateTests
     {
         var json = await PreviousJsonRead();
         var files = Substitute.For<IFileManager>();
-        files.GetContent(Arg.Any<File>()).Returns(new byte[] { 1, 2, 3 });
+        files.OpenRead(Arg.Any<File>()).Returns(_ => new MemoryStream([1, 2, 3], writable: false));
         await using var reader = Fixture.CreateDbContext();
         var worker = Worker(reader, files);
 
@@ -629,7 +630,7 @@ public partial class PerShareScaleGateTests
         await worker.Run();
         await Worker(reader, files).Run();
 
-        await files.Received(Document.MaxXbrlFactsAttempts).GetContent(Arg.Any<File>());
+        await files.Received(Document.MaxXbrlFactsAttempts).OpenRead(Arg.Any<File>());
         await DbContext.Entry(json).ReloadAsync();
         json.XbrlFactsAttempts.Should().Be(Document.MaxXbrlFactsAttempts);
         json.XbrlFactsAttemptVersion.Should().Be(XbrlFactExtractionService.CurrentVersion);
@@ -656,8 +657,8 @@ public partial class PerShareScaleGateTests
         using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         var files = Substitute.For<IFileManager>();
         files
-            .GetContent(Arg.Any<File>())
-            .Returns(async call =>
+            .OpenRead(Arg.Any<File>())
+            .Returns<Task<Stream>>(async call =>
             {
                 if (cancel)
                 {
@@ -677,7 +678,7 @@ public partial class PerShareScaleGateTests
                             .SetProperty(d => d.XbrlFactsVersion, 29)
                             .SetProperty(d => d.XbrlFactsAttempts, 0)
                     );
-                return ((File)call[0]).FileContent.Bytes;
+                return new MemoryStream(call.Arg<File>().FileContent.Bytes, writable: false);
             });
         await using var reader = Fixture.CreateDbContext();
         var worker = Worker(reader, files);
@@ -687,7 +688,7 @@ public partial class PerShareScaleGateTests
         else
             await worker.Run(stop.Token);
 
-        await files.Received(1).GetContent(Arg.Any<File>());
+        await files.Received(1).OpenRead(Arg.Any<File>());
         await DbContext.Entry(json).ReloadAsync();
         // A cancelled read gives back what it took. A replaced file keeps what its new capture was stored with.
         (json.XbrlFactsVersion, json.XbrlFactsAttempts)
@@ -916,14 +917,14 @@ public partial class PerShareScaleGateTests
     {
         var files = Substitute.For<IFileManager>();
         files
-            .GetContent(Arg.Any<File>())
+            .OpenRead(Arg.Any<File>())
             .Returns(call =>
             {
                 var file = (File)call[0];
                 if (file.Id != report.XbrlContentId)
-                    return file.FileContent.Bytes;
+                    return new MemoryStream(file.FileContent.Bytes, writable: false);
                 onRead();
-                return [1, 2, 3];
+                return new MemoryStream([1, 2, 3], writable: false);
             });
         return files;
     }
@@ -932,12 +933,15 @@ public partial class PerShareScaleGateTests
     {
         var files = Substitute.For<IFileManager>();
         files
-            .GetContent(Arg.Any<File>())
+            .OpenRead(Arg.Any<File>())
             .Returns(call =>
             {
                 var file = (File)call[0];
                 reads.Add(file.Id);
-                return broken.Contains(file.Id) ? [1, 2, 3] : file.FileContent.Bytes;
+                return new MemoryStream(
+                    broken.Contains(file.Id) ? [1, 2, 3] : file.FileContent.Bytes,
+                    writable: false
+                );
             });
         return files;
     }
@@ -1017,7 +1021,9 @@ public partial class PerShareScaleGateTests
     private static IFileManager StoredFiles()
     {
         var files = Substitute.For<IFileManager>();
-        files.GetContent(Arg.Any<File>()).Returns(call => ((File)call[0]).FileContent.Bytes);
+        files
+            .OpenRead(Arg.Any<File>())
+            .Returns(call => new MemoryStream(call.Arg<File>().FileContent.Bytes, writable: false));
         return files;
     }
 

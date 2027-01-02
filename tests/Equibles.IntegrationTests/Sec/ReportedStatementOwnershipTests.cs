@@ -88,7 +88,8 @@ public class ReportedStatementOwnershipTests(ParadeDbFixture fixture) : ParadeDb
 
         var blobs = Substitute.For<IFileManager>();
         blobs.GetContent(bundle).Returns(ReportedStatementsBundle.Pack(files).Compressed);
-        blobs.GetContent(envelope).Returns(Recorded("cover.htm"));
+        var cover = Recorded("cover.htm");
+        blobs.OpenRead(envelope).Returns(_ => new MemoryStream(cover, writable: false));
         var service = new ReportedStatementsParseService(statements, blobs);
         (await service.Parse(document, CancellationToken.None)).Should().Be(1);
         ReportedStatementsParseWorker.CompleteCurrentParserAttempt(document);
@@ -201,7 +202,8 @@ public class ReportedStatementOwnershipTests(ParadeDbFixture fixture) : ParadeDb
         await DbContext.SaveChangesAsync();
         var blobs = Substitute.For<IFileManager>();
         blobs.GetContent(bundle).Returns(ReportedStatementsBundle.Pack(files).Compressed);
-        blobs.GetContent(envelope).Returns(GzipCompressor.Compress(Encoding.UTF8.GetBytes(cover)));
+        var compressedCover = GzipCompressor.Compress(Encoding.UTF8.GetBytes(cover));
+        blobs.OpenRead(envelope).Returns(_ => new MemoryStream(compressedCover, writable: false));
         var statements = new ReportedFinancialStatementRepository(DbContext);
 
         await new ReportedStatementsParseService(statements, blobs).Parse(

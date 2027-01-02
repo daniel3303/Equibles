@@ -507,21 +507,20 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
         DbContext.Add(filing);
         await DbContext.SaveChangesAsync();
         var files = Substitute.For<IFileManager>();
+        var compressed = GzipCompressor.Compress(
+            System.Text.Encoding.UTF8.GetBytes(
+                $"""
+                <html xmlns="http://www.w3.org/1999/xhtml" xmlns:ix="http://www.xbrl.org/2013/inlineXBRL"
+                    xmlns:dei="http://xbrl.sec.gov/dei/2025"><body>
+                <ix:nonNumeric name="dei:Security12bTitle" contextRef="C">{title}</ix:nonNumeric>
+                <ix:nonNumeric name="dei:TradingSymbol" contextRef="C">{symbol}</ix:nonNumeric>
+                </body></html>
+                """
+            )
+        );
         files
-            .GetContent(Arg.Any<Equibles.Media.Data.Models.File>())
-            .Returns(
-                GzipCompressor.Compress(
-                    System.Text.Encoding.UTF8.GetBytes(
-                        $"""
-                        <html xmlns="http://www.w3.org/1999/xhtml" xmlns:ix="http://www.xbrl.org/2013/inlineXBRL"
-                            xmlns:dei="http://xbrl.sec.gov/dei/2025"><body>
-                        <ix:nonNumeric name="dei:Security12bTitle" contextRef="C">{title}</ix:nonNumeric>
-                        <ix:nonNumeric name="dei:TradingSymbol" contextRef="C">{symbol}</ix:nonNumeric>
-                        </body></html>
-                        """
-                    )
-                )
-            );
+            .OpenRead(Arg.Any<Equibles.Media.Data.Models.File>())
+            .Returns(_ => new MemoryStream(compressed, writable: false));
         await new XbrlFactExtractionService(
             ServiceScopeSubstitute.Create(
                 (typeof(EquiblesFinancialDbContext), DbContext),

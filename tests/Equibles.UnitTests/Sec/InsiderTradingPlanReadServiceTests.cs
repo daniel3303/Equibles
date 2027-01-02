@@ -31,12 +31,17 @@ public class InsiderTradingPlanReadServiceTests
     {
         public Dictionary<File, string> Fixtures { get; } = [];
 
-        public Task<byte[]> GetContent(File file) =>
-            Task.FromResult(
-                GzipCompressor.Compress(
-                    System.IO.File.ReadAllBytes(
-                        Path.Combine("TestAssets", "Sec", "TradingArrangements", Fixtures[file])
-                    )
+        public Task<byte[]> GetContent(File file) => throw new NotSupportedException();
+
+        public Task<Stream> OpenRead(File file) =>
+            Task.FromResult<Stream>(
+                new MemoryStream(
+                    GzipCompressor.Compress(
+                        System.IO.File.ReadAllBytes(
+                            Path.Combine("TestAssets", "Sec", "TradingArrangements", Fixtures[file])
+                        )
+                    ),
+                    writable: false
                 )
             );
 
@@ -50,8 +55,6 @@ public class InsiderTradingPlanReadServiceTests
             string contentType,
             string tier = null
         ) => throw new NotSupportedException();
-
-        public Task<Stream> OpenRead(File file) => throw new NotSupportedException();
 
         public void DeleteFile(File file) => throw new NotSupportedException();
     }

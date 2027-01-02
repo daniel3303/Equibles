@@ -24,6 +24,9 @@ public interface IFileStorageProvider
     /// <summary>Reads the full content of a stored File.</summary>
     Task<byte[]> GetContent(File file);
 
-    /// <summary>Opens a read stream over a stored File's content. The caller disposes it.</summary>
+    /// <summary>
+    /// Opens a read stream over a stored File's content. The caller disposes it.
+    /// Returns null for a database file with no backing bytes.
+    /// </summary>
     Task<Stream> OpenRead(File file);
 }

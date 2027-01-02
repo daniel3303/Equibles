@@ -32,6 +32,8 @@ public class DatabaseFileStorageProvider : IFileStorageProvider
 
     public Task<Stream> OpenRead(File file)
     {
-        return Task.FromResult<Stream>(new MemoryStream(file.FileContent.Bytes, writable: false));
+        return Task.FromResult<Stream>(
+            file.FileContent?.Bytes is { } bytes ? new MemoryStream(bytes, writable: false) : null
+        );
     }
 }

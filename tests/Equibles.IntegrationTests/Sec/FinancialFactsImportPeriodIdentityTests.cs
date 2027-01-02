@@ -182,9 +182,10 @@ public class FinancialFactsImportPeriodIdentityTests : IAsyncLifetime
         var client = Substitute.For<ISecEdgarClient>();
         client.GetCompanyFacts(stock.Cik).Returns(response);
         var files = Substitute.For<Equibles.Media.BusinessLogic.IFileManager>();
+        var compressed = Equibles.Media.BusinessLogic.GzipCompressor.Compress(bytes);
         files
-            .GetContent(Arg.Any<Equibles.Media.Data.Models.File>())
-            .Returns(Equibles.Media.BusinessLogic.GzipCompressor.Compress(bytes));
+            .OpenRead(Arg.Any<Equibles.Media.Data.Models.File>())
+            .Returns(_ => new MemoryStream(compressed, writable: false));
         var scopes = CreateScopeFactory();
         var reader = new FiscalCalendarEvidenceReader(
             scopes,
@@ -230,13 +231,12 @@ public class FinancialFactsImportPeriodIdentityTests : IAsyncLifetime
         // A corrected source calendar must replay even when SEC's newest filed date is unchanged.
         var originalFingerprint = checkpoint.CalendarEvidenceFingerprint;
         var originalIds = facts.Select(f => f.Id).Order().ToArray();
+        var movedYearEnd = Equibles.Media.BusinessLogic.GzipCompressor.Compress(
+            System.Text.Encoding.UTF8.GetBytes(envelope.Replace("--12-31", "--06-30"))
+        );
         files
-            .GetContent(Arg.Any<Equibles.Media.Data.Models.File>())
-            .Returns(
-                Equibles.Media.BusinessLogic.GzipCompressor.Compress(
-                    System.Text.Encoding.UTF8.GetBytes(envelope.Replace("--12-31", "--06-30"))
-                )
-            );
+            .OpenRead(Arg.Any<Equibles.Media.Data.Models.File>())
+            .Returns(_ => new MemoryStream(movedYearEnd, writable: false));
         await sut.Import(stock, CancellationToken.None);
         verify.ChangeTracker.Clear();
         var replayed = await verify
@@ -256,13 +256,12 @@ public class FinancialFactsImportPeriodIdentityTests : IAsyncLifetime
         replayCheckpoint.CalendarEvidenceFingerprint.Should().NotBe(originalFingerprint);
 
         // Unusable source evidence must leave the last successful checkpoint and facts intact.
+        var otherIssuer = Equibles.Media.BusinessLogic.GzipCompressor.Compress(
+            System.Text.Encoding.UTF8.GetBytes(envelope.Replace("0001274173", "0000000001"))
+        );
         files
-            .GetContent(Arg.Any<Equibles.Media.Data.Models.File>())
-            .Returns(
-                Equibles.Media.BusinessLogic.GzipCompressor.Compress(
-                    System.Text.Encoding.UTF8.GetBytes(envelope.Replace("0001274173", "0000000001"))
-                )
-            );
+            .OpenRead(Arg.Any<Equibles.Media.Data.Models.File>())
+            .Returns(_ => new MemoryStream(otherIssuer, writable: false));
         await sut.Import(stock, CancellationToken.None);
         await verify.Entry(replayCheckpoint).ReloadAsync();
         replayCheckpoint.CalendarEvidenceFingerprint.Should().NotBe(originalFingerprint);

@@ -615,7 +615,9 @@ public partial class PerShareCurrencyExtractionTests : ParadeDbMcpTestBase
     private static XbrlFactExtractionService Service(EquiblesFinancialDbContext context)
     {
         var fileManager = Substitute.For<IFileManager>();
-        fileManager.GetContent(Arg.Any<File>()).Returns(ci => ((File)ci[0]).FileContent.Bytes);
+        fileManager
+            .OpenRead(Arg.Any<File>())
+            .Returns(call => new MemoryStream(call.Arg<File>().FileContent.Bytes, writable: false));
         return new XbrlFactExtractionService(
             ServiceScopeSubstitute.Create(
                 (typeof(EquiblesFinancialDbContext), context),

@@ -162,7 +162,9 @@ public class XbrlFactExtractionServiceRegistrantCoverTests : ParadeDbMcpTestBase
             (typeof(IssuerCoverStatementRepository), new IssuerCoverStatementRepository(DbContext))
         );
         var fileManager = Substitute.For<IFileManager>();
-        fileManager.GetContent(Arg.Any<File>()).Returns(ci => ((File)ci[0]).FileContent.Bytes);
+        fileManager
+            .OpenRead(Arg.Any<File>())
+            .Returns(call => new MemoryStream(call.Arg<File>().FileContent.Bytes, writable: false));
         return new XbrlFactExtractionService(
             scopeFactory,
             new InlineXbrlParser(),
