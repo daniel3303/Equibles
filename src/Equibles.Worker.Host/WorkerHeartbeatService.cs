@@ -104,6 +104,12 @@ public sealed class WorkerHeartbeatService : BackgroundService
             File.Move(tmp, path, overwrite: true);
         }
         catch (Exception ex)
+            when (ex
+                    is IOException
+                        or UnauthorizedAccessException
+                        or NotSupportedException
+                        or ArgumentException
+            )
         {
             _counter--;
             _logger.LogWarning(ex, "Worker heartbeat write failed for {Path}", path);
@@ -121,8 +127,8 @@ public sealed class WorkerHeartbeatService : BackgroundService
             return;
         }
 
-        TryDelete(Path.Combine(directory, "worker-healthcheck.state"));
-        TryDelete(Path.Combine(directory, "worker-healthcheck.state.tmp"));
+        TryDelete(Path.Join(directory, "worker-healthcheck.state"));
+        TryDelete(Path.Join(directory, "worker-healthcheck.state.tmp"));
     }
 
     private static void TryDelete(string path)
@@ -131,7 +137,13 @@ public sealed class WorkerHeartbeatService : BackgroundService
         {
             File.Delete(path);
         }
-        catch (Exception)
+        catch (Exception ex)
+            when (ex
+                    is IOException
+                        or UnauthorizedAccessException
+                        or NotSupportedException
+                        or ArgumentException
+            )
         {
             // A leftover file is overwritten on the next successful beat.
         }
