@@ -198,6 +198,13 @@ public class FinancialFactRepository : BaseRepository<FinancialFact>
             // on IX_FinancialFact_IssuerConceptPeriod. When the catalog snapshot is warm, binding
             // concrete uuid[] ids avoids the concept subqueries and lets the verdict probe `all`
             // directly instead of repeating the batch issuer array filter.
+            // The second verdict reads the filed statements and who owns them, so a read that names
+            // no IFRS operating income leaves it out.
+            var beforeDepreciation = Concerns(
+                lines,
+                OperatingIncomeMistag.CanRefuseBeforeDepreciation
+            );
+            var charges = beforeDepreciation ? GetPresentedCharges() : null;
             if (TryGetOperatingIncomeMistagConceptIds(out var conceptIds))
             {
                 var incomeIds = conceptIds.IncomeIds;
@@ -205,7 +212,8 @@ public class FinancialFactRepository : BaseRepository<FinancialFact>
                     consolidated,
                     GetAll(),
                     conceptIds,
-                    GetPresentedCharges()
+                    charges,
+                    beforeDepreciation
                 );
                 facts = facts.Where(f =>
                     incomeIds.Contains(f.FinancialConceptId) ? !mistagged.Contains(f.Id) : true
@@ -218,7 +226,8 @@ public class FinancialFactRepository : BaseRepository<FinancialFact>
                     consolidated,
                     GetAll(),
                     GetConcepts(),
-                    GetPresentedCharges()
+                    charges,
+                    beforeDepreciation
                 );
                 facts = facts.Where(f =>
                     incomeIds.Contains(f.FinancialConceptId) ? !mistagged.Contains(f.Id) : true
@@ -298,9 +307,12 @@ public class FinancialFactRepository : BaseRepository<FinancialFact>
     {
         if (DbContext == null || !DbContext.Database.IsNpgsql())
             return null;
-        // A statement is filed with its facts, so a read as of a day needs no date of its own: the
-        // facts it must match are already left out.
-        return DbContext.Database.SqlQueryRaw<PresentedCharge>(PresentedChargesSql);
+        // Only a statement every other reader may read proves anything: in a filing several companies
+        // share, one not proven to be this company's holds another's figures.
+        var readable = GetReportedStatements();
+        return DbContext
+            .Database.SqlQueryRaw<PresentedCharge>(PresentedChargesSql)
+            .Where(charge => readable.Any(statement => statement.Id == charge.StatementId));
     }
 
     private static readonly string PresentedChargesSql = BuildPresentedChargesSql();
@@ -314,7 +326,7 @@ public class FinancialFactRepository : BaseRepository<FinancialFact>
         var income = (int)ReportedStatementKind.Income;
         var comprehensiveIncome = (int)ReportedStatementKind.ComprehensiveIncome;
         return $"""
-            SELECT s."EquityIssuerId", s."AccessionNumber", k."PeriodStart", k."PeriodEnd", k."Currency",
+            SELECT s."Id" AS "StatementId", s."EquityIssuerId", s."AccessionNumber", k."PeriodStart", k."PeriodEnd", k."Currency",
                 l.revenue * k.scale AS "Revenue", l.costs * k.scale AS "Costs", l.charge * k.scale AS "Charge"
             FROM "ReportedFinancialStatement" AS s
             CROSS JOIN LATERAL (

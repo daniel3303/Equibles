@@ -32,6 +32,9 @@ namespace Equibles.IntegrationTests.Mcp;
 public partial class FinancialFactsToolsBankStatedTotalsTests(ParadeDbFixture fixture)
     : ParadeDbMcpTestBase(fixture)
 {
+    // Every command of an ordinary bank's revenue: a check that adds one shows here.
+    private const int OrdinaryBankCommands = 11;
+
     private readonly CommandLog _commands = new();
     private EquiblesFinancialDbContext _reads;
 
@@ -352,6 +355,14 @@ public partial class FinancialFactsToolsBankStatedTotalsTests(ParadeDbFixture fi
         printed.Statements.Should().Be(1);
         // Beside the three reads, the shown rows' documents are looked up.
         printed.All.Should().Be(ordinary.All + 4);
+        ordinary.All.Should().Be(OrdinaryBankCommands);
+        // A load of its own counts beside the read, in both numbers.
+        var withAnother = await Count(async () =>
+        {
+            await new StatementFactRepository(Reads).GetReportedStatements().CountAsync();
+            return await Facts().GetFinancialFact("PLAIN", "revenue");
+        });
+        withAnother.Should().Be((ordinary.All + 1, 1));
 
         (await Count(() => Facts().CompareFinancialFact(["PLAIN"], "revenue", 2022, "Q3")))
             .Statements.Should()
@@ -1895,7 +1906,7 @@ public partial class FinancialFactsToolsBankStatedTotalsTests(ParadeDbFixture fi
         await read();
         return (
             _commands.Texts.Count,
-            _commands.Texts.Count(text => text.Contains("\"ReportedFinancialStatement\""))
+            _commands.Texts.Count(StatementCommands.LoadsStatements)
         );
     }
 

@@ -7,6 +7,7 @@ using Equibles.Sec.FinancialFacts.Data;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
 using Equibles.Sec.FinancialFacts.Data.Statements;
+using Equibles.Sec.FinancialFacts.HostedService;
 using Equibles.Sec.FinancialFacts.Repositories;
 using Microsoft.EntityFrameworkCore;
 using Xunit;
@@ -258,6 +259,127 @@ public class FinancialFactRepositoryOperatingIncomeMistagTests(ParadeDbFixture f
         await SaveAsync();
 
         (await Incomes(seed.Issuer)).Should().ContainSingle();
+    }
+
+    // A filing several companies share states figures of each. Its statement proves this company's
+    // figure only once its cover says whose it is and it was read again on that evidence. Rogers'
+    // column stands in for one such filing, as a 10-K: a form the ownership rule covers.
+    [Theory]
+    [InlineData("no cover read", false)]
+    [InlineData("unresolved cover", false)]
+    [InlineData("statement of an earlier read", false)]
+    [InlineData("filing of an earlier read", false)]
+    [InlineData("failed read", false)]
+    [InlineData("current", true)]
+    public async Task Consolidated_StatementOfASharedFiling_ProvesOnlyWhenItsOwnerIsProven(
+        string ownership,
+        bool refused
+    )
+    {
+        var seed = await Seed("RCI");
+        var other = new EquityIssuer { Name = "Other registrant" };
+        DbContext.Add(other);
+        Rogers2025(seed, Rogers2026);
+        var statement = seed.Statement(Rogers2026, RogersStatement(), form: DocumentType.TenK);
+        var document = statement.Document;
+        document.XbrlContent = document.Content;
+        var copy = FactDocumentSeed.Filing(other, DocumentType.TenK, "the other registrant's copy");
+        copy.AccessionNumber = Rogers2026;
+        copy.ReportingDate = document.ReportingDate;
+        copy.ReportingForDate = document.ReportingForDate;
+        DbContext.Add(copy);
+        await SaveAsync();
+        if (ownership != "no cover read")
+            await new IssuerCoverStatementRepository(DbContext).Upsert(
+                new IssuerCoverStatement
+                {
+                    DocumentId = document.Id,
+                    EquityIssuerId = document.EquityIssuerId,
+                    AccessionNumber = document.AccessionNumber,
+                    Form = document.DocumentType,
+                    FiledDate = document.ReportingDate,
+                    RegistrantRole =
+                        ownership == "unresolved cover"
+                            ? FilingRegistrantRole.Unresolved
+                            : FilingRegistrantRole.Filer,
+                },
+                CancellationToken.None
+            );
+        var state = await new ReportedFinancialStatementRepository(DbContext)
+            .GetOwnership(document)
+            .SingleAsync();
+        state.RequiresProof.Should().BeTrue();
+        (state.Key == null).Should().Be(ownership is "no cover read" or "unresolved cover");
+        ReportedStatementsParseWorker.CompleteCurrentParserAttempt(document);
+        document.ReportedStatementsOwnershipKey = state.Key;
+        statement.OwnershipKey = state.Key;
+        switch (ownership)
+        {
+            case "statement of an earlier read":
+                statement.OwnershipKey = ReportedStatementOwnership.AwaitingCover;
+                break;
+            case "filing of an earlier read":
+                document.ReportedStatementsOwnershipKey = ReportedStatementOwnership.AwaitingCover;
+                break;
+            case "failed read":
+                document.ReportedStatementsParseAttempts = 1;
+                break;
+        }
+        await SaveAsync();
+
+        (await Incomes(seed.Issuer)).Should().HaveCount(refused ? 0 : 1);
+    }
+
+    // The statements of a filing can be filed after its facts, as an amendment of its exhibits is.
+    // Read as of a day between the two, nothing filed by then proves the figure wrong.
+    [Fact]
+    public async Task Consolidated_StatementFiledAfterItsFacts_ProvesOnlyFromItsOwnDay()
+    {
+        var seed = await Seed("RCI");
+        Rogers2025(seed, Rogers2026);
+        seed.Statement(Rogers2026, RogersStatement());
+        await SaveAsync();
+        var factsFiled = await DbContext.Set<FinancialFact>().MaxAsync(f => f.FiledDate);
+        factsFiled.Should().BeBefore(StatementFiled.AddDays(-1));
+        using var catalog = await WarmCatalogAsync();
+        var line = await new FinancialConceptRepository(DbContext).Resolve(
+            [FactTaxonomy.IfrsFull],
+            ["ProfitLossFromOperatingActivities"]
+        );
+
+        foreach (
+            var facts in new[]
+            {
+                new FinancialFactRepository(DbContext),
+                new FinancialFactRepository(DbContext, catalog),
+            }
+        )
+        {
+            foreach (
+                var (day, kept) in new[]
+                {
+                    (factsFiled, 1),
+                    (StatementFiled.AddDays(-1), 1),
+                    (StatementFiled, 0),
+                }
+            )
+            {
+                var then = facts.KnownOn(day);
+                foreach (
+                    var read in new[]
+                    {
+                        then.GetConsolidatedByIssuerId(seed.Issuer.Id),
+                        then.GetConsolidatedByIssuerIds([seed.Issuer.Id]),
+                        then.GetConsolidatedByIssuerId(seed.Issuer.Id, line),
+                        then.GetConsolidatedByIssuerIds([seed.Issuer.Id], line),
+                    }
+                )
+                    (await Incomes(read)).Should().HaveCount(kept, "read as of {0}", day);
+                (await then.GetOperatingIncomeMistagIds(seed.Issuer.Id).CountAsync())
+                    .Should()
+                    .Be(1 - kept);
+            }
+        }
     }
 
     // The rows Rogers' 40-F for 2025 prints, in millions.
@@ -654,6 +776,7 @@ public class FinancialFactRepositoryOperatingIncomeMistagTests(ParadeDbFixture f
     }
 
     private const string Rogers2026 = "0000733099-26-000009";
+    private static readonly DateOnly StatementFiled = new(2026, 3, 6);
     private const string PharmaNutraReport = "pharmanutra-2025";
 
     private static void Rogers2025(Seeder seed, string accession) =>
@@ -1254,51 +1377,53 @@ public class FinancialFactRepositoryOperatingIncomeMistagTests(ParadeDbFixture f
                 IfrsFact(accession, year, tag, thousands);
         }
 
-        public void Statement(
+        public ReportedFinancialStatement Statement(
             string accession,
             ReportedStatementPayload payload,
             bool limitedScope = false,
             bool parenthetical = false,
-            EquityIssuer issuer = null
+            EquityIssuer issuer = null,
+            DocumentType form = null
         )
         {
-            var filed = new DateOnly(2026, 3, 6);
+            var filed = StatementFiled;
+            form ??= DocumentType.FortyF;
             var content = new FileContent { Bytes = [1] };
-            context.Add(
-                new ReportedFinancialStatement
+            var statement = new ReportedFinancialStatement
+            {
+                EquityIssuerId = (issuer ?? Issuer).Id,
+                Document = new Document
                 {
-                    EquityIssuerId = (issuer ?? Issuer).Id,
-                    Document = new Document
+                    Issuer = issuer ?? Issuer,
+                    Content = new File
                     {
-                        Issuer = issuer ?? Issuer,
-                        Content = new File
-                        {
-                            Name = accession,
-                            Extension = "txt",
-                            ContentType = "text/plain",
-                            Size = content.Bytes.Length,
-                            FileContent = content,
-                        },
-                        DocumentType = DocumentType.FortyF,
-                        AccessionNumber = accession,
-                        ReportingDate = filed,
-                        ReportingForDate = new DateOnly(2025, 12, 31),
-                        LineCount = 1,
+                        Name = accession,
+                        Extension = "txt",
+                        ContentType = "text/plain",
+                        Size = content.Bytes.Length,
+                        FileContent = content,
                     },
+                    DocumentType = form,
                     AccessionNumber = accession,
-                    Kind = ReportedStatementKind.Income,
-                    IsLimitedScope = limitedScope,
-                    IsParenthetical = parenthetical,
-                    RoleUri = "http://www.example.com/role/income",
-                    FiscalYear = 2025,
-                    FiscalPeriod = SecFiscalPeriod.FullYear,
-                    PrimaryPeriodEnd = new DateOnly(2025, 12, 31),
-                    Form = DocumentType.FortyF,
-                    FiledDate = filed,
-                    Scale = 1_000_000,
-                    Payload = JsonSerializer.Serialize(payload),
-                }
-            );
+                    ReportingDate = filed,
+                    ReportingForDate = new DateOnly(2025, 12, 31),
+                    LineCount = 1,
+                },
+                AccessionNumber = accession,
+                Kind = ReportedStatementKind.Income,
+                IsLimitedScope = limitedScope,
+                IsParenthetical = parenthetical,
+                RoleUri = "http://www.example.com/role/income",
+                FiscalYear = 2025,
+                FiscalPeriod = SecFiscalPeriod.FullYear,
+                PrimaryPeriodEnd = new DateOnly(2025, 12, 31),
+                Form = form,
+                FiledDate = filed,
+                Scale = 1_000_000,
+                Payload = JsonSerializer.Serialize(payload),
+            };
+            context.Add(statement);
+            return statement;
         }
 
         public void IfrsFact(

@@ -12,6 +12,9 @@ namespace Equibles.Sec.FinancialFacts.Data.Statements;
 /// </summary>
 public class PresentedCharge
 {
+    /// <summary>The stored statement the column was read from.</summary>
+    public Guid StatementId { get; set; }
+
     public Guid EquityIssuerId { get; set; }
 
     public string AccessionNumber { get; set; }

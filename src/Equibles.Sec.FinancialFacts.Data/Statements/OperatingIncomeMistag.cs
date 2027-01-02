@@ -243,31 +243,34 @@ public static class OperatingIncomeMistag
         IQueryable<FinancialFact> consolidated,
         IQueryable<FinancialFact> all,
         IQueryable<FinancialConcept> concepts,
-        IQueryable<PresentedCharge> presentedCharges = null
+        IQueryable<PresentedCharge> presentedCharges = null,
+        bool beforeDepreciation = true
     )
     {
-        return ExpenseTotalIds(consolidated, all, concepts)
-            .Concat(
-                BeforeDepreciationIds(
-                    consolidated,
-                    // As in the expense-total fallback: a first probe of `all` by opaque concept
-                    // subqueries can scan the whole table.
-                    consolidated,
-                    all,
-                    presentedCharges,
-                    IfrsConceptIds(concepts, [IfrsOperatingIncomeTag]),
-                    ConceptIds(concepts, [RevenueAlias]),
-                    IfrsConceptIds(concepts, OperatingCostTags.Concat(NatureAnchorTags)),
-                    IfrsConceptIds(concepts, NatureAnchorTags),
-                    IfrsConceptIds(concepts, NatureCostTags.Concat(NatureIncomeTags)),
-                    IfrsConceptIds(concepts, NatureIncomeTags),
-                    IfrsConceptIds(concepts, ChargeTags),
-                    IfrsConceptIds(concepts, BridgeTags),
-                    IfrsConceptIds(concepts, PretaxTags),
-                    IfrsConceptIds(concepts, BelowFigureCostTags),
-                    IfrsConceptIds(concepts, BelowFigureGainTags)
-                )
-            );
+        var expenseTotals = ExpenseTotalIds(consolidated, all, concepts);
+        if (!beforeDepreciation)
+            return expenseTotals;
+        return expenseTotals.Concat(
+            BeforeDepreciationIds(
+                consolidated,
+                // As in the expense-total fallback: a first probe of `all` by opaque concept
+                // subqueries can scan the whole table.
+                consolidated,
+                all,
+                presentedCharges,
+                IfrsConceptIds(concepts, [IfrsOperatingIncomeTag]),
+                ConceptIds(concepts, [RevenueAlias]),
+                IfrsConceptIds(concepts, OperatingCostTags.Concat(NatureAnchorTags)),
+                IfrsConceptIds(concepts, NatureAnchorTags),
+                IfrsConceptIds(concepts, NatureCostTags.Concat(NatureIncomeTags)),
+                IfrsConceptIds(concepts, NatureIncomeTags),
+                IfrsConceptIds(concepts, ChargeTags),
+                IfrsConceptIds(concepts, BridgeTags),
+                IfrsConceptIds(concepts, PretaxTags),
+                IfrsConceptIds(concepts, BelowFigureCostTags),
+                IfrsConceptIds(concepts, BelowFigureGainTags)
+            )
+        );
     }
 
     private static IQueryable<Guid> ExpenseTotalIds(
@@ -365,29 +368,32 @@ public static class OperatingIncomeMistag
         IQueryable<FinancialFact> consolidated,
         IQueryable<FinancialFact> all,
         OperatingIncomeMistagConceptIds conceptIds,
-        IQueryable<PresentedCharge> presentedCharges = null
+        IQueryable<PresentedCharge> presentedCharges = null,
+        bool beforeDepreciation = true
     )
     {
-        return ExpenseTotalIds(consolidated, all, conceptIds)
-            .Concat(
-                BeforeDepreciationIds(
-                    consolidated,
-                    all,
-                    all,
-                    presentedCharges,
-                    conceptIds.IfrsIncomeIds ?? [],
-                    conceptIds.RevenueIds ?? [],
-                    conceptIds.OperatingCostIds ?? [],
-                    conceptIds.NatureAnchorIds ?? [],
-                    conceptIds.NatureIds ?? [],
-                    conceptIds.NatureIncomeIds ?? [],
-                    conceptIds.ChargeIds ?? [],
-                    conceptIds.BridgeIds ?? [],
-                    conceptIds.PretaxIds ?? [],
-                    conceptIds.BelowFigureCostIds ?? [],
-                    conceptIds.BelowFigureGainIds ?? []
-                )
-            );
+        var expenseTotals = ExpenseTotalIds(consolidated, all, conceptIds);
+        if (!beforeDepreciation)
+            return expenseTotals;
+        return expenseTotals.Concat(
+            BeforeDepreciationIds(
+                consolidated,
+                all,
+                all,
+                presentedCharges,
+                conceptIds.IfrsIncomeIds ?? [],
+                conceptIds.RevenueIds ?? [],
+                conceptIds.OperatingCostIds ?? [],
+                conceptIds.NatureAnchorIds ?? [],
+                conceptIds.NatureIds ?? [],
+                conceptIds.NatureIncomeIds ?? [],
+                conceptIds.ChargeIds ?? [],
+                conceptIds.BridgeIds ?? [],
+                conceptIds.PretaxIds ?? [],
+                conceptIds.BelowFigureCostIds ?? [],
+                conceptIds.BelowFigureGainIds ?? []
+            )
+        );
     }
 
     private static IQueryable<Guid> ExpenseTotalIds(
@@ -499,6 +505,7 @@ public static class OperatingIncomeMistag
             ?? all.Where(f => false)
                 .Select(f => new PresentedCharge
                 {
+                    StatementId = f.Id,
                     EquityIssuerId = f.EquityIssuerId,
                     AccessionNumber = f.AccessionNumber,
                     PeriodStart = f.PeriodStart,
@@ -818,6 +825,13 @@ public static class OperatingIncomeMistag
     /// </summary>
     public static bool CanRefuse(FactTaxonomy taxonomy, string tag) =>
         Refs([OperatingIncomeAlias]).Any(r => r.Taxonomy == taxonomy && r.Tag == tag);
+
+    /// <summary>
+    /// Whether the before-depreciation verdict can refuse a fact of this concept. A read whose lines
+    /// it cannot concern leaves it out (<c>beforeDepreciation</c>) and keeps the other.
+    /// </summary>
+    public static bool CanRefuseBeforeDepreciation(FactTaxonomy taxonomy, string tag) =>
+        taxonomy == FactTaxonomy.IfrsFull && tag == IfrsOperatingIncomeTag;
 
     // The aliases' concepts as one id query. The aliases name only US GAAP and IFRS concepts, each
     // taxonomy its own branch of a UNION ALL: an OR across taxonomies is what the consolidated
