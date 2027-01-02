@@ -15,7 +15,6 @@ using Equibles.Sec.Data.Models;
 using Equibles.Sec.HostedService;
 using Equibles.Sec.HostedService.Configuration;
 using Equibles.Sec.HostedService.Contracts;
-using Equibles.Sec.HostedService.Models;
 using Equibles.Sec.HostedService.Services;
 using Equibles.Sec.Repositories;
 using MassTransit;
@@ -82,7 +81,7 @@ public class DocumentScraperOversizedAndOomTests
     }
 
     [Fact]
-    public async Task OversizedFiling_IsTombstoned_DoesNotMarkDepartedPassUnread_AndNextCycleSkips()
+    public async Task OversizedFiling_IsTombstoned_AndNextCycleSkips()
     {
         await using var ctx = await SeedCompany(CreateContext());
         var persistence = MissingPersistence();
@@ -93,13 +92,10 @@ public class DocumentScraperOversizedAndOomTests
         );
         secEdgar.GetDocumentContent(Arg.Any<FilingData>()).Returns<string>(_ => throw tooLarge);
         var scraper = BuildScraper(ctx, secEdgar, persistence);
-        var departed = new DepartedFilerPass(new DateOnly(2026, 1, 1));
-        SetDepartedPass(scraper, departed);
 
         var first = await scraper.ScrapeDocuments();
 
         first.Errors.Should().Be(1);
-        departed.Unread.Should().BeFalse();
         await secEdgar.Received(1).GetDocumentContent(Arg.Any<FilingData>());
         var tombstone = await ctx.Set<FailedFilingIngest>().SingleAsync();
         tombstone.AccessionNumber.Should().Be(Accession);
@@ -111,6 +107,69 @@ public class DocumentScraperOversizedAndOomTests
         second.DocumentsSkipped.Should().Be(1);
         await secEdgar.Received(1).GetDocumentContent(Arg.Any<FilingData>());
         (await ctx.Set<FailedFilingIngest>().SingleAsync()).AttemptCount.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task OversizedFiling_OnADepartedPass_DoesNotLeaveTheFilerUnread()
+    {
+        DocumentScraper.ResetCompanySyncThrottleForTests();
+        DocumentScraper.ResetDepartedFilerThrottleForTests();
+        DocumentScraper.ResetDepartedFilerTurnsForTests();
+        await using var ctx = CreateContext();
+        ctx.Database.EnsureCreated();
+        var departed = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Id: Guid.NewGuid(),
+            Ticker: "OLD",
+            Name: "Old Inc.",
+            Cik: "0000320193",
+            Active: false,
+            DelistedOn: new DateOnly(2025, 2, 1)
+        );
+        ctx.Set<EquityIssuer>().Add(departed);
+        await ctx.SaveChangesAsync();
+
+        var persistence = MissingPersistence();
+        var secEdgar = EdgarWithFilings(Filing(Accession));
+        secEdgar
+            .GetCompanyMetadata(Arg.Any<string>())
+            .Returns(new CompanyMetadata { Cik = "0000320193", FilerCik = "0000320193" });
+        secEdgar
+            .GetDocumentContent(Arg.Any<FilingData>())
+            .Returns<string>(_ =>
+                throw new SecResponseTooLargeException(
+                    "https://www.sec.gov/Archives/edgar/data/320193/000032019325000001/0000320193-25-000001.txt",
+                    256L * 1024 * 1024
+                )
+            );
+        var discovery = Substitute.For<IFilingDiscoveryService>();
+        discovery
+            .DiscoverCompaniesWithNewFilings(
+                Arg.Any<IReadOnlyList<EquityIssuer>>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns([]);
+        discovery
+            .DiscoverCompaniesFromRecentFeed(
+                Arg.Any<IReadOnlyList<EquityIssuer>>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns([]);
+        var scraper = BuildScraper(
+            ctx,
+            secEdgar,
+            persistence,
+            discovery,
+            eventDriven: true,
+            departedPasses: 1
+        );
+
+        await scraper.ScrapeDocuments();
+
+        await secEdgar.Received(1).GetDocumentContent(Arg.Any<FilingData>());
+        (await ctx.Set<FailedFilingIngest>().SingleAsync()).AccessionNumber.Should().Be(Accession);
+        (await ctx.Set<CompanyFilingSyncState>().SingleAsync())
+            .EquityIssuerId.Should()
+            .Be(departed.Id);
     }
 
     [Fact]
@@ -138,6 +197,55 @@ public class DocumentScraperOversizedAndOomTests
             .GetDocumentContent(Arg.Is<FilingData>(f => f.AccessionNumber == LaterAccession));
     }
 
+    [Fact]
+    public async Task WrappedOutOfMemory_EndsTheCycleWithoutDeferringOrBurningTheRemainingFiling()
+    {
+        await using var ctx = await SeedCompany(CreateContext());
+        var persistence = MissingPersistence();
+        var secEdgar = EdgarWithFilings(Filing(Accession), Filing(LaterAccession));
+        secEdgar
+            .GetDocumentContent(Arg.Is<FilingData>(f => f.AccessionNumber == Accession))
+            .Returns<string>(_ =>
+                throw new InvalidOperationException("query failed", new OutOfMemoryException())
+            );
+        secEdgar
+            .GetDocumentContent(Arg.Is<FilingData>(f => f.AccessionNumber == LaterAccession))
+            .Returns("<html>later</html>");
+        var scraper = BuildScraper(ctx, secEdgar, persistence);
+
+        var act = () => scraper.ScrapeDocuments();
+
+        await act.Should().ThrowAsync<InvalidOperationException>();
+        await secEdgar
+            .Received(1)
+            .GetDocumentContent(Arg.Is<FilingData>(f => f.AccessionNumber == Accession));
+        await secEdgar
+            .DidNotReceive()
+            .GetDocumentContent(Arg.Is<FilingData>(f => f.AccessionNumber == LaterAccession));
+        (await ctx.Set<FailedFilingIngest>().CountAsync()).Should().Be(0);
+    }
+
+    [Fact]
+    public async Task OutOfMemory_ClosesTheArchiveSignalBeforeTheCycleEnds()
+    {
+        await using var ctx = await SeedCompany(CreateContext());
+        var persistence = MissingPersistence();
+        var secEdgar = EdgarWithFilings(Filing(Accession));
+        secEdgar
+            .GetDocumentContent(Arg.Any<FilingData>())
+            .Returns<string>(_ => throw new OutOfMemoryException());
+        var signal = new SecArchiveWorkSignal();
+        signal.CompleteInitialFreshPass();
+        var scraper = BuildScraper(ctx, secEdgar, persistence, archiveSignal: signal);
+
+        var act = () => scraper.ScrapeDocuments();
+
+        await act.Should().ThrowAsync<OutOfMemoryException>();
+        using var closed = new CancellationTokenSource(TimeSpan.FromMilliseconds(100));
+        var wait = () => signal.WaitUntilAvailableAsync(closed.Token);
+        await wait.Should().ThrowAsync<OperationCanceledException>();
+    }
+
     private static DocumentScraper BareScraper() =>
         new(
             Substitute.For<IServiceScopeFactory>(),
@@ -158,11 +266,6 @@ public class DocumentScraperOversizedAndOomTests
             typeof(DocumentScraper)
                 .GetMethod("BuildRetryPipeline", BindingFlags.NonPublic | BindingFlags.Instance)!
                 .Invoke(scraper, [])!;
-
-    private static void SetDepartedPass(DocumentScraper scraper, DepartedFilerPass pass) =>
-        typeof(DocumentScraper)
-            .GetField("_departedPass", BindingFlags.NonPublic | BindingFlags.Instance)!
-            .SetValue(scraper, pass);
 
     private static EquiblesFinancialDbContext CreateContext() =>
         new(
@@ -211,7 +314,13 @@ public class DocumentScraperOversizedAndOomTests
     {
         var secEdgar = Substitute.For<ISecEdgarClient>();
         secEdgar
-            .GetCompanyFilings(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<DateOnly?>())
+            .GetCompanyFilings(
+                Arg.Any<string>(),
+                Arg.Any<string>(),
+                Arg.Any<DateOnly?>(),
+                Arg.Any<DateOnly?>(),
+                Arg.Any<CancellationToken>()
+            )
             .Returns(filings.ToList());
         return secEdgar;
     }
@@ -241,7 +350,11 @@ public class DocumentScraperOversizedAndOomTests
     private static DocumentScraper BuildScraper(
         EquiblesFinancialDbContext ctx,
         ISecEdgarClient secEdgar,
-        IDocumentPersistenceService persistence
+        IDocumentPersistenceService persistence,
+        IFilingDiscoveryService discovery = null,
+        ISecArchiveWorkSignal archiveSignal = null,
+        bool eventDriven = false,
+        int departedPasses = 0
     )
     {
         var services = new ServiceCollection();
@@ -249,6 +362,7 @@ public class DocumentScraperOversizedAndOomTests
         services.AddScoped<EquityIssuerRepository>();
         services.AddScoped<DocumentRepository>();
         services.AddScoped<FailedFilingIngestRepository>();
+        services.AddScoped<CompanyFilingSyncStateRepository>();
         services.AddSingleton(Substitute.For<IBus>());
         services.AddScoped<EquityIdentityManager>();
         services.AddScoped<SecRegistrantProfileReader>();
@@ -273,18 +387,21 @@ public class DocumentScraperOversizedAndOomTests
         return new DocumentScraper(
             scopeFactory,
             Substitute.For<ICompanySyncService>(),
-            Substitute.For<IFilingDiscoveryService>(),
+            discovery ?? Substitute.For<IFilingDiscoveryService>(),
             new List<IFilingProcessor>(),
             Options.Create(
                 new DocumentScraperOptions
                 {
-                    UseEventDrivenDiscovery = false,
+                    UseEventDrivenDiscovery = eventDriven,
                     DocumentTypesToSync = [DocumentType.TenK],
+                    MaxDepartedFilerPassesPerCycle = departedPasses,
+                    DepartedFilerPassIntervalMinutes = 0,
                 }
             ),
             Options.Create(new WorkerOptions()),
             Substitute.For<ILogger<DocumentScraper>>(),
-            new ErrorReporter(scopeFactory, Substitute.For<ILogger<ErrorReporter>>())
+            new ErrorReporter(scopeFactory, Substitute.For<ILogger<ErrorReporter>>()),
+            archiveSignal: archiveSignal
         );
     }
 }

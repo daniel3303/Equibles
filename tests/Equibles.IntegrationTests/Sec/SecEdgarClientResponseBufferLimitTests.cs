@@ -89,6 +89,37 @@ public class SecEdgarClientResponseBufferLimitTests
     }
 
     [Fact]
+    public async Task Constructor_MaxResponseMegabytes2048_FallsBackTo256MiBWithoutThrowing()
+    {
+        var content = new UnreadOversizedContent(256L * 1024 * 1024 + 1);
+        var handler = new FixedContentHandler(content);
+        var config = new ConfigurationBuilder()
+            .AddInMemoryCollection(
+                new Dictionary<string, string>
+                {
+                    ["Sec:ContactEmail"] = "test@example.com",
+                    ["Sec:RateLimitPauseSeconds"] = "0",
+                    ["Sec:MaxResponseMegabytes"] = "2048",
+                }
+            )
+            .Build();
+
+        var create = () =>
+            new SecEdgarClient(
+                new HttpClient(handler),
+                Substitute.For<ILogger<SecEdgarClient>>(),
+                config
+            );
+
+        var sut = create.Should().NotThrow().Subject;
+        var act = () => sut.GetDocumentFileBytes("1234567", "0001-24-000001", "big.bin");
+        var thrown = await act.Should().ThrowAsync<SecResponseTooLargeException>();
+        thrown.Which.LimitBytes.Should().Be(256L * 1024 * 1024);
+        handler.CallCount.Should().Be(1);
+        content.WasRead.Should().BeFalse();
+    }
+
+    [Fact]
     public async Task GetDocumentFileBytes_MidBodyReset_RetriesAndReturnsBytes()
     {
         var payload = new byte[] { 0xDE, 0xAD, 0xBE, 0xEF };

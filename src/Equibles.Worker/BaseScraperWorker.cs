@@ -77,7 +77,14 @@ public abstract class BaseScraperWorker : BackgroundService
             // CreateScope() throws when the host is tearing down the root
             // provider during shutdown. Log at Debug so it shows under verbose
             // logging but doesn't pollute normal runs.
-            Logger.LogDebug(ex, "Failed to publish ScraperActivity for {Worker}", WorkerName);
+            try
+            {
+                Logger.LogDebug(ex, "Failed to publish ScraperActivity for {Worker}", WorkerName);
+            }
+            catch (Exception)
+            {
+                // Logging the activity failure must not escape into the cycle loop.
+            }
         }
     }
 
@@ -369,16 +376,16 @@ public abstract class BaseScraperWorker : BackgroundService
                             _consecutiveFailures,
                             FormatInterval(interval)
                         );
+                        await PublishActivity(
+                            ScraperActivitySeverity.Warn,
+                            $"cycle failed, retrying in {FormatInterval(interval)}",
+                            token
+                        );
                     }
                     catch (Exception)
                     {
-                        // Logging the backoff must not skip the wait itself.
+                        // Formatting, logging, or publishing the fault must not skip backoff.
                     }
-                    await PublishActivity(
-                        ScraperActivitySeverity.Warn,
-                        $"cycle failed, retrying in {FormatInterval(interval)}",
-                        token
-                    );
                 }
                 else
                 {

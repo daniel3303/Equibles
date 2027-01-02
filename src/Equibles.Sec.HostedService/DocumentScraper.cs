@@ -201,7 +201,13 @@ public class DocumentScraper : IDocumentScraper
             _archiveSignal?.BeginDiscovery();
             throw;
         }
-        catch (Exception ex) when (!ExceptionChain.ContainsOutOfMemory(ex))
+        catch (Exception ex) when (ExceptionChain.ContainsOutOfMemory(ex))
+        {
+            // Archive work stays closed through the worker backoff; the next complete cycle opens it.
+            _archiveSignal?.BeginDiscovery();
+            throw;
+        }
+        catch (Exception ex)
         {
             // Nothing archived may run on a cycle that failed; the next complete one opens it again.
             _archiveSignal?.BeginDiscovery();
@@ -1428,6 +1434,16 @@ public class DocumentScraper : IDocumentScraper
                 filing.FilingDate
             );
         }
+        catch (Exception ex) when (ExceptionChain.ContainsOutOfMemory(ex))
+        {
+            _logger.LogError(
+                ex,
+                "Out of memory processing filing {AccessionNumber} CIK {Cik}",
+                filing.AccessionNumber,
+                filing.Cik ?? company.Cik
+            );
+            throw;
+        }
         catch (InvalidOperationException ex)
         {
             // Deterministic normalization failures — defer to retry after all tickers
@@ -1479,16 +1495,6 @@ public class DocumentScraper : IDocumentScraper
         }
         catch (OperationCanceledException) when (IsStopping())
         {
-            throw;
-        }
-        catch (Exception ex) when (ExceptionChain.ContainsOutOfMemory(ex))
-        {
-            _logger.LogError(
-                ex,
-                "Out of memory processing filing {AccessionNumber} CIK {Cik}",
-                filing.AccessionNumber,
-                filing.Cik ?? company.Cik
-            );
             throw;
         }
         catch (Exception ex)
@@ -1793,7 +1799,7 @@ public class DocumentScraper : IDocumentScraper
                     {
                         throw;
                     }
-                    catch (Exception ex)
+                    catch (Exception ex) when (!ExceptionChain.ContainsOutOfMemory(ex))
                     {
                         _logger.LogWarning(
                             ex,

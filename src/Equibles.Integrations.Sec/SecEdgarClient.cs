@@ -1625,9 +1625,12 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
             && exception.Message.Contains("maximum buffer size", StringComparison.OrdinalIgnoreCase)
         );
 
-    // Positive integer MiB; anything else keeps the 256 MiB default.
+    // Positive integer MiB that still fits HttpClient's int.MaxValue buffer ceiling (2047);
+    // anything else keeps the 256 MiB default.
     private static long ReadMaxResponseBytes(IConfiguration configuration) =>
-        int.TryParse(configuration["Sec:MaxResponseMegabytes"], out var megabytes) && megabytes > 0
+        int.TryParse(configuration["Sec:MaxResponseMegabytes"], out var megabytes)
+        && megabytes > 0
+        && megabytes <= int.MaxValue / (1024 * 1024)
             ? megabytes * 1024L * 1024L
             : 256L * 1024 * 1024;
 
