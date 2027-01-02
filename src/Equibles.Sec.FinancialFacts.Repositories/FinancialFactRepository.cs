@@ -43,6 +43,9 @@ public class FinancialFactRepository : BaseRepository<FinancialFact>
         return copy;
     }
 
+    /// <summary>Whether this copy holds only what was filed by a day (<see cref="KnownOn"/>).</summary>
+    internal bool IsKnownOnADay => _knownOn != null;
+
     protected IQueryable<FinancialFact> Known(IQueryable<FinancialFact> facts) =>
         _knownOn is { } day ? facts.Where(f => f.FiledDate <= day) : facts;
 

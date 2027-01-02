@@ -202,6 +202,14 @@ public class FinancialFactComparisonReader
                 }
             }
         }
+        // A balance sheet line reads the filing its whole sheet reads, as GetFinancialFact and the statement show it.
+        var sheets = FinancialStatementConcepts.IsBalanceSheetLine(conceptRefs)
+            ? await SingleFilingSheetFacts.Load(
+                _financialFactRepository,
+                _financialConceptRepository,
+                stockIds
+            )
+            : SingleFilingSheets.None;
         var partialRevenue = new HashSet<Guid>();
         var unprovenRevenue = new HashSet<Guid>();
         // One fiscal year's pick per company, and the companies whose gross profit that pick proves
@@ -336,7 +344,7 @@ public class FinancialFactComparisonReader
                     );
                     (folded, conceptPriority) = standIns.Fold(folded, conceptPriority);
                 }
-                facts = folded
+                facts = (await FromOneFiling(folded))
                     .Where(f =>
                         f.FiscalYear == year
                         && (
@@ -345,6 +353,31 @@ public class FinancialFactComparisonReader
                         )
                     )
                     .ToList();
+            }
+            // The slice can miss the sheet's filing, which may stamp the date with another year, so the line of a company
+            // with such a sheet is read over its whole history.
+            else if (!sheets.IsEmpty)
+            {
+                var companies = sheets.IssuerIds.ToList();
+                var history = await _financialFactRepository
+                    .GetConsolidatedByIssuerIds(companies)
+                    .Where(f => loadedConceptIds.Contains(f.FinancialConceptId))
+                    .ToListAsync();
+                facts =
+                [
+                    .. facts.Where(f => !sheets.IssuerIds.Contains(f.EquityIssuerId)),
+                    .. (await FromOneFiling(history)).Where(f =>
+                        f.FiscalYear == year && periods.Contains(f.FiscalPeriod)
+                    ),
+                ];
+            }
+            // A filing's two currencies are settled as the pick below settles them, by all its rows.
+            async Task<List<FinancialFact>> FromOneFiling(List<FinancialFact> history)
+            {
+                if (sheets.IsEmpty)
+                    return history;
+                var units = await FilingUnits.Load(_financialFactRepository, history);
+                return sheets.ReadLine(history, conceptPriority, units.GetValueOrDefault);
             }
 
             // A foreign filer's owners' profit reads the sign its filing proves, as

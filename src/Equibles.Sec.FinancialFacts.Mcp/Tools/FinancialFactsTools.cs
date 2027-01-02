@@ -427,6 +427,22 @@ public class FinancialFactsTools
                     );
                     (facts, conceptPriority) = history.Fold(facts, conceptPriority);
                 }
+                // A balance sheet line reads the filing its whole sheet reads (SingleFilingSheets), judged after the
+                // folds so a figure they refuse never returns. A form filter and the as-originally-reported reading ask
+                // for filed figures, and a note's disclosure as of a date is no line of the sheet.
+                var balancesAsFiled = facts;
+                if (
+                    FinancialStatementConcepts.IsBalanceSheetLine(conceptRefs)
+                    && formFilter == null
+                    && !asOriginallyReported
+                )
+                    facts = (
+                        await SingleFilingSheetFacts.Load(
+                            _financialFactRepository,
+                            _financialConceptRepository,
+                            [stock.Id]
+                        )
+                    ).ReadLine(facts, conceptPriority);
                 // The alias's rows as filed, before any reading below replaces one.
                 var filedFacts = facts;
                 var revenueTotals = ComparableRevenueTotals.None;
@@ -606,7 +622,8 @@ public class FinancialFactsTools
                         firstFiled,
                         yearsFromReports: stock.FiscalYearsFromReports,
                         withheld: withheld,
-                        bankPeriods: bank?.Proof.Periods
+                        bankPeriods: bank?.Proof.Periods,
+                        balancesAsFiled: balancesAsFiled
                     )
                 );
                 // A year a later annual report restates under another tag shows that report's figure
@@ -876,7 +893,8 @@ public class FinancialFactsTools
                             facts.FindAll(f => f.FiscalPeriod == SecFiscalPeriod.Q4),
                             conceptPriority,
                             asOriginallyReported,
-                            formFilter
+                            formFilter,
+                            balancesAsFiled.FindAll(f => f.FiscalPeriod == SecFiscalPeriod.Q4)
                         )
                     );
                 else
@@ -1358,11 +1376,18 @@ public class FinancialFactsTools
         FirstFiledReleaseChecks firstFiled,
         bool yearsFromReports,
         WithheldBankRevenue withheld,
-        BankPeriodEvidence bankPeriods
+        BankPeriodEvidence bankPeriods,
+        IReadOnlyCollection<FinancialFact> balancesAsFiled = null
     )
     {
         if (FinancialConceptAliases.IsInstant(concept))
-            return PickInstantRows(facts, conceptPriority, asOriginallyReported, formFilter);
+            return PickInstantRows(
+                facts,
+                conceptPriority,
+                asOriginallyReported,
+                formFilter,
+                balancesAsFiled ?? facts
+            );
 
         var alias = FinancialConceptAliases.Canonical(concept);
         // A vetoed interest amount can still date the report that stated it. Only the normalized
@@ -1560,13 +1585,21 @@ public class FinancialFactsTools
         List<FinancialFact> facts,
         IReadOnlyDictionary<Guid, int> conceptPriority,
         bool asOriginallyReported,
-        DocumentType formFilter
-    ) =>
-        FinancialFactSeriesShaper.PickPerDate(
-            facts.Where(f => formFilter == null || StatementTableForms.Filed(f.Form) == formFilter),
+        DocumentType formFilter,
+        // The rows before a date read one filing, whose currencies still settle every other date.
+        IReadOnlyCollection<FinancialFact> asFiled
+    )
+    {
+        return FinancialFactSeriesShaper.PickPerDate(
+            OnForm(facts),
             conceptPriority,
-            asOriginallyReported
+            asOriginallyReported,
+            new SeriesUnits(OnForm(asFiled).Where(f => f.PeriodStart == f.PeriodEnd))
         );
+
+        IEnumerable<FinancialFact> OnForm(IEnumerable<FinancialFact> rows) =>
+            rows.Where(f => formFilter == null || StatementTableForms.Filed(f.Form) == formFilter);
+    }
 
     [McpServerTool(
         Name = "CompareFinancialFact",

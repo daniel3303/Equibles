@@ -138,25 +138,28 @@ public static class FilerStatementLines
     public static Dictionary<Guid, FinancialFact> PickFacts(
         IEnumerable<FinancialFact> candidates,
         IReadOnlyCollection<FinancialFact> statementFacts,
-        SecFiscalPeriod fiscalPeriod
+        SecFiscalPeriod fiscalPeriod,
+        // The units of the candidates as filed, where the caller has replaced figures since.
+        SeriesUnits units = null
     )
     {
         if (StatementSpan(statementFacts) is not { } span)
             return [];
+
+        var ofSpan = candidates
+            .Where(fact =>
+                string.IsNullOrEmpty(fact.DimensionsKey)
+                && fact.PeriodStart == span.Start
+                && fact.PeriodEnd == span.End
+            )
+            .ToList();
 
         var shown = statementFacts
             .Where(fact => fact.PeriodStart == span.Start && fact.PeriodEnd == span.End)
             .Select(fact => (fact.Unit, fact.Value))
             .ToHashSet();
         return StatementLineFacts
-            .PickCurrentlyReportedByConcept(
-                candidates.Where(fact =>
-                    string.IsNullOrEmpty(fact.DimensionsKey)
-                    && fact.PeriodStart == span.Start
-                    && fact.PeriodEnd == span.End
-                ),
-                fiscalPeriod
-            )
+            .PickCurrentlyReportedByConcept(ofSpan, fiscalPeriod, units ?? new SeriesUnits(ofSpan))
             .Where(picked => !RepeatsAShownFigure(picked.Value, shown))
             .ToDictionary(picked => picked.Key, picked => picked.Value);
     }

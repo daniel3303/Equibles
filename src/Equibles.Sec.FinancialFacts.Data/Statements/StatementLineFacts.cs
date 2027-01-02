@@ -279,8 +279,19 @@ public static class StatementLineFacts
     )
     {
         var statement = facts.ToList();
-        var units = new SeriesUnits(statement);
-        return statement
+        return PickCurrentlyReportedByConcept(statement, fiscalPeriod, new SeriesUnits(statement));
+    }
+
+    /// <summary>
+    /// The same pick over <paramref name="units"/> of the statement as filed, for a caller that has replaced figures since.
+    /// </summary>
+    public static Dictionary<Guid, FinancialFact> PickCurrentlyReportedByConcept(
+        IEnumerable<FinancialFact> facts,
+        SecFiscalPeriod fiscalPeriod,
+        SeriesUnits units
+    )
+    {
+        return facts
             .GroupBy(f => f.AliasRankConceptId)
             .Select(g => new
             {

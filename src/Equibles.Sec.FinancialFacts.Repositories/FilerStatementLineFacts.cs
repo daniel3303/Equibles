@@ -164,7 +164,11 @@ public static class FilerStatementLineFacts
         );
         var filerFacts = await FilerFacts(
             knownFacts,
+            financialConceptRepository,
             issuerId,
+            // A dated statement keeps every line as it stood that day.
+            statementType == FinancialStatementType.BalanceSheet
+                && knownOn == null,
             fiscalPeriod,
             filerLines,
             conceptIdByKey,
@@ -430,7 +434,9 @@ public static class FilerStatementLineFacts
 
     private static async Task<Dictionary<Guid, FinancialFact>> FilerFacts(
         FinancialFactRepository knownFacts,
+        FinancialConceptRepository financialConceptRepository,
         Guid issuerId,
+        bool readsOneFiling,
         SecFiscalPeriod fiscalPeriod,
         IReadOnlyList<StatementLine> filerLines,
         IReadOnlyDictionary<(FactTaxonomy Taxonomy, string Tag), Guid> conceptIdByKey,
@@ -460,6 +466,18 @@ public static class FilerStatementLineFacts
                     f.PeriodStart >= yearFloor && f.PeriodEnd >= f.PeriodStart
                 )
         ).ToListAsync(cancellationToken);
+        // The filer's own balance lines read the filing the sheet's other lines read.
+        var units = isPoint ? new SeriesUnits(candidates) : null;
+        if (isPoint && readsOneFiling)
+            candidates = (
+                await SingleFilingSheetFacts.Load(
+                    knownFacts,
+                    financialConceptRepository,
+                    [issuerId],
+                    span.End,
+                    cancellationToken: cancellationToken
+                )
+            ).ReadStatement(candidates, filerLines, conceptIdByKey, units);
         return FilerStatementLines.PickFacts(
             isPoint
                 ? candidates
@@ -469,7 +487,8 @@ public static class FilerStatementLineFacts
                     OperatingCashFlowQuarterEvidence.ConceptIds(conceptIdByKey)
                 ),
             statementFacts,
-            fiscalPeriod
+            fiscalPeriod,
+            units
         );
     }
 }

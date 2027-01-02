@@ -619,6 +619,31 @@ public class FinancialStatementTools
             allEvidence,
             selectedPeriod
         );
+        var sheets = SingleFilingSheets.None;
+        if (
+            statementType == FinancialStatementType.BalanceSheet
+            && (balanceSheetDate ?? SingleFilingSheetFacts.DateOf(facts, selectedPeriod))
+                is { } sheetDate
+        )
+        {
+            sheets = await SingleFilingSheetFacts.Load(
+                knownFacts,
+                _financialConceptRepository,
+                [stock.Id],
+                sheetDate
+            );
+            if (balanceSheetDate == null)
+                facts = await SingleFilingSheetFacts.WithOtherStamps(
+                    knownFacts,
+                    sheets,
+                    stock.Id,
+                    facts,
+                    sheetDate,
+                    selectedYear,
+                    selectedPeriod,
+                    conceptIds
+                );
+        }
         // Depreciation and amortization reads as the issuer's whole history folds it, so the
         // statement and the fact series show one figure for a period (DepreciationTotal).
         if (statementLines.Any(line => DepreciationTotal.IsFamily(line.Concepts)))
@@ -971,6 +996,10 @@ public class FinancialStatementTools
             selectedPeriod,
             reportedPeriodEnds: []
         );
+        // A later filing that restates some lines leaves a sheet that no longer balances, so such a date reads one
+        // filing (SingleFilingSheets), judged after the folds so a figure they refuse never returns.
+        var units = new SeriesUnits(facts);
+        facts = sheets.ReadStatement(facts, statementLines, conceptIdByKey, units);
 
         // A 10-Q tags each line under one fiscal (year, period) for both the
         // discrete quarter and the fiscal year-to-date span, and re-reports prior
@@ -983,7 +1012,8 @@ public class FinancialStatementTools
         // FinancialStatementsHelper.PickCurrentlyReportedFact.
         var latestByConcept = StatementLineFacts.PickCurrentlyReportedByConcept(
             facts,
-            selectedPeriod
+            selectedPeriod,
+            units
         );
         // Anchored, every fact left ends on one day.
         var periodEnd = facts.Count > 0 ? facts[0].PeriodEnd : notedEnd.Value;

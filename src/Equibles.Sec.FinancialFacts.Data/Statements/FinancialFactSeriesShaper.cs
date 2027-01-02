@@ -168,8 +168,26 @@ public static class FinancialFactSeriesShaper
     )
     {
         var instants = facts.Where(f => f.PeriodStart == f.PeriodEnd).ToList();
-        var units = new SeriesUnits(instants);
-        return instants
+        return PickPerDate(
+            instants,
+            conceptPriority,
+            asOriginallyReported,
+            new SeriesUnits(instants)
+        );
+    }
+
+    /// <summary>
+    /// The same pick over <paramref name="units"/> of the series as filed, for a caller that has replaced figures since.
+    /// </summary>
+    public static List<FinancialFact> PickPerDate(
+        IEnumerable<FinancialFact> facts,
+        IReadOnlyDictionary<Guid, int> conceptPriority,
+        bool asOriginallyReported,
+        SeriesUnits units
+    )
+    {
+        return facts
+            .Where(f => f.PeriodStart == f.PeriodEnd)
             .GroupBy(f => f.PeriodEnd)
             .Select(date =>
             {

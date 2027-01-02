@@ -134,6 +134,44 @@ public static class FinancialStatementConcepts
             .TakeWhile(line => line.Alias != "total-liabilities")
             .ToList();
 
+    // Lines of an IFRS filer's balance sheet that the template has no place for.
+    private static readonly IReadOnlyList<StatementLine> OtherBalanceSheetLines =
+    [
+        Line("current-financial-assets-fvtpl", "Current Financial Assets at FVTPL"),
+        Line("current-financial-assets-fvoci", "Current Financial Assets at FVOCI"),
+        Line(
+            "current-financial-assets-amortised-cost",
+            "Current Financial Assets at Amortised Cost"
+        ),
+    ];
+
+    /// <summary>
+    /// The concepts of every balance sheet line. Narrower than <see cref="FinancialConceptAliases.IsInstant"/>, which
+    /// also names share counts and disclosures of the notes as of a date (remaining performance obligations).
+    /// </summary>
+    public static IReadOnlySet<(FactTaxonomy Taxonomy, string Tag)> BalanceSheetConcepts { get; } =
+        BalanceSheet
+            .Concat(OtherBalanceSheetLines)
+            .SelectMany(line => line.Concepts)
+            // What a direct request reads besides the short-term investments line.
+            .Concat(
+                FinancialConceptAliases.TryResolveReported(
+                    "short-term-investments",
+                    out var investments
+                )
+                    ? investments
+                    : []
+            )
+            .Select(concept => (concept.Taxonomy, concept.Tag))
+            .ToHashSet();
+
+    /// <summary>Whether the alias resolves to these concepts as a line of the balance sheet.</summary>
+    public static bool IsBalanceSheetLine(
+        IReadOnlyList<FinancialConceptAliases.ConceptRef> concepts
+    ) =>
+        concepts.Count > 0
+        && concepts.All(concept => BalanceSheetConcepts.Contains((concept.Taxonomy, concept.Tag)));
+
     public static IReadOnlyList<StatementLine> For(FinancialStatementType type) =>
         type switch
         {
