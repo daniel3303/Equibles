@@ -744,7 +744,7 @@ public static class EquityMarketCatalog
             ClosingAuctionEnd = new(17, 15),
         },
         // ISO 10383 venue identifiers and IANA market-city time zones.
-        // Session times are set with each opening.
+        // A market opens with its session times, or on its regular week without them.
         // https://www.iso20022.org/market-identifier-codes
         StagedMarket(
             "jse",
@@ -754,7 +754,20 @@ public static class EquityMarketCatalog
             "ZAR",
             "Africa/Johannesburg"
         ),
-        StagedMarket("bursa", "Bursa Malaysia", "MY", "XKLS", "MYR", "Asia/Kuala_Lumpur"),
+        // No session times are stated: a day settles once its whole Kuala Lumpur day has ended.
+        StagedMarket(
+            "bursa",
+            "Bursa Malaysia",
+            "MY",
+            "XKLS",
+            "MYR",
+            "Asia/Kuala_Lumpur",
+            suffix: ".KL"
+        ) with
+        {
+            AwaitsPrices = false,
+            UseRegularWeekOutsideCalendar = true,
+        },
         StagedMarket("set", "Stock Exchange of Thailand", "TH", "XBKK", "THB", "Asia/Bangkok"),
         StagedMarket(
             "bmv",
@@ -866,7 +879,8 @@ public static class EquityMarketCatalog
         string mic,
         string currency,
         string timeZone,
-        EquityTradingWeek week = EquityTradingWeek.MondayToFriday
+        EquityTradingWeek week = EquityTradingWeek.MondayToFriday,
+        string suffix = null
     ) =>
         new(
             code,
@@ -874,7 +888,7 @@ public static class EquityMarketCatalog
             country,
             [mic],
             currency,
-            SymbolSuffix: null,
+            suffix,
             timeZone,
             SessionOpen: default,
             SessionClose: default,

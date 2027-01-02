@@ -456,6 +456,35 @@ public class ListingSymbolResolutionExtensionsTests : IDisposable
         (await _repository.ResolveListing("VALE3.SA")).Error.Should().Contain("not found");
     }
 
+    // Several Asian exchanges give companies the same four digits, so only the suffix tells their lines apart.
+    [Theory]
+    [InlineData("1155.KL", "Malayan Banking Berhad", "XKLS")]
+    [InlineData("1155.kl", "Malayan Banking Berhad", "XKLS")]
+    [InlineData("XKLS:1155", "Malayan Banking Berhad", "XKLS")]
+    [InlineData("XKLS:1155.KL", "Malayan Banking Berhad", "XKLS")]
+    [InlineData("1155.T", "Tokyo Company", "XTKS")]
+    [InlineData("1155.HK", "Hong Kong Company", "XHKG")]
+    [InlineData("1155.TW", "Taiwan Company", "XTAI")]
+    public async Task SymbolSuffix_TellsKualaLumpurFromTheMarketsThatShareItsCounter(
+        string symbol,
+        string company,
+        string mic
+    )
+    {
+        Venue("1155", "XKLS", "MY", "Malayan Banking Berhad");
+        Venue("1155", "XTKS", "JP", "Tokyo Company");
+        Venue("01155", "XHKG", "HK", "Hong Kong Company");
+        Venue("1155", "XTAI", "TW", "Taiwan Company");
+        await _dbContext.SaveChangesAsync();
+
+        var result = await _repository.ResolveListing(symbol);
+
+        result.Stock.Name.Should().Be(company);
+        result.Venue.MarketIdentifierCode.Should().Be(mic);
+        (await _repository.ResolveListing("1155")).Stock.Should().BeNull();
+        (await _repository.ResolveListing("9999.KL")).Error.Should().Contain("not found");
+    }
+
     // NSE spells a few companies with an ampersand; the venue symbol and the market suffix reach it.
     [Fact]
     public async Task AmpersandSpelling_ReachesTheStoredVenueTicker()
