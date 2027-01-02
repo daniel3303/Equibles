@@ -144,6 +144,23 @@ public class DelayedTradeBarWriterTests
         (row.SourceTicker, row.Volume, row.AdjustedClose).Should().Be(("PHR", 600_000L, 0.0800m));
     }
 
+    // The feed withheld only that open, so its published close still outranks the last trade.
+    [Fact]
+    public async Task AFeedRowWithAWithheldOpen_KeepsItsBarAndItsClosingPrice()
+    {
+        var db = new DelayedTradeDbFixture();
+        var issuer = db.SeedListing("PHR", Isin);
+        var listing = db.ListingOf(issuer);
+        SeedFeedBar(db, listing, null, 0.0899, 0.0890, 0.0895);
+
+        var outcome = await Writer(db)
+            .Write(db.Reference(issuer), Bar(), "EUR", LocalToday, CancellationToken.None);
+
+        outcome.Should().Be(DelayedTradeBarOutcome.KeptFeedBar);
+        var row = db.Prices(listing.Id).Single();
+        (row.Open, row.Close, row.SourceTicker).Should().Be((null, 0.0895m, "PHR"));
+    }
+
     // Volume alone does not make a bar: a close 4% above every trade, and an open below the low.
     [Theory]
     [InlineData(0.0860, 0.0860, 0.0855, 0.0896)]
@@ -170,7 +187,7 @@ public class DelayedTradeBarWriterTests
     private static void SeedFeedBar(
         DelayedTradeDbFixture db,
         EquityListing listing,
-        double open,
+        double? open,
         double high,
         double low,
         double close
@@ -183,7 +200,7 @@ public class DelayedTradeBarWriterTests
                 EquityListingId = listing.Id,
                 SourceTicker = "PHR",
                 Date = Session,
-                Open = (decimal)open,
+                Open = (decimal?)open,
                 High = (decimal)high,
                 Low = (decimal)low,
                 Close = (decimal)close,

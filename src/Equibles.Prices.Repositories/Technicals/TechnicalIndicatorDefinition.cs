@@ -24,9 +24,12 @@ public sealed class TechnicalIndicatorDefinition
     // Reads traded volume, so a market without a meaningful volume does not serve it.
     public bool UsesVolume { get; init; }
 
-    // Reads the open, high or low, so a day that has only its close (see TechnicalIndicatorBar.HasRange) has no value and
+    // Reads the high or low, so a day that has only its close (see TechnicalIndicatorBar.HasRange) has no value and
     // enters none. An indicator of closes and volumes is unaffected.
     public bool UsesRange { get; init; }
+
+    // Reads the open, which can be missing on a day that has its range (see TechnicalIndicatorBar.HasOpen).
+    public bool UsesOpen { get; init; }
 
     // Starts on the first bar of the requested range instead of warming up on earlier bars (a running total).
     public bool Anchored { get; init; }

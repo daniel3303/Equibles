@@ -5,7 +5,7 @@ namespace Equibles.Prices.Repositories.Technicals;
 // Runs several indicators over one price read. The read holds the requested range plus the largest warm-up any
 // indicator needs; each indicator then computes on its own slice (its own warm-up before renderFrom), so its
 // values are the same whether it is asked for alone or beside others. A day whose open, high or low is not known enters
-// no value of an indicator that reads them.
+// no value of an indicator that reads it.
 public static class TechnicalIndicatorCalculator
 {
     public static int WarmupBars(IEnumerable<TechnicalIndicatorRequest> requests) =>
@@ -169,12 +169,17 @@ public static class TechnicalIndicatorCalculator
         var latest = -1;
         for (var i = 0; i < records.Count; i++)
         {
-            if (i >= sliceStart && request.Definition.UsesRange && !records[i].HasRange)
+            if (i >= sliceStart && !HasPricesFor(request.Definition, records[i]))
                 latest = i;
             last[i] = latest;
         }
         return last;
     }
+
+    private static bool HasPricesFor(
+        TechnicalIndicatorDefinition definition,
+        TechnicalIndicatorBar bar
+    ) => (!definition.UsesRange || bar.HasRange) && (!definition.UsesOpen || bar.HasOpen);
 
     // Prices are multiplied by 10^priceExponent and volumes by 10^volumeExponent before the formulas run, and each
     // output is divided back by the powers it moves with, so a sub-cent coin keeps its digits past the formulas'
@@ -214,7 +219,8 @@ public static class TechnicalIndicatorCalculator
         var priceScale = PowerOfTen(scale.PriceExponent);
         var volumeScale = PowerOfTen(scale.VolumeExponent);
         var input = new TechnicalIndicatorInput(
-            run.Select(bar => Scaled(bar.Open, priceScale)).ToList(),
+            run.Select(bar => bar.Open is { } open ? Scaled(open, priceScale) : (decimal?)null)
+                .ToList(),
             run.Select(bar => Scaled(bar.High, priceScale)).ToList(),
             run.Select(bar => Scaled(bar.Low, priceScale)).ToList(),
             run.Select(bar => Scaled(bar.Close, priceScale)).ToList(),

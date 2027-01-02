@@ -180,7 +180,7 @@ public class EquiblesPriceSeriesWriter
                 EquityListingId = listing.Id,
                 SourceTicker = listing.Ticker,
                 Date = bar.Date,
-                Open = Quoted(bar.Open),
+                Open = bar.Open is { } open ? Quoted(open) : null,
                 High = Quoted(bar.High),
                 Low = Quoted(bar.Low),
                 Close = Quoted(bar.Close),
@@ -191,12 +191,21 @@ public class EquiblesPriceSeriesWriter
                 // Today's bar can still be the open session, so only settled sessions are stored.
                 DailyBarGuards.IsSettledDailyBar(row.Date, DateOnly.FromDateTime(DateTime.UtcNow))
                 // The account serves the exchange's published close, which can lie just outside the day's range.
-                && DailyBarGuards.IsValidPublishedCandle(
-                    row.Open,
-                    row.High,
-                    row.Low,
-                    row.Close,
-                    row.Volume
+                && (
+                    row.Open is { } open
+                        ? DailyBarGuards.IsValidPublishedCandle(
+                            open,
+                            row.High,
+                            row.Low,
+                            row.Close,
+                            row.Volume
+                        )
+                        : DailyBarGuards.IsValidStoredWithheldOpenBar(
+                            row.High,
+                            row.Low,
+                            row.Close,
+                            row.Volume
+                        )
                 )
                 && !DailyBarGuards.ExceedsPriceRange(row.AdjustedClose)
             )

@@ -140,6 +140,65 @@ public class StockPriceToolsAdjustedCloseTests : ParadeDbMcpTestBase
         result.Should().NotContain("lies outside High and Low");
     }
 
+    // 2025-01-13 is the Monday that opens its week, so the weekly bar has no open either.
+    [Theory]
+    [InlineData(
+        "daily",
+        "| 2025-01-13 | — | 101.00 | 99.00 | 100.00 |",
+        "2025-01-13",
+        "the session"
+    )]
+    [InlineData(
+        "weekly",
+        "| 2025-01-15* | 2025-01-13 | — | 101.00 | 99.00 | 100.00 |",
+        "2025-01-15",
+        "the bar's first session"
+    )]
+    public async Task GetStockPrices_AWithheldOpen_ShowsADashAndSaysWhy(
+        string interval,
+        string row,
+        string date,
+        string session
+    )
+    {
+        EquityIssuer stock = await SeedPrices(adjustedOffset: 0m);
+        var monday = DbContext
+            .Set<EquityDailyStockPrice>()
+            .Single(price => price.Date == new DateOnly(2025, 1, 13));
+        monday.Open = null;
+        await DbContext.SaveChangesAsync();
+
+        var result = await Sut()
+            .GetStockPrices(
+                stock.Presentation.Listing.Ticker,
+                startDate: "2025-01-06",
+                endDate: "2025-01-15",
+                interval: interval
+            );
+
+        result.Should().Contain(row);
+        result
+            .Should()
+            .Contain(
+                $"Open is withheld (—) on {date}: the opening price reported for {session} fell just outside"
+            );
+    }
+
+    [Fact]
+    public async Task GetStockPrices_EveryOpenStated_SaysNothingOfAWithheldOne()
+    {
+        EquityIssuer stock = await SeedPrices(adjustedOffset: 0m);
+
+        var result = await Sut()
+            .GetStockPrices(
+                stock.Presentation.Listing.Ticker,
+                startDate: "2025-01-06",
+                endDate: "2025-01-20"
+            );
+
+        result.Should().NotContain("Open is withheld");
+    }
+
     private async Task<EquityIssuer> SeedPrices(decimal adjustedOffset)
     {
         EquityIssuer stock = MakeStock();

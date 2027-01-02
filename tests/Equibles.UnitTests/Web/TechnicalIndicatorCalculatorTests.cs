@@ -400,6 +400,45 @@ public class TechnicalIndicatorCalculatorTests
             );
     }
 
+    [Theory]
+    [InlineData("atr")]
+    [InlineData("adx")]
+    [InlineData("stoch")]
+    public void Compute_AWithheldOpen_LeavesAnIndicatorOfTheRangeUnchanged(string indicator)
+    {
+        var complete = TechnicalIndicatorCalculator.Compute(
+            Requests(indicator),
+            Bars(400),
+            300,
+            null
+        )[0];
+        var bars = Bars(400);
+        foreach (var day in new[] { 250, 310, 399 })
+            bars[day].Open = null;
+
+        var result = TechnicalIndicatorCalculator.Compute(Requests(indicator), bars, 300, null)[0];
+
+        result.RangeCut.Should().BeFalse();
+        for (var line = 0; line < complete.Values.Count; line++)
+            result.Values[line].Should().Equal(complete.Values[line]);
+        result.Values[0].Skip(300).Should().OnlyContain(value => value != null);
+    }
+
+    // Day 12 trades at one price, where a stated open would read 0.
+    [Fact]
+    public void Compute_BalanceOfPowerOnAWithheldOpen_HasNoValueThatDayOnly()
+    {
+        var bars = Bars(20);
+        bars[10].Open = null;
+        (bars[12].Open, bars[12].High, bars[12].Low) = (null, bars[12].Close, bars[12].Close);
+
+        var result = TechnicalIndicatorCalculator.Compute(Requests("bop"), bars, 0, null)[0];
+
+        result.RangeCut.Should().BeTrue();
+        for (var day = 0; day < bars.Count; day++)
+            (result.Values[0][day] == null).Should().Be(day is 10 or 12, "day {0}", day);
+    }
+
     private static decimal Ten(int power) =>
         Enumerable.Repeat(10m, power).Aggregate(1m, (x, y) => x * y);
 

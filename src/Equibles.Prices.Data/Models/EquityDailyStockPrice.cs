@@ -19,8 +19,10 @@ public class EquityDailyStockPrice
 
     public DateOnly Date { get; set; }
 
+    // Null when the source's opening price was withheld for lying just outside the day's range; the high, low, close and
+    // volume are still as stated, so a reader never puts another price in its place.
     [Precision(18, 4)]
-    public decimal Open { get; set; }
+    public decimal? Open { get; set; }
 
     [Precision(18, 4)]
     public decimal High { get; set; }

@@ -67,7 +67,7 @@ public class TechnicalIndicatorReferenceTests
         using var document = JsonDocument.Parse(File.ReadAllText(path));
         var bars = document.RootElement.GetProperty("bars").EnumerateArray().ToList();
         var input = new TechnicalIndicatorInput(
-            bars.Select(bar => bar.GetProperty("open").GetDecimal()).ToList(),
+            bars.Select(bar => (decimal?)bar.GetProperty("open").GetDecimal()).ToList(),
             bars.Select(bar => bar.GetProperty("high").GetDecimal()).ToList(),
             bars.Select(bar => bar.GetProperty("low").GetDecimal()).ToList(),
             bars.Select(bar => bar.GetProperty("close").GetDecimal()).ToList(),

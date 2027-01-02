@@ -489,6 +489,7 @@ internal static class MomentumIndicators
             ShortName = "BOP",
             Family = TechnicalIndicatorFamily.Momentum,
             UsesRange = true,
+            UsesOpen = true,
             Reading =
                 "The close's distance from the open over the day's range, from -1 to 1; above 0 reads as buyers in control.",
             Aliases = ["balanceofpower"],

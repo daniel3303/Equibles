@@ -35,6 +35,7 @@ public class NativeEquityPriceTests : ParadeDbMcpTestBase
             {
                 Listing = lisbon,
                 Date = new DateOnly(2026, 9, 10),
+                Open = 0m,
                 Close = 12.3456m,
                 Volume = 123456,
             },
@@ -42,6 +43,7 @@ public class NativeEquityPriceTests : ParadeDbMcpTestBase
             {
                 Listing = london,
                 Date = new DateOnly(2026, 9, 10),
+                Open = 0m,
                 Close = 987.6543m,
                 Volume = 654321,
             }
@@ -219,6 +221,7 @@ public class NativeEquityPriceTests : ParadeDbMcpTestBase
                 Listing = domestic,
                 SourceTicker = "SAME",
                 Date = date,
+                Open = 0m,
                 Close = 10m,
                 Volume = 100,
             },
@@ -227,6 +230,7 @@ public class NativeEquityPriceTests : ParadeDbMcpTestBase
                 Listing = abroad,
                 SourceTicker = "SAME",
                 Date = date,
+                Open = 0m,
                 Close = 90m,
                 Volume = 100,
             }
@@ -379,6 +383,7 @@ public class NativeEquityPriceTests : ParadeDbMcpTestBase
                 Listing = listing,
                 SourceTicker = "UNRELATED",
                 Date = new DateOnly(2026, 9, 10),
+                Open = 0m,
                 Close = 10m,
             }
         );

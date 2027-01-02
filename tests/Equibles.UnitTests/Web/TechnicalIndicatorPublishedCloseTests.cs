@@ -235,7 +235,7 @@ public class TechnicalIndicatorPublishedCloseTests
         var request = requests.Single();
         return request.Definition.Compute(
             new TechnicalIndicatorInput(
-                sessions.Select(session => session.Open).ToList(),
+                sessions.Select(session => (decimal?)session.Open).ToList(),
                 sessions.Select(session => session.High).ToList(),
                 sessions.Select(session => session.Low).ToList(),
                 sessions.Select(session => session.Close).ToList(),

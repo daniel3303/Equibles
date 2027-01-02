@@ -271,15 +271,17 @@ internal static class OscillatorFormulas
     }
 
     // Balance of power: the close's distance from the open over the day's range, from −1 to 1; a day without a range
-    // reads 0, as TA-Lib takes it.
+    // reads 0, as TA-Lib takes it, and one without an open has no value, flat or not.
     public static IReadOnlyList<decimal?> BalanceOfPower(TechnicalIndicatorInput bars)
     {
         var result = SeriesMath.Nulls(bars.Closes.Count);
         for (var i = 0; i < result.Length; i++)
         {
+            if (bars.Opens[i] is not ({ } open and > 0m))
+                continue;
             var range = bars.Highs[i] - bars.Lows[i];
             var close = SeriesMath.CloseWithin(bars, i, bars.Lows[i], bars.Highs[i]);
-            result[i] = range == 0 ? 0m : (close - bars.Opens[i]) / range;
+            result[i] = range == 0 ? 0m : (close - open) / range;
         }
         return SeriesMath.Rounded(result);
     }
