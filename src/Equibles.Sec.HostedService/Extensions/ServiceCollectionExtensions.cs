@@ -4,6 +4,7 @@ using Equibles.Core.AutoWiring;
 using Equibles.Integrations.Sec.Contracts;
 using Equibles.Integrations.XbrlFilings;
 using Equibles.Sec.FinancialFacts.BusinessLogic.CusipHandover;
+using Equibles.Sec.FinancialFacts.HostedService.Extensions;
 using Equibles.Sec.HostedService.Configuration;
 using Equibles.Sec.HostedService.Contracts;
 using Equibles.Sec.HostedService.Services;
@@ -97,6 +98,7 @@ public static class ServiceCollectionExtensions
         services.AddHostedService<ChunkReplayWorker>();
         services.AddHostedService<EsefReportScraperWorker>();
         services.AddHostedService<EsefTaxonomyAnchorWorker>();
+        services.AddFilingPresentationReplay();
 
         return services;
     }

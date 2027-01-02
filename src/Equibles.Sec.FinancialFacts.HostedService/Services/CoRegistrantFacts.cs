@@ -31,6 +31,16 @@ internal sealed class CoRegistrantFacts(IServiceScopeFactory scopeFactory)
     {
         using var scope = scopeFactory.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
+        return await Resolve(db, document, registrants, cancellationToken);
+    }
+
+    internal static async Task<RegistrantClaim> Resolve(
+        EquiblesFinancialDbContext db,
+        Document document,
+        FilingRegistrants registrants,
+        CancellationToken cancellationToken
+    )
+    {
         var shared = await new DocumentRepository(db)
             .GetLiveDocuments()
             .AnyAsync(

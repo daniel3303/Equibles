@@ -1,6 +1,8 @@
 using Equibles.Data;
+using Equibles.Migrations.Migrations;
 using Equibles.Sec.Data.Models;
 using Equibles.TestSupport;
+using Microsoft.EntityFrameworkCore.Migrations;
 using Xunit;
 
 namespace Equibles.IntegrationTests.Helpers;
@@ -13,6 +15,8 @@ public sealed class HistoricalEquityDbFixture : ParadeDbFixture
         "20260913025100_PreserveHoldingObservationIdentity";
     protected override bool IncludeLegacyMappings => true;
     protected override IModuleConfiguration HistoricalMappings => new FactSourceMappings();
+    protected override IReadOnlyList<Migration> PostMigrationAdditions =>
+        [new AddFactPresentationConflicts()];
 
     // Consolidated reads filter on Source. Only this fixture adds it to the historical
     // schema, so its cached model must be distinct from the shared historical model.

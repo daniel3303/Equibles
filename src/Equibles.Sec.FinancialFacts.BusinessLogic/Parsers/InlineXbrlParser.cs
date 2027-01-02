@@ -138,11 +138,14 @@ public partial class InlineXbrlParser
         var facts = new List<ParsedXbrlFact>();
         var unreadable = new List<UnreadableXbrlFigure>();
         var perShare = new List<(ParsedXbrlFact Fact, IElement Element)>();
+        var presentation = new List<(ParsedXbrlFact Fact, IElement Element)>();
         foreach (var element in FindByLocalName(document, NonFractionLocalName))
         {
             if (TryParseFact(element, contexts, units, namespaces, out var fact, out var refused))
             {
                 facts.Add(fact);
+                if (IsPresentationCandidate(fact))
+                    presentation.Add((fact, element));
                 if (readPrintedCurrency && PerShareCurrency.Of(fact) != null)
                     perShare.Add((fact, element));
             }
@@ -174,6 +177,7 @@ public partial class InlineXbrlParser
         return new InlineXbrlParseResult
         {
             Facts = facts,
+            Presentation = ReadPresentation(document, html, presentation),
             UnreadableFigures = unreadable,
             CoverListings = ExtractCoverListings(
                 document,

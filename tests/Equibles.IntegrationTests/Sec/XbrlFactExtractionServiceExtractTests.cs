@@ -35,7 +35,7 @@ namespace Equibles.IntegrationTests.Sec;
 /// Postgres.
 /// </summary>
 [Collection(ParadeDbCollection.Name)]
-public class XbrlFactExtractionServiceExtractTests : ParadeDbMcpTestBase
+public partial class XbrlFactExtractionServiceExtractTests : ParadeDbMcpTestBase
 {
     private const string Accession = "0000320193-25-000001";
 
@@ -1793,9 +1793,13 @@ public class XbrlFactExtractionServiceExtractTests : ParadeDbMcpTestBase
         await DbContext.SaveChangesAsync();
     }
 
-    private async Task<Document> SeedDocument(string envelope)
+    private async Task<Document> SeedDocument(
+        string envelope,
+        string accession = Accession,
+        EquityIssuer stock = null
+    )
     {
-        var stock = new EquityIssuer
+        stock ??= new EquityIssuer
         {
             Name = "Apple Inc.",
             Cik = "0000320193",
@@ -1828,7 +1832,7 @@ public class XbrlFactExtractionServiceExtractTests : ParadeDbMcpTestBase
             DocumentType = DocumentType.TenQ,
             ReportingDate = new DateOnly(2025, 5, 1),
             ReportingForDate = new DateOnly(2025, 3, 31),
-            AccessionNumber = Accession,
+            AccessionNumber = accession,
             XbrlStatus = XbrlCaptureStatus.Captured,
             XbrlType = XbrlType.InlineIxbrl,
             XbrlContent = xbrlFile,

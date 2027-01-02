@@ -82,28 +82,27 @@ public static class RegistrantOwnership
         IEnumerable<ParsedXbrlFact> facts,
         string member,
         string issuerCik
-    )
+    ) =>
+        member == null
+            ? []
+            : facts
+                .Select(fact => OwnFigure(fact, member, issuerCik))
+                .OfType<ParsedXbrlFact>()
+                .ToList();
+
+    internal static ParsedXbrlFact OwnFigure(ParsedXbrlFact fact, string member, string issuerCik)
     {
-        if (member == null)
-            return [];
-        return facts
-            .Where(fact => !fact.HasUnparsedContext)
-            .Select(fact =>
-                (
-                    Fact: fact,
-                    Entities: fact.Dimensions.Where(dimension => dimension.Axis == LegalEntityAxis)
-                        .ToList()
-                )
-            )
-            .Where(row => IsOwnMember(row.Entities, member))
-            .Select(row =>
-            {
-                var others = row
-                    .Fact.Dimensions.Where(dimension => dimension != row.Entities[0])
-                    .ToList();
-                return row.Fact.WithDimensions(others, others.Count == 0 ? issuerCik : null);
-            })
+        if (member == null || fact.HasUnparsedContext)
+            return null;
+
+        var entities = fact
+            .Dimensions.Where(dimension => dimension.Axis == LegalEntityAxis)
             .ToList();
+        if (!IsOwnMember(entities, member))
+            return null;
+
+        var others = fact.Dimensions.Where(dimension => dimension != entities[0]).ToList();
+        return fact.WithDimensions(others, others.Count == 0 ? issuerCik : null);
     }
 
     internal static bool IsOwnMember(
