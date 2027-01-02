@@ -14,6 +14,7 @@ using Equibles.Errors.Data.Models;
 using Equibles.Integrations.DelayedTrades;
 using Equibles.Integrations.Euronext.DelayedTrades;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 
@@ -24,7 +25,8 @@ namespace Equibles.UnitTests.DelayedTrades;
 /// sessions oldest-first without fabricating capture rows or overwriting any existing marker; authoritative
 /// PreviousSession files supersede fallback markers on both shortcut paths even with identical SHA-256;
 /// and DelayedTradeScraperWorker keeps DelayedTradesSessionDate monotonic, preserves StaleNotice across
-/// intraday passes, does not spend LastRecheckDate on exception, and emits transition-only alerts.
+/// intraday passes, does not spend LastRecheckDate on exception, and reports a fallback as an error only when
+/// its kept file was partial or failed.
 /// </summary>
 public class DelayedTradeStaleFallbackTests : IDisposable
 {
@@ -94,6 +96,27 @@ public class DelayedTradeStaleFallbackTests : IDisposable
         }
     }
 
+    private sealed class WarningLog : ILogger<DelayedTradeScraperWorker>
+    {
+        public List<string> Warnings { get; } = [];
+
+        public IDisposable BeginScope<TState>(TState state) => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(
+            LogLevel logLevel,
+            EventId eventId,
+            TState state,
+            Exception exception,
+            Func<TState, Exception, string> formatter
+        )
+        {
+            if (logLevel == LogLevel.Warning)
+                Warnings.Add(formatter(state, exception));
+        }
+    }
+
     private DelayedTradeScraperOptions CreateOptions(int retentionDays = 10) =>
         new() { PartCacheDirectory = _cacheRoot, ClosingSessionRetentionDays = retentionDays };
 
@@ -110,13 +133,14 @@ public class DelayedTradeStaleFallbackTests : IDisposable
 
     private DelayedTradeScraperWorker Worker(
         DelayedTradeDbFixture db,
-        DelayedTradeScraperOptions options = null
+        DelayedTradeScraperOptions options = null,
+        ILogger<DelayedTradeScraperWorker> logger = null
     ) =>
         new(
             db.ScopeFactory,
             Options.Create(options ?? CreateOptions()),
             new ErrorReporter(db.ScopeFactory, NullLogger<ErrorReporter>.Instance),
-            NullLogger<DelayedTradeScraperWorker>.Instance
+            logger ?? NullLogger<DelayedTradeScraperWorker>.Instance
         );
 
     private static DelayedTradeFile LisbonDayFile(
@@ -564,7 +588,7 @@ public class DelayedTradeStaleFallbackTests : IDisposable
         state.ClosingPollResolvedDate.Should().Be(day2);
 
         // 3. Wednesday 08:00 Lisbon (07:00 UTC): PREVIOUS_TRADING_DAY is frozen on Monday (day1)!
-        //    Fallback settles Tuesday (day2) from kept closing file, advances SettledThroughDate, sets StaleNotice, alerts once.
+        //    Fallback settles Tuesday (day2) from kept closing file, advances SettledThroughDate, sets StaleNotice, and raises no error.
         source.OnFetch = _ =>
             day1Prev with
             {
@@ -586,14 +610,11 @@ public class DelayedTradeStaleFallbackTests : IDisposable
             var reg = context.Set<EquityMarketRegistration>().Single(r => r.Code == Lisbon.Code);
             reg.DelayedTradesSessionDate.Should().Be(day2);
             reg.DelayedTradesLastError.Should().Contain("2026-09-15");
-            context
-                .Set<Error>()
-                .Should()
-                .ContainSingle(e => e.Context == $"DelayedTradesFallback({Lisbon.Code})");
+            context.Set<Error>().Should().BeEmpty("the whole kept file settled the session");
         }
 
         // 4. Wednesday midday recheck STILL sees frozen Monday (day1): DelayedTradesSessionDate must stay day2 (monotonic!),
-        //    and no duplicate fallback alert is emitted.
+        //    and the repeated stale check raises no error either.
         await worker.RunMarket(
             Lisbon,
             new DelayedTradePlan(Intraday: false, Settle: false, Recheck: true, Rederive: true),
@@ -606,7 +627,7 @@ public class DelayedTradeStaleFallbackTests : IDisposable
             var reg = context.Set<EquityMarketRegistration>().Single(r => r.Code == Lisbon.Code);
             reg.DelayedTradesSessionDate.Should().Be(day2, "never regresses to stale day1");
             reg.DelayedTradesLastError.Should().Contain("2026-09-15");
-            context.Set<Error>().Should().HaveCount(1, "transition-only alert, no duplicates");
+            context.Set<Error>().Should().BeEmpty();
         }
 
         // 5. Intraday-only pass on Wednesday must NOT wipe DelayedTradesLastError while StaleNotice is active.
@@ -670,6 +691,133 @@ public class DelayedTradeStaleFallbackTests : IDisposable
             marker.SourceUrl.Should().Be(day2Auth.SourceUrl);
             marker.RederivedCount.Should().Be(1);
         }
+    }
+
+    // What Lisbon served on New Year's Day 2027: the previous-session file still held 30 December, and the whole closing
+    // file kept on the 31st settled that session.
+    [Fact]
+    public async Task Worker_WholeKeptClosingFile_IsLoggedWithoutAnError_AndTheMarketStaysStale()
+    {
+        var source = new SwitchableSource();
+        var options = CreateOptions();
+        var db = new DelayedTradeDbFixture(services =>
+        {
+            services.AddSingleton<IDelayedTradeSource>(source);
+            services.AddSingleton<DelayedTradeBarWriter>();
+            services.AddSingleton(Options.Create(options));
+            services.AddScoped<DelayedTradeImportService>();
+        });
+        var edp = db.SeedListing("EDP", "PTEDP0AM0009");
+        SeedRegistration(db, Lisbon.Code);
+        var served = new DateOnly(2026, 12, 30);
+        var settled = new DateOnly(2026, 12, 31);
+        var morningAfterServed = new DateTime(2026, 12, 31, 5, 0, 0, DateTimeKind.Utc);
+        var afterClose = new DateTime(2026, 12, 31, 17, 30, 0, DateTimeKind.Utc);
+        var newYear = new DateTime(2027, 1, 1, 9, 0, 0, DateTimeKind.Utc);
+        var settle = new DelayedTradePlan(
+            Intraday: false,
+            Settle: true,
+            Recheck: false,
+            Rederive: false
+        );
+        var log = new WarningLog();
+        var worker = Worker(db, options, log);
+        var state = new DelayedTradeMarketState();
+
+        source.OnFetch = window => LisbonDayFile(served, window, morningAfterServed, 4.50m);
+        await worker.RunMarket(Lisbon, settle, state, morningAfterServed, CancellationToken.None);
+        source.OnFetch = window => LisbonDayFile(settled, window, afterClose, 4.61m);
+        await worker.RunMarket(
+            Lisbon,
+            new DelayedTradePlan(Intraday: true, Settle: false, Recheck: false, Rederive: false),
+            state,
+            afterClose,
+            CancellationToken.None
+        );
+        log.Warnings.Should().BeEmpty();
+        source.OnFetch = window => LisbonDayFile(served, window, newYear, 4.50m);
+        await worker.RunMarket(Lisbon, settle, state, newYear, CancellationToken.None);
+
+        var warning = log.Warnings.Should().ContainSingle().Subject;
+        warning.Should().StartWith("euronext-lisbon previous-session file is stale");
+        warning.Should().EndWith("settled 12/31/2026 from kept closing file (whole)");
+        db.Prices(db.ListingOf(edp).Id)
+            .Select(bar => (bar.Date, bar.Close))
+            .Should()
+            .Equal((served, 4.50m), (settled, 4.61m));
+        state.SettledThroughDate.Should().Be(settled);
+        state.NewestMarkerFallbackDate.Should().Be(settled);
+        using var context = db.NewContext();
+        context.Set<Error>().Should().BeEmpty("the session settled whole, so nothing is missing");
+        var registration = context.Set<EquityMarketRegistration>().Single();
+        registration.DelayedTradesSessionDate.Should().Be(settled);
+        registration
+            .DelayedTradesLastError.Should()
+            .Be(
+                "stale previous-session file (served 2026-12-30); 2026-12-31 settled from closing file awaiting authoritative file"
+            );
+    }
+
+    [Fact]
+    public async Task Worker_PartialKeptClosingFile_StillReportsAnError()
+    {
+        var source = new SwitchableSource();
+        var options = CreateOptions();
+        var db = new DelayedTradeDbFixture(services =>
+        {
+            services.AddSingleton<IDelayedTradeSource>(source);
+            services.AddSingleton<DelayedTradeBarWriter>();
+            services.AddSingleton(Options.Create(options));
+            services.AddScoped<DelayedTradeImportService>();
+        });
+        db.SeedListing("HYDRA", "NL0009391242", mic: "XAMS", country: "NL");
+        db.SeedListing("VBTC", "DE000A28M8D0", mic: "XAMC", country: "NL", currency: "USD");
+        SeedRegistration(db, Amsterdam.Code);
+        var session = new DateOnly(2026, 12, 8);
+        new DelayedTradeSessionFileStore(_cacheRoot).Keep(
+            Amsterdam.Code,
+            session,
+            TradesFixture.WithFunds(
+                TradesFixture.Served(
+                    TradesFixture.Zip(TradesFixture.Csv(TradesFixture.AmsterdamEquitiesExcerpt)),
+                    DelayedTradeWindow.CurrentSession,
+                    new DateTime(2026, 12, 8, 17, 0, 0, DateTimeKind.Utc),
+                    "AMS"
+                ),
+                TradesFixture.FundsFailing(
+                    new HttpRequestException("Forbidden", null, HttpStatusCode.Forbidden)
+                )
+            ),
+            isWhole: false,
+            unreadCount: 1
+        );
+        var nextMorning = new DateTime(2026, 12, 9, 9, 0, 0, DateTimeKind.Utc);
+        source.OnFetch = window => NoSessionFile(window, nextMorning);
+
+        await Worker(db, options)
+            .RunMarket(
+                Amsterdam,
+                new DelayedTradePlan(
+                    Intraday: false,
+                    Settle: true,
+                    Recheck: false,
+                    Rederive: false
+                ),
+                new DelayedTradeMarketState(),
+                nextMorning,
+                CancellationToken.None
+            );
+
+        using var context = db.NewContext();
+        context
+            .Set<Error>()
+            .Should()
+            .ContainSingle(error =>
+                error.Context == $"DelayedTradesFallback({Amsterdam.Code})"
+                && error.Message.Contains(
+                    "settled 2026-12-08 from kept closing file (partial (1 unread companion file(s)))"
+                )
+            );
     }
 
     [Fact]
@@ -1011,7 +1159,7 @@ public class DelayedTradeStaleFallbackTests : IDisposable
     }
 
     [Fact]
-    public async Task Worker_SettleKeptSessions_OneThrowingDayPreservesEarlierAndLaterAlertsAndKeepsFailedDayRetryable()
+    public async Task Worker_SettleKeptSessions_OneThrowingDayIsTheOnlyErrorAndStaysRetryableWhileOthersSettle()
     {
         var inner = new EuronextDelayedTradeSource(new HttpClient());
         var day1 = new DateOnly(2026, 9, 14);
@@ -1093,7 +1241,7 @@ public class DelayedTradeStaleFallbackTests : IDisposable
             CancellationToken.None
         );
 
-        // Day 1 and day 3 both settled and alerted; day 2 reported its exception and stayed retryable!
+        // Day 1 and day 3 both settled whole; day 2 alone reported its exception and stayed retryable!
         db.Prices(db.ListingOf(edp).Id)
             .Select(bar => (bar.Date, bar.Close))
             .Should()
@@ -1102,17 +1250,12 @@ public class DelayedTradeStaleFallbackTests : IDisposable
         state.KeptOwedSessions.Should().Contain(day2);
 
         using var context = db.NewContext();
-        var fallbackAlerts = context
-            .Set<Error>()
-            .Where(e => e.Context == $"DelayedTradesFallback({Lisbon.Code})")
-            .ToList();
-        fallbackAlerts.Should().HaveCount(2);
-        fallbackAlerts.Should().Contain(e => e.Message.Contains("2026-09-14"));
-        fallbackAlerts.Should().Contain(e => e.Message.Contains("2026-09-16"));
         context
             .Set<Error>()
             .Should()
-            .ContainSingle(e => e.Context == $"SettleKeptSessions({Lisbon.Code}) 2026-09-15");
+            .ContainSingle()
+            .Which.Context.Should()
+            .Be($"SettleKeptSessions({Lisbon.Code}) 2026-09-15");
     }
 
     [Fact]
