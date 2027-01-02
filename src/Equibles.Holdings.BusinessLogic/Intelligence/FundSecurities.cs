@@ -44,11 +44,19 @@ public sealed class FundSecurities
     /// operating company's exchange-traded note never makes the company a fund. Without
     /// <paramref name="series"/> only the listings decide.
     /// </summary>
-    public static async Task<FundSecurities> Load(
+    public static Task<FundSecurities> Load(
         IQueryable<EquityIssuer> issuers,
         IQueryable<FundSeries> series,
         IReadOnlyCollection<Guid> issuerIds,
         CancellationToken cancellationToken
+    ) => Load(issuers, series, issuerIds, cancellationToken, includeFormerReferenceListings: false);
+
+    internal static async Task<FundSecurities> Load(
+        IQueryable<EquityIssuer> issuers,
+        IQueryable<FundSeries> series,
+        IReadOnlyCollection<Guid> issuerIds,
+        CancellationToken cancellationToken,
+        bool includeFormerReferenceListings
     )
     {
         if (issuerIds != null && issuerIds.Count == 0)
@@ -65,11 +73,18 @@ public sealed class FundSecurities
                         listing.Ticker,
                         listing.MarketCountryCode,
                         listing.IsReferenceListed,
+                        listing.WasReferenceListed,
                         IsPresentation = UsEquityDirectory.MainLine(issuer).Id == listing.Id,
                     })
                 )
             )
-            .Where(listing => listing.MarketCountryCode == "US" && listing.IsReferenceListed)
+            .Where(listing =>
+                listing.MarketCountryCode == "US"
+                && (
+                    listing.IsReferenceListed
+                    || includeFormerReferenceListings && listing.WasReferenceListed
+                )
+            )
             .ToListAsync(cancellationToken);
         var exchangeTraded = new List<HolderSecurityKey>();
         var fundIssuers = new HashSet<Guid>();

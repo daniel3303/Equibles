@@ -82,6 +82,6 @@ public class FundOverlapCalculatorBuildStockRowMinValueTests
         );
         var paramType = method.GetParameters()[0].ParameterType;
         var fund = Activator.CreateInstance(paramType, holder, holdings);
-        return method.Invoke(null, [fund]);
+        return method.Invoke(null, [fund, true]);
     }
 }
