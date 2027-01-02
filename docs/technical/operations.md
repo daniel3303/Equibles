@@ -45,6 +45,7 @@ Running and maintaining a self-hosted Equibles deployment. Configuration catalog
 | `ClassDistributionReview__Enabled` | `false` | Set `ClassDistributionReview__Enabled=true` in `.env` to check up to eight payments against SEC filings after a successful daily year-end refresh for departed filers. The worker can reclassify confirmed payments as shares. A missing or invalid value leaves the review off. Profile and year-end refreshes continue either way. |
 | `PrintedMoneyScaleCheck__Enabled` | `true` | The worker records whether the units European reports print agree with the scale of their money tags. It reads stored reports only and changes no figure. Set it to `false` to turn the check off. |
 | `PrintedMoneyScaleCheck__PerShareEnabled` | `false` | Opt into recording printed per-share observations in the same worker and batch budget. Requires the money check to be enabled. It changes no reported amount. |
+| `Sec__MaxResponseMegabytes` | `256` | Ceiling on a buffered SEC EDGAR response, in MiB. A missing, invalid, or non-positive value keeps 256. Lower it on memory-constrained hosts so a runaway response cannot exhaust the process. |
 
 ## Per-scraper tuning
 

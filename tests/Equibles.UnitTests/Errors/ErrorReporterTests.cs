@@ -222,4 +222,23 @@ public class ErrorReporterTests
 
         await act.Should().NotThrowAsync();
     }
+
+    [Fact]
+    public async Task Report_ExceptionToStringThrowsOutOfMemory_DoesNotEscape()
+    {
+        var scopeFactory = Substitute.For<IServiceScopeFactory>();
+        scopeFactory
+            .CreateScope()
+            .Returns(_ => throw new InvalidOperationException("scope unavailable"));
+        var sut = new ErrorReporter(scopeFactory, Substitute.For<ILogger<ErrorReporter>>());
+
+        var act = () => sut.Report(ErrorSource.Other, "Ctx", new ThrowsOnToStringException());
+
+        await act.Should().NotThrowAsync();
+    }
+
+    private sealed class ThrowsOnToStringException : Exception
+    {
+        public override string ToString() => throw new OutOfMemoryException();
+    }
 }

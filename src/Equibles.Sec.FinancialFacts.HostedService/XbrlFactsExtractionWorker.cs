@@ -1,3 +1,4 @@
+using Equibles.Core.Exceptions;
 using Equibles.Data;
 using Equibles.Errors.BusinessLogic;
 using Equibles.Errors.Data.Models;
@@ -392,6 +393,18 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
                 }
                 // Per-document fault isolation: count the attempt and keep the
                 // cycle going for the rest of the batch.
+                catch (Exception ex) when (ExceptionChain.ContainsOutOfMemory(ex))
+                {
+                    // The pre-claim already recorded +1. FailAttempt would count it again, and
+                    // continuing the batch would spend attempts on documents that never ran.
+                    Logger.LogError(
+                        ex,
+                        "Out of memory extracting dimensional facts for document {DocumentId} ({Accession}).",
+                        document.Id,
+                        document.AccessionNumber
+                    );
+                    throw;
+                }
                 catch (Exception ex)
                 {
                     // A refusal is reported once: the report is not read again until the parser changes.

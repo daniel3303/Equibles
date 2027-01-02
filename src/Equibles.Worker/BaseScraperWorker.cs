@@ -326,40 +326,54 @@ public abstract class BaseScraperWorker : BackgroundService
                     // A cancellation must not consume the once-per-streak flag: ErrorReporter
                     // drops OperationCanceledException by type, so "reporting" it would write
                     // nothing yet still mask a later genuine fault in the same streak.
-                    if (
-                        _consecutiveFailures >= ErrorReportThreshold
-                        && !_errorReportedForStreak
-                        && ex is not OperationCanceledException
-                    )
+                    try
                     {
-                        _errorReportedForStreak = true;
-                        Logger.LogCritical(ex, "Critical error in {Worker}", WorkerName);
-                        // ErrorReporter publishes its own ScraperActivity with the same
-                        // source + the error message, so the activity feed gets a row
-                        // without double-emitting here.
-                        await ErrorReporter.Report(ErrorSource, $"{WorkerName}.DoWork", ex);
+                        if (
+                            _consecutiveFailures >= ErrorReportThreshold
+                            && !_errorReportedForStreak
+                            && ex is not OperationCanceledException
+                        )
+                        {
+                            _errorReportedForStreak = true;
+                            Logger.LogCritical(ex, "Critical error in {Worker}", WorkerName);
+                            // ErrorReporter publishes its own ScraperActivity with the same
+                            // source + the error message, so the activity feed gets a row
+                            // without double-emitting here.
+                            await ErrorReporter.Report(ErrorSource, $"{WorkerName}.DoWork", ex);
+                        }
+                        else
+                        {
+                            Logger.LogWarning(
+                                ex,
+                                "{Worker} cycle faulted ({Failures} in a row; reports at {Threshold})",
+                                WorkerName,
+                                _consecutiveFailures,
+                                ErrorReportThreshold
+                            );
+                        }
                     }
-                    else
+                    catch (Exception)
                     {
-                        Logger.LogWarning(
-                            ex,
-                            "{Worker} cycle faulted ({Failures} in a row; reports at {Threshold})",
-                            WorkerName,
-                            _consecutiveFailures,
-                            ErrorReportThreshold
-                        );
+                        // A secondary failure while logging or reporting must not skip backoff.
                     }
                 }
 
                 if (faulted)
                 {
                     interval = ErrorBackoff();
-                    Logger.LogWarning(
-                        "{Worker} cycle failed ({Failures} in a row); backing off {Interval} before retry",
-                        WorkerName,
-                        _consecutiveFailures,
-                        FormatInterval(interval)
-                    );
+                    try
+                    {
+                        Logger.LogWarning(
+                            "{Worker} cycle failed ({Failures} in a row); backing off {Interval} before retry",
+                            WorkerName,
+                            _consecutiveFailures,
+                            FormatInterval(interval)
+                        );
+                    }
+                    catch (Exception)
+                    {
+                        // Logging the backoff must not skip the wait itself.
+                    }
                     await PublishActivity(
                         ScraperActivitySeverity.Warn,
                         $"cycle failed, retrying in {FormatInterval(interval)}",

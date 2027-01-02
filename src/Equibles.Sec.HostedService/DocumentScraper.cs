@@ -7,6 +7,7 @@ using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.Core.Configuration;
 using Equibles.Core.Contracts;
+using Equibles.Core.Exceptions;
 using Equibles.Errors.BusinessLogic;
 using Equibles.Errors.Data.Models;
 using Equibles.Integrations.Sec;
@@ -200,7 +201,7 @@ public class DocumentScraper : IDocumentScraper
             _archiveSignal?.BeginDiscovery();
             throw;
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!ExceptionChain.ContainsOutOfMemory(ex))
         {
             // Nothing archived may run on a cycle that failed; the next complete one opens it again.
             _archiveSignal?.BeginDiscovery();
@@ -941,7 +942,7 @@ public class DocumentScraper : IDocumentScraper
         {
             throw;
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!ExceptionChain.ContainsOutOfMemory(ex))
         {
             MarkDepartedPassUnread();
             var ticker =
@@ -1173,7 +1174,7 @@ public class DocumentScraper : IDocumentScraper
         {
             throw;
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!ExceptionChain.ContainsOutOfMemory(ex))
         {
             MarkDepartedPassUnread();
             _logger.LogError(
@@ -1442,6 +1443,22 @@ public class DocumentScraper : IDocumentScraper
                 new DeferredFiling(company, filing, documentType, RequiredFilerCik(company))
             );
         }
+        catch (SecResponseTooLargeException ex)
+        {
+            _logger.LogWarning(
+                ex,
+                "SEC response exceeded the {LimitBytes} byte buffer for filing {AccessionNumber} CIK {Cik}",
+                ex.LimitBytes,
+                filing.AccessionNumber,
+                filing.Cik ?? company.Cik
+            );
+            RecordError(
+                result,
+                $"Filing {(company.Presentation?.Listing?.Ticker ?? company.Cik)}/{filing.AccessionNumber}",
+                ex
+            );
+            await RecordFilingIngestFailure(company, filing, ex);
+        }
         catch (HttpRequestException ex)
         {
             // The lists are cached, so an outage that starts mid-pass shows only here. A filing EDGAR
@@ -1462,6 +1479,16 @@ public class DocumentScraper : IDocumentScraper
         }
         catch (OperationCanceledException) when (IsStopping())
         {
+            throw;
+        }
+        catch (Exception ex) when (ExceptionChain.ContainsOutOfMemory(ex))
+        {
+            _logger.LogError(
+                ex,
+                "Out of memory processing filing {AccessionNumber} CIK {Cik}",
+                filing.AccessionNumber,
+                filing.Cik ?? company.Cik
+            );
             throw;
         }
         catch (Exception ex)
@@ -1534,7 +1561,7 @@ public class DocumentScraper : IDocumentScraper
             {
                 throw;
             }
-            catch (Exception ex)
+            catch (Exception ex) when (!ExceptionChain.ContainsOutOfMemory(ex))
             {
                 _logger.LogWarning(
                     ex,
@@ -1973,6 +2000,8 @@ public class DocumentScraper : IDocumentScraper
                     // Retrying a shutdown cancellation would only hold teardown for the backoff.
                     ShouldHandle = new PredicateBuilder().Handle<Exception>(exception =>
                         !(exception is OperationCanceledException && IsStopping())
+                        && exception is not SecResponseTooLargeException
+                        && !ExceptionChain.ContainsOutOfMemory(exception)
                     ),
                     BackoffType = DelayBackoffType.Exponential,
                     UseJitter = true,

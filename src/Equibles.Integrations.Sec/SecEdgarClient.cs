@@ -42,6 +42,7 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
     // Configurable via Sec:RateLimitPauseSeconds (default 600); tests set 0 to stay fast.
     private static readonly TimeSpan DefaultRateLimitPause = TimeSpan.FromMinutes(10);
     private readonly TimeSpan _rateLimitPause;
+    private readonly long _maxResponseContentBufferSize;
 
     private readonly RateLimiter _rateLimiter = SharedRateLimiter;
     private readonly HttpClient _httpClient;
@@ -103,6 +104,10 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
         }
 
         _httpClient.Timeout = TimeSpan.FromMinutes(2);
+        // ResponseContentRead keeps HttpClient.Timeout and mid-body retries covering the body.
+        // The buffer ceiling stops a runaway SEC response from exhausting the process.
+        _maxResponseContentBufferSize = ReadMaxResponseBytes(configuration);
+        _httpClient.MaxResponseContentBufferSize = _maxResponseContentBufferSize;
 
         var pauseSeconds = configuration["Sec:RateLimitPauseSeconds"];
         _rateLimitPause =
@@ -1409,6 +1414,11 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
                     cancellationToken
                 );
             }
+            catch (HttpRequestException ex) when (IsResponseBufferLimit(ex))
+            {
+                throw ex as SecResponseTooLargeException
+                    ?? new SecResponseTooLargeException(url, _maxResponseContentBufferSize, ex);
+            }
             catch (HttpRequestException ex)
                 when (IsTransientNetworkError(ex) && attempt < MaxRetries)
             {
@@ -1603,7 +1613,23 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
     // DNS resolution, socket and TLS handshake failures are transient connectivity problems,
     // not defects — they are retried, never recorded as dashboard errors.
     private static bool IsTransientNetworkError(HttpRequestException exception) =>
-        exception.InnerException is SocketException or IOException or AuthenticationException;
+        exception is not SecResponseTooLargeException
+        && exception.HttpRequestError != HttpRequestError.ConfigurationLimitExceeded
+        && exception.InnerException is SocketException or IOException or AuthenticationException;
+
+    private static bool IsResponseBufferLimit(HttpRequestException exception) =>
+        exception is SecResponseTooLargeException
+        || exception.HttpRequestError == HttpRequestError.ConfigurationLimitExceeded
+        || (
+            exception.Message != null
+            && exception.Message.Contains("maximum buffer size", StringComparison.OrdinalIgnoreCase)
+        );
+
+    // Positive integer MiB; anything else keeps the 256 MiB default.
+    private static long ReadMaxResponseBytes(IConfiguration configuration) =>
+        int.TryParse(configuration["Sec:MaxResponseMegabytes"], out var megabytes) && megabytes > 0
+            ? megabytes * 1024L * 1024L
+            : 256L * 1024 * 1024;
 
     // SEC's rate-limit response is an HTML page titled "Request Rate Threshold
     // Exceeded" served with a 403 (not a 429). Detect it by body so throttling
