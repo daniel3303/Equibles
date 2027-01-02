@@ -617,9 +617,7 @@ public partial class CoRegistrantFiguresTests(ParadeDbFixture fixture) : IAsyncL
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task ParentsNegatedAndWithheldShareFigures_LeaveTheSubsidiaryForGood(
-        bool ownCopy
-    )
+    public async Task ParentsNegatedAndWithheldShareFigures_LeaveTheSubsidiaryForGood(bool ownCopy)
     {
         var (parent, subsidiary) = await SeedCompanies();
         await Import(subsidiary, ParentShareFigures());
