@@ -13,6 +13,63 @@ public class EquityPresentationRuleTests
     private static readonly IReadOnlyDictionary<string, string> Currencies =
         EquityMarketCatalog.MarketCurrencies;
 
+    [Theory]
+    [InlineData("CA", "NEOE", "SONY", EquitySecurityKind.DepositaryReceipt, false)]
+    [InlineData("CA", "NEOE", "SHARE", EquitySecurityKind.OrdinaryShare, true)]
+    [InlineData("US", "XNYS", "SONY", EquitySecurityKind.DepositaryReceipt, true)]
+    [InlineData("NL", "XAMS", "ABN", EquitySecurityKind.DepositaryReceipt, true)]
+    [InlineData("QY", "OTCM", "RHHBY", EquitySecurityKind.DepositaryReceipt, false)]
+    public void IsEligible_DependsOnBothTheVenueAndSecurityKind(
+        string country,
+        string mic,
+        string ticker,
+        EquitySecurityKind kind,
+        bool expected
+    )
+    {
+        var line = Line(Issuer(), null, country, mic, ticker);
+        line.Security.SecurityType = kind;
+
+        EquityPresentationRule
+            .IsEligible(line.Security, line, MilanAfterHours)
+            .Should()
+            .Be(expected);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Replacement_HomeLineWithdrawn_CanadianReceiptCannotTakeOver(bool anotherShareLine)
+    {
+        var issuer = Issuer();
+        var home = Line(issuer, "JP3435000009", "JP", "XTKS", "6758", active: false);
+        home.Security.SecurityType = EquitySecurityKind.OrdinaryShare;
+        var receipt = Line(issuer, "CA83572B1094", "CA", "NEOE", "SONY");
+        receipt.Security.SecurityType = EquitySecurityKind.DepositaryReceipt;
+        receipt.ListedOn = new DateOnly(2021, 1, 1);
+        var share = anotherShareLine ? Line(home.Security, "JP", "XNGO", "6758") : null;
+        Present(issuer, home);
+
+        EquityPresentationRule.Replacement(issuer, MilanAfterHours).Should().BeSameAs(share);
+    }
+
+    [Fact]
+    public void Busier_CanadianReceiptCannotTakeOverFromAnOrdinaryShare()
+    {
+        var issuer = Issuer();
+        var share = Line(issuer, null, "CA", "XTSE", "SHARE", currency: "CAD");
+        share.Security.SecurityType = EquitySecurityKind.OrdinaryShare;
+        var receipt = Line(issuer, "CA83572B1094", "CA", "NEOE", "SONY", currency: "CAD");
+        receipt.Security.SecurityType = EquitySecurityKind.DepositaryReceipt;
+        Present(issuer, share);
+        var activity = Activity((share, Today, 1), (receipt, Today, 1_000));
+
+        EquityPresentationRule
+            .Busier(issuer, activity, MilanAfterHours, Today, Currencies)
+            .Should()
+            .BeNull();
+    }
+
     [Fact]
     public void Replacement_WithdrawnLineBesideANewIsin_MovesToTheNewShare()
     {
