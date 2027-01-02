@@ -127,7 +127,7 @@ public partial class HybridChunkSearcher
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(TimeSpan.FromSeconds(OneDocumentReadTimeoutSeconds));
         return await _chunkRepository
-            .GetAll()
+            .GetVisibleChunks()
             .Where(chunk => chunk.DocumentId == documentId)
             .OrderBy(chunk => chunk.Index)
             .Take(OneDocumentPassageLimit + 1)

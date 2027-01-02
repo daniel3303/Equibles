@@ -29,7 +29,8 @@ internal static class ChunkRankedScope
         int budgetSeconds,
         ChunkRankedProgress progress,
         int maximumCandidateCount,
-        CancellationToken token
+        CancellationToken token,
+        IDocumentReadVisibility visibility
     )
     {
         // A retried scan starts over, so it must not report an earlier attempt's round.
@@ -37,10 +38,13 @@ internal static class ChunkRankedScope
         if (maxResults <= 0)
             return [];
         var ranked = matching.OrderByDescending(chunk => EF.Functions.Score(chunk.Id));
-        if (fund == null && ticker == null && startDate == null && endDate == null)
+        var hasParentScope = fund != null || ticker != null || startDate != null || endDate != null;
+        if (!hasParentScope && visibility == null)
             return await ranked.Take(maxResults).ToListAsync(token);
 
-        var scoped = ParentScope(context, fund, ticker, startDate, endDate);
+        var scoped = hasParentScope
+            ? ParentScope(context, fund, ticker, startDate, endDate, visibility)
+            : ChunkRepository.FilterVisible(context.Set<Chunk>(), context, visibility);
         var limit = Math.Max(InitialCandidateCount, maxResults);
         var ceiling = Math.Max(maximumCandidateCount, maxResults);
         var rereads = 0;
@@ -114,10 +118,13 @@ internal static class ChunkRankedScope
         FundPassageScope fund,
         string ticker,
         DateOnly? startDate,
-        DateOnly? endDate
+        DateOnly? endDate,
+        IDocumentReadVisibility visibility
     )
     {
         IQueryable<Document> documents = context.Set<Document>();
+        if (visibility != null)
+            documents = visibility.Apply(documents);
         if (ticker != null)
             documents = documents.ForListingSymbol(ticker, context);
         if (startDate is { } start)
