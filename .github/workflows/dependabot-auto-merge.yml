@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   auto-merge:
-    if: github.event.pull_request.user.login == 'dependabot[bot]' && github.repository == 'daniel3303/Equibles'
+    if: github.event.pull_request.user.login == 'dependabot[bot]' && github.repository == 'equibles/Equibles'
     runs-on: ubuntu-latest
     steps:
       - name: Read what the update changes
