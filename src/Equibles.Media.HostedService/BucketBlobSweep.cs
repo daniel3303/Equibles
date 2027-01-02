@@ -26,6 +26,9 @@ namespace Equibles.Media.HostedService;
 ///   3. Reconciliation: the same listing diffs one seventh of the shard space against the
 ///      database and trashes unreferenced blobs past the grace window.
 ///
+/// A deletion queued inside the grace window keeps a live blob from being trashed by either
+/// stage, but never restores a trashed one (<see cref="BlobDeletionGuard"/>).
+///
 /// Nothing here removes bytes for good, and the sweep refuses to run on a bucket that keeps no
 /// versions. Progress is saved in the bucket, so a restarted worker resumes after the last key
 /// it finished.
@@ -54,6 +57,9 @@ internal partial class BucketBlobSweep
     private readonly int _graceHours;
     private readonly TimeSpan _checkpointInterval;
     private readonly ILogger _logger;
+
+    // The first check of this run's listing that got no answer on whether a blob may be trashed.
+    private Exception _undecidedFailure;
 
     public BucketBlobSweep(
         IObjectStore objects,
@@ -114,14 +120,17 @@ internal partial class BucketBlobSweep
         }
 
         var now = DateTime.UtcNow;
+        var graceCutoff = now.AddHours(-_graceHours);
+        var guard = new BlobDeletionGuard(dbContext, checkers, graceCutoff);
+        _undecidedFailure = null;
         var queued = 0;
         var restored = 0;
         Exception queueFailure = null;
         try
         {
-            (queued, restored) = await SweepQueue(dbContext, checkers, now, cancellationToken);
+            (queued, restored) = await SweepQueue(dbContext, guard, graceCutoff, cancellationToken);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (!IsShutdown(ex, cancellationToken))
         {
             // The listing below is what restores a trashed blob a row names, and the bucket
             // expires trashed blobs on its own clock: a queue that cannot be worked must not
@@ -173,9 +182,9 @@ internal partial class BucketBlobSweep
         try
         {
             (reconciled, listRestored) = await SweepListing(
-                checkers,
+                guard,
                 state,
-                now,
+                graceCutoff,
                 cancellationToken
             );
         }
@@ -198,6 +207,14 @@ internal partial class BucketBlobSweep
             );
         }
 
+        if (_undecidedFailure != null)
+        {
+            throw new InvalidOperationException(
+                "The blob sweep's listing finished, but it kept blobs it could not check against the database.",
+                _undecidedFailure
+            );
+        }
+
         _logger.LogInformation(
             "Blob sweep done: {Trashed} queued blob(s) trashed, {Reconciled} reconciled "
                 + "blob(s) trashed, {Restored} restored",
@@ -210,15 +227,14 @@ internal partial class BucketBlobSweep
 
     private async Task<(int Trashed, int Restored)> SweepQueue(
         EquiblesFinancialDbContext dbContext,
-        IReadOnlyList<IBlobReferenceChecker> checkers,
-        DateTime now,
+        BlobDeletionGuard guard,
+        DateTime graceCutoff,
         CancellationToken cancellationToken
     )
     {
-        var cutoff = now.AddHours(-_graceHours);
         var due = await dbContext
             .Set<PendingBlobDeletion>()
-            .Where(p => p.QueuedAt < cutoff)
+            .Where(p => p.QueuedAt < graceCutoff)
             .ToListAsync(cancellationToken);
         var trashed = 0;
         var restored = 0;
@@ -226,7 +242,7 @@ internal partial class BucketBlobSweep
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            if (!await IsReferencedByAny(checkers, group.Key, cancellationToken))
+            if (!await guard.IsProtected(group.Key, cancellationToken))
             {
                 foreach (var key in group.Select(p => p.RelativePath).Distinct())
                 {
@@ -246,7 +262,13 @@ internal partial class BucketBlobSweep
                         continue;
                     }
 
-                    if (await TrashUnlessReferenced(checkers, key, group.Key, cancellationToken))
+                    if (
+                        await TrashUnlessProtected(
+                            key,
+                            () => guard.IsProtected(group.Key, cancellationToken),
+                            cancellationToken
+                        )
+                    )
                     {
                         trashed++;
                     }
@@ -257,7 +279,12 @@ internal partial class BucketBlobSweep
                 }
             }
 
-            dbContext.RemoveRange(group);
+            // A newer entry for the same bytes decides when they go. The expired ones wait for it:
+            // each may name a path of another tier that the newer one does not.
+            if (!await guard.IsInGrace(group.Key, cancellationToken))
+            {
+                dbContext.RemoveRange(group);
+            }
         }
 
         await dbContext.SaveChangesAsync(cancellationToken);
@@ -265,13 +292,12 @@ internal partial class BucketBlobSweep
     }
 
     private async Task<(int Trashed, int Restored)> SweepListing(
-        IReadOnlyList<IBlobReferenceChecker> checkers,
+        BlobDeletionGuard guard,
         BlobSweepState state,
-        DateTime now,
+        DateTime graceCutoff,
         CancellationToken cancellationToken
     )
     {
-        var graceCutoff = now.AddHours(-_graceHours);
         var slot = state.Run.Slot;
         var trashed = 0;
         var restored = 0;
@@ -281,11 +307,7 @@ internal partial class BucketBlobSweep
 
         async Task Settle()
         {
-            var (chunkTrashed, chunkRestored) = await SweepChunk(
-                checkers,
-                chunk,
-                cancellationToken
-            );
+            var (chunkTrashed, chunkRestored) = await SweepChunk(guard, chunk, cancellationToken);
             trashed += chunkTrashed;
             restored += chunkRestored;
             chunk.Clear();
@@ -341,7 +363,7 @@ internal partial class BucketBlobSweep
     }
 
     private async Task<(int Trashed, int Restored)> SweepChunk(
-        IReadOnlyList<IBlobReferenceChecker> checkers,
+        BlobDeletionGuard guard,
         IReadOnlyList<(StoredObject Entry, string Hash)> chunk,
         CancellationToken cancellationToken
     )
@@ -351,28 +373,49 @@ internal partial class BucketBlobSweep
             return (0, 0);
         }
 
-        var referenced = new HashSet<string>(StringComparer.Ordinal);
-        var hashes = chunk.Select(c => c.Hash).Distinct().ToList();
-        foreach (var checker in checkers)
+        var referenced = await guard.GetReferenced(
+            chunk.Select(c => c.Hash).Distinct().ToList(),
+            cancellationToken
+        );
+        var restored = 0;
+        foreach (var (entry, hash) in chunk.Where(c => c.Entry.Trashed))
         {
-            referenced.UnionWith(await checker.GetReferenced(hashes, cancellationToken));
+            cancellationToken.ThrowIfCancellationRequested();
+            if (referenced.Contains(hash) && await Restore(entry.Key, cancellationToken))
+            {
+                restored++;
+            }
+        }
+
+        var unreferenced = chunk
+            .Where(c => !c.Entry.Trashed && !referenced.Contains(c.Hash))
+            .ToList();
+        HashSet<string> inGrace;
+        try
+        {
+            inGrace = await guard.GetInGrace(
+                unreferenced.Select(c => c.Hash).Distinct().ToList(),
+                cancellationToken
+            );
+        }
+        catch (Exception ex) when (!IsShutdown(ex, cancellationToken))
+        {
+            NoteUndecided(ex);
+            return (0, restored);
         }
 
         var trashed = 0;
-        var restored = 0;
-        foreach (var (entry, hash) in chunk)
+        foreach (var (entry, hash) in unreferenced.Where(c => !inGrace.Contains(c.Hash)))
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (entry.Trashed)
-            {
-                if (referenced.Contains(hash) && await Restore(entry.Key, cancellationToken))
-                {
-                    restored++;
-                }
-            }
-            else if (
-                !referenced.Contains(hash)
-                && await TrashUnlessReferenced(checkers, entry.Key, hash, cancellationToken)
+            // A batch takes a while to settle, so its answer may be old by now.
+            if (
+                !await IsProtectedOrUndecided(guard, hash, cancellationToken)
+                && await TrashUnlessProtected(
+                    entry.Key,
+                    () => IsProtectedOrUndecided(guard, hash, cancellationToken),
+                    cancellationToken
+                )
             )
             {
                 trashed++;
@@ -382,36 +425,81 @@ internal partial class BucketBlobSweep
         return (trashed, restored);
     }
 
-    // A row may commit between the reference check and the removal (an identical save that saw
-    // the object and so uploaded nothing). The removal makes later saves upload afresh; the
-    // re-check restores the blob for the save that raced it. True when the blob stayed trashed.
-    private async Task<bool> TrashUnlessReferenced(
-        IReadOnlyList<IBlobReferenceChecker> checkers,
-        string key,
+    // The listing is what restores a trashed blob a row names, so a check that gets no answer
+    // keeps its blob and lets the listing go on; the failure is thrown once it has finished.
+    private async Task<bool> IsProtectedOrUndecided(
+        BlobDeletionGuard guard,
         string hash,
         CancellationToken cancellationToken
     )
     {
-        await _objects.Trash(key, cancellationToken);
-        if (!await IsReferencedByAny(checkers, hash, cancellationToken))
+        try
         {
+            return await guard.IsProtected(hash, cancellationToken);
+        }
+        catch (Exception ex) when (!IsShutdown(ex, cancellationToken))
+        {
+            NoteUndecided(ex);
             return true;
         }
+    }
 
-        await Restore(key, cancellationToken);
-        return false;
+    // A lookup that times out also throws OperationCanceledException; only the sweep's own stop
+    // may end the restores early.
+    private static bool IsShutdown(Exception ex, CancellationToken cancellationToken) =>
+        ex is OperationCanceledException && cancellationToken.IsCancellationRequested;
+
+    private void NoteUndecided(Exception ex)
+    {
+        if (_undecidedFailure != null)
+        {
+            return;
+        }
+
+        _undecidedFailure = ex;
+        _logger.LogError(
+            ex,
+            "The blob sweep could not check whether a blob may be trashed; it keeps every such blob and goes on restoring what rows name"
+        );
+    }
+
+    // A row, or a row and its queued deletion, may commit between the check and the removal (an
+    // identical save that saw the object and so uploaded nothing). The removal makes later saves
+    // upload afresh; the re-check restores the blob for the save that raced it, and so does a
+    // re-check that fails or is stopped. True when the blob stayed trashed.
+    private async Task<bool> TrashUnlessProtected(
+        string key,
+        Func<Task<bool>> isProtected,
+        CancellationToken cancellationToken
+    )
+    {
+        await _objects.Trash(key, cancellationToken);
+        var keep = true;
+        try
+        {
+            keep = await isProtected();
+        }
+        finally
+        {
+            if (keep)
+            {
+                await Restore(key, CancellationToken.None);
+            }
+        }
+
+        return !keep;
     }
 
     private async Task<bool> Restore(string key, CancellationToken cancellationToken)
     {
         if (await _objects.Restore(key, cancellationToken))
         {
-            _logger.LogInformation("Restored re-referenced blob {Key}", key);
+            _logger.LogInformation("Restored blob {Key}", key);
             return true;
         }
 
         _logger.LogError(
-            "Blob {Key} is named by a row but the bucket holds no version of it to restore",
+            "Blob {Key} must be kept but the bucket holds no version of it to restore",
             key
         );
         return false;
@@ -443,23 +531,6 @@ internal partial class BucketBlobSweep
             && match.Groups[3].Value == match.Groups[6].Value
             ? ContentAddressedPath.HashPrefix + match.Groups[4].Value
             : null;
-    }
-
-    private static async Task<bool> IsReferencedByAny(
-        IReadOnlyList<IBlobReferenceChecker> checkers,
-        string contentHash,
-        CancellationToken cancellationToken
-    )
-    {
-        foreach (var checker in checkers)
-        {
-            if (await checker.IsReferenced(contentHash, cancellationToken))
-            {
-                return true;
-            }
-        }
-
-        return false;
     }
 
     // An interrupted run keeps the position it reached; the stop that interrupted it must not
