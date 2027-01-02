@@ -38,10 +38,20 @@ using Equibles.Sec.FinancialFacts.Repositories.Extensions;
 using Equibles.Sec.HostedService.Configuration;
 using Equibles.Sec.HostedService.Extensions;
 using Equibles.Worker.Host;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Serilog;
 using Serilog.Events;
 
 var builder = WorkerHostBuilder.Create(args);
+
+// Register the heartbeat first so it starts before the scraper hosted services and
+// keeps writing while the thread pool is free. The container health probe reads it.
+builder.Services.Configure<WorkerHeartbeatOptions>(
+    builder.Configuration.GetSection(WorkerHeartbeatOptions.SectionName)
+);
+builder.Services.TryAddSingleton(TimeProvider.System);
+builder.Services.AddSingleton<IGcPauseDuration, RuntimeGcPauseDuration>();
+builder.Services.AddHostedService<WorkerHeartbeatService>();
 
 builder.Services.AddSerilog(config =>
 {

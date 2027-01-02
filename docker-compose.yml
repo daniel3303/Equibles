@@ -30,6 +30,7 @@ services:
       POSTGRES_DB: equibles
     volumes:
       - db-data:/var/lib/postgresql
+    restart: unless-stopped
     healthcheck:
       # -h localhost forces a TCP probe. Without it, pg_isready hits the Unix
       # socket and reports healthy during ParadeDB's init phase — before the
@@ -47,6 +48,7 @@ services:
       dockerfile: src/Equibles.Mcp.Server/Dockerfile
     ports:
       - "8081:8080"
+    restart: unless-stopped
     environment:
       <<: *embedding-environment
       ConnectionStrings__DefaultConnection: "Host=db;Database=equibles;Username=postgres;Password=postgres"
@@ -112,6 +114,7 @@ services:
       Worker__MinSyncDate: ${Worker__MinSyncDate:-}
     volumes:
       - web-keys:/app/keys
+    restart: unless-stopped
     # The probe itself comes from the image, whose start period also covers installs where web
     # migrates. Here it only covers the start of the portal.
     healthcheck:
@@ -126,6 +129,12 @@ services:
     build:
       context: .
       dockerfile: src/Equibles.Worker.Host/Dockerfile
+    # init reaps children and makes the worker a non-PID-1 process, so the image
+    # health probe can SIGKILL a stalled worker. unless-stopped brings it back
+    # after that kill and after a host reboot; on-failure would miss a hosted
+    # service that stops the process with exit code 0.
+    init: true
+    restart: unless-stopped
     env_file:
       - path: .env
         required: false
