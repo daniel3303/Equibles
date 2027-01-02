@@ -39,7 +39,7 @@ public sealed class WorkerHeartbeatService : BackgroundService
         _lastBeatAt = _timeProvider.GetUtcNow();
         WriteHeartbeat();
 
-        using var timer = new PeriodicTimer(_options.Interval, _timeProvider);
+        using var timer = new PeriodicTimer(ResolveInterval(_options.Interval), _timeProvider);
         try
         {
             while (await timer.WaitForNextTickAsync(stoppingToken))
@@ -51,6 +51,18 @@ public sealed class WorkerHeartbeatService : BackgroundService
         {
             // Host shutdown.
         }
+    }
+
+    // PeriodicTimer rejects a non-positive period and one longer than int.MaxValue ms.
+    // An invalid WorkerHeartbeat__Interval must not throw and stop the host.
+    private static TimeSpan ResolveInterval(TimeSpan interval)
+    {
+        if (interval <= TimeSpan.Zero || interval.TotalMilliseconds > int.MaxValue)
+        {
+            return TimeSpan.FromSeconds(15);
+        }
+
+        return interval;
     }
 
     private void Beat()

@@ -24,12 +24,46 @@ public class WorkerHealthcheckScriptTests : IDisposable
     public async Task Probe_MissingHeartbeatFile_ExitsUnhealthyAndNeverKills()
     {
         using var target = StartSleep();
+        File.WriteAllText(_state, $"{target.Id} 7 3\n");
 
         var result = await Probe(staleProbes: 1);
 
         result.ExitCode.Should().Be(1);
         target.HasExited.Should().BeFalse();
         File.Exists(_state).Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData("{0} 7 garbage")]
+    [InlineData("00 7")]
+    [InlineData("1 7")]
+    public async Task Probe_MalformedHeartbeat_ExitsUnhealthyClearsStateAndNeverKills(
+        string heartbeat
+    )
+    {
+        using var target = StartSleep();
+        File.WriteAllText(_heartbeat, string.Format(heartbeat, target.Id) + "\n");
+        File.WriteAllText(_state, $"{target.Id} 7 3\n");
+
+        var result = await Probe(staleProbes: 1);
+
+        result.ExitCode.Should().Be(1);
+        target.HasExited.Should().BeFalse();
+        File.Exists(_state).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task Probe_DecreasingCounter_ResetsUnchangedCountInsteadOfKilling()
+    {
+        using var target = StartSleep();
+        File.WriteAllText(_state, $"{target.Id} 100 19\n");
+        WriteHeartbeat(target.Id, 1);
+
+        var result = await Probe(staleProbes: 20);
+
+        result.ExitCode.Should().Be(0);
+        ReadState().Should().Be((target.Id, 1L, 0));
+        target.HasExited.Should().BeFalse();
     }
 
     [Fact]

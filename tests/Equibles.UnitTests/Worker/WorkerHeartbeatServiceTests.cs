@@ -53,8 +53,25 @@ public class WorkerHeartbeatServiceTests : IDisposable
 
         gcPause.Total = TimeSpan.FromSeconds(13);
         clock.Advance(TimeSpan.FromSeconds(15));
-        await Task.Delay(50);
+        await gcPause.WaitForSamples(2);
         ReadHeartbeat().Counter.Should().Be(1);
+
+        await service.StopAsync(CancellationToken.None);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    public async Task ExecuteAsync_NonPositiveInterval_FallsBackWithoutThrowing(int seconds)
+    {
+        var clock = new FakeTimeProvider();
+        var gcPause = new FakeGcPauseDuration();
+        using var service = CreateService(clock, gcPause, TimeSpan.FromSeconds(seconds));
+
+        var start = () => service.StartAsync(CancellationToken.None);
+        await start.Should().NotThrowAsync();
+        await WaitForCounter(1);
+        ReadHeartbeat().Pid.Should().Be(Environment.ProcessId);
 
         await service.StopAsync(CancellationToken.None);
     }
@@ -71,7 +88,7 @@ public class WorkerHeartbeatServiceTests : IDisposable
 
         gcPause.Total = TimeSpan.FromSeconds(13);
         clock.Advance(TimeSpan.FromSeconds(15));
-        await Task.Delay(50);
+        await gcPause.WaitForSamples(2);
         ReadHeartbeat().Counter.Should().Be(1);
 
         gcPause.Total = TimeSpan.FromSeconds(14);
@@ -92,11 +109,16 @@ public class WorkerHeartbeatServiceTests : IDisposable
 
     private WorkerHeartbeatService CreateService(
         FakeTimeProvider clock,
-        FakeGcPauseDuration gcPause
+        FakeGcPauseDuration gcPause,
+        TimeSpan? interval = null
     ) =>
         new(
             Options.Create(
-                new WorkerHeartbeatOptions { Interval = TimeSpan.FromSeconds(15), Path = _path }
+                new WorkerHeartbeatOptions
+                {
+                    Interval = interval ?? TimeSpan.FromSeconds(15),
+                    Path = _path,
+                }
             ),
             clock,
             gcPause,
@@ -127,8 +149,30 @@ public class WorkerHeartbeatServiceTests : IDisposable
 
     private sealed class FakeGcPauseDuration : IGcPauseDuration
     {
+        private int _samples;
+
         public TimeSpan Total { get; set; }
 
-        public TimeSpan GetTotalPauseDuration() => Total;
+        public TimeSpan GetTotalPauseDuration()
+        {
+            Interlocked.Increment(ref _samples);
+            return Total;
+        }
+
+        public async Task WaitForSamples(int samples)
+        {
+            var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+            while (DateTime.UtcNow < deadline)
+            {
+                if (Volatile.Read(ref _samples) >= samples)
+                {
+                    return;
+                }
+
+                await Task.Delay(10);
+            }
+
+            Volatile.Read(ref _samples).Should().BeGreaterThanOrEqualTo(samples);
+        }
     }
 }
