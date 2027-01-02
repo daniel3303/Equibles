@@ -107,17 +107,21 @@ public class FiscalCalendarEvidenceReader(
         bool? namesYearsForTheirEnd = null
     )
     {
-        var archivePeriodEnd = archived?.StatedReportingForDate;
-        if (archived != null && archivePeriodEnd == null)
+        DateOnly? archivePeriodEnd = null;
+        if (archived != null)
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            return new HistoricalFiscalCalendar(
-                [],
-                [],
-                currentMonth: null,
-                currentDay: null,
-                requiresHistoricalEvidence: true
-            );
+            archivePeriodEnd = archived.StatedReportingForDate;
+            if (archivePeriodEnd == null)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                return new HistoricalFiscalCalendar(
+                    [],
+                    [],
+                    currentMonth: null,
+                    currentDay: null,
+                    requiresHistoricalEvidence: true
+                );
+            }
         }
 
         using var scope = scopeFactory.CreateScope();
