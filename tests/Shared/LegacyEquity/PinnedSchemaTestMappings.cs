@@ -121,7 +121,9 @@ internal class PinnedSchemaTestMappings : IModuleConfiguration
         if (!HasReportedStatementOwnership)
         {
             builder.Entity<Document>().Ignore(document => document.ReportedStatementsOwnershipKey);
-            builder.Entity<ReportedFinancialStatement>().Ignore(statement => statement.OwnershipKey);
+            builder
+                .Entity<ReportedFinancialStatement>()
+                .Ignore(statement => statement.OwnershipKey);
         }
 
         // Added by 20261010015440_AddListingActivityConcentrationColumns.

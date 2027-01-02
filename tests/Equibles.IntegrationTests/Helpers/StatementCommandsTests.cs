@@ -55,7 +55,10 @@ public class StatementCommandsTests(ParadeDbFixture fixture)
                 statements.ToQueryString(),
                 statements.Where(s => facts.Any(f => f.DocumentId == s.DocumentId)).ToQueryString(),
                 // The readable rows and the held filings in one command, and the held ones alone.
-                statements.Select(s => s.DocumentId).Concat(held.Select(d => d.Id)).ToQueryString(),
+                statements
+                    .Select(s => s.DocumentId)
+                    .Concat(held.Select(d => d.Id))
+                    .ToQueryString(),
                 held.Select(d => d.Id).ToQueryString(),
                 new ReportedFinancialStatementRepository(db)
                     .GetOwnership(db.Set<Document>())

@@ -1904,10 +1904,7 @@ public partial class FinancialFactsToolsBankStatedTotalsTests(ParadeDbFixture fi
     {
         _commands.Texts.Clear();
         await read();
-        return (
-            _commands.Texts.Count,
-            _commands.Texts.Count(StatementCommands.LoadsStatements)
-        );
+        return (_commands.Texts.Count, _commands.Texts.Count(StatementCommands.LoadsStatements));
     }
 
     private async Task<EquityIssuer> Seed(
