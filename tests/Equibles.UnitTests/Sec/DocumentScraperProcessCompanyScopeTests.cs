@@ -150,7 +150,6 @@ public class DocumentScraperProcessCompanyScopeTests
             db,
             new DocumentScraperOptions
             {
-                UseEventDrivenDiscovery = false,
                 DocumentTypesToSync =
                 [
                     DocumentType.TenK,
@@ -184,7 +183,6 @@ public class DocumentScraperProcessCompanyScopeTests
             db,
             new DocumentScraperOptions
             {
-                UseEventDrivenDiscovery = false,
                 DocumentTypesToSync = [DocumentType.Other],
             }
         );
@@ -207,7 +205,6 @@ public class DocumentScraperProcessCompanyScopeTests
             db,
             new DocumentScraperOptions
             {
-                UseEventDrivenDiscovery = false,
                 DocumentTypesToSync = null,
             }
         );
@@ -228,7 +225,6 @@ public class DocumentScraperProcessCompanyScopeTests
             db,
             new DocumentScraperOptions
             {
-                UseEventDrivenDiscovery = false,
                 DocumentTypesToSync = [DocumentType.TenK],
             }
         );
@@ -263,7 +259,6 @@ public class DocumentScraperProcessCompanyScopeTests
             db,
             new DocumentScraperOptions
             {
-                UseEventDrivenDiscovery = false,
                 DocumentTypesToSync = [DocumentType.TenK],
             },
             companyRepository
@@ -303,7 +298,6 @@ public class DocumentScraperProcessCompanyScopeTests
             db,
             new DocumentScraperOptions
             {
-                UseEventDrivenDiscovery = false,
                 DocumentTypesToSync = [DocumentType.TenK],
             },
             hostLifetime: lifetime

@@ -978,7 +978,6 @@ public class DocumentScraperDepartedFilerTests
                 Options.Create(
                     new DocumentScraperOptions
                     {
-                        UseEventDrivenDiscovery = true,
                         DocumentTypesToSync = [DocumentType.TenK],
                         MaxDepartedFilerPassesPerCycle = 1,
                     }

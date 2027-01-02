@@ -31,6 +31,7 @@ namespace Equibles.UnitTests.Sec;
 /// poison-cohort mechanism), a due retry goes through again, and a successful
 /// ingest clears the row. Retries never stop — no filing is permanently lost.
 /// </summary>
+[Collection(CompanySyncThrottleCollection.Name)]
 public class DocumentScraperFilingTombstoneTests
 {
     private const string Accession = "0000320193-25-000001";
@@ -118,6 +119,7 @@ public class DocumentScraperFilingTombstoneTests
         services.AddScoped<EquityIssuerRepository>();
         services.AddScoped<DocumentRepository>();
         services.AddScoped<FailedFilingIngestRepository>();
+        services.AddScoped<CompanyFilingSyncStateRepository>();
         services.AddSingleton(Substitute.For<IBus>());
         services.AddScoped<EquityIdentityManager>();
         services.AddScoped<SecRegistrantProfileReader>();
@@ -141,15 +143,23 @@ public class DocumentScraperFilingTombstoneTests
             .BuildServiceProvider()
             .GetRequiredService<IServiceScopeFactory>();
 
+        var discovery = Substitute.For<IFilingDiscoveryService>();
+        discovery
+            .DiscoverCompaniesWithNewFilings(default, default)
+            .ReturnsForAnyArgs(new List<EquityIssuer>());
+        discovery
+            .DiscoverCompaniesFromRecentFeed(default, default)
+            .ReturnsForAnyArgs(new List<EquityIssuer>());
+
+        DocumentScraper.ResetCompanySyncThrottleForTests();
         return new DocumentScraper(
             scopeFactory,
             Substitute.For<ICompanySyncService>(),
-            Substitute.For<IFilingDiscoveryService>(),
+            discovery,
             new List<IFilingProcessor>(),
             Options.Create(
                 new DocumentScraperOptions
                 {
-                    UseEventDrivenDiscovery = false,
                     DocumentTypesToSync = [syncedType ?? DocumentType.TenK],
                 }
             ),
@@ -192,6 +202,10 @@ public class DocumentScraperFilingTombstoneTests
         static int ExistsCalls(IDocumentPersistenceService p) =>
             p.ReceivedCalls().Count(c => c.GetMethodInfo().Name == "Exists");
         var existsCallsAfterFirstCycle = ExistsCalls(persistence);
+
+        var stamp = await ctx.Set<CompanyFilingSyncState>().SingleAsync();
+        stamp.LastSyncedAt = DateTime.UtcNow.AddHours(-25);
+        await ctx.SaveChangesAsync();
 
         var secondCycle = await scraper.ScrapeDocuments();
 

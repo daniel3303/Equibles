@@ -32,6 +32,7 @@ using NSubstitute;
 
 namespace Equibles.UnitTests.Sec;
 
+[Collection(CompanySyncThrottleCollection.Name)]
 public class SecCallerShutdownCancellationTests
 {
     private static readonly TimeSpan Deadline = TimeSpan.FromSeconds(5);
@@ -216,6 +217,7 @@ public class SecCallerShutdownCancellationTests
     [Fact]
     public async Task DocumentScraper_CallerCancelledDuringCompanySyncWithoutHostLifetime_RethrowsWithoutReporting()
     {
+        DocumentScraper.ResetCompanySyncThrottleForTests();
         using var stopping = new CancellationTokenSource();
         var companySync = Substitute.For<ICompanySyncService>();
         companySync
@@ -236,25 +238,32 @@ public class SecCallerShutdownCancellationTests
             companySync,
             Substitute.For<IFilingDiscoveryService>(),
             Enumerable.Empty<IFilingProcessor>(),
-            Options.Create(new DocumentScraperOptions { UseEventDrivenDiscovery = false }),
+            Options.Create(new DocumentScraperOptions()),
             Options.Create(new WorkerOptions()),
             logger,
             errorReporter
         );
 
-        var act = () => sut.ScrapeDocuments(stopping.Token);
+        try
+        {
+            var act = () => sut.ScrapeDocuments(stopping.Token);
 
-        await act.Should().ThrowAsync<OperationCanceledException>();
-        errorScopeFactory.DidNotReceive().CreateScope();
-        logger
-            .DidNotReceive()
-            .Log(
-                LogLevel.Error,
-                Arg.Any<EventId>(),
-                Arg.Any<object>(),
-                Arg.Any<Exception?>(),
-                Arg.Any<Func<object, Exception?, string>>()
-            );
+            await act.Should().ThrowAsync<OperationCanceledException>();
+            errorScopeFactory.DidNotReceive().CreateScope();
+            logger
+                .DidNotReceive()
+                .Log(
+                    LogLevel.Error,
+                    Arg.Any<EventId>(),
+                    Arg.Any<object>(),
+                    Arg.Any<Exception?>(),
+                    Arg.Any<Func<object, Exception?, string>>()
+                );
+        }
+        finally
+        {
+            DocumentScraper.ResetCompanySyncThrottleForTests();
+        }
     }
 
     [Fact]
@@ -321,6 +330,7 @@ public class SecCallerShutdownCancellationTests
         services.AddScoped<EquityIssuerRepository>();
         services.AddScoped<DocumentRepository>();
         services.AddScoped<FailedFilingIngestRepository>();
+        services.AddScoped<CompanyFilingSyncStateRepository>();
         services.AddScoped(_ => new EquityIdentityManager(
             new EquityIssuerRepository(CreateDb(dbName, dbRoot)),
             Substitute.For<IBus>()
@@ -343,15 +353,22 @@ public class SecCallerShutdownCancellationTests
             Substitute.For<ILogger<ErrorReporter>>()
         );
         var logger = Substitute.For<ILogger<DocumentScraper>>();
+        var discovery = Substitute.For<IFilingDiscoveryService>();
+        discovery
+            .DiscoverCompaniesWithNewFilings(default, default)
+            .ReturnsForAnyArgs(new List<EquityIssuer>());
+        discovery
+            .DiscoverCompaniesFromRecentFeed(default, default)
+            .ReturnsForAnyArgs(new List<EquityIssuer>());
+        DocumentScraper.ResetCompanySyncThrottleForTests();
         var sut = new DocumentScraper(
             scopeFactory,
             Substitute.For<ICompanySyncService>(),
-            Substitute.For<IFilingDiscoveryService>(),
+            discovery,
             Enumerable.Empty<IFilingProcessor>(),
             Options.Create(
                 new DocumentScraperOptions
                 {
-                    UseEventDrivenDiscovery = false,
                     DocumentTypesToSync = [DocumentType.TenK],
                 }
             ),
@@ -361,28 +378,37 @@ public class SecCallerShutdownCancellationTests
             hostLifetime: lifetime
         );
 
-        var act = async () =>
+        try
         {
-            using var _ = WorkerLane.Enter(
-                typeof(SecCallerShutdownCancellationTests),
-                workerStopping.Token
-            );
-            await sut.ScrapeDocuments(CancellationToken.None);
-        };
+            var act = async () =>
+            {
+                using var _ = WorkerLane.Enter(
+                    typeof(SecCallerShutdownCancellationTests),
+                    workerStopping.Token
+                );
+                await sut.ScrapeDocuments(CancellationToken.None);
+            };
 
-        await act.Should().ThrowAsync<OperationCanceledException>();
-        hostStopping.IsCancellationRequested.Should().BeFalse();
-        await edgar.Received(1).GetDocumentContent(Arg.Any<FilingData>());
-        errorScopeFactory.DidNotReceive().CreateScope();
-        logger
-            .DidNotReceive()
-            .Log(
-                LogLevel.Error,
-                Arg.Any<EventId>(),
-                Arg.Any<object>(),
-                Arg.Any<Exception?>(),
-                Arg.Any<Func<object, Exception?, string>>()
-            );
+            await act.Should().ThrowAsync<OperationCanceledException>();
+            hostStopping.IsCancellationRequested.Should().BeFalse();
+            await edgar.Received(1).GetDocumentContent(Arg.Any<FilingData>());
+            errorScopeFactory.DidNotReceive().CreateScope();
+            logger
+                .DidNotReceive()
+                .Log(
+                    LogLevel.Error,
+                    Arg.Any<EventId>(),
+                    Arg.Any<object>(),
+                    Arg.Any<Exception?>(),
+                    Arg.Any<Func<object, Exception?, string>>()
+                );
+            await using var verify = CreateDb(dbName, dbRoot);
+            verify.Set<CompanyFilingSyncState>().Should().BeEmpty();
+        }
+        finally
+        {
+            DocumentScraper.ResetCompanySyncThrottleForTests();
+        }
     }
 
     [Fact]
