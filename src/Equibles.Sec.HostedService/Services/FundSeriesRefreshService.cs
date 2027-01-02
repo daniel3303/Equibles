@@ -6,6 +6,7 @@ using Equibles.Integrations.Sec.Contracts;
 using Equibles.Integrations.Sec.Models;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.Repositories;
+using Equibles.Worker;
 using FlexLabs.EntityFrameworkCore.Upsert;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -61,33 +62,9 @@ public class FundSeriesRefreshService
             dbContext.Database.SetCommandTimeout(commandTimeout.Value);
         }
 
-        // Latest report per series, with the report-header totals and the count of stored holding
-        // rows. The joined stock ticker remains the fallback for id-less issuer-feed funds; a
-        // series-bearing row is enriched later from SEC's fund-class directory.
-        var aggregates = await nportRepository
-            .GetLatestPerSeries(DateOnly.MinValue)
-            .Select(f => new FundSeriesAggregate
-            {
-                LatestNportFilingId = f.Id,
-                EquityIssuerId = f.EquityIssuerId,
-                RegistrantCik = f.RegistrantCik,
-                IssuerCik = f.Issuer == null ? null : f.Issuer.Cik,
-                IssuerSecondaryCiks = f.Issuer == null ? null : f.Issuer.SecondaryCiks,
-                SeriesId = f.SeriesId,
-                SeriesName = f.SeriesName,
-                RegistrantName = f.RegistrantName,
-                Ticker =
-                    f.Issuer == null || f.Issuer.Presentation == null
-                        ? null
-                        : UsEquityDirectory.MainLine(f.Issuer).Ticker,
-                LatestReportPeriodDate = f.ReportPeriodDate,
-                LatestFilingDate = f.FilingDate,
-                NetAssets = f.NetAssets,
-                TotalAssets = f.TotalAssets,
-                PositionCount = f.Holdings.Count(),
-                ReportedHoldingCount = f.ReportedHoldingCount,
-            })
-            .ToListAsync(cancellationToken);
+        List<FundSeriesAggregate> aggregates;
+        using (await WorkerCycleGate.AcquireIfConfigured(scope.ServiceProvider, cancellationToken))
+            aggregates = await LoadAggregates(nportRepository, cancellationToken);
 
         var fundTypeByIssuer = await LoadFundTypesByIssuer(dbContext, cancellationToken);
         var fundTypeByRegistrant = await LoadFundTypesByRegistrant(dbContext, cancellationToken);
@@ -227,6 +204,37 @@ public class FundSeriesRefreshService
 
         await transaction.CommitAsync(cancellationToken);
     }
+
+    // The latest report supplies the counts and header totals. The stock ticker is the
+    // fallback for id-less issuer-feed funds; series tickers are enriched from EDGAR later.
+    private static Task<List<FundSeriesAggregate>> LoadAggregates(
+        NportFilingRepository nportRepository,
+        CancellationToken cancellationToken
+    ) =>
+        nportRepository
+            .GetLatestPerSeries(DateOnly.MinValue)
+            .Select(f => new FundSeriesAggregate
+            {
+                LatestNportFilingId = f.Id,
+                EquityIssuerId = f.EquityIssuerId,
+                RegistrantCik = f.RegistrantCik,
+                IssuerCik = f.Issuer == null ? null : f.Issuer.Cik,
+                IssuerSecondaryCiks = f.Issuer == null ? null : f.Issuer.SecondaryCiks,
+                SeriesId = f.SeriesId,
+                SeriesName = f.SeriesName,
+                RegistrantName = f.RegistrantName,
+                Ticker =
+                    f.Issuer == null || f.Issuer.Presentation == null
+                        ? null
+                        : UsEquityDirectory.MainLine(f.Issuer).Ticker,
+                LatestReportPeriodDate = f.ReportPeriodDate,
+                LatestFilingDate = f.FilingDate,
+                NetAssets = f.NetAssets,
+                TotalAssets = f.TotalAssets,
+                PositionCount = f.Holdings.Count(),
+                ReportedHoldingCount = f.ReportedHoldingCount,
+            })
+            .ToListAsync(cancellationToken);
 
     // A tracked stock's own N-CEN decides; a series without one takes the classification its
     // registrant states. The two are never merged: where they differ the tracked value stays and the

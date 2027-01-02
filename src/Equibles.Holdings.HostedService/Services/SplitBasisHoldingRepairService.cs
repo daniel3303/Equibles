@@ -10,6 +10,7 @@ using Equibles.Holdings.Data.Models;
 using Equibles.Holdings.HostedService.Models;
 using Equibles.Holdings.Repositories;
 using Equibles.Holdings.Repositories.Extensions;
+using Equibles.Worker;
 using Equibles.Worker.Steps;
 using Microsoft.EntityFrameworkCore;
 
@@ -170,6 +171,10 @@ public class SplitBasisHoldingRepairService
     )
     {
         using var scope = _scopeFactory.CreateScope();
+        using var permit = await WorkerCycleGate.AcquireIfConfigured(
+            scope.ServiceProvider,
+            cancellationToken
+        );
         var dbContext = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
         if (dbContext.Database.IsRelational())
             dbContext.Database.SetCommandTimeout(TimeSpan.FromMinutes(10));
@@ -380,6 +385,10 @@ public class SplitBasisHoldingRepairService
     private async Task ReplayRoundingLosses(CancellationToken cancellationToken)
     {
         using var scope = _scopeFactory.CreateScope();
+        using var permit = await WorkerCycleGate.AcquireIfConfigured(
+            scope.ServiceProvider,
+            cancellationToken
+        );
         var dbContext = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
         if (dbContext.Database.IsRelational())
             dbContext.Database.SetCommandTimeout(TimeSpan.FromMinutes(10));

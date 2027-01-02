@@ -11,6 +11,7 @@ using Equibles.Holdings.Repositories;
 using Equibles.Integrations.Sec.Contracts;
 using Equibles.Integrations.Sec.Models;
 using Equibles.IntegrationTests.Helpers;
+using Equibles.Worker;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -93,6 +94,51 @@ public class Holdings13FRealtimeWorkerDoWorkTests : IAsyncLifetime
 
         public Task InvokeWait(TimeSpan interval) =>
             WaitForNextCycle(interval, CancellationToken.None);
+    }
+
+    [Fact]
+    public async Task StartAsync_BusyHeavyGateAndStartupPacer_StillReachesEdgar()
+    {
+        using var gate = new WorkerCycleGate(
+            Options.Create(
+                new WorkerCycleGateOptions
+                {
+                    MaxConcurrentCycles = 1,
+                    StartupPaceIntervalMilliseconds = 3_600_000,
+                }
+            )
+        );
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        using var held = await gate.Acquire(timeout.Token);
+        await gate.PaceStartup(timeout.Token);
+        var reachedEdgar = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var edgar = EmptyEdgar();
+        edgar.GetDailyIndex(Arg.Any<DateOnly>(), Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                reachedEdgar.TrySetResult();
+                return new List<EdgarDailyIndexEntry>();
+            });
+        using var worker = Worker(
+            edgar,
+            new CapturingLogger<Holdings13FRealtimeWorker>(),
+            null,
+            out _,
+            gate
+        );
+
+        try
+        {
+            await worker.StartAsync(timeout.Token);
+            await reachedEdgar.Task.WaitAsync(timeout.Token);
+        }
+        finally
+        {
+            using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            await worker.StopAsync(stop.Token);
+        }
     }
 
     [Theory]
@@ -672,7 +718,8 @@ public class Holdings13FRealtimeWorkerDoWorkTests : IAsyncLifetime
         ISecEdgarClient edgarClient,
         CapturingLogger<Holdings13FRealtimeWorker> logger,
         HoldingsRealtimeReplaySignal signal,
-        out IServiceScopeFactory scopes
+        out IServiceScopeFactory scopes,
+        WorkerCycleGate gate = null
     )
     {
         IServiceScopeFactory scopeFactory = null!;
@@ -685,6 +732,7 @@ public class Holdings13FRealtimeWorkerDoWorkTests : IAsyncLifetime
                 var ctx = _fixture.CreateDbContext();
                 _contexts.Add(ctx);
                 var sp = Substitute.For<IServiceProvider>();
+                sp.GetService(typeof(WorkerCycleGate)).Returns(gate);
                 sp.GetService(typeof(EquiblesFinancialDbContext)).Returns(ctx);
                 sp.GetService(typeof(ProcessedDataSetRepository))
                     .Returns(new ProcessedDataSetRepository(ctx));
@@ -746,7 +794,9 @@ public class Holdings13FRealtimeWorkerDoWorkTests : IAsyncLifetime
             ),
             Options.Create(new WorkerOptions { MinSyncDate = new DateTime(2024, 1, 1) }),
             new ConfigurationBuilder()
-                .AddInMemoryCollection(new Dictionary<string, string>())
+                .AddInMemoryCollection(
+                    new Dictionary<string, string> { ["Sec:ContactEmail"] = "tests@example.com" }
+                )
                 .Build()
         );
 

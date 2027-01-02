@@ -2,6 +2,7 @@ using Equibles.Data;
 using Equibles.Holdings.BusinessLogic;
 using Equibles.Holdings.Data.Models;
 using Equibles.Holdings.HostedService.Services;
+using Equibles.Worker;
 using Microsoft.EntityFrameworkCore;
 
 namespace Equibles.Holdings.HostedService;
@@ -31,6 +32,7 @@ public class AumSnapshotDrainWorker : BackgroundService
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly HoldingsAggregateRefreshService _refreshService;
     private readonly ILogger<AumSnapshotDrainWorker> _logger;
+    private readonly WorkerCycleGate _cycleGate;
 
     // Virtual seams so tests can collapse the waits without changing
     // production behaviour.
@@ -46,12 +48,14 @@ public class AumSnapshotDrainWorker : BackgroundService
     public AumSnapshotDrainWorker(
         IServiceScopeFactory scopeFactory,
         HoldingsAggregateRefreshService refreshService,
-        ILogger<AumSnapshotDrainWorker> logger
+        ILogger<AumSnapshotDrainWorker> logger,
+        WorkerCycleGate cycleGate = null
     )
     {
         _scopeFactory = scopeFactory;
         _refreshService = refreshService;
         _logger = logger;
+        _cycleGate = cycleGate;
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -136,6 +140,11 @@ public class AumSnapshotDrainWorker : BackgroundService
         foreach (var entry in due)
         {
             cancellationToken.ThrowIfCancellationRequested();
+
+            // Waiting for a slot must not use up a dirty flag's claim lease.
+            using var permit = _cycleGate is null
+                ? null
+                : await _cycleGate.Acquire(cancellationToken);
 
             // Claim with a future timestamp rather than clearing DirtyAt. Readers keep
             // treating the snapshot as dirty, another drain cannot select it, and a new

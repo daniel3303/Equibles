@@ -20,7 +20,6 @@ public class SplitShareCountEvidenceWorker(
     protected override string WorkerName => "Split share-count evidence";
     protected override TimeSpan SleepInterval => TimeSpan.FromHours(6);
     protected override ErrorSource ErrorSource => ErrorSource.FinancialFactsScraper;
-    protected override bool UsesCycleGate => true;
     protected override bool SkipStartupCycleWhenFresh => true;
 
     protected override async Task DoWork(CancellationToken stoppingToken)
@@ -28,7 +27,7 @@ public class SplitShareCountEvidenceWorker(
         await using var scope = ScopeFactory.CreateAsyncScope();
         var reconciler =
             scope.ServiceProvider.GetRequiredService<SplitShareCountEvidenceReconciler>();
-        var pass = await reconciler.Reconcile(stoppingToken);
+        var pass = await reconciler.Reconcile(AcquireCycleGate, stoppingToken);
         foreach (var (issuerId, error) in pass.Failures)
             await ErrorReporter.Report(
                 ErrorSource,

@@ -37,11 +37,11 @@ using Equibles.Sec.FinancialFacts.HostedService.Extensions;
 using Equibles.Sec.FinancialFacts.Repositories.Extensions;
 using Equibles.Sec.HostedService.Configuration;
 using Equibles.Sec.HostedService.Extensions;
-using Equibles.Worker.Extensions;
+using Equibles.Worker.Host;
 using Serilog;
 using Serilog.Events;
 
-var builder = Host.CreateApplicationBuilder(args);
+var builder = WorkerHostBuilder.Create(args);
 
 builder.Services.AddSerilog(config =>
 {
@@ -192,8 +192,7 @@ builder.Services.AutoWireServicesFrom<Equibles.Media.BusinessLogic.FileManager>(
 builder.Services.AutoWireServicesFrom<Equibles.Sec.BusinessLogic.SecDocumentHtmlNormalizer>();
 builder.Services.AutoWireServicesFrom<Equibles.InsiderTrading.BusinessLogic.InsiderTransactionPriceValidator>();
 
-// Register worker services and all scrapers
-builder.Services.AddWorkerServices();
+// Register the scrapers
 builder.Services.AddSecWorker();
 builder.Services.AddSecFinancialFactsWorker();
 builder.Services.AddFinraWorker();

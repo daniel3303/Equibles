@@ -3,6 +3,7 @@ using Equibles.Data;
 using Equibles.Holdings.BusinessLogic.Intelligence;
 using Equibles.Holdings.Data.Models;
 using Equibles.Holdings.HostedService.Services;
+using Equibles.Worker;
 using Equibles.Holdings.Repositories;
 using FlexLabs.EntityFrameworkCore.Upsert;
 using Microsoft.EntityFrameworkCore;
@@ -195,6 +196,10 @@ public class HolderIntelligenceDrainWorker : BackgroundService
     )
     {
         await using var scope = _scopeFactory.CreateAsyncScope();
+        using var permit = await WorkerCycleGate.AcquireIfConfigured(
+            scope.ServiceProvider,
+            cancellationToken
+        );
         var dbContext = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
         var states = dbContext.Set<HolderIntelligenceQuarterState>();
         // Read the stamp now, not when the tick listed the quarter: an earlier quarter's rebuild

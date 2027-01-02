@@ -36,7 +36,6 @@ public class ReportedStatementsParseWorker : BaseScraperWorker
     // Let live capture land bundles first after a deploy; this sweep has no external budget.
     protected override TimeSpan StartupDelay => TimeSpan.FromMinutes(12);
 
-    protected override bool UsesCycleGate => true;
     protected override bool SkipStartupCycleWhenFresh => true;
 
     internal static Expression<Func<Document, bool>> NeedsCurrentParser =>
@@ -188,6 +187,10 @@ public class ReportedStatementsParseWorker : BaseScraperWorker
         {
             stoppingToken.ThrowIfCancellationRequested();
             await using var scope = ScopeFactory.CreateAsyncScope();
+            using var permit = await WorkerCycleGate.AcquireIfConfigured(
+                scope.ServiceProvider,
+                stoppingToken
+            );
             var sweep = scope.ServiceProvider.GetRequiredService<ReportedStatementKindSweep>();
             (last, var read, var moved) = await sweep.ClassifyNext(
                 after,
@@ -211,6 +214,10 @@ public class ReportedStatementsParseWorker : BaseScraperWorker
         while (!stoppingToken.IsCancellationRequested)
         {
             await using var scope = ScopeFactory.CreateAsyncScope();
+            using var permit = await WorkerCycleGate.AcquireIfConfigured(
+                scope.ServiceProvider,
+                stoppingToken
+            );
             var documentRepository = scope.ServiceProvider.GetRequiredService<DocumentRepository>();
             var statementsRepository =
                 scope.ServiceProvider.GetRequiredService<ReportedFinancialStatementRepository>();
@@ -268,8 +275,7 @@ public class ReportedStatementsParseWorker : BaseScraperWorker
                 statements
             );
 
-            // A partial batch means the queue is drained; a full one means more backlog — keep
-            // draining within this cycle (local work, no shared budget to yield).
+            // A full batch keeps the cycle running while giving other jobs a turn at the gate.
             if (batch.Count < batchSize)
             {
                 return;

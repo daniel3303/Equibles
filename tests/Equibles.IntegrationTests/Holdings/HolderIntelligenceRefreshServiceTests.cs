@@ -21,6 +21,7 @@ using Equibles.Prices.Data.Models;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.BusinessLogic;
 using Equibles.Sec.FinancialFacts.Repositories;
+using Equibles.Worker;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Configuration;
@@ -59,6 +60,11 @@ public class HolderIntelligenceRefreshServiceTests : IAsyncLifetime
         await _fixture.ResetAsync();
         var services = new ServiceCollection();
         services.AddLogging();
+        services.AddSingleton(_ =>
+            new WorkerCycleGate(
+                Options.Create(new WorkerCycleGateOptions { MaxConcurrentCycles = 1 })
+            )
+        );
         services.AddScoped(_ => _fixture.CreateDbContext());
         services.AddSingleton(
             new HoldingsCorpusCoverage(
@@ -1012,15 +1018,24 @@ public class HolderIntelligenceRefreshServiceTests : IAsyncLifetime
             seed.AddRange(Filing(_holder, Q1), Holding(_apple, _holder, Q1, 100, 10_000))
         );
         var before = DateTime.UtcNow.AddSeconds(-1);
+        var gate = _provider.GetRequiredService<WorkerCycleGate>();
+        bool? rebuildCouldAcquire = null;
         var worker = new TestDrainWorker(
             _provider.GetRequiredService<IServiceScopeFactory>(),
             beforeRebuild: reportDate =>
-                reportDate == Q1
-                    ? Task.FromException(new InvalidOperationException("boom"))
-                    : Task.CompletedTask
+            {
+                if (reportDate != Q1)
+                    return Task.CompletedTask;
+                rebuildCouldAcquire = gate.TryAcquire(out var unexpected);
+                unexpected.Dispose();
+                return Task.FromException(new InvalidOperationException("boom"));
+            }
         );
 
         await worker.DrainOnce(Today, CancellationToken.None);
+        rebuildCouldAcquire.Should().BeFalse("the failing quarter held the only permit");
+        gate.TryAcquire(out var released).Should().BeTrue();
+        using var permit = released;
 
         await using var read = _fixture.CreateDbContext();
         var state = await read.Set<HolderIntelligenceQuarterState>()
