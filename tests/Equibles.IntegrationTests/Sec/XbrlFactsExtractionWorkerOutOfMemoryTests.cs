@@ -109,6 +109,7 @@ public class XbrlFactsExtractionWorkerOutOfMemoryTests : ParadeDbMcpTestBase
     {
         var fileManager = Substitute.For<IFileManager>();
         fileManager.GetContent(Arg.Any<File>()).Returns(_ => Task.FromException<byte[]>(exception));
+        fileManager.OpenRead(Arg.Any<File>()).Returns(_ => Task.FromException<Stream>(exception));
         return fileManager;
     }
 
