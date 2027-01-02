@@ -185,5 +185,10 @@ public class InsiderFilingReprocessManagerOwnerRelationshipTests : ParadeDbMcpTe
                     == (InsiderRelationship.TenPercentOwner | InsiderRelationship.Director)
                 && t.ParserVersion == InsiderTransaction.CurrentParserVersion
             );
+        var stored = await verify
+            .Set<InsiderFiling>()
+            .SingleAsync(row => row.AccessionNumber == accession);
+        stored.ReportingOwners.Select(owner => owner.Cik).Should().Equal("1", "2");
+        stored.HoldingNotes.Should().BeEmpty();
     }
 }

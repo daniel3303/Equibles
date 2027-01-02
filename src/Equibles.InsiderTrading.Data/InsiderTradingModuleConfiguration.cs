@@ -1,5 +1,8 @@
+using System.Text.Json;
 using Equibles.InsiderTrading.Data.Models;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.ChangeTracking;
+using Microsoft.EntityFrameworkCore.Metadata.Builders;
 
 namespace Equibles.InsiderTrading.Data;
 
@@ -32,7 +35,11 @@ public class InsiderTradingModuleConfiguration : Equibles.Data.IFinancialModule
         builder.Entity<InsiderOwner>();
         builder.Entity<Form144Filing>();
         builder.Entity<Form144PriorSale>();
-        builder.Entity<InsiderFiling>();
+        builder.Entity<InsiderFiling>(filing =>
+        {
+            ConfigureJson(filing.Property(row => row.ReportingOwners));
+            ConfigureJson(filing.Property(row => row.HoldingNotes));
+        });
         // IsPriceValid is intentionally left with no SQL default: a freshly
         // inserted row is null ("not evaluated yet") until the parser (or a
         // maintenance recompute) cross-checks it against the market close.
@@ -153,5 +160,31 @@ public class InsiderTradingModuleConfiguration : Equibles.Data.IFinancialModule
                 t.SecurityTitle,
                 t.RepeatOfAccessionNumber,
             });
+    }
+
+    // Read and written whole with its filing and never filtered on, so one document per column.
+    private static void ConfigureJson<T>(PropertyBuilder<T> property)
+        where T : class
+    {
+        property
+            .HasColumnType("jsonb")
+            .HasConversion(
+                value => JsonSerializer.Serialize(value, JsonSerializerOptions.Default),
+                json => JsonSerializer.Deserialize<T>(json, JsonSerializerOptions.Default),
+                new ValueComparer<T>(
+                    (left, right) =>
+                        JsonSerializer.Serialize(left, JsonSerializerOptions.Default)
+                        == JsonSerializer.Serialize(right, JsonSerializerOptions.Default),
+                    value =>
+                        JsonSerializer
+                            .Serialize(value, JsonSerializerOptions.Default)
+                            .GetHashCode(StringComparison.Ordinal),
+                    value =>
+                        JsonSerializer.Deserialize<T>(
+                            JsonSerializer.Serialize(value, JsonSerializerOptions.Default),
+                            JsonSerializerOptions.Default
+                        )
+                )
+            );
     }
 }

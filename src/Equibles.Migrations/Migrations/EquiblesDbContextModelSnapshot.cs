@@ -6617,6 +6617,9 @@ namespace Equibles.Migrations.Migrations
                     b.Property<int>("Filers")
                         .HasColumnType("integer");
 
+                    b.Property<int?>("FreeFloatUnavailableReason")
+                        .HasColumnType("integer");
+
                     b.Property<decimal?>("Herfindahl")
                         .HasPrecision(12, 6)
                         .HasColumnType("numeric(12,6)");
@@ -7032,6 +7035,12 @@ namespace Equibles.Migrations.Migrations
 
                     b.Property<int>("FilingForm")
                         .HasColumnType("integer");
+
+                    b.Property<string>("HoldingNotes")
+                        .HasColumnType("jsonb");
+
+                    b.Property<string>("ReportingOwners")
+                        .HasColumnType("jsonb");
 
                     b.Property<long?>("UncompressedSize")
                         .HasColumnType("bigint");

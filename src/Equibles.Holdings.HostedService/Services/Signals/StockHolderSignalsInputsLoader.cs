@@ -32,6 +32,7 @@ internal static class StockHolderSignalsInputsLoader
         DateOnly reportDate,
         IReadOnlyCollection<Guid> filers,
         bool measuresTopScored,
+        bool countsInsiders,
         CancellationToken cancellationToken
     )
     {
@@ -69,15 +70,19 @@ internal static class StockHolderSignalsInputsLoader
             .Where(pair => pair.Value.Item3 == SharesOutstandingBasis.Consolidated)
             .Select(pair => pair.Key)
             .ToList();
-        var institutionCiks = await FilerCiks(dbContext, filers, cancellationToken);
+        var institutions = await FilerNames(dbContext, filers, cancellationToken);
         var insiders = await InsiderSharesAsOfLoader.Load(
             dbContext,
             reportDate,
-            divisible,
-            institutionCiks,
+            countsInsiders ? divisible : [],
+            institutions,
             splits,
             cancellationToken
         );
+        var unresolved = insiders
+            .Where(issuer => issuer.Value.LeavesFloatOpen(shares[issuer.Key].Item1))
+            .Select(issuer => issuer.Key)
+            .ToHashSet();
         var beneficialOwnership = await Schedule13DGCountLoader.Load(
             dbContext,
             reportDate,
@@ -86,7 +91,10 @@ internal static class StockHolderSignalsInputsLoader
         return new StockHolderSignalsQuarterInputs
         {
             SharesOutstanding = shares,
-            InsiderShares = insiders,
+            InsiderShares = insiders
+                .Where(issuer => !unresolved.Contains(issuer.Key))
+                .ToDictionary(issuer => issuer.Key, issuer => issuer.Value.Shares),
+            UnresolvedInsiders = unresolved,
             BeneficialOwnership = beneficialOwnership,
             MeasuresTopScored = measuresTopScored,
         };
@@ -238,25 +246,30 @@ internal static class StockHolderSignalsInputsLoader
             );
     }
 
-    private static async Task<HashSet<string>> FilerCiks(
+    // By CIK without leading zeros.
+    private static async Task<Dictionary<string, string>> FilerNames(
         EquiblesFinancialDbContext dbContext,
         IReadOnlyCollection<Guid> filers,
         CancellationToken cancellationToken
     )
     {
-        var ciks = new HashSet<string>(StringComparer.Ordinal);
+        var names = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var chunk in filers.Chunk(ChunkSize))
         {
             var rows = await dbContext
                 .Set<InstitutionalHolder>()
                 .AsNoTracking()
                 .Where(holder => chunk.Contains(holder.Id))
-                .Select(holder => holder.Cik)
+                .Select(holder => new { holder.Cik, holder.Name })
                 .ToListAsync(cancellationToken);
-            foreach (var cik in rows)
-                if (CikNormalizer.Canonicalize(cik) is { } canonical)
-                    ciks.Add(canonical);
+            foreach (
+                var (cik, name) in rows.Select(row =>
+                        (Cik: CikNormalizer.Canonicalize(row.Cik), row.Name)
+                    )
+                    .Where(filer => filer.Cik != null)
+            )
+                names[cik] = name;
         }
-        return ciks;
+        return names;
     }
 }

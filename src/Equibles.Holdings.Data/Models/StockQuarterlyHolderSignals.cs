@@ -136,11 +136,15 @@ public class StockQuarterlyHolderSignals
     public SharesOutstandingBasis SharesOutstandingBasis { get; set; }
 
     /// <summary>
-    /// Insiders' shares from their newest Form 3, 4 or 5 within two years of the quarter end,
-    /// excluding insiders that file 13F books; null unless the count is consolidated and this is
-    /// the primary listing, since insider balances are issuer-wide.
+    /// Insiders' common shares by the Forms 3, 4 and 5 of the two years before the quarter end, each
+    /// holding once and 13F filers' blocks left out; null unless the count is consolidated and this
+    /// is the primary listing, since insider balances are issuer-wide, and null where
+    /// <see cref="FreeFloatUnavailableReason"/> says the total is unresolved.
     /// </summary>
     public long? InsiderShares { get; set; }
+
+    /// <summary>Why no free float is given beside a count that divides this listing; null when one is.</summary>
+    public FreeFloatUnavailableReason? FreeFloatUnavailableReason { get; set; }
 
     /// <summary>Schedule 13D filers whose newest filing by the quarter end reports a stake.</summary>
     public int Schedule13DFilers { get; set; }

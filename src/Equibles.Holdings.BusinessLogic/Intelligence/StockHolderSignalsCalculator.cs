@@ -10,6 +10,12 @@ namespace Equibles.Holdings.BusinessLogic.Intelligence;
 /// </summary>
 public sealed class StockHolderSignalsCalculator
 {
+    /// <summary>
+    /// The <c>CalculationVersion</c> that first counted an insider holding once however many
+    /// insiders report it.
+    /// </summary>
+    public const int OneHoldingVersion = 8;
+
     /// <summary>Tenure under this many quarters is short.</summary>
     public const int MediumTenureQuarters = 4;
 
@@ -211,6 +217,10 @@ public sealed class StockHolderSignalsCalculator
                         && inputs.InsiderShares.TryGetValue(security.IssuerId, out var insiders)
                             ? insiders
                             : null,
+                    FreeFloatUnavailableReason =
+                        security.ListedTicker == null
+                            ? FloatUnavailable(security.IssuerId, shares?.Item1, inputs)
+                            : null,
                     Schedule13DFilers = counts?.Schedule13D ?? 0,
                     Schedule13GFilers = counts?.Schedule13G ?? 0,
                     Schedule13GQualifiedInstitutions = counts?.QualifiedInstitutions ?? 0,
@@ -221,6 +231,21 @@ public sealed class StockHolderSignalsCalculator
         }
         RankCrowding(rows);
         return rows;
+    }
+
+    private static FreeFloatUnavailableReason? FloatUnavailable(
+        Guid issuerId,
+        long? sharesOutstanding,
+        StockHolderSignalsQuarterInputs inputs
+    )
+    {
+        if (inputs.UnresolvedInsiders.Contains(issuerId))
+            return FreeFloatUnavailableReason.InsiderHoldingsUnresolved;
+        return
+            inputs.InsiderShares.TryGetValue(issuerId, out var insiders)
+            && insiders >= sharesOutstanding
+            ? FreeFloatUnavailableReason.InsidersHoldEveryShare
+            : null;
     }
 
     /// <summary>

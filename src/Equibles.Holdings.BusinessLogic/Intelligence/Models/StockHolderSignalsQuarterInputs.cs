@@ -19,6 +19,12 @@ public sealed record StockHolderSignalsQuarterInputs
     public IReadOnlyDictionary<Guid, long> InsiderShares { get; init; } =
         new Dictionary<Guid, long>();
 
+    /// <summary>
+    /// Issuers whose insider total is withheld because one holding may still be counted twice; none
+    /// of them is in <see cref="InsiderShares"/>.
+    /// </summary>
+    public IReadOnlySet<Guid> UnresolvedInsiders { get; init; } = new HashSet<Guid>();
+
     public IReadOnlyDictionary<
         HolderSecurityKey,
         Schedule13DGCounts

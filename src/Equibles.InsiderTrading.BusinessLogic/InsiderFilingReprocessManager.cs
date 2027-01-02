@@ -455,7 +455,10 @@ public class InsiderFilingReprocessManager
             .GetByAccessionNumber(accession)
             .FirstOrDefaultAsync();
         if (storedFiling != null)
+        {
             storedFiling.FilingForm = filingForm;
+            InsiderFilingParser.StampHoldingAttribution(storedFiling, root);
+        }
 
         // Retain rejected source rows while reconstructing the filing's original positions.
         var parsed = InsiderFilingParser.ParseTransactionsForReplay(
@@ -809,26 +812,16 @@ public class InsiderFilingReprocessManager
             "application/gzip"
         );
 
-        if (filing == null)
-        {
-            _filingRepository.Add(
-                new InsiderFiling
-                {
-                    AccessionNumber = accession,
-                    FilingForm = filingForm,
-                    Content = file,
-                    UncompressedSize = rawBytes.Length,
-                    CaptureStatus = InsiderFilingCaptureStatus.Captured,
-                }
-            );
-        }
-        else
-        {
-            filing.FilingForm = filingForm;
-            filing.Content = file;
-            filing.UncompressedSize = rawBytes.Length;
-            filing.CaptureStatus = InsiderFilingCaptureStatus.Captured;
-        }
+        var isNew = filing == null;
+        filing ??= new InsiderFiling { AccessionNumber = accession };
+        filing.FilingForm = filingForm;
+        filing.Content = file;
+        filing.UncompressedSize = rawBytes.Length;
+        filing.CaptureStatus = InsiderFilingCaptureStatus.Captured;
+        InsiderFilingParser.StampHoldingAttribution(filing, root);
+        // Added once its file is attached: a file attached to a tracked row is taken for a stored one.
+        if (isNew)
+            _filingRepository.Add(filing);
     }
 
     private void RecordFailure(

@@ -3,6 +3,7 @@ using Equibles.Data;
 using Equibles.Holdings.BusinessLogic.Intelligence;
 using Equibles.Holdings.Data.Models;
 using Equibles.Holdings.HostedService.Services;
+using Equibles.Holdings.HostedService.Services.Signals;
 using Equibles.Holdings.Repositories;
 using FlexLabs.EntityFrameworkCore.Upsert;
 using Microsoft.EntityFrameworkCore;
@@ -87,7 +88,14 @@ public class HolderIntelligenceDrainWorker : BackgroundService
             var quarters = ComputableQuarters(refresh, today);
             if (quarters.Count == 0)
                 return;
-            await EnsureQuarters(dbContext, quarters, cancellationToken);
+            // A quarter with a pending insider filing keeps the old version, so the version bump
+            // rebuilds it on the first tick after its last filing is read.
+            var waiting = await PendingInsiderFilings.Quarters(
+                dbContext,
+                quarters,
+                cancellationToken
+            );
+            await EnsureQuarters(dbContext, quarters, waiting, cancellationToken);
             var now = DateTime.UtcNow;
             var cutoff = now - Cooldown;
             var first = quarters[0];
@@ -117,8 +125,11 @@ public class HolderIntelligenceDrainWorker : BackgroundService
                     && (
                         state.ReportDate == latest
                         || state.ComputedAt == null
-                        || state.CalculationVersion
-                            < HolderIntelligenceRefreshService.CalculationVersion
+                        || (
+                            state.CalculationVersion
+                                < HolderIntelligenceRefreshService.CalculationVersion
+                            && !waiting.Contains(state.ReportDate)
+                        )
                         || (pass != null && state.PassStartedAt != pass)
                     )
                 )
@@ -209,6 +220,17 @@ public class HolderIntelligenceDrainWorker : BackgroundService
         try
         {
             await BeforeRebuild(reportDate);
+            // Read before the rebuild, which reads it again: a filing read in between leaves the
+            // quarter on the old version and costs one more rebuild, never a mixed one marked new.
+            var waiting = await PendingInsiderFilings.Quarters(
+                dbContext,
+                [reportDate],
+                cancellationToken
+            );
+            var version =
+                waiting.Count > 0
+                    ? HolderIntelligenceRefreshService.CalculationVersion - 1
+                    : HolderIntelligenceRefreshService.CalculationVersion;
             var rebuilt = await scope
                 .ServiceProvider.GetRequiredService<HolderIntelligenceRefreshService>()
                 .RebuildQuarter(reportDate, today, cancellationToken);
@@ -221,10 +243,7 @@ public class HolderIntelligenceDrainWorker : BackgroundService
                         setters
                             .SetProperty(state => state.DirtyAt, (DateTime?)null)
                             .SetProperty(state => state.ComputedAt, DateTime.UtcNow)
-                            .SetProperty(
-                                state => state.CalculationVersion,
-                                HolderIntelligenceRefreshService.CalculationVersion
-                            )
+                            .SetProperty(state => state.CalculationVersion, version)
                             .SetProperty(state => state.FailureCount, 0)
                             .SetProperty(state => state.LastError, (string)null),
                     cancellationToken
@@ -272,6 +291,7 @@ public class HolderIntelligenceDrainWorker : BackgroundService
     private static async Task EnsureQuarters(
         EquiblesFinancialDbContext dbContext,
         List<DateOnly> quarters,
+        HashSet<DateOnly> waiting,
         CancellationToken cancellationToken
     )
     {
@@ -292,6 +312,7 @@ public class HolderIntelligenceDrainWorker : BackgroundService
             .Where(state =>
                 state.DirtyAt == null
                 && state.CalculationVersion < HolderIntelligenceRefreshService.CalculationVersion
+                && !waiting.Contains(state.ReportDate)
             )
             .ExecuteUpdateAsync(
                 setters => setters.SetProperty(state => state.DirtyAt, DateTime.UnixEpoch),
