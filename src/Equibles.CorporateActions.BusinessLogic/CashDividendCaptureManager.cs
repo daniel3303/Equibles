@@ -262,17 +262,18 @@ public class CashDividendCaptureManager
                 return 0;
             }
         }
-        var excludedRefusals = restoreAdmission == null
-            ? null
-            : await GetExcludedRefusals(
-                listing,
-                refusedSource.Value,
-                existing,
-                accepted,
-                refusals,
-                restoreAdmission,
-                cancellationToken
-            );
+        var excludedRefusals =
+            restoreAdmission == null
+                ? null
+                : await GetExcludedRefusals(
+                    listing,
+                    refusedSource.Value,
+                    existing,
+                    accepted,
+                    refusals,
+                    restoreAdmission,
+                    cancellationToken
+                );
         // Asked before a confirming refusal can lend a copy its dates, which would pass it for a payment of its own.
         var copies = accepted
             .Where(dividend => IsUndatedCopyOfDeclared(existing, dividend))
@@ -453,7 +454,10 @@ public class CashDividendCaptureManager
             var admission = restoreAdmission(listing, group.Key);
             if (admission == null)
                 continue;
-            var statements = group.ToDictionary(refusal => refusal, CashDividendRefusals.AsCaptured);
+            var statements = group.ToDictionary(
+                refusal => refusal,
+                CashDividendRefusals.AsCaptured
+            );
             var admitted = await admission(existing, statements.Values, cancellationToken);
             excluded.UnionWith(
                 statements.Where(pair => !admitted.Contains(pair.Value)).Select(pair => pair.Key)

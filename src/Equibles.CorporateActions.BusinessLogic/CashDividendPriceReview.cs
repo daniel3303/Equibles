@@ -65,13 +65,14 @@ public class CashDividendPriceReview
             moved += await ReviewListing(
                 group.Key.ListingId,
                 hooks,
-                () => RefuseStored(
-                    group.Key.EquityIssuerId,
-                    group.Key.ListingId,
-                    group.Select(dividend => dividend.Id).ToList(),
-                    hooks,
-                    cancellationToken
-                ),
+                () =>
+                    RefuseStored(
+                        group.Key.EquityIssuerId,
+                        group.Key.ListingId,
+                        group.Select(dividend => dividend.Id).ToList(),
+                        hooks,
+                        cancellationToken
+                    ),
                 cancellationToken
             );
         return moved;
@@ -107,15 +108,16 @@ public class CashDividendPriceReview
             changes += await ReviewListing(
                 refused.EquityListingId,
                 hooks,
-                () => _captureManager.CaptureRefused(
-                    refused.EquityIssuerId,
-                    refused.EquityListingId,
-                    refused.Ticker,
-                    retired: !refused.Active,
-                    refused.Source,
-                    cancellationToken,
-                    hooks?.RestoreAdmission
-                ),
+                () =>
+                    _captureManager.CaptureRefused(
+                        refused.EquityIssuerId,
+                        refused.EquityListingId,
+                        refused.Ticker,
+                        retired: !refused.Active,
+                        refused.Source,
+                        cancellationToken,
+                        hooks?.RestoreAdmission
+                    ),
                 cancellationToken
             );
         return changes;
@@ -129,7 +131,8 @@ public class CashDividendPriceReview
     )
     {
         var acquire = hooks?.AcquireListingLease;
-        await using var lease = acquire == null ? null : await acquire(listingId, cancellationToken);
+        await using var lease =
+            acquire == null ? null : await acquire(listingId, cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
         if (acquire != null && lease == null)
             return 0;

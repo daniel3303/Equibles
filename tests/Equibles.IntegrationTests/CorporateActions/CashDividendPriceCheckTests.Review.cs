@@ -100,11 +100,18 @@ public partial class CashDividendPriceCheckTests
         if (cancel)
             await refuse.Should().ThrowAsync<OperationCanceledException>();
         else
-            await refuse.Should().ThrowAsync<InvalidOperationException>().WithMessage("Could not stage host work.");
+            await refuse
+                .Should()
+                .ThrowAsync<InvalidOperationException>()
+                .WithMessage("Could not stage host work.");
         leaseHeld.Should().BeFalse();
 
         await DbContext.SaveChangesAsync();
-        (await Stored()).Should().ContainSingle().Which.PriceAdjustmentAppliedTime.Should().Be(AppliedAt);
+        (await Stored())
+            .Should()
+            .ContainSingle()
+            .Which.PriceAdjustmentAppliedTime.Should()
+            .Be(AppliedAt);
         (await Refused()).Should().BeEmpty();
         (await HostWrites()).Should().BeEmpty();
 
@@ -153,7 +160,11 @@ public partial class CashDividendPriceCheckTests
                     listing.Id.Should().Be(_listing.Id);
                     source.Should().Be(CashDividendSource.ChartFeed);
                     held.Should().ContainSingle().Which.AmountPerShare.Should().Be(0.30m);
-                    stated.Should().ContainSingle().Which.AmountPerShare.Should().Be(ReviewedAmount);
+                    stated
+                        .Should()
+                        .ContainSingle()
+                        .Which.AmountPerShare.Should()
+                        .Be(ReviewedAmount);
                     calls++;
                     return Task.FromResult(allowRestore ? stated : []);
                 },
@@ -162,8 +173,14 @@ public partial class CashDividendPriceCheckTests
         (await Review().RestoreAllowed(hooks, default)).Should().Be(0);
         leaseHeld.Should().BeFalse();
         (await Stored()).Should().ContainSingle().Which.AmountPerShare.Should().Be(0.30m);
-        (await Refused()).Should().ContainSingle().Which.Should()
-            .BeEquivalentTo(evidence, options => options.Excluding(row => row.Listing).Excluding(row => row.Issuer));
+        (await Refused())
+            .Should()
+            .ContainSingle()
+            .Which.Should()
+            .BeEquivalentTo(
+                evidence,
+                options => options.Excluding(row => row.Listing).Excluding(row => row.Issuer)
+            );
 
         allowRestore = true;
         (await Review().RestoreAllowed(hooks, default)).Should().Be(1);
@@ -209,13 +226,27 @@ public partial class CashDividendPriceCheckTests
 
         await RestateCloses(2m);
         (await Review().RestoreAllowed(hooks, default)).Should().Be(1);
-        (await Stored()).Should().ContainSingle().Which.Source.Should().Be(CashDividendSource.External);
-        (await Refused()).Should().ContainSingle().Which.Should()
-            .BeEquivalentTo(evidence, options => options.Excluding(row => row.Listing).Excluding(row => row.Issuer));
+        (await Stored())
+            .Should()
+            .ContainSingle()
+            .Which.Source.Should()
+            .Be(CashDividendSource.External);
+        (await Refused())
+            .Should()
+            .ContainSingle()
+            .Which.Should()
+            .BeEquivalentTo(
+                evidence,
+                options => options.Excluding(row => row.Listing).Excluding(row => row.Issuer)
+            );
 
         (await Review().RestoreAllowed()).Should().Be(1);
         (await Review().RestoreAllowed()).Should().Be(0);
-        (await Stored()).Should().ContainSingle().Which.Source.Should().Be(CashDividendSource.ChartFeed);
+        (await Stored())
+            .Should()
+            .ContainSingle()
+            .Which.Source.Should()
+            .Be(CashDividendSource.ChartFeed);
         (await Refused()).Should().BeEmpty();
     }
 
