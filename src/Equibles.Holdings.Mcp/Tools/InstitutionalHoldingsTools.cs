@@ -457,30 +457,28 @@ public class InstitutionalHoldingsTools
                     filterDescription,
                     styleAsOf,
                     holdings
-                        .Select(h =>
-                            new TopHoldersCaptureRow(
-                                h.Id,
-                                h.InstitutionalHolderId,
-                                names.Name(HolderNameOf(h.Cik, h.InstitutionName)),
-                                h.Cik,
-                                h.Shares,
-                                h.Value,
-                                totals.PercentOfOutright(h.Shares, h.OptionType),
-                                h.ReportDate,
-                                h.ListedTicker,
-                                h.OptionType,
-                                h.ShareType,
-                                h.EntityType,
-                                h.StyleBand,
-                                IsCarried(h, carriedFrom),
-                                IsCarried(h, carriedFrom)
-                                    && withheldCarried != null
-                                    && withheldCarried.Contains(h.InstitutionalHolderId)
-                            )
-                            {
-                                FiledName = h.InstitutionName,
-                            }
+                        .Select(h => new TopHoldersCaptureRow(
+                            h.Id,
+                            h.InstitutionalHolderId,
+                            names.Name(HolderNameOf(h.Cik, h.InstitutionName)),
+                            h.Cik,
+                            h.Shares,
+                            h.Value,
+                            totals.PercentOfOutright(h.Shares, h.OptionType),
+                            h.ReportDate,
+                            h.ListedTicker,
+                            h.OptionType,
+                            h.ShareType,
+                            h.EntityType,
+                            h.StyleBand,
+                            IsCarried(h, carriedFrom),
+                            IsCarried(h, carriedFrom)
+                                && withheldCarried != null
+                                && withheldCarried.Contains(h.InstitutionalHolderId)
                         )
+                        {
+                            FiledName = h.InstitutionName,
+                        })
                         .ToList(),
                     carriedFrom == null ? withheld : []
                 )
@@ -515,7 +513,8 @@ public class InstitutionalHoldingsTools
                 exactListingScope,
                 targetDate,
                 holdings,
-                line
+                line,
+                names
             );
             return advisedNote == null ? table : $"{table.TrimEnd()}\n\n{advisedNote}\n";
         }
@@ -538,7 +537,8 @@ public class InstitutionalHoldingsTools
         bool exactListing,
         DateOnly reportDate,
         List<TopHolderRow> holdings,
-        NamedUsLine line
+        NamedUsLine line,
+        McpDisplayNames names
     )
     {
         if (_fundOwnershipReader == null)
@@ -558,19 +558,23 @@ public class InstitutionalHoldingsTools
         );
         if (advised.Count == 0)
             return null;
-        var names = holdings
+        var holders = holdings
             .GroupBy(holding => holding.InstitutionalHolderId)
-            .ToDictionary(group => group.Key, group => group.First().InstitutionName);
+            .ToDictionary(group => group.Key, group => group.First());
         var parts = holderIds
             .Where(advised.ContainsKey)
             .Select(holderId =>
             {
                 var funds = advised[holderId];
+                var holder = holders[holderId];
+                var label =
+                    names?.Name(HolderNameOf(holder.Cik, holder.InstitutionName))
+                    ?? holder.InstitutionName;
                 var index =
                     funds.IndexFundShares > 0
                         ? $", at least {McpFormat.WholeNumber(funds.IndexFundShares)} in index funds and index ETFs"
                         : "";
-                return $"{MarkdownTable.EscapeCell(names[holderId])}: at least {McpFormat.WholeNumber(funds.FundShares)} of its {McpFormat.WholeNumber(funds.HolderShares)} shares{index} ({McpFormat.WholeNumber(funds.SeriesCount)} series)";
+                return $"{MarkdownTable.EscapeCell(label)}: at least {McpFormat.WholeNumber(funds.FundShares)} of its {McpFormat.WholeNumber(funds.HolderShares)} shares{index} ({McpFormat.WholeNumber(funds.SeriesCount)} series)";
             })
             .ToList();
         return $"Registered funds inside these 13F positions, {FormatDate(reportDate)} (a floor from Form NPORT-P, counting only series whose sole investment adviser is the filer or reports through it, capped at the 13F position): {string.Join("; ", parts)}.";
@@ -1285,7 +1289,13 @@ public class InstitutionalHoldingsTools
                 line: line
             );
             return history.Unavailable
-                ?? RenderHolderMix(stock, ticker, mixDimension, history, await ResolveCompanyHeading(stock, ticker));
+                ?? RenderHolderMix(
+                    stock,
+                    ticker,
+                    mixDimension,
+                    history,
+                    await ResolveCompanyHeading(stock, ticker)
+                );
         }
     }
 
@@ -1747,7 +1757,7 @@ public class InstitutionalHoldingsTools
     private static HolderSecurityKey HoldingNameKey(InstitutionalHolding holding) =>
         new(holding.EquityIssuerId, holding.ListedTicker);
 
-    private Task<IReadOnlyDictionary<HolderSecurityKey, string>> ResolveHoldingNames(
+    private Task<IReadOnlyDictionary<HolderSecurityKey, HoldingName>> ResolveHoldingNames(
         IEnumerable<HolderSecurityKey> holdings
     ) =>
         _holdingNames.Resolve(
@@ -1755,40 +1765,26 @@ public class InstitutionalHoldingsTools
             _productNameSource == null ? null : _productNameSource.ResolveExchangeTraded
         );
 
-    // HoldingNameResolver returns the issuer spelling for ordinary shares and a product or
-    // series name for a proved fund. A null is an unproved fund, which must stay unnamed.
+    // FundSecurities classifies the listing. A proved fund name can equal the issuer spelling.
     private static bool IsIssuerHoldingName(
         InstitutionalHolding holding,
-        IReadOnlyDictionary<HolderSecurityKey, string> holdingNames
+        IReadOnlyDictionary<HolderSecurityKey, HoldingName> holdingNames
     ) =>
         holding.Issuer != null
-        && holdingNames.GetValueOrDefault(HoldingNameKey(holding)) is { } resolved
-        && resolved == holding.Issuer.Name;
+        && holdingNames.GetValueOrDefault(HoldingNameKey(holding))
+            is { IsFund: false, Name: not null };
 
     private static string DisplayHoldingName(
         InstitutionalHolding holding,
-        IReadOnlyDictionary<HolderSecurityKey, string> holdingNames,
+        IReadOnlyDictionary<HolderSecurityKey, HoldingName> holdingNames,
         McpDisplayNames names
     )
     {
         var resolved = holdingNames.GetValueOrDefault(HoldingNameKey(holding));
         return IsIssuerHoldingName(holding, holdingNames)
-            ? names?.Name(CompanyNameOf(holding.EquityIssuerId, holding.Issuer.Name)) ?? resolved
-            : resolved;
-    }
-
-    private async Task<IReadOnlyDictionary<Guid, string>> LoadIssuerFiledNames(
-        IEnumerable<Guid> issuerIds
-    )
-    {
-        var ids = issuerIds.Distinct().ToArray();
-        if (ids.Length == 0)
-            return new Dictionary<Guid, string>();
-        return await _commonStockRepository
-            .GetIssuerRows()
-            .Where(issuer => ids.Contains(issuer.Id))
-            .Select(issuer => new { issuer.Id, issuer.Name })
-            .ToDictionaryAsync(issuer => issuer.Id, issuer => issuer.Name);
+            ? names?.Name(CompanyNameOf(holding.EquityIssuerId, holding.Issuer.Name))
+                ?? resolved.Name
+            : resolved.Name;
     }
 
     private async Task<McpDisplayNames> NameOverlapRows(
@@ -1799,35 +1795,28 @@ public class InstitutionalHoldingsTools
         var holdingNames = await ResolveHoldingNames(
             rows.Select(row => new HolderSecurityKey(row.CommonStockId, row.ListedTicker))
         );
-        if (_displayNameSource == null)
-        {
-            foreach (var row in rows)
-                row.Name = holdingNames[new HolderSecurityKey(row.CommonStockId, row.ListedTicker)];
-            return await McpDisplayNames.Resolve(null, []);
-        }
-        var issuerNames = await LoadIssuerFiledNames(rows.Select(row => row.CommonStockId));
         var companies = rows
             .Select(row =>
-            {
-                var resolved = holdingNames[
-                    new HolderSecurityKey(row.CommonStockId, row.ListedTicker)
-                ];
-                var filed = issuerNames.GetValueOrDefault(row.CommonStockId);
-                return (Row: row, Resolved: resolved, Filed: filed);
-            })
+                (
+                    Row: row,
+                    Resolved: holdingNames[
+                        new HolderSecurityKey(row.CommonStockId, row.ListedTicker)
+                    ]
+                )
+            )
             .ToList();
         var names = await McpDisplayNames.Resolve(
             _displayNameSource,
             companies
-                .Where(item => item.Resolved != null && item.Resolved == item.Filed)
-                .Select(item => CompanyNameOf(item.Row.CommonStockId, item.Filed))
+                .Where(item => !item.Resolved.IsFund && item.Resolved.Name != null)
+                .Select(item => CompanyNameOf(item.Row.CommonStockId, item.Resolved.Name))
                 .Concat(holders.Select(holder => HolderNameOf(holder.Cik, holder.Name)))
         );
         foreach (var item in companies)
             item.Row.Name =
-                item.Resolved != null && item.Resolved == item.Filed
-                    ? names.Name(CompanyNameOf(item.Row.CommonStockId, item.Filed))
-                    : item.Resolved;
+                !item.Resolved.IsFund && item.Resolved.Name != null
+                    ? names.Name(CompanyNameOf(item.Row.CommonStockId, item.Resolved.Name))
+                    : item.Resolved.Name;
         return names;
     }
 
@@ -1838,28 +1827,27 @@ public class InstitutionalHoldingsTools
     {
         var holdingNames = await ResolveHoldingNames(rows.Select(ActivityNameKey));
         var request = HolderNameOf(holder.Cik, holder.Name);
-        if (_displayNameSource == null)
-        {
-            foreach (var row in rows)
-                row.Name = holdingNames.GetValueOrDefault(ActivityNameKey(row));
-            return holder.Name;
-        }
         var names = await McpDisplayNames.Resolve(
             _displayNameSource,
             rows.Where(row =>
-                    holdingNames.GetValueOrDefault(ActivityNameKey(row)) is { } resolved
-                    && resolved == row.Name
+                    holdingNames.GetValueOrDefault(ActivityNameKey(row))
+                        is { IsFund: false, Name: not null }
                 )
-                .Select(row => CompanyNameOf(row.CommonStockId, row.Name))
+                .Select(row =>
+                    CompanyNameOf(
+                        row.CommonStockId,
+                        holdingNames[ActivityNameKey(row)].Name
+                    )
+                )
                 .Append(request)
         );
         foreach (var row in rows)
         {
             var resolved = holdingNames.GetValueOrDefault(ActivityNameKey(row));
             row.Name =
-                resolved != null && resolved == row.Name
-                    ? names.Name(CompanyNameOf(row.CommonStockId, row.Name))
-                    : resolved;
+                !resolved.IsFund && resolved.Name != null
+                    ? names.Name(CompanyNameOf(row.CommonStockId, resolved.Name))
+                    : resolved.Name;
         }
         return names.Name(request);
     }
@@ -2486,7 +2474,10 @@ public class InstitutionalHoldingsTools
             string RowName(Guid id, bool buyer)
             {
                 var name = HolderName(id);
-                var cell = name == HolderRequest(id).FiledName ? name : MarkdownTable.EscapeCell(name);
+                var cell =
+                    name == HolderRequest(id).FiledName
+                        ? name
+                        : MarkdownTable.EscapeCell(name);
                 return Remark(id, buyer) is { } remark ? $"{cell} ({remark})" : cell;
             }
             var buyerRows = topBuyers
@@ -3374,7 +3365,14 @@ public class InstitutionalHoldingsTools
                 var signals = row.Signals;
                 var (ticker, name) =
                     row.EquityListingId == null
-                        ? (row.Ticker, MarkdownTable.EscapeCell(names.Name(CompanyNameOf(row.Security.EquityIssuerId, row.Name))))
+                        ? (
+                            row.Ticker,
+                            MarkdownTable.EscapeCell(
+                                names.Name(
+                                    CompanyNameOf(row.Security.EquityIssuerId, row.Name)
+                                )
+                            )
+                        )
                         : RankedCells(labels, row.Security);
                 return $"| {rank} | {ticker} | {name} | "
                     + $"{McpFormat.WholeNumber(signals.Filers)} | "
@@ -4795,7 +4793,8 @@ public class InstitutionalHoldingsTools
         for (var i = 0; i < overlap.Funds.Count; i++)
         {
             var fund = overlap.Funds[i];
-            var name = names?.Name(HolderNameOf(fund.HolderCik, fund.HolderName)) ?? fund.HolderName;
+            var name =
+                names?.Name(HolderNameOf(fund.HolderCik, fund.HolderName)) ?? fund.HolderName;
             result.AppendLine(
                 $"| {(char)('A' + i)}: {(name == fund.HolderName ? name : MarkdownTable.EscapeCell(name))} | {McpFormat.WholeNumber(fund.PositionCount)} positions, ${FormatMillions(fund.TotalValue)}M |"
             );

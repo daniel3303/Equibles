@@ -11,7 +11,8 @@ public sealed class McpDisplayNames
     );
     private readonly IReadOnlyDictionary<DisplayNameRequest, string> _names;
 
-    private McpDisplayNames(IReadOnlyDictionary<DisplayNameRequest, string> names) => _names = names;
+    private McpDisplayNames(IReadOnlyDictionary<DisplayNameRequest, string> names) =>
+        _names = names;
 
     public static async Task<McpDisplayNames> Resolve(
         IDisplayNameSource source,
@@ -19,12 +20,14 @@ public sealed class McpDisplayNames
         CancellationToken cancellationToken = default
     )
     {
-        if (source == null)
+        if (source == null || page == null)
             return Empty;
         var requests = page.Where(HasEvidence).ToHashSet();
         if (requests.Count == 0)
             return Empty;
         var verified = await source.Resolve(requests, cancellationToken);
+        if (verified == null || verified.Count == 0)
+            return Empty;
         // Use the request's exact equality even when the host uses a different dictionary comparer.
         var names = verified
             .Where(pair => requests.Contains(pair.Key) && !string.IsNullOrWhiteSpace(pair.Value))
@@ -45,7 +48,9 @@ public sealed class McpDisplayNames
     }
 
     public static string PaddedOwnerCik(string cik) =>
-        CikNormalizer.Canonicalize(cik) is { Length: <= 10 } digits ? digits.PadLeft(10, '0') : null;
+        CikNormalizer.Canonicalize(cik) is { Length: <= 10 } digits
+            ? digits.PadLeft(10, '0')
+            : null;
 
     private static bool HasEvidence(DisplayNameRequest request) =>
         request switch

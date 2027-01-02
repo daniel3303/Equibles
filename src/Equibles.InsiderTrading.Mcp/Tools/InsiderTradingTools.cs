@@ -369,9 +369,10 @@ public class InsiderTradingTools
                         t.SecurityKind.NameForHumans()
                     );
                     var holding = MarkdownTable.EscapeCell(row.Holding, "-");
-                    var insider = row.Insider == row.FiledInsiderName
-                        ? row.Insider
-                        : MarkdownTable.EscapeCell(row.Insider);
+                    var insider =
+                        row.Insider == row.FiledInsiderName
+                            ? row.Insider
+                            : MarkdownTable.EscapeCell(row.Insider);
                     sb.AppendLine(
                         $"| {row.Date:yyyy-MM-dd} | {row.Filed:yyyy-MM-dd} | {insider} | {row.Role} | {row.Type} | {row.SharesText} | {row.PriceText} | {row.ValueText} | {row.OwnedAfterText} | {security} | {row.Ownership} | {holding} | {row.Plan} |"
                     );
@@ -797,7 +798,9 @@ public class InsiderTradingTools
         if (_displayNameSource == null)
             return [];
         var notices = filings
-            .Select(filing => (Filing: filing, Cik: McpDisplayNames.PaddedOwnerCik(filing.FilerCik)))
+            .Select(filing =>
+                (Filing: filing, Cik: McpDisplayNames.PaddedOwnerCik(filing.FilerCik))
+            )
             .Where(notice =>
                 notice.Cik != null && !string.IsNullOrWhiteSpace(notice.Filing.SellerName)
             )
@@ -822,7 +825,10 @@ public class InsiderTradingTools
         new DisplayNameRequest.Company(issuer.Id, issuer.Name);
 
     private static DisplayNameRequest OwnerNameOf(InsiderOwner owner) =>
-        new DisplayNameRequest.InsiderOwner(McpDisplayNames.PaddedOwnerCik(owner.OwnerCik), owner.Name);
+        new DisplayNameRequest.InsiderOwner(
+            McpDisplayNames.PaddedOwnerCik(owner.OwnerCik),
+            owner.Name
+        );
 
     private static InsiderTransactionRow Row(
         InsiderTransaction t,
@@ -939,8 +945,14 @@ public class InsiderTradingTools
 
                 var names = await McpDisplayNames.Resolve(
                     _displayNameSource,
-                    insiders.Select(OwnerNameOf)
-                        .Concat(latestByOwner.Values.Select(t => t.Issuer).OfType<EquityIssuer>().Select(CompanyNameOf))
+                    insiders
+                        .Select(OwnerNameOf)
+                        .Concat(
+                            latestByOwner
+                                .Values.Select(t => t.Issuer)
+                                .OfType<EquityIssuer>()
+                                .Select(CompanyNameOf)
+                        )
                 );
                 var sb = new StringBuilder();
                 sb.AppendLine($"Insiders matching '{query}':");

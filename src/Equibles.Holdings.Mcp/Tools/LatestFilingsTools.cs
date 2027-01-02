@@ -112,8 +112,19 @@ public class LatestFilingsTools
                     page.RemoveAt(page.Count - 1);
 
                 var summary = await ReadSummary(filings);
-                var names = await McpDisplayNames.Resolve(_displayNameSource, page.Select(NameRequest));
-                return RenderPage(page, offset, hasMore, summary, quarter, _institutionLinkBuilder, names);
+                var names = await McpDisplayNames.Resolve(
+                    _displayNameSource,
+                    page.Select(NameRequest)
+                );
+                return RenderPage(
+                    page,
+                    offset,
+                    hasMore,
+                    summary,
+                    quarter,
+                    _institutionLinkBuilder,
+                    names
+                );
             },
             "GetLatest13FFilings",
             $"reportDate: {reportDate}, filedSince: {filedSince}, maxResults: {maxResults}, offset: {offset}"

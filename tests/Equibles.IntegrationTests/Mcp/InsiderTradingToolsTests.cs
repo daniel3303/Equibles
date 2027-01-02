@@ -142,21 +142,29 @@ public class InsiderTradingToolsTests : ParadeDbMcpTestBase
         await SeedOwner(newest);
         await SeedOwner(older);
         await SeedTransaction(CreateTransaction(stock, newest, new DateOnly(2024, 6, 14)));
-        await SeedTransaction(CreateTransaction(
-            stock,
-            older,
-            new DateOnly(2024, 6, 13),
-            accessionNumber: "0001234568-24-000001"
-        ));
+        await SeedTransaction(
+            CreateTransaction(
+                stock,
+                older,
+                new DateOnly(2024, 6, 13),
+                accessionNumber: "0001234568-24-000001"
+            )
+        );
         var company = new DisplayNameRequest.Company(stock.Id, stock.Name);
         var owner = new DisplayNameRequest.InsiderOwner("0001234567", newest.Name);
         var source = Substitute.For<IDisplayNameSource>();
-        source.Resolve(Arg.Any<IReadOnlyCollection<DisplayNameRequest>>(), Arg.Any<CancellationToken>())
-            .Returns(new Dictionary<DisplayNameRequest, string>
-            {
-                [company] = "Acme Systems",
-                [owner] = "Avery Arden",
-            });
+        source
+            .Resolve(
+                Arg.Any<IReadOnlyCollection<DisplayNameRequest>>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(
+                new Dictionary<DisplayNameRequest, string>
+                {
+                    [company] = "Acme Systems",
+                    [owner] = "Avery Arden",
+                }
+            );
 
         using var scope = McpResultCapture.Begin();
         var result = await Sut(DbContext, source).GetInsiderTransactions("ACME", maxResults: 1);
@@ -178,9 +186,11 @@ public class InsiderTradingToolsTests : ParadeDbMcpTestBase
         );
         source.ReceivedCalls().Should().ContainSingle();
 
-        var searched = await Sut(DbContext, source).GetInsiderTransactions("ACME", insiderName: "ARDEN, DR");
+        var searched = await Sut(DbContext, source)
+            .GetInsiderTransactions("ACME", insiderName: "ARDEN, DR");
         searched.Should().Contain("| Avery Arden |");
-        var displaySearch = await Sut(DbContext, source).GetInsiderTransactions("ACME", insiderName: "AVERY");
+        var displaySearch = await Sut(DbContext, source)
+            .GetInsiderTransactions("ACME", insiderName: "AVERY");
         displaySearch.Should().Contain("matching the given filters");
         var standalone = await Sut().GetInsiderTransactions("ACME", maxResults: 1);
         standalone.Should().Contain("ACME SYSTEMS INC (ACME)").And.Contain("| ARDEN, DR A |");

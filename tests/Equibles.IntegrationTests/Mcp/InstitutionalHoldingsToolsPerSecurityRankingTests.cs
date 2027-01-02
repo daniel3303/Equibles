@@ -55,14 +55,27 @@ public class InstitutionalHoldingsToolsPerSecurityRankingTests : ParadeDbMcpTest
         );
         var spy = recorded.Listing("SPY");
         var companyNames = Substitute.For<IDisplayNameSource>();
-        companyNames.Resolve(Arg.Any<IReadOnlyCollection<DisplayNameRequest>>(), Arg.Any<CancellationToken>())
-            .Returns(new Dictionary<DisplayNameRequest, string>
-            {
-                [nvidia] = "Nvidia Corporation",
-                [new DisplayNameRequest.Company(spy.Security.EquityIssuerId, "SPDR S&P 500 ETF Trust")] = "Trust Name",
-            });
+        companyNames
+            .Resolve(
+                Arg.Any<IReadOnlyCollection<DisplayNameRequest>>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(
+                new Dictionary<DisplayNameRequest, string>
+                {
+                    [nvidia] = "Nvidia Corporation",
+                    [new DisplayNameRequest.Company(
+                        spy.Security.EquityIssuerId,
+                        "SPDR S&P 500 ETF Trust"
+                    )] = "Trust Name",
+                }
+            );
         var productNames = Substitute.For<IListedProductNameSource>();
-        productNames.ResolveExchangeTraded(Arg.Any<IReadOnlyCollection<Guid>>(), Arg.Any<CancellationToken>())
+        productNames
+            .ResolveExchangeTraded(
+                Arg.Any<IReadOnlyCollection<Guid>>(),
+                Arg.Any<CancellationToken>()
+            )
             .Returns(new Dictionary<Guid, string> { [spy.Id] = "S&P 500 Exchange-Traded Fund" });
 
         var sut = NewSut(read, companyNames, productNames);

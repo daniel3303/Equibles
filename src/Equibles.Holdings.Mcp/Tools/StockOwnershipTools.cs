@@ -166,24 +166,10 @@ public class StockOwnershipTools
                 return $"No holder disclosures (13F, 13D, 13G, Forms 3 to 5 or N-PORT) found for {ListingLabel(stock, read.ListedTicker)}.";
             }
 
-            return view == "ultimate"
-                    ? await RenderUltimate(read, stock, maxResults, offset)
+            return view == "ultimate" ? await RenderUltimate(read, stock, maxResults, offset)
                 : view == "default" && source == "all"
-                    ? await RenderDefault(
-                        read,
-                        stock,
-                        typeFilter,
-                        maxResults,
-                        offset
-                    )
-                : await RenderFlat(
-                    read,
-                    stock,
-                    source,
-                    typeFilter,
-                    maxResults,
-                    offset
-                );
+                    ? await RenderDefault(read, stock, typeFilter, maxResults, offset)
+                : await RenderFlat(read, stock, source, typeFilter, maxResults, offset);
         }
     }
 
@@ -409,7 +395,8 @@ public class StockOwnershipTools
         var (label, names) = await ResolveNames(
             stock,
             read.ListedTicker,
-            page.SelectMany(top => top.Children.Take(ChildrenShown).Prepend(top)).Select(NameRequest)
+            page.SelectMany(top => top.Children.Take(ChildrenShown).Prepend(top))
+                .Select(NameRequest)
         );
         var withPage = page.Any(top =>
             !string.IsNullOrEmpty(RowPage(top, _institutionLinkBuilder))
@@ -427,7 +414,9 @@ public class StockOwnershipTools
         {
             var top = page[index];
             var rank = McpFormat.Invariant(offset + index + 1, "0");
-            result.AppendLine(Row(rank, top, nested: false, withPage, _institutionLinkBuilder, names));
+            result.AppendLine(
+                Row(rank, top, nested: false, withPage, _institutionLinkBuilder, names)
+            );
             var shown = top.Children.Take(ChildrenShown).ToList();
             for (var child = 0; child < shown.Count; child++)
                 result.AppendLine(
@@ -515,7 +504,9 @@ public class StockOwnershipTools
         var (label, names) = await ResolveNames(
             stock,
             read.ListedTicker,
-            page.SelectMany(group => ShownMembers(group).Select(NameRequest).Prepend(NameRequest(group)))
+            page.SelectMany(group =>
+                ShownMembers(group).Select(NameRequest).Prepend(NameRequest(group))
+            )
         );
         var withPage = page.Any(group =>
             !string.IsNullOrEmpty(GroupPage(group, _institutionLinkBuilder))
@@ -586,7 +577,10 @@ public class StockOwnershipTools
     private static DisplayNameRequest NameRequest(StockHolderRow row) =>
         row.Source switch
         {
-            StockHolderSource.Form13F => new DisplayNameRequest.InstitutionalHolder(row.StoredHolderCik, row.Name),
+            StockHolderSource.Form13F => new DisplayNameRequest.InstitutionalHolder(
+                row.StoredHolderCik,
+                row.Name
+            ),
             StockHolderSource.Insider => new DisplayNameRequest.InsiderOwner(
                 McpDisplayNames.PaddedOwnerCik(row.Cik),
                 row.Name
@@ -596,7 +590,10 @@ public class StockOwnershipTools
 
     private static DisplayNameRequest NameRequest(UltimateHolderGroup group) =>
         group.Name == group.StoredHolderName && group.StoredHolderCik != null
-            ? new DisplayNameRequest.InstitutionalHolder(group.StoredHolderCik, group.StoredHolderName)
+            ? new DisplayNameRequest.InstitutionalHolder(
+                group.StoredHolderCik,
+                group.StoredHolderName
+            )
             : group.Members is [var only] && only.Cik == group.UltimateCik && only.Name == group.Name
                 ? NameRequest(only)
                 : null;
@@ -990,7 +987,11 @@ public class StockOwnershipTools
         return string.Join(", ", codes);
     }
 
-    private static string ListingLabel(EquityIssuer stock, string listedTicker, string companyName = null) =>
+    private static string ListingLabel(
+        EquityIssuer stock,
+        string listedTicker,
+        string companyName = null
+    ) =>
         SecondaryTickerPolicy.RequiresExactListingScope(stock, listedTicker)
             ? listedTicker
             : $"{companyName ?? stock.Name} ({listedTicker})";

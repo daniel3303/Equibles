@@ -62,18 +62,29 @@ public class InstitutionalHoldingsToolsGetTopHoldersTests : ParadeDbMcpTestBase
         DbContext.ChangeTracker.Clear();
 
         var company = new DisplayNameRequest.Company(stock.Id, stock.Name);
-        var holder = new DisplayNameRequest.InstitutionalHolder(sameIdentity.Cik, sameIdentity.Name);
+        var holder = new DisplayNameRequest.InstitutionalHolder(
+            sameIdentity.Cik,
+            sameIdentity.Name
+        );
         var changed = new DisplayNameRequest.InstitutionalHolder(stale.Cik, stale.Name);
         var source = Substitute.For<IDisplayNameSource>();
-        source.Resolve(Arg.Any<IReadOnlyCollection<DisplayNameRequest>>(), Arg.Any<CancellationToken>())
-            .Returns(new Dictionary<DisplayNameRequest, string>
-            {
-                [company] = "Acme Incorporated",
-                [holder] = "Acme Institutional",
-                [changed with { FiledName = "FORMER ADVISER LLC" }] = "Former Adviser",
-            });
+        source
+            .Resolve(
+                Arg.Any<IReadOnlyCollection<DisplayNameRequest>>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(
+                new Dictionary<DisplayNameRequest, string>
+                {
+                    [company] = "Acme Incorporated",
+                    [holder] = "Acme Institutional",
+                    [changed with { FiledName = "FORMER ADVISER LLC" }] = "Former Adviser",
+                }
+            );
         var links = Substitute.For<IInstitutionLinkBuilder>();
-        links.BuildInstitutionUrl(sameIdentity.Cik, sameIdentity.Name).Returns("/institutions/acme-inc");
+        links
+            .BuildInstitutionUrl(sameIdentity.Cik, sameIdentity.Name)
+            .Returns("/institutions/acme-inc");
         var sut = new InstitutionalHoldingsTools(
             new InstitutionalHoldingRepository(DbContext),
             new InstitutionalHolderRepository(DbContext),
@@ -104,7 +115,10 @@ public class InstitutionalHoldingsToolsGetTopHoldersTests : ParadeDbMcpTestBase
             .And.Contain("| /institutions/acme-inc |");
         await source.Received(1).Resolve(
             Arg.Is<IReadOnlyCollection<DisplayNameRequest>>(items =>
-                items.Count == 3 && items.Contains(company) && items.Contains(holder) && items.Contains(changed)
+                items.Count == 3
+                && items.Contains(company)
+                && items.Contains(holder)
+                && items.Contains(changed)
             ),
             Arg.Any<CancellationToken>()
         );

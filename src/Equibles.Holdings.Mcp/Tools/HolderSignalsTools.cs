@@ -89,8 +89,13 @@ public class HolderSignalsTools
                 var peersShown = Math.Clamp(maxPeers, 0, 20);
                 var names = await McpDisplayNames.Resolve(
                     _displayNameSource,
-                    view.Peers.Take(peersShown).Select(peer => CompanyNameOf(peer.IssuerId, peer.Name))
-                        .Concat(view.ConvictionHolders.Select(holder => HolderNameOf(holder.Cik, holder.Name)))
+                    view.Peers.Take(peersShown)
+                        .Select(peer => CompanyNameOf(peer.IssuerId, peer.Name))
+                        .Concat(
+                            view.ConvictionHolders.Select(holder =>
+                                HolderNameOf(holder.Cik, holder.Name)
+                            )
+                        )
                         .Append(company)
                 );
                 var label = Label(stock, view.ListedTicker, names.Name(company));
@@ -171,9 +176,15 @@ public class HolderSignalsTools
                 var company = CompanyNameOf(stock.Id, stock.Name);
                 var names = await McpDisplayNames.Resolve(
                     _displayNameSource,
-                    targets.Targets.Select(target => HolderNameOf(target.Cik, target.Name)).Append(company)
+                    targets
+                        .Targets.Select(target => HolderNameOf(target.Cik, target.Name))
+                        .Append(company)
                 );
-                var label = Label(stock, HolderSignalsReader.SignalsListing(stock, readTicker), names.Name(company));
+                var label = Label(
+                    stock,
+                    HolderSignalsReader.SignalsListing(stock, readTicker),
+                    names.Name(company)
+                );
                 return retired.Lead(
                     targets.Unavailable != null
                         ? $"{label}: {targets.Unavailable}"

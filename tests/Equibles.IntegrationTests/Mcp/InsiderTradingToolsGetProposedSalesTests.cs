@@ -55,15 +55,21 @@ public class InsiderTradingToolsGetForm144ProposedSalesTests : ParadeDbMcpTestBa
         var person = new DisplayNameRequest.InsiderOwner(owner.OwnerCik, owner.Name, "ARDEN A");
         var trust = person with { SellerLabel = "ARDEN FAMILY TRUST" };
         var source = Substitute.For<IDisplayNameSource>();
-        source.Resolve(Arg.Any<IReadOnlyCollection<DisplayNameRequest>>(), Arg.Any<CancellationToken>())
-            .Returns(new Dictionary<DisplayNameRequest, string>
-            {
-                [company] = "Acme",
-                [person] = "Avery Arden",
-                [person with { SellerLabel = null }] = "Wrong owner fallback",
-                [trust with { FiledName = "PREVIOUS OWNER" }] = "Stale name",
-                [trust with { SellerLabel = "Arden Family Trust" }] = "Wrong seller label",
-            });
+        source
+            .Resolve(
+                Arg.Any<IReadOnlyCollection<DisplayNameRequest>>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(
+                new Dictionary<DisplayNameRequest, string>
+                {
+                    [company] = "Acme",
+                    [person] = "Avery Arden",
+                    [person with { SellerLabel = null }] = "Wrong owner fallback",
+                    [trust with { FiledName = "PREVIOUS OWNER" }] = "Stale name",
+                    [trust with { SellerLabel = "Arden Family Trust" }] = "Wrong seller label",
+                }
+            );
 
         var result = await Sut(source).GetForm144ProposedSales("ACME", maxResults: 3);
 
@@ -75,7 +81,10 @@ public class InsiderTradingToolsGetForm144ProposedSalesTests : ParadeDbMcpTestBa
             .And.NotContain("OLDER SELLER");
         await source.Received(1).Resolve(
             Arg.Is<IReadOnlyCollection<DisplayNameRequest>>(items =>
-                items.Count == 3 && items.Contains(company) && items.Contains(person) && items.Contains(trust)
+                items.Count == 3
+                && items.Contains(company)
+                && items.Contains(person)
+                && items.Contains(trust)
             ),
             Arg.Any<CancellationToken>()
         );
