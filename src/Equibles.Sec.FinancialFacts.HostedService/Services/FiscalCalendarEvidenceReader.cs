@@ -128,8 +128,7 @@ public class FiscalCalendarEvidenceReader(
         var repository = new DocumentRepository(db);
         var sources = (
             archived == null ? repository.GetLiveDocuments() : repository.GetAll()
-        )
-            .Where(d => d.ReportingForDate > DateOnly.MinValue);
+        ).Where(d => d.ReportingForDate > DateOnly.MinValue);
         if (archivePeriodEnd is { } periodEnd)
         {
             var from = periodEnd.AddYears(-ArchivedEvidenceYearsBefore);
