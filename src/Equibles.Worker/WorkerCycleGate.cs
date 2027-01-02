@@ -1,3 +1,4 @@
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 
 namespace Equibles.Worker;
@@ -40,6 +41,13 @@ public sealed class WorkerCycleGate : IDisposable
             _startupSemaphore = new SemaphoreSlim(1, 1);
         }
     }
+
+    public static ValueTask<IDisposable> AcquireIfConfigured(
+        IServiceProvider services,
+        CancellationToken cancellationToken
+    ) =>
+        services.GetService<WorkerCycleGate>()?.Acquire(cancellationToken)
+        ?? ValueTask.FromResult(NoOpPermit);
 
     public ValueTask<IDisposable> Acquire(CancellationToken cancellationToken)
     {

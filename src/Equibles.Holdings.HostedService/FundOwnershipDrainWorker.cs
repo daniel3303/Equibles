@@ -2,6 +2,7 @@ using Equibles.Core.Extensions;
 using Equibles.Data;
 using Equibles.Holdings.Data.Models;
 using Equibles.Holdings.HostedService.Services;
+using Equibles.Worker;
 using FlexLabs.EntityFrameworkCore.Upsert;
 using Microsoft.EntityFrameworkCore;
 
@@ -71,7 +72,11 @@ public class FundOwnershipDrainWorker : BackgroundService
             var quarters = refresh.ComputableQuarters(today);
             if (quarters.Count == 0)
                 return 0;
-            var fingerprints = await refresh.Fingerprints(quarters, cancellationToken);
+            Dictionary<DateOnly, string> fingerprints;
+            using (
+                await WorkerCycleGate.AcquireIfConfigured(scope.ServiceProvider, cancellationToken)
+            )
+                fingerprints = await refresh.Fingerprints(quarters, cancellationToken);
             var states = await scope
                 .ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>()
                 .Set<FundOwnershipQuarterState>()
@@ -123,6 +128,10 @@ public class FundOwnershipDrainWorker : BackgroundService
         try
         {
             await using var scope = _scopeFactory.CreateAsyncScope();
+            using var permit = await WorkerCycleGate.AcquireIfConfigured(
+                scope.ServiceProvider,
+                cancellationToken
+            );
             return await scope
                 .ServiceProvider.GetRequiredService<FundOwnershipRefreshService>()
                 .RebuildQuarter(quarter, fingerprint, today, cancellationToken);

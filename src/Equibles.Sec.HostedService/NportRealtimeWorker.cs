@@ -37,6 +37,7 @@ public class NportRealtimeWorker : BaseScraperWorker
     protected override string WorkerName => "NPORT-P real-time ingestion";
     protected override TimeSpan SleepInterval => TimeSpan.FromHours(6);
     protected override ErrorSource ErrorSource => ErrorSource.NportSweep;
+    protected override bool PacedOnStartup => false;
 
     // Stagger past deploy so the initial daily-index burst doesn't collide with the other SEC
     // scrapers (and after the reprocess worker, which staggers by 5 minutes).

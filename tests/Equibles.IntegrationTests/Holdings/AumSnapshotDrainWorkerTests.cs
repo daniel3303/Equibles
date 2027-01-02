@@ -4,10 +4,12 @@ using Equibles.Holdings.Data.Models;
 using Equibles.Holdings.HostedService;
 using Equibles.Holdings.HostedService.Services;
 using Equibles.IntegrationTests.Helpers;
+using Equibles.Worker;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 using NSubstitute;
 
 namespace Equibles.IntegrationTests.Holdings;
@@ -64,16 +66,20 @@ public class AumSnapshotDrainWorkerTests : IAsyncLifetime
     private HoldingsAggregateRefreshService BuildRefreshService() =>
         new(BuildScopeFactory(), NullLogger<HoldingsAggregateRefreshService>.Instance);
 
-    private TestableDrainWorker BuildWorker(TimeSpan? cooldown = null) =>
+    private TestableDrainWorker BuildWorker(
+        TimeSpan? cooldown = null,
+        WorkerCycleGate cycleGate = null
+    ) =>
         new(
             BuildScopeFactory(),
             BuildRefreshService(),
             NullLogger<AumSnapshotDrainWorker>.Instance,
-            cooldown ?? TimeSpan.Zero
+            cooldown ?? TimeSpan.Zero,
+            cycleGate: cycleGate
         );
 
     [Fact]
-    public async Task DrainOnce_NoDirtyRows_DoesNothing()
+    public async Task DrainOnce_NoDirtyRows_CompletesWhileGateIsFull()
     {
         await SeedHoldings();
         await using (var seed = FreshContext())
@@ -89,11 +95,74 @@ public class AumSnapshotDrainWorkerTests : IAsyncLifetime
             await seed.SaveChangesAsync();
         }
 
-        await BuildWorker().DrainOnce(CancellationToken.None);
+        using var gate = new WorkerCycleGate(
+            Options.Create(new WorkerCycleGateOptions { MaxConcurrentCycles = 1 })
+        );
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        using var held = await gate.Acquire(timeout.Token);
+        await BuildWorker(cycleGate: gate).DrainOnce(timeout.Token);
 
         await using var read = FreshContext();
         var aum = await read.Set<AumQuarterlySnapshot>().SingleAsync(s => s.ReportDate == Q4);
         aum.TotalValue.Should().Be(999L, "no rebuild ran — stale stub value is intact");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DrainOnce_RebuildFailsOrIsCancelled_RearmsDirtyRowAndReleasesPermit(
+        bool cancel
+    )
+    {
+        await SeedHoldings();
+        await using (var seed = FreshContext())
+        {
+            seed.Add(
+                new AumQuarterlySnapshot { ReportDate = Q4, DirtyAt = DateTime.UtcNow.AddHours(-2) }
+            );
+            await seed.SaveChangesAsync();
+        }
+
+        using var gate = new WorkerCycleGate(
+            Options.Create(new WorkerCycleGateOptions { MaxConcurrentCycles = 1 })
+        );
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var scopeFactory = BuildScopeFactory();
+        bool? rebuildCouldAcquire = null;
+        var refresh = new CallbackBeforeCombinedRefreshService(
+            scopeFactory,
+            NullLogger<HoldingsAggregateRefreshService>.Instance,
+            ct =>
+            {
+                rebuildCouldAcquire = gate.TryAcquire(out var unexpected);
+                unexpected.Dispose();
+                if (!cancel)
+                    throw new InvalidOperationException("Rebuild failed");
+                timeout.Cancel();
+                return Task.FromCanceled(ct);
+            }
+        );
+        using var worker = new TestableDrainWorker(
+            scopeFactory,
+            refresh,
+            NullLogger<AumSnapshotDrainWorker>.Instance,
+            TimeSpan.Zero,
+            cycleGate: gate
+        );
+
+        if (cancel)
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                worker.DrainOnce(timeout.Token)
+            );
+        else
+            await worker.DrainOnce(timeout.Token);
+
+        rebuildCouldAcquire.Should().BeFalse("the actual rebuild held the only permit");
+        gate.TryAcquire(out var released).Should().BeTrue();
+        using var permit = released;
+        await using var verify = FreshContext();
+        var snapshot = await verify.Set<AumQuarterlySnapshot>().SingleAsync();
+        snapshot.DirtyAt.Should().NotBeNull().And.BeBefore(DateTime.UtcNow);
     }
 
     [Fact]
@@ -598,9 +667,10 @@ public class AumSnapshotDrainWorkerTests : IAsyncLifetime
             TimeSpan? claimLease = null,
             TimeSpan? claimRenewInterval = null,
             TimeSpan? historicalCooldown = null,
-            DateOnly? today = null
+            DateOnly? today = null,
+            WorkerCycleGate cycleGate = null
         )
-            : base(scopeFactory, refreshService, logger)
+            : base(scopeFactory, refreshService, logger, cycleGate)
         {
             _cooldown = cooldown;
             _claimLease = claimLease;

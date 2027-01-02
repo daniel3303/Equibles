@@ -5,9 +5,11 @@ using Equibles.Holdings.HostedService;
 using Equibles.Holdings.HostedService.Services;
 using Equibles.Holdings.Repositories;
 using Equibles.IntegrationTests.Helpers;
+using Equibles.Worker;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 using NSubstitute;
 
 namespace Equibles.IntegrationTests.Holdings;
@@ -44,7 +46,7 @@ public class AumSnapshotRebuildWorkerTests : IAsyncLifetime
     private static readonly DateOnly Q3 = new(2024, 9, 30);
     private static readonly DateOnly Q4 = new(2024, 12, 31);
 
-    private IServiceScopeFactory ScopeFactory()
+    private IServiceScopeFactory ScopeFactory(WorkerCycleGate gate = null)
     {
         var scopeFactory = Substitute.For<IServiceScopeFactory>();
         scopeFactory
@@ -54,6 +56,7 @@ public class AumSnapshotRebuildWorkerTests : IAsyncLifetime
                 var ctx = FreshContext();
                 var scope = Substitute.For<IServiceScope>();
                 var provider = Substitute.For<IServiceProvider>();
+                provider.GetService(typeof(WorkerCycleGate)).Returns(gate);
                 provider.GetService(typeof(Equibles.Data.EquiblesFinancialDbContext)).Returns(ctx);
                 provider
                     .GetService(typeof(AumQuarterlySnapshotRepository))
@@ -111,11 +114,11 @@ public class AumSnapshotRebuildWorkerTests : IAsyncLifetime
     {
         await SeedTwoQuarters();
 
-        var scopeFactory = ScopeFactory();
-        var refreshService = new HoldingsAggregateRefreshService(
-            scopeFactory,
-            NullLogger<HoldingsAggregateRefreshService>.Instance
+        using var gate = new WorkerCycleGate(
+            Options.Create(new WorkerCycleGateOptions { MaxConcurrentCycles = 1 })
         );
+        var scopeFactory = ScopeFactory(gate);
+        var refreshService = new AdmissionRecordingRefreshService(scopeFactory, gate);
         var worker = new InstantTickWorker(scopeFactory, refreshService);
 
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
@@ -140,6 +143,31 @@ public class AumSnapshotRebuildWorkerTests : IAsyncLifetime
         snapshots[0].TotalValue.Should().Be(100_000);
         snapshots[1].ReportDate.Should().Be(Q4);
         snapshots[1].TotalValue.Should().Be(200_000);
+        refreshService.AvailableDuringRebuild.Should().Equal(false, false);
+        gate.TryAcquire(out var released).Should().BeTrue();
+        using var permit = released;
+    }
+
+    private sealed class AdmissionRecordingRefreshService(
+        IServiceScopeFactory scopeFactory,
+        WorkerCycleGate gate
+    )
+        : HoldingsAggregateRefreshService(
+            scopeFactory,
+            NullLogger<HoldingsAggregateRefreshService>.Instance
+        )
+    {
+        public List<bool> AvailableDuringRebuild { get; } = [];
+
+        protected override Task BeforeCombinedLaneRefresh(
+            DateOnly reportDate,
+            CancellationToken cancellationToken
+        )
+        {
+            AvailableDuringRebuild.Add(gate.TryAcquire(out var permit));
+            permit.Dispose();
+            return Task.CompletedTask;
+        }
     }
 
     [Fact]

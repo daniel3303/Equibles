@@ -136,6 +136,8 @@ services:
       MassTransit__RunMigration: "true"
       Sec__ContactEmail: ${SEC_CONTACT_EMAIL}
       MinimumLogLevel: ${MINIMUM_LOG_LEVEL:-Warning}
+      WorkerCycleGate__MaxConcurrentCycles: ${WorkerCycleGate__MaxConcurrentCycles:-3}
+      WorkerCycleGate__StartupPaceIntervalMilliseconds: ${WorkerCycleGate__StartupPaceIntervalMilliseconds:-3000}
     depends_on:
       migrate:
         condition: service_completed_successfully

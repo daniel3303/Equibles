@@ -8,6 +8,7 @@ using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.Repositories;
 using Equibles.Sec.HostedService.Models;
 using Equibles.Sec.Repositories;
+using Equibles.Worker;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -90,6 +91,7 @@ public partial class XbrlDocumentSetRecaptureService
     private readonly IFileManager _fileManager;
     private readonly ILogger<XbrlDocumentSetRecaptureService> _logger;
     private readonly CancellationToken _hostStopping;
+    private readonly WorkerCycleGate _cycleGate;
 
     public XbrlDocumentSetRecaptureService(
         DocumentRepository documentRepository,
@@ -97,7 +99,8 @@ public partial class XbrlDocumentSetRecaptureService
         ISecEdgarClient secEdgarClient,
         IFileManager fileManager,
         ILogger<XbrlDocumentSetRecaptureService> logger,
-        IHostApplicationLifetime hostLifetime = null
+        IHostApplicationLifetime hostLifetime = null,
+        WorkerCycleGate cycleGate = null
     )
     {
         _documentRepository = documentRepository;
@@ -106,6 +109,7 @@ public partial class XbrlDocumentSetRecaptureService
         _fileManager = fileManager;
         _logger = logger;
         _hostStopping = hostLifetime?.ApplicationStopping ?? CancellationToken.None;
+        _cycleGate = cycleGate;
     }
 
     /// <summary>
@@ -208,14 +212,13 @@ public partial class XbrlDocumentSetRecaptureService
                 )
             );
 
-    public async Task<XbrlDocumentSetRecaptureResult> Recapture(
-        int batchSize,
-        CancellationToken cancellationToken = default
-    )
+    private async Task<(
+        List<Guid> Batch,
+        HashSet<Guid> Refused,
+        HashSet<Guid> Misread
+    )> SelectBatch(int batchSize, CancellationToken cancellationToken)
     {
-        var result = new XbrlDocumentSetRecaptureResult();
-        if (batchSize <= 0)
-            return result;
+        using var permit = _cycleGate is null ? null : await _cycleGate.Acquire(cancellationToken);
 
         // Refused filings first, strictly newest first: they hold the latest reports of every form.
         var batchIds = await RefusedPending()
@@ -276,6 +279,19 @@ public partial class XbrlDocumentSetRecaptureService
             );
         }
 
+        return (batchIds, refused, misread);
+    }
+
+    public async Task<XbrlDocumentSetRecaptureResult> Recapture(
+        int batchSize,
+        CancellationToken cancellationToken = default
+    )
+    {
+        var result = new XbrlDocumentSetRecaptureResult();
+        if (batchSize <= 0)
+            return result;
+
+        var (batchIds, refused, misread) = await SelectBatch(batchSize, cancellationToken);
         foreach (var documentId in batchIds)
         {
             cancellationToken.ThrowIfCancellationRequested();

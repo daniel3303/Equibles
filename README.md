@@ -103,6 +103,16 @@ Data scraping starts automatically. SEC filings, holdings, insider trades, and c
 
 All settings can be configured via a `.env` file in the project root (recommended for Docker) or environment variables.
 
+**Worker database load**
+
+The worker allows up to three database-heavy jobs at once in each process, including holdings
+snapshot rebuilds and fund ownership refreshes. It also spaces the first cycles of background jobs
+that use startup pacing by three seconds. Real-time ingestion bypasses both limits.
+
+Set `WorkerCycleGate__MaxConcurrentCycles` to change the number of slots and
+`WorkerCycleGate__StartupPaceIntervalMilliseconds` to change the startup interval. Set either
+variable to `0` to disable its limit independently.
+
 **FINRA Short Data (free API key required):**
 
 The FINRA scraper (short volume and short interest) requires a free API key. Without it, the scraper skips gracefully and all other scrapers run normally. Fails-to-deliver data comes from SEC and works without FINRA credentials.
