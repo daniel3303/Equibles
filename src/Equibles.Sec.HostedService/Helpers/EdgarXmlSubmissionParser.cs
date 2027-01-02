@@ -18,6 +18,12 @@ internal static class EdgarXmlSubmissionParser
 {
     private const string XmlEnvelopeStart = "<XML>";
     private const string XmlEnvelopeEnd = "</XML>";
+    private const string SubmissionRoot = "edgarSubmission";
+
+    private static readonly Regex SubmissionStartTag = new(
+        $@"<(?:[^<> \t\r\n/:!?=""'&]+:)?{SubmissionRoot}(?:[ \t\r\n/>]|\z)",
+        RegexOptions.NonBacktracking
+    );
 
     // Optional fields the filer leaves blank are reported as the literal "N/A"; treat as absent.
     private const string NotApplicable = "N/A";
@@ -41,8 +47,8 @@ internal static class EdgarXmlSubmissionParser
     }
 
     /// <summary>
-    /// Sanitizes the raw submission and returns its <c>edgarSubmission</c> root, or
-    /// <c>null</c> when the filing isn't XML or is malformed (logging and reporting the case).
+    /// Returns the sanitized submission's <c>edgarSubmission</c> root regardless of namespace.
+    /// Skips other documents and reports malformed submissions with a matching opening tag.
     /// </summary>
     /// <param name="filingTypeName">Human-readable form label used in log messages (e.g. "Form 144").</param>
     /// <param name="errorContext">Error-reporter context label (e.g. "Form144.ParseXml").</param>
@@ -58,9 +64,8 @@ internal static class EdgarXmlSubmissionParser
     {
         var sanitized = SanitizeXml(content);
 
-        // These forms are XML-only, so a submission without the <edgarSubmission> root is
-        // unexpected — skip quietly.
-        if (!sanitized.Contains("<edgarSubmission", StringComparison.OrdinalIgnoreCase))
+        // The tag check keeps legacy text out of the XML parse error path.
+        if (!SubmissionStartTag.IsMatch(sanitized))
         {
             logger.LogDebug(
                 "Skipping non-XML {FilingType} filing for {Ticker} - {AccessionNumber}",
@@ -73,7 +78,8 @@ internal static class EdgarXmlSubmissionParser
 
         try
         {
-            return XDocument.Parse(sanitized).Root;
+            var root = XDocument.Parse(sanitized).Root;
+            return root?.Name.LocalName == SubmissionRoot ? root : null;
         }
         catch (System.Xml.XmlException ex)
         {
