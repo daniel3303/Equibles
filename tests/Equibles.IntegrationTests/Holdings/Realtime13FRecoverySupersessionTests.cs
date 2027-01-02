@@ -58,11 +58,7 @@ public class Realtime13FRecoverySupersessionTests : IAsyncLifetime
     public async Task ProvidaShapedTail_SettlesThePlaceholderAndKeepsTheFinalBook()
     {
         await SeedPendingOriginalAndPlaceholder();
-        var edgar = TailEdgar(
-            includeRestatement: true,
-            restatementReadable: true,
-            laterReadable: true
-        );
+        var edgar = TailEdgar();
         await Recover(edgar);
 
         using var verify = FreshContext();
@@ -86,6 +82,8 @@ public class Realtime13FRecoverySupersessionTests : IAsyncLifetime
     [InlineData("restatement-failed")]
     [InlineData("no-restatement")]
     [InlineData("later-addition-failed")]
+    [InlineData("unknown-period-failed")]
+    [InlineData("same-day-addition-failed")]
     public async Task UnsupersededPlaceholder_LeavesTheOriginalAndIntermediateUnresolved(
         string shape
     )
@@ -93,8 +91,14 @@ public class Realtime13FRecoverySupersessionTests : IAsyncLifetime
         await SeedPendingOriginalAndPlaceholder();
         var edgar = TailEdgar(
             includeRestatement: shape != "no-restatement",
-            restatementReadable: shape != "restatement-failed",
-            laterReadable: shape != "later-addition-failed"
+            unreadable: shape switch
+            {
+                "restatement-failed" => Restatement,
+                "same-day-addition-failed" => SameDayAddition,
+                "later-addition-failed" or "unknown-period-failed" => LaterAddition,
+                _ => null,
+            },
+            unknownLaterPeriod: shape == "unknown-period-failed"
         );
         await Recover(edgar);
 
@@ -102,6 +106,19 @@ public class Realtime13FRecoverySupersessionTests : IAsyncLifetime
         var rows = await verify
             .Set<HoldingsImportFailure>()
             .ToDictionaryAsync(row => row.AccessionNumber);
+        if (shape == "unknown-period-failed")
+        {
+            rows[LaterAddition].ReportDate.Should().BeNull();
+            rows[LaterAddition].Reason.Should().Be(HoldingsImportFailureReason.UnreadableSource);
+        }
+        if (shape is "unknown-period-failed" or "same-day-addition-failed")
+            (
+                await verify
+                    .Set<ProcessedFiling>()
+                    .AnyAsync(row => row.AccessionNumber == Restatement)
+            )
+                .Should()
+                .BeTrue();
         rows[Original].ResolvedAt.Should().BeNull();
         rows[Original].Reason.Should().Be(HoldingsImportFailureReason.PendingRecovery);
         rows[Placeholder].ResolvedAt.Should().BeNull();
@@ -109,6 +126,94 @@ public class Realtime13FRecoverySupersessionTests : IAsyncLifetime
         (await verify.Set<ProcessedFiling>().AnyAsync(row => row.AccessionNumber == Placeholder))
             .Should()
             .BeFalse();
+    }
+
+    [Fact]
+    public async Task EarlierOriginalOutsideTheWalk_WithMisdatedHoldings_BlocksSettlement()
+    {
+        await SeedPendingOriginalAndPlaceholder();
+        const string earlier = "0004000000-26-000000";
+        using (var db = FreshContext())
+        {
+            var submission = new Form13FSubmission
+            {
+                AccessionNumber = earlier,
+                FilerCik = Cik,
+                ReportDate = Report,
+                FilingDate = OriginalFiled.AddDays(-1),
+            };
+            db.Add(submission);
+            db.Add(
+                new InstitutionalHolding
+                {
+                    AccessionNumber = earlier,
+                    InstitutionalHolder = new InstitutionalHolder
+                    {
+                        Cik = Cik,
+                        Name = "UNTRACKED FUND",
+                    },
+                    Issuer = EquityIssuerSeed.Create(
+                        Id: Guid.NewGuid(),
+                        Ticker: "OLD",
+                        Name: "Earlier",
+                        Cusip: "123456789"
+                    ),
+                    FilingDate = submission.FilingDate,
+                    ReportDate = new DateOnly(2024, 6, 30),
+                    FilingType = FilingType.Form13F,
+                    Shares = 10,
+                    Value = 100,
+                }
+            );
+            await db.SaveChangesAsync();
+        }
+
+        await Recover(TailEdgar());
+
+        using var verify = FreshContext();
+        (await verify.Set<InstitutionalHolding>().Select(h => h.AccessionNumber).ToListAsync())
+            .Should()
+            .BeEquivalentTo([earlier, LaterAddition]);
+        var rows = await verify
+            .Set<HoldingsImportFailure>()
+            .ToDictionaryAsync(row => row.AccessionNumber);
+        rows[Original].ResolvedAt.Should().BeNull();
+        rows[Placeholder].ResolvedAt.Should().BeNull();
+        rows[Placeholder].Reason.Should().Be(HoldingsImportFailureReason.Incomplete);
+    }
+
+    [Fact]
+    public async Task NewFailureAfterProvisionalAttempt_RemainsPendingAfterRestatement()
+    {
+        await SeedPendingOriginalAndPlaceholder();
+        var edgar = TailEdgar();
+        var source = await edgar.GetDocumentContent(Restatement, Cik, CancellationToken.None);
+        edgar
+            .GetDocumentContent(Restatement, Cik, Arg.Any<CancellationToken>())
+            .Returns(async _ =>
+            {
+                using var concurrent = FreshContext();
+                await new HoldingsImportFailureRepository(concurrent).Record(
+                    Placeholder,
+                    Cik,
+                    PlaceholderFiled,
+                    Report,
+                    HoldingsImportFailureReason.ImportFailed,
+                    CancellationToken.None
+                );
+                return source;
+            });
+
+        await Recover(edgar);
+
+        using var verify = FreshContext();
+        var rows = await verify
+            .Set<HoldingsImportFailure>()
+            .ToDictionaryAsync(row => row.AccessionNumber);
+        rows[Original].ResolvedAt.Should().NotBeNull();
+        rows[Placeholder].Attempts.Should().Be(3);
+        rows[Placeholder].ResolvedAt.Should().BeNull();
+        rows[Placeholder].Reason.Should().Be(HoldingsImportFailureReason.ImportFailed);
     }
 
     private async Task SeedPendingOriginalAndPlaceholder()
@@ -188,9 +293,9 @@ public class Realtime13FRecoverySupersessionTests : IAsyncLifetime
     }
 
     private ISecEdgarClient TailEdgar(
-        bool includeRestatement,
-        bool restatementReadable,
-        bool laterReadable
+        bool includeRestatement = true,
+        string unreadable = null,
+        bool unknownLaterPeriod = false
     )
     {
         var filings = new List<(
@@ -246,11 +351,7 @@ public class Realtime13FRecoverySupersessionTests : IAsyncLifetime
         var edgar = Substitute.For<ISecEdgarClient>();
         foreach (var filing in filings)
         {
-            var readable =
-                filing.Accession != Restatement && filing.Accession != LaterAddition
-                || filing.Accession == Restatement && restatementReadable
-                || filing.Accession == LaterAddition && laterReadable;
-            if (!readable)
+            if (filing.Accession == unreadable)
             {
                 edgar
                     .GetDocumentContent(filing.Accession, Cik, Arg.Any<CancellationToken>())
@@ -290,7 +391,10 @@ public class Realtime13FRecoverySupersessionTests : IAsyncLifetime
                         AccessionNumber = filing.Accession,
                         Form = filing.Form,
                         FilingDate = filing.Filed,
-                        ReportDate = Report,
+                        ReportDate =
+                            unknownLaterPeriod && filing.Accession == LaterAddition
+                                ? default
+                                : Report,
                     })
                     .ToList()
             );

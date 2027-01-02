@@ -2866,6 +2866,48 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
                     .Select(f => f.AccessionNumber)
             );
 
+    // Recovery orders a filer's reports by filing date, then ordinal accession.
+    public IQueryable<InstitutionalHolding> Get13FBookRowsThrough(
+        string cik,
+        DateOnly reportDate,
+        DateOnly filed,
+        string accession
+    ) =>
+        GetAll()
+            .Where(Is13F)
+            .Where(h =>
+                h.InstitutionalHolder.Cik == cik
+                && h.ReportDate == reportDate
+                && (
+                    h.FilingDate < filed
+                    || (
+                        h.FilingDate == filed
+                        && (
+                            h.AccessionNumber == null
+                            || string.Compare(h.AccessionNumber, accession) <= 0
+                        )
+                    )
+                )
+            );
+
+    public IQueryable<string> Get13FBookAccessionsThrough(
+        string cik,
+        DateOnly reportDate,
+        DateOnly filed,
+        string accession
+    ) =>
+        DbContext
+            .Set<Form13FSubmission>()
+            .Where(s =>
+                s.FilerCik == cik
+                && s.ReportDate == reportDate
+                && (
+                    s.FilingDate < filed
+                    || (s.FilingDate == filed && string.Compare(s.AccessionNumber, accession) <= 0)
+                )
+            )
+            .Select(s => s.AccessionNumber);
+
     /// <summary>
     /// All stored 13F report dates for <paramref name="accessions"/> across holdings, filing
     /// rollups, and recorded submissions in one query, tagging accessions that already hold stored

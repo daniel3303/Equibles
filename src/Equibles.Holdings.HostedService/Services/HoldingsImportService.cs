@@ -237,7 +237,10 @@ public partial class HoldingsImportService
                 VacatedDates: holdingsResult.VacatedDates
             );
         }
-        await SyncFilingSummaries(context, cancellationToken);
+        // The single zero restatement already handled its summary under the book lock.
+        // Another pass could overwrite a later filing's declared totals with this archive's nulls.
+        if (confirmedZeroRestatement == null)
+            await SyncFilingSummaries(context, cancellationToken);
         await PublishAffectedQuartersAsync(context, cancellationToken);
         // Conflicted accessions remain in the durable recovery queue. The archive can
         // finish without forcing every unaffected filing through another full replay.
@@ -3212,8 +3215,13 @@ public partial class HoldingsImportService
         if (safeHoldings.Count == 0)
         {
             if (context.ConfirmedZeroRestatement is { } zero && zero.AccessionNumber == accession)
+            {
                 await StoreZeroRestatement(dbContext, zero, holderId, cancellationToken);
-            await RefreshFilingSummaries(dbContext, lockedBooks, context, cancellationToken);
+                // The zero rollup was either stored directly or belongs to a later filing.
+                lockedBooks.Remove((holderId, reportDate, filingType));
+            }
+            if (lockedBooks.Count > 0)
+                await RefreshFilingSummaries(dbContext, lockedBooks, context, cancellationToken);
             await MarkVacatedQuartersDirty(dbContext, vacatedDates, cancellationToken);
             await RecordCommitted(dbContext, accession, context, cancellationToken);
             await transaction.CommitAsync(cancellationToken);

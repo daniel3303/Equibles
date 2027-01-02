@@ -379,6 +379,8 @@ public class Zero13FRestatementImportTests(ParadeDbFixture fixture) : IAsyncLife
                     FilingType = FilingType.Form13F,
                     PositionCount = 1,
                     TotalValue = 1000,
+                    DeclaredPositionCount = 3,
+                    DeclaredTotalValue = 1700,
                 }
             );
             await seed.SaveChangesAsync();
@@ -410,6 +412,8 @@ public class Zero13FRestatementImportTests(ParadeDbFixture fixture) : IAsyncLife
         rollup.AccessionNumber.Should().Be("LATER");
         rollup.PositionCount.Should().Be(1);
         rollup.TotalValue.Should().Be(1000);
+        rollup.DeclaredPositionCount.Should().Be(3);
+        rollup.DeclaredTotalValue.Should().Be(1700);
     }
 
     [Fact]

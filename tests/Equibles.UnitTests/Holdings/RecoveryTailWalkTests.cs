@@ -619,6 +619,7 @@ public class RecoveryTailWalkTests
     [InlineData("no-restatement")]
     [InlineData("later-addition-failed")]
     [InlineData("book-still-held")]
+    [InlineData("other-quarter-failed")]
     public async Task ProvisionalUntrackedIntermediate_StaysUnresolvedWhenTheLaterTailDoesNotClear(
         string shape
     )
@@ -628,10 +629,10 @@ public class RecoveryTailWalkTests
             shape == "restatement-failed"
                 ? new EntryImport(EntryImportOutcome.Failed, true, AffectedDates: [quarter])
                 : VerifiedRestatementFor(quarter);
-        var laterAddition =
-            shape == "later-addition-failed"
-                ? new EntryImport(EntryImportOutcome.Failed, true, AffectedDates: [quarter])
-                : ImportedFor(quarter);
+        var laterPeriod = shape == "other-quarter-failed" ? new DateOnly(2026, 9, 30) : quarter;
+        var laterAddition = shape is "later-addition-failed" or "other-quarter-failed"
+            ? new EntryImport(EntryImportOutcome.Failed, true, AffectedDates: [laterPeriod])
+            : ImportedFor(laterPeriod);
         var walk =
             shape == "no-restatement"
                 ? new DatedWalk(
@@ -644,13 +645,40 @@ public class RecoveryTailWalkTests
                     ("placeholder", quarter, ProvisionalFor(quarter)),
                     ("addition", quarter, UntrackedAdditionFor(quarter)),
                     ("restatement", quarter, restatement),
-                    ("later-addition", quarter, laterAddition)
+                    ("later-addition", laterPeriod, laterAddition)
                 );
 
         var result = await walk.Run(
             pending: ["original", "placeholder"],
             processed: [],
             earlierBookCleared: shape != "book-still-held"
+        );
+
+        result.Complete.Should().BeFalse();
+        result.Resolvable.Should().BeEmpty();
+        result.ClosedWithoutRows.Should().NotContainKey("placeholder");
+        walk.Recorded.Should().NotContain("placeholder");
+    }
+
+    [Fact]
+    public async Task RestatementVacatingAnEarlierQuarter_CannotSupersedeThatQuartersPlaceholder()
+    {
+        var q1 = new DateOnly(2026, 3, 31);
+        var q2 = new DateOnly(2026, 6, 30);
+        var walk = new DatedWalk(
+            ("original", q1, ImportedFor(q1)),
+            ("placeholder", q1, ProvisionalFor(q1)),
+            ("restatement", q2, VerifiedRestatementFor(q2) with { AffectedDates = [q2, q1] })
+        );
+
+        var result = await walk.Run(
+            pending: ["original", "placeholder"],
+            processed: [],
+            storedDates: new Dictionary<string, IReadOnlySet<DateOnly>>
+            {
+                ["restatement"] = new HashSet<DateOnly> { q1 },
+            },
+            earlierBookCleared: true
         );
 
         result.Complete.Should().BeFalse();
@@ -724,7 +752,7 @@ public class RecoveryTailWalkTests
             EntryImportOutcome.Incomplete,
             true,
             AffectedDates: [reportDate],
-            ProvisionalUntracked: true
+            ProvisionalUntracked: (reportDate, DateTime.UnixEpoch)
         );
 
     private static EntryImport UntrackedAdditionFor(DateOnly reportDate) =>
@@ -740,7 +768,7 @@ public class RecoveryTailWalkTests
             EntryImportOutcome.Imported,
             false,
             AffectedDates: [reportDate],
-            SourceVerifiedRestatement: true
+            VerifiedRestatementPeriod: reportDate
         );
 
     private sealed class DatedWalk(
@@ -803,7 +831,7 @@ public class RecoveryTailWalkTests
                         return Task.CompletedTask;
                     }
                     : null,
-                earlierBookCleared is { } cleared ? (_, _, _) => Task.FromResult(cleared) : null
+                earlierBookCleared is { } cleared ? (_, _, _, _) => Task.FromResult(cleared) : null
             );
         }
     }
