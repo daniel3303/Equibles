@@ -67,7 +67,10 @@ public class SecDocumentService : ISecDocumentService
             // The day we first stored a file never ranks it: such a list runs by the period covered.
             var ordered =
                 documentType?.DatedByFirstSeen == true
-                    ? query.OrderByDescending(d => d.ReportingForDate).ThenBy(d => d.Id)
+                    ? query
+                        .OrderBy(d => d.StatedReportingForDate == null)
+                        .ThenByDescending(d => d.ReportingForDate)
+                        .ThenBy(d => d.Id)
                     // Within a filing date, the latest EDGAR acceptance first; a row without one
                     // (a transcript, or a filing stored before acceptance capture) takes its ingestion time.
                     : query
@@ -237,6 +240,9 @@ public class SecDocumentService : ISecDocumentService
     )
     {
         var query = ReadDocuments(ticker, includeFirstSeen: true);
+
+        if (startDate.HasValue || endDate.HasValue)
+            query = query.Where(d => d.ReportingForDate > DateOnly.MinValue);
 
         if (startDate.HasValue)
         {

@@ -1086,6 +1086,7 @@ public class XbrlFactsExtractionWorkerSelectDueDocumentsTests
     [InlineData("TenQ", "2026-11-05", "balance-sheet", true)]
     [InlineData("TenQ", "2026-11-05", "impossible-date", true)]
     [InlineData("TenQ", "2026-11-05", "stated", false)]
+    [InlineData("TenK", "2026-11-05", "missing-period", true)]
     [InlineData("TenQ", "2025-12-31", "none", false)]
     [InlineData("TwentyF", "2026-11-05", "none", false)]
     [InlineData("EightK", "2026-11-05", "none", false)]
@@ -1112,6 +1113,8 @@ public class XbrlFactsExtractionWorkerSelectDueDocumentsTests
             };
         if (stored == "impossible-date")
             count.PeriodEnd = document.ReportingForDate.AddDays(-240);
+        if (stored == "missing-period")
+            document.ReportingForDate = DateOnly.MinValue;
 
         XbrlFactsExtractionWorker
             .SelectDueDocuments(

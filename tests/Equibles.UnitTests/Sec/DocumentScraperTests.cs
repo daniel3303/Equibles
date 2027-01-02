@@ -1170,11 +1170,10 @@ public class DocumentScraperTests
     [Fact]
     public async Task ScrapeDocuments_SecReportsNoFiscalYearEnd_LeavesStockUnchanged()
     {
-        // The substitute returns null metadata by default and no 10-K filings
-        // exist; the stock's fiscal-year columns must stay null.
         var harness = new Harness();
         await using var dbContext = harness.CreateDbContext();
         EquityIssuer company = SeedCompany(dbContext, ticker: "ACME", cik: "0000123456");
+        SeedDocument(dbContext, company, DocumentType.TenK, DateOnly.MinValue);
 
         await harness.BuildScraper(dbContext).ScrapeDocuments();
 
@@ -1196,6 +1195,7 @@ public class DocumentScraperTests
 
         SeedDocument(dbContext, company, DocumentType.TenK, new DateOnly(2024, 12, 31));
         SeedDocument(dbContext, company, DocumentType.TenK, new DateOnly(2023, 12, 31));
+        SeedDocument(dbContext, company, DocumentType.TenK, DateOnly.MinValue);
         SeedDocument(dbContext, company, DocumentType.TenQ, new DateOnly(2024, 9, 30));
 
         await harness.BuildScraper(dbContext).ScrapeDocuments();
@@ -1207,14 +1207,18 @@ public class DocumentScraperTests
         persisted.FiscalYearEndDay.Should().Be(31);
     }
 
-    [Fact]
-    public async Task ScrapeDocuments_SecReportsNoFiscalYearEnd_InfersFiscalYearEndFromTwentyF()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ScrapeDocuments_NoStatedTenKPeriod_InfersFiscalYearEndFromTwentyF(
+        bool hasUndatedTenK
+    )
     {
-        // Foreign filers have no 10-K filings — the scraper falls back to the
-        // most recent 20-F report date from the cached SEC submissions JSON.
         var harness = new Harness();
         await using var dbContext = harness.CreateDbContext();
         EquityIssuer company = SeedCompany(dbContext, ticker: "BABA", cik: "0001577552");
+        if (hasUndatedTenK)
+            SeedDocument(dbContext, company, DocumentType.TenK, DateOnly.MinValue);
 
         harness
             .SecEdgarClient.GetMostRecentReportDate("0001577552", "20-F")

@@ -1019,32 +1019,30 @@ public class DocumentScraper : IDocumentScraper
                     return;
             }
 
-            // SEC metadata lacks fiscal year-end — infer from most recent 10-K.
-            // A 10-K's ReportingForDate is the period end, which is the fiscal
-            // year-end by definition.
+            // A 10-K's stated period end is its fiscal year-end.
             var latestTenK = await documentRepository
                 .GetLiveDocuments()
-                .Where(d => d.EquityIssuerId == company.Id && d.DocumentType == DocumentType.TenK)
+                .Where(d =>
+                    d.EquityIssuerId == company.Id
+                    && d.DocumentType == DocumentType.TenK
+                    && d.ReportingForDate > DateOnly.MinValue
+                )
                 .OrderByDescending(d => d.ReportingForDate)
-                .Select(d => new { d.ReportingForDate })
+                .Select(d => d.StatedReportingForDate)
                 .FirstOrDefaultAsync();
 
-            if (latestTenK is not null)
+            if (latestTenK is { } periodEnd)
             {
                 _logger.LogInformation(
                     "SEC metadata has no fiscal year-end for {Ticker}; inferred from 10-K period ending {Date}",
                     (company.Presentation?.Listing?.Ticker ?? company.Cik),
-                    latestTenK.ReportingForDate
+                    periodEnd
                 );
-                await commonStockManager.SetFiscalYearEnd(
-                    company,
-                    latestTenK.ReportingForDate.Month,
-                    latestTenK.ReportingForDate.Day
-                );
+                await commonStockManager.SetFiscalYearEnd(company, periodEnd.Month, periodEnd.Day);
                 return;
             }
 
-            // No 10-K filings — try annual foreign-filer forms from the cached
+            // No stated 10-K period — try annual foreign-filer forms from the cached
             // submissions JSON (zero extra SEC requests), 20-F first then 40-F.
             foreach (var form in ForeignFilerAnnualForms)
             {
@@ -1068,7 +1066,7 @@ public class DocumentScraper : IDocumentScraper
             if (company.FiscalYearEndMonth is null)
             {
                 _logger.LogWarning(
-                    "No fiscal year-end source for {Ticker} (CIK: {Cik}): SEC metadata returned null, no 10-K filings exist, and no 20-F/40-F found in recent submissions",
+                    "No fiscal year-end source for {Ticker} (CIK: {Cik}): SEC metadata and the 10-K, 20-F and 40-F filings supply no period",
                     (company.Presentation?.Listing?.Ticker ?? company.Cik),
                     company.Cik
                 );
