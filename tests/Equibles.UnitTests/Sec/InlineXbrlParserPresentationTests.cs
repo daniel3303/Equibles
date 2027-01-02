@@ -137,7 +137,12 @@ public class InlineXbrlParserPresentationTests
     [InlineData("nested")]
     public void ParseEnvelope_UnsafeOccurrence_CannotCloseACycle(string unsafeOccurrence)
     {
-        List<string> contexts = [Context("a", "DogMember"), Context("b", "HorseMember")];
+        List<string> contexts =
+        [
+            Context("a", "DogMember"),
+            Context("b", "HorseMember"),
+            Context("safe", "CattleMember"),
+        ];
         var row = Row("Horse", "a");
         switch (unsafeOccurrence)
         {
@@ -170,9 +175,9 @@ public class InlineXbrlParserPresentationTests
                 row = $"<tr><td>Horse</td><td>{Table(Row("Horse", "a"))}</td></tr>";
                 break;
         }
-        var reading = Read(contexts, Table(row, Row("Dog", "b")));
+        var reading = Read(contexts, Table(row, Row("Dog", "b")) + Table(Row("Cattle", "safe")));
         reading.Conflicts.Should().BeEmpty();
-        reading.LabelsMatched.Should().Be(0);
+        reading.LabelsMatched.Should().Be(1);
     }
 
     [Fact]
@@ -262,8 +267,12 @@ public class InlineXbrlParserPresentationTests
         dog.Evidence.CycleGroups.Should().ContainSingle();
     }
 
-    [Fact]
-    public void ParseEnvelope_ProvenMembersInAnotherTable_WithholdsOnlyUnverifiedFacts()
+    [Theory]
+    [InlineData("Pets")]
+    [InlineData("")]
+    public void ParseEnvelope_ProvenMembersInAnotherTable_WithholdsOnlyUnverifiedFacts(
+        string unverifiedLabel
+    )
     {
         var reading = Read(
             [
@@ -273,7 +282,7 @@ public class InlineXbrlParserPresentationTests
                 Context("old-b", "HorseMember", 2024),
             ],
             Table(Row("Horse", "a"), Row("Dog", "b"))
-                + Table(Row("Pets", "old-a"), Row("Horse", "old-b"))
+                + Table(Row(unverifiedLabel, "old-a"), Row("Horse", "old-b"))
         );
         reading.Conflicts.Should().HaveCount(3);
         var old = reading.Conflicts.Single(row => row.Fact.PeriodEnd.Year == 2024);
@@ -282,6 +291,20 @@ public class InlineXbrlParserPresentationTests
         old.Status.Should().Be(FactPresentationConflictStatus.Withheld);
         old.PresentedMember.Should().BeNull();
         old.Evidence.CycleGroups.Should().ContainSingle().Which.Should().HaveCount(2);
+    }
+
+    [Theory]
+    [InlineData("OtherMember", "Other")]
+    [InlineData("TotalMember", "Total")]
+    [InlineData("XMember", "X")]
+    public void ParseEnvelope_AmbiguousMember_CannotProveCycle(string member, string humanized)
+    {
+        var reading = Read(
+            [Context("a", "DogMember"), Context("b", member)],
+            Table(Row(humanized, "a"), Row("Dog", "b"))
+        );
+        reading.FactsJudged.Should().Be(2);
+        reading.Conflicts.Should().BeEmpty();
     }
 
     private static InlinePresentationReading Read(IEnumerable<string> contexts, string tables) =>

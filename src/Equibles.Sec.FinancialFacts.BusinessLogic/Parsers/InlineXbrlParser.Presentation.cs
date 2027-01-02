@@ -14,6 +14,22 @@ public partial class InlineXbrlParser
 {
     private static readonly HashSet<string> PresentationAxes = new(RevenueBreakdownCore.AllAxes);
 
+    private static readonly HashSet<string> GenericPresentationMembers =
+    [
+        "other",
+        "allother",
+        "miscellaneous",
+        "misc",
+        "total",
+        "subtotal",
+        "eliminations",
+        "elimination",
+        "corporate",
+        "unallocated",
+        "none",
+        "general",
+    ];
+
     private static bool IsPresentationCandidate(ParsedXbrlFact fact) =>
         !fact.IsInstant
         && !fact.HasUnparsedContext
@@ -32,6 +48,17 @@ public partial class InlineXbrlParser
         string MemberKey
     )
     {
+        public bool CanProveCycle =>
+            LabelKey != ""
+            && MemberKey.Length >= 2
+            && !GenericPresentationMembers.Contains(MemberKey);
+        public string RegistrantKey =>
+            XbrlDimensionsKey.Compute(
+                Fact.Dimensions.Where(dimension =>
+                        dimension.Axis == RegistrantOwnership.LegalEntityAxis
+                    )
+                    .ToArray()
+            );
         public bool Agrees => LabelKey != "" && LabelKey == MemberKey;
         public (string Namespace, string Tag) Concept =>
             (Fact.Namespace ?? Fact.Taxonomy, Fact.Tag);
@@ -94,7 +121,8 @@ public partial class InlineXbrlParser
         }
 
         var direct = new Dictionary<TableOccurrence, CycleProof>();
-        var proven = new Dictionary<(string Axis, string Member), List<CycleProof>>();
+        var proven =
+            new Dictionary<(string Axis, string Member, string Registrant), List<CycleProof>>();
         var suspected = 0;
         foreach (
             var group in occurrences.GroupBy(row =>
@@ -123,9 +151,11 @@ public partial class InlineXbrlParser
                 && labeled.Select(row => row.Row).Distinct().Count() == labeled.Count
             )
             {
-                var byMember = labeled.ToDictionary(row => row.MemberKey);
+                var byMember = labeled
+                    .Where(row => row.CanProveCycle)
+                    .ToDictionary(row => row.MemberKey);
                 var visited = new HashSet<TableOccurrence>();
-                foreach (var start in labeled.Where(row => !row.Agrees))
+                foreach (var start in byMember.Values.Where(row => !row.Agrees))
                 {
                     var path = new List<TableOccurrence>();
                     var next = start;
@@ -140,7 +170,7 @@ public partial class InlineXbrlParser
                     {
                         var proof = new CycleProof(byMember[row.LabelKey].Member, rows);
                         direct.Add(row, proof);
-                        var key = (row.Axis, row.Member);
+                        var key = (row.Axis, row.Member, row.RegistrantKey);
                         if (!proven.TryGetValue(key, out var proofs))
                             proven[key] = proofs = [];
                         proofs.Add(proof);
@@ -183,7 +213,8 @@ public partial class InlineXbrlParser
                 row.Member,
                 row.Label,
                 row.Fact.Value,
-                row.Agrees
+                row.Agrees,
+                direct.GetValueOrDefault(row)?.PresentedMember
             );
         }
 
@@ -206,15 +237,14 @@ public partial class InlineXbrlParser
         )
         {
             var labeled = fact.Where(row => row.LabelKey != "").ToList();
-            if (labeled.Count == 0)
-                continue;
-            judged++;
+            if (labeled.Count > 0)
+                judged++;
             var agrees = labeled.Any(row => row.Agrees);
             if (agrees)
                 matched++;
 
             var supported = labeled.Where(direct.ContainsKey).ToList();
-            var first = supported.FirstOrDefault() ?? labeled[0];
+            var first = supported.FirstOrDefault() ?? labeled.FirstOrDefault() ?? fact.First();
             var disagrees =
                 labeled.Select(row => row.LabelKey).Distinct().Skip(1).Any()
                 || supported.Select(row => direct[row].PresentedMember).Distinct().Skip(1).Any();
@@ -233,7 +263,13 @@ public partial class InlineXbrlParser
                 reason = FactPresentationConflictReason.ClosedLabelCycle;
                 presented = direct[first].PresentedMember;
             }
-            else if (!agrees && proven.TryGetValue((first.Axis, first.Member), out var established))
+            else if (
+                !agrees
+                && proven.TryGetValue(
+                    (first.Axis, first.Member, first.RegistrantKey),
+                    out var established
+                )
+            )
             {
                 kind = FactPresentationConflictKind.PropagatedUnverified;
                 reason = FactPresentationConflictReason.UnverifiedLabelOnProvenMember;

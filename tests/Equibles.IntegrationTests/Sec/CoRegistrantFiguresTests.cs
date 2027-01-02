@@ -861,13 +861,15 @@ public partial class CoRegistrantFiguresTests(ParadeDbFixture fixture) : IAsyncL
         Guid issuerId,
         DateOnly? reportDate = null,
         string accession = Accession,
-        XbrlCaptureStatus status = XbrlCaptureStatus.Captured
+        XbrlCaptureStatus status = XbrlCaptureStatus.Captured,
+        Func<byte[], byte[]> adjustEnvelope = null
     )
     {
         var captured = status == XbrlCaptureStatus.Captured;
         var envelope = await System.IO.File.ReadAllBytesAsync(
             Path.Combine("TestAssets", "Sec", "CombinedCovers", "cms-10q-2026-09-30.htm.gz")
         );
+        envelope = adjustEnvelope?.Invoke(envelope) ?? envelope;
         var document = new Document
         {
             EquityIssuerId = issuerId,

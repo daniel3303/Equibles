@@ -14,7 +14,7 @@ internal sealed class FilingPresentationWriter(
     TimeProvider time
 )
 {
-    internal const int RuleVersion = 1;
+    internal const int RuleVersion = 2;
 
     private static readonly JsonSerializerOptions EvidenceFormat = new(JsonSerializerDefaults.Web);
 
@@ -248,9 +248,17 @@ internal sealed class FilingPresentationWriter(
             )
                 continue;
 
+            var matching = conflict.Evidence.Occurrences.FirstOrDefault(row =>
+                row.Value == fact.Value
+                && (
+                    conflict.Status != FactPresentationConflictStatus.Presented
+                    || row.ProvenPresentedMember == conflict.PresentedMember
+                )
+            );
+            var valueMismatch =
+                matching == null && conflict.Status == FactPresentationConflictStatus.Presented;
             var occurrence =
-                conflict.Evidence.Occurrences.FirstOrDefault(row => row.Value == fact.Value)
-                ?? conflict.Evidence.Occurrences.First(row => row.Value == parsed.Value);
+                matching ?? conflict.Evidence.Occurrences.First(row => row.Value == parsed.Value);
             conflicts.Add(
                 new FactPresentationConflict
                 {
@@ -267,15 +275,27 @@ internal sealed class FilingPresentationWriter(
                     Axis = conflict.Axis,
                     ContextId = occurrence.ContextId,
                     FiledMember = conflict.FiledMember,
-                    PresentedMember = conflict.PresentedMember,
+                    PresentedMember = valueMismatch ? null : conflict.PresentedMember,
                     PresentedLabel = conflict.PresentedLabel,
-                    FiledValue = occurrence.Value,
-                    Kind = conflict.Kind,
-                    Status = conflict.Status,
-                    Reason = conflict.Reason,
+                    FiledValue = fact.Value,
+                    Kind = valueMismatch
+                        ? FactPresentationConflictKind.ContradictoryOccurrences
+                        : conflict.Kind,
+                    Status = valueMismatch
+                        ? FactPresentationConflictStatus.Withheld
+                        : conflict.Status,
+                    Reason = valueMismatch
+                        ? FactPresentationConflictReason.PersistedValueMismatch
+                        : conflict.Reason,
                     RuleVersion = ruleVersion,
                     DetectedAt = detectedAt,
-                    Evidence = JsonSerializer.Serialize(conflict.Evidence, EvidenceFormat),
+                    Evidence = JsonSerializer.Serialize(
+                        conflict.Evidence with
+                        {
+                            PersistedValue = fact.Value,
+                        },
+                        EvidenceFormat
+                    ),
                 }
             );
         }

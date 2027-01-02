@@ -23,6 +23,10 @@ internal sealed class FilingPresentationReplay(
 )
 {
     internal static readonly TimeSpan RetryInterval = TimeSpan.FromHours(1);
+    private static readonly DocumentType[] InterimForms = [DocumentType.TenQ, DocumentType.TenQa];
+    private static readonly DocumentType[] AnnualForms = XbrlFactExtractionService
+        .FinancialStatementForms.Except(InterimForms)
+        .ToArray();
 
     internal async Task<(int Selected, int Completed)> Run(
         int batchSize,
@@ -103,11 +107,7 @@ internal sealed class FilingPresentationReplay(
             );
 
         var batch = await pending
-            .Where(document =>
-                document.DocumentType == DocumentType.TenK
-                || document.DocumentType == DocumentType.TwentyF
-                || document.DocumentType == DocumentType.FortyF
-            )
+            .Where(document => AnnualForms.Contains(document.DocumentType))
             .OrderByDescending(document => document.ReportingDate)
             .ThenBy(document => document.Id)
             .Select(document => new { document.Id, document.XbrlContentId })
@@ -116,7 +116,7 @@ internal sealed class FilingPresentationReplay(
         if (batch.Count < batchSize)
             batch.AddRange(
                 await pending
-                    .Where(document => document.DocumentType == DocumentType.TenQ)
+                    .Where(document => InterimForms.Contains(document.DocumentType))
                     .OrderByDescending(document => document.ReportingDate)
                     .ThenBy(document => document.Id)
                     .Select(document => new { document.Id, document.XbrlContentId })
@@ -139,6 +139,7 @@ internal sealed class FilingPresentationReplay(
                 continue;
             var document = await db.Set<Document>()
                 .AsNoTracking()
+                .Include(row => row.Issuer)
                 .Include(row => row.XbrlContent)
                     .ThenInclude(file => file.FileContent)
                 .SingleOrDefaultAsync(
@@ -147,7 +148,8 @@ internal sealed class FilingPresentationReplay(
                 );
             if (document?.XbrlContent == null)
                 continue;
-            var (reading, reason) = await Read(document, token);
+            var (envelope, reason) = await Read(document, token);
+            var reading = await ReadOwnedPresentation(document, envelope, token);
             var (filed, conceptIds) = await MatchStoredFacts(document.Id, reading, token);
             if (
                 await writer.Write(
@@ -188,13 +190,13 @@ internal sealed class FilingPresentationReplay(
             .ToArray();
     }
 
-    private async Task<(InlinePresentationReading Reading, FilingPresentationReason? Reason)> Read(
+    private async Task<(InlineXbrlParseResult Envelope, FilingPresentationReason? Reason)> Read(
         Document document,
         CancellationToken token
     )
     {
         if (document.XbrlUncompressedSize > XbrlFilingRead.MaxParseableEnvelopeBytes)
-            return (InlinePresentationReading.Empty, FilingPresentationReason.EnvelopeTooLarge);
+            return (null, FilingPresentationReason.EnvelopeTooLarge);
         try
         {
             var content = await GzipCompressor.ReadBounded(
@@ -205,12 +207,12 @@ internal sealed class FilingPresentationReplay(
                 requireStoredBytes: true
             );
             if (content == null)
-                return (InlinePresentationReading.Empty, FilingPresentationReason.EnvelopeTooLarge);
+                return (null, FilingPresentationReason.EnvelopeTooLarge);
             if (content.Length == 0)
                 throw new InvalidDataException("The captured inline envelope is empty.");
             var result = parser.ParseEnvelope(Encoding.UTF8.GetString(content));
             token.ThrowIfCancellationRequested();
-            return (result.Presentation, null);
+            return (result, null);
         }
         catch (Exception ex) when (ex is not OutOfMemoryException && !token.IsCancellationRequested)
         {
@@ -219,8 +221,46 @@ internal sealed class FilingPresentationReplay(
                 "Could not read inline presentation for filing {DocumentId}.",
                 document.Id
             );
-            return (InlinePresentationReading.Empty, FilingPresentationReason.ReadFailed);
+            return (null, FilingPresentationReason.ReadFailed);
         }
+    }
+
+    private async Task<InlinePresentationReading> ReadOwnedPresentation(
+        Document document,
+        InlineXbrlParseResult envelope,
+        CancellationToken token
+    )
+    {
+        if (envelope == null)
+            return InlinePresentationReading.Empty;
+        if (
+            envelope.Presentation.Conflicts.Count == 0
+            || !XbrlFactExtractionService.DomesticPeriodicForms.Contains(document.DocumentType)
+        )
+            return envelope.Presentation;
+
+        var claim = await CoRegistrantFacts.Resolve(db, document, envelope.Registrants, token);
+        if (
+            claim?.Role == FilingRegistrantRole.CoRegistrant
+            && !(
+                document.StatedReportingForDate is { } date
+                && RegistrantOwnership.StatesBalanceSheet(
+                    RegistrantOwnership.OwnFigures(
+                        envelope.Facts,
+                        claim.Member,
+                        document.Issuer.Cik
+                    ),
+                    date
+                )
+            )
+        )
+            return InlinePresentationReading.Empty;
+
+        return envelope.Presentation.ForRegistrant(
+            claim,
+            envelope.Registrants,
+            document.Issuer.Cik
+        );
     }
 
     private async Task<(

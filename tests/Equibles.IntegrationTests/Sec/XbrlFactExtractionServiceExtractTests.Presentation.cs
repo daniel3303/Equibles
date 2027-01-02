@@ -154,13 +154,18 @@ public partial class XbrlFactExtractionServiceExtractTests
         (await StoredFactBytes(document)).Should().Equal(storedFacts);
     }
 
-    [Fact]
-    public async Task Replay_AnnualsBeforeInterims_AndRetriesEachFailedCaptureAtMostFiveTimes()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Replay_AnnualsBeforeInterims_AndRetriesEachFailedCaptureAtMostFiveTimes(
+        bool amended
+    )
     {
         var (annual, source) = await SeedSpecies();
         var older = await SeedDocument(source, "0001555280-25-000003", annual.Issuer);
-        older.DocumentType = DocumentType.TwentyF;
+        older.DocumentType = amended ? DocumentType.TenKa : DocumentType.TwentyF;
         var interim = await SeedDocument(source, "0001555280-26-000099", annual.Issuer);
+        interim.DocumentType = amended ? DocumentType.TenQa : DocumentType.TenQ;
         interim.ReportingDate = new DateOnly(2026, 8, 8);
         await DbContext.SaveChangesAsync();
         foreach (var report in new[] { annual, older, interim })
@@ -286,7 +291,58 @@ public partial class XbrlFactExtractionServiceExtractTests
             .Be(FilingPresentationVerdict.Conflicted);
     }
 
-    private async Task<(Document Document, string Source)> SeedSpecies()
+    [Fact]
+    public async Task Extract_VisibleSwapDisagreesWithCollapsedHiddenValue_Withholds()
+    {
+        var (document, _) = await SeedSpecies(source =>
+            source
+                .Replace(
+                    """<ix:nonFraction unitRef="usd" contextRef="c-144" decimals="-6" name="us-gaap:Revenues" format="ixt:num-dot-decimal" scale="6" id="f-608">6,283</ix:nonFraction>""",
+                    """<ix:nonFraction unitRef="usd" contextRef="c-144" decimals="-1" name="us-gaap:Revenues">100</ix:nonFraction>"""
+                )
+                .Replace(
+                    "</ix:resources></ix:header>",
+                    """
+                    </ix:resources><ix:hidden><ix:nonFraction unitRef="usd" contextRef="c-144" decimals="0" name="us-gaap:Revenues">101</ix:nonFraction></ix:hidden></ix:header>
+                    """
+                )
+        );
+
+        await BuildSut().Extract(document, CancellationToken.None);
+
+        var rows = await PresentationConflicts(document);
+        rows.Count(row => row.Status == FactPresentationConflictStatus.Presented).Should().Be(5);
+        var withheld = rows.Single(row => row.ContextId == "c-144");
+        withheld.Kind.Should().Be(FactPresentationConflictKind.ContradictoryOccurrences);
+        withheld.Status.Should().Be(FactPresentationConflictStatus.Withheld);
+        withheld.Reason.Should().Be(FactPresentationConflictReason.PersistedValueMismatch);
+        withheld.PresentedMember.Should().BeNull();
+        withheld.FiledValue.Should().Be(101);
+        using var evidence = JsonDocument.Parse(withheld.Evidence);
+        evidence.RootElement.GetProperty("persistedValue").GetDecimal().Should().Be(101);
+        evidence
+            .RootElement.GetProperty("occurrences")[0]
+            .GetProperty("value")
+            .GetDecimal()
+            .Should()
+            .Be(100);
+        (
+            await DbContext
+                .Set<FinancialFact>()
+                .SingleAsync(row =>
+                    row.DocumentId == document.Id
+                    && row.FinancialConceptId == withheld.FinancialConceptId
+                    && row.DimensionsKey == withheld.DimensionsKey
+                    && row.PeriodEnd == withheld.PeriodEnd
+                )
+        )
+            .Value.Should()
+            .Be(101);
+    }
+
+    private async Task<(Document Document, string Source)> SeedSpecies(
+        Func<string, string> adjust = null
+    )
     {
         var source = await System.IO.File.ReadAllTextAsync(
             Path.Combine(
@@ -296,6 +352,7 @@ public partial class XbrlFactExtractionServiceExtractTests
                 "zts-0001555280-26-000011-species.xhtml"
             )
         );
+        source = adjust?.Invoke(source) ?? source;
         var document = await SeedDocument(
             source,
             SpeciesAccession,

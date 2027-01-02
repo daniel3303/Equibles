@@ -12,4 +12,7 @@ public enum FactPresentationConflictReason
 
     [Display(Name = "Unverified label on proven member")]
     UnverifiedLabelOnProvenMember,
+
+    [Display(Name = "Persisted value mismatch")]
+    PersistedValueMismatch,
 }

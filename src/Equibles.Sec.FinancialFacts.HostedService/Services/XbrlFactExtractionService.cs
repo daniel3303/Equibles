@@ -556,6 +556,7 @@ public class XbrlFactExtractionService
         // taxonomy, so only inline envelopes can carry 12(b) listings.
         List<ParsedXbrlFact> parsed;
         InlinePresentationReading presentation = null;
+        FilingRegistrants presentationRegistrants = null;
         var isPeriodic = DomesticPeriodicForms.Contains(document.DocumentType);
         RegistrantClaim registrant = null;
         List<UnreadableXbrlFigure> unreadable = [];
@@ -607,6 +608,7 @@ public class XbrlFactExtractionService
                 var result = _inlineParser.ParseEnvelope(envelope);
                 (parsed, unreadable) = (result.Facts, result.UnreadableFigures);
                 presentation = result.Presentation;
+                presentationRegistrants = result.Registrants;
                 // Before the numeric early-return: a filing whose numeric facts
                 // are all API-covered still states the 12(b) table.
                 if (archived == null)
@@ -655,6 +657,15 @@ public class XbrlFactExtractionService
         var isCoRegistrant = registrant?.Role == FilingRegistrantRole.CoRegistrant;
         if (isCoRegistrant)
             parsed = OwnFiguresOf(document, parsed, registrant);
+        if (registrant != null && presentation != null)
+            presentation =
+                isCoRegistrant && parsed.Count == 0
+                    ? InlinePresentationReading.Empty
+                    : presentation.ForRegistrant(
+                        registrant,
+                        presentationRegistrants,
+                        document.Issuer.Cik
+                    );
 
         // Ask whether Company Facts covers the accession only when the filing has a consolidated
         // standard fact it could fill; most documents have none to offer.
