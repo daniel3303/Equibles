@@ -26,6 +26,7 @@ namespace Equibles.Migrations.Migrations
         /// <inheritdoc />
         protected override void Down(MigrationBuilder migrationBuilder)
         {
+            // No default on purpose: it would turn every withheld open into a price of 0. Rolling back fails while one exists.
             migrationBuilder.AlterColumn<decimal>(
                 name: "Open",
                 table: "EquityDailyStockPrice",
@@ -33,7 +34,6 @@ namespace Equibles.Migrations.Migrations
                 precision: 18,
                 scale: 4,
                 nullable: false,
-                defaultValue: 0m,
                 oldClrType: typeof(decimal),
                 oldType: "numeric(18,4)",
                 oldPrecision: 18,

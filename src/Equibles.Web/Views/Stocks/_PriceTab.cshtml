@@ -145,6 +145,10 @@
                 var high52w = Model.Prices.TakeLast(252).Max(p => p.High);
                 var low52w = Model.Prices.TakeLast(252).Min(p => p.Low);
                 var avgVol30 = Model.Prices.TakeLast(30).Average(p => (double)p.Volume);
+                // Oldest first, as the prices are; a long history names only its newest few.
+                const int maxWithheldDates = 5;
+                var withheldOpens = Model.Prices.Where(p => p.Open == null).Select(p => p.Date.ToString("yyyy-MM-dd")).ToList();
+                var earlierWithheld = withheldOpens.Count - maxWithheldDates;
             }
             <div class="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-6 gap-4 text-sm">
                 <div>
@@ -172,6 +176,9 @@
                     <div class="font-mono text-xs">@first.Date.ToString("yyyy-MM-dd") — @latest.Date.ToString("yyyy-MM-dd")</div>
                 </div>
             </div>
+            @if (withheldOpens.Count > 0) {
+                <p class="text-xs text-base-content/50 mt-2">Open is withheld (—) on @string.Join(", ", withheldOpens.TakeLast(maxWithheldDates))@(earlierWithheld > 0 ? $" and {earlierWithheld} earlier" : ""): the opening price reported for the session fell just outside its High and Low. High, Low, Close and Volume are as reported.</p>
+            }
         </div>
     </div>
 

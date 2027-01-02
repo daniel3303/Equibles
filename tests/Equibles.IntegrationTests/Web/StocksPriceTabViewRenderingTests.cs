@@ -86,6 +86,7 @@ public class StocksPriceTabViewRenderingTests
         html.Should().Contain("10.0%", "AAPL's 5-day return must render");
         html.Should().Contain("5.0%", "SPY's 5-day return must render");
         html.Should().Contain("text-success", "gains must be colored as successes");
+        html.Should().NotContain("Open is withheld", "every session states its open");
     }
 
     [Fact]
@@ -124,7 +125,7 @@ public class StocksPriceTabViewRenderingTests
     }
 
     [Fact]
-    public async Task GetPriceTab_LatestOpenWithheld_RendersADash()
+    public async Task GetPriceTab_LatestOpenWithheld_RendersADashAndADatedNote()
     {
         var aaplId = Guid.NewGuid();
 
@@ -152,6 +153,47 @@ public class StocksPriceTabViewRenderingTests
         html.Should().MatchRegex(@">Open</div>\s*<div class=""font-mono"">—</div>");
         html.Should()
             .MatchRegex(@">Close</div>\s*<div class=""font-mono font-semibold"">\$102\D00</div>");
+        html.Should()
+            .Contain(
+                "Open is withheld (—) on 2025-06-03: the opening price reported for the session"
+            );
+    }
+
+    // The latest session states its open, so the note speaks of earlier bars only, and names the newest five of six.
+    [Fact]
+    public async Task GetPriceTab_EarlierOpensWithheld_NamesTheNewestFive()
+    {
+        var aaplId = Guid.NewGuid();
+
+        await _fixture.ResetAndSeedAsync(async db =>
+        {
+            db.Add(
+                Equibles.TestSupport.EquityIssuerSeed.Create(
+                    Id: aaplId,
+                    Ticker: "AAPL",
+                    Name: "Apple Inc."
+                )
+            );
+            AddDailyPrices(
+                db,
+                aaplId,
+                new DateOnly(2025, 6, 2),
+                [100m, 101m, 102m, 103m, 104m, 105m, 106m]
+            );
+            foreach (var entry in db.ChangeTracker.Entries<EquityDailyStockPrice>())
+                if (entry.Entity.Close < 106m)
+                    entry.Entity.Open = null;
+            await Task.CompletedTask;
+        });
+
+        var response = await _fixture.Client.GetAsync("/Stocks/AAPL/price");
+
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        var html = WebUtility.HtmlDecode(await response.Content.ReadAsStringAsync());
+        html.Should()
+            .Contain(
+                "Open is withheld (—) on 2025-06-03, 2025-06-04, 2025-06-05, 2025-06-06, 2025-06-07 and 1 earlier:"
+            );
     }
 
     [Theory]
