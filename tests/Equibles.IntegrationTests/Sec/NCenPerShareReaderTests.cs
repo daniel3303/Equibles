@@ -7,6 +7,7 @@ using Equibles.Sec.FinancialFacts.Data.Models;
 using Equibles.Sec.FinancialFacts.Data.Registrations;
 using Equibles.Sec.HostedService.Services;
 using Equibles.TestSupport;
+using FluentAssertions.Execution;
 
 namespace Equibles.IntegrationTests.Sec;
 
@@ -242,6 +243,7 @@ public class NCenPerShareReaderTests : IAsyncLifetime
     [InlineData("older copy")]
     [InlineData("duplicate")]
     [InlineData("retired sibling")]
+    [InlineData("sibling had it before")]
     [InlineData("other retired symbol", true)]
     public async Task Listing_BareRegistration_NeedsOneProvenSymbol(
         string change,
@@ -275,6 +277,12 @@ public class NCenPerShareReaderTests : IAsyncLifetime
             case "retired sibling":
             case "other retired symbol":
                 AddSibling(change == "retired sibling" ? "FU-ND" : "OLD", false);
+                break;
+            case "sibling had it before":
+                // The database records the symbol the listing leaves.
+                var line = AddSibling("FU-ND", false).Listings.Single();
+                await _db.SaveChangesAsync();
+                line.Ticker = "OLD";
                 break;
         }
         await _db.SaveChangesAsync();
@@ -335,6 +343,82 @@ public class NCenPerShareReaderTests : IAsyncLifetime
 
         sibling.SecurityType = EquitySecurityKind.PreferredShare;
         await _db.SaveChangesAsync();
+        await AssertListing(true);
+    }
+
+    // The competing class lost the kind of its whole title to a newer "Common" not read in full. It is an open class like
+    // one stored as "Common", not one that is ruled out.
+    [Fact]
+    public async Task Listing_SecondClassWithAnUnprovenNewerTitle_StaysPending()
+    {
+        AddListedFund();
+        _owner.Securities.Single().SecurityType = EquitySecurityKind.OrdinaryShare;
+        BareRegistration("FUND");
+        var sibling = AddSibling("SIB", true);
+        sibling.RegistrationTitle = "Common Stock";
+        sibling.RegistrationType = ListedSecurityType.Other;
+        var (cover, _) = BareRegistration("SIB");
+        cover.XbrlFactsVersion = 28;
+        await _db.SaveChangesAsync();
+
+        await AssertListing(false);
+    }
+
+    [Theory]
+    [InlineData("Common Units", ListedSecurityType.Units, true)]
+    [InlineData("Preferred Stock", ListedSecurityType.PreferredShares, true)]
+    [InlineData("Common Units", ListedSecurityType.Units, false)]
+    public async Task Listing_CurrentBareTitleOverAWholeNonCommonTitle_KeepsTheClassPending(
+        string title,
+        ListedSecurityType kind,
+        bool bareFundTitle
+    )
+    {
+        AddListedFund();
+        _owner.Securities.Single().SecurityType = EquitySecurityKind.OrdinaryShare;
+        if (bareFundTitle)
+            BareRegistration("FUND");
+        else
+            Register("FUND", "Common Stock");
+        var sibling = AddSibling("SIB", true);
+        sibling.RegistrationTitle = title;
+        sibling.RegistrationType = kind;
+        await _db.SaveChangesAsync();
+        await AssertListing(true);
+
+        var (cover, row) = BareRegistration("SIB");
+        cover.XbrlFactsVersion = 28;
+        await _db.SaveChangesAsync();
+        await RegistrationTypeRestamp.Apply(_db);
+        await _db.Entry(sibling).ReloadAsync();
+        sibling.RegistrationType.Should().Be(ListedSecurityType.Other);
+        sibling.RegistrationTitle.Should().Be(title);
+
+        using var assertions = new AssertionScope();
+        await AssertListing(!bareFundTitle);
+
+        sibling.SecurityType = EquitySecurityKind.PreferredShare;
+        await _db.SaveChangesAsync();
+        await AssertListing(true);
+
+        sibling.SecurityType = EquitySecurityKind.OrdinaryShare;
+        var line = sibling.Listings.Single();
+        line.Active = false;
+        await _db.SaveChangesAsync();
+        await AssertListing(true);
+
+        line.Active = true;
+        cover.XbrlFactsVersion = 29;
+        await _db.SaveChangesAsync();
+        await RegistrationTypeRestamp.Apply(_db);
+        await _db.Entry(sibling).ReloadAsync();
+        await AssertListing(false);
+
+        _db.Remove(row);
+        await _db.SaveChangesAsync();
+        await RegistrationTypeRestamp.Apply(_db);
+        await _db.Entry(sibling).ReloadAsync();
+        sibling.RegistrationType.Should().Be(kind);
         await AssertListing(true);
     }
 

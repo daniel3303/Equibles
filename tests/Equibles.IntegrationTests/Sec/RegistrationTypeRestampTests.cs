@@ -412,6 +412,52 @@ public class RegistrationTypeRestampTests : ParadeDbMcpTestBase
                 .SingleAsync();
     }
 
+    // The line keeps its symbol when its shares are reclassified, so a newer "Common" under it may be cut from another
+    // title than the whole one stored before. It takes that kind until its cover is read in full or its row goes.
+    [Theory]
+    [InlineData("Common Stock, no par value", ListedSecurityType.CommonShares, false)]
+    [InlineData("Common Stock, no par value", ListedSecurityType.CommonShares, true)]
+    [InlineData("Common Units", ListedSecurityType.Units, true)]
+    [InlineData("Common Units", ListedSecurityType.Units, false)]
+    public async Task Apply_WholeStoredTitle_YieldsToANewerUnprovenCommon(
+        string stored,
+        ListedSecurityType kind,
+        bool rowGoes
+    )
+    {
+        var issuer = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Cik: "16",
+            Ticker: "KEPT",
+            ListedSecurityType: kind,
+            ListedSecurityTitle: stored
+        );
+        DbContext.Add(issuer);
+        var row = SeedCommonCover(issuer, "KEPT", BareCommonTitle.ReadInFullVersion - 1);
+        await DbContext.SaveChangesAsync();
+        var securities = DbContext.Set<EquitySecurity>().AsNoTracking();
+
+        (await RegistrationTypeRestamp.Apply(DbContext)).Should().Be(1);
+        (await RegistrationTypeRestamp.Apply(DbContext)).Should().Be(0);
+        (await securities.SingleAsync()).RegistrationType.Should().Be(ListedSecurityType.Other);
+
+        if (rowGoes)
+            DbContext.Remove(row);
+        await DbContext.SaveChangesAsync();
+        await DbContext
+            .Set<Equibles.Sec.Data.Models.Document>()
+            .ExecuteUpdateAsync(set =>
+                set.SetProperty(
+                    filing => filing.XbrlFactsVersion,
+                    BareCommonTitle.ReadInFullVersion
+                )
+            );
+        (await RegistrationTypeRestamp.Apply(DbContext)).Should().Be(1);
+        (await RegistrationTypeRestamp.Apply(DbContext)).Should().Be(0);
+        var security = await securities.SingleAsync();
+        security.RegistrationType.Should().Be(rowGoes ? kind : ListedSecurityType.CommonShares);
+        security.RegistrationTitle.Should().Be(stored);
+    }
+
     // A company's second security is titled by no cover of its own. With one line, that line gave it its title; with two,
     // nothing says which, so a proof under one of them is none for the security's kind.
     [Theory]

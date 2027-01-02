@@ -8,6 +8,7 @@ using Equibles.Holdings.BusinessLogic.Intelligence.Models;
 using Equibles.Holdings.Data.Models;
 using Equibles.Holdings.Repositories;
 using Equibles.Sec.FinancialFacts.BusinessLogic;
+using Equibles.Sec.FinancialFacts.Data.Registrations;
 using Microsoft.EntityFrameworkCore;
 
 namespace Equibles.Holdings.HostedService.Services.Signals;
@@ -35,9 +36,9 @@ internal static class StockHolderSignalsInputsLoader
     )
     {
         var counts = await sharesReader.Read(reportDate, cancellationToken);
-        var multiClass = await MultiClassIssuers(dbContext, cancellationToken);
-        var earliestSplit = reportDate.AddMonths(-InsiderSharesAsOfLoader.MaximumAgeMonths);
         var issuerIds = counts.Keys.ToList();
+        var multiClass = await MultiClassIssuers(dbContext, issuerIds, cancellationToken);
+        var earliestSplit = reportDate.AddMonths(-InsiderSharesAsOfLoader.MaximumAgeMonths);
         var splits = await PrimarySplits(
             dbContext,
             issuerIds,
@@ -126,30 +127,77 @@ internal static class StockHolderSignalsInputsLoader
     }
 
     // A second class of common stock with an active US listing makes a cover-page count the
-    // entity total across classes, as the unified holder list reads it. An unproven "Common" counts as it does there
-    // (BareCommonTitle.Is, spelled out for EF).
+    // entity total across classes, as the unified holder list reads it. A title that names common shares while
+    // the security's kind is open counts as it does there, including a newer current-symbol row.
     private static async Task<HashSet<Guid>> MultiClassIssuers(
         EquiblesFinancialDbContext dbContext,
+        IReadOnlyCollection<Guid> issuerIds,
         CancellationToken cancellationToken
-    ) =>
-        (
-            await dbContext
-                .Set<EquitySecurity>()
-                .AsNoTracking()
+    )
+    {
+        var candidates = await dbContext
+            .Set<EquitySecurity>()
+            .AsNoTracking()
+            .Where(security =>
+                issuerIds.Contains(security.EquityIssuerId)
+                && (
+                    security.RegistrationType == ListedSecurityType.CommonShares
+                    || security.RegistrationType == ListedSecurityType.Other
+                    || security.RegistrationTitle != null
+                        && security.RegistrationTitle.Trim().ToLower() == "common"
+                )
+                && security.Listings.Any(listing =>
+                    listing.MarketCountryCode == "US" && listing.Active
+                )
+            )
+            .Select(security => new
+            {
+                security.EquityIssuerId,
+                security.RegistrationType,
+                security.RegistrationTitle,
+                security.SecurityType,
+                ActiveUsListings = security
+                    .Listings.Where(listing => listing.MarketCountryCode == "US" && listing.Active)
+                    .Select(listing => listing.Id)
+                    .ToList(),
+            })
+            .ToListAsync(cancellationToken);
+
+        var unresolved = await UsLineTitle.LoadUnprovenCurrentCommonListings(
+            dbContext,
+            candidates
                 .Where(security =>
-                    (
-                        security.RegistrationType == ListedSecurityType.CommonShares
-                        || security.RegistrationTitle.Trim().ToLower() == "common"
+                    StoredRegistrationTitle.CanHaveAnUnresolvedCommonClass(
+                        security.RegistrationType,
+                        security.SecurityType
                     )
-                    && security.Listings.Any(listing =>
-                        listing.MarketCountryCode == "US" && listing.Active
+                    && !StoredRegistrationTitle.MayNameCommonClass(
+                        security.RegistrationType,
+                        security.RegistrationTitle
                     )
                 )
-                .GroupBy(security => security.EquityIssuerId)
-                .Where(group => group.Count() > 1)
-                .Select(group => group.Key)
-                .ToListAsync(cancellationToken)
-        ).ToHashSet();
+                .Select(security => security.EquityIssuerId)
+                .Distinct()
+                .ToList(),
+            cancellationToken
+        );
+
+        return candidates
+            .Where(security =>
+                StoredRegistrationTitle.MayNameCommonClass(
+                    security.RegistrationType,
+                    security.RegistrationTitle
+                )
+                || StoredRegistrationTitle.CanHaveAnUnresolvedCommonClass(
+                    security.RegistrationType,
+                    security.SecurityType
+                ) && security.ActiveUsListings.Any(unresolved.Contains)
+            )
+            .GroupBy(security => security.EquityIssuerId)
+            .Where(group => group.Count() > 1)
+            .Select(group => group.Key)
+            .ToHashSet();
+    }
 
     // Each issuer's effective splits on its primary series dated in the window up to the quarter
     // end, so counts dated earlier restate onto the quarter's basis.

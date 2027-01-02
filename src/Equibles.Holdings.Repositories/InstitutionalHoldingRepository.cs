@@ -10,6 +10,7 @@ using Equibles.Holdings.Data.Extensions;
 using Equibles.Holdings.Data.Models;
 using Equibles.Holdings.Repositories.Extensions;
 using Equibles.Holdings.Repositories.Models;
+using Equibles.Sec.FinancialFacts.Data.Registrations;
 using Microsoft.EntityFrameworkCore;
 
 namespace Equibles.Holdings.Repositories;
@@ -18,6 +19,11 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
 {
     public InstitutionalHoldingRepository(EquiblesFinancialDbContext dbContext)
         : base(dbContext) { }
+
+    public Task<HashSet<Guid>> GetUnprovenCurrentCommonListings(
+        Guid issuerId,
+        CancellationToken cancellationToken
+    ) => UsLineTitle.LoadUnprovenCurrentCommonListings(DbContext, [issuerId], cancellationToken);
 
     public IQueryable<LateCusipPosition> GetAppliedLatePositions() =>
         DbContext

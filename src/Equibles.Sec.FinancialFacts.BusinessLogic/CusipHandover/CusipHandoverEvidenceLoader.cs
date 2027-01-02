@@ -369,18 +369,13 @@ public partial class CusipHandoverEvidenceLoader
                 row.AccessionNumber,
             })
             .ToListAsync(cancellationToken);
-        var readInFull = (
-            await _registrations
-                .GetCommonTitlesReadInFull()
-                .Select(row => row.Id)
-                .ToListAsync(cancellationToken)
-        ).ToHashSet();
+        var proven = await _registrations.GetUnsharedCommonTitles(cancellationToken);
         return rows.ToLookup(
             row => row.EquityIssuerId,
             row => new RegisteredSecurity(
                 TickerNormalizer.ArchiveSymbol(row.TradingSymbol),
                 row.Title ?? string.Empty,
-                StoredRegistrationTitle.Classify(row.Title, readInFull.Contains(row.Id)),
+                StoredRegistrationTitle.Classify(row.Title, proven.Contains(row.Id)),
                 AmericanDepositary().IsMatch(row.Title ?? string.Empty),
                 row.AccessionNumber
             )
