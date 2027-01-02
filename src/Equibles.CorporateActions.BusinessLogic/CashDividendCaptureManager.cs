@@ -110,7 +110,8 @@ public class CashDividendCaptureManager
         string sourceTicker,
         bool retired,
         CashDividendSource source,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        Func<EquityListing, CashDividendSource, CashDividendAdmission> restoreAdmission
     ) =>
         CaptureListing(
             equityIssuerId,
@@ -119,7 +120,8 @@ public class CashDividendCaptureManager
             [],
             cancellationToken,
             retired: retired,
-            refusedSource: source
+            refusedSource: source,
+            restoreAdmission: restoreAdmission
         );
 
     private async Task<int> CaptureListing(
@@ -132,7 +134,8 @@ public class CashDividendCaptureManager
         EquityListingSourceBinding expectedSourceBinding = null,
         bool retired = false,
         CashDividendAdmission admission = null,
-        CashDividendSource? refusedSource = null
+        CashDividendSource? refusedSource = null,
+        Func<EquityListing, CashDividendSource, CashDividendAdmission> restoreAdmission = null
     )
     {
         var combinedDividends = CombineSameDateDividends(dividends ?? []);
@@ -244,6 +247,8 @@ public class CashDividendCaptureManager
             .Where(dividend => dividend.Conversion == null)
             .Select(dividend => dividend.ExDate)
             .ToHashSet();
+        if (restoreAdmission != null)
+            admission = restoreAdmission(listing, refusedSource.Value);
         if (admission != null)
         {
             var admitted = await admission(existing, accepted, cancellationToken);
@@ -252,9 +257,22 @@ public class CashDividendCaptureManager
             {
                 // Undoes the denomination adopted above: no payment captured here states it.
                 await transaction.RollbackAsync(cancellationToken);
+                if (refusedSource.HasValue)
+                    _dividendRepository.ClearChangeTracker();
                 return 0;
             }
         }
+        var excludedRefusals = restoreAdmission == null
+            ? null
+            : await GetExcludedRefusals(
+                listing,
+                refusedSource.Value,
+                existing,
+                accepted,
+                refusals,
+                restoreAdmission,
+                cancellationToken
+            );
         // Asked before a confirming refusal can lend a copy its dates, which would pass it for a payment of its own.
         var copies = accepted
             .Where(dividend => IsUndatedCopyOfDeclared(existing, dividend))
@@ -269,6 +287,7 @@ public class CashDividendCaptureManager
             refusals,
             contradictedRows,
             provenSecondAmounts,
+            excludedRefusals,
             cancellationToken
         );
         var replacedConversions = ConvertedRowsStatedNearby(
@@ -297,12 +316,12 @@ public class CashDividendCaptureManager
                 continue;
             var otherAmount = provenSecondAmounts.TryGetValue(dividend, out var secondStated)
                 ? secondStated
-                : AmountRefusedFromAnotherSource(refusals, dividend);
+                : AmountRefusedFromAnotherSource(refusals, dividend, excludedRefusals);
             if (match == null && replacedConversions.TryGetValue(dividend, out var converted))
             {
                 ReplaceConverted(converted, dividend);
                 converted.SecondSourceAmountPerShare = otherAmount;
-                evidenceChanged |= DropStored(refusals, dividend);
+                evidenceChanged |= DropStored(refusals, dividend, excludedRefusals);
                 changes++;
             }
             else if (match == null)
@@ -324,7 +343,7 @@ public class CashDividendCaptureManager
                 };
                 ApplyConversion(row, dividend.Conversion);
                 _dividendRepository.Add(row);
-                evidenceChanged |= DropStored(refusals, dividend);
+                evidenceChanged |= DropStored(refusals, dividend, excludedRefusals);
                 changes++;
             }
             else if (
@@ -344,7 +363,7 @@ public class CashDividendCaptureManager
                     );
                 evidenceChanged |= match.SecondSourceAmountPerShare != secondAmount;
                 match.SecondSourceAmountPerShare = secondAmount;
-                evidenceChanged |= DropStored(refusals, dividend);
+                evidenceChanged |= DropStored(refusals, dividend, excludedRefusals);
                 var conversionChanged = ApplyConversion(match, dividend.Conversion);
                 var datesChanged = ApplyDeclaredDates(match, dividend, replace: true);
                 var kindsChanged = ApplyStatedKinds(
@@ -409,6 +428,40 @@ public class CashDividendCaptureManager
         return changes;
     }
 
+    // A second source can restore a refused payment through corroboration, so it needs admission under its own source.
+    private static async Task<HashSet<CashDividendRefusal>> GetExcludedRefusals(
+        EquityListing listing,
+        CashDividendSource source,
+        IReadOnlyCollection<CashDividend> existing,
+        IReadOnlyCollection<CapturedDividend> accepted,
+        IReadOnlyCollection<CashDividendRefusal> refusals,
+        Func<EquityListing, CashDividendSource, CashDividendAdmission> restoreAdmission,
+        CancellationToken cancellationToken
+    )
+    {
+        var dates = accepted.Select(dividend => dividend.ExDate).ToHashSet();
+        var otherSources = refusals
+            .Where(refusal =>
+                refusal.Source != source
+                && refusal.Currency == listing.TradingCurrency
+                && dates.Contains(refusal.ExDate)
+            )
+            .GroupBy(refusal => refusal.Source);
+        var excluded = new HashSet<CashDividendRefusal>();
+        foreach (var group in otherSources)
+        {
+            var admission = restoreAdmission(listing, group.Key);
+            if (admission == null)
+                continue;
+            var statements = group.ToDictionary(refusal => refusal, CashDividendRefusals.AsCaptured);
+            var admitted = await admission(existing, statements.Values, cancellationToken);
+            excluded.UnionWith(
+                statements.Where(pair => !admitted.Contains(pair.Value)).Select(pair => pair.Key)
+            );
+        }
+        return excluded;
+    }
+
     // Takes out of the capture each payment the listing's own prices contradict and keeps it as evidence. A payment a
     // second source states with the same amount stands whatever the price. A stored payment the prices contradict yields
     // to any amount they allow, since the source that outranks it may still be ahead of the prices with a split. What a
@@ -423,6 +476,7 @@ public class CashDividendCaptureManager
         List<CashDividendRefusal> refusals,
         HashSet<CashDividend> contradictedRows,
         Dictionary<CapturedDividend, decimal> provenSecondAmounts,
+        IReadOnlySet<CashDividendRefusal> excludedRefusals,
         CancellationToken cancellationToken
     )
     {
@@ -462,6 +516,7 @@ public class CashDividendCaptureManager
                 refusal.ExDate == dividend.ExDate
                 && refusal.Source != dividend.Source
                 && IsSamePayment(refusal, dividend)
+                && excludedRefusals?.Contains(refusal) != true
             );
             if (
                 corroboration == null
@@ -532,12 +587,18 @@ public class CashDividendCaptureManager
     }
 
     // The row now holds the payment and what the other source stated of it.
-    private bool DropStored(List<CashDividendRefusal> refusals, CapturedDividend dividend) =>
+    private bool DropStored(
+        List<CashDividendRefusal> refusals,
+        CapturedDividend dividend,
+        IReadOnlySet<CashDividendRefusal> excludedRefusals
+    ) =>
         dividend.Conversion == null
         && DropRefusals(
             refusals,
             dividend.ExDate,
-            refusal => refusal.Source == dividend.Source || IsSamePayment(refusal, dividend)
+            refusal =>
+                excludedRefusals?.Contains(refusal) != true
+                && (refusal.Source == dividend.Source || IsSamePayment(refusal, dividend))
         );
 
     private bool DropRefusals(
@@ -555,13 +616,15 @@ public class CashDividendCaptureManager
 
     private static decimal? AmountRefusedFromAnotherSource(
         IReadOnlyCollection<CashDividendRefusal> refusals,
-        CapturedDividend dividend
+        CapturedDividend dividend,
+        IReadOnlySet<CashDividendRefusal> excludedRefusals
     ) =>
         refusals
             .FirstOrDefault(refusal =>
                 refusal.ExDate == dividend.ExDate
                 && refusal.Source != dividend.Source
                 && refusal.Currency == dividend.Currency
+                && excludedRefusals?.Contains(refusal) != true
             )
             ?.AmountPerShare;
 
