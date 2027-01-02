@@ -75,10 +75,7 @@ public class FundOwnershipRefreshServiceTests : ParadeDbMcpTestBase
             .DrainOnce(Today, timeout.Token);
 
         published.Should().Be(1);
-        admission
-            .FingerprintQueries.Should()
-            .NotBeEmpty()
-            .And.OnlyContain(available => !available);
+        admission.FingerprintQueries.Should().NotBeEmpty().And.OnlyContain(available => !available);
         admission.RebuildQueries.Should().NotBeEmpty().And.OnlyContain(available => !available);
         gate.TryAcquire(out var released).Should().BeTrue();
         using var permit = released;

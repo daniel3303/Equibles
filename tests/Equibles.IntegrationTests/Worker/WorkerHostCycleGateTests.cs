@@ -38,13 +38,11 @@ public class WorkerHostCycleGateTests
     public async Task Create_ExplicitZeroLimits_AdmitsWithoutWaitingOrPacing()
     {
         using var host = WorkerHostBuilder
-            .Create(
-                [
-                    .. HostArguments(),
-                    "--WorkerCycleGate:MaxConcurrentCycles=0",
-                    "--WorkerCycleGate:StartupPaceIntervalMilliseconds=0",
-                ]
-            )
+            .Create([
+                .. HostArguments(),
+                "--WorkerCycleGate:MaxConcurrentCycles=0",
+                "--WorkerCycleGate:StartupPaceIntervalMilliseconds=0",
+            ])
             .Build();
         var gate = host.Services.GetRequiredService<WorkerCycleGate>();
 

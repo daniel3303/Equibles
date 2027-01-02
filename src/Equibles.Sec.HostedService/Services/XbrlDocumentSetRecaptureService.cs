@@ -212,10 +212,11 @@ public partial class XbrlDocumentSetRecaptureService
                 )
             );
 
-    private async Task<(List<Guid> Batch, HashSet<Guid> Refused, HashSet<Guid> Misread)> SelectBatch(
-        int batchSize,
-        CancellationToken cancellationToken
-    )
+    private async Task<(
+        List<Guid> Batch,
+        HashSet<Guid> Refused,
+        HashSet<Guid> Misread
+    )> SelectBatch(int batchSize, CancellationToken cancellationToken)
     {
         using var permit = _cycleGate is null ? null : await _cycleGate.Acquire(cancellationToken);
 

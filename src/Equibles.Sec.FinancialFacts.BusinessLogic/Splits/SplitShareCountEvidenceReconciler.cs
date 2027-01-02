@@ -59,8 +59,7 @@ public class SplitShareCountEvidenceReconciler
         var failures = new List<(Guid IssuerId, Exception Error)>();
         foreach (var batch in issuerIds.Chunk(IssuerBatchSize))
         {
-            using var permit =
-                acquireBatch is null ? null : await acquireBatch(cancellationToken);
+            using var permit = acquireBatch is null ? null : await acquireBatch(cancellationToken);
             var splits = await _splitRepository
                 .GetAll()
                 .AsNoTracking()

@@ -3,8 +3,8 @@ using Equibles.Data;
 using Equibles.Holdings.BusinessLogic.Intelligence;
 using Equibles.Holdings.Data.Models;
 using Equibles.Holdings.HostedService.Services;
-using Equibles.Worker;
 using Equibles.Holdings.Repositories;
+using Equibles.Worker;
 using FlexLabs.EntityFrameworkCore.Upsert;
 using Microsoft.EntityFrameworkCore;
 

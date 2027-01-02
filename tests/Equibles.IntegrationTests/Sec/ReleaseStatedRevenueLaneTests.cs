@@ -577,7 +577,8 @@ public class ReleaseStatedRevenueLaneTests : ReleaseStatedRevenueTestBase
             )
         )
     {
-        public Task Cycle(CancellationToken cancellationToken = default) => DoWork(cancellationToken);
+        public Task Cycle(CancellationToken cancellationToken = default) =>
+            DoWork(cancellationToken);
     }
 
     // The report's income statement over its own year and the one before, in thousands.

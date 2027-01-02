@@ -115,7 +115,8 @@ public class Holdings13FRealtimeWorkerDoWorkTests : IAsyncLifetime
             TaskCreationOptions.RunContinuationsAsynchronously
         );
         var edgar = EmptyEdgar();
-        edgar.GetDailyIndex(Arg.Any<DateOnly>(), Arg.Any<CancellationToken>())
+        edgar
+            .GetDailyIndex(Arg.Any<DateOnly>(), Arg.Any<CancellationToken>())
             .Returns(_ =>
             {
                 reachedEdgar.TrySetResult();

@@ -60,11 +60,9 @@ public class HolderIntelligenceRefreshServiceTests : IAsyncLifetime
         await _fixture.ResetAsync();
         var services = new ServiceCollection();
         services.AddLogging();
-        services.AddSingleton(_ =>
-            new WorkerCycleGate(
-                Options.Create(new WorkerCycleGateOptions { MaxConcurrentCycles = 1 })
-            )
-        );
+        services.AddSingleton(_ => new WorkerCycleGate(
+            Options.Create(new WorkerCycleGateOptions { MaxConcurrentCycles = 1 })
+        ));
         services.AddScoped(_ => _fixture.CreateDbContext());
         services.AddSingleton(
             new HoldingsCorpusCoverage(
