@@ -102,6 +102,10 @@ public class DocumentScraperOversizedAndOomTests
         tombstone.AttemptCount.Should().Be(1);
         tombstone.NextRetryAt.Should().BeAfter(DateTime.UtcNow);
 
+        var stamp = await ctx.Set<CompanyFilingSyncState>().SingleAsync();
+        stamp.LastSyncedAt = DateTime.UtcNow.AddHours(-25);
+        await ctx.SaveChangesAsync();
+
         var second = await scraper.ScrapeDocuments();
 
         second.DocumentsSkipped.Should().Be(1);
@@ -141,27 +145,7 @@ public class DocumentScraperOversizedAndOomTests
                     256L * 1024 * 1024
                 )
             );
-        var discovery = Substitute.For<IFilingDiscoveryService>();
-        discovery
-            .DiscoverCompaniesWithNewFilings(
-                Arg.Any<IReadOnlyList<EquityIssuer>>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns([]);
-        discovery
-            .DiscoverCompaniesFromRecentFeed(
-                Arg.Any<IReadOnlyList<EquityIssuer>>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns([]);
-        var scraper = BuildScraper(
-            ctx,
-            secEdgar,
-            persistence,
-            discovery,
-            eventDriven: true,
-            departedPasses: 1
-        );
+        var scraper = BuildScraper(ctx, secEdgar, persistence, departedPasses: 1);
 
         await scraper.ScrapeDocuments();
 
@@ -351,9 +335,7 @@ public class DocumentScraperOversizedAndOomTests
         EquiblesFinancialDbContext ctx,
         ISecEdgarClient secEdgar,
         IDocumentPersistenceService persistence,
-        IFilingDiscoveryService discovery = null,
         ISecArchiveWorkSignal archiveSignal = null,
-        bool eventDriven = false,
         int departedPasses = 0
     )
     {
@@ -384,15 +366,23 @@ public class DocumentScraperOversizedAndOomTests
             .BuildServiceProvider()
             .GetRequiredService<IServiceScopeFactory>();
 
+        var discovery = Substitute.For<IFilingDiscoveryService>();
+        discovery
+            .DiscoverCompaniesWithNewFilings(default, default)
+            .ReturnsForAnyArgs(new List<EquityIssuer>());
+        discovery
+            .DiscoverCompaniesFromRecentFeed(default, default)
+            .ReturnsForAnyArgs(new List<EquityIssuer>());
+
+        DocumentScraper.ResetCompanySyncThrottleForTests();
         return new DocumentScraper(
             scopeFactory,
             Substitute.For<ICompanySyncService>(),
-            discovery ?? Substitute.For<IFilingDiscoveryService>(),
+            discovery,
             new List<IFilingProcessor>(),
             Options.Create(
                 new DocumentScraperOptions
                 {
-                    UseEventDrivenDiscovery = eventDriven,
                     DocumentTypesToSync = [DocumentType.TenK],
                     MaxDepartedFilerPassesPerCycle = departedPasses,
                     DepartedFilerPassIntervalMinutes = 0,
