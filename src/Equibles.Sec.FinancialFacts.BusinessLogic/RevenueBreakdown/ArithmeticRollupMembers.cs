@@ -1,5 +1,3 @@
-using System.Numerics;
-
 namespace Equibles.Sec.FinancialFacts.BusinessLogic.RevenueBreakdown;
 
 // Drops arithmetic ROLLUP members from a pivoted breakdown axis — members that duplicate
@@ -40,11 +38,20 @@ public static class ArithmeticRollupMembers
     // under this in practice (filers tag 3–10 members).
     public const int MaxSearchMembers = 12;
 
+    internal const int MaxFilingMembers = 24;
+    private const int MaxSubsetSearchNodes = 200_000;
+
     // The axis's members minus arithmetic rollups. Order preserved; the input list is
     // never mutated. Below three members no subtotal-plus-two-components shape exists.
-    public static List<AxisMemberSeries> Filter(List<AxisMemberSeries> members)
+    public static List<AxisMemberSeries> Filter(List<AxisMemberSeries> members) =>
+        Filter(members, MaxSearchMembers);
+
+    internal static List<AxisMemberSeries> FilterFiling(List<AxisMemberSeries> members) =>
+        Filter(members, MaxFilingMembers);
+
+    private static List<AxisMemberSeries> Filter(List<AxisMemberSeries> members, int maxMembers)
     {
-        if (members.Count < 3 || members.Count > MaxSearchMembers)
+        if (members.Count < 3 || members.Count > maxMembers)
         {
             return members;
         }
@@ -105,42 +112,44 @@ public static class ArithmeticRollupMembers
         return subsetPeriods.Values.Any(periods => periods >= MinimumEvidencePeriods);
     }
 
-    // Every subset of two or more values summing exactly to the target, each returned
-    // as a bitmask over the axis's member indexes. Exhaustive bitmask search — a few
-    // thousand combinations at most under MaxSearchMembers. The local bound makes the
-    // shift safety self-contained: C# masks shift counts, so without it a raised
-    // MaxSearchMembers would silently turn the loop off instead of overflowing loudly.
     private static List<int> ExactSubsetMasks(
         IReadOnlyList<(int MemberIndex, decimal Value)> components,
         decimal target
     )
     {
         var masks = new List<int>();
-        if (components.Count < 2 || components.Count >= MaxSearchMembers)
+        if (components.Count < 2)
         {
             return masks;
         }
-        for (var subset = 1; subset < 1 << components.Count; subset++)
+        var sorted = components.OrderByDescending(component => component.Value).ToArray();
+        var visited = 0;
+        Search(0, target, 0, 0);
+        return visited > MaxSubsetSearchNodes ? [] : masks;
+
+        void Search(int start, decimal remainder, int mask, int count)
         {
-            if (BitOperations.PopCount((uint)subset) < 2)
+            if (++visited > MaxSubsetSearchNodes)
             {
-                continue;
+                return;
             }
-            var sum = 0m;
-            var memberMask = 0;
-            for (var bit = 0; bit < components.Count; bit++)
+            for (
+                var index = start;
+                index < sorted.Length && visited <= MaxSubsetSearchNodes;
+                index++
+            )
             {
-                if ((subset & (1 << bit)) != 0)
+                var (memberIndex, value) = sorted[index];
+                var next = mask | (1 << memberIndex);
+                if (value == remainder && count > 0)
                 {
-                    sum += components[bit].Value;
-                    memberMask |= 1 << components[bit].MemberIndex;
+                    masks.Add(next);
+                }
+                if (value < remainder)
+                {
+                    Search(index + 1, remainder - value, next, count + 1);
                 }
             }
-            if (sum == target)
-            {
-                masks.Add(memberMask);
-            }
         }
-        return masks;
     }
 }
