@@ -24,5 +24,7 @@ public sealed record DimensionalRevenueRow(
     /// <summary>Whether the reported dimensions carry the operating-segments qualifier, if known.</summary>
     public bool? IsOperatingSegmentsQualified { get; init; }
 
+    internal bool IsCrossCutRollup { get; init; }
+
     public Guid[] DocumentIds { get; init; }
 }

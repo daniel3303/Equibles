@@ -310,6 +310,67 @@ public class RevenueBreakdownToolsTests : ParadeDbMcpTestBase
         RevenueBreakdownToolBaseline.AssertOutput("ifrs", result);
     }
 
+    [Fact]
+    public async Task GetRevenueBreakdown_QualifiedSegmentsWithConsolidatedMember_KeepsReportedReconciliation()
+    {
+        var stock = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "SEGREC",
+            Name: "Segment Reconciliation Fixture",
+            Cik: "0009830011"
+        );
+        DbContext.Add(stock);
+        var concept = AddConcept("Revenues");
+        var filing = AddFiling(stock, "Annual report");
+        var filed = new DateOnly(2026, 2, 1);
+        var axis = RevenueBreakdownCore.SegmentAxes[0];
+        var qualifier = (
+            RevenueBreakdownCore.ConsolidationItemsAxis,
+            RevenueBreakdownCore.OperatingSegmentsMember
+        );
+        AddDimensionalFact(stock, concept, 2025, 95m, filed).DocumentId = filing.Id;
+        AddDimensionalFact(
+            stock,
+            concept,
+            2025,
+            95m,
+            filed,
+            (axis, "seg:AllSegmentsMember")
+        ).DocumentId = filing.Id;
+        AddDimensionalFact(
+            stock,
+            concept,
+            2025,
+            60m,
+            filed,
+            (axis, "seg:EastMember"),
+            qualifier
+        ).DocumentId = filing.Id;
+        AddDimensionalFact(
+            stock,
+            concept,
+            2025,
+            40m,
+            filed,
+            (axis, "seg:WestMember"),
+            qualifier
+        ).DocumentId = filing.Id;
+        AddDimensionalFact(
+            stock,
+            concept,
+            2025,
+            -5m,
+            filed,
+            (RevenueBreakdownCore.ConsolidationItemsAxis, "us-gaap:IntersegmentEliminationMember")
+        ).DocumentId = filing.Id;
+        await DbContext.SaveChangesAsync();
+
+        var result = await Sut().GetRevenueBreakdown("SEGREC");
+
+        result.Should().Contain("Intersegment Elimination");
+        result.Should().Contain("East").And.Contain("West");
+        result.Should().NotContain("All Segments").And.NotContain("Rows on this axis overlap");
+    }
+
     private Document AddFiling(EquityIssuer issuer, string text)
     {
         var bytes = Encoding.UTF8.GetBytes(text);

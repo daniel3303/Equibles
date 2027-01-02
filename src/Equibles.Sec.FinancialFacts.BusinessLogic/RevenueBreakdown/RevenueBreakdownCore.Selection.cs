@@ -23,7 +23,16 @@ public static partial class RevenueBreakdownCore
             unifyRenames,
             namesFrom: null
         );
-        return (selection.Unit, selection.Rows);
+        return (
+            selection.Unit,
+            selectBasis
+                ? RepairFilingOverlaps(
+                    rows.Where(row => row.Unit == selection.Unit && axes.Contains(row.Axis)),
+                    selection.Rows,
+                    exactTotals
+                )
+                : selection.Rows
+        );
     }
 
     private static (

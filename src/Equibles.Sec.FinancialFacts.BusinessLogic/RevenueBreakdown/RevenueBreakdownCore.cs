@@ -217,6 +217,7 @@ public static partial class RevenueBreakdownCore
                                 legs.Min(l => l.FiscalYear)
                             )
                             {
+                                IsCrossCutRollup = true,
                                 IsOperatingSegmentsQualified = bases.Count == 1 ? bases[0] : null,
                                 DocumentIds = SourceIds(
                                     legs.Select(l => l.DocumentId.GetValueOrDefault())
@@ -334,7 +335,8 @@ public static partial class RevenueBreakdownCore
     // is dropped.
     private static List<DimensionalRevenueRow> CollapseOverlappingSchemes(
         List<DimensionalRevenueRow> periodRows,
-        IReadOnlyList<decimal> candidates
+        IReadOnlyList<decimal> candidates,
+        decimal relativeTolerance = ReconciliationTolerance
     )
     {
         if (periodRows.Count < 2)
@@ -344,7 +346,7 @@ public static partial class RevenueBreakdownCore
 
         foreach (var total in candidates.Where(t => t != 0m).Distinct())
         {
-            var tolerance = Math.Abs(total) * ReconciliationTolerance;
+            var tolerance = Math.Abs(total) * relativeTolerance;
 
             // Skip the trivial case where the whole member set already equals the total —
             // that is one scheme, not an overlap of two.
@@ -612,9 +614,57 @@ public static partial class RevenueBreakdownCore
             .OrderBy(d => d)
             .ToList();
 
+        var members = PivotAxisMembers(current, periodEnds);
+        var filtered = ArithmeticRollupMembers.Filter(members);
+        if (selectBasis && exactTotals != null)
+        {
+            var shownNames = filtered
+                .Select(member => XbrlMemberNames.Fold(member.Member))
+                .ToHashSet(StringComparer.Ordinal);
+            var shown = current
+                .Where(row =>
+                    periodEnds.Contains(row.PeriodEnd)
+                    && shownNames.Contains(XbrlMemberNames.Fold(row.Member))
+                )
+                .ToList();
+            var repaired = RepairFilingOverlaps(
+                rows.Where(row => row.Unit == unit && axes.Contains(row.Axis)),
+                shown,
+                exactTotals
+            );
+            if (!ReferenceEquals(repaired, shown))
+            {
+                var previousNames = filtered.ToDictionary(
+                    member => XbrlMemberNames.Fold(member.Member),
+                    StringComparer.Ordinal
+                );
+                filtered = PivotAxisMembers(repaired, periodEnds)
+                    .Select(member =>
+                        previousNames.TryGetValue(
+                            XbrlMemberNames.Fold(member.Member),
+                            out var prior
+                        )
+                            ? member with
+                            {
+                                Member = prior.Member,
+                                Label = prior.Label,
+                            }
+                            : member
+                    )
+                    .ToList();
+            }
+        }
+
+        return new AxisSeries(unit, periodEnds, filtered) { JoinedNames = joinedNames };
+    }
+
+    private static List<AxisMemberSeries> PivotAxisMembers(
+        List<DimensionalRevenueRow> rows,
+        List<DateOnly> periodEnds
+    )
+    {
         var latest = periodEnds[^1];
-        var members = current
-            .GroupBy(r => XbrlMemberNames.Fold(r.Member), StringComparer.Ordinal)
+        return rows.GroupBy(r => XbrlMemberNames.Fold(r.Member), StringComparer.Ordinal)
             .Select(g => new
             {
                 Key = g.OrderByDescending(r => r.FiledDate)
@@ -665,11 +715,6 @@ public static partial class RevenueBreakdownCore
                 FiledDatesByPeriod = m.FiledDatesByPeriod,
             })
             .ToList();
-
-        return new AxisSeries(unit, periodEnds, ArithmeticRollupMembers.Filter(members))
-        {
-            JoinedNames = joinedNames,
-        };
     }
 
     /// <summary>

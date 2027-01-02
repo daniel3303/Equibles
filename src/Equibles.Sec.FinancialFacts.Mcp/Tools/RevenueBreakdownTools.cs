@@ -150,7 +150,19 @@ public class RevenueBreakdownTools
                 // Several revenue concepts can be tagged (e.g. Revenues plus the ASC 606 tag),
                 // so we keep one candidate total per (period, unit, concept) — latest-filed
                 // wins — and the members need only reconcile to any one of them.
-                var (totals, displayTotals) = await LoadTotals(stock, conceptIds, priorityById);
+                var consolidationItems = await LoadSingleAxisRows(
+                    stock,
+                    conceptIds,
+                    RevenueBreakdownCore.QualifierAxes,
+                    priorityById,
+                    segmentReconciliation: true
+                );
+                var (totals, displayTotals) = await LoadTotals(
+                    stock,
+                    conceptIds,
+                    priorityById,
+                    consolidationItems
+                );
                 // A host that states the issuer's annual revenue (IAnnualFinancialFactsReader) gives the total row
                 // shown, and the overlap note reads that row; the candidates the members reconcile to stay the facts'.
                 displayTotals = StatedRevenueTotals(
@@ -299,7 +311,8 @@ public class RevenueBreakdownTools
         EquityIssuer stock,
         List<Guid> conceptIds,
         string[] axes,
-        IReadOnlyDictionary<Guid, int> rankByConceptId = null
+        IReadOnlyDictionary<Guid, int> rankByConceptId = null,
+        bool segmentReconciliation = false
     )
     {
         var members = _financialFactRepository.GetDimensionMembers();
@@ -316,11 +329,14 @@ public class RevenueBreakdownTools
                 && members
                     .Where(d => d.DimensionSetKey == f.DimensionsKey)
                     .All(d =>
-                        axes.Contains(d.Axis)
-                        || (
-                            RevenueBreakdownCore.QualifierAxes.Contains(d.Axis)
-                            && RevenueBreakdownCore.QualifierMembers.Contains(d.Member)
-                        )
+                        segmentReconciliation
+                            ? axes.Contains(d.Axis)
+                                && !RevenueBreakdownCore.QualifierMembers.Contains(d.Member)
+                            : axes.Contains(d.Axis)
+                                || (
+                                    RevenueBreakdownCore.QualifierAxes.Contains(d.Axis)
+                                    && RevenueBreakdownCore.QualifierMembers.Contains(d.Member)
+                                )
                     )
             )
             .Select(f => new
@@ -491,7 +507,8 @@ public class RevenueBreakdownTools
     private async Task<(RevenueBreakdownTotals Totals, DisplayTotals DisplayTotals)> LoadTotals(
         EquityIssuer stock,
         List<Guid> conceptIds,
-        IReadOnlyDictionary<Guid, int> priorityById = null
+        IReadOnlyDictionary<Guid, int> priorityById = null,
+        List<DimensionalRevenueRow> segmentReconciliation = null
     )
     {
         var consolidated = await _financialFactRepository
@@ -566,7 +583,7 @@ public class RevenueBreakdownTools
                         );
                 }
             );
-        return (new RevenueBreakdownTotals(rows), displayTotals);
+        return (new RevenueBreakdownTotals(rows, segmentReconciliation), displayTotals);
     }
 
     // The consolidated revenue totals the tables show: each annual revenue figure the host states, by period end and
