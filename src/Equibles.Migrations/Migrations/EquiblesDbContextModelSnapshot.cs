@@ -7443,7 +7443,7 @@ namespace Equibles.Migrations.Migrations
                         .HasPrecision(18, 4)
                         .HasColumnType("numeric(18,4)");
 
-                    b.Property<decimal>("Open")
+                    b.Property<decimal?>("Open")
                         .HasPrecision(18, 4)
                         .HasColumnType("numeric(18,4)");
 

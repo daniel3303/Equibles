@@ -153,7 +153,7 @@
                 </div>
                 <div>
                     <div class="text-base-content/50">Open</div>
-                    <div class="font-mono">$@latest.Open.ToString("N2")</div>
+                    <div class="font-mono">@(latest.Open is { } open ? "$" + open.ToString("N2") : "—")</div>
                 </div>
                 <div>
                     <div class="text-base-content/50">52W High</div>

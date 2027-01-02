@@ -224,8 +224,8 @@ public class StockPriceTools
                     p =>
                         (
                             hasAdjustment
-                                ? $"| {p.Date:yyyy-MM-dd} | {McpFormat.Price(p.Open)} | {McpFormat.Price(p.High)} | {McpFormat.Price(p.Low)} | {McpFormat.Price(p.Close)} | {McpFormat.PriceOrDash(adjustedCloses.Of(p))} | {McpFormat.WholeNumber(p.Volume)} |"
-                                : $"| {p.Date:yyyy-MM-dd} | {McpFormat.Price(p.Open)} | {McpFormat.Price(p.High)} | {McpFormat.Price(p.Low)} | {McpFormat.Price(p.Close)} | {McpFormat.WholeNumber(p.Volume)} |"
+                                ? $"| {p.Date:yyyy-MM-dd} | {McpFormat.PriceOrDash(p.Open)} | {McpFormat.Price(p.High)} | {McpFormat.Price(p.Low)} | {McpFormat.Price(p.Close)} | {McpFormat.PriceOrDash(adjustedCloses.Of(p))} | {McpFormat.WholeNumber(p.Volume)} |"
+                                : $"| {p.Date:yyyy-MM-dd} | {McpFormat.PriceOrDash(p.Open)} | {McpFormat.Price(p.High)} | {McpFormat.Price(p.Low)} | {McpFormat.Price(p.Close)} | {McpFormat.WholeNumber(p.Volume)} |"
                         )
                         + (
                             rawCloses == null
@@ -238,6 +238,10 @@ public class StockPriceTools
                 AppendCloseOutsideRangeNote(
                     result,
                     records.OrderBy(p => p.Date).Select(p => (p.Date, p.High, p.Low, p.Close))
+                );
+                AppendWithheldOpenNote(
+                    result,
+                    records.OrderBy(p => p.Date).Where(p => p.Open == null).Select(p => p.Date)
                 );
 
                 result.AppendLine();
@@ -1311,7 +1315,7 @@ public class StockPriceTools
             .ToList();
         if (withoutRange.Count > 0)
             notes.Add(
-                $"_{Listed(withoutRange)} {(withoutRange.Count == 1 ? "leaves" : "leave")} out values that read a day without a published open, high and low._"
+                $"_{Listed(withoutRange)} {(withoutRange.Count == 1 ? "leaves" : "leave")} out values that read a day without a published open, high or low that {(withoutRange.Count == 1 ? "it reads" : "they read")}._"
             );
         if (totals.Count > 0)
             notes.Add(
@@ -2295,7 +2299,7 @@ public class StockPriceTools
                         ? $"{bar.PeriodStart:yyyy-MM-dd}"
                         : $"{bar.PeriodStart:yyyy-MM}";
                 var prices =
-                    $"{McpFormat.Price(bar.Open)} | {McpFormat.Price(bar.High)} | {McpFormat.Price(bar.Low)} | {McpFormat.Price(bar.Close)}";
+                    $"{McpFormat.PriceOrDash(bar.Open)} | {McpFormat.Price(bar.High)} | {McpFormat.Price(bar.Low)} | {McpFormat.Price(bar.Close)}";
                 var sessions = hasSegments ? $" {SessionsCovered(bar)} |" : "";
                 return hasAdjustment
                     ? $"| {date} | {periodLabel} | {prices} | {McpFormat.PriceOrDash(bar.AdjustedClose)} | {McpFormat.WholeNumber(bar.Volume)} |{sessions}"
@@ -2307,6 +2311,11 @@ public class StockPriceTools
         AppendCloseOutsideRangeNote(
             result,
             shown.Select(bar => (bar.Date, bar.High, bar.Low, bar.Close))
+        );
+        AppendWithheldOpenNote(
+            result,
+            shown.Where(bar => bar.Open == null).Select(bar => bar.Date),
+            rolledUp: true
         );
 
         result.AppendLine();
@@ -2393,20 +2402,43 @@ public class StockPriceTools
         IEnumerable<(DateOnly Date, decimal High, decimal Low, decimal Close)> bars
     )
     {
-        const int maxDates = 5;
         var dates = bars.Where(bar => bar.Close > bar.High || bar.Close < bar.Low)
-            .Select(bar => $"{bar.Date:yyyy-MM-dd}")
+            .Select(bar => bar.Date)
             .ToList();
         if (dates.Count == 0)
             return;
-        var named =
-            dates.Count <= maxDates
-                ? string.Join(", ", dates)
-                : $"{string.Join(", ", dates.TakeLast(maxDates))} and {dates.Count - maxDates} earlier";
+        var named = NamedDates(dates);
         result.AppendLine();
         result.AppendLine(
             $"_Close lies outside High and Low on {named}: it is the published closing price, which a closing auction or closing quote can set just beyond the prices traded. High and Low are the traded prices._"
         );
+    }
+
+    // A dash alone reads as missing data, and a reader could fill it from the close.
+    private static void AppendWithheldOpenNote(
+        StringBuilder result,
+        IEnumerable<DateOnly> withheld,
+        bool rolledUp = false
+    )
+    {
+        var dates = withheld.ToList();
+        if (dates.Count == 0)
+            return;
+        result.AppendLine();
+        result.AppendLine(
+            $"_Open is withheld (—) on {NamedDates(dates)}: the opening price reported for {(rolledUp ? "the bar's first session" : "the session")} fell just outside its High and Low. High, Low, Close and Volume are as reported; do not use another price as the open._"
+        );
+    }
+
+    // The newest few dates of a list that runs oldest first, and how many came before them.
+    private static string NamedDates(IReadOnlyCollection<DateOnly> dates)
+    {
+        const int maxDates = 5;
+        var newest = string.Join(
+            ", ",
+            dates.TakeLast(maxDates).Select(date => $"{date:yyyy-MM-dd}")
+        );
+        return dates.Count <= maxDates ? newest : $"{newest} and {dates.Count - maxDates} earlier";
     }
 
     private static void AppendNewestKeptTruncationNote(StringBuilder result, int shown, int total)

@@ -22,6 +22,12 @@ public static class DailyBarGuards
     // only home.
     public const decimal MaxPublishedCloseExcess = 0.01m;
 
+    // The furthest a stated open may lie outside the day's traded range, as a share of the close, for the rest of the
+    // bar to be kept with the open withheld. Separate from MaxPublishedCloseExcess, as the two rest on different
+    // evidence. It is judged once, on the figures as served: after rounding or a restatement the same bar could land on
+    // the other side, and the stored bar no longer holds the open.
+    public const decimal MaxWithheldOpenExcess = 0.01m;
+
     // A candle built from trades: every price is positive and the high and low bracket the open and close.
     // Anything else is impossible, as the close is itself one of the trades.
     public static bool IsValidOhlc(decimal open, decimal high, decimal low, decimal close) =>
@@ -57,6 +63,38 @@ public static class DailyBarGuards
         decimal close,
         long volume
     ) => IsValidPublishedOhlc(open, high, low, close) && FitsStore(open, high, low, close, volume);
+
+    // A traded bar whose only fault is an open just outside the day's range: it may be stored without that open. The
+    // close has to lie inside the range, so an open and a close both outside it are never excused together.
+    public static bool IsValidWithheldOpenCandidate(
+        decimal open,
+        decimal high,
+        decimal low,
+        decimal close,
+        long volume
+    ) =>
+        open > 0
+        && IsValidStoredWithheldOpenBar(high, low, close, volume)
+        && (open > high || open < low)
+        && FitsStore(open, high, low, close, volume)
+        && Math.Max(low - open, open - high) <= close * MaxWithheldOpenExcess;
+
+    // What a bar stored without its open still has to satisfy: a traded session whose close lies inside its range.
+    public static bool IsValidStoredWithheldOpenBar(
+        decimal high,
+        decimal low,
+        decimal close,
+        long volume
+    ) =>
+        high > 0
+        && low > 0
+        && close > 0
+        && low <= close
+        && close <= high
+        && volume > 0
+        && !ExceedsPriceRange(high)
+        && !ExceedsPriceRange(low)
+        && !ExceedsPriceRange(close);
 
     // A full candle also has to fit the stored precision and carry a non-negative volume.
     public static bool IsValidCandle(

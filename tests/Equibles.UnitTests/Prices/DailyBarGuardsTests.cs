@@ -92,6 +92,75 @@ public class DailyBarGuardsTests
             .BeFalse();
     }
 
+    [Theory]
+    [InlineData(101, 100, 98, 100, 500, true, "open exactly 1% of the close above the high")]
+    [InlineData(101.01, 100, 98, 100, 500, false, "open beyond 1% of the close above the high")]
+    [InlineData(97, 100, 98, 100, 500, true, "open exactly 1% of the close below the low")]
+    [InlineData(96.99, 100, 98, 100, 500, false, "open beyond 1% of the close below the low")]
+    [InlineData(10.05, 10, 10, 10, 500, true, "one traded price, open 0.5% above it")]
+    [InlineData(10000, 100, 98, 100, 500, false, "open a hundred times the day's prices")]
+    [InlineData(100.5, 100, 98, 100, 0, false, "no volume")]
+    [InlineData(100.5, 100, 98, 100, -1, false, "negative volume")]
+    [InlineData(100.5, 100, 98, 100.2, 500, false, "close above the high as well")]
+    [InlineData(100.5, 100, 98, 97.9, 500, false, "close below the low as well")]
+    [InlineData(99, 100, 98, 100, 500, false, "open inside the range")]
+    [InlineData(100, 100, 98, 99, 500, false, "open at the high")]
+    [InlineData(98, 100, 98, 99, 500, false, "open at the low")]
+    [InlineData(0, 0.001, 0.001, 0.001, 500, false, "no open stated")]
+    [InlineData(100.5, 98, 100, 99, 500, false, "high below the low")]
+    public void IsValidWithheldOpenCandidate_AdmitsOnlyAnOpenJustOutsideAnOtherwiseSoundBar(
+        decimal open,
+        decimal high,
+        decimal low,
+        decimal close,
+        long volume,
+        bool expected,
+        string bar
+    )
+    {
+        DailyBarGuards
+            .IsValidWithheldOpenCandidate(open, high, low, close, volume)
+            .Should()
+            .Be(expected, bar);
+    }
+
+    [Fact]
+    public void IsValidWithheldOpenCandidate_RefusesPricesTheStoreCannotHold()
+    {
+        const decimal max = DailyBarGuards.MaxPriceValue;
+
+        DailyBarGuards
+            .IsValidWithheldOpenCandidate(max, max - 1m, max - 2m, max - 1m, 1)
+            .Should()
+            .BeTrue();
+        DailyBarGuards
+            .IsValidWithheldOpenCandidate(max + 1m, max, max - 2m, max, 1)
+            .Should()
+            .BeFalse();
+        DailyBarGuards
+            .IsValidWithheldOpenCandidate(decimal.MaxValue, 100, 98, 100, 1)
+            .Should()
+            .BeFalse();
+    }
+
+    [Theory]
+    [InlineData(100, 98, 99, 500, true)]
+    [InlineData(100, 100, 100, 500, true)]
+    [InlineData(100, 98, 99, 0, false)]
+    [InlineData(100, 98, 100.01, 500, false)]
+    [InlineData(100, 98, 97.99, 500, false)]
+    [InlineData(100, 0, 99, 500, false)]
+    [InlineData(0, 0, 0, 500, false)]
+    [InlineData(100000000000000, 98, 99, 500, false)]
+    public void IsValidStoredWithheldOpenBar_RequiresATradedCloseInsideItsRange(
+        decimal high,
+        decimal low,
+        decimal close,
+        long volume,
+        bool expected
+    ) =>
+        DailyBarGuards.IsValidStoredWithheldOpenBar(high, low, close, volume).Should().Be(expected);
+
     [Fact]
     public void IsValidCandle_AlsoRefusesNegativeVolumeAndOverflow()
     {

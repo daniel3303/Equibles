@@ -60,7 +60,35 @@ public class EquiblesApiClientTests
                 "https://api.example.test/v1/stocks/AAPL/prices?startDate=2020-01-01&endDate=2026-11-28&limit=500"
             );
         request.Headers.Authorization!.ToString().Should().Be("Bearer eq_key");
-        request.Headers.UserAgent.ToString().Should().StartWith("Equibles-SelfHosted/");
+        request.Headers.UserAgent.ToString().Should().StartWith("Equibles-SelfHosted/1.1 ");
+    }
+
+    // The account serves null for an opening price it withholds, on a listing's history and in the market's daily file.
+    [Fact]
+    public async Task A_withheld_open_is_read_as_null()
+    {
+        _handler.Answer(
+            HttpStatusCode.OK,
+            """{"data":[{"date":"2026-11-27","open":null,"high":236.5,"low":233.8,"close":235.9,"adjustedClose":235.9,"volume":41234567}]}"""
+        );
+        _handler.Answer(
+            HttpStatusCode.OK,
+            """{"date":"2026-11-27","data":[{"ticker":"AAPL","currency":"USD","open":null,"high":236.5,"low":233.8,"close":235.9,"adjustedClose":235.9,"volume":41234567}]}"""
+        );
+        var client = Client();
+        var day = new DateOnly(2026, 11, 27);
+
+        var bar = (
+            await client.GetDailyBars("eq_key", "AAPL", day, day, CancellationToken.None)
+        ).Single();
+        var bulk = (
+            await client.GetBulkPrices("eq_key", day, "US", CancellationToken.None)
+        ).Data.Single();
+
+        bar.Open.Should().BeNull();
+        (bar.High, bar.Low, bar.Close, bar.Volume).Should().Be((236.5m, 233.8m, 235.9m, 41234567L));
+        bulk.Open.Should().BeNull();
+        bulk.Close.Should().Be(235.9m);
     }
 
     [Fact]

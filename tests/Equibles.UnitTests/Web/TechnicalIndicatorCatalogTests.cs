@@ -83,13 +83,36 @@ public class TechnicalIndicatorCatalogTests
     {
         var request = Request(id);
         var bars = Bars(request.WarmupBars + 40);
-        var closes = bars with { Opens = bars.Closes, Highs = bars.Closes, Lows = bars.Closes };
+        var closes = bars with
+        {
+            Opens = [.. bars.Closes],
+            Highs = bars.Closes,
+            Lows = bars.Closes,
+        };
 
         var values = request.Definition.Compute(bars, request.Arguments);
         var onCloses = request.Definition.Compute(closes, request.Arguments);
 
         var same = values.Zip(onCloses).All(line => line.First.SequenceEqual(line.Second));
         same.Should().Be(!request.Definition.UsesRange);
+    }
+
+    // A withheld open must cost only the entry that reads it: every other one computes the same values without it.
+    [Theory]
+    [MemberData(nameof(Ids))]
+    public void AnEntry_ReadsAWithheldOpenOnlyWhenItSaysSo(string id)
+    {
+        var request = Request(id);
+        var bars = Bars(request.WarmupBars + 40);
+        var withheld = bars with { Opens = bars.Opens.Select(_ => (decimal?)null).ToList() };
+
+        var values = request.Definition.Compute(bars, request.Arguments);
+        var without = request.Definition.Compute(withheld, request.Arguments);
+
+        if (request.Definition.UsesOpen)
+            without.SelectMany(line => line).Should().OnlyContain(value => value == null);
+        else
+            without.Zip(values).Should().OnlyContain(line => line.First.SequenceEqual(line.Second));
     }
 
     // Every entry at its defaults, plus settings that slow a recursive one down.
@@ -273,7 +296,7 @@ public class TechnicalIndicatorCatalogTests
         // to 45 it rises by 5 / (14 × 1.125^4) = 0.2230.
         List<decimal> closes = [.. Enumerable.Repeat(100m, 30), .. Enumerable.Repeat(40m, 11), 45m];
         var bars = new TechnicalIndicatorInput(
-            closes,
+            [.. closes],
             closes,
             closes,
             closes,
@@ -294,7 +317,7 @@ public class TechnicalIndicatorCatalogTests
     {
         List<decimal> closes = [.. Enumerable.Repeat((decimal)before, 14), (decimal)after];
         var bars = new TechnicalIndicatorInput(
-            closes,
+            [.. closes],
             closes,
             closes,
             closes,
@@ -352,7 +375,7 @@ public class TechnicalIndicatorCatalogTests
         // largest value as a ratio.
         List<decimal> closes = [100m, 101m, 100m, .. Enumerable.Repeat(100m, 90), 200m];
         var bars = new TechnicalIndicatorInput(
-            closes,
+            [.. closes],
             closes,
             closes,
             closes,
@@ -381,7 +404,7 @@ public class TechnicalIndicatorCatalogTests
         // close is 66.4799 and of the streak 67.7419 (worked by hand); counting the tie ranks today at 100, not 66.67.
         List<decimal> closes = [100m, 110m, 99m, 108.9m, 98.01m, 107.811m];
         var bars = new TechnicalIndicatorInput(
-            closes,
+            [.. closes],
             closes,
             closes,
             closes,
@@ -427,7 +450,7 @@ public class TechnicalIndicatorCatalogTests
         var moving = Bars(30);
         var closes = moving.Closes.Concat(Enumerable.Repeat(moving.Closes[^1], 40)).ToList();
         var bars = new TechnicalIndicatorInput(
-            closes,
+            [.. closes],
             closes,
             closes,
             closes,
@@ -561,7 +584,7 @@ public class TechnicalIndicatorCatalogTests
             )
             .ToList();
         return new TechnicalIndicatorInput(
-            closes.Select((close, i) => (decimal)(i == 0 ? close : closes[i - 1])).ToList(),
+            closes.Select((close, i) => (decimal?)(i == 0 ? close : closes[i - 1])).ToList(),
             closes
                 .Select((close, i) => (decimal)Math.Round(close + 1 + Math.Abs(Math.Sin(i)), 2))
                 .ToList(),
@@ -581,7 +604,7 @@ public class TechnicalIndicatorCatalogTests
         decimal close = 10m
     ) =>
         new(
-            Enumerable.Repeat(close, count).ToList(),
+            Enumerable.Repeat<decimal?>(close, count).ToList(),
             Enumerable.Repeat(high, count).ToList(),
             Enumerable.Repeat(low, count).ToList(),
             Enumerable.Repeat(close, count).ToList(),
@@ -605,7 +628,7 @@ public class TechnicalIndicatorCatalogTests
         }
         var opens = closes.Select((value, i) => i == 0 ? value : closes[i - 1]).ToList();
         return new TechnicalIndicatorInput(
-            opens,
+            [.. opens],
             closes.Select((value, i) => Math.Round(Math.Max(value, opens[i]) * 1.005m, 2)).ToList(),
             closes.Select((value, i) => Math.Round(Math.Min(value, opens[i]) * 0.995m, 2)).ToList(),
             closes,
@@ -624,7 +647,7 @@ public class TechnicalIndicatorCatalogTests
         List<decimal> Extend(List<decimal> values) =>
             [.. values, .. Enumerable.Repeat(last, count)];
         return new(
-            Extend(bars.Opens),
+            [.. bars.Opens, .. Enumerable.Repeat<decimal?>(last, count)],
             Extend(bars.Highs),
             Extend(bars.Lows),
             Extend(bars.Closes),

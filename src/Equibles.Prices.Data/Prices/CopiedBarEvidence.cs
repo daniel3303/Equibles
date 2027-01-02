@@ -23,7 +23,7 @@ public static class CopiedBarEvidence
 
     public readonly record struct Bar(
         DateOnly Date,
-        decimal Open,
+        decimal? Open,
         decimal High,
         decimal Low,
         decimal Close
@@ -85,8 +85,13 @@ public static class CopiedBarEvidence
         return new HashSet<DateOnly>();
     }
 
+    // A copy carries a withheld open as withheld, so a session where only one side states an open is no match.
     private static bool Matches(Bar own, Bar holder, decimal factor) =>
-        Agrees(own.Open, holder.Open * factor)
+        (
+            own.Open is { } ownOpen && holder.Open is { } holderOpen
+                ? Agrees(ownOpen, holderOpen * factor)
+                : own.Open == null && holder.Open == null
+        )
         && Agrees(own.High, holder.High * factor)
         && Agrees(own.Low, holder.Low * factor)
         && Agrees(own.Close, holder.Close * factor);

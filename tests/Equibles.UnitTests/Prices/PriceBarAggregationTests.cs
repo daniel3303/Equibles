@@ -15,7 +15,7 @@ public class PriceBarAggregationTests
 
     private static EquityDailyStockPrice Bar(
         DateOnly date,
-        decimal open,
+        decimal? open,
         decimal high,
         decimal low,
         decimal close,
@@ -50,6 +50,35 @@ public class PriceBarAggregationTests
     public void TryParse_RefusesOtherIntervals(string value)
     {
         PriceBarAggregation.TryParse(value, out _).Should().BeFalse();
+    }
+
+    // Monday 2026-10-12, Wednesday and Friday: only the period's own first open is its open.
+    [Theory]
+    [InlineData(PriceBarInterval.Weekly)]
+    [InlineData(PriceBarInterval.Monthly)]
+    public void Aggregate_AWithheldOpen_IsThePeriodsOnlyOnItsFirstSession(PriceBarInterval interval)
+    {
+        PriceBar Roll(decimal? first, decimal? middle) =>
+            PriceBarAggregation
+                .Aggregate(
+                    [
+                        Bar(new DateOnly(2026, 10, 12), first, 11m, 9m, 10.5m),
+                        Bar(new DateOnly(2026, 10, 14), middle, 14m, 10m, 12m),
+                        Bar(new DateOnly(2026, 10, 16), 12m, 13m, 11m, 12.5m),
+                    ],
+                    interval,
+                    new DateOnly(2026, 10, 1),
+                    new DateOnly(2026, 10, 31),
+                    Settled
+                )
+                .Single();
+
+        var withheldFirst = Roll(null, 10.5m);
+        withheldFirst.Open.Should().BeNull();
+        (withheldFirst.High, withheldFirst.Low, withheldFirst.Close, withheldFirst.Volume)
+            .Should()
+            .Be((14m, 9m, 12.5m, 300L));
+        Roll(10m, null).Open.Should().Be(10m);
     }
 
     [Fact]

@@ -123,6 +123,37 @@ public class StocksPriceTabViewRenderingTests
             );
     }
 
+    [Fact]
+    public async Task GetPriceTab_LatestOpenWithheld_RendersADash()
+    {
+        var aaplId = Guid.NewGuid();
+
+        await _fixture.ResetAndSeedAsync(async db =>
+        {
+            db.Add(
+                Equibles.TestSupport.EquityIssuerSeed.Create(
+                    Id: aaplId,
+                    Ticker: "AAPL",
+                    Name: "Apple Inc."
+                )
+            );
+            AddDailyPrices(db, aaplId, new DateOnly(2025, 6, 2), [100m, 102m]);
+            db
+                .ChangeTracker.Entries<EquityDailyStockPrice>()
+                .Single(entry => entry.Entity.Close == 102m)
+                .Entity.Open = null;
+            await Task.CompletedTask;
+        });
+
+        var response = await _fixture.Client.GetAsync("/Stocks/AAPL/price");
+
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        var html = WebUtility.HtmlDecode(await response.Content.ReadAsStringAsync());
+        html.Should().MatchRegex(@">Open</div>\s*<div class=""font-mono"">—</div>");
+        html.Should()
+            .MatchRegex(@">Close</div>\s*<div class=""font-mono font-semibold"">\$102\D00</div>");
+    }
+
     [Theory]
     [InlineData("/Stocks/BRK-A/price")]
     [InlineData("/Stocks/BRK.A/price")]

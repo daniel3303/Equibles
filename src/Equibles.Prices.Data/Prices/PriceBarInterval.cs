@@ -13,12 +13,14 @@ public enum PriceBarInterval
 // One aggregated bar: labelled by its last traded session, and Partial when the requested window
 // cuts its period, the period is still trading or its last weekday's row may still be on its way,
 // so an open week or month never reads as settled.
+// Open is null where the first session's was withheld (EquityDailyStockPrice.Open): a later session's open is not the
+// period's.
 // AdjustedClose is null where the listing's AdjustedCloseBoundary withholds it.
 // Segment is set only on a bar that holds one part of a divided period, always Partial.
 public sealed record PriceBar(
     DateOnly Date,
     DateOnly PeriodStart,
-    decimal Open,
+    decimal? Open,
     decimal High,
     decimal Low,
     decimal Close,

@@ -257,7 +257,7 @@ public class ClassDistributionReview(
                 row.AmountPerShare,
                 before.Close,
                 current.Close,
-                first.Open,
+                first.Open.Value,
                 first.Close
             )
         );

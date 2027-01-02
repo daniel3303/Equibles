@@ -24,8 +24,10 @@ public class EquiblesApiClient : IEquiblesApiClient
     // What a market's session file costs before this client has read one: a US file holds about 13,000 rows, and no
     // other market's holds more.
     private const int FirstBulkDayCost = 15;
+
+    // From version 1.1 the client reads a daily bar whose open is null.
     internal const string UserAgent =
-        "Equibles-SelfHosted/1.0 (+https://github.com/daniel3303/Equibles)";
+        "Equibles-SelfHosted/1.1 (+https://github.com/daniel3303/Equibles)";
 
     private readonly HttpClient _httpClient;
     private readonly EquiblesApiOptions _options;

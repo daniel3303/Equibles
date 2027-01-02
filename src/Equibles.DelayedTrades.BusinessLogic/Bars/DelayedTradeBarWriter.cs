@@ -442,12 +442,21 @@ public class DelayedTradeBarWriter(
 
     private static bool IsTradedFeedBar(EquityDailyStockPrice stored) =>
         stored.Volume > 0
-        && DailyBarGuards.IsValidPublishedCandle(
-            stored.Open,
-            stored.High,
-            stored.Low,
-            stored.Close,
-            stored.Volume
+        && (
+            stored.Open is { } open
+                ? DailyBarGuards.IsValidPublishedCandle(
+                    open,
+                    stored.High,
+                    stored.Low,
+                    stored.Close,
+                    stored.Volume
+                )
+                : DailyBarGuards.IsValidStoredWithheldOpenBar(
+                    stored.High,
+                    stored.Low,
+                    stored.Close,
+                    stored.Volume
+                )
         );
 
     // Whether the prints and the feed's bar can be one session on one basis. A last trade and a published close can lie further
@@ -794,7 +803,8 @@ public class DelayedTradeBarWriter(
     }
 
     // A zero-volume bar is a placeholder the feed carried from the previous close; a traded bar whose open, high, low
-    // and close are one price is a flattened one, unless the venue's session really traded at that single price.
+    // and close are one price is a flattened one, unless the venue's session really traded at that single price. A bar
+    // without its open was stated with another price there, so it was never flattened.
     internal static bool IsDamagedFeedBar(EquityDailyStockPrice stored, SessionResultRow row)
     {
         if (stored.Volume == 0)
