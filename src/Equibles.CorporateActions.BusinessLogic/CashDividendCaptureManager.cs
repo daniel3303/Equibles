@@ -138,6 +138,9 @@ public class CashDividendCaptureManager
         Func<EquityListing, CashDividendSource, CashDividendAdmission> restoreAdmission = null
     )
     {
+        if (restoreAdmission != null && !refusedSource.HasValue)
+            throw new ArgumentException("Restore admission needs a source.", nameof(refusedSource));
+
         var combinedDividends = CombineSameDateDividends(dividends ?? []);
         if (combinedDividends.Count == 0 && refusedSource == null)
             return 0;
@@ -247,8 +250,8 @@ public class CashDividendCaptureManager
             .Where(dividend => dividend.Conversion == null)
             .Select(dividend => dividend.ExDate)
             .ToHashSet();
-        if (restoreAdmission != null)
-            admission = restoreAdmission(listing, refusedSource.Value);
+        if (restoreAdmission != null && refusedSource is { } admissionSource)
+            admission = restoreAdmission(listing, admissionSource);
         if (admission != null)
         {
             var admitted = await admission(existing, accepted, cancellationToken);
@@ -263,17 +266,17 @@ public class CashDividendCaptureManager
             }
         }
         var excludedRefusals =
-            restoreAdmission == null
-                ? null
-                : await GetExcludedRefusals(
+            restoreAdmission != null && refusedSource is { } evidenceSource
+                ? await GetExcludedRefusals(
                     listing,
-                    refusedSource.Value,
+                    evidenceSource,
                     existing,
                     accepted,
                     refusals,
                     restoreAdmission,
                     cancellationToken
-                );
+                )
+                : null;
         // Asked before a confirming refusal can lend a copy its dates, which would pass it for a payment of its own.
         var copies = accepted
             .Where(dividend => IsUndatedCopyOfDeclared(existing, dividend))
