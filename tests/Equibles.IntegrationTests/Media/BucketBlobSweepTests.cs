@@ -89,10 +89,13 @@ public class BucketBlobSweepTests : ParadeDbMcpTestBase
         }
     }
 
-    private ServiceProvider CreateServices(IBlobReferenceChecker checker = null)
+    private ServiceProvider CreateServices(
+        IBlobReferenceChecker checker = null,
+        EquiblesFinancialDbContext dbContext = null
+    )
     {
         var services = new ServiceCollection();
-        services.AddScoped<EquiblesFinancialDbContext>(_ => Fixture.CreateDbContext());
+        services.AddScoped<EquiblesFinancialDbContext>(_ => dbContext ?? Fixture.CreateDbContext());
         services.AddSingleton<IObjectStore>(_bucket);
         if (checker == null)
         {
@@ -116,6 +119,32 @@ public class BucketBlobSweepTests : ParadeDbMcpTestBase
             IReadOnlyCollection<string> contentHashes,
             CancellationToken cancellationToken
         ) => Task.FromResult<IReadOnlySet<string>>(named.Intersect(contentHashes).ToHashSet());
+    }
+
+    /// <summary>Runs a step inside each check, and names the given hashes in a batch.</summary>
+    private sealed class HookedReferenceChecker(
+        Func<Task> onCheck = null,
+        Func<Task> onBatch = null,
+        params string[] named
+    ) : IBlobReferenceChecker
+    {
+        public async Task<bool> IsReferenced(
+            string contentHash,
+            CancellationToken cancellationToken
+        )
+        {
+            await (onCheck?.Invoke() ?? Task.CompletedTask);
+            return false;
+        }
+
+        public async Task<IReadOnlySet<string>> GetReferenced(
+            IReadOnlyCollection<string> contentHashes,
+            CancellationToken cancellationToken
+        )
+        {
+            await (onBatch?.Invoke() ?? Task.CompletedTask);
+            return named.Intersect(contentHashes).ToHashSet();
+        }
     }
 
     private static TestSweepWorker CreateWorker(
@@ -176,13 +205,26 @@ public class BucketBlobSweepTests : ParadeDbMcpTestBase
             RelativePath = key,
         };
 
-    private static PendingBlobDeletion Queued(string key, string hashOfKey = null) =>
+    private static PendingBlobDeletion Queued(
+        string key,
+        string hashOfKey = null,
+        DateTime? at = null
+    ) =>
         new()
         {
             ContentHash = BucketBlobSweep.HashOf(hashOfKey ?? key),
             RelativePath = key,
-            QueuedAt = Old,
+            QueuedAt = at ?? Old,
         };
+
+    // Inside the six-hour floor the sweep clamps the grace window to.
+    private static DateTime InGrace => DateTime.UtcNow.AddHours(-1);
+
+    // Shards 0x00 and 0x07 are slot 0, the one after slot 6.
+    private Task NextRunReconcilesSlotZero() =>
+        SaveState(
+            new BlobSweepState { LastCompletedAt = DateTime.UtcNow.AddDays(-2), LastSlot = 6 }
+        );
 
     private Task SaveState(BlobSweepState state) =>
         _bucket.Put(
@@ -497,6 +539,160 @@ public class BucketBlobSweepTests : ParadeDbMcpTestBase
         _bucket.IsLive(named).Should().BeTrue();
         _bucket.IsLive(queued).Should().BeTrue();
         (await QueueRows()).Should().Be(1);
+        (await LoadState()).Run.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task Reconciliation_KeepsALiveBlobInGrace_AndRestoresNoTrashedOneForIt()
+    {
+        var inGrace = Seed("00");
+        var expired = Seed("00", tail: "abce");
+        var neverQueued = Seed("07");
+        var trashedInGrace = Seed("07", tail: "abce");
+        await _bucket.Trash(trashedInGrace);
+        DbContext.AddRange(
+            Queued(inGrace, at: InGrace),
+            Queued(expired),
+            Queued(trashedInGrace, at: InGrace)
+        );
+        await DbContext.SaveChangesAsync();
+        await NextRunReconcilesSlotZero();
+        await using var provider = CreateServices();
+
+        await CreateWorker(provider).SweepBucketIfDue(CancellationToken.None);
+
+        _bucket.IsLive(inGrace).Should().BeTrue();
+        _bucket.IsTrashed(expired).Should().BeTrue();
+        _bucket.IsTrashed(neverQueued).Should().BeTrue();
+        _bucket.IsTrashed(trashedInGrace).Should().BeTrue();
+        (await QueueRows()).Should().Be(2);
+    }
+
+    // The delete commits while the re-check reads the live rows, so only a read of the queue
+    // that comes after it sees the entry.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ADeletionQueuedDuringTheRecheck_GetsItsBlobBack(bool trashedByTheQueue)
+    {
+        var key = Seed("00");
+        if (trashedByTheQueue)
+        {
+            DbContext.Add(Queued(key));
+            await DbContext.SaveChangesAsync();
+        }
+
+        await NextRunReconcilesSlotZero();
+        var raced = false;
+        await using var provider = CreateServices(
+            new HookedReferenceChecker(async () =>
+            {
+                if (!raced && _bucket.IsTrashed(key))
+                {
+                    raced = true;
+                    await using var racing = Fixture.CreateDbContext();
+                    racing.Add(Queued(key, at: DateTime.UtcNow));
+                    await racing.SaveChangesAsync();
+                }
+            })
+        );
+
+        await CreateWorker(provider).SweepBucketIfDue(CancellationToken.None);
+
+        raced.Should().BeTrue();
+        _bucket.IsLive(key).Should().BeTrue();
+        await using var verify = Fixture.CreateDbContext();
+        (await verify.Set<PendingBlobDeletion>().CountAsync(p => p.QueuedAt > InGrace))
+            .Should()
+            .Be(1);
+    }
+
+    // The same bytes may sit in two tiers, and the newer entry names only one of them.
+    [Fact]
+    public async Task AnExpiredQueueEntryWithANewerOneInGrace_WaitsForTheNewerOneToExpire()
+    {
+        var blob = Seed("01");
+        var audio = Seed("01", tier: "audio");
+        var newer = Queued(blob, at: InGrace);
+        DbContext.AddRange(Queued(blob), Queued(audio), newer);
+        await DbContext.SaveChangesAsync();
+        await NextRunReconcilesSlotZero();
+        await using var provider = CreateServices();
+
+        await CreateWorker(provider).SweepBucketIfDue(CancellationToken.None);
+
+        _bucket.IsLive(blob).Should().BeTrue();
+        _bucket.IsLive(audio).Should().BeTrue();
+        await using (var verify = Fixture.CreateDbContext())
+        {
+            (await verify.Set<PendingBlobDeletion>().AnyAsync(p => p.Id == newer.Id))
+                .Should()
+                .BeTrue();
+        }
+
+        newer.QueuedAt = Old;
+        await DbContext.SaveChangesAsync();
+        await NextRunReconcilesSlotZero();
+
+        await CreateWorker(provider).SweepBucketIfDue(CancellationToken.None);
+
+        _bucket.IsTrashed(blob).Should().BeTrue();
+        _bucket.IsTrashed(audio).Should().BeTrue();
+        (await QueueRows()).Should().Be(0);
+    }
+
+    [Fact]
+    public async Task ARecheckThatFails_RestoresItsBlob_AndDoesNotHoldBackTheRestores()
+    {
+        var orphan = Seed("00");
+        var named = Seed("ee");
+        await _bucket.Trash(named);
+        await NextRunReconcilesSlotZero();
+        await using var provider = CreateServices(
+            new HookedReferenceChecker(
+                onCheck: () =>
+                    _bucket.IsTrashed(orphan)
+                        ? throw new InvalidOperationException("The database did not answer.")
+                        : Task.CompletedTask,
+                named: BucketBlobSweep.HashOf(named)
+            )
+        );
+
+        var sweep = () =>
+            CreateWorker(provider, chunkSize: 1).SweepBucketIfDue(CancellationToken.None);
+
+        (await sweep.Should().ThrowAsync<InvalidOperationException>())
+            .WithInnerException<InvalidOperationException>()
+            .WithMessage("The database did not answer.");
+        _bucket.IsLive(orphan).Should().BeTrue();
+        _bucket.IsLive(named).Should().BeTrue();
+        (await LoadState()).Run.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task AQueueThatCannotBeReadDuringTheListing_TrashesNothing_AndRestoresStillRun()
+    {
+        var orphan = Seed("00");
+        var named = Seed("ee");
+        await _bucket.Trash(named);
+        await NextRunReconcilesSlotZero();
+        // Gone after the queue pass, so every later read of the queue fails.
+        var dbContext = Fixture.CreateDbContext();
+        await using var provider = CreateServices(
+            new HookedReferenceChecker(
+                onBatch: async () => await dbContext.DisposeAsync(),
+                named: BucketBlobSweep.HashOf(named)
+            ),
+            dbContext
+        );
+
+        var sweep = () =>
+            CreateWorker(provider, chunkSize: 1).SweepBucketIfDue(CancellationToken.None);
+
+        (await sweep.Should().ThrowAsync<InvalidOperationException>())
+            .WithInnerException<ObjectDisposedException>();
+        _bucket.IsLive(orphan).Should().BeTrue();
+        _bucket.IsLive(named).Should().BeTrue();
         (await LoadState()).Run.Should().BeNull();
     }
 }

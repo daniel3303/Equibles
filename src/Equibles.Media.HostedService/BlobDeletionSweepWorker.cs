@@ -32,6 +32,9 @@ namespace Equibles.Media.HostedService;
 ///      unreferenced file's timestamp is read: on a busy spinning disk each read costs a seek,
 ///      and reading every file's made a slice take days instead of hours.
 ///
+/// A deletion queued inside the grace window keeps a live blob from being trashed by the queue
+/// or the reconciliation (<see cref="BlobDeletionGuard"/>).
+///
 /// Progress is saved in the store root (<see cref="BlobSweepStateStore"/>): a worker restart
 /// inside the interval starts no new run, and an interrupted run resumes after the last folder
 /// it finished, since a walk of the whole store on a spinning disk outlasts the gap between
@@ -248,10 +251,12 @@ public class BlobDeletionSweepWorker : BackgroundService
         }
 
         var now = DateTime.UtcNow;
+        var graceCutoff = now.AddHours(-EffectiveGraceHours);
+        var guard = new BlobDeletionGuard(dbContext, checkers, graceCutoff);
 
         // The queue is a quick database pass, so it runs on every start rather than waiting
         // behind a walk that keeps failing.
-        var trashed = await SweepQueue(dbContext, checkers, root, now, cancellationToken);
+        var trashed = await SweepQueue(dbContext, guard, root, now, graceCutoff, cancellationToken);
 
         var stateStore = new BlobSweepStateStore(root, _logger);
         var state = stateStore.Load();
@@ -291,7 +296,7 @@ public class BlobDeletionSweepWorker : BackgroundService
             if (progress.Run.Phase == BlobSweepPhase.Purge)
             {
                 (purged, restored) = await PurgeTrash(
-                    checkers,
+                    guard,
                     root,
                     now,
                     progress,
@@ -303,9 +308,10 @@ public class BlobDeletionSweepWorker : BackgroundService
             if (_sweepOptions.ReconciliationEnabled)
             {
                 reconciled = await ReconcileShards(
-                    checkers,
+                    guard,
                     root,
                     now,
+                    graceCutoff,
                     progress,
                     cancellationToken
                 );
@@ -345,16 +351,16 @@ public class BlobDeletionSweepWorker : BackgroundService
     // Phase 1+2: process queued deletions past the grace window.
     private async Task<int> SweepQueue(
         Equibles.Data.EquiblesFinancialDbContext dbContext,
-        IReadOnlyList<IBlobReferenceChecker> checkers,
+        BlobDeletionGuard guard,
         string root,
         DateTime now,
+        DateTime graceCutoff,
         CancellationToken cancellationToken
     )
     {
-        var cutoff = now.AddHours(-EffectiveGraceHours);
         var due = await dbContext
             .Set<PendingBlobDeletion>()
-            .Where(p => p.QueuedAt < cutoff)
+            .Where(p => p.QueuedAt < graceCutoff)
             .ToListAsync(cancellationToken);
         if (due.Count == 0)
         {
@@ -369,40 +375,75 @@ public class BlobDeletionSweepWorker : BackgroundService
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            if (!await IsReferencedByAny(checkers, group.Key, cancellationToken))
+            if (!await guard.IsProtected(group.Key, cancellationToken))
             {
                 foreach (var relativePath in group.Select(p => p.RelativePath).Distinct())
                 {
-                    if (!TryTrashBlob(root, relativePath, now))
-                    {
-                        continue;
-                    }
-
-                    // A row may have committed between the check and the rename (an
-                    // identical re-upload that dedup-skipped just before the blob moved).
-                    // The rename made later writes self-sufficient; restore covers the
-                    // one that raced us.
-                    if (await IsReferencedByAny(checkers, group.Key, cancellationToken))
-                    {
-                        RestoreBlob(root, relativePath);
-                    }
-                    else
+                    if (
+                        await TrashUnlessProtected(
+                            guard,
+                            root,
+                            relativePath,
+                            group.Key,
+                            now,
+                            cancellationToken
+                        )
+                    )
                     {
                         trashed++;
                     }
                 }
             }
 
-            dbContext.RemoveRange(group);
+            // A newer entry for the same bytes decides when they go. The expired ones wait for it:
+            // each may name a path of another tier that the newer one does not.
+            if (!await guard.IsInGrace(group.Key, cancellationToken))
+            {
+                dbContext.RemoveRange(group);
+            }
         }
 
         await dbContext.SaveChangesAsync(cancellationToken);
         return trashed;
     }
 
+    // A row, or a row and its queued deletion, may commit between the check and the rename (an
+    // identical re-upload that dedup-skipped just before the blob moved). The rename makes later
+    // writes self-sufficient; the re-check restores the blob for the one that raced us, and so
+    // does a re-check that fails or is stopped. True when the blob was trashed and stayed so.
+    private async Task<bool> TrashUnlessProtected(
+        BlobDeletionGuard guard,
+        string root,
+        string relativePath,
+        string hash,
+        DateTime now,
+        CancellationToken cancellationToken
+    )
+    {
+        if (!TryTrashBlob(root, relativePath, now))
+        {
+            return false;
+        }
+
+        var keep = true;
+        try
+        {
+            keep = await guard.IsProtected(hash, cancellationToken);
+        }
+        finally
+        {
+            if (keep)
+            {
+                RestoreBlob(root, relativePath);
+            }
+        }
+
+        return !keep;
+    }
+
     // Phase 3: permanently delete trash past retention, restoring anything re-referenced.
     private async Task<(int Purged, int Restored)> PurgeTrash(
-        IReadOnlyList<IBlobReferenceChecker> checkers,
+        BlobDeletionGuard guard,
         string root,
         DateTime now,
         BlobSweepProgress progress,
@@ -438,8 +479,7 @@ public class BlobDeletionSweepWorker : BackgroundService
                     }
 
                     if (
-                        await IsReferencedByAny(
-                            checkers,
+                        await guard.IsReferenced(
                             ContentAddressedPath.HashPrefix + name,
                             cancellationToken
                         )
@@ -473,14 +513,14 @@ public class BlobDeletionSweepWorker : BackgroundService
     // Phase 4: rolling disk-vs-database diff over one seventh of the shard space per run,
     // catching deletions that never hit the queue (cascades, direct repository deletes).
     private async Task<int> ReconcileShards(
-        IReadOnlyList<IBlobReferenceChecker> checkers,
+        BlobDeletionGuard guard,
         string root,
         DateTime now,
+        DateTime graceCutoff,
         BlobSweepProgress progress,
         CancellationToken cancellationToken
     )
     {
-        var graceCutoff = now.AddHours(-EffectiveGraceHours);
         var slot = progress.Run.Slot;
         var trashed = 0;
         var pending = new List<string>();
@@ -510,7 +550,7 @@ public class BlobDeletionSweepWorker : BackgroundService
                 if (pending.Count >= ReconciliationQueryChunkSize || folder.Count == 0)
                 {
                     trashed += await ReconcileCandidates(
-                        checkers,
+                        guard,
                         root,
                         pending,
                         now,
@@ -554,7 +594,7 @@ public class BlobDeletionSweepWorker : BackgroundService
     }
 
     private async Task<int> ReconcileCandidates(
-        IReadOnlyList<IBlobReferenceChecker> checkers,
+        BlobDeletionGuard guard,
         string root,
         IReadOnlyList<string> candidates,
         DateTime now,
@@ -566,9 +606,10 @@ public class BlobDeletionSweepWorker : BackgroundService
         foreach (var chunk in candidates.Chunk(ReconciliationQueryChunkSize))
         {
             // Two tiers can hold the same bytes, so a hash may name more than one path.
-            var referenced = await GetReferencedByAny(
-                checkers,
-                chunk.Select(HashOf).Distinct().ToList(),
+            var hashes = chunk.Select(HashOf).Distinct().ToList();
+            var referenced = await guard.GetReferenced(hashes, cancellationToken);
+            var inGrace = await guard.GetInGrace(
+                hashes.Where(h => !referenced.Contains(h)).ToList(),
                 cancellationToken
             );
 
@@ -578,6 +619,7 @@ public class BlobDeletionSweepWorker : BackgroundService
                 // Old enough that any owning row has long committed; young files are skipped.
                 if (
                     referenced.Contains(hash)
+                    || inGrace.Contains(hash)
                     || System.IO.File.GetLastWriteTimeUtc(fullPath) >= graceCutoff
                 )
                 {
@@ -586,16 +628,20 @@ public class BlobDeletionSweepWorker : BackgroundService
 
                 var relativePath = Path.GetRelativePath(root, fullPath)
                     .Replace(Path.DirectorySeparatorChar, '/');
-                if (TryTrashBlob(root, relativePath, now))
+                // A batch takes a while to settle, so its answer may be old by now.
+                if (
+                    !await guard.IsProtected(hash, cancellationToken)
+                    && await TrashUnlessProtected(
+                        guard,
+                        root,
+                        relativePath,
+                        hash,
+                        now,
+                        cancellationToken
+                    )
+                )
                 {
-                    if (await IsReferencedByAny(checkers, hash, cancellationToken))
-                    {
-                        RestoreBlob(root, relativePath);
-                    }
-                    else
-                    {
-                        trashed++;
-                    }
+                    trashed++;
                 }
             }
         }
@@ -616,38 +662,6 @@ public class BlobDeletionSweepWorker : BackgroundService
         {
             // Still holds a file or folder; only an empty one is removed.
         }
-    }
-
-    private static async Task<bool> IsReferencedByAny(
-        IReadOnlyList<IBlobReferenceChecker> checkers,
-        string contentHash,
-        CancellationToken cancellationToken
-    )
-    {
-        foreach (var checker in checkers)
-        {
-            if (await checker.IsReferenced(contentHash, cancellationToken))
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    private static async Task<HashSet<string>> GetReferencedByAny(
-        IReadOnlyList<IBlobReferenceChecker> checkers,
-        IReadOnlyCollection<string> contentHashes,
-        CancellationToken cancellationToken
-    )
-    {
-        var referenced = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var checker in checkers)
-        {
-            referenced.UnionWith(await checker.GetReferenced(contentHashes, cancellationToken));
-        }
-
-        return referenced;
     }
 
     /// <summary>
@@ -747,7 +761,7 @@ public class BlobDeletionSweepWorker : BackgroundService
         try
         {
             System.IO.File.Move(trashPath, livePath, overwrite: false);
-            _logger.LogInformation("Restored re-referenced blob {RelativePath}", relativePath);
+            _logger.LogInformation("Restored blob {RelativePath}", relativePath);
         }
         catch (IOException) when (System.IO.File.Exists(livePath))
         {

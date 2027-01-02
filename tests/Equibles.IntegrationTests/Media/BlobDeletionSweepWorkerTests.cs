@@ -90,6 +90,24 @@ public class BlobDeletionSweepWorkerTests : ParadeDbMcpTestBase
         }
     }
 
+    /// <summary>Answers "unreferenced" after running a step inside each single-hash check.</summary>
+    private sealed class HookedReferenceChecker(Func<Task> onCheck) : IBlobReferenceChecker
+    {
+        public async Task<bool> IsReferenced(
+            string contentHash,
+            CancellationToken cancellationToken
+        )
+        {
+            await onCheck();
+            return false;
+        }
+
+        public Task<IReadOnlySet<string>> GetReferenced(
+            IReadOnlyCollection<string> contentHashes,
+            CancellationToken cancellationToken
+        ) => Task.FromResult<IReadOnlySet<string>>(new HashSet<string>());
+    }
+
     private ServiceProvider CreateServices(IBlobReferenceChecker checker = null)
     {
         var services = new ServiceCollection();
@@ -153,6 +171,35 @@ public class BlobDeletionSweepWorkerTests : ParadeDbMcpTestBase
         System.IO.File.WriteAllBytes(fullPath, bytes);
         return fullPath;
     }
+
+    private static string WriteOldBlob(string root, string relativePath)
+    {
+        var fullPath = WriteBlob(root, relativePath, "old"u8.ToArray());
+        System.IO.File.SetLastWriteTimeUtc(fullPath, DateTime.UtcNow.AddDays(-3));
+        return fullPath;
+    }
+
+    private static string BlobPath(string shard, string tier = "blob") =>
+        $"{tier}/sha256/{shard}/00/{HexHash(shard)}";
+
+    private static PendingBlobDeletion Queued(string relativePath, DateTime at) =>
+        new()
+        {
+            ContentHash = "sha256:" + Path.GetFileName(relativePath),
+            RelativePath = relativePath,
+            QueuedAt = at,
+        };
+
+    // Past the grace window, and inside the six-hour floor the sweep clamps it to.
+    private static DateTime Expired => DateTime.UtcNow.AddDays(-3);
+    private static DateTime InGrace => DateTime.UtcNow.AddHours(-1);
+
+    // Shards 0x00, 0x07 and 0x0e are slot 0, the one after slot 6.
+    private void NextRunReconcilesSlotZero(string root) =>
+        StateStore(root)
+            .Save(
+                new BlobSweepState { LastCompletedAt = DateTime.UtcNow.AddDays(-2), LastSlot = 6 }
+            );
 
     private static string HexHash(string firstByteHex)
     {
@@ -539,6 +586,159 @@ public class BlobDeletionSweepWorkerTests : ParadeDbMcpTestBase
 
             orphans.Should().OnlyContain(orphan => !System.IO.File.Exists(orphan));
             StateStore(root).Load().Run.Should().BeNull();
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task SweepOnce_DeletionStillInGrace_KeepsTheBlobAndTrashesTheOtherOrphans()
+    {
+        var root = NewRoot();
+        try
+        {
+            var inGrace = WriteOldBlob(root, BlobPath("00"));
+            var expired = WriteOldBlob(root, BlobPath("07"));
+            var neverQueued = WriteOldBlob(root, BlobPath("0e"));
+            DbContext.AddRange(Queued(BlobPath("00"), InGrace), Queued(BlobPath("07"), Expired));
+            await DbContext.SaveChangesAsync();
+            NextRunReconcilesSlotZero(root);
+            await using var provider = CreateServices();
+
+            await CreateWorker(provider, root).SweepOnce(CancellationToken.None);
+
+            System.IO.File.Exists(inGrace).Should().BeTrue();
+            System.IO.File.Exists(expired).Should().BeFalse();
+            System.IO.File.Exists(TrashFolder(root, BlobPath("07"))).Should().BeTrue();
+            System.IO.File.Exists(neverQueued).Should().BeFalse();
+            System.IO.File.Exists(TrashFolder(root, BlobPath("0e"))).Should().BeTrue();
+            await using var verify = Fixture.CreateDbContext();
+            (await verify.Set<PendingBlobDeletion>().CountAsync()).Should().Be(1);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    // The delete commits while the re-check reads the live rows, so only a read of the queue
+    // that comes after it sees the entry.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SweepOnce_DeletionQueuedDuringTheRecheck_RestoresTheBlob(
+        bool trashedByTheQueue
+    )
+    {
+        var root = NewRoot();
+        try
+        {
+            var full = WriteOldBlob(root, BlobPath("00"));
+            if (trashedByTheQueue)
+            {
+                DbContext.Add(Queued(BlobPath("00"), Expired));
+                await DbContext.SaveChangesAsync();
+            }
+
+            NextRunReconcilesSlotZero(root);
+            var raced = false;
+            await using var provider = CreateServices(
+                new HookedReferenceChecker(async () =>
+                {
+                    if (!raced && !System.IO.File.Exists(full))
+                    {
+                        raced = true;
+                        await using var racing = Fixture.CreateDbContext();
+                        racing.Add(Queued(BlobPath("00"), DateTime.UtcNow));
+                        await racing.SaveChangesAsync();
+                    }
+                })
+            );
+
+            await CreateWorker(provider, root).SweepOnce(CancellationToken.None);
+
+            raced.Should().BeTrue();
+            System.IO.File.Exists(full).Should().BeTrue();
+            await using var verify = Fixture.CreateDbContext();
+            (await verify.Set<PendingBlobDeletion>().CountAsync(p => p.QueuedAt > InGrace))
+                .Should()
+                .Be(1);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    // The same bytes may sit in two tiers, and the newer entry names only one of them.
+    [Fact]
+    public async Task SweepOnce_ExpiredEntryWithANewerOneInGrace_WaitsForTheNewerOneToExpire()
+    {
+        var root = NewRoot();
+        try
+        {
+            var blob = WriteOldBlob(root, BlobPath("01"));
+            var audio = WriteOldBlob(root, BlobPath("01", "audio"));
+            var newer = Queued(BlobPath("01"), InGrace);
+            DbContext.AddRange(
+                Queued(BlobPath("01"), Expired),
+                Queued(BlobPath("01", "audio"), Expired),
+                newer
+            );
+            await DbContext.SaveChangesAsync();
+            NextRunReconcilesSlotZero(root);
+            await using var provider = CreateServices();
+
+            await CreateWorker(provider, root).SweepOnce(CancellationToken.None);
+
+            System.IO.File.Exists(blob).Should().BeTrue();
+            System.IO.File.Exists(audio).Should().BeTrue();
+            await using (var verify = Fixture.CreateDbContext())
+            {
+                (await verify.Set<PendingBlobDeletion>().AnyAsync(p => p.Id == newer.Id))
+                    .Should()
+                    .BeTrue();
+            }
+
+            newer.QueuedAt = Expired;
+            await DbContext.SaveChangesAsync();
+            NextRunReconcilesSlotZero(root);
+
+            await CreateWorker(provider, root).SweepOnce(CancellationToken.None);
+
+            System.IO.File.Exists(blob).Should().BeFalse();
+            System.IO.File.Exists(audio).Should().BeFalse();
+            await using var drained = Fixture.CreateDbContext();
+            (await drained.Set<PendingBlobDeletion>().CountAsync()).Should().Be(0);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task SweepOnce_RecheckThatFails_RestoresTheBlob()
+    {
+        var root = NewRoot();
+        try
+        {
+            var full = WriteOldBlob(root, BlobPath("00"));
+            NextRunReconcilesSlotZero(root);
+            await using var provider = CreateServices(
+                new HookedReferenceChecker(() =>
+                    System.IO.File.Exists(full)
+                        ? Task.CompletedTask
+                        : throw new InvalidOperationException("The database did not answer.")
+                )
+            );
+
+            var sweep = () => CreateWorker(provider, root).SweepOnce(CancellationToken.None);
+
+            await sweep.Should().ThrowAsync<InvalidOperationException>();
+            System.IO.File.Exists(full).Should().BeTrue();
         }
         finally
         {
