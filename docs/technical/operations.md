@@ -131,7 +131,7 @@ Bumping to `Information` is useful for diagnosing slow scraper cycles; `Debug` i
 | `migrate` | built from `src/Equibles.Web/Dockerfile` | — | Applies pending migrations and exits (`--migrate`). Everything below waits for it to succeed. |
 | `web` | built from `src/Equibles.Web/Dockerfile` | `8080:8080` | Web portal. Refuses to start on a database that is behind its code. |
 | `mcp` | built from `src/Equibles.Mcp.Server/Dockerfile` | `8081:8080` | MCP transport at `/mcp`. |
-| `worker` | built from `src/Equibles.Worker.Host/Dockerfile` | — | Background scrapers. Also waits for `web` to be healthy, because `web` creates the message transport's schema at startup. |
+| `worker` | built from `src/Equibles.Worker.Host/Dockerfile` | — | Background scrapers. Also waits for `web` to be healthy, because `web` creates the message transport's schema at startup. Runs with `init: true` and `restart: unless-stopped`; the image health probe restarts a confirmed heartbeat stall. |
 | `embedding` (embedding override) | `ollama/ollama:latest` | `11434:11434` | Ollama for embeddings. |
 | `embedding-pull` (embedding override) | `ollama/ollama:latest` | — | Pulls the Qwen3-Embedding-0.6B model once and exits. |
 | `cloakbrowser` (stealth override) | digest-pinned `cloakhq/cloakbrowser` | internal only | Optional stealth browser reached by the existing worker. |
@@ -184,6 +184,7 @@ A `docker compose down` keeps these volumes. `docker compose down -v` deletes th
 - **Status dashboard** at `~/Status` on the Web host — recent worker errors, per-domain row counts, version banner.
 - The dashboard reads from the `Error` table that every scraper writes to via `ErrorReporter` (see [Scrapers → Error reporting](scrapers.md#error-reporting)).
 - **Health check** at `~/healthz` on the Web host — anonymous; Compose uses it as `web`'s health probe. The start period is one minute in `docker-compose.yml`, where `web` never migrates, and ten in the image, for installs where it does.
+- **Worker heartbeat** — the worker writes `<pid> <counter>` to `/dev/shm/worker-heartbeat` every 15 seconds. The image health probe treats a missing file as unhealthy without killing. If the same PID keeps the same counter for about 10 minutes, the probe logs to stderr and SIGKILLs that PID (never PID 1). Compose runs the worker with `init: true` and `restart: unless-stopped`, so Docker starts a new container after that kill. `db`, `web`, and `mcp` also use `restart: unless-stopped` so a host reboot brings the stack back; `migrate` stays `restart: "no"`. `WORKER_HEALTHCHECK_STALE_PROBES` overrides the consecutive-probe threshold for tests and tuning and is unset by default.
 - **Migration progress** — `docker compose logs -f migrate` names each migration as it starts and ends.
 - **Container logs** — `docker compose logs -f <service>`. Logs honor `MINIMUM_LOG_LEVEL`.
 - **Postgres metrics** — standard Postgres tooling (`pg_stat_*` views) against the `db` service.

@@ -32,4 +32,12 @@ COPY --from=build /ms-playwright /ms-playwright
 
 WORKDIR /app
 COPY --from=build /app/publish .
+COPY src/Equibles.Worker.Host/worker-healthcheck.sh /app/worker-healthcheck.sh
+RUN chmod +x /app/worker-healthcheck.sh
+# The probe lives in the image, not Compose: ComposeStartOrderTests swap container
+# images while retaining Compose healthcheck blocks. A missing heartbeat exits 1
+# and never kills. After ~10 minutes of an unchanged monotonic counter the probe
+# SIGKILLs the worker PID (never PID 1) so restart: unless-stopped can recover.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=2m --retries=3 \
+    CMD ["/app/worker-healthcheck.sh"]
 ENTRYPOINT ["dotnet", "Equibles.Worker.Host.dll"]
